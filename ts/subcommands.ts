@@ -4781,6 +4781,21 @@ function isTaskCounts(v: unknown): v is TaskCounts {
 // Shared CLI defaults (ready/working/needsInput patterns), loaded once per
 // process from default.config.yaml. Type-only import of AgentCliConfig keeps the
 // heavy ts/index.ts module out of the `ay ls`/`ay status` startup path.
+/** Interactive shells agent-yes can host (`ay bash …`) — not AI agents. */
+const NON_AGENT_CLIS = new Set(["bash", "sh", "zsh", "fish", "cmd", "powershell", "pwsh"]);
+
+/**
+ * Whether `ay send` may type a prompt into a target running `cli`. Shells are
+ * never agents; any other CLI must be a known agent from the shared defaults.
+ * An empty map (defaults failed to load — already warned on stderr) falls back
+ * to the shell check alone rather than refusing every send.
+ */
+export function isAgentSendTarget(cli: string, known: Record<string, unknown>): boolean {
+  if (NON_AGENT_CLIS.has(cli)) return false;
+  if (Object.keys(known).length === 0) return true;
+  return Object.hasOwn(known, cli);
+}
+
 let _cliDefaults: Promise<Record<string, AgentCliConfig>> | null = null;
 export function cliDefaults(): Promise<Record<string, AgentCliConfig>> {
   return (_cliDefaults ??= loadSharedCliDefaults().catch((err) => {
@@ -6108,6 +6123,12 @@ async function cmdSend(rest: string[]): Promise<number> {
       description:
         "Fire-and-forget: skip the paste-settle wait and submit confirmation, don't retry a swallowed Enter (also: AGENT_YES_SEND_NO_WAIT=1)",
     })
+    .option("raw-keys", {
+      type: "boolean",
+      default: false,
+      description:
+        "Allow sending to a target that is not an AI agent (a bare shell such as bash/cmd/powershell, or an unknown CLI): the text is typed into it as keystrokes",
+    })
     .option("raw", {
       type: "boolean",
       default: false,
@@ -6184,10 +6205,22 @@ async function cmdSend(rest: string[]): Promise<number> {
   // unintended session in another tree (resolveOne returns a lone fuzzy match
   // with no prompt). Echo exactly where it resolved to stderr BEFORE injecting,
   // so the sender can catch a wrong target instead of only finding out when the
-  // reply never comes. Numeric identity sends stay quiet.
-  if (!/^\d+$/.test(keyword)) {
-    process.stderr.write(
-      `ay send → pid ${record.pid} ${record.cli} @ ${shortenPath(record.cwd)}\n`,
+  // reply never comes.
+  //
+  // Always printed now, numeric pids included: a pid is an exact identity but
+  // says nothing about WHAT it is, and the CLI is the one fact that tells a
+  // sender it is about to type into a shell or a TUI rather than an agent.
+  process.stderr.write(`ay send → pid ${record.pid} ${record.cli} @ ${shortenPath(record.cwd)}\n`);
+
+  // Non-agent guard: `ay send` TYPES the body into the target. An agent reads
+  // that as a prompt; a bare shell or any other TUI running under agent-yes
+  // reads it as keystrokes — each letter can be a hotkey (a menu toggle, a
+  // confirm, a live/dry-run switch). Refuse unless the caller says so.
+  if (!argv["raw-keys"] && !isAgentSendTarget(record.cli, await cliDefaults())) {
+    throw new Error(
+      `ay send: refusing — pid ${record.pid} runs ${record.cli}, which is not an AI agent, so the message ` +
+        `would be typed into it as raw keystrokes (each letter can trigger a hotkey). ` +
+        `If you really mean to type into it, pass --raw-keys.`,
     );
   }
 
