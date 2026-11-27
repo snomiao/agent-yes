@@ -60,7 +60,12 @@ fn ay_on_path(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
 /// The grandchild reports its pid back over a pipe (the intermediate's pid is
 /// useless — it is gone by the time we return), and the intermediate itself is
 /// `wait()`ed synchronously. Windows has no such zombie problem: plain spawn.
-fn spawn_detached(bin: &std::path::Path, args: &[String], cwd: &str) -> std::io::Result<u32> {
+fn spawn_detached(
+    bin: &std::path::Path,
+    args: &[String],
+    cwd: &str,
+    agent_id: Option<&str>,
+) -> std::io::Result<u32> {
     let mut cmd = std::process::Command::new(bin);
     cmd.args(args)
         .current_dir(cwd)
@@ -77,6 +82,9 @@ fn spawn_detached(bin: &std::path::Path, args: &[String], cwd: &str) -> std::io:
         for (k, v) in env {
             cmd.env(k, v);
         }
+    }
+    if let Some(id) = agent_id {
+        cmd.env("AGENT_YES_AGENT_ID", id);
     }
     #[cfg(unix)]
     {
@@ -201,8 +209,14 @@ mod spawn_detached_tests {
         // report it (no portable shell or perl equivalent exists).
         let pid = spawn_detached(
             &sh,
-            &["-c".into(), format!("touch {} && sleep 5", ready.display())],
+            &[
+                "-c".into(),
+                r#"test "$AGENT_YES_AGENT_ID" = aaaa1111aaaa && touch "$1" && sleep 5"#.into(),
+                "sh".into(),
+                ready.to_string_lossy().into_owned(),
+            ],
             dir.path().to_str().unwrap(),
+            Some("aaaa1111aaaa"),
         )
         .expect("spawn_detached succeeds");
         assert!(pid > 0, "spawn_detached returned a pid");
@@ -340,7 +354,7 @@ pub fn restart(body: &str) -> super::api::ApiResponse {
     if b.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false) {
         args.push("--fresh".into());
     }
-    match spawn_detached(&bin, &args, &rec.cwd) {
+    match spawn_detached(&bin, &args, &rec.cwd, None) {
         Ok(_) => ok_json(json!({ "ok": true, "pid": rec.pid })),
         Err(e) => bad(500, format!("failed to launch restart: {e}")),
     }
@@ -531,9 +545,11 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
         args.push("--".into());
         args.push(prompt);
     }
-    match spawn_detached(&bin, &args, &cwd) {
+    let agent_id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+    match spawn_detached(&bin, &args, &cwd, Some(&agent_id)) {
         Ok(pid) => {
-            let mut res = json!({ "ok": true, "pid": pid, "cli": cli, "cwd": cwd });
+            let mut res =
+                json!({ "ok": true, "pid": pid, "agentId": agent_id, "cli": cli, "cwd": cwd });
             if let Some(p) = provisioned {
                 res["provisioned"] =
                     json!({ "action": p.action, "folder": p.folder.to_string_lossy() });

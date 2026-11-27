@@ -1,0 +1,47 @@
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { expect, it } from "vitest";
+import { reconcile, readState, saveState, withStateLock, type FleetRecord } from "./fleetState.ts";
+const base: FleetRecord = {
+  role: "worker",
+  cli: "codex",
+  host: "host-b",
+  cwd: "/repo/alpha",
+  agentId: "agt_aaaa1111",
+  pid: 1111,
+  mode: "resident",
+  startedAt: 1000,
+};
+it("rebinds stable IDs to registered PIDs and rejects a recycled PID", () => {
+  const live = { cli: "codex", cwd: "/repo/alpha", agent_id: "agt_aaaa1111", pid: 2222 };
+  expect(reconcile(base, [live])).toMatchObject({ status: "live", row: { pid: 2222 } });
+  expect(reconcile(base, [{ ...live, agent_id: "agt_bbbb2222", pid: 1111 }]).status).toBe(
+    "offline",
+  );
+  expect(reconcile({ ...base, starting: true }, [], 1001).status).toBe("starting");
+  expect(
+    reconcile({ ...base, starting: true, pid: undefined, agentId: undefined }, []).status,
+  ).toBe("unknown");
+});
+it("serializes concurrent state changes and fails on corrupt state", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "fleet-state-"));
+  const file = path.join(dir, "fleets", "alpha.json");
+  try {
+    await Promise.all(
+      ["lead", "worker"].map((role) =>
+        withStateLock(file, async () => {
+          const state = await readState(file);
+          state.set(role, { ...base, role });
+          await saveState(file, state);
+        }),
+      ),
+    );
+    expect([...(await readState(file)).keys()].sort()).toEqual(["lead", "worker"]);
+    if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
+    await writeFile(file, "{");
+    await expect(readState(file)).rejects.toThrow();
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
