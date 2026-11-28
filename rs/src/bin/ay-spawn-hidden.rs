@@ -34,7 +34,59 @@
 //!   * It forwards the manager's inherited **stdio handles** (oxmgr redirects
 //!     these to its per-process log files) to the child, so logging is unchanged.
 //!
-//! Usage: `ay-spawn-hidden <program> [args...]`
+//! The job also carries `JOB_OBJECT_LIMIT_BREAKAWAY_OK`. That changes nothing
+//! for the managed child or anything it spawns normally: they stay in the job
+//! and die with it. It only lets a process that *asks* for it
+//! (`CREATE_BREAKAWAY_FROM_JOB`) leave, which is what agent mode below needs.
+//!
+//! ## Agent mode (`--detach`)
+//!
+//! A serve daemon is itself a managed process, and it starts agents that must
+//! outlive it — a daemon restart or upgrade must not take the agents with it.
+//! On unix the daemon double-forks and `setsid`s each agent. Windows has two
+//! separate ways to kill an agent along with its daemon, and agent mode leaves
+//! both:
+//!
+//!   * **The daemon's jobs.** Every process the daemon starts inherits the
+//!     daemon's Job Objects, and the launcher that runs the daemon closes its
+//!     kill-on-close job when the daemon exits. The agent is created with
+//!     `CREATE_BREAKAWAY_FROM_JOB`. Per the nested-job rules, it leaves the
+//!     immediate job and then each parent job in turn, and stops at the first
+//!     job that does not permit breakaway. If the immediate job does not permit
+//!     it (a launcher or manager that predates this flag), the agent stays in
+//!     the jobs, as before: the spawn never fails over this. The docs say
+//!     `CreateProcess` fails with `ERROR_ACCESS_DENIED` then, which is retried
+//!     without the flag. In practice, with the extended startup info used here,
+//!     it can also just start the agent inside the job. Either way the launcher
+//!     checks whether the agent landed in its own immediate job. If it did, the
+//!     pid line reads `<pid> in-job`, so the caller can warn that this agent
+//!     will still die with the daemon.
+//!   * **The parent-pid tree.** oxmgr stops a process with `taskkill /PID <pid> /T`,
+//!     which walks parent pids, not jobs. This launcher therefore does not wait.
+//!     It prints the agent's pid on stdout and exits, so the agent's parent pid
+//!     names a process that is gone and the tree walk never reaches the agent.
+//!     This is the Windows counterpart of the double fork.
+//!
+//! The agent gets its own window-less console (`CREATE_NO_WINDOW`), so a daemon
+//! console closing doesn't signal it. It inherits only its three stdio handles
+//! (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), so a listening socket or pipe the
+//! daemon left inheritable can't outlive the daemon inside the agent. stdin and
+//! stderr are forwarded; stdout is `NUL`, because stdout carries the pid back
+//! to the caller.
+//!
+//! `--wait-ms=<ms>` keeps the launcher for up to `<ms>` after the start. If the
+//! agent exits within that window, the launcher exits with the agent's code, so
+//! a caller can still notice a command that failed at once. Otherwise it exits
+//! 0 and the agent is on its own.
+//!
+//! A launcher that predates agent mode treats `--detach` as the program name,
+//! fails to start it, and exits 3 without printing a pid. Callers rely on that
+//! to fall back to the old invocation.
+//!
+//! Usage:
+//!
+//!   * `ay-spawn-hidden <program> [args...]`: a managed process (above).
+//!   * `ay-spawn-hidden --detach [--wait-ms=<ms>] <program> [args...]`: an agent.
 
 // GUI subsystem on Windows → no console is ever allocated for this process.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -55,21 +107,30 @@ fn main() {
 
 #[cfg(windows)]
 mod windows_impl {
+    use std::io::Write;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
     use std::ptr;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, WAIT_FAILED};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, SetHandleInformation, BOOL, ERROR_ACCESS_DENIED,
+        ERROR_MORE_DATA, HANDLE, HANDLE_FLAG_INHERIT, WAIT_FAILED, WAIT_OBJECT_0,
+    };
     use windows_sys::Win32::System::Console::{
         GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
     };
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectBasicProcessIdList,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateProcessW, GetExitCodeProcess, ResumeThread, WaitForSingleObject, CREATE_NO_WINDOW,
-        CREATE_SUSPENDED, INFINITE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
+        CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
+        InitializeProcThreadAttributeList, ResumeThread, UpdateProcThreadAttribute,
+        WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+        EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+        PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
     };
 
     /// Build a UTF-16, NUL-terminated buffer for the Win32 `*W` APIs.
@@ -135,35 +196,89 @@ mod windows_impl {
         !h.is_null() && h as isize != -1
     }
 
-    pub fn run() -> i32 {
-        // args[0] = this exe; args[1] = program; args[2..] = its arguments.
-        let args: Vec<String> = std::env::args().collect();
-        if args.len() < 2 {
-            eprintln!("usage: ay-spawn-hidden <program> [args...]");
-            return 2;
-        }
+    /// How the launcher was asked to run its program.
+    #[derive(Debug, PartialEq)]
+    enum Mode {
+        /// A process manager's service: mirror its lifetime (the default).
+        Managed,
+        /// An agent: leave the caller's jobs and process tree. `wait_ms` is the
+        /// optional window in which an early exit code is still reported.
+        Detach { wait_ms: u32 },
+    }
 
-        // Normalize the program token's slashes (CreateProcessW dislikes '/'),
-        // then build a properly-quoted command line. lpApplicationName stays NULL
-        // so a bare program name (e.g. `bash`) is still resolved via PATH.
-        let program = args[1].replace('/', "\\");
+    /// Split `args` (without argv[0]) into the mode and the program's argv.
+    ///
+    /// Launcher flags are only recognised in front of the program, and only in
+    /// agent mode. A managed command line always starts with the program, so
+    /// nothing a process manager passes changes meaning.
+    fn parse_args(args: &[String]) -> Result<(Mode, &[String]), String> {
+        let mut rest = args;
+        let mut mode = Mode::Managed;
+        if rest.first().map(String::as_str) == Some("--detach") {
+            rest = &rest[1..];
+            let mut wait_ms = 0;
+            if let Some(v) = rest.first().and_then(|a| a.strip_prefix("--wait-ms=")) {
+                wait_ms = v
+                    .parse()
+                    .map_err(|_| format!("invalid --wait-ms value: {v}"))?;
+                rest = &rest[1..];
+            }
+            mode = Mode::Detach { wait_ms };
+        }
+        if rest.is_empty() {
+            return Err(
+                "usage: ay-spawn-hidden [--detach [--wait-ms=<ms>]] <program> [args...]".into(),
+            );
+        }
+        Ok((mode, rest))
+    }
+
+    /// Normalize the program token's slashes (CreateProcessW dislikes '/'),
+    /// then build a properly-quoted command line. lpApplicationName stays NULL
+    /// so a bare program name (e.g. `bash`) is still resolved via PATH.
+    fn command_line(argv: &[String]) -> String {
+        let program = argv[0].replace('/', "\\");
         let mut cmdline = argv_quote(&program, true);
-        for a in &args[2..] {
+        for a in &argv[1..] {
             cmdline.push(' ');
             cmdline.push_str(&argv_quote(a, false));
         }
-        let mut cmdline_w = to_wide(&cmdline);
+        cmdline
+    }
+
+    pub fn run() -> i32 {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let (mode, argv) = match parse_args(&args) {
+            Ok(v) => v,
+            Err(msg) => {
+                eprintln!("{msg}");
+                return 2;
+            }
+        };
+        let cmdline = command_line(argv);
+        match mode {
+            Mode::Managed => run_managed(&cmdline),
+            Mode::Detach { wait_ms } => run_detached(&cmdline, wait_ms),
+        }
+    }
+
+    fn run_managed(cmdline: &str) -> i32 {
+        let mut cmdline_w = to_wide(cmdline);
 
         unsafe {
             // 1) Job object with kill-on-close: tearing down the launcher (even via
             //    TerminateProcess from the manager) takes the child with it.
+            //    BREAKAWAY_OK lets only a process created with
+            //    CREATE_BREAKAWAY_FROM_JOB (an agent, see `run_detached`) leave;
+            //    everything else the child starts stays in the job.
             let job = CreateJobObjectW(ptr::null(), ptr::null());
             if job.is_null() {
                 eprintln!("CreateJobObjectW failed: {}", GetLastError());
                 return 3;
             }
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
             if SetInformationJobObject(
                 job,
                 JobObjectExtendedLimitInformation,
@@ -241,6 +356,219 @@ mod windows_impl {
                 return 3;
             }
             code as i32
+        }
+    }
+
+    /// `h` made inheritable, or `fallback` when `h` isn't a usable handle.
+    fn inheritable_or(h: HANDLE, fallback: HANDLE) -> HANDLE {
+        if handle_usable(h)
+            && unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } != 0
+        {
+            h
+        } else {
+            fallback
+        }
+    }
+
+    /// Whether `pid` is in this process's immediate Job Object, which means
+    /// the breakaway didn't happen. A breakaway that got only partway up a
+    /// nested chain can't be seen from here.
+    fn in_own_job(pid: u32) -> bool {
+        unsafe {
+            let mut in_any: BOOL = 0;
+            if IsProcessInJob(GetCurrentProcess(), ptr::null_mut(), &mut in_any) == 0 || in_any == 0
+            {
+                return false;
+            }
+            let mut cap = 256usize;
+            loop {
+                // The list header (two u32s) fills the first usize on 64-bit
+                // and the first two on 32-bit; one spare slot covers either.
+                let mut buf = vec![0usize; cap + 2];
+                let ok = QueryInformationJobObject(
+                    ptr::null_mut(),
+                    JobObjectBasicProcessIdList,
+                    buf.as_mut_ptr() as *mut _,
+                    (buf.len() * std::mem::size_of::<usize>()) as u32,
+                    ptr::null_mut(),
+                );
+                let list = &*(buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST);
+                let short = list.NumberOfProcessIdsInList < list.NumberOfAssignedProcesses;
+                if (ok == 0 && GetLastError() == ERROR_MORE_DATA) || (ok != 0 && short) {
+                    if cap >= 1 << 16 {
+                        return false;
+                    }
+                    cap *= 4;
+                    continue;
+                }
+                if ok == 0 {
+                    return false;
+                }
+                let ids = std::slice::from_raw_parts(
+                    list.ProcessIdList.as_ptr(),
+                    list.NumberOfProcessIdsInList as usize,
+                );
+                return ids.contains(&(pid as usize));
+            }
+        }
+    }
+
+    /// Start an agent outside the caller's jobs and process tree. See the
+    /// module docs ("Agent mode") for why each step is there.
+    fn run_detached(cmdline: &str, wait_ms: u32) -> i32 {
+        // stdout carries the pid back, so the agent's stdout is NUL. stdin and
+        // stderr are forwarded when the caller set them up, else NUL too.
+        let nul = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("NUL")
+        {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("cannot open NUL: {e}");
+                return 3;
+            }
+        };
+        let h_nul = nul.as_raw_handle() as HANDLE;
+
+        unsafe {
+            if SetHandleInformation(h_nul, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == 0 {
+                eprintln!("SetHandleInformation(NUL) failed: {}", GetLastError());
+                return 3;
+            }
+            let h_in = inheritable_or(GetStdHandle(STD_INPUT_HANDLE), h_nul);
+            let h_err = inheritable_or(GetStdHandle(STD_ERROR_HANDLE), h_nul);
+
+            // Inherit exactly these handles. The list must not repeat a handle.
+            let mut handles: Vec<HANDLE> = Vec::with_capacity(3);
+            for h in [h_in, h_nul, h_err] {
+                if !handles.contains(&h) {
+                    handles.push(h);
+                }
+            }
+            let mut size = 0usize;
+            InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut size);
+            let mut attr_buf = vec![0u8; size];
+            let attrs = attr_buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+            if InitializeProcThreadAttributeList(attrs, 1, 0, &mut size) == 0 {
+                eprintln!(
+                    "InitializeProcThreadAttributeList failed: {}",
+                    GetLastError()
+                );
+                return 3;
+            }
+            if UpdateProcThreadAttribute(
+                attrs,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                handles.as_ptr() as *const _,
+                handles.len() * std::mem::size_of::<HANDLE>(),
+                ptr::null_mut(),
+                ptr::null(),
+            ) == 0
+            {
+                eprintln!("UpdateProcThreadAttribute failed: {}", GetLastError());
+                DeleteProcThreadAttributeList(attrs);
+                return 3;
+            }
+
+            let mut si: STARTUPINFOEXW = std::mem::zeroed();
+            si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            si.StartupInfo.hStdInput = h_in;
+            si.StartupInfo.hStdOutput = h_nul;
+            si.StartupInfo.hStdError = h_err;
+            si.lpAttributeList = attrs;
+
+            let base = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            let spawn = |flags, pi: &mut PROCESS_INFORMATION| {
+                // CreateProcessW may write to the command-line buffer, so each
+                // attempt gets a fresh copy.
+                let mut cmdline_w = to_wide(cmdline);
+                CreateProcessW(
+                    ptr::null(),
+                    cmdline_w.as_mut_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    /* bInheritHandles: only the list above */ 1,
+                    flags,
+                    ptr::null(),
+                    ptr::null(),
+                    &si.StartupInfo,
+                    pi,
+                )
+            };
+            let mut ok = spawn(base | CREATE_BREAKAWAY_FROM_JOB, &mut pi);
+            let mut in_job = false;
+            if ok == 0 && GetLastError() == ERROR_ACCESS_DENIED {
+                // The immediate job forbids breakaway (a launcher or manager
+                // that predates BREAKAWAY_OK). Start the agent inside it, as
+                // before, rather than failing the spawn.
+                ok = spawn(base, &mut pi);
+                in_job = true;
+            }
+            let err = GetLastError();
+            DeleteProcThreadAttributeList(attrs);
+            if ok == 0 {
+                eprintln!("CreateProcessW failed ({err}): {cmdline}");
+                return 3;
+            }
+            CloseHandle(pi.hThread);
+            let in_job = in_job || in_own_job(pi.dwProcessId);
+
+            // Report the agent's pid. Write errors are ignored: the caller may
+            // not read it, and the agent is already running either way.
+            let mut out = std::io::stdout();
+            let _ = writeln!(
+                out,
+                "{}{}",
+                pi.dwProcessId,
+                if in_job { " in-job" } else { "" }
+            );
+            let _ = out.flush();
+
+            let mut code = 0u32;
+            if wait_ms > 0 && WaitForSingleObject(pi.hProcess, wait_ms) == WAIT_OBJECT_0 {
+                GetExitCodeProcess(pi.hProcess, &mut code);
+            }
+            CloseHandle(pi.hProcess);
+            code as i32
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn strings(v: &[&str]) -> Vec<String> {
+            v.iter().map(|s| s.to_string()).collect()
+        }
+
+        #[test]
+        fn a_managed_command_line_keeps_its_meaning() {
+            let args = strings(&["C:\\bin\\ay.exe", "serve", "--detach"]);
+            let (mode, argv) = parse_args(&args).unwrap();
+            assert_eq!(mode, Mode::Managed);
+            assert_eq!(argv, &args[..]);
+        }
+
+        #[test]
+        fn detach_flags_come_before_the_program() {
+            let args = strings(&["--detach", "--wait-ms=5000", "ay.exe", "--wait-ms=1"]);
+            let (mode, argv) = parse_args(&args).unwrap();
+            assert_eq!(mode, Mode::Detach { wait_ms: 5000 });
+            assert_eq!(argv, &args[2..]);
+
+            let args = strings(&["--detach", "ay.exe"]);
+            assert_eq!(parse_args(&args).unwrap().0, Mode::Detach { wait_ms: 0 });
+        }
+
+        #[test]
+        fn detach_without_a_program_is_a_usage_error() {
+            assert!(parse_args(&strings(&["--detach"])).is_err());
+            assert!(parse_args(&strings(&["--detach", "--wait-ms=x", "ay.exe"])).is_err());
+            assert!(parse_args(&[]).is_err());
         }
     }
 }

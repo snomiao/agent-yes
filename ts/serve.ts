@@ -10,7 +10,7 @@ import {
   unlink,
   writeFile,
 } from "fs/promises";
-import { existsSync, realpathSync, renameSync, watch, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, renameSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes, timingSafeEqual } from "crypto";
@@ -71,6 +71,7 @@ import { type MailParty, recordInbox } from "./messageLog.ts";
 import { updateGlobalPidStatus } from "./globalPidIndex.ts";
 import { spawnRejectionReason } from "./spawnGate.ts";
 import { findSpawnHiddenLauncher } from "./rustBinary.ts";
+import { spawnHiddenDetached } from "./spawnHiddenDetached.ts";
 import { launchTray } from "./trayApp.ts";
 import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
 import { getInstalledPackage } from "./versionChecker.ts";
@@ -4560,16 +4561,19 @@ export async function cmdServe(rest: string[]): Promise<number> {
           process.platform === "win32" && ayBin.toLowerCase().endsWith(".exe")
             ? [ayBin]
             : [process.execPath, ayBin];
-        // On Windows, interpose the window-less launcher so this detached spawn
-        // doesn't flash a console window that steals focus. Same shim the daemon
-        // install uses; undefined off Windows / when not installed → raw command.
+        // On Windows, run it through the window-less launcher's agent mode: no
+        // console window that steals focus, and the restart (and the agent it
+        // relaunches) outlives this daemon — see spawnHiddenDetached.ts.
+        // undefined off Windows / when not installed → raw command.
         const spawnHidden = findSpawnHiddenLauncher();
         const restartArgv = [...ayCmd, ...args];
-        const child = Bun.spawn(spawnHidden ? [spawnHidden, ...restartArgv] : restartArgv, {
-          cwd: record.cwd,
-          detached: true,
-          stdio: ["ignore", "ignore", "ignore"],
-        });
+        const child = spawnHidden
+          ? await spawnHiddenDetached(spawnHidden, restartArgv, { cwd: record.cwd })
+          : Bun.spawn(restartArgv, {
+              cwd: record.cwd,
+              detached: true,
+              stdio: ["ignore", "ignore", "ignore"],
+            });
         child.unref();
         return Response.json({ ok: true, pid: record.pid });
       } catch (e) {
@@ -5147,13 +5151,15 @@ export async function cmdServe(rest: string[]): Promise<number> {
       // subagents don't inherit and collide. The caller can then address the agent
       // immediately: `ay <verb> <remote>:<agentId>`.
       const agentId = randomBytes(6).toString("hex");
-      // On Windows, interpose the window-less launcher (GUI-subsystem shim) so the
-      // detached agent spawn below doesn't flash a console window that grabs focus
-      // — the exact annoyance when spawning an agent from the web console. Mirrors
-      // the daemon-install path; undefined off Windows / when the launcher isn't
-      // installed → fall back to the raw argv. NOTE: when interposed, `child.pid`
-      // is the launcher's pid (a faithful shim that lives exactly as long as the
-      // agent); `agentId` remains the stable handle the console addresses by.
+      // On Windows, start the agent through the window-less launcher's agent mode
+      // (`ay-spawn-hidden --detach`): no console window that grabs focus — the
+      // exact annoyance when spawning an agent from the web console — and the
+      // agent leaves this daemon's Job Objects and process tree, so a daemon
+      // restart or `oxmgr stop` doesn't kill it (see spawnHiddenDetached.ts).
+      // undefined off Windows / when the launcher isn't installed → fall back to
+      // the raw argv. `child.pid` is the agent's pid, or the launcher's pid when an
+      // old launcher forced the fallback; `agentId` remains the stable handle the
+      // console addresses by.
       const spawnHidden = findSpawnHiddenLauncher();
       // Detach the agent into its OWN session (setsid). When `ay serve` runs WITH a
       // controlling terminal (started in a shell rather than as a headless daemon),
@@ -5182,26 +5188,44 @@ export async function cmdServe(rest: string[]): Promise<number> {
           // File-backed stderr never blocks the child (a pipe we stop draining
           // after exec would), and bounds our read to the first few KB.
           const hookArgv = [shell, "-c", script, "ay-spawn", ...agentArgv];
-          const child = Bun.spawn(spawnHidden ? [spawnHidden, ...hookArgv] : hookArgv, {
-            cwd,
-            detached: true,
-            env: {
-              ...agentEnv,
-              AGENT_YES_CWD: cwd,
-              AGENT_YES_CLI: cli,
-              AGENT_YES_AGENT_ID: agentId,
-            },
-            stdin: "ignore",
-            stdout: "ignore",
-            stderr: Bun.file(errPath),
-          });
-          // Handshake: surface an EARLY hook/provision failure synchronously. If
-          // the child exits non-zero within the window, the hook failed before the
+          const hookEnv = {
+            ...agentEnv,
+            AGENT_YES_CWD: cwd,
+            AGENT_YES_CLI: cli,
+            AGENT_YES_AGENT_ID: agentId,
+          };
+          // Handshake window: surface an EARLY hook/provision failure synchronously.
+          // If the child exits non-zero within the window, the hook failed before the
           // agent settled — return the captured stderr. If it's still alive after
           // the window, `exec` succeeded (or the agent is running) → detach and
           // report success. We can't always attribute a failure to the hook vs the
           // agent, so we just surface the captured output.
           const windowMs = Number(process.env.AGENT_YES_SPAWN_HOOK_TIMEOUT_MS) || 5000;
+          // Through the launcher, `--wait-ms` keeps it up for the same window so an
+          // early exit code still reaches `child.exited`. Bun writes a file target
+          // without truncating it, so clear what a fallback attempt left behind.
+          const child = spawnHidden
+            ? await spawnHiddenDetached(spawnHidden, hookArgv, {
+                cwd,
+                env: hookEnv,
+                waitMs: windowMs,
+                stderr: () => {
+                  try {
+                    unlinkSync(errPath);
+                  } catch {
+                    /* nothing to clear */
+                  }
+                  return Bun.file(errPath);
+                },
+              })
+            : Bun.spawn(hookArgv, {
+                cwd,
+                detached: true,
+                env: hookEnv,
+                stdin: "ignore",
+                stdout: "ignore",
+                stderr: Bun.file(errPath),
+              });
           const exitCode = await Promise.race([
             child.exited,
             new Promise<null>((r) => setTimeout(() => r(null), windowMs)),
@@ -5234,14 +5258,17 @@ export async function cmdServe(rest: string[]): Promise<number> {
             ...(provisioned ? { provisioned } : {}),
           });
         }
-        const child = Bun.spawn(spawnHidden ? [spawnHidden, ...agentArgv] : agentArgv, {
-          cwd,
-          detached: true,
-          env: { ...agentEnv, AGENT_YES_AGENT_ID: agentId },
-          stdin: "ignore",
-          stdout: "ignore",
-          stderr: "ignore",
-        });
+        const env = { ...agentEnv, AGENT_YES_AGENT_ID: agentId };
+        const child = spawnHidden
+          ? await spawnHiddenDetached(spawnHidden, agentArgv, { cwd, env })
+          : Bun.spawn(agentArgv, {
+              cwd,
+              detached: true,
+              env,
+              stdin: "ignore",
+              stdout: "ignore",
+              stderr: "ignore",
+            });
         child.unref();
         return Response.json({
           ok: true,
