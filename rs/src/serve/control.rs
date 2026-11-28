@@ -393,14 +393,16 @@ mod spawn_detached_windows_tests {
         ["-n", "30", "127.0.0.1"].map(String::from).to_vec()
     }
 
-    /// The launcher cargo builds next to this test binary's `deps` dir.
+    /// The launcher cargo built into this profile's output dir, which is an
+    /// ancestor of this test binary (`<profile>/deps/…`, or
+    /// `<profile>/build/<pkg>/<hash>/out/…` with newer cargo layouts).
     fn built_launcher() -> PathBuf {
         let exe = std::env::current_exe().unwrap();
-        exe.parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("ay-spawn-hidden.exe")
+        exe.ancestors()
+            .skip(1)
+            .map(|d| d.join("ay-spawn-hidden.exe"))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| exe.with_file_name("ay-spawn-hidden.exe"))
     }
 
     /// Kills the agent on drop, so a failed assertion doesn't leave it running.
