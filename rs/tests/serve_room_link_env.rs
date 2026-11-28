@@ -1,6 +1,8 @@
 //! A daemon gets its room link from AY_WEBRTC_URL next to a bare `--webrtc`,
 //! because a command line is public (`ps`). ayrs must host that room, and
-//! must not pass the variable on to anything it spawns.
+//! must not pass the variable on to anything it spawns. Nor the AGENT_YES_PID
+//! of the agent whose shell started it: spawned agents would be recorded as
+//! that agent's children and told to report to it.
 #![cfg(unix)]
 
 use std::fs;
@@ -41,6 +43,8 @@ fn bare_webrtc_hosts_the_env_room_and_children_never_inherit_it() {
             .env("SHELL", &shell)
             .env("AY_TEST_ENV_DUMP", &dump)
             .env("AY_WEBRTC_URL", &room)
+            // As if started from inside an agent's shell.
+            .env("AGENT_YES_PID", "1111")
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -83,4 +87,10 @@ fn bare_webrtc_hosts_the_env_room_and_children_never_inherit_it() {
         "child inherited the room link"
     );
     assert!(!env.contains(&secret), "child env holds the room secret");
+    // The login-shell env is overlaid on every spawned agent (serve/control.rs),
+    // so this is what an agent spawned through the daemon would see.
+    assert!(
+        !env.lines().any(|l| l.starts_with("AGENT_YES_PID=")),
+        "child inherited the starting agent's AGENT_YES_PID"
+    );
 }
