@@ -6,6 +6,8 @@ import YAML from "yaml";
 import {
   hostLabel,
   loadFleet,
+  localFleetCwd,
+  validateFleetHosts,
   resolveFleetCwd,
   resolveFleetPath,
   sharedCwdGroups,
@@ -33,6 +35,8 @@ const help = `Usage: ay fleet <command> [file] [-f <file|->]
   plan [file] [--json]
   up [file] [--role <role>] [--dry-run] [--json]
   spawn <role> [file] [--task <text>] [--host <host>] [--cwd <dir>] [--from <source>] [--dry-run] [--json]
+  forget <role> [file] [--json] | forget --all-unknown [file] [--json]
+  adopt <role> <id-or-pid> [file] [--host <host>] [--json]
   ps [file] [--json]
   send <role[,role...]> <message> [file] [--only] [--dry-run] [--json]
   send --all|--cwd <dir> <message> [file] [--dry-run] [--json]
@@ -104,6 +108,7 @@ const options = {
   from: { type: "string" },
   only: { type: "boolean" },
   all: { type: "boolean" },
+  "all-unknown": { type: "boolean" },
   force: { type: "boolean" },
   preset: { type: "string" },
 } as const;
@@ -112,6 +117,8 @@ const allowed: Record<string, string[]> = {
   validate: ["json"],
   plan: ["json"],
   ps: ["json"],
+  forget: ["all-unknown", "json"],
+  adopt: ["host", "json"],
   up: ["role", "dry-run", "json"],
   spawn: ["host", "cwd", "from", "task", "dry-run", "json"],
   send: ["all", "only", "cwd", "dry-run", "json"],
@@ -131,9 +138,15 @@ function parseCommand(argv: string[]) {
     if (key !== "file" && !allowed[command]!.includes(key))
       throw new Error(`Unknown option for ${command}: --${key}`);
   let target: string | undefined, message: string | undefined;
-  if (command === "spawn") {
+  if (
+    command === "spawn" ||
+    command === "adopt" ||
+    (command === "forget" && !values["all-unknown"])
+  ) {
     target = args.shift();
-    if (!target) throw new Error("spawn requires a role");
+    if (!target) throw new Error(command + " requires a role");
+    if (command === "adopt" && !(message = args.shift()))
+      throw new Error("adopt requires an agent ID or PID");
   } else if (command === "send") {
     if (values.all && values.cwd) throw new Error("Choose --all or --cwd");
     const selector = tokens.find(
@@ -158,7 +171,13 @@ function parseCommand(argv: string[]) {
   return { command, values, target, message, file: values.file ?? args[0] };
 }
 type Command = NonNullable<ReturnType<typeof parseCommand>>;
-type View = { spec: FleetRole; row?: FleetRecord; status: RoleStatus; error?: string };
+type View = {
+  spec: FleetRole;
+  row?: FleetRecord;
+  status: RoleStatus;
+  stream?: boolean;
+  error?: string;
+};
 type ResultRow = {
   role: string;
   cli: string;
@@ -170,19 +189,25 @@ type ResultRow = {
   parents?: string[];
   error?: string;
 };
-// Look up each distinct host once. A failed list keeps its roles unknown,
-// preventing a network failure from being interpreted as permission to spawn.
-async function observe(fleet: Fleet, state: FleetState, runtime: FleetRuntime) {
-  const names = [...fleet.order, ...[...state.keys()].filter((name) => !fleet.roles.has(name))];
+function registryViews(fleet: Fleet, state: FleetState) {
+  const views = new Map<string, View>();
+  const names = new Set([...fleet.order, ...state.keys()]);
+  for (const name of names) {
+    const row = state.get(name);
+    const spec = fleet.roles.get(name) ?? { ...row!, name, routes: [], spawns: [], yes: false };
+    views.set(name, { spec, row, status: row ? "unknown" : "offline" });
+  }
+  return views;
+}
+
+// Look up each distinct host once. A failed listing preserves its reservations.
+async function observe(views: Map<string, View>, runtime: FleetRuntime) {
   const lists = new Map<string | undefined, ReturnType<FleetRuntime["list"]>>();
   const list = (spec?: string) => {
     if (!lists.has(spec)) lists.set(spec, runtime.list(spec));
     return lists.get(spec)!;
   };
-  const views = new Map<string, View>();
-  for (const name of names) {
-    const row = state.get(name);
-    const spec = fleet.roles.get(name) ?? { ...row!, name, routes: [], spawns: [], yes: false };
+  for (const [name, { spec, row }] of views) {
     try {
       const previousHost = row ? row.remoteSpec : spec.remoteSpec;
       const observation = reconcile(row, await list(previousHost));
@@ -193,7 +218,6 @@ async function observe(fleet: Fleet, state: FleetState, runtime: FleetRuntime) {
       views.set(name, { spec, row, status: "unknown", error: (e as Error).message });
     }
   }
-  return views;
 }
 
 function location(view: View) {
@@ -239,13 +263,34 @@ async function execute(
   runtime: FleetRuntime,
   limit: number,
   stateFile: string,
+  locked: boolean,
 ) {
   const { command, values } = cmd;
   const dry = Boolean(values["dry-run"]);
   const state = await readState(stateFile);
-  const views = await observe(fleet, state, runtime);
+  const views = registryViews(fleet, state);
+  if (command !== "adopt" && !(command === "forget" && cmd.target)) await observe(views, runtime);
   const names = [...views.keys()];
-  const groups = sharedCwdGroups([...views].map(([name, v]) => ({ ...location(v), name })));
+  // The registration can reveal the physical path behind a launch directory.
+  // Apply that relationship to offline specs and selectors too. Use the actual
+  // launch location so a placement override cannot join an unrelated group.
+  const liveCwds = new Map<string, string>();
+  for (const [name, view] of views) {
+    const launch = state.get(name);
+    if (view.status === "live" && launch && !launch.remoteSpec && view.row)
+      liveCwds.set(localFleetCwd(launch.cwd), localFleetCwd(view.row.cwd));
+  }
+  const workspace = (cwd: string, remote?: string) => {
+    if (remote) return cwd;
+    const resolved = localFleetCwd(cwd);
+    return liveCwds.get(resolved) ?? resolved;
+  };
+  const groups = sharedCwdGroups(
+    [...views].map(([name, v]) => {
+      const role = location(v);
+      return { ...role, name, cwd: workspace(role.cwd, role.remoteSpec) };
+    }),
+  );
   const result = {
     fleet: fleet.doc.fleet,
     file: fleet.fleetPath,
@@ -262,13 +307,66 @@ async function execute(
       cli: r.cli,
       host: r.host,
       destination: r.remoteSpec ? hostLabel(r.remoteSpec) : "local",
-      cwd: r.cwd,
+      cwd: workspace(r.cwd, r.remoteSpec),
       status,
       parents: [...(fleet.parents.get(name) ?? [])],
       address: id === undefined ? undefined : r.host === "local" ? String(id) : `${r.host}:${id}`,
       error,
     });
   };
+  if (command === "forget") {
+    const targets = cmd.target
+      ? [cmd.target]
+      : [...state.keys()].filter((name) => {
+          const view = views.get(name)!;
+          return view.status === "unknown" && !view.error;
+        });
+    for (const name of targets) {
+      if (!state.delete(name)) throw new Error(`No reservation for ${name}`);
+      add(name, "forgotten");
+    }
+    if (targets.length) await saveState(stateFile, state);
+    return result;
+  }
+  if (command === "adopt") {
+    const name = cmd.target!;
+    const role = fleet.roles.get(name)!;
+    const previous = state.get(name);
+    const destination = (!values.host && previous) || role;
+    const candidates = await runtime.list(destination.remoteSpec, false);
+    const matches = candidates.filter(
+      (a) => a.agent_id === cmd.message || String(a.pid) === cmd.message,
+    );
+    if (matches.length !== 1)
+      throw new Error(`Expected one live agent matching ${cmd.message} on ${destination.host}`);
+    const agent = matches[0]!;
+    if (agent.cli !== role.cli) throw new Error(`Expected ${role.cli}, found ${agent.cli}`);
+    if (!agent.agent_id && agent.started_at === undefined)
+      throw new Error("PID-only adoption requires a registration timestamp");
+    for (const [other, record] of state) {
+      if (
+        other !== name &&
+        record.remoteSpec === destination.remoteSpec &&
+        reconcile(record, [agent]).status === "live"
+      )
+        throw new Error(`Agent already belongs to ${other}`);
+    }
+    const row = {
+      ...newRecord(role),
+      host: destination.host,
+      remoteSpec: destination.remoteSpec,
+      cwd: agent.cwd,
+      pid: agent.pid,
+      agentId: agent.agent_id ?? undefined,
+      startedAt: agent.started_at ?? Date.now(),
+      starting: false,
+    };
+    state.set(name, row);
+    await saveState(stateFile, state);
+    views.set(name, { spec: role, row, status: "live" });
+    add(name, "adopted");
+    return result;
+  }
   const specified = values.all ? undefined : (cmd.target ?? values.role);
   const selected = new Set(specified?.split(",") ?? names);
   for (const n of selected) if (!views.has(n)) throw new Error(`Unknown role: ${n}`);
@@ -276,7 +374,8 @@ async function execute(
     if (values.cwd) {
       for (const name of selected) {
         const role = location(views.get(name)!);
-        if (role.cwd !== resolveFleetCwd(fleet.dir, values.cwd, role.remoteSpec))
+        const cwd = resolveFleetCwd(fleet.dir, values.cwd, role.remoteSpec);
+        if (workspace(role.cwd, role.remoteSpec) !== workspace(cwd, role.remoteSpec))
           selected.delete(name);
       }
     }
@@ -291,8 +390,17 @@ async function execute(
       .filter((v) => v.status === "live")
       .map((v) => v.row!);
     result.message = formatBroadcastMessage(live, cmd.message!, fleet.fleetPath);
-    if (result.message.length > limit)
-      throw new Error(`Broadcast and body exceed the ${limit}-character limit`);
+    const message = result.message;
+    const costs = await Promise.all(
+      live.map((row) =>
+        views.get(row.role)?.stream && !row.remoteSpec ? 0 : runtime.envelopeCost(row, message),
+      ),
+    );
+    const transmitted = message.length + Math.max(0, ...costs);
+    if (transmitted > limit)
+      throw new Error(
+        `Broadcast, body and delivery envelope total ${transmitted} characters, over the ${limit}-character limit`,
+      );
     if (!selected.size) throw new Error("No live recipients match the selector");
   }
   if (
@@ -314,18 +422,29 @@ async function execute(
         );
         continue;
       }
-      if (
-        !dry &&
-        ["up", "spawn", "down"].includes(command) &&
-        v.status === "live" &&
-        state.get(name)?.starting
-      ) {
-        state.set(name, v.row!);
-        await saveState(stateFile, state);
+      const previous = state.get(name);
+      if (!dry && v.status === "live" && previous && v.row) {
+        const learnedIdentity =
+          !previous.agentId && (v.row.agentId || previous.launchAckAt !== undefined);
+        if (locked && (previous.starting || learnedIdentity)) {
+          state.set(name, v.row);
+          await saveState(stateFile, state);
+        } else if (learnedIdentity) {
+          // A read may discover an identity. Commit only that registration, and
+          // only if another manager hasn't already forgotten or replaced it.
+          const observed = v.row;
+          await withStateLock(stateFile, async () => {
+            const current = await readState(stateFile);
+            if (JSON.stringify(current.get(name)) !== JSON.stringify(previous)) return;
+            current.set(name, observed);
+            await saveState(stateFile, current);
+          });
+        }
       }
       if (command === "plan" || command === "ps") {
         let status: string = v.status;
         if (command === "plan" && status === "offline") {
+          if (fleet.roles.has(name)) await runtime.preflight(r);
           status = r.mode === "resident" ? "to-spawn" : "on-demand";
           if (!fleet.roles.has(name)) status = "removed";
         }
@@ -335,8 +454,7 @@ async function execute(
           add(name, v.status, !dry && specified ? "Role is not live" : undefined);
           continue;
         }
-        if (!dry) await runtime.send(v.row!, result.message!);
-        add(name, dry ? "would-send" : "sent");
+        add(name, dry ? "would-send" : ((await runtime.send(v.row!, result.message!)) ?? "sent"));
       } else if (command === "down") {
         if (v.status !== "live") {
           if (!dry && v.status === "offline" && state.delete(name))
@@ -363,12 +481,15 @@ async function execute(
           if (command === "spawn" && values.task) {
             if (v.status !== "live")
               throw new Error("Role is still starting; retry the task after registration");
-            if (!dry) await runtime.send(v.row!, values.task);
-            add(name, dry ? "would-send-task" : "sent-task");
+            add(
+              name,
+              dry ? "would-send-task" : ((await runtime.send(v.row!, values.task)) ?? "sent-task"),
+            );
           } else add(name, v.status === "live" ? "reused" : "starting");
           continue;
         }
         if (dry) {
+          await runtime.preflight(r);
           add(name, "would-spawn");
           continue;
         }
@@ -418,10 +539,12 @@ export async function runFleet(argv: string[], deps: FleetDeps, runtime = fleetR
   }
   const fleet = loadFleet(
     file,
-    command === "spawn"
+    command === "spawn" || command === "adopt"
       ? { name: cmd.target!, host: values.host, cwd: values.cwd, from: values.from }
       : undefined,
   );
+  if (["validate", "plan", "up", "spawn", "adopt"].includes(command))
+    await validateFleetHosts(fleet);
   if (command === "validate") {
     print(
       values.json,
@@ -444,9 +567,12 @@ export async function runFleet(argv: string[], deps: FleetDeps, runtime = fleetR
   const stateFile = statePath(fleet.doc.fleet);
   const saveInput = file === "-" && ["up", "spawn", "send"].includes(command) && !values["dry-run"];
   if (file === "-") fleet.fleetPath = path.resolve(stateFile.replace(/\.json$/, ".yaml"));
+  const locked =
+    saveInput ||
+    (!values["dry-run"] && ["up", "spawn", "down", "adopt", "forget"].includes(command));
   const run = async () => {
     if (saveInput) await writePrivateFile(fleet.fleetPath, YAML.stringify(fleet.doc));
-    const result = await execute(fleet, cmd, runtime, deps.maxBody, stateFile);
+    const result = await execute(fleet, cmd, runtime, deps.maxBody, stateFile, locked);
     print(values.json, result, [
       `Fleet ${fleet.doc.fleet}`,
       ...result.roles.map(
@@ -460,10 +586,10 @@ export async function runFleet(argv: string[], deps: FleetDeps, runtime = fleetR
       ...(values["dry-run"] && result.message ? [result.message] : []),
     ]);
     const nobodyReached =
-      command === "send" && !values["dry-run"] && !result.roles.some((r) => r.status === "sent");
+      command === "send" &&
+      !values["dry-run"] &&
+      !result.roles.some((r) => ["sent", "queued", "unconfirmed"].includes(r.status));
     return nobodyReached || result.roles.some((r) => r.error) ? 1 : 0;
   };
-  return saveInput || (!values["dry-run"] && ["up", "spawn", "down"].includes(command))
-    ? withStateLock(stateFile, run)
-    : run();
+  return locked ? withStateLock(stateFile, run) : run();
 }

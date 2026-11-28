@@ -9,7 +9,7 @@ const recipients = [
 it("puts every identity and coordination instruction before the original text", () => {
   const msg = formatBroadcastMessage(recipients, "Review the change.", file);
   expect(msg).toMatch(/^To: @lead \(claude host-a#agt_aaaa1111\), @worker \(codex host-b#1111\)/);
-  expect(msg).toContain(`Respect default roles. Read ${file} first`);
+  expect(msg).toContain(`Respect default roles. Read ${file} on the managing host`);
   expect(msg).toMatch(/\nReview the change\.$/);
   expect(formatBroadcastMessage(recipients.slice(0, 1), "Review.", file)).toBe("Review.");
 });
@@ -36,4 +36,17 @@ it("briefs roles with topology, dual-track handoffs, peers, and verification", (
   expect(buildRoleBootstrapPrompt(f, f.roles.get("lead")!)).toContain(
     "downstream: ay fleet send worker",
   );
+});
+
+it("gives remote roles the manager file location, peer roster and one route per child", () => {
+  const fleet = parseFleet(
+    "version: 1\nfleet: alpha\nagents:\n  lead: {cli: claude, host: host-b, spawns: [worker], routes: [worker]}\n  worker: {cli: codex}",
+    file,
+  );
+  const prompt = buildRoleBootstrapPrompt(fleet, fleet.roles.get("lead")!);
+  expect(prompt).toContain("Fleet file on the managing host: " + file);
+  expect(prompt).toContain("@worker (codex, local)");
+  expect(prompt).toContain("ay send address in <ay-msg>");
+  expect(prompt).toContain("Coordinate downstream: @worker");
+  expect(prompt).not.toContain("Route: @worker");
 });

@@ -28,7 +28,7 @@ Then: `ay claude` (run an agent with auto-yes) · `ay serve --share` (web consol
 
 `ay` on its own prints the command list — `ay` **is** agent-yes, the fleet manager, so
 starting an agent names a CLI (`ay claude`, `ay codex`, …). `cy` remains the one-word
-shortcut that launches claude with no arguments.
+shortcut that launches claude with no arguments. Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md).
 
 For the local web console, install [Portless](https://portless.sh/) once with `npm install -g portless`, then run `ay serve`. It assigns a free internal port and serves the console at `https://agent-yes.localhost/`. `ay serve --port N` remains available for a fixed-port API listener.
 

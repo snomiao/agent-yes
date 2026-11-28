@@ -50,7 +50,7 @@ agents:
     reports_to: lead
 ```
 
-The example expects a saved WebRTC remote named `team-room` with a member named `host-b`. A host can also reference a saved HTTP or Tailscale remote, or a share link supplied through an environment variable such as `remote: "${FLEET_REMOTE}"`. `local` always means the machine running the fleet manager. Plans and status use the YAML host names. Keep the fleet file available at the absolute path shown in the briefing on participating hosts. Run logical routing commands on the managing machine, which holds the registry and the remote aliases.
+The example expects a saved WebRTC remote named `team-room` with a member named `host-b`. A host can also reference a saved HTTP or Tailscale remote, or a share link supplied through an environment variable such as `remote: "${FLEET_REMOTE}"`. `local` always means the machine running the fleet manager. Plans and status use the YAML host names. The fleet file lives on the managing machine. Remote briefings include a peer roster. Remote roles can reply using the address in an incoming message or a shared channel. Run logical routing commands on the managing machine, which holds the registry and the remote aliases.
 
 Role keys name the recipients used by `routes`, `reports_to`, and `spawns`. Reporting and spawning relationships determine startup and shutdown order. Routes may be bidirectional. A role briefing includes these logical routes, the fleet file path, the role's responsibilities, shared-directory peers, and its optional verification command. Channel declarations describe the team's channels.
 
@@ -69,9 +69,17 @@ ay fleet down
 
 `up` starts resident roles in leadership order and reuses live roles. `up --role` or `spawn` can start an on-demand role. A task given to `spawn` goes into the initial briefing or is delivered to the existing role. Use `--host`, `--cwd`, and `--from` to override placement for a new launch. `down` requests shutdown in reverse order. Use `ps` to confirm exits. `down --force` requests a kill for each selected live role.
 
-A plain workspace uses `cwd`. To provision one, set `from` to a workspace source and optionally `create: true` to create a missing branch. Use `fork: {fromCwd: /repo/alpha, branch: review}` for a clean sibling worktree. With a plain cwd, `worktree: auto` requests a fork on branch `fleet/<fleet>/<role>`. `worktree: shared` uses the selected workspace. Plans label pending provisioning requests by source or fork. Status shows the directory returned by the host. Remote provisioning uses the destination's hooks and admission policy. Local launches accept `model`, `advisor`, and vendor `args`. The remote spawn API accepts the CLI, workspace options, `yes`, and the prompt.
+A plain workspace uses `cwd`. To provision one, set `from` to a workspace source and optionally `create: true` to create a missing branch. Use `fork: {fromCwd: /repo/alpha, branch: review}` for a clean sibling worktree. With a plain cwd, `worktree: auto` requests a fork on branch `fleet/<fleet>/<role>`. `worktree: shared` uses the selected workspace. Plans label pending provisioning requests by source or fork. Status shows the directory returned by the host. Remote provisioning uses the destination's hooks and admission policy. Use `model` to select a model, `advisor` for a Claude advisor, and `effort` for Claude or agy (`low`, `medium`, `high`, or `xhigh`). Arbitrary vendor `args` are local-only. Remote model and advisor names accept 1–80 ASCII letters, digits, or `._:@/-` and must start with a character other than `-`. The manager checks the destination's `/api/spawn-config` before requesting these options. Upgrade a serve that lacks the requested capability or remove the option. A task sent to a busy role can report `queued` or `unconfirmed`.
 
-A remote launch acknowledgment can arrive before the agent registers. Its status is `starting` while registration is pending. An interrupted remote launch with no returned ID is reported as `unknown`. Inspect the host before correcting that role's entry in the private registry. A subsequent `up` preserves the reservation.
+A remote launch acknowledgment can arrive before the agent registers. Its status is `starting` while registration is pending. Older serves may return only a launcher PID. The manager matches it to a live registration by PID (or wrapper PID), CLI, working directory and launch time, then records the registered identity. An interrupted or unverifiable launch remains reserved as `unknown`.
+
+Inspect the host before releasing a reservation, since a subsequent `up` may start a new agent. Use `adopt` to bind a role to an exact live agent ID or PID. The optional host selects where to look. Use `forget` to remove a registry entry while leaving its process running. Bulk removal clears unconfirmed launches and preserves entries whose host listing failed.
+
+```sh
+ay fleet adopt reviewer agt_aaaa1111 fleet.yaml --host host-b --json
+ay fleet forget reviewer fleet.yaml --json
+ay fleet forget --all-unknown fleet.yaml --json
+```
 
 ## Shared workspaces and delivery
 
@@ -87,11 +95,11 @@ By default, sending to the builder also reaches the live lead in the same worksp
 
 ```text
 To: @builder (codex local#agt_aaaa1111), @lead (claude local#agt_bbbb2222)
-Coordinate before acting. Respect default roles. Read /repo/alpha/fleet.yaml first for team consensus.
+Coordinate before acting. Respect default roles. Read /repo/alpha/fleet.yaml on the managing host for team consensus.
 Check the current diff.
 ```
 
-`--only` selects the named recipients without adding their peers. Set `shared_cwd: warn` to display shared groups and send only to explicitly selected roles. Set `shared_cwd: isolated` to reject shared workspaces. A dry run shows the recipients and body without delivering anything. Keep the header, body and agent message envelope within the 1,024-character send limit. For long handoffs, send a file reference accessible to every recipient. Per-role results identify any delivery that needs attention.
+`--only` selects the named recipients without adding their peers. Set `shared_cwd: warn` to display shared groups and send only to explicitly selected roles. Set `shared_cwd: isolated` to reject shared workspaces. A dry run shows the recipients and body without delivering anything. The manager checks the header, body, and largest selected delivery envelope against the 1,024-character limit before sending to any recipient. For long handoffs, send a file reference accessible to every recipient. Per-role results identify any delivery that needs attention.
 
 ## Dual-track handoff
 

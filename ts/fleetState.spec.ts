@@ -45,3 +45,24 @@ it("serializes concurrent state changes and fails on corrupt state", async () =>
     await rm(dir, { force: true, recursive: true });
   }
 });
+
+it("requires matching launch time, cwd, CLI and pid before claiming a legacy launch", () => {
+  const row = {
+    ...base,
+    agentId: undefined,
+    starting: true,
+    startedAt: 10_000,
+    launchAckAt: 11_000,
+    remoteSpec: "host-b",
+  };
+  const live = { pid: 1111, cli: "codex", cwd: "/repo/alpha", started_at: 10_500 };
+  expect(reconcile(row, [live]).status).toBe("live");
+  for (const changed of [
+    { started_at: 1000 },
+    { started_at: 99_000 },
+    { cwd: "/repo/beta" },
+    { cli: "claude" },
+    { pid: 2222 },
+  ])
+    expect(reconcile(row, [{ ...live, ...changed }]).status).toBe("unknown");
+});

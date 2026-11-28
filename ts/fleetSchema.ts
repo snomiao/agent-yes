@@ -1,11 +1,13 @@
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 import z from "zod";
-import { parseDirectRemoteSpec, parseShareUrl } from "./remotes.ts";
+import { parseDirectRemoteSpec, parseShareUrl, readRemotes } from "./remotes.ts";
 import { parseWebrtcLink } from "./webrtcLink.ts";
 import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
+
+import { efforts, spawnOptionArgs } from "./spawnOptions.ts";
 
 export const fleetSlug = z
   .string()
@@ -39,6 +41,7 @@ const agentSchema = z
     ),
     model: text.optional(),
     advisor: text.optional(),
+    effort: z.enum(efforts).optional(),
     args: z.array(z.string()).optional(),
     host: host.optional(),
     cwd: text.optional(),
@@ -109,7 +112,17 @@ export function resolveFleetCwd(dir: string, value: string, remote?: string) {
     if (/^(?:[a-z]:[/\\]|\\\\)/i.test(value)) return path.win32.normalize(value);
     if (path.posix.isAbsolute(value)) return path.posix.normalize(value);
   }
-  return resolveFleetPath(dir, value);
+  const resolved = resolveFleetPath(dir, value);
+  return remote ? resolved : localFleetCwd(resolved);
+}
+
+export function localFleetCwd(cwd: string) {
+  if (/^(?:from|fork)\(/.test(cwd)) return cwd;
+  try {
+    return realpathSync(cwd);
+  } catch {
+    return path.resolve(cwd);
+  }
 }
 
 export function sharedCwdGroups(
@@ -117,8 +130,9 @@ export function sharedCwdGroups(
 ) {
   const groups = new Map<string, { host: string; cwd: string; roles: string[] }>();
   for (const r of roles) {
-    const key = JSON.stringify([r.remoteSpec ?? r.host, r.cwd]);
-    const group = groups.get(key) ?? { host: r.host, cwd: r.cwd, roles: [] };
+    const cwd = r.remoteSpec ? r.cwd : localFleetCwd(r.cwd);
+    const key = JSON.stringify([r.remoteSpec ?? r.host, cwd]);
+    const group = groups.get(key) ?? { host: r.host, cwd, roles: [] };
     group.roles.push(r.name);
     groups.set(key, group);
   }
@@ -159,6 +173,10 @@ export function parseFleet(source: string, file: string, overrides?: FleetOverri
         ? undefined
         : ((Object.hasOwn(doc.hosts, hostName) ? doc.hosts[hostName]?.remote : undefined) ??
           hostName);
+    if (["bash", "cmd", "powershell"].includes(spec.cli))
+      throw new Error(`${name}: a raw shell executes the fleet briefing as commands`);
+    if (remoteSpec) spawnOptionArgs(spec.cli, spec);
+    else if (spec.effort) spawnOptionArgs(spec.cli, { effort: spec.effort });
     const base = resolveFleetCwd(dir, spec.cwd ?? ".", remoteSpec);
     if (spec.worktree === "auto" && !spec.from && !spec.fork)
       spec.fork = { fromCwd: base, branch: `fleet/${doc.fleet}/${name}` };
@@ -230,4 +248,18 @@ export function loadFleet(file?: string, overrides?: FleetOverrides) {
   const filename = resolveFleetPath(process.cwd(), stdin ? "fleet.yaml" : selected);
   const source = readFileSync(stdin ? 0 : filename, "utf8");
   return parseFleet(source, filename, overrides);
+}
+
+/** Check destination names without opening a bridge or contacting any host. */
+export async function validateFleetHosts(fleet: Fleet) {
+  const remotes = await readRemotes();
+  const self = process.env.AY_NAME?.trim() || hostname();
+  for (const role of fleet.roles.values()) {
+    const spec = role.remoteSpec;
+    if (!spec || !alias.test(spec)) continue;
+    const [name, member] = spec.split(":");
+    if (member === self)
+      throw new Error(`${role.name}: ${spec} addresses this machine; use host: local`);
+    if (!remotes.has(name!)) throw new Error(`${role.name}: undefined host ${spec}`);
+  }
 }

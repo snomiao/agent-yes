@@ -8,8 +8,9 @@ import { readGlobalPids } from "./globalPidIndex.ts";
 import { resolveRemoteSpec, type ResolvedRemote } from "./remotes.ts";
 import { getProvisionRoot } from "./workspaceConfig.ts";
 import { loadProvision } from "./ws.ts";
+import { spawnOptionNames, spawnOptionArgs } from "./spawnOptions.ts";
 import type { FleetRole } from "./fleetSchema.ts";
-import type { FleetRecord, LiveAgent } from "./fleetState.ts";
+import { reconcile, type FleetRecord, type LiveAgent } from "./fleetState.ts";
 
 const exec = promisify(execFile);
 export type FleetDeps = {
@@ -22,20 +23,46 @@ export type FleetDeps = {
   remoteSend: (remote: ResolvedRemote, msg: string) => Promise<number>;
   gracefulExit: (cli: string) => Promise<string | undefined>;
   maxBody: number;
+  envelopeCost: (body: string, remote?: ResolvedRemote) => Promise<number>;
 };
 export type FleetRuntime = {
-  list: (remote?: string) => Promise<LiveAgent[]>;
+  list: (remote?: string, retry?: boolean) => Promise<LiveAgent[]>;
+  preflight: (role: FleetRole) => Promise<void>;
+  envelopeCost: (row: FleetRecord, body: string) => Promise<number>;
   spawn: (
     role: FleetRole,
     prompt: string,
     shared: boolean,
     id?: string,
-  ) => Promise<{ agentId: string; cwd: string }>;
-  send: (row: FleetRecord, body: string) => Promise<void>;
+  ) => Promise<{ agentId?: string; pid?: number; launchAckAt?: number; cwd: string }>;
+  send: (row: FleetRecord, body: string) => Promise<"queued" | "unconfirmed" | void>;
   stop: (row: FleetRecord, force: boolean) => Promise<void>;
 };
 // Only definite rejections may release a launch reservation automatically.
 export class LaunchRejected extends Error {}
+
+export function fleetLaunchEnv(id?: string, shared = false): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of ["AGENT_YES_PID", "AGENT_YES_PARENT_PID", "AGENT_YES_CWD", "AGENT_YES_CLI"])
+    delete env[key];
+  return {
+    ...env,
+    AGENT_YES_AGENT_ID: id,
+    AGENT_YES_ATTACH: "0",
+    ...(shared ? { AGENT_YES_NO_CWD_WARN: "1" } : {}),
+  };
+}
+
+export function sendExitStatus(code?: number, stderr = "") {
+  if (code === 4) return "queued";
+  if (code === 1 && /^warning: couldn't confirm the CLI acted on this message/m.test(stderr))
+    return "unconfirmed";
+}
+
+async function httpFailure(endpoint: string, response: Response) {
+  const detail = (await response.text()).trim();
+  return `${endpoint} returned HTTP ${response.status}${detail ? ": " + detail : ""}`;
+}
 
 async function localCwd(r: FleetRole) {
   if (!r.fork && !r.from) {
@@ -86,6 +113,10 @@ export function fleetRuntime(deps: FleetDeps): FleetRuntime {
       await invocation;
     } catch (e) {
       const failure = e as { stderr?: string; code?: number };
+      if (args[0] === "send") {
+        const status = sendExitStatus(failure.code, failure.stderr);
+        if (status) return status;
+      }
       throw new Error(failure.stderr?.trim() || `ay ${args[0]} failed (exit ${failure.code})`);
     }
   }
@@ -97,50 +128,89 @@ export function fleetRuntime(deps: FleetDeps): FleetRuntime {
       AbortSignal.timeout(endpoint === "/api/spawn" ? 120_000 : 30_000),
     );
     if (!r.ok) {
-      const message = `${endpoint} returned HTTP ${r.status}`;
+      const message = await httpFailure(endpoint, r);
       if (endpoint === "/api/spawn" && r.status >= 400 && r.status < 500)
         throw new LaunchRejected(message);
       throw new Error(message);
     }
     return r;
   }
-  return {
-    async list(spec) {
-      if (!spec) return readGlobalPids({ liveOnly: true });
-      const r = await remote(spec);
-      const get = (route: string) =>
-        fetch(r.url + route, {
-          headers: { Authorization: `Bearer ${r.token}` },
-          signal: AbortSignal.timeout(15_000),
-        });
-      let res = await get("/api/agents");
-      if (
-        res.status === 404 ||
-        res.status === 405 ||
-        (res.ok && res.headers.get("content-type")?.includes("text/html"))
+  function get(r: ResolvedRemote, route: string) {
+    return fetch(r.url + route, {
+      headers: { Authorization: `Bearer ${r.token}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+  }
+  async function listRemote(spec: string) {
+    const r = await remote(spec);
+    let res = await get(r, "/api/agents");
+    if (
+      res.status === 404 ||
+      res.status === 405 ||
+      (res.ok && res.headers.get("content-type")?.includes("text/html"))
+    )
+      res = await get(r, "/api/ls");
+    if (!res.ok) throw new Error(await httpFailure("Agent list", res));
+    const rows = z
+      .array(
+        z.object({
+          agent_id: z.string().nullish(),
+          pid: z.number().int().positive(),
+          cli: z.string(),
+          cwd: z.string(),
+          wrapper_pid: z.number().nullish(),
+          started_at: z.number().optional(),
+          status: z.string().optional(),
+        }),
       )
-        res = await get("/api/ls");
-      if (!res.ok) throw new Error(`Agent list returned HTTP ${res.status}`);
-      const rows = z
-        .array(
-          z.object({
-            agent_id: z.string().nullish(),
-            pid: z.number().int().positive(),
-            cli: z.string(),
-            cwd: z.string(),
-            started_at: z.number().optional(),
-            status: z.string().optional(),
-          }),
-        )
-        .parse(await res.json());
-      return rows.filter((row) => row.status !== "exited");
+      .safeParse(await res.json().catch(() => null));
+    if (!rows.success) throw new Error("Agent list returned invalid registration data");
+    return rows.data.filter((row) => row.status !== "exited");
+  }
+  async function preflight(role: FleetRole) {
+    if (!role.remoteSpec) return;
+    spawnOptionArgs(role.cli, role);
+    const requested = spawnOptionNames.filter((key) => role[key] !== undefined);
+    if (!requested.length) return;
+    const res = await get(await remote(role.remoteSpec), "/api/spawn-config");
+    const config = res.ok ? await res.json().catch(() => null) : null;
+    if (
+      !requested.every(
+        (key) => Array.isArray(config?.spawnOptions) && config.spawnOptions.includes(key),
+      )
+    )
+      throw new LaunchRejected(
+        `${role.host}: serve must advertise spawn support for ${requested.join(", ")}${res.ok ? "" : " (" + (await httpFailure("/api/spawn-config", res)) + ")"}`,
+      );
+  }
+  return {
+    preflight,
+    async envelopeCost(row, body) {
+      return deps.envelopeCost(body, row.remoteSpec ? await remote(row.remoteSpec) : undefined);
+    },
+    async list(spec, retry = true) {
+      if (!spec) return readGlobalPids({ liveOnly: true });
+      try {
+        return await listRemote(spec);
+      } catch (error) {
+        if (!retry || !/no host in the room/i.test((error as Error).message)) throw error;
+        remotes.delete(spec);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        return listRemote(spec);
+      }
     },
     async spawn(r, prompt, shared, id) {
       if (r.remoteSpec) {
-        if (r.model || r.advisor || r.args?.length)
-          throw new LaunchRejected("Remote /api/spawn does not accept model, advisor or args");
+        try {
+          await preflight(r);
+        } catch (e) {
+          throw new LaunchRejected((e as Error).message);
+        }
         const resp = await post(r.remoteSpec, "/api/spawn", {
           cli: r.cli,
+          model: r.model,
+          advisor: r.advisor,
+          effort: r.effort,
           cwd: r.fork || r.from ? undefined : r.cwd,
           from: r.from,
           create: r.create,
@@ -148,19 +218,32 @@ export function fleetRuntime(deps: FleetDeps): FleetRuntime {
           yes: r.yes,
           prompt,
         });
-        return z
-          .object({ agentId: z.string().min(1), cwd: z.string().default(r.cwd) })
-          .parse(await resp.json());
+        const data = await resp.json().catch(() => {
+          throw new Error("/api/spawn returned invalid JSON; inspect the remote launch");
+        });
+        if (data?.ok === false) {
+          const reason = typeof data.error === "string" && data.error.trim();
+          throw new Error(`/api/spawn reported a failed launch${reason ? ": " + reason : ""}`);
+        }
+        const parsed = z
+          .object({
+            ok: z.literal(true).optional(),
+            agentId: z.string().min(1).optional(),
+            pid: z.number().int().positive().optional(),
+            cwd: z.string().min(1).default(r.cwd),
+          })
+          .safeParse(data);
+        if (!parsed.success || (!parsed.data.agentId && !parsed.data.pid))
+          throw new Error(
+            "/api/spawn returned an invalid launch acknowledgment; expected an agentId or positive pid and a working directory",
+          );
+        const { agentId, pid, cwd } = parsed.data;
+        return agentId ? { agentId, cwd } : { pid, cwd, launchAckAt: Date.now() };
       }
       const cwd = await localCwd(r).catch((e) => {
         throw new LaunchRejected((e as Error).message);
       });
-      const env = {
-        ...process.env,
-        AGENT_YES_AGENT_ID: id,
-        AGENT_YES_ATTACH: "0",
-        ...(shared ? { AGENT_YES_NO_CWD_WARN: "1" } : {}),
-      };
+      const env = fleetLaunchEnv(id, shared);
       await ay(
         [
           "--detach",
@@ -168,6 +251,7 @@ export function fleetRuntime(deps: FleetDeps): FleetRuntime {
           r.cli,
           ...(r.model ? ["--model", r.model] : []),
           ...(r.advisor ? ["--advisor", r.advisor] : []),
+          ...(r.effort ? ["--effort", r.effort] : []),
           ...(r.args ?? []),
           "--",
           prompt,
@@ -184,17 +268,24 @@ export function fleetRuntime(deps: FleetDeps): FleetRuntime {
         { ...(await remote(row.remoteSpec)), keyword: target },
         body,
       );
+      if (code === 4) return "queued";
       if (code !== 0) throw new Error(`Remote send failed (exit ${code})`);
     },
     async stop(row, force) {
       const target = row.agentId ?? String(row.pid);
       if (!row.remoteSpec) {
         const live = (await readGlobalPids({ liveOnly: true })).find(
-          (r) => r.pid === row.pid && r.agent_id === row.agentId,
+          (r) => r.pid === row.pid && reconcile(row, [r]).status === "live",
         );
         if (!live) throw new Error("Role identity changed before shutdown");
-        if (force) return ay(["kill", String(live.pid)]);
-        if (live.mode !== "stream") return ay(["stop", target]);
+        if (force) {
+          await ay(["kill", String(live.pid)]);
+          return;
+        }
+        if (live.mode !== "stream") {
+          await ay(["stop", target]);
+          return;
+        }
         // Stream input is a JSON protocol. Its wrapper handles SIGTERM by
         // terminating its child group and flushing the session logs.
         const processInfo = (await readAncestryTable())?.get(live.pid);

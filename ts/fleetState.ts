@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { lock } from "proper-lockfile";
 import z from "zod";
 import { agentYesHome } from "./agentYesHome.ts";
-import { fleetSlug, type FleetRole } from "./fleetSchema.ts";
+import { fleetSlug, localFleetCwd, type FleetRole } from "./fleetSchema.ts";
 
 const record = z.object({
   role: fleetSlug,
@@ -16,6 +16,7 @@ const record = z.object({
   pid: z.number().int().positive().optional(),
   mode: z.enum(["resident", "on-demand"]),
   startedAt: z.number(),
+  launchAckAt: z.number().optional(),
   // The server may acknowledge a launch before registration. An interrupted
   // request with no returned identity must be investigated before retrying.
   starting: z.boolean().optional(),
@@ -25,6 +26,8 @@ export type FleetState = Map<string, FleetRecord>;
 export type LiveAgent = {
   agent_id?: string | null;
   pid: number;
+  wrapper_pid?: number | null;
+  mode?: string | null;
   cwd: string;
   cli: string;
   started_at?: number;
@@ -71,30 +74,46 @@ export function reconcile(
   row: FleetRecord | undefined,
   agents: LiveAgent[],
   now = Date.now(),
-): { status: RoleStatus; row?: FleetRecord } {
+): { status: RoleStatus; row?: FleetRecord; stream?: boolean } {
   if (!row) return { status: "offline" };
+  // Legacy serves return the launcher PID before the child registers. Use a
+  // bounded launch window once, then pin the exact child PID and start time.
+  const firstRegistration = row.launchAckAt !== undefined && row.starting;
+  const sameCwd = (cwd: string) =>
+    row.remoteSpec
+      ? cwd === row.cwd ||
+        (firstRegistration && /^\/(tmp|var)\//.test(row.cwd) && cwd === "/private" + row.cwd)
+      : localFleetCwd(row.cwd) === localFleetCwd(cwd);
   const live = agents.find((a) =>
     row.agentId
       ? a.agent_id === row.agentId
       : row.pid !== undefined &&
-        a.pid === row.pid &&
-        a.started_at === row.startedAt &&
+        (a.pid === row.pid || (firstRegistration && a.wrapper_pid === row.pid)) &&
+        a.started_at !== undefined &&
+        (firstRegistration
+          ? a.started_at >= row.startedAt - 1000 && a.started_at <= row.launchAckAt! + 60_000
+          : a.started_at === row.startedAt) &&
         a.cli === row.cli &&
-        a.cwd === row.cwd,
+        sameCwd(a.cwd),
   );
   if (live)
     return {
       status: "live",
+      stream: live.mode === "stream",
       row: {
         ...row,
         pid: live.pid,
         agentId: live.agent_id ?? row.agentId,
-        cwd: live.cwd,
+        cwd: row.remoteSpec ? live.cwd : localFleetCwd(live.cwd),
+        startedAt: live.started_at ?? row.startedAt,
+        launchAckAt: undefined,
         starting: false,
       },
     };
   if (row.starting && !row.agentId && !row.pid) return { status: "unknown", row };
-  if (row.starting && now - row.startedAt < 60_000) return { status: "starting", row };
+  if (row.starting && now - (row.launchAckAt ?? row.startedAt) < 60_000)
+    return { status: "starting", row };
+  if (firstRegistration) return { status: "unknown", row };
   return { status: "offline", row };
 }
 export function newRecord(r: FleetRole): FleetRecord {

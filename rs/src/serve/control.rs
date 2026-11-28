@@ -270,6 +270,7 @@ pub fn spawn_config() -> super::api::ApiResponse {
         "hasSpawnHook": false,
         "hasProvisionHook": crate::serve::ws::has_provision_hook(),
         "clis": SUPPORTED_CLIS,
+        "spawnOptions": ["model", "advisor", "effort"],
     }))
 }
 
@@ -360,6 +361,37 @@ pub fn restart(body: &str) -> super::api::ApiResponse {
     }
 }
 
+fn spawn_option_args(cli: &str, body: &Value) -> Result<Vec<String>, String> {
+    if body.get("args").is_some() {
+        return Err("Remote spawn does not accept args".into());
+    }
+    let mut argv = Vec::new();
+    for key in ["model", "advisor", "effort"] {
+        let Some(value) = body.get(key) else { continue };
+        let value = value
+            .as_str()
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 80
+                    && !s.starts_with('-')
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._:@/-".contains(&b))
+            })
+            .ok_or_else(|| format!("Invalid {key} for spawn"))?;
+        if key == "advisor" && cli != "claude" {
+            return Err("advisor requires claude".into());
+        }
+        if key == "effort"
+            && (!matches!(value, "low" | "medium" | "high" | "xhigh")
+                || !matches!(cli, "claude" | "agy"))
+        {
+            return Err("Invalid effort for this CLI".into());
+        }
+        argv.extend([format!("--{key}"), value.to_owned()]);
+    }
+    Ok(argv)
+}
+
 /// POST /api/spawn {cli, cwd?, prompt?, yes?, from?, branch?, create?, fork?} —
 /// launch a new agent, provisioning its workspace first when asked.
 ///
@@ -371,6 +403,9 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
     let Ok(b) = serde_json::from_str::<Value>(body) else {
         return bad(400, "invalid JSON body");
     };
+    if !b.is_object() {
+        return bad(400, "Expected a spawn object");
+    }
     let cli = b
         .get("cli")
         .and_then(|v| v.as_str())
@@ -379,6 +414,10 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
     if !SUPPORTED_CLIS.contains(&cli.as_str()) {
         return bad(400, format!("unsupported cli: {cli}"));
     }
+    let vendor_args = match spawn_option_args(&cli, &b) {
+        Ok(args) => args,
+        Err(e) => return bad(400, e),
+    };
     let prompt = b
         .get("prompt")
         .and_then(|v| v.as_str())
@@ -536,10 +575,12 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
             "cannot locate the agent-yes executable to spawn an agent",
         );
     };
-    let mut args = vec![format!("--cli={cli}")];
+    let mut args = Vec::new();
     if b.get("yes").and_then(|v| v.as_bool()).unwrap_or(false) {
         args.push("--yes".into());
     }
+    args.push(cli.clone());
+    args.extend(vendor_args);
     if !prompt.is_empty() {
         // `--` so a prompt starting with a dash isn't parsed as a flag.
         args.push("--".into());
@@ -601,11 +642,40 @@ mod tests {
     }
 
     #[test]
+    fn spawn_options_produce_only_typed_vendor_arguments() {
+        let options = json!({"model":"vendor/model:v1", "advisor":"model@v2", "effort":"xhigh"});
+        assert_eq!(
+            spawn_option_args("claude", &options).unwrap(),
+            [
+                "--model",
+                "vendor/model:v1",
+                "--advisor",
+                "model@v2",
+                "--effort",
+                "xhigh"
+            ]
+        );
+        for body in [
+            json!({"cli":"codex","advisor":"v1"}),
+            json!({"cli":"codex","effort":"low"}),
+            json!({"effort":"urgent"}),
+            json!({"model":"--yes"}),
+            json!({"model":"a".repeat(81)}),
+            json!({"advisor":"a\nb"}),
+            json!({"model":null}),
+            json!({"args":["--yes"]}),
+        ] {
+            assert_eq!(spawn(&body.to_string()).status, 400);
+        }
+    }
+
+    #[test]
     fn spawn_config_lists_the_supported_clis() {
         let super::super::api::Body::Full(b) = spawn_config().body else {
             panic!("not full")
         };
         let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["spawnOptions"], json!(["model", "advisor", "effort"]));
         assert!(v["clis"].as_array().unwrap().iter().any(|c| c == "claude"));
     }
 }
