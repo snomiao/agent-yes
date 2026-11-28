@@ -105,6 +105,13 @@ fn main() -> anyhow::Result<()> {
         .ok()
         .filter(|v| !v.is_empty());
     std::env::remove_var(serve::service::ROOM_LINK_ENV);
+    // A daemon started from inside an agent's shell (directly, or through an
+    // oxmgr daemon that agent started) inherits that agent's AGENT_YES_PID for
+    // its whole life. Every agent spawned through it would then be recorded as
+    // that agent's child, and told to report to it, even long after it exited.
+    // The TS server drops it at startup too (ts/serve.ts), but that code never
+    // runs when `ay serve` hands off to ayrs.
+    std::env::remove_var("AGENT_YES_PID");
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
