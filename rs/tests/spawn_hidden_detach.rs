@@ -21,7 +21,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, OpenProcess, TerminateProcess,
@@ -66,6 +67,30 @@ fn alive(pid: u32) -> bool {
     }
 }
 
+/// `(pid, exe name)` of each process whose parent is `pid`.
+fn children_of(pid: u32) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap as isize == -1 {
+            return out;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut e);
+        while ok != 0 {
+            if e.th32ParentProcessID == pid {
+                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+                let name = String::from_utf16_lossy(&e.szExeFile[..len]);
+                out.push((e.th32ProcessID, name));
+            }
+            ok = Process32NextW(snap, &mut e);
+        }
+        CloseHandle(snap);
+    }
+    out
+}
+
 fn parent_pid(pid: u32) -> Option<u32> {
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -102,16 +127,23 @@ fn in_job(pid: u32, job: HANDLE) -> bool {
 /// A kill-on-close job, with or without BREAKAWAY_OK (a launcher from before
 /// agent mode had none), holding the current process.
 fn join_new_job(breakaway_ok: bool) -> HANDLE {
-    unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        assert!(!job.is_null());
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    join_job_with(
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             | if breakaway_ok {
                 JOB_OBJECT_LIMIT_BREAKAWAY_OK
             } else {
                 0
-            };
+            },
+    )
+}
+
+/// A new job with `flags`, holding the current process.
+fn join_job_with(flags: u32) -> HANDLE {
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        assert!(!job.is_null());
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = flags;
         assert!(
             SetInformationJobObject(
                 job,
@@ -351,4 +383,70 @@ fn managed_mode_mirrors_the_exit_code() {
         .status()
         .unwrap();
     assert_eq!(st.code(), Some(5));
+}
+
+/// Managed mode's job now has BREAKAWAY_OK. A plain child of a process in a
+/// silent-breakaway job (what Bun/Node's libuv puts its non-detached children
+/// in, e.g. ayrs under `ay serve`) must still stay in the managed job: silent
+/// breakaway doesn't climb through a job that only has BREAKAWAY_OK.
+#[test]
+fn plain_children_of_a_libuv_style_job_stay_in_the_managed_job() {
+    if !in_child("plain_children_of_a_libuv_style_job_stay_in_the_managed_job") {
+        return;
+    }
+    let managed = join_new_job(true);
+    let _libuv = join_job_with(
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
+            | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+    );
+    let argv = agent_argv();
+    let child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let agent = Agent(child.id());
+    assert!(
+        in_job(agent.0, managed),
+        "a plain child escaped the managed launcher's job"
+    );
+}
+
+/// Managed mode still kills what the child starts normally: once the manager
+/// kills the launcher (no `/T`), the job closes and takes a plain grandchild.
+#[test]
+fn managed_mode_still_kills_plain_children_when_stopped() {
+    let argv = agent_argv();
+    let mut managed = Command::new(LAUNCHER)
+        .args(["cmd.exe", "/d", "/c"])
+        .args(&argv)
+        .spawn()
+        .unwrap();
+    // launcher -> cmd -> ping
+    let t0 = Instant::now();
+    let ping = loop {
+        let found = children_of(managed.id())
+            .into_iter()
+            .flat_map(|(cmd, _)| children_of(cmd))
+            .find(|(p, name)| name.eq_ignore_ascii_case("PING.EXE") && alive(*p))
+            .map(|(p, _)| p);
+        if let Some(p) = found {
+            break p;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "ping did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let _guard = Agent(ping);
+    managed.kill().unwrap();
+    wait_exit(&mut managed);
+    let t0 = Instant::now();
+    while alive(ping) {
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "the plain grandchild outlived the managed launcher"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

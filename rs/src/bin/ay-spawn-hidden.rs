@@ -56,8 +56,8 @@
 //!     it (a launcher or manager that predates this flag), the agent stays in
 //!     the jobs, as before: the spawn never fails over this. The docs say
 //!     `CreateProcess` fails with `ERROR_ACCESS_DENIED` then, which is retried
-//!     without the flag. In practice, with the extended startup info used here,
-//!     it can also just start the agent inside the job. Either way the launcher
+//!     without the flag. On Windows 11 it was seen to start the agent inside
+//!     the job instead, with no error. Either way the launcher
 //!     checks whether the agent landed in its own immediate job. If it did, the
 //!     pid line reads `<pid> in-job`, so the caller can warn that this agent
 //!     will still die with the daemon.
