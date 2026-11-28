@@ -769,12 +769,10 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
             Err((code, msg)) => return bad(code, msg),
         }
     } else {
-        let requested = b.get("cwd").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let plain = if requested.is_empty() {
-            super::ws::spawn_workspace().to_string_lossy().into_owned()
-        } else {
-            requested.to_string()
-        };
+        let requested = b.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+        let plain = super::ws::resolve_spawn_cwd(requested)
+            .to_string_lossy()
+            .into_owned();
         // mkdir -p so a not-yet-created workspace folder doesn't ENOENT the spawn.
         if let Err(e) = std::fs::create_dir_all(&plain) {
             return bad(400, format!("cannot create cwd {plain}: {e}"));
