@@ -378,7 +378,7 @@ fn current_user() -> String {
 
 /// `ay-spawn-hidden.exe` next to this binary, if it shipped with this install.
 #[cfg(windows)]
-fn spawn_hidden() -> Option<PathBuf> {
+pub(crate) fn spawn_hidden() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let p = exe.parent()?.join("ay-spawn-hidden.exe");
     p.is_file().then_some(p)
