@@ -17,6 +17,7 @@ it.skipIf(process.platform === "win32")(
       await writeFile(
         mock,
         `const readline = require('node:readline');
+if (process.env.AGENT_YES_AGENT_ID) process.exit(1);
 readline.createInterface({input: process.stdin}).on('line', line => {
  const user = JSON.parse(line);
  process.stdout.write(JSON.stringify({type:'system',subtype:'init',session_id:'example'})+'\\n');
@@ -33,12 +34,18 @@ readline.createInterface({input: process.stdin}).on('line', line => {
           binary: process.execPath,
           cliArgs: [mock, "--input-format", "stream-json", "--replay-user-messages"],
           prompt: "Hello",
+          env: { AGENT_YES_AGENT_ID: "aaaa1111aaaa" },
         }),
       ).toBe(0);
       const record = JSON.parse(
         (await readFile(path.join(cwd, "home", "pids.jsonl"), "utf8")).trim().split("\n").at(-1)!,
       );
-      expect(record).toMatchObject({ mode: "stream", status: "exited", exit_code: 0 });
+      expect(record).toMatchObject({
+        agent_id: "aaaa1111aaaa",
+        mode: "stream",
+        status: "exited",
+        exit_code: 0,
+      });
       expect(await readFile(record.log_file, "utf8")).toContain("assistant: Hello.");
       const events = await readFile(record.log_file.replace(".raw.log", ".events.jsonl"), "utf8");
       expect(events).toContain('"type":"turn_end"');

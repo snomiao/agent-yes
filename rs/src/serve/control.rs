@@ -63,8 +63,13 @@ fn ay_on_path(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
 ///
 /// Windows has its own version below.
 #[cfg(not(windows))]
-fn spawn_detached(bin: &std::path::Path, args: &[String], cwd: &str) -> std::io::Result<u32> {
-    let mut cmd = agent_command(bin, cwd);
+fn spawn_detached(
+    bin: &std::path::Path,
+    args: &[String],
+    cwd: &str,
+    agent_id: Option<&str>,
+) -> std::io::Result<u32> {
+    let mut cmd = agent_command(bin, cwd, agent_id);
     cmd.args(args);
     #[cfg(unix)]
     {
@@ -156,12 +161,29 @@ fn spawn_detached(bin: &std::path::Path, args: &[String], cwd: &str) -> std::io:
 /// `ay-spawn-hidden --detach` when it ships beside this binary, see
 /// `spawn_detached_windows`.
 #[cfg(windows)]
-fn spawn_detached(bin: &std::path::Path, args: &[String], cwd: &str) -> std::io::Result<u32> {
-    spawn_detached_windows(super::service::spawn_hidden().as_deref(), bin, args, cwd)
+fn spawn_detached(
+    bin: &std::path::Path,
+    args: &[String],
+    cwd: &str,
+    agent_id: Option<&str>,
+) -> std::io::Result<u32> {
+    spawn_detached_windows(
+        super::service::spawn_hidden().as_deref(),
+        bin,
+        args,
+        cwd,
+        agent_id,
+    )
 }
 
-/// A `Command` for one detached agent: its cwd, no stdio, and the user's env.
-fn agent_command(program: &std::path::Path, cwd: &str) -> std::process::Command {
+/// A `Command` for one detached agent: its cwd, no stdio, the user's env, and
+/// the agent id the spawn response returns (AGENT_YES_AGENT_ID), so the caller
+/// can match the agent when it registers.
+fn agent_command(
+    program: &std::path::Path,
+    cwd: &str,
+    agent_id: Option<&str>,
+) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
     cmd.current_dir(cwd)
         .stdin(std::process::Stdio::null())
@@ -177,6 +199,9 @@ fn agent_command(program: &std::path::Path, cwd: &str) -> std::process::Command 
         for (k, v) in env {
             cmd.env(k, v);
         }
+    }
+    if let Some(id) = agent_id {
+        cmd.env("AGENT_YES_AGENT_ID", id);
     }
     cmd
 }
@@ -202,13 +227,14 @@ fn spawn_detached_windows(
     bin: &std::path::Path,
     args: &[String],
     cwd: &str,
+    agent_id: Option<&str>,
 ) -> std::io::Result<u32> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
     use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
 
     if let Some(launcher) = launcher {
-        let mut cmd = agent_command(launcher, cwd);
+        let mut cmd = agent_command(launcher, cwd, agent_id);
         cmd.arg("--detach").arg(bin).args(args);
         match detach_via_launcher(cmd) {
             Ok(pid) => return Ok(pid),
@@ -219,7 +245,7 @@ fn spawn_detached_windows(
             }
         }
     }
-    let mut cmd = agent_command(bin, cwd);
+    let mut cmd = agent_command(bin, cwd, agent_id);
     cmd.args(args)
         .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
     match cmd.spawn() {
@@ -341,8 +367,14 @@ mod spawn_detached_tests {
         // report it (no portable shell or perl equivalent exists).
         let pid = spawn_detached(
             &sh,
-            &["-c".into(), format!("touch {} && sleep 5", ready.display())],
+            &[
+                "-c".into(),
+                r#"test "$AGENT_YES_AGENT_ID" = aaaa1111aaaa && touch "$1" && sleep 5"#.into(),
+                "sh".into(),
+                ready.to_string_lossy().into_owned(),
+            ],
             dir.path().to_str().unwrap(),
+            Some("aaaa1111aaaa"),
         )
         .expect("spawn_detached succeeds");
         assert!(pid > 0, "spawn_detached returned a pid");
@@ -448,6 +480,7 @@ mod spawn_detached_windows_tests {
             &ping(),
             &ping_args(),
             dir.path().to_str().unwrap(),
+            None,
         )
         .expect("spawn_detached_windows succeeds");
         let agent = Agent(pid);
@@ -521,6 +554,7 @@ pub fn spawn_config() -> super::api::ApiResponse {
         "hasSpawnHook": false,
         "hasProvisionHook": crate::serve::ws::has_provision_hook(),
         "clis": SUPPORTED_CLIS,
+        "spawnOptions": ["model", "advisor", "effort"],
     }))
 }
 
@@ -605,10 +639,41 @@ pub fn restart(body: &str) -> super::api::ApiResponse {
     if b.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false) {
         args.push("--fresh".into());
     }
-    match spawn_detached(&bin, &args, &rec.cwd) {
+    match spawn_detached(&bin, &args, &rec.cwd, None) {
         Ok(_) => ok_json(json!({ "ok": true, "pid": rec.pid })),
         Err(e) => bad(500, format!("failed to launch restart: {e}")),
     }
+}
+
+fn spawn_option_args(cli: &str, body: &Value) -> Result<Vec<String>, String> {
+    if body.get("args").is_some() {
+        return Err("Remote spawn does not accept args".into());
+    }
+    let mut argv = Vec::new();
+    for key in ["model", "advisor", "effort"] {
+        let Some(value) = body.get(key) else { continue };
+        let value = value
+            .as_str()
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 80
+                    && !s.starts_with('-')
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._:@/-".contains(&b))
+            })
+            .ok_or_else(|| format!("Invalid {key} for spawn"))?;
+        if key == "advisor" && cli != "claude" {
+            return Err("advisor requires claude".into());
+        }
+        if key == "effort"
+            && (!matches!(value, "low" | "medium" | "high" | "xhigh")
+                || !matches!(cli, "claude" | "agy"))
+        {
+            return Err("Invalid effort for this CLI".into());
+        }
+        argv.extend([format!("--{key}"), value.to_owned()]);
+    }
+    Ok(argv)
 }
 
 /// POST /api/spawn {cli, cwd?, prompt?, yes?, from?, branch?, create?, fork?} —
@@ -622,6 +687,9 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
     let Ok(b) = serde_json::from_str::<Value>(body) else {
         return bad(400, "invalid JSON body");
     };
+    if !b.is_object() {
+        return bad(400, "Expected a spawn object");
+    }
     let cli = b
         .get("cli")
         .and_then(|v| v.as_str())
@@ -630,6 +698,10 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
     if !SUPPORTED_CLIS.contains(&cli.as_str()) {
         return bad(400, format!("unsupported cli: {cli}"));
     }
+    let vendor_args = match spawn_option_args(&cli, &b) {
+        Ok(args) => args,
+        Err(e) => return bad(400, e),
+    };
     let prompt = b
         .get("prompt")
         .and_then(|v| v.as_str())
@@ -785,18 +857,22 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
             "cannot locate the agent-yes executable to spawn an agent",
         );
     };
-    let mut args = vec![format!("--cli={cli}")];
+    let mut args = Vec::new();
     if b.get("yes").and_then(|v| v.as_bool()).unwrap_or(false) {
         args.push("--yes".into());
     }
+    args.push(cli.clone());
+    args.extend(vendor_args);
     if !prompt.is_empty() {
         // `--` so a prompt starting with a dash isn't parsed as a flag.
         args.push("--".into());
         args.push(prompt);
     }
-    match spawn_detached(&bin, &args, &cwd) {
+    let agent_id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+    match spawn_detached(&bin, &args, &cwd, Some(&agent_id)) {
         Ok(pid) => {
-            let mut res = json!({ "ok": true, "pid": pid, "cli": cli, "cwd": cwd });
+            let mut res =
+                json!({ "ok": true, "pid": pid, "agentId": agent_id, "cli": cli, "cwd": cwd });
             if let Some(p) = provisioned {
                 res["provisioned"] =
                     json!({ "action": p.action, "folder": p.folder.to_string_lossy() });
@@ -848,11 +924,40 @@ mod tests {
     }
 
     #[test]
+    fn spawn_options_produce_only_typed_vendor_arguments() {
+        let options = json!({"model":"vendor/model:v1", "advisor":"model@v2", "effort":"xhigh"});
+        assert_eq!(
+            spawn_option_args("claude", &options).unwrap(),
+            [
+                "--model",
+                "vendor/model:v1",
+                "--advisor",
+                "model@v2",
+                "--effort",
+                "xhigh"
+            ]
+        );
+        for body in [
+            json!({"cli":"codex","advisor":"v1"}),
+            json!({"cli":"codex","effort":"low"}),
+            json!({"effort":"urgent"}),
+            json!({"model":"--yes"}),
+            json!({"model":"a".repeat(81)}),
+            json!({"advisor":"a\nb"}),
+            json!({"model":null}),
+            json!({"args":["--yes"]}),
+        ] {
+            assert_eq!(spawn(&body.to_string()).status, 400);
+        }
+    }
+
+    #[test]
     fn spawn_config_lists_the_supported_clis() {
         let super::super::api::Body::Full(b) = spawn_config().body else {
             panic!("not full")
         };
         let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["spawnOptions"], json!(["model", "advisor", "effort"]));
         assert!(v["clis"].as_array().unwrap().iter().any(|c| c == "claude"));
     }
 }

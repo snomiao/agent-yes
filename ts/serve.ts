@@ -1,3 +1,4 @@
+import { spawnOptionArgs, spawnOptionNames } from "./spawnOptions.ts";
 import {
   appendFile,
   mkdir,
@@ -3706,6 +3707,7 @@ export async function cmdServe(rest: string[]): Promise<number> {
         // the CLIs /api/spawn accepts, so the console can render a picker
         // instead of a free-text field (unknown values 400 anyway)
         clis: SUPPORTED_CLIS,
+        spawnOptions: spawnOptionNames,
       });
     }
 
@@ -4760,6 +4762,10 @@ export async function cmdServe(rest: string[]): Promise<number> {
     if (req.method === "POST" && p === "/api/spawn") {
       let body: {
         cli?: string;
+        model?: unknown;
+        advisor?: unknown;
+        effort?: unknown;
+        args?: unknown;
         cwd?: string;
         from?: string;
         prompt?: string;
@@ -4773,9 +4779,17 @@ export async function cmdServe(rest: string[]): Promise<number> {
       } catch {
         return new Response("invalid JSON body", { status: 400 });
       }
+      if (!body || typeof body !== "object" || Array.isArray(body))
+        return new Response("Expected a spawn object", { status: 400 });
       const cli = String(body.cli ?? "claude");
       if (!SUPPORTED_CLIS.includes(cli as never))
         return new Response(`unsupported cli: ${cli}`, { status: 400 });
+      let vendorArgs: string[];
+      try {
+        vendorArgs = spawnOptionArgs(cli, body);
+      } catch (e) {
+        return new Response((e as Error).message, { status: 400 });
+      }
       const prompt = String(body.prompt ?? "");
 
       // Capability enforcement, BEFORE admission control and any provisioning: a
@@ -5139,6 +5153,7 @@ export async function cmdServe(rest: string[]): Promise<number> {
         ...ayCmd,
         ...(wantsSkipPermissions ? ["-y"] : []),
         cli,
+        ...vendorArgs,
         ...(prompt ? ["--", prompt] : []),
       ];
       // don't leak our Claude Code session into the agent

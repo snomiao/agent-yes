@@ -741,6 +741,7 @@ const SUBCOMMANDS = new Set([
 // Kept one name per line so both runtimes' copies stay easy to keep in sync.
 const MANAGER_SUBCOMMANDS = new Set([
   // manage this host
+  "fleet",
   "setup",
   "ws",
   "schedules",
@@ -905,8 +906,12 @@ export function envelopeAttribution(via: SenderVia): string {
   }
 }
 
-export async function envelopeCostFor(body: string, raw: boolean): Promise<number> {
-  if (raw || isSlashCommand(body)) return 0;
+export async function envelopeCostFor(
+  body: string,
+  raw: boolean,
+  remote?: ResolvedRemote,
+): Promise<number> {
+  if (raw || isSlashCommand(body) || (remote && body === "-")) return 0;
   const sender = await senderContext();
   if (!sender.agent) return 0;
   const nonce = "00000000"; // 4 random bytes as hex — fixed width, so any value sizes alike
@@ -918,6 +923,7 @@ export async function envelopeCostFor(body: string, raw: boolean): Promise<numbe
     identity,
     replyTarget,
     via: sender.via,
+    remote: remote && (await remoteEnvelopeRoute(remote)),
   });
   return prefix.length + suffix.length;
 }
@@ -1136,6 +1142,18 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await (await import("./cmdKill.ts")).cmdKill(rest);
       case "note":
         return await cmdNote(rest);
+      case "fleet": {
+        const { runFleet } = await import("./fleet.ts");
+        return await runFleet(rest, {
+          remotePost,
+          envelopeCost: (msg, remote) =>
+            envelopeCostFor(msg, !remote && process.env.AGENT_YES_SEND_RAW === "1", remote),
+          remoteSend: (remote, msg) => runRemoteSend(remote, msg, "enter", false, true),
+          gracefulExit: async (cli) =>
+            GRACEFUL_EXIT_COMMANDS[cli] ?? (await cliDefaults())[cli]?.exitCommands?.[0],
+          maxBody: SEND_BODY_MAX_CHARS,
+        });
+      }
       case "ask":
       case "answer": {
         // `ay ask` needs `ay send`'s delivery path and this file's agent
@@ -1368,7 +1386,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
     : ``;
   // `ws` is manager-only for the same reason as `setup`.
   const wsLines = managerCommands
-    ? `  ay ws ls [--status]                 list <owner>/<repo>/tree/<branch> workspaces\n` +
+    ? `  ay fleet <command>                 manage a YAML fleet (ay fleet help for commands)\n` +
+      `  ay ws ls [--status]                 list <owner>/<repo>/tree/<branch> workspaces\n` +
       `  ay ws new <owner>/<repo>[@branch]   clone/refresh a workspace (ay ws help for more)\n` +
       `  ay cron "<cron>" <target> <msg>     recurring reminder sent to an agent (ay cron help)\n` +
       `  ay schedules ls|daemon              all schedules on this machine + the scheduler daemon\n`
@@ -2142,11 +2161,16 @@ async function runRemoteRead(
   return 0;
 }
 
+async function remoteEnvelopeRoute(remote: ResolvedRemote) {
+  return { senderHost: localHost(), room: await hostedRoomMember(remote.room) };
+}
+
 async function runRemoteSend(
   remote: ResolvedRemote,
   msg: string,
   code: string,
   raw = false,
+  fleetDelivery = false,
 ): Promise<number> {
   const keyword = remote.keyword ?? "";
   if (!keyword) {
@@ -2186,13 +2210,25 @@ async function runRemoteSend(
       replyTarget: sender.agent.agent_id || sender.agent.pid,
       via: sender.via,
       // The receiver needs a route back to OUR host, not our label for theirs.
-      remote: { senderHost: localHost(), room: await hostedRoomMember(remote.room) },
+      remote: await remoteEnvelopeRoute(remote),
     });
     wire = prefix + msg + suffix;
   }
-  const res = await remotePost(remote, "/api/send", { keyword, msg: wire, code, from });
+  if (fleetDelivery) {
+    const error = sendPayloadCapError(msg.length, wire.length - msg.length);
+    if (error) throw new Error(error);
+  }
+  const res = await remotePost(remote, "/api/send", {
+    keyword,
+    msg: wire,
+    code,
+    from,
+    ...(fleetDelivery ? { force: true } : {}),
+  });
   if (!res.ok) {
-    process.stderr.write(`remote error ${res.status}: ${await res.text()}\n`);
+    const detail = (await res.text()).trim();
+    if (fleetDelivery) throw new Error(`/api/send returned HTTP ${res.status}: ${detail}`);
+    process.stderr.write(`remote error ${res.status}: ${detail}\n`);
     return 1;
   }
   const data = (await res.json()) as {
@@ -2201,7 +2237,8 @@ async function runRemoteSend(
     cwd?: string;
     agentId?: string;
   };
-  process.stdout.write(`sent to remote pid ${data.pid} (${remote.label}  ${keyword})\n`);
+  if (!fleetDelivery)
+    process.stdout.write(`sent to remote pid ${data.pid} (${remote.label}  ${keyword})\n`);
   // Record the sender's half of the exchange locally (the recipient's inbox is
   // recorded on the remote host by its /api/send handler). Only real bodies.
   if (msg && msg !== "-") {
