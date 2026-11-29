@@ -494,7 +494,7 @@ impl PidStore {
 
 /// RAII guard for the registry lock. Releases (`rmdir`) on drop so every exit
 /// path — including `?` early returns and panics — frees the lock.
-struct RegistryLock {
+pub(crate) struct RegistryLock {
     dir: PathBuf,
 }
 
@@ -528,7 +528,7 @@ fn lock_is_stale(dir: &Path) -> bool {
 /// takes over a lock dir older than `LOCK_STALE_MS` (a crashed holder). Returns
 /// `None` if it can't be acquired in time; callers then proceed best-effort
 /// (matching the pre-lock behavior) rather than dropping the write entirely.
-fn acquire_lock(path: &Path) -> Option<RegistryLock> {
+pub(crate) fn acquire_lock(path: &Path) -> Option<RegistryLock> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }

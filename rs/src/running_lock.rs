@@ -4,18 +4,24 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Task {
     pid: u32,
     cwd: String,
+    #[serde(alias = "git_root")]
     git_root: Option<String>,
+    #[serde(rename = "task", alias = "prompt")]
     prompt: Option<String>,
     status: String, // "running"
+    #[serde(alias = "started_at")]
     started_at: i64,
+    #[serde(default)]
+    locked_at: i64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -40,83 +46,82 @@ impl RunningLock {
 
     /// Acquire lock. Polls every 2s if another agent holds it for the same git root/cwd.
     pub async fn acquire(&self, prompt: Option<&str>) -> Result<()> {
-        self.clean_stale();
-
         let git_root = get_git_root(&self.cwd);
-        let lock_key = git_root.as_deref().unwrap_or(&self.cwd).to_string();
-
-        let mut waited_secs = 0u64;
+        let key = git_root.as_deref().unwrap_or(&self.cwd);
+        let mut waited_secs = 0;
         loop {
-            let lock = self.read().unwrap_or_default();
-            let blocker = lock.tasks.iter().find(|t| {
-                t.pid != self.pid
-                    && t.status == "running"
-                    && t.git_root.as_deref().unwrap_or(&t.cwd) == lock_key
-            });
-
-            match blocker {
-                None => break,
-                Some(b) => {
-                    if waited_secs == 0 {
-                        eprintln!(
-                            "[agent-yes] Waiting for lock held by PID {} in {} (press Ctrl+C to abort)",
-                            b.pid, b.cwd
-                        );
-                    }
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    waited_secs += 2;
-                    if waited_secs % 30 == 0 {
-                        info!(
-                            "Still waiting for lock after {}s (PID {} in {})",
-                            waited_secs, b.pid, b.cwd
-                        );
-                    }
-                    self.clean_stale();
+            let blocker = {
+                let _guard = self.guard()?;
+                let mut queue = self.read()?;
+                queue
+                    .tasks
+                    .retain(|t| crate::pid_store::is_process_alive(t.pid));
+                let legacy = match legacy_path().filter(|p| p != &self.path) {
+                    Some(path) => read_queue(&path)?,
+                    None => LockFile::default(),
+                };
+                let blocker = queue.tasks.iter().chain(&legacy.tasks).find(|t| {
+                    t.pid != self.pid
+                        && t.status == "running"
+                        && t.git_root.as_deref().unwrap_or(&t.cwd) == key
+                        && crate::pid_store::is_process_alive(t.pid)
+                });
+                if let Some(task) = blocker {
+                    task.pid
+                } else {
+                    let now = chrono::Utc::now().timestamp_millis();
+                    queue.tasks.retain(|t| t.pid != self.pid);
+                    queue.tasks.push(Task {
+                        pid: self.pid,
+                        cwd: self.cwd.clone(),
+                        git_root: git_root.clone(),
+                        prompt: Some(prompt.unwrap_or_default().chars().take(100).collect()),
+                        status: "running".into(),
+                        started_at: now,
+                        locked_at: now,
+                    });
+                    self.write(&queue)?;
+                    debug!("Lock acquired (PID {})", self.pid);
+                    return Ok(());
                 }
+            };
+            if waited_secs == 0 {
+                eprintln!(
+                    "[agent-yes] Waiting for lock held by PID {} (press Ctrl+C to abort)",
+                    blocker
+                );
+            } else if waited_secs % 30 == 0 {
+                info!(
+                    "Still waiting for lock after {}s (PID {})",
+                    waited_secs, blocker
+                );
             }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            waited_secs += 2;
         }
+    }
 
-        // Register ourselves
-        let task = Task {
-            pid: self.pid,
-            cwd: self.cwd.clone(),
-            git_root,
-            prompt: prompt.map(|s| s.to_string()),
-            status: "running".to_string(),
-            started_at: chrono::Utc::now().timestamp_millis(),
-        };
-        let mut lock = self.read().unwrap_or_default();
-        lock.tasks.retain(|t| t.pid != self.pid);
-        lock.tasks.push(task);
-        self.write(&lock)?;
-        debug!("Lock acquired (PID {})", self.pid);
-        Ok(())
+    fn guard(&self) -> Result<crate::pid_store::RegistryLock> {
+        crate::pid_store::acquire_lock(&self.path)
+            .ok_or_else(|| anyhow::anyhow!("queue metadata lock is busy"))
     }
 
     pub fn release(&self) {
-        let mut lock = self.read().unwrap_or_default();
-        lock.tasks.retain(|t| t.pid != self.pid);
-        if let Err(e) = self.write(&lock) {
+        let result = (|| -> Result<()> {
+            let _guard = self.guard()?;
+            let mut queue = self.read()?;
+            queue
+                .tasks
+                .retain(|t| t.pid != self.pid && crate::pid_store::is_process_alive(t.pid));
+            self.write(&queue)
+        })();
+        if let Err(e) = result {
             warn!("RunningLock: release failed: {}", e);
-        }
-        debug!("Lock released (PID {})", self.pid);
-    }
-
-    fn clean_stale(&self) {
-        let mut lock = self.read().unwrap_or_default();
-        lock.tasks
-            .retain(|t| crate::pid_store::is_process_alive(t.pid));
-        if let Err(e) = self.write(&lock) {
-            warn!("RunningLock: failed to write after clean_stale: {}", e);
         }
     }
 
     fn read(&self) -> Result<LockFile> {
-        if !self.path.exists() {
-            return Ok(LockFile::default());
-        }
-        let content = fs::read_to_string(&self.path)?;
-        Ok(serde_json::from_str(&content).unwrap_or_default())
+        read_queue(&self.path)
     }
 
     fn write(&self, lock: &LockFile) -> Result<()> {
@@ -134,6 +139,28 @@ impl Drop for RunningLock {
     fn drop(&mut self) {
         self.release();
     }
+}
+
+fn read_queue(path: &Path) -> Result<LockFile> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LockFile::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+// Existing TS runs finish in their original queue after an upgrade.
+fn legacy_path() -> Option<PathBuf> {
+    let home = std::env::var_os("CLAUDE_YES_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            if std::env::var_os("AGENT_YES_HOME").is_some() {
+                None
+            } else {
+                dirs::home_dir()
+            }
+        })?;
+    Some(home.join(".claude-yes").join("running.lock.json"))
 }
 
 fn lock_path() -> PathBuf {
@@ -193,6 +220,7 @@ mod tests {
                 prompt: Some("test".into()),
                 status: "running".into(),
                 started_at: 1000,
+                locked_at: 1000,
             }],
         };
         lock.write(&data).unwrap();
@@ -228,10 +256,11 @@ mod tests {
                 prompt: None,
                 status: "running".into(),
                 started_at: 0,
+                locked_at: 0,
             }],
         };
         lock.write(&data).unwrap();
-        lock.clean_stale();
+        lock.release();
         let file = lock.read().unwrap();
         assert!(file.tasks.is_empty());
     }
@@ -254,6 +283,7 @@ mod tests {
                     prompt: None,
                     status: "running".into(),
                     started_at: 0,
+                    locked_at: 0,
                 }],
             };
             lock.write(&data).unwrap();
@@ -289,6 +319,7 @@ mod tests {
                 prompt: None,
                 status: "running".into(),
                 started_at: 0,
+                locked_at: 0,
             }],
         };
         lock.write(&data).unwrap();
@@ -304,6 +335,38 @@ mod tests {
         let lock = RunningLock::new("/tmp");
         assert_eq!(lock.pid, std::process::id());
         assert_eq!(lock.cwd, "/tmp");
+    }
+
+    #[tokio::test]
+    async fn running_ts_task_blocks_another_runtime_until_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lock = test_lock(dir.path());
+        let row = serde_json::json!({"tasks":[{
+            "pid": std::process::id(), "cwd": lock.cwd, "task":"example", "status":"running",
+            "startedAt":10, "lockedAt":10
+        }]});
+        fs::write(&lock.path, row.to_string()).unwrap();
+        lock.pid = 123456789;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), lock.acquire(None))
+                .await
+                .is_err()
+        );
+        assert_eq!(lock.read().unwrap().tasks[0].pid, std::process::id());
+        fs::write(&lock.path, r#"{"tasks":[]}"#).unwrap();
+        lock.acquire(None).await.unwrap();
+        assert_eq!(lock.read().unwrap().tasks[0].pid, lock.pid);
+    }
+
+    #[test]
+    fn both_queue_record_formats_round_trip() {
+        let old = r#"{"pid":1111,"cwd":"/repo","git_root":"/repo","prompt":"hello","status":"running","started_at":42}"#;
+        let row: Task = serde_json::from_str(old).unwrap();
+        let json = serde_json::to_value(row).unwrap();
+        assert_eq!(json["gitRoot"], "/repo");
+        assert_eq!(json["task"], "hello");
+        assert_eq!(json["startedAt"], 42);
+        assert!(json.get("lockedAt").is_some());
     }
 
     #[test]

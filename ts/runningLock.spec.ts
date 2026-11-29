@@ -8,19 +8,20 @@ import {
   cleanStaleLocks,
   releaseLock,
   shouldUseLock,
+  readLockFile as readSharedQueue,
   type Task,
   updateCurrentTaskStatus,
 } from "./runningLock";
 
 // Keep lock files inside the repo to avoid $HOME permission issues in CI
-process.env.CLAUDE_YES_HOME = path.join(process.cwd(), ".cache");
-
-const LOCK_DIR = path.join(process.env.CLAUDE_YES_HOME, ".claude-yes");
+const LOCK_DIR = path.join(process.cwd(), ".cache", "queue-test-" + process.pid);
+const originalStateDir = process.env.AGENT_YES_HOME;
 const LOCK_FILE = path.join(LOCK_DIR, "running.lock.json");
 const TEST_DIR = path.join(process.cwd(), ".cache", "test-lock");
 
 describe("runningLock", () => {
   beforeEach(async () => {
+    process.env.AGENT_YES_HOME = LOCK_DIR;
     // Clean up before each test
     await cleanupLockFile();
     await mkdir(TEST_DIR, { recursive: true });
@@ -30,6 +31,8 @@ describe("runningLock", () => {
     // Clean up after each test
     await cleanupLockFile();
     await rm(TEST_DIR, { recursive: true, force: true });
+    if (originalStateDir === undefined) delete process.env.AGENT_YES_HOME;
+    else process.env.AGENT_YES_HOME = originalStateDir;
   });
 
   describe("shouldUseLock", () => {
@@ -291,6 +294,31 @@ describe("runningLock", () => {
       expect(lockData.tasks[0]!.task).toBe("Task 2"); // Latest task
 
       await releaseLock();
+    });
+  });
+
+  it("reads existing Rust queue records at the shared path", async () => {
+    await mkdir(LOCK_DIR, { recursive: true });
+    await writeFile(
+      LOCK_FILE,
+      JSON.stringify({
+        tasks: [
+          {
+            pid: process.pid,
+            cwd: "/repo/sub",
+            git_root: "/repo",
+            prompt: "test",
+            status: "running",
+            started_at: 17,
+          },
+        ],
+      }),
+    );
+    expect((await readSharedQueue()).tasks[0]).toMatchObject({
+      gitRoot: "/repo",
+      task: "test",
+      startedAt: 17,
+      lockedAt: 17,
     });
   });
 
