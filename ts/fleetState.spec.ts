@@ -66,3 +66,38 @@ it("requires matching launch time, cwd, CLI and pid before claiming a legacy lau
   ])
     expect(reconcile(row, [{ ...live, ...changed }]).status).toBe("unknown");
 });
+
+it("rejects unreadable state and a row filed under another role", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "fleet-state-"));
+  try {
+    await expect(readState(dir)).rejects.toThrow();
+    const file = path.join(dir, "alpha.json");
+    await writeFile(file, JSON.stringify({ lead: base }));
+    await expect(readState(file)).rejects.toThrow("Invalid role in fleet state");
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
+
+it("matches local PID-only registrations by start time and resolved cwd", () => {
+  const row = { ...base, host: "local", agentId: undefined };
+  const live = { pid: 1111, cli: "codex", cwd: "/repo/alpha/../alpha", started_at: 1000 };
+  expect(reconcile(row, [live])).toMatchObject({
+    status: "live",
+    row: { cwd: path.resolve("/repo/alpha") },
+  });
+  expect(reconcile(row, [{ ...live, cwd: "/repo/beta" }]).status).toBe("offline");
+  // A legacy launch in /tmp may register under the resolved /private/tmp path.
+  const legacy = {
+    ...base,
+    agentId: undefined,
+    remoteSpec: "host-b",
+    cwd: "/tmp/alpha",
+    starting: true,
+    startedAt: 10_000,
+    launchAckAt: 11_000,
+  };
+  expect(
+    reconcile(legacy, [{ ...live, cwd: "/private/tmp/alpha", started_at: 10_500 }]),
+  ).toMatchObject({ status: "live", row: { cwd: "/private/tmp/alpha" } });
+});

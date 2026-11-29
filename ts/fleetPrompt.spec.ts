@@ -50,3 +50,17 @@ it("gives remote roles the manager file location, peer roster and one route per 
   expect(prompt).toContain("Coordinate downstream: @worker");
   expect(prompt).not.toContain("Route: @worker");
 });
+
+it("lists no peers for a lone remote role and routes each peer once", () => {
+  const fleet = parseFleet(
+    "version: 1\nfleet: alpha\nagents:\n  lead: {cli: claude, host: host-b}",
+    file,
+  );
+  expect(buildRoleBootstrapPrompt(fleet, fleet.roles.get("lead")!)).toContain("Peer roster: none.");
+  const peers = parseFleet(
+    "version: 1\nfleet: alpha\nagents:\n  lead: {cli: claude, routes: [worker, worker]}\n  worker: {cli: codex, cwd: /repo/beta}",
+    file,
+  );
+  const brief = buildRoleBootstrapPrompt(peers, peers.roles.get("lead")!);
+  expect(brief.match(/Route: ay fleet send worker/g)).toHaveLength(1);
+});

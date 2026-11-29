@@ -10,7 +10,7 @@ import {
   LaunchRejected,
   type FleetRuntime,
 } from "./fleetRuntime.ts";
-import { newRecord, readState, statePath, type LiveAgent } from "./fleetState.ts";
+import { newRecord, readState, saveState, statePath, type LiveAgent } from "./fleetState.ts";
 import { parseFleet } from "./fleetSchema.ts";
 
 const yaml = `version: 1
@@ -37,6 +37,10 @@ const deps = {
 let dir: string, file: string, output: string, runtime: FleetRuntime;
 let agents: Map<string | undefined, LiveAgent[]>;
 const cli = (...args: string[]) => runFleet([...args, "--json", "-f", file], deps, runtime);
+const statuses = () =>
+  Object.fromEntries(
+    JSON.parse(output).roles.map((r: { role: string; status: string }) => [r.role, r.status]),
+  );
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), "fleet-alpha-"));
   file = path.join(dir, "fleet.yaml");
@@ -468,4 +472,263 @@ it("passes local effort to the vendor while removing inherited parent identity",
   } finally {
     process.argv[1] = previous!;
   }
+});
+
+it("prints help and rejects malformed command lines before reading the fleet", async () => {
+  for (const argv of [[], ["--help"], ["help"]]) {
+    expect(await runFleet(argv, deps, runtime)).toBe(0);
+    expect(output).toContain("Usage: ay fleet <command>");
+  }
+  for (const [argv, error] of [
+    [["deploy"], "Unknown command: deploy"],
+    [["ps", "--force"], "Unknown option for ps: --force"],
+    [["spawn"], "spawn requires a role"],
+    [["adopt", "worker"], "adopt requires an agent ID or PID"],
+    [["send", "--all", "--cwd", "/repo/alpha", "Check."], "Choose --all or --cwd"],
+    [["send"], "send requires a target"],
+    [["send", "worker", " "], "send requires a non-empty message"],
+    [["validate", "alpha.yaml", "beta.yaml"], "Pass one file"],
+    [["validate", "alpha.yaml", "-f", file], "Pass one file"],
+  ] as const)
+    await expect(runFleet([...argv], deps, runtime)).rejects.toThrow(error);
+  expect(runtime.list).not.toHaveBeenCalled();
+});
+
+it("writes presets without overwriting and can print one to stdout", async () => {
+  expect(await runFleet(["init", "-", "--preset", "research-fanout"], deps, runtime)).toBe(0);
+  expect(output).toContain("fleet: research-fanout");
+  const target = path.join(dir, "new.yaml");
+  expect(await runFleet(["init", target], deps, runtime)).toBe(0);
+  expect(output).toBe(`Created ${target}\n`);
+  expect(parseFleet(await readFile(target, "utf8"), target).order).toEqual(["builder", "reviewer"]);
+  await expect(runFleet(["init", target], deps, runtime)).rejects.toThrow(/EEXIST/);
+  expect(
+    await runFleet(["init", target, "--preset", "voice-3tier", "--force"], deps, runtime),
+  ).toBe(0);
+  expect(parseFleet(await readFile(target, "utf8"), target).doc.fleet).toBe("voice-3tier");
+  await expect(runFleet(["init", "--preset", "swarm"], deps, runtime)).rejects.toThrow(
+    "Unknown preset: swarm",
+  );
+  const fresh = path.join(dir, "fresh");
+  await mkdir(fresh);
+  const cwd = process.cwd();
+  try {
+    process.chdir(fresh);
+    expect(await runFleet(["init"], deps, runtime)).toBe(0);
+  } finally {
+    process.chdir(cwd);
+  }
+  expect(output).toBe("Created fleet.yaml\n");
+  expect(await readFile(path.join(fresh, "fleet.yaml"), "utf8")).toContain("builder-reviewer");
+});
+
+it("prints validation and status as text without --json", async () => {
+  expect(await runFleet(["validate", file], deps, runtime)).toBe(0);
+  expect(output).toMatch(
+    /^Valid fleet alpha \(3 roles\)\nShared cwd \(broadcast\): local \S+ \[worker, lead\]\n$/,
+  );
+  expect(await runFleet(["validate", file, "--json"], deps, runtime)).toBe(0);
+  expect(JSON.parse(output)).toMatchObject({
+    valid: true,
+    fleet: "alpha",
+    roles: ["lead", "worker", "reviewer"],
+  });
+  await cli("up");
+  await cli("spawn", "reviewer");
+  expect(await runFleet(["ps", file], deps, runtime)).toBe(0);
+  const lines = output.split("\n");
+  expect(lines[0]).toBe("Fleet alpha");
+  expect(lines).toContainEqual(
+    expect.stringMatching(
+      /^ {2}lead -> reviewer {2}live {2}opencode {2}host-b \(host-a:member\) {2}\/repo\/alpha {2}host-b:agt_cccc3333$/,
+    ),
+  );
+  expect(lines).toContainEqual(
+    expect.stringMatching(/^ {2}lead -> worker {2}live {2}codex {2}local {2}\S+ {2}agt_aaaa1111$/),
+  );
+});
+
+it("keeps a role removed from the file visible until down releases it", async () => {
+  await cli("up");
+  await cli("up");
+  await writeFile(
+    file,
+    yaml.replace("  worker: {cli: codex, reports_to: lead, cwd: /repo/alpha}\n", ""),
+  );
+  await cli("ps");
+  expect(JSON.parse(output).roles).toContainEqual(
+    expect.objectContaining({ role: "worker", status: "live", parents: [] }),
+  );
+  agents.set(
+    undefined,
+    agents.get(undefined)!.filter((a) => a.agent_id !== ids.worker),
+  );
+  await cli("plan");
+  expect(statuses()).toEqual({ lead: "live", reviewer: "on-demand", worker: "removed" });
+  expect(runtime.preflight).toHaveBeenCalledTimes(1);
+  await cli("up");
+  expect(statuses()).toMatchObject({ worker: "skipped", reviewer: "skipped" });
+  expect(await cli("down", "--dry-run")).toBe(0);
+  expect(statuses()).toEqual({ worker: "offline", reviewer: "offline", lead: "would-stop" });
+  expect((await readState(statePath("alpha"))).has("worker")).toBe(true);
+  expect(await cli("down")).toBe(0);
+  expect(statuses()).toEqual({ worker: "offline", reviewer: "offline", lead: "stop-requested" });
+  expect((await readState(statePath("alpha"))).has("worker")).toBe(false);
+  expect(runtime.stop).toHaveBeenCalledTimes(1);
+});
+
+it("reports pending registrations instead of stopping or re-tasking them", async () => {
+  vi.mocked(runtime.spawn).mockImplementation(async (r) => ({ agentId: ids[r.name]!, cwd: r.cwd }));
+  await cli("up");
+  expect(await cli("up")).toBe(0);
+  expect(statuses()).toMatchObject({ lead: "starting", worker: "starting" });
+  expect(await cli("spawn", "worker", "--task", "Check.")).toBe(1);
+  expect(JSON.parse(output).roles[0]).toMatchObject({
+    status: "error",
+    error: "Role is still starting; retry the task after registration",
+  });
+  expect(await cli("down")).toBe(1);
+  expect(JSON.parse(output).roles).toContainEqual(
+    expect.objectContaining({
+      role: "worker",
+      status: "starting",
+      error: "Registration pending; retry down after registration",
+    }),
+  );
+  expect(runtime.stop).not.toHaveBeenCalled();
+  expect(runtime.send).not.toHaveBeenCalled();
+});
+
+it("re-tasks and previews a running role but refuses to relocate it", async () => {
+  await cli("up");
+  await cli("spawn", "reviewer");
+  expect(await cli("up")).toBe(0);
+  expect(statuses()).toEqual({ lead: "reused", worker: "reused", reviewer: "live" });
+  expect(await cli("spawn", "worker", "--task", "Check.", "--dry-run")).toBe(0);
+  expect(statuses()).toEqual({ worker: "would-send-task" });
+  expect(runtime.send).not.toHaveBeenCalled();
+  expect(await cli("spawn", "worker", "--task", "Check.")).toBe(0);
+  expect(statuses()).toEqual({ worker: "sent-task" });
+  expect(runtime.send).toHaveBeenCalledWith(expect.objectContaining({ role: "worker" }), "Check.");
+  expect(await cli("spawn", "worker", "--host", "local")).toBe(1);
+  expect(JSON.parse(output).roles[0].error).toMatch(/already running/);
+  expect(await cli("down", "--dry-run")).toBe(0);
+  expect(statuses()).toEqual({ reviewer: "would-stop", worker: "would-stop", lead: "would-stop" });
+  expect(runtime.stop).not.toHaveBeenCalled();
+  expect(runtime.spawn).toHaveBeenCalledTimes(3);
+});
+
+it("refuses forget and adopt requests it cannot attribute exactly", async () => {
+  await expect(cli("forget", "worker")).rejects.toThrow("No reservation for worker");
+  expect(await cli("forget", "--all-unknown")).toBe(0);
+  expect(JSON.parse(output).roles).toEqual([]);
+  agents.set(undefined, [{ cli: "claude", pid: 1111, cwd: "/repo/alpha" }]);
+  await expect(cli("adopt", "worker", "1111")).rejects.toThrow("Expected codex, found claude");
+  await expect(cli("adopt", "lead", "1111")).rejects.toThrow(/registration timestamp/);
+  agents.set(undefined, [
+    { cli: "claude", pid: 1111, cwd: "/repo/alpha", started_at: 1000 },
+    { cli: "codex", pid: 2222, agent_id: ids.worker, cwd: "/repo/alpha" },
+  ]);
+  expect(await cli("adopt", "lead", "1111")).toBe(0);
+  const lead = (await readState(statePath("alpha"))).get("lead");
+  expect(lead).toMatchObject({ pid: 1111, startedAt: 1000, starting: false });
+  expect(lead).not.toHaveProperty("agentId");
+  expect(await cli("adopt", "worker", ids.worker!)).toBe(0);
+  // The same registration can't be claimed by a second role.
+  agents.set(undefined, [{ cli: "claude", pid: 2222, agent_id: ids.worker, cwd: "/repo/alpha" }]);
+  await expect(cli("adopt", "lead", "2222")).rejects.toThrow("Agent already belongs to worker");
+});
+
+it("rejects unknown and empty selections and flags a named offline recipient", async () => {
+  await cli("up");
+  await expect(cli("send", "nobody", "Check.")).rejects.toThrow("Unknown role: nobody");
+  await expect(cli("send", "--cwd", "/repo/beta", "Check.")).rejects.toThrow(
+    "No live recipients match the selector",
+  );
+  expect(await cli("send", "reviewer", "Check.")).toBe(1);
+  expect(JSON.parse(output).roles).toEqual([
+    expect.objectContaining({ role: "reviewer", status: "offline", error: "Role is not live" }),
+  ]);
+  expect(runtime.send).not.toHaveBeenCalled();
+  // A positional file after a leading selector is the file, not the target.
+  expect(
+    await runFleet(
+      ["send", "--cwd", "/repo/alpha", "Check.", file, "--dry-run", "--json"],
+      deps,
+      runtime,
+    ),
+  ).toBe(0);
+  expect(statuses()).toEqual({ lead: "would-send", worker: "would-send", reviewer: "offline" });
+  // Stream input carries no delivery envelope.
+  for (const agent of agents.get(undefined)!) agent.mode = "stream";
+  vi.mocked(runtime.envelopeCost).mockClear();
+  expect(await cli("send", "--all", "Check.")).toBe(0);
+  expect(runtime.envelopeCost).not.toHaveBeenCalled();
+  expect(runtime.send).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a reservation another manager changed while ps was reading", async () => {
+  const time = Date.now();
+  vi.mocked(runtime.spawn).mockResolvedValueOnce({
+    pid: 1111,
+    cwd: "/repo/alpha",
+    launchAckAt: time,
+  });
+  await cli("spawn", "reviewer");
+  const row = {
+    cli: "opencode",
+    cwd: "/repo/alpha",
+    wrapper_pid: 1111,
+    pid: 2222,
+    started_at: time + 250,
+    agent_id: ids.reviewer,
+  };
+  vi.mocked(runtime.list).mockImplementation(async (spec) => {
+    // Another manager forgets the reservation after this ps read the state.
+    const state = await readState(statePath("alpha"));
+    state.delete("reviewer");
+    await saveState(statePath("alpha"), state);
+    return spec ? [row] : [];
+  });
+  expect(await cli("ps")).toBe(0);
+  expect(JSON.parse(output).roles).toContainEqual(
+    expect.objectContaining({ role: "reviewer", status: "live" }),
+  );
+  expect((await readState(statePath("alpha"))).has("reviewer")).toBe(false);
+});
+
+it("still checks a role's declared host after its recorded host loses it", async () => {
+  agents.set(undefined, [
+    { cli: "opencode", pid: 3333, agent_id: ids.reviewer, cwd: "/repo/alpha" },
+  ]);
+  expect(await cli("adopt", "reviewer", ids.reviewer!, "--host", "local")).toBe(0);
+  agents.set(undefined, []);
+  vi.mocked(runtime.list).mockClear();
+  await cli("ps");
+  expect(vi.mocked(runtime.list).mock.calls.map(([spec]) => spec)).toEqual([
+    undefined,
+    "host-a:member",
+  ]);
+  expect(statuses()).toMatchObject({ reviewer: "offline" });
+  vi.mocked(runtime.list).mockImplementation(async (spec) => {
+    if (spec) throw new Error("Unavailable");
+    return [];
+  });
+  await cli("ps");
+  expect(JSON.parse(output).roles).toContainEqual(
+    expect.objectContaining({ role: "reviewer", status: "unknown", error: "Unavailable" }),
+  );
+});
+
+it("re-checks isolation against where running roles actually registered", async () => {
+  await writeFile(
+    file,
+    yaml
+      .replace("hosts:", "defaults: {shared_cwd: isolated}\nhosts:")
+      .replace("{cli: claude, cwd: /repo/alpha}", "{cli: claude, cwd: /repo/beta}"),
+  );
+  expect(await cli("up")).toBe(0);
+  agents.get(undefined)!.find((a) => a.agent_id === ids.lead)!.cwd = "/repo/alpha";
+  await expect(cli("up")).rejects.toThrow("Isolated workspaces required: lead, worker share a cwd");
+  expect(runtime.spawn).toHaveBeenCalledTimes(2);
 });
