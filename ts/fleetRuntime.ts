@@ -6,6 +6,7 @@ import z from "zod";
 import { ageMatchesRegistration, readAncestryTable } from "./senderAncestry.ts";
 import { readGlobalPids } from "./globalPidIndex.ts";
 import { resolveRemoteSpec, type ResolvedRemote } from "./remotes.ts";
+import { remoteTarget } from "./fleetRemote.ts";
 import { getProvisionRoot } from "./workspaceConfig.ts";
 import { loadProvision } from "./ws.ts";
 import { spawnOptionNames, spawnOptionArgs } from "./spawnOptions.ts";
@@ -87,11 +88,12 @@ async function localCwd(r: FleetRole) {
 
 export function fleetRuntime(deps: FleetDeps): FleetRuntime {
   const remotes = new Map<string, Promise<ResolvedRemote>>();
+  // `spec` is a fleet reference; this is the one place it becomes a link.
   function remote(spec: string) {
     if (!remotes.has(spec))
       remotes.set(
         spec,
-        resolveRemoteSpec(spec).then((r) => {
+        resolveRemoteSpec(remoteTarget(spec)).then((r) => {
           if (!r || r.keyword)
             throw new Error("Expected a saved remote, share link, or room member");
           return r;

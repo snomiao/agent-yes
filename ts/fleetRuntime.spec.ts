@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
 import { fleetRuntime, LaunchRejected, type FleetDeps } from "./fleetRuntime.ts";
+import { inlineRef } from "./fleetRemote.ts";
 import type { FleetRole } from "./fleetSchema.ts";
 import type { FleetRecord } from "./fleetState.ts";
 import { readGlobalPids } from "./globalPidIndex.ts";
@@ -401,4 +402,23 @@ it("measures the delivery envelope against the destination", async () => {
     ["Check.", undefined],
     ["Check.", expect.objectContaining({ url: "http://host-b.example", token: "example-only" })],
   ]);
+});
+
+it("turns a reference into its link only to talk to the host", async () => {
+  const fetch = vi.fn(async (_url: string, _init: { headers: Record<string, string> }) =>
+    Response.json([]),
+  );
+  vi.stubGlobal("fetch", fetch);
+  vi.stubEnv("FLEET_SHARE", "https://host-b.example/#k=tok-synthetic-4f1d");
+  const transport = fleetRuntime(deps);
+  expect(await transport.list("${FLEET_SHARE}")).toEqual([]);
+  // An inline link not saved yet is still reachable in the process that parsed it.
+  expect(await transport.list(inlineRef("tok-synthetic-9a2b@host-c.example:7432"))).toEqual([]);
+  expect(fetch.mock.calls.map(([url, init]) => [url, init.headers.Authorization])).toEqual([
+    ["https://host-b.example/api/agents", "Bearer tok-synthetic-4f1d"],
+    ["http://host-c.example:7432/api/agents", "Bearer tok-synthetic-9a2b"],
+  ]);
+  await expect(transport.list("${FLEET_UNSET}")).rejects.toThrow(
+    "Missing environment variable FLEET_UNSET",
+  );
 });

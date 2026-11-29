@@ -101,3 +101,19 @@ it("matches local PID-only registrations by start time and resolved cwd", () => 
     reconcile(legacy, [{ ...live, cwd: "/private/tmp/alpha", started_at: 10_500 }]),
   ).toMatchObject({ status: "live", row: { cwd: "/private/tmp/alpha" } });
 });
+
+it("never writes a remote credential into the registry", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "fleet-state-"));
+  const file = path.join(dir, "alpha.json");
+  try {
+    const row = { ...base, remoteSpec: "https://host-b.example/#k=tok-synthetic-4f1d" };
+    await expect(saveState(file, new Map([["worker", row]]))).rejects.toThrow(
+      /Refusing to store a remote credential/,
+    );
+    await expect(stat(file)).rejects.toThrow();
+    await saveState(file, new Map([["worker", { ...base, remoteSpec: "${FLEET_REMOTE}" }]]));
+    expect((await readState(file)).get("worker")?.remoteSpec).toBe("${FLEET_REMOTE}");
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});

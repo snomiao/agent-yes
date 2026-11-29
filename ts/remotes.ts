@@ -1,3 +1,4 @@
+import { readFileSync } from "fs";
 import { chmod, mkdir, readFile, writeFile } from "fs/promises";
 import { homedir } from "os";
 import path from "path";
@@ -37,6 +38,21 @@ export async function readRemotes(): Promise<Map<string, RemoteConfig>> {
   } catch {
     return new Map();
   }
+  return parseRemotes(raw);
+}
+
+/** readRemotes for synchronous callers (e.g. naming a remote while parsing a fleet file). */
+export function readRemotesSync(): Map<string, RemoteConfig> {
+  let raw: string;
+  try {
+    raw = readFileSync(remotesPath(), "utf-8");
+  } catch {
+    return new Map();
+  }
+  return parseRemotes(raw);
+}
+
+function parseRemotes(raw: string): Map<string, RemoteConfig> {
   const doc = yaml.parse(raw) ?? {};
   const remotes = doc.remotes ?? {};
   const map = new Map<string, RemoteConfig>();

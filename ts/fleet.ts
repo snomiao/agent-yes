@@ -4,7 +4,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import YAML from "yaml";
 import {
-  hostLabel,
+  fleetSnapshot,
   loadFleet,
   localFleetCwd,
   validateFleetHosts,
@@ -15,13 +15,16 @@ import {
   type FleetRole,
 } from "./fleetSchema.ts";
 import { buildRoleBootstrapPrompt, formatBroadcastMessage } from "./fleetPrompt.ts";
+import { remoteLabel } from "./fleetRemote.ts";
 import { fleetRuntime, LaunchRejected, type FleetDeps, type FleetRuntime } from "./fleetRuntime.ts";
 import {
   newRecord,
   readState,
   reconcile,
   saveState,
+  snapshotPath,
   statePath,
+  stripStoredSecrets,
   withStateLock,
   writePrivateFile,
   type FleetRecord,
@@ -306,7 +309,7 @@ async function execute(
       role: name,
       cli: r.cli,
       host: r.host,
-      destination: r.remoteSpec ? hostLabel(r.remoteSpec) : "local",
+      destination: r.remoteSpec ? remoteLabel(r.remoteSpec) : "local",
       cwd: workspace(r.cwd, r.remoteSpec),
       status,
       parents: [...(fleet.parents.get(name) ?? [])],
@@ -566,12 +569,16 @@ export async function runFleet(argv: string[], deps: FleetDeps, runtime = fleetR
   }
   const stateFile = statePath(fleet.doc.fleet);
   const saveInput = file === "-" && ["up", "spawn", "send"].includes(command) && !values["dry-run"];
-  if (file === "-") fleet.fleetPath = path.resolve(stateFile.replace(/\.json$/, ".yaml"));
+  if (file === "-") fleet.fleetPath = path.resolve(snapshotPath(stateFile));
   const locked =
     saveInput ||
     (!values["dry-run"] && ["up", "spawn", "down", "adopt", "forget"].includes(command));
+  // Strip any credential an older release stored, under its own brief lock:
+  // the state lock isn't reentrant, and a locked command takes it below.
+  await stripStoredSecrets(stateFile, fleet);
   const run = async () => {
-    if (saveInput) await writePrivateFile(fleet.fleetPath, YAML.stringify(fleet.doc));
+    if (saveInput)
+      await writePrivateFile(fleet.fleetPath, YAML.stringify(await fleetSnapshot(fleet)));
     const result = await execute(fleet, cmd, runtime, deps.maxBody, stateFile, locked);
     print(values.json, result, [
       `Fleet ${fleet.doc.fleet}`,

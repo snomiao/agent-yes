@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { remoteTarget } from "./fleetRemote.ts";
 import { hostLabel, loadFleet, parseFleet, resolveFleetCwd } from "./fleetSchema.ts";
 
 const config = (
@@ -46,15 +47,38 @@ describe("fleet v1", () => {
     );
     expect(resolveFleetCwd("/repo/alpha", "/repo/alpha/../beta", "host-b")).toBe("/repo/beta");
   });
-  it("accepts an inline share without exposing its credentials in the host label", () => {
+  it("accepts an inline share without exposing its credentials in the label or reference", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "fleet-home-"));
+    vi.stubEnv("AGENT_YES_HOME", home);
+    try {
+      const f = parseFleet(
+        config("", "  lead: {cli: codex, host: 'https://host-b.example/#k=example-only'}"),
+        file,
+      );
+      expect(f.roles.get("lead")).toMatchObject({
+        host: "host-b.example",
+        remoteSpec: "fleet-host-b.example",
+      });
+      expect(remoteTarget("fleet-host-b.example")).toBe("https://host-b.example/#k=example-only");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+  it("keeps the template that named a host, including through a hosts entry", () => {
+    vi.stubEnv("FLEET_HOST", "host-b");
+    vi.stubEnv("FLEET_MEMBER", "member");
     const f = parseFleet(
-      config("", "  lead: {cli: codex, host: 'https://host-b.example/#k=example-only'}"),
+      config(
+        "hosts: {host-b: {remote: 'host-a:${FLEET_MEMBER}'}}\ndefaults: {host: '${FLEET_HOST}'}",
+        "  lead: {cli: codex}\n  worker: {cli: codex, host: 'team-room:${FLEET_MEMBER}'}",
+      ),
       file,
     );
     expect(f.roles.get("lead")).toMatchObject({
-      host: "host-b.example",
-      remoteSpec: "https://host-b.example/#k=example-only",
+      host: "host-b",
+      remoteSpec: "host-a:${FLEET_MEMBER}",
     });
+    expect(f.roles.get("worker")?.remoteSpec).toBe("team-room:${FLEET_MEMBER}");
   });
   it("resolves prompt files relative to the document and combines inline instructions", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "fleet-alpha-"));

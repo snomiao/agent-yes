@@ -10,7 +10,7 @@ ay fleet up
 ay fleet ps
 ```
 
-The other presets are `voice-3tier` and `research-fanout`. Initialization creates a file exclusively unless you pass `--force`. Commands look for `fleet.yaml`, then `.fleet.yaml`. Use a positional filename or `-f <file>` to select another file. Use `-f -` for standard input. Starting an agent from standard input saves a private, resolved YAML snapshot alongside the registry so its briefing can name a readable file.
+The other presets are `voice-3tier` and `research-fanout`. Initialization creates a file exclusively unless you pass `--force`. Commands look for `fleet.yaml`, then `.fleet.yaml`. Use a positional filename or `-f <file>` to select another file. Use `-f -` for standard input. Starting an agent from standard input saves a private, resolved YAML snapshot alongside the registry so its briefing can name a readable file. A value written with `${ENV}` stays unexpanded in the snapshot unless an override or path resolution changed it.
 
 ## Example topology
 
@@ -50,9 +50,21 @@ agents:
     reports_to: lead
 ```
 
-The example expects a saved WebRTC remote named `team-room` with a member named `host-b`. A host can also reference a saved HTTP or Tailscale remote, or a share link supplied through an environment variable such as `remote: "${FLEET_REMOTE}"`. `local` always means the machine running the fleet manager. Plans and status use the YAML host names. The fleet file lives on the managing machine. Remote briefings include a peer roster. Remote roles can reply using the address in an incoming message or a shared channel. Run logical routing commands on the managing machine, which holds the registry and the remote aliases.
+The example expects a saved WebRTC remote named `team-room` with a member named `host-b`. A host can also reference a saved HTTP or Tailscale remote, a share link supplied through an environment variable such as `remote: "${FLEET_REMOTE}"`, or an inline link (see [Remote credentials](#remote-credentials)). `local` always means the machine running the fleet manager. Plans and status use the YAML host names. The fleet file lives on the managing machine. Remote briefings include a peer roster. Remote roles can reply using the address in an incoming message or a shared channel. Run logical routing commands on the managing machine, which holds the registry and the remote aliases.
 
 Role keys name the recipients used by `routes`, `reports_to`, and `spawns`. Reporting and spawning relationships determine startup and shutdown order. Routes may be bidirectional. A role briefing includes these logical routes, the fleet file path, the role's responsibilities, shared-directory peers, and its optional verification command. Channel declarations describe the team's channels.
+
+## Remote credentials
+
+The registry and the standard-input snapshot never store a remote credential. They name each remote host by a reference:
+
+- A saved remote alias, such as `team-room:host-b`, is stored as written.
+- A host written as `${FLEET_REMOTE}` (or `team-room:${MEMBER}`) is stored as that template and expanded from the manager's environment whenever it contacts the host. Keep the variable set for `ps`, `send`, and `down`. While it is unset, the role reports `unknown` and keeps its registry entry.
+- A link that carries its own secret (an `ay share` link, `token@host:port`, or a room link), written in the fleet file or passed with `--host`, is saved in the private remote store `$AGENT_YES_HOME/remotes.yaml` (mode 0600) under an alias such as `fleet-host-b.example`. The registry stores the alias. An alias that already holds the same credential is reused, and an alias that holds a different one is never overwritten. For a room host link, only the view link is saved. A link with variables inside it, such as `https://${BOX}/#k=…`, is expanded and saved the same way. `validate`, `plan`, and dry runs save nothing.
+
+A registry or snapshot written by an older release is rewritten on the next command that reads it. Each stored link is replaced by the reference the fleet file now uses for it, or by a saved alias. In an older snapshot only host fields can be identified as credentials. The next standard-input start replaces the whole snapshot.
+
+## Paths and interpolation
 
 Strings support `${ENV}` interpolation. Relative directories and `prompt_file` paths use the YAML file's directory, or the current directory for standard input. A leading `~` in a path expands to the manager user's home. Use an absolute destination path for a remote workspace. A prompt file can supplement an inline `prompt`.
 
