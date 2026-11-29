@@ -1,7 +1,10 @@
+import path from "node:path";
 import { expect, it } from "vitest";
 import { buildRoleBootstrapPrompt, formatBroadcastMessage } from "./fleetPrompt.ts";
 import { parseFleet } from "./fleetSchema.ts";
 const file = "/repo/alpha/fleet.yaml";
+// parseFleet records the file as a local absolute path (a drive path on Windows).
+const fleetPath = path.resolve(file);
 const recipients = [
   { role: "lead", cli: "claude", host: "host-a", agentId: "agt_aaaa1111" },
   { role: "worker", cli: "codex", host: "host-b", pid: 1111 },
@@ -21,7 +24,7 @@ it("briefs roles with topology, dual-track handoffs, peers, and verification", (
   const brief = buildRoleBootstrapPrompt(f, f.roles.get("worker")!, "Check it.");
   for (const part of [
     '<ay-fleet-role fleet="alpha" role="worker">',
-    file,
+    fleetPath,
     "Build.",
     "ay fleet send lead",
     "intent and constraints",
@@ -44,7 +47,7 @@ it("gives remote roles the manager file location, peer roster and one route per 
     file,
   );
   const prompt = buildRoleBootstrapPrompt(fleet, fleet.roles.get("lead")!);
-  expect(prompt).toContain("Fleet file on the managing host: " + file);
+  expect(prompt).toContain("Fleet file on the managing host: " + fleetPath);
   expect(prompt).toContain("@worker (codex, local)");
   expect(prompt).toContain("ay send address in <ay-msg>");
   expect(prompt).toContain("Coordinate downstream: @worker");

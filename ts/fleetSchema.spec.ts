@@ -9,13 +9,14 @@ const config = (
   roles = "  lead: {cli: claude, cwd: .}\n  worker: {cli: codex, cwd: ./child/.., reports_to: lead}",
 ) => `version: 1\nfleet: alpha\n${extra}\nagents:\n${roles}`;
 const file = "/repo/alpha/fleet.yaml";
+// Local roles resolve against this host's filesystem (a drive path on Windows);
+// remote roles keep the destination's own syntax.
+const alpha = path.resolve("/repo/alpha");
 afterEach(() => vi.unstubAllEnvs());
 describe("fleet v1", () => {
   it("compares normalized directories per host and permits sharing by default", () => {
     const f = parseFleet(config(""), file);
-    expect(f.sharedCwdGroups).toEqual([
-      { host: "local", cwd: "/repo/alpha", roles: ["lead", "worker"] },
-    ]);
+    expect(f.sharedCwdGroups).toEqual([{ host: "local", cwd: alpha, roles: ["lead", "worker"] }]);
     expect(f.order).toEqual(["lead", "worker"]);
     expect(parseFleet(config("defaults: {shared_cwd: warn}"), file).sharedCwdGroups).toHaveLength(
       1,
@@ -103,8 +104,8 @@ describe("fleet v1", () => {
       "  lead: {cli: claude, effort: high}\n  worker: {cli: codex, worktree: auto, reports_to: lead}";
     const f = parseFleet(config("", roles), file);
     expect(f.roles.get("worker")).toMatchObject({
-      cwd: "fork(/repo/alpha@fleet/alpha/worker)",
-      fork: { fromCwd: "/repo/alpha", branch: "fleet/alpha/worker" },
+      cwd: `fork(${alpha}@fleet/alpha/worker)`,
+      fork: { fromCwd: alpha, branch: "fleet/alpha/worker" },
     });
     expect(f.roles.get("lead")?.effort).toBe("high");
     expect(f.sharedCwdGroups).toEqual([]);
@@ -115,7 +116,7 @@ describe("fleet v1", () => {
       ),
       file,
     );
-    expect(pinned.roles.get("lead")?.cwd).toBe("fork(/repo/alpha@topic)");
+    expect(pinned.roles.get("lead")?.cwd).toBe(`fork(${alpha}@topic)`);
     const from = parseFleet(config("", roles), file, { name: "worker", from: "acme/acme@main" });
     expect(from.roles.get("worker")?.cwd).toBe("from(acme/acme@main)");
     expect(from.roles.get("worker")).not.toHaveProperty("fork");

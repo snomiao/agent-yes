@@ -172,12 +172,14 @@ it("launches local roles in provisioned fork and source workspaces", async () =>
   expect(await transport.spawn(role({ fork }), "Review.", false, "agt_aaaa1111")).toMatchObject({
     cwd: "/repo/alpha-fork",
   });
-  expect(prov.forkWorktree).toHaveBeenCalledWith({ ...fork, wsRoot: "/repo" });
+  // CODEHOST_WS_ROOT is resolved as a local path (a drive path on Windows).
+  const wsRoot = path.resolve("/repo");
+  expect(prov.forkWorktree).toHaveBeenCalledWith({ ...fork, wsRoot });
   const from = role({ from: "acme/acme@main", create: true });
   expect(await transport.spawn(from, "Review.", false, "agt_aaaa1111")).toMatchObject({
     cwd: "/repo/acme/new",
   });
-  expect(prov.createBranch).toHaveBeenCalledWith(spec, { wsRoot: "/repo" });
+  expect(prov.createBranch).toHaveBeenCalledWith(spec, { wsRoot });
   expect(await transport.spawn(from, "Review.", false, "agt_aaaa1111")).toMatchObject({
     cwd: "/repo/acme/main",
   });

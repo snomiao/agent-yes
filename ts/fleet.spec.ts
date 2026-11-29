@@ -160,9 +160,10 @@ it("previews overrides without writing state and never treats an unreachable hos
   expect(
     await cli("spawn", "reviewer", "--host", "local", "--cwd", "/repo/beta", "--dry-run"),
   ).toBe(0);
+  // A local override resolves on this host's filesystem (a drive path on Windows).
   expect(JSON.parse(output).roles[0]).toMatchObject({
     host: "local",
-    cwd: "/repo/beta",
+    cwd: path.resolve(dir, "/repo/beta"),
     status: "would-spawn",
   });
   expect((await readState(statePath("alpha"))).size).toBe(0);
@@ -728,7 +729,11 @@ it("re-checks isolation against where running roles actually registered", async 
       .replace("{cli: claude, cwd: /repo/alpha}", "{cli: claude, cwd: /repo/beta}"),
   );
   expect(await cli("up")).toBe(0);
-  agents.get(undefined)!.find((a) => a.agent_id === ids.lead)!.cwd = "/repo/alpha";
+  // The lead registers in the worker's directory, whatever form local paths take here.
+  const registered = agents.get(undefined)!;
+  registered.find((a) => a.agent_id === ids.lead)!.cwd = registered.find(
+    (a) => a.agent_id === ids.worker,
+  )!.cwd;
   await expect(cli("up")).rejects.toThrow("Isolated workspaces required: lead, worker share a cwd");
   expect(runtime.spawn).toHaveBeenCalledTimes(2);
 });
