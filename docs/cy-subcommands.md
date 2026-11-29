@@ -9,6 +9,7 @@
 
 ```
 cy ls   [keyword] [--all] [--cwd <dir>] [--json]
+ay ls --hosts [alias|local] [--json] [--timeout S] [--grace S]  # machines, not agents: online/offline, agents, version, OS
 ay read <keyword> [--last N|--head N|--range A:B|--before-line L [--limit N]] [--latest]
                                         # read だけは `ay` 専用（下記「read は ay 専用」）
 cy cat  <keyword>                       # read の全文エイリアス（窓指定なし＝全行）
