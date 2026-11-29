@@ -91,6 +91,94 @@ impl vt100_ctt::Callbacks for ResponseCollector {
     }
 }
 
+/// True when `data` is nothing but terminal *queries*: requests that ask the
+/// terminal for a reply and change nothing on screen. Such a chunk renders
+/// identically whether or not it is replayed, so the raw log can skip it.
+///
+/// That matters because the log's mtime is the fleet's activity clock: serve's
+/// `last_active_at` and active/idle status, and `ay ls` AGE/STATUS, all read
+/// it. An idle Claude Code polls DECXCPR (`ESC[?6n`) about five times a second
+/// with no visible output between polls, so logging each poll made every idle
+/// Claude read as "active, 0s ago" forever.
+///
+/// Recognised (one or more, back to back, nothing else in the chunk):
+///   - DSR / CPR / DECXCPR  `CSI [?] Ps n`   (`ESC[5n`, `ESC[6n`, `ESC[?6n`)
+///   - DA1 / DA2 / DA3      `CSI [>|=] [0] c`
+///   - XTVERSION            `CSI > [0] q`
+///   - kitty keyboard query `CSI ? u`
+///   - DECRQM               `CSI [?] Ps $ p`
+///   - OSC colour queries   `OSC 10..19 ; ? ST` and `OSC 4 ; n ; ? ST`
+///
+/// Deliberately strict: a sequence that sets state with a similar shape
+/// (`CSI > Pp n` XTMODKEYS, `CSI > flags u` kitty push, `CSI Ps SP q` cursor
+/// style) does not match, and any text, SGR, cursor move or partial sequence
+/// makes the whole chunk "real output" again.
+pub fn is_query_only(data: &[u8]) -> bool {
+    let mut rest = data;
+    if rest.is_empty() {
+        return false;
+    }
+    while !rest.is_empty() {
+        match query_len(rest) {
+            Some(n) => rest = &rest[n..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Byte length of the terminal query at the start of `s`, if one is there.
+fn query_len(s: &[u8]) -> Option<usize> {
+    match s {
+        [0x1b, b'[', body @ ..] => csi_query_len(body).map(|n| n + 2),
+        [0x1b, b']', body @ ..] => osc_query_len(body).map(|n| n + 2),
+        _ => None,
+    }
+}
+
+fn csi_query_len(s: &[u8]) -> Option<usize> {
+    let marker = match s.first() {
+        Some(&m @ (b'?' | b'>' | b'=')) => Some(m),
+        _ => None,
+    };
+    let start = usize::from(marker.is_some());
+    let digits = s[start..].iter().take_while(|b| b.is_ascii_digit()).count();
+    let param = &s[start..start + digits];
+    let at = start + digits;
+    let one_or_none = param.is_empty() || param == b"0";
+    let len = match (marker, *s.get(at)?) {
+        (None | Some(b'?'), b'n') => at + 1,
+        (None | Some(b'>') | Some(b'='), b'c') if one_or_none => at + 1,
+        (Some(b'>'), b'q') if one_or_none => at + 1,
+        (Some(b'?'), b'u') if param.is_empty() => at + 1,
+        (None | Some(b'?'), b'$') if !param.is_empty() && s.get(at + 1) == Some(&b'p') => at + 2,
+        _ => return None,
+    };
+    Some(len)
+}
+
+fn osc_query_len(s: &[u8]) -> Option<usize> {
+    let digits = s.iter().take_while(|b| b.is_ascii_digit()).count();
+    let mut at = match &s[..digits] {
+        [b'1', b'0'..=b'9'] => digits,
+        b"4" => {
+            let idx = s[digits..].strip_prefix(b";")?;
+            let n = idx.iter().take_while(|b| b.is_ascii_digit()).count();
+            if n == 0 {
+                return None;
+            }
+            digits + 1 + n
+        }
+        _ => return None,
+    };
+    at += s[at..].strip_prefix(b";?").map(|_| 2)?;
+    match &s[at..] {
+        [0x07, ..] => Some(at + 1),
+        [0x1b, b'\\', ..] => Some(at + 2),
+        _ => None,
+    }
+}
+
 /// Virtual terminal proxy — wraps vt100-ctt::Parser to provide a rendered
 /// terminal screen buffer and auto-respond to terminal queries.
 pub struct VTermProxy {
@@ -328,6 +416,75 @@ mod tests {
         let mut vt = VTermProxy::new(24, 80);
         vt.process(b"\x1b[?5n");
         assert!(vt.take_responses().is_empty());
+    }
+
+    #[test]
+    fn query_only_matches_idle_claude_polling() {
+        // One poll, and the burst a single PTY read can coalesce.
+        assert!(is_query_only(b"\x1b[?6n"));
+        assert!(is_query_only(b"\x1b[?6n\x1b[?6n\x1b[?6n"));
+        assert!(is_query_only(b"\x1b[6n\x1b[5n"));
+    }
+
+    #[test]
+    fn query_only_matches_other_queries() {
+        for q in [
+            &b"\x1b[c"[..],
+            b"\x1b[0c",
+            b"\x1b[>c",
+            b"\x1b[>0c",
+            b"\x1b[=c",
+            b"\x1b[>q",
+            b"\x1b[>0q",
+            b"\x1b[?u",
+            b"\x1b[?2026$p",
+            b"\x1b[4$p",
+            b"\x1b]11;?\x07",
+            b"\x1b]10;?\x1b\\",
+            b"\x1b]4;1;?\x07",
+            b"\x1b[>0q\x1b[?u\x1b[c",
+        ] {
+            assert!(is_query_only(q), "{:?}", String::from_utf8_lossy(q));
+        }
+    }
+
+    #[test]
+    fn query_only_rejects_real_output() {
+        for out in [
+            &b""[..],
+            b"hello",
+            b"\x1b[?6nhi", // a query plus text is real output
+            b"hi\x1b[?6n",
+            b"\x1b[?25h",        // cursor visibility changes the screen
+            b"\x1b[2J",          // clear screen
+            b"\x1b[38;2;1;2;3m", // SGR
+            b"\x1b[5;10H",       // cursor move
+            b"\x1b]0;title\x07", // title set
+            b"\x1b[>4;2n",       // XTMODKEYS reset sets state
+            b"\x1b[>1u",         // kitty keyboard push sets state
+            b"\x1b[2 q",         // cursor style
+            b"\x1b[1c",          // not a DA request
+            b"\x1b[?6",          // split mid-sequence
+            b"\x1b",
+            b"\x1b]11;?",    // unterminated OSC
+            b"\x1b]4;?\x07", // OSC 4 without an index
+            b"\x1b[$p",      // DECRQM without a mode
+        ] {
+            assert!(!is_query_only(out), "{:?}", String::from_utf8_lossy(out));
+        }
+    }
+
+    #[test]
+    fn query_only_chunks_render_nothing() {
+        // The property the raw log relies on: dropping such a chunk leaves the
+        // replayed screen unchanged.
+        let mut a = VTermProxy::new(5, 20);
+        let mut b = VTermProxy::new(5, 20);
+        a.process(b"ready\r\n> ");
+        b.process(b"ready\r\n> ");
+        b.process(b"\x1b[?6n\x1b[6n\x1b[c\x1b[>0q\x1b[?u\x1b]11;?\x07\x1b[?2026$p");
+        assert_eq!(a.contents(), b.contents());
+        assert_eq!(a.cursor_position(), b.cursor_position());
     }
 
     #[test]

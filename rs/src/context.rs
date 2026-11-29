@@ -1092,9 +1092,14 @@ impl AgentContext {
             }
         }
 
-        // Write to raw log file
-        if let Some(end_offset) = self.log_writer.write(output) {
-            crate::live_output::publish(std::process::id(), end_offset, output.as_bytes());
+        // Write to raw log file — except a chunk that is only terminal queries
+        // (an idle Claude polls ESC[?6n ~5x/s). It draws nothing, and the vterm
+        // below still answers it, but logging it bumps the log mtime that serve
+        // and `ay ls` read as "last active". See vterm::is_query_only.
+        if !crate::vterm::is_query_only(output.as_bytes()) {
+            if let Some(end_offset) = self.log_writer.write(output) {
+                crate::live_output::publish(std::process::id(), end_offset, output.as_bytes());
+            }
         }
 
         // Update buffers
