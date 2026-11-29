@@ -2068,11 +2068,11 @@ async function runAyrsServe(
   argv: string[],
   ice?: import("./serveRust.ts").IceFlags,
 ): Promise<number> {
-  const { iceEnv } = await import("./serveRust.ts");
+  const { ayrsLaunch, iceEnv } = await import("./serveRust.ts");
   const extra = iceEnv(ice, tailscaleIp4);
   // The room link goes to ayrs in its env, not its argv, where `ps` would
   // show it to every local user. ayrs removes it from its own env on start.
-  const { args, link } = splitRoomLink(argv);
+  const { args, link } = ayrsLaunch(argv);
   const child = Bun.spawn([ayrs, ...args], {
     stdio: ["inherit", "inherit", "inherit"],
     env: { ...ayrsServeEnv(), ...extra, ...(link ? { [ROOM_LINK_ENV]: link } : {}) },

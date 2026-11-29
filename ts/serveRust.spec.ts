@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ayrsLaunch,
   daemonShareRuntime,
   ensureDaemonShareRuntime,
   iceEnv,
@@ -7,6 +8,57 @@ import {
   planRustServe,
 } from "./serveRust.ts";
 import { planDaemonArgs } from "./shareCore.ts";
+
+// The ayrs command line: the room link moves to the env, and the flag stays as
+// `--webrtc=`. ayrs's --webrtc takes an optional value, so a bare flag would
+// read the next positional (join-secret) as the room link.
+describe("ayrsLaunch", () => {
+  const env = {};
+  const link = "webrtc://r1:e1.ab@s.example";
+  const argvOf = (rest: string[]) => {
+    const plan = planRustServe(rest, env);
+    if (plan.kind === "ts") throw new Error(`not delegated: ${plan.reason}`);
+    return plan.argv;
+  };
+
+  it("keeps join-secret from being read as the room link", () => {
+    expect(ayrsLaunch(argvOf(["join-secret", "--webrtc", link]))).toEqual({
+      args: ["serve", "--webrtc=", "join-secret"],
+      link,
+    });
+    // A bare --webrtc, too: the same swallow, without any link.
+    expect(ayrsLaunch(argvOf(["join-secret", "--webrtc"]))).toEqual({
+      args: ["serve", "--webrtc=", "join-secret"],
+    });
+    expect(ayrsLaunch(argvOf(["join-secret"]))).toEqual({ args: ["serve", "join-secret"] });
+  });
+
+  it("keeps --join, --port and --sighost intact", () => {
+    expect(ayrsLaunch(argvOf(["--webrtc", link, "--join"]))).toEqual({
+      args: ["serve", "--webrtc=", "--join"],
+      link,
+    });
+    expect(
+      ayrsLaunch(argvOf(["--webrtc", link, "--port", "7432", "--sighost", "s.example"])),
+    ).toEqual({ args: ["serve", "--webrtc=", "--port", "7432", "--sighost", "s.example"], link });
+  });
+
+  it("never leaves the link in the argv", () => {
+    for (const rest of [
+      ["--webrtc", link],
+      [`--webrtc=${link}`, "--port=0"],
+      ["join-secret", "--webrtc", link],
+    ]) {
+      const { args, link: moved } = ayrsLaunch(argvOf(rest));
+      expect(moved).toBe(link);
+      expect(args.join(" ")).not.toContain("e1.");
+    }
+  });
+
+  it("leaves an argv without --webrtc alone", () => {
+    expect(ayrsLaunch(["serve", "--port", "0"])).toEqual({ args: ["serve", "--port", "0"] });
+  });
+});
 
 // `ay serve` runs the Rust daemon (`ayrs serve`) by default, like `ay <cli>`
 // runs the Rust agent runtime — but only for invocations ayrs can express.
