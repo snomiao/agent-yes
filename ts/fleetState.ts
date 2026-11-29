@@ -6,14 +6,17 @@ import YAML from "yaml";
 import z from "zod";
 import { agentYesHome } from "./agentYesHome.ts";
 import {
-  hostRefs,
+  hostValues,
   inlineRef,
   isRemoteRef,
-  referenceHosts,
   remoteTarget,
+  restoreTemplates,
   saveRemoteRefs,
+  savedRef,
+  secretFreeDocument,
+  secretFreeDraft,
 } from "./fleetRemote.ts";
-import { fleetSlug, localFleetCwd, type Fleet, type FleetRole } from "./fleetSchema.ts";
+import { fleetLinks, fleetSlug, localFleetCwd, type Fleet, type FleetRole } from "./fleetSchema.ts";
 
 const record = z.object({
   role: fleetSlug,
@@ -81,6 +84,7 @@ export async function withStateLock<T>(file: string, run: () => Promise<T>) {
 export async function saveState(file: string, state: FleetState) {
   // Save any generated alias before the row that names it, and never write a credential.
   await saveRemoteRefs([...state.values()].map((row) => row.remoteSpec));
+  for (const row of state.values()) if (row.remoteSpec) row.remoteSpec = savedRef(row.remoteSpec);
   return writePrivateFile(file, JSON.stringify(Object.fromEntries(state), null, 2) + "\n");
 }
 
@@ -91,29 +95,43 @@ export function snapshotPath(file: string) {
 
 async function readSnapshot(file: string) {
   try {
-    return YAML.parse(await readFile(snapshotPath(file), "utf8")) as Parameters<
-      typeof referenceHosts
-    >[0];
+    return YAML.parse(await readFile(snapshotPath(file), "utf8")) as object | null;
   } catch {
     return undefined;
   }
 }
 
 /**
- * Rewrite a registry or stdin snapshot written before references were stored,
- * so it no longer holds a remote credential. A row whose link the current
- * fleet still uses takes that role's reference (e.g. its `${NAME}` template);
- * any other link moves to a private remotes.yaml alias. In an old snapshot
- * only host fields can be told apart from other text.
+ * Rewrite a registry or stdin snapshot that holds a remote credential, as an
+ * older release wrote them. A row whose link the current fleet still uses
+ * takes that role's reference (e.g. its `${NAME}` template); any other link
+ * moves to a private remotes.yaml alias. In the snapshot, a value that still
+ * equals the expansion of the current file's template becomes the template
+ * again, and every other recognised credential is replaced or masked.
  */
 export async function stripStoredSecrets(file: string, fleet: Fleet) {
   const legacy = (state: FleetState) =>
     [...state.values()].filter((row) => row.remoteSpec && !isRemoteRef(row.remoteSpec));
-  const snapshot = await readSnapshot(file);
-  if (!legacy(await readState(file)).length && !(snapshot && referenceHosts(snapshot))) return;
+  const rowLinks = (state: FleetState) => legacy(state).map((row) => row.remoteSpec!);
+  // The secret-free form of the snapshot, and the links whose credentials it must not repeat.
+  const plan = (snapshot: object, links: string[]) => {
+    const restored = restoreTemplates(snapshot, fleet.raw) as object;
+    const known = [...links, ...fleetLinks(fleet), ...hostValues(snapshot)].filter(
+      (link) => !isRemoteRef(link),
+    );
+    return { restored, known };
+  };
+  const stale = (snapshot: object | null | undefined, links: string[]) => {
+    if (!snapshot || typeof snapshot !== "object") return false;
+    const { restored, known } = plan(snapshot, links);
+    return JSON.stringify(secretFreeDraft(restored, known)) !== JSON.stringify(snapshot);
+  };
+  const initial = rowLinks(await readState(file));
+  if (!initial.length && !stale(await readSnapshot(file), initial)) return;
   await withStateLock(file, async () => {
     const state = await readState(file);
     const rows = legacy(state);
+    const links = rowLinks(state);
     if (rows.length) {
       // The file parsed, so each of its references resolves here.
       const current = new Map<string, string>();
@@ -123,9 +141,10 @@ export async function stripStoredSecrets(file: string, fleet: Fleet) {
         row.remoteSpec = current.get(row.remoteSpec!) ?? inlineRef(row.remoteSpec!);
       await saveState(file, state);
     }
-    const doc = await readSnapshot(file);
-    if (doc && referenceHosts(doc)) {
-      await saveRemoteRefs(hostRefs(doc));
+    const snapshot = await readSnapshot(file);
+    if (snapshot && stale(snapshot, links)) {
+      const { restored, known } = plan(snapshot, links);
+      const doc = await secretFreeDocument(restored, known);
       await writePrivateFile(snapshotPath(file), YAML.stringify(doc));
     }
   });

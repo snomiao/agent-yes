@@ -909,7 +909,8 @@ it("migrates a registry and snapshot that hold links and keeps every role reacha
     direct: "fleet-host-c.example-7432",
     retired: "fleet-host-f.example",
   });
-  expect(parseFleet(stored[1]!, file).roles.get("sharer")?.remoteSpec).toBe("fleet-host-b.example");
+  // The current file still names that host through its variable, so the template comes back.
+  expect(parseFleet(stored[1]!, file).roles.get("sharer")?.remoteSpec).toBe("${FLEET_REMOTE}");
   expect(await cli("up")).toBe(0);
   expect(runtime.spawn).not.toHaveBeenCalled();
   expect(await cli("down")).toBe(0);
@@ -976,4 +977,53 @@ it("treats a host with a literal credential around a variable as an inline link"
     url: "http://host-x.example:7432",
     token: "tok-synthetic-77ab",
   });
+});
+
+it("scrubs credentials an older snapshot repeats outside its host fields", async () => {
+  vi.stubEnv("FLEET_REMOTE", shareLink);
+  // The current file names the host and the prompt through the variable.
+  await writeFile(
+    file,
+    `version: 1
+fleet: alpha
+agents:
+  lead: {cli: claude, cwd: /repo/alpha}
+  sharer: {cli: opencode, host: "\${FLEET_REMOTE}", cwd: /repo/alpha, prompt: "Connect \${FLEET_REMOTE}", reports_to: lead}
+`,
+  );
+  const snapshot = snapshotPath(statePath("alpha"));
+  await mkdir(path.dirname(snapshot), { recursive: true });
+  // An older release expanded both, and the lead's prompt repeats another link.
+  await writeFile(
+    snapshot,
+    `version: 1
+fleet: alpha
+agents:
+  lead: {cli: claude, cwd: /repo/alpha, prompt: "Also try ${directLink}"}
+  sharer: {cli: opencode, host: "${shareLink}", cwd: /repo/alpha, prompt: "Connect ${shareLink}", reports_to: lead}
+`,
+  );
+  expect(await cli("ps")).toBe(0);
+  const text = await readFile(snapshot, "utf8");
+  for (const secret of [shareToken, directToken]) expect(text).not.toContain(secret);
+  expect(YAML.parse(text).agents).toMatchObject({
+    // Where the current file shows the provenance, the template comes back.
+    sharer: { host: "${FLEET_REMOTE}", prompt: "Connect ${FLEET_REMOTE}" },
+    // Otherwise the credential is removed.
+    lead: { prompt: "Also try ***@host-c.example:7432" },
+  });
+  // Hosts already referenced, but text still holding a link: rewritten as well.
+  await writeFile(
+    snapshot,
+    `version: 1\nfleet: alpha\nagents:\n  lead: {cli: claude, cwd: /repo/alpha, prompt: "Open ${shareLink}"}\n`,
+  );
+  expect(await cli("ps")).toBe(0);
+  expect(YAML.parse(await readFile(snapshot, "utf8")).agents.lead.prompt).toBe(
+    "Open https://host-b.example/#k=***",
+  );
+  // Once clean, later commands leave the snapshot alone.
+  const before = await stat(snapshot);
+  expect(await cli("ps")).toBe(0);
+  if (process.platform !== "win32") expect((await stat(snapshot)).ino).toBe(before.ino);
+  expect((await stat(snapshot)).mtimeMs).toBe(before.mtimeMs);
 });

@@ -1,21 +1,24 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   expandEnv,
-  hostRefs,
+  hostValues,
   inlineRef,
   isRemoteRef,
-  referenceHosts,
   remoteConfig,
   remoteLabel,
   remoteTarget,
   remoteTemplate,
+  restoreTemplates,
   saveRemoteRefs,
+  savedRef,
+  secretFreeDocument,
+  secretFreeDraft,
   templateRef,
 } from "./fleetRemote.ts";
-import { readRemotes, writeRemoteAlias } from "./remotes.ts";
+import { deleteRemoteAlias, readRemotes, writeRemoteAlias } from "./remotes.ts";
 
 // Synthetic secrets, distinctive enough to grep for in stored files.
 const roomSecret = "e1." + "5ec2e7".repeat(10) + "5ec2";
@@ -99,17 +102,79 @@ it("names links without their secrets, reuses saved credentials and never overwr
     expect((await stat(path.join(dir, "remotes.yaml"))).mode & 0o777).toBe(0o600);
 });
 
-it("refuses to store a credential or replace an alias another credential took", async () => {
+it("refuses to store a credential and re-picks an alias another credential took first", async () => {
   await expect(saveRemoteRefs([undefined, "local", "${FLEET_REMOTE}"])).resolves.toBeUndefined();
   await expect(saveRemoteRefs([share])).rejects.toThrow(/Refusing to store a remote credential/);
-  const ref = inlineRef("https://host-e.example/#k=tok-synthetic-e0e0");
+  // Between parsing and saving, another process saves a different credential under the name.
+  const link = "https://host-e.example/#k=tok-synthetic-e0e0";
+  const ref = inlineRef(link);
   await writeRemoteAlias(ref, { url: "https://host-e.example", token: "other" });
-  await expect(saveRemoteRefs([ref])).rejects.toThrow(`${ref} now holds a different credential`);
-  // Another process saving the same credential under that name first is fine.
-  const same = inlineRef("https://host-g.example/#k=tok-synthetic-a0a0");
-  await writeRemoteAlias(same, remoteConfig("https://host-g.example/#k=tok-synthetic-a0a0"));
-  await expect(saveRemoteRefs([same])).resolves.toBeUndefined();
-  expect(remoteTarget(same)).toBe(same);
+  await saveRemoteRefs([ref]);
+  expect(savedRef(ref)).toBe(`${ref}-2`);
+  expect(remoteTarget(ref)).toBe(`${ref}-2`);
+  expect((await readRemotes()).get(`${ref}-2`)).toEqual(remoteConfig(link));
+  expect((await readRemotes()).get(ref)).toEqual({ url: "https://host-e.example", token: "other" });
+  // One that saved the same credential under another name first is reused.
+  const again = "https://host-g.example/#k=tok-synthetic-a0a0";
+  const pending = inlineRef(again);
+  await writeRemoteAlias("box-g", remoteConfig(again));
+  await saveRemoteRefs([pending]);
+  expect(savedRef(pending)).toBe("box-g");
+  // That name is never issued again for another credential to the same host.
+  const rotated = "https://host-g.example/#k=tok-synthetic-a1a1";
+  const next = inlineRef(rotated);
+  expect(next).not.toBe(pending);
+  await saveRemoteRefs([next]);
+  expect(savedRef(next)).toBe(next);
+  expect((await readRemotes()).get(next)).toEqual(remoteConfig(rotated));
+});
+
+it("keeps both aliases when two fleets save at the same time", async () => {
+  const a = inlineRef("synthetic-a@host-a.example:7432");
+  const b = inlineRef("synthetic-b@host-b.example:7432");
+  await Promise.all([saveRemoteRefs([a]), saveRemoteRefs([b])]);
+  const remotes = await readRemotes();
+  expect(remotes.has(a) && remotes.has(b)).toBe(true);
+});
+
+it("keeps every alias when fleets and remote commands save at the same time", async () => {
+  // Two fleets against different hosts, plus `ay remote add` and `rm`, all at once.
+  const refs = [
+    "https://host-h.example/#k=tok-synthetic-h1h1",
+    "tok-synthetic-i2i2@host-i.example:7432",
+  ].map(inlineRef);
+  await writeRemoteAlias("gone", { url: "https://host-j.example", token: "tok-synthetic-j3j3" });
+  await Promise.all([
+    saveRemoteRefs([refs[0]]),
+    saveRemoteRefs([refs[1]]),
+    writeRemoteAlias("box", { url: "https://host-k.example", token: "tok-synthetic-k4k4" }),
+    deleteRemoteAlias("gone"),
+  ]);
+  expect([...(await readRemotes()).keys()].sort()).toEqual(
+    ["box", "fleet-host-h.example", "fleet-host-i.example-7432"].sort(),
+  );
+});
+
+it("replaces the store atomically with an owner-only file", async () => {
+  const store = path.join(dir, "remotes.yaml");
+  await writeFile(
+    store,
+    "remotes: {old: {url: 'https://host-l.example', token: tok-synthetic-l5l5}}\n",
+    {
+      mode: 0o644,
+    },
+  );
+  const before = await stat(store);
+  await writeRemoteAlias("box", { url: "https://host-m.example", token: "tok-synthetic-m6m6" });
+  const after = await stat(store);
+  if (process.platform !== "win32") {
+    expect(after.mode & 0o777).toBe(0o600);
+    expect(after.ino).not.toBe(before.ino);
+  }
+  expect([...(await readRemotes()).keys()]).toEqual(["old", "box"]);
+  expect((await readdir(dir)).filter((name) => name.startsWith("remotes.yaml"))).toEqual([
+    "remotes.yaml",
+  ]);
 });
 
 it("labels references without their credentials", () => {
@@ -119,27 +184,93 @@ it("labels references without their credentials", () => {
   expect(remoteLabel("${FLEET_UNSET}")).toBe("${FLEET_UNSET}");
 });
 
-it("replaces inline hosts in a document and lists its host fields", () => {
+it("scrubs every recognised credential from a document and references its hosts", async () => {
+  const stray = "https://host-n.example/#k=tok-synthetic-n7n7";
   const doc = {
     defaults: { host: direct },
-    hosts: { "room-b": { remote: hostLink }, "share-b": { remote: "${FLEET_REMOTE}" }, bare: null },
-    agents: { lead: { host: "room-b" }, worker: {}, gone: null },
+    hosts: {
+      "room-b": { remote: hostLink, description: `Room ${hostLink}` },
+      "share-b": {
+        remote: "${FLEET_REMOTE}",
+        description: "Shared via tok-synthetic-9a2b@host-c.example:7432",
+      },
+      bare: null,
+    },
+    channels: [`Ask in ${stray} or https://docs.example/fleet#setup`],
+    agents: {
+      lead: {
+        host: "room-b",
+        prompt: `Join ${viewLink}. Token ${roomSecret}. Keep \${FLEET_NOTE}.`,
+        from: "ssh://git@host-p.example:2222/acme/acme",
+      },
+      worker: {},
+      gone: null,
+    },
   };
-  expect(referenceHosts(doc)).toBe(true);
-  expect(doc).toMatchObject({
+  const draft = secretFreeDraft(doc, [hostLink, direct]);
+  const text = JSON.stringify(draft);
+  for (const secret of [roomSecret, joinSecret, "tok-synthetic-9a2b", "tok-synthetic-n7n7"])
+    expect(text).not.toContain(secret);
+  expect(draft).toMatchObject({
     defaults: { host: "fleet-host-c.example-7432" },
     hosts: {
       "room-b": { remote: "fleet-room-room-alpha" },
       "share-b": { remote: "${FLEET_REMOTE}" },
     },
+    channels: ["Ask in https://host-n.example/#k=*** or https://docs.example/fleet#setup"],
+    agents: {
+      lead: {
+        host: "room-b",
+        prompt: "Join webrtc://room-alpha:***@signal.example. Token ***. Keep ${FLEET_NOTE}.",
+      },
+    },
   });
-  expect(referenceHosts(doc)).toBe(false);
-  expect(hostRefs(doc)).toEqual([
+  expect(doc.hosts["room-b"].remote).toBe(hostLink);
+  // A user@host:port inside another URL, such as a workspace source, is left alone.
+  expect(draft.agents.lead.from).toBe("ssh://git@host-p.example:2222/acme/acme");
+  expect(hostValues(draft)).toEqual([
     "fleet-host-c.example-7432",
     "fleet-room-room-alpha",
     "${FLEET_REMOTE}",
     "room-b",
   ]);
-  expect(referenceHosts({})).toBe(false);
-  expect(hostRefs({})).toEqual([]);
+  expect(hostValues({})).toEqual([]);
+  // A malformed room link or a link without a token has no credential to find.
+  expect(
+    secretFreeDraft({ note: "webrtc://broken" }, ["webrtc://broken", "https://host-o.example/"]),
+  ).toEqual({
+    note: "webrtc://broken",
+  });
+  // Saving names only saved aliases.
+  const saved = await secretFreeDocument(doc, [hostLink, direct]);
+  const remotes = await readRemotes();
+  for (const ref of hostValues(saved)) expect(isRemoteRef(ref)).toBe(true);
+  expect(remotes.has("fleet-room-room-alpha") && remotes.has("fleet-host-c.example-7432")).toBe(
+    true,
+  );
+});
+
+it("writes a value back as its template only when it still equals the expansion", () => {
+  vi.stubEnv("FLEET_NOTE", "note-synthetic-3c3c");
+  const raw = {
+    prompt: "Note ${FLEET_NOTE}.",
+    channels: ["${FLEET_NOTE}"],
+    cwd: "${FLEET_NOTE}/x",
+  };
+  expect(
+    restoreTemplates(
+      {
+        prompt: "Note note-synthetic-3c3c.",
+        channels: ["note-synthetic-3c3c", "extra"],
+        cwd: "/x",
+        n: 1,
+      },
+      raw,
+    ),
+  ).toEqual({
+    prompt: "Note ${FLEET_NOTE}.",
+    channels: ["${FLEET_NOTE}", "extra"],
+    cwd: "/x",
+    n: 1,
+  });
 });

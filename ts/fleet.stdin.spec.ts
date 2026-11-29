@@ -28,7 +28,7 @@ const note = "note-synthetic-3c3c";
 const fleetYaml = `version: 1
 fleet: alpha
 hosts:
-  share-b: {remote: "\${FLEET_REMOTE}"}
+  share-b: {remote: "\${FLEET_REMOTE}", description: "Fallback ${directToken}@host-c.example:7432"}
 channels: ["\${FLEET_NOTE}"]
 agents:
   lead: {cli: claude, cwd: /repo/alpha, prompt: "Note \${FLEET_NOTE}.", prompt_file: brief.md}
@@ -51,7 +51,11 @@ beforeEach(async () => {
   vi.stubEnv("FLEET_NOTE", note);
   vi.stubEnv("FLEET_BOX", "host-x.example");
   // Relative paths in standard input resolve against the working directory.
-  await writeFile(path.join(dir, "brief.md"), "Check the result.");
+  // A prompt file can repeat a host's link; the snapshot must not.
+  await writeFile(
+    path.join(dir, "brief.md"),
+    `Check the result at https://host-b.example/#k=${shareToken}.`,
+  );
   cwd = process.cwd();
   process.chdir(dir);
   stdin.text = fleetYaml;
@@ -83,14 +87,18 @@ it("snapshots a stdin start with its templates and without inline credentials", 
   const doc = YAML.parse(snapshot);
   expect(doc.hosts["share-b"].remote).toBe("${FLEET_REMOTE}");
   expect(doc.channels).toEqual(["${FLEET_NOTE}"]);
-  expect(doc.agents.sharer).toMatchObject({ routes: ["direct"], prompt: "Check the result." });
+  expect(doc.agents.sharer).toMatchObject({
+    routes: ["direct"],
+    prompt: "Check the result at https://host-b.example/#k=***.",
+  });
+  expect(doc.hosts["share-b"].description).toBe("Fallback ***@host-c.example:7432");
   expect(doc.agents.direct.host).toBe("fleet-host-c.example-7432");
   // Variables inside a link don't make its literal part safe to store.
   expect(doc.agents.boxed.host).toBe("fleet-host-x.example-7432");
   // Paths stay resolved, since the snapshot lives in the registry directory.
   expect(doc.agents.lead).toMatchObject({
     cwd: path.resolve("/repo/alpha"),
-    prompt: "Note ${FLEET_NOTE}.\nCheck the result.",
+    prompt: "Note ${FLEET_NOTE}.\nCheck the result at https://host-b.example/#k=***.",
   });
   // Every briefing names the snapshot, which reloads to the same destinations.
   expect(vi.mocked(runtime.spawn).mock.calls[0]![1]).toContain(file);
@@ -101,7 +109,13 @@ it("snapshots a stdin start with its templates and without inline credentials", 
       [...(await readState(statePath("alpha")))].map(([n, r]) => [n, r.remoteSpec]),
     ),
   );
-  expect(reloaded.roles.get("lead")?.prompt).toBe(`Note ${note}.\nCheck the result.`);
+  // A clean snapshot isn't rewritten by later commands.
+  const before = await stat(file);
+  expect(await runFleet(["ps", "-f", "-", "--json"], deps, runtime)).toBe(0);
+  expect((await stat(file)).mtimeMs).toBe(before.mtimeMs);
+  expect(reloaded.roles.get("lead")?.prompt).toBe(
+    `Note ${note}.\nCheck the result at https://host-b.example/#k=***.`,
+  );
 });
 
 it("writes nothing for a stdin dry run or a read-only command", async () => {

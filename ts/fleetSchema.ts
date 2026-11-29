@@ -7,12 +7,13 @@ import {
   alias,
   expandEnv,
   hostLabel,
-  hostRefs,
+  hostValues,
   inlineRef,
-  referenceHosts,
+  isRemoteRef,
   remoteTarget,
   remoteTemplate,
-  saveRemoteRefs,
+  restoreTemplates,
+  secretFreeDocument,
   templateRef,
 } from "./fleetRemote.ts";
 import { readRemotes } from "./remotes.ts";
@@ -249,33 +250,29 @@ export function parseFleet(source: string, file: string, overrides?: FleetOverri
   return { doc, raw, promptFiles, fleetPath, dir, roles, parents, order, sharedCwdGroups: groups };
 }
 
+/** Every link with a credential that the fleet names, expanded, for scrubbing stored copies. */
+export function fleetLinks(fleet: Fleet) {
+  const targets = [...fleet.roles.values()].map((r) => r.remoteSpec && remoteTarget(r.remoteSpec));
+  return [...hostValues(fleet.doc), ...targets].filter(
+    (link): link is string => !!link && !isRemoteRef(link),
+  );
+}
+
 /**
  * The parsed document as a standalone file for a stdin start. Paths stay
  * resolved, each string that still equals the expansion of its `${NAME}`
- * template is written as the template, and every inline secret-bearing host
- * is replaced by its saved alias. The aliases are saved before this returns.
+ * template is written as the template, every inline host is replaced by its
+ * saved alias, and no other string keeps a recognised credential (an inlined
+ * prompt_file included). The aliases are saved before this returns.
  */
 export async function fleetSnapshot(fleet: Fleet) {
-  const keep = (value: unknown, raw: unknown): unknown => {
-    if (typeof value === "string") {
-      const template = templateRef(raw);
-      return template !== undefined && expandEnv(template) === value ? template : value;
-    }
-    if (!value || typeof value !== "object") return value;
-    const at = (key: string | number) => (raw as Record<string | number, unknown> | null)?.[key];
-    return Array.isArray(value)
-      ? value.map((v, i) => keep(v, at(i)))
-      : Object.fromEntries(Object.entries(value).map(([k, v]) => [k, keep(v, at(k))]));
-  };
-  const doc = keep(fleet.doc, fleet.raw) as Fleet["doc"];
+  const doc = restoreTemplates(fleet.doc, fleet.raw) as Fleet["doc"];
   // An inline prompt merged with its prompt_file keeps its own template.
   for (const [name, content] of fleet.promptFiles) {
     const template = templateRef(fleet.raw.agents?.[name]?.prompt);
     if (template !== undefined) doc.agents[name]!.prompt = [template, content].join("\n");
   }
-  referenceHosts(doc);
-  await saveRemoteRefs(hostRefs(doc));
-  return doc;
+  return secretFreeDocument(doc, fleetLinks(fleet));
 }
 
 export function loadFleet(file?: string, overrides?: FleetOverrides) {

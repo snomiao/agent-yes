@@ -1,7 +1,9 @@
+import { randomUUID } from "crypto";
 import { readFileSync } from "fs";
-import { chmod, mkdir, readFile, writeFile } from "fs/promises";
+import { mkdir, open, readFile, rename, rm } from "fs/promises";
 import { homedir } from "os";
 import path from "path";
+import { lock } from "proper-lockfile";
 import yaml from "yaml";
 import { hasJoinSecret, isWebrtcSpec, parseWebrtcLink, toWebrtcUrl } from "./webrtcLink.ts";
 
@@ -64,27 +66,56 @@ function parseRemotes(raw: string): Map<string, RemoteConfig> {
   return map;
 }
 
-// Owner-only: every entry holds a token or a room link with its secret.
-// writeFile's mode applies only when it creates the file, so narrow an
-// existing (older, 0644) file too.
+// Owner-only: every entry holds a token or a room link with its secret. Write
+// a new 0600 file and rename it over the old one, so a crash never leaves a
+// truncated store and a new secret never lands in an older, wider file.
 async function writeRemotes(remotes: Map<string, RemoteConfig>): Promise<void> {
   const doc: Record<string, any> = {};
   for (const [k, v] of remotes) doc[k] = v;
+  const file = remotesPath();
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  const handle = await open(tmp, "wx", 0o600);
+  try {
+    await handle.writeFile(yaml.stringify({ remotes: doc }));
+    await handle.sync();
+  } catch (error) {
+    await handle.close();
+    await rm(tmp, { force: true });
+    throw error;
+  }
+  await handle.close();
+  await rename(tmp, file);
+}
+
+/**
+ * Read, change and write the store as one step. The lock is machine-wide, so
+ * concurrent `ay remote`, `ay connect` and fleet commands never lose an entry
+ * or bind one alias to two credentials.
+ */
+export async function updateRemotes<T>(
+  change: (remotes: Map<string, RemoteConfig>) => T | Promise<T>,
+): Promise<T> {
   await mkdir(path.dirname(remotesPath()), { recursive: true });
-  await writeFile(remotesPath(), yaml.stringify({ remotes: doc }), { mode: 0o600 });
-  if (process.platform !== "win32") await chmod(remotesPath(), 0o600);
+  const release = await lock(remotesPath(), {
+    realpath: false,
+    retries: { retries: 15, minTimeout: 50, maxTimeout: 1000 },
+  });
+  try {
+    const remotes = await readRemotes();
+    const result = await change(remotes);
+    await writeRemotes(remotes);
+    return result;
+  } finally {
+    await release();
+  }
 }
 
 export async function writeRemoteAlias(alias: string, config: RemoteConfig): Promise<void> {
-  const remotes = await readRemotes();
-  remotes.set(alias, config);
-  await writeRemotes(remotes);
+  await updateRemotes((remotes) => void remotes.set(alias, config));
 }
 
 export async function deleteRemoteAlias(alias: string): Promise<void> {
-  const remotes = await readRemotes();
-  remotes.delete(alias);
-  await writeRemotes(remotes);
+  await updateRemotes((remotes) => void remotes.delete(alias));
 }
 
 /** Parse token@host:port[:keyword] — the `@` is a hard signal this is remote. */
