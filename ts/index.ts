@@ -16,6 +16,7 @@ import {
 } from "./resume/codexSessionManager.ts";
 import pty, { ptyPackage } from "./pty.ts";
 import { removeControlCharacters } from "./removeControlCharacters.ts";
+import { isTerminalQueryOnly } from "./terminalReply.ts";
 import { stripClaudeSessionPin } from "./sessionEnv.ts";
 import { acquireLock, releaseLock, shouldUseLock } from "./runningLock.ts";
 import { logger } from "./logger.ts";
@@ -1358,6 +1359,11 @@ export default async function agentYes({
             .catch(() => 0);
           return f
             .forEach(async (chars) => {
+              // A chunk of pure terminal queries (an idle Claude polls ESC[?6n
+              // ~5x/s) draws nothing, and the xterm proxy still answers it, but
+              // appending it bumps the log mtime that serve and `ay ls` read as
+              // "last active". See isTerminalQueryOnly.
+              if (isTerminalQueryOnly(chars)) return;
               // Detect alt-screen enter (DECSET 1049/1047/47) so we know whether
               // the rendered log can safely stand in for this raw log on exit.
               if (!usedAltScreen && /\[\?(?:1049|1047|47)h/.test(chars)) {
