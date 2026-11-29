@@ -172,6 +172,7 @@ running on the machine — both TS- and Rust-spawned ones:
 ```bash
 cy ls                                  # list all running agents
 cy ls codex                            # filter (matches pid, cwd, cli, or prompt)
+ay ls --hosts                          # list machines instead: local, remotes, room members
 cy tail <keyword>                      # render last 96 lines via @xterm/headless
 cy cat <keyword>                       # full rendered log
 ay read <keyword>                      # same, with pagination (--last/--range/…)
@@ -200,6 +201,34 @@ does not reach idle, the message is not sent. Permission and confirmation
 prompts are never cancelled: the command reports that interruption was skipped
 and uses the normal send path. Existing drafts remain protected. `--no-wait`
 still waits for cancellation before skipping message submission confirmation.
+
+#### Which machines are up (`ay ls --hosts`)
+
+`ay ls` groups a WebRTC room's agents under the remote's alias. To see the
+machines themselves, which members a room has, and which ones answer, use
+`ay ls --hosts`. It prints one row for `local`, one per saved remote, and one
+per member of a room with several hosts (`<alias>:<member>`, the address
+`ay send` takes):
+
+```text
+HOST         KIND    STATE    AGENTS  VERSION  OS            HOSTNAME  PEER    NOTE
+local        local   online   4       1.2.3    darwin/arm64  alpha     -
+build        http    online   2       1.2.3    linux/x64     build01   -
+fleet        webrtc  online   3       -        -             -         -       3 members: 1 online, 1 offline, 1 self
+fleet:alpha  member  self     4       1.2.3    darwin/arm64  alpha     h-1111  this machine (agents under local)
+fleet:beta   member  online   3       1.2.3    linux/x64     beta      h-2222
+fleet:gamma  member  offline  -       -        -             -         h-3333  no answer (offline or asleep)
+```
+
+It probes live, so every remote gets a deadline: `--timeout` (seconds, default 30) bounds the wait for a remote's first answer. Http remotes are capped at 8s
+and room members at the 25s WebRTC connect timeout, as in plain `ay ls`. Once
+one member of a room has answered, the others get `--grace` seconds (default 3).
+A member still silent after that is reported as `no answer (offline or
+asleep)`: a sleeping laptop can stay listed in the room while its connection
+can no longer complete. A member that has left the room keeps an `offline` row
+for a week. `ay ls --hosts <alias>` (or `local`) narrows the list, and
+`--json` prints the rows as a flat array. Neither output contains a room
+link, secret or token.
 
 #### Tips
 

@@ -28,6 +28,7 @@ import {
 import { execFileSync, spawn as spawnChild } from "node:child_process";
 import { appendFile, mkdir, open, readFile, rm, stat, writeFile } from "fs/promises";
 import ms from "ms";
+import { getInstalledPackage } from "./versionChecker.ts";
 import { homedir } from "os";
 import path from "path";
 import {
@@ -1417,6 +1418,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `Management:\n` +
       `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
       `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
+      `  ay ls --hosts [--json]              list machines instead: local, each remote, each room\n` +
+      `                                        member — online/offline, agents, version, OS\n` +
       `  ay ps [keyword]                     per-agent CPU/RSS, rolled up over each\n` +
       `                                        agent's whole process tree, + box vitals\n` +
       `  ay tail [-f] [-n N] <keyword>       last N lines (96), -f to follow\n` +
@@ -2873,6 +2876,54 @@ async function runAllRemotesLs(opts: {
   return failed ? 1 : 0;
 }
 
+/**
+ * `ay ls --hosts [alias|local]`: one row per machine (ts/lsHosts.ts), probed
+ * live, each remote within its budget.
+ */
+async function runLsHosts(opts: {
+  only: string | undefined;
+  json: boolean;
+  timeoutMs: number;
+  graceMs: number;
+}): Promise<number> {
+  const { collectHostRows, formatHostsJson, formatHostsTable } = await import("./lsHosts.ts");
+  const remotes = await readRemotes();
+  if (opts.only !== undefined && opts.only !== "local" && !remotes.has(opts.only)) {
+    process.stderr.write(
+      `ay ls --hosts: no saved remote "${opts.only}" ` +
+        `(saved: ${[...remotes.keys()].join(", ") || "none"}; or \`local\`)\n`,
+    );
+    return 2;
+  }
+  const rows = await collectHostRows(
+    { only: opts.only, timeoutMs: opts.timeoutMs, graceMs: opts.graceMs },
+    {
+      readRemotes: async () => remotes,
+      localAgents: async () =>
+        (
+          await listRecords(undefined, {
+            all: false,
+            active: false,
+            json: false,
+            latest: false,
+            cwdScope: null,
+          })
+        ).length,
+      localVersion: getInstalledPackage().version,
+      probeRoom: async (link, o) => (await import("./webrtcRemote.ts")).probeWebrtcRoom(link, o),
+    },
+  );
+  if (opts.json) await writeStdoutFlushed(formatHostsJson(rows));
+  else
+    process.stdout.write(
+      formatHostsTable(
+        rows,
+        process.stdout.isTTY ? ((process.stdout as any).columns ?? 120) : null,
+      ),
+    );
+  return 0;
+}
+
 // ---------------------------------------------------------------------------
 // ay ls
 // ---------------------------------------------------------------------------
@@ -3293,12 +3344,30 @@ async function cmdLs(rest: string[]): Promise<number> {
     .option("timeout", {
       type: "number",
       default: 30,
-      description: "Seconds to wait per remote with --waitFor",
+      description:
+        "Seconds to wait per remote with --waitFor (with --hosts: for a remote's first answer)",
+    })
+    .option("hosts", {
+      type: "boolean",
+      default: false,
+      description:
+        "List the machines instead of their agents: local, each saved remote, and each member " +
+        "of a WebRTC room (<alias>:<member>), with online/offline, agent count, version and OS. " +
+        "Probes live; a positional alias (or `local`) narrows it to that one",
+    })
+    .option("grace", {
+      type: "number",
+      default: 3,
+      description:
+        "With --hosts: once one member of a room has answered, seconds the others get " +
+        "before they are reported as no answer (offline or asleep)",
     })
     .option("help", { alias: "h", type: "boolean", default: false, description: "Show this help" })
     .example("ay ls", "local live + remotes from their last snapshot (refreshed in the background)")
     .example("ay ls --waitFor=all", "block until every machine answered (or timed out)")
     .example("ay ls --json --all-remotes", "{local, remotes:{alias:{fetchedAt, stale, records…}}}")
+    .example("ay ls --hosts", "every machine this one can see, and whether each is online")
+    .example("ay ls --hosts --json", "the same as a flat JSON array of host rows")
     .example("ay ls --local", "only this machine's agents")
     .example("ay ls --all", "include exited agents")
     .example("ay ls --json", "machine-readable output")
@@ -3315,11 +3384,21 @@ async function cmdLs(rest: string[]): Promise<number> {
     return 0;
   }
 
+  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
+  // `--hosts` lists machines, not agents. Decided before anything below dials
+  // a remote (a keyword naming one, the fleet view), so plain `ay ls` is untouched.
+  if (argv.hosts)
+    return runLsHosts({
+      only: keyword,
+      json: argv.json,
+      timeoutMs: Math.max(1, Number(argv.timeout) || 30) * 1000,
+      graceMs: Math.max(0, Number.isFinite(argv.grace) ? Number(argv.grace) : 3) * 1000,
+    });
+
   // one-shot `ay ls` only: reuse renders of logs that did not change since the last run (not --watch, which
   // polls changing logs for as long as it runs and would keep every version)
   if (!argv.watch) enableRenderDiskCache();
 
-  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   // A keyword naming a specific remote (alias or token@host:port) → just that
   // remote, regardless of the local/all-remotes default below.
   if (keyword) {

@@ -1,6 +1,6 @@
 [package]
 name = "agent-yes"
-version = "1.308.4"
+version = "1.309.1"
 edition = "2021"
 description = "Automated interaction wrapper for AI coding assistants"
 authors = ["snomiao"]
@@ -127,6 +127,11 @@ windows-sys = { version = "0.59", features = [
   # serve::host_stats: GlobalMemoryStatusEx/MEMORYSTATUSEX (host memory) and
   # GetTickCount64 (host uptime) for GET /api/host.
   "Win32_System_SystemInformation",
+  # Parent pids (ToolHelp snapshots) in the Windows tests of detached agent
+  # spawns. A normal feature rather than a dev-dependency one, so `cargo test
+  # --release` reuses the release build instead of rebuilding the dependency
+  # graph with a different windows-sys feature set.
+  "Win32_System_Diagnostics_ToolHelp",
 ] }
 
 [features]

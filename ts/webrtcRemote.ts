@@ -27,6 +27,7 @@ import {
   ConnectError,
   closeError,
   describeConnectFailure,
+  memberFailure,
   memberOf,
   mergeMemberLs,
   otherMembers,
@@ -34,6 +35,7 @@ import {
   socketError,
   splitMemberKeyword,
   timeoutError,
+  waitForMembers,
   type RoomMember,
   type SignalState,
 } from "./webrtcSignal.ts";
@@ -91,6 +93,7 @@ class HostConn {
     private readonly link: WebrtcLink,
     readonly member: RoomMember,
     private readonly signal: SignalPort,
+    connectTimeoutMs = CONNECT_TIMEOUT_MS,
   ) {
     this.ready = new Promise<void>((res, rej) => {
       this.resolveReady = res;
@@ -101,8 +104,8 @@ class HostConn {
       (e) => ((this.state = "failed"), (this.error = e)),
     );
     const timer = setTimeout(
-      () => this.rejectReady(timeoutError(this.sig, CONNECT_TIMEOUT_MS)),
-      CONNECT_TIMEOUT_MS,
+      () => this.rejectReady(timeoutError(this.sig, connectTimeoutMs)),
+      connectTimeoutMs,
     );
     this.ready.then(
       () => clearTimeout(timer),
@@ -321,19 +324,22 @@ class RoomSignal {
   readonly ready: Promise<HostConn[]>;
   private resolveReady!: (c: HostConn[]) => void;
   private rejectReady!: (e: Error) => void;
+  /** Called once per member whose channel is confirmed (`ay ls --hosts` grace). */
+  onConnect: ((c: HostConn) => void) | null = null;
 
   constructor(
     private readonly link: WebrtcLink,
     /** Members to skip (this machine's own host). */
-    private readonly skip: (m: RoomMember) => boolean,
+    readonly skip: (m: RoomMember) => boolean,
+    private readonly connectTimeoutMs = CONNECT_TIMEOUT_MS,
   ) {
     this.ready = new Promise<HostConn[]>((res, rej) => {
       this.resolveReady = res;
       this.rejectReady = rej;
     });
     const timer = setTimeout(
-      () => this.fail(timeoutError(this.sig, CONNECT_TIMEOUT_MS)),
-      CONNECT_TIMEOUT_MS + 1000,
+      () => this.fail(timeoutError(this.sig, connectTimeoutMs)),
+      connectTimeoutMs + 1000,
     );
     this.ready.then(
       () => clearTimeout(timer),
@@ -399,12 +405,19 @@ class RoomSignal {
     if (this.settled) return null; // a member that arrived after we chose
     const member = this.roster?.find((m) => m.peer === peer) ?? { peer, name: "" };
     if (this.skip(member)) return null;
-    c = new HostConn(this.link, member, (msg) =>
-      this.ws.send(JSON.stringify({ ...msg, to: peer })),
+    c = new HostConn(
+      this.link,
+      member,
+      (msg) => this.ws.send(JSON.stringify({ ...msg, to: peer })),
+      this.connectTimeoutMs,
     );
     this.conns.set(peer, c);
+    const conn = c;
     c.ready.then(
-      () => this.check(),
+      () => {
+        this.onConnect?.(conn);
+        this.check();
+      },
       () => this.check(),
     );
     // An older server has no roster: its one host is all there is.
@@ -459,6 +472,11 @@ class RoomSignal {
     this.ws.send(JSON.stringify({ type: "join", to: m.peer }));
   }
 
+  /** Whether the signaling server sent a member roster (rooms with several hosts). */
+  get hasRoster(): boolean {
+    return this.roster !== null;
+  }
+
   /** Every member the room listed (or the one that offered, on an older server). */
   members(): RoomMember[] {
     return this.roster ?? [...this.conns.values()].map((c) => c.member);
@@ -495,6 +513,16 @@ export interface WebrtcBridge {
 function selfMemberName(): string {
   const n = process.env.AY_NAME?.trim();
   return n || hostname();
+}
+
+/**
+ * Skip this machine's own member, but only while others exist (decided per
+ * member as offers arrive, so a one-host room still works from itself).
+ */
+function skipSelf(self: string, room: () => RoomSignal | undefined): (m: RoomMember) => boolean {
+  return (m) =>
+    m.name === self &&
+    otherMembers(room()?.members?.() ?? [m], self).every((o) => o.peer !== m.peer);
 }
 
 async function readJson(conn: HostConn, path: string): Promise<unknown> {
@@ -553,13 +581,9 @@ export async function startWebrtcBridge(
   const parsed = parseWebrtcLink(link);
   if (!parsed) throw new Error(`not a WebRTC share link: ${link}`);
   const self = selfMemberName();
-  // Skip this machine's own member, but only while others exist (decided
-  // per member as offers arrive, so a one-host room still works from itself).
   const room: RoomSignal = new RoomSignal(
     parsed,
-    (m) =>
-      m.name === self &&
-      otherMembers(room?.members?.() ?? [m], self).every((o) => o.peer !== m.peer),
+    skipSelf(self, () => room),
   );
   let conns: HostConn[];
   try {
@@ -655,4 +679,122 @@ export async function startWebrtcBridge(
       room.close();
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// `ay ls --hosts`: who is in a room, and who answers
+// ---------------------------------------------------------------------------
+
+/** What `probeWebrtcRoom` learned about one member of a share room. */
+export interface MemberProbe {
+  member: RoomMember;
+  /** This machine's own member (named like this host). */
+  self: boolean;
+  /** False for this machine's own member while others exist: it is never dialed. */
+  dialed: boolean;
+  connected: boolean;
+  /** Why a dialed member is not connected (one line), else null. */
+  error: string | null;
+  /** Raw JSON of GET /api/ls, /api/version and /api/host; null when that request failed. */
+  ls: unknown;
+  version: unknown;
+  host: unknown;
+}
+
+export interface RoomProbe {
+  /** The room's roster, or the one host of an older signaling server. */
+  members: MemberProbe[];
+  /** Why the room as a whole failed (no member connected), else null. */
+  error: string | null;
+  /** The join phase that failed (webrtcSignal.ts ConnectPhase), when known. */
+  phase: string | null;
+  /** The signaling server sent a roster (false: an older server, or the join failed first). */
+  roster: boolean;
+}
+
+const firstLine = (s: string) => s.split("\n")[0]!;
+
+/**
+ * Join a share room once and report every member: whether it connected, and
+ * (when it did) its /api/ls, /api/version and /api/host. Never throws and
+ * never outlives its budget:
+ *
+ * - `timeoutMs` bounds the wait for the FIRST member to answer;
+ * - once one has, the others get `graceMs` more. The signaling roster can list
+ *   a sleeping macOS host as present (the OS keeps its TCP connection alive
+ *   through sleep), and its ICE would only time out after 25 s, so a member
+ *   still silent after the grace is reported as NO_ANSWER instead;
+ * - each info request then gets `infoTimeoutMs` (a host without an endpoint
+ *   just leaves that field null).
+ */
+export async function probeWebrtcRoom(
+  link: string,
+  opts: { timeoutMs: number; graceMs: number; infoTimeoutMs?: number },
+): Promise<RoomProbe> {
+  let parsed: WebrtcLink | null = null;
+  try {
+    parsed = parseWebrtcLink(link);
+  } catch {
+    // a malformed secret throws; reported like any other unusable link
+  }
+  if (!parsed) return { members: [], error: "not a WebRTC share link", phase: null, roster: false };
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  const after = <T>(ms: number, v: T) =>
+    new Promise<T>((res) => timers.push(setTimeout(() => res(v), Math.max(0, ms))));
+  const within = <T>(p: Promise<T>, ms: number): Promise<T | null> =>
+    Promise.race([p.catch(() => null), after(ms, null)]);
+  const self = selfMemberName();
+  const connectMs = Math.min(CONNECT_TIMEOUT_MS, Math.max(1000, opts.timeoutMs));
+  const room: RoomSignal = new RoomSignal(
+    parsed,
+    skipSelf(self, () => room),
+    connectMs,
+  );
+  try {
+    // Set in a callback, so declared wide: TS would otherwise narrow it to null.
+    let roomError = null as Error | null;
+    room.ready.catch((e) => (roomError = e instanceof Error ? e : new Error(String(e))));
+    const t0 = Date.now();
+    const outcome = await waitForMembers({
+      settled: room.ready,
+      first: new Promise<void>((res) => (room.onConnect = () => res())),
+      timeoutMs: opts.timeoutMs,
+      graceMs: opts.graceMs,
+      after,
+    });
+    const waitedMs = Date.now() - t0;
+    const infoMs = opts.infoTimeoutMs ?? 5000;
+    const members = await Promise.all(
+      room.members().map(async (m): Promise<MemberProbe> => {
+        const c = room.conns.get(m.peer);
+        const base = { member: m, self: m.name === self, dialed: !room.skip(m) };
+        if (c?.isConfirmed) {
+          const [ls, version, host] = await Promise.all(
+            ["/api/ls", "/api/version", "/api/host"].map((p) => within(readJson(c, p), infoMs)),
+          );
+          return { ...base, connected: true, error: null, ls, version, host };
+        }
+        const error = memberFailure({
+          dialed: base.dialed,
+          pending: !c || c.state === "pending",
+          outcome,
+          connError: c?.error ?? null,
+          roomError,
+          waitedMs,
+        });
+        return { ...base, connected: false, error, ls: null, version: null, host: null };
+      }),
+    );
+    const anyConnected = members.some((m) => m.connected);
+    const error = anyConnected
+      ? null
+      : roomError
+        ? firstLine(roomError.message)
+        : `no host answered within ${Math.round(waitedMs / 1000)}s`;
+    const phase = !anyConnected && roomError instanceof ConnectError ? roomError.phase : null;
+    return { members, error, phase, roster: room.hasRoster };
+  } finally {
+    for (const t of timers) clearTimeout(t);
+    room.close();
+  }
 }

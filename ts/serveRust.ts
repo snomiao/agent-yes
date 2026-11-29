@@ -42,7 +42,7 @@
  */
 
 /** Subcommands `ay serve` dispatches before flag parsing — never delegated. */
-import { toWebrtcUrl } from "./webrtcLink.ts";
+import { splitRoomLink, toWebrtcUrl } from "./webrtcLink.ts";
 
 export const SERVE_SUBCOMMANDS = new Set([
   "install",
@@ -93,6 +93,26 @@ export function iceEnv(ice: IceFlags | undefined, tailscaleIp4: () => string | u
   if (uniq.length) env.AGENT_YES_ICE_PUBLIC_IPS = uniq.join(",");
   if (ice.udpPort) env.AGENT_YES_ICE_UDP_PORT = ice.udpPort;
   return env;
+}
+
+/**
+ * The argv to start ayrs with, and the room link to hand it in its env
+ * (AY_WEBRTC_URL), from a planRustServe argv.
+ *
+ * The link must stay out of the argv, where `ps` shows it to every local user.
+ * The flag stays as `--webrtc=`, never a bare `--webrtc`: ayrs's `--webrtc`
+ * takes an OPTIONAL value, so with a bare flag the next positional becomes the
+ * room link. `ay serve join-secret --webrtc <link>` then ran
+ * `ayrs serve --webrtc join-secret`, and ayrs tried to host a room called
+ * "join-secret". `--webrtc=` means the same "no link here" without that
+ * ambiguity: ayrs takes the env link, or its persisted room without one.
+ * The daemon's registered TS args keep the bare form; this is only the ayrs
+ * command line.
+ */
+export function ayrsLaunch(argv: string[]): { args: string[]; link?: string } {
+  const { args, link } = splitRoomLink(argv);
+  const out = args.map((a) => (a === "--webrtc" ? "--webrtc=" : a));
+  return link === undefined ? { args: out } : { args: out, link };
 }
 
 /**
@@ -226,6 +246,30 @@ export function planRustServe(
     return { kind: "rust-only", argv, feature: "--join", ...(ice ? { ice } : {}) };
   }
   return { kind: "rust", argv, ...(ice ? { ice } : {}) };
+}
+
+/**
+ * Why `ay serve <rest>` has to refuse a room join, or null when it may go
+ * ahead. Only ayrs hosts as a room member, so a `--join` / `join-secret` that
+ * stays on the TypeScript side is an error, never a TS server quietly hosting
+ * its own room. A daemon install (`install <flags>`, `-d`) only registers its
+ * flags, and the daemon plans them again when it starts, so it is judged by
+ * those flags, not by the TS-only subcommand that carries them.
+ */
+export function joinRefusal(
+  rest: string[],
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  if (rest[0] !== "join-secret" && !rest.includes("--join")) return null;
+  const isDaemonFlag = (a: string) => a === "-d" || a === "--daemon";
+  const daemonArgs =
+    rest[0] === "install"
+      ? rest.slice(1)
+      : rest.some(isDaemonFlag)
+        ? rest.filter((a) => !isDaemonFlag(a))
+        : null;
+  const plan = planRustServe(daemonArgs ?? rest, env);
+  return plan.kind === "ts" ? plan.reason : null;
 }
 
 /**
