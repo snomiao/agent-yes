@@ -177,6 +177,8 @@ type View = {
   status: RoleStatus;
   stream?: boolean;
   error?: string;
+  /** Why a launch is still unconfirmed, when the registry alone can't tell. */
+  reason?: string;
 };
 type ResultRow = {
   role: string;
@@ -418,7 +420,9 @@ async function execute(
         add(
           name,
           "unknown",
-          v.error ?? "Unconfirmed launch; inspect the host and fleet state before retrying",
+          v.error ??
+            v.reason ??
+            "Unconfirmed launch; inspect the host and fleet state before retrying",
         );
         continue;
       }

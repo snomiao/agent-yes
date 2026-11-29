@@ -74,7 +74,7 @@ export function reconcile(
   row: FleetRecord | undefined,
   agents: LiveAgent[],
   now = Date.now(),
-): { status: RoleStatus; row?: FleetRecord; stream?: boolean } {
+): { status: RoleStatus; row?: FleetRecord; stream?: boolean; reason?: string } {
   if (!row) return { status: "offline" };
   // Legacy serves return the launcher PID before the child registers. Use a
   // bounded launch window once, then pin the exact child PID and start time.
@@ -84,18 +84,33 @@ export function reconcile(
       ? cwd === row.cwd ||
         (firstRegistration && /^\/(tmp|var)\//.test(row.cwd) && cwd === "/private" + row.cwd)
       : localFleetCwd(row.cwd) === localFleetCwd(cwd);
-  const live = agents.find((a) =>
+  const launched = (a: LiveAgent) =>
+    a.started_at !== undefined &&
+    (firstRegistration
+      ? a.started_at >= row.startedAt - 1000 && a.started_at <= row.launchAckAt! + 60_000
+      : a.started_at === row.startedAt) &&
+    a.cli === row.cli &&
+    sameCwd(a.cwd);
+  let live = agents.find((a) =>
     row.agentId
       ? a.agent_id === row.agentId
       : row.pid !== undefined &&
         (a.pid === row.pid || (firstRegistration && a.wrapper_pid === row.pid)) &&
-        a.started_at !== undefined &&
-        (firstRegistration
-          ? a.started_at >= row.startedAt - 1000 && a.started_at <= row.launchAckAt! + 60_000
-          : a.started_at === row.startedAt) &&
-        a.cli === row.cli &&
-        sameCwd(a.cwd),
+        launched(a),
   );
+  if (!live && firstRegistration && !row.agentId) {
+    // An older serve can acknowledge with a launcher PID several processes
+    // above the agent (e.g. `ay` -> its runtime -> the agent). Accept the one
+    // registration that fits this launch, never a guess between several.
+    const candidates = agents.filter(launched);
+    if (candidates.length > 1)
+      return {
+        status: "unknown",
+        row,
+        reason: `${candidates.length} ${row.cli} agents in ${row.cwd} started during this launch; adopt the right one`,
+      };
+    live = candidates[0];
+  }
   if (live)
     return {
       status: "live",

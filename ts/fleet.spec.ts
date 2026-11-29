@@ -737,3 +737,49 @@ it("re-checks isolation against where running roles actually registered", async 
   await expect(cli("up")).rejects.toThrow("Isolated workspaces required: lead, worker share a cwd");
   expect(runtime.spawn).toHaveBeenCalledTimes(2);
 });
+
+it("adopts a legacy launch whose agent registers below the acknowledged launcher", async () => {
+  const time = Date.now();
+  vi.mocked(runtime.spawn).mockResolvedValue({ pid: 1111, cwd: "/repo/alpha", launchAckAt: time });
+  await cli("spawn", "reviewer");
+  const agent = { cli: "opencode", cwd: "/repo/alpha", started_at: time + 250 };
+  const twin = { ...agent, pid: 4444, wrapper_pid: 4444, agent_id: "agt_dddd4444" };
+  // Two registrations fit the launch: the role stays unknown with the reason.
+  agents.set("host-a:member", [
+    { ...agent, pid: 3333, wrapper_pid: 3333, agent_id: ids.reviewer },
+    twin,
+  ]);
+  expect(await cli("ps")).toBe(1);
+  expect(JSON.parse(output).roles).toContainEqual(
+    expect.objectContaining({
+      role: "reviewer",
+      status: "unknown",
+      error: "2 opencode agents in /repo/alpha started during this launch; adopt the right one",
+    }),
+  );
+  expect(await cli("spawn", "reviewer")).toBe(1);
+  expect(runtime.spawn).toHaveBeenCalledTimes(1);
+  // Once only one fits, ps records its identity and a second spawn reuses it.
+  agents.set("host-a:member", [{ ...agent, pid: 3333, wrapper_pid: 3333, agent_id: ids.reviewer }]);
+  expect(await cli("ps")).toBe(0);
+  expect((await readState(statePath("alpha"))).get("reviewer")).toMatchObject({
+    agentId: ids.reviewer,
+    pid: 3333,
+    starting: false,
+  });
+  expect(await cli("spawn", "reviewer")).toBe(0);
+  expect(runtime.spawn).toHaveBeenCalledTimes(1);
+});
+
+it("lets bulk forget clear a launch that several registrations fit", async () => {
+  const time = Date.now();
+  vi.mocked(runtime.spawn).mockResolvedValue({ pid: 1111, cwd: "/repo/alpha", launchAckAt: time });
+  await cli("spawn", "reviewer");
+  const agent = { cli: "opencode", cwd: "/repo/alpha", started_at: time + 250 };
+  agents.set("host-a:member", [
+    { ...agent, pid: 3333 },
+    { ...agent, pid: 4444 },
+  ]);
+  expect(await cli("forget", "--all-unknown")).toBe(0);
+  expect((await readState(statePath("alpha"))).has("reviewer")).toBe(false);
+});

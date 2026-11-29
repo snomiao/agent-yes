@@ -46,7 +46,7 @@ it("serializes concurrent state changes and fails on corrupt state", async () =>
   }
 });
 
-it("requires matching launch time, cwd, CLI and pid before claiming a legacy launch", () => {
+it("requires matching launch time, cwd and CLI before claiming a legacy launch", () => {
   const row = {
     ...base,
     agentId: undefined,
@@ -62,9 +62,50 @@ it("requires matching launch time, cwd, CLI and pid before claiming a legacy lau
     { started_at: 99_000 },
     { cwd: "/repo/beta" },
     { cli: "claude" },
-    { pid: 2222 },
   ])
     expect(reconcile(row, [{ ...live, ...changed }]).status).toBe("unknown");
+});
+
+it("claims the one registration that fits a legacy launch whose ack is a launcher above it", () => {
+  // The ack PID (1111) is an `ay` launcher; the agent registers as 3333 two processes below.
+  const row = {
+    ...base,
+    agentId: undefined,
+    starting: true,
+    startedAt: 10_000,
+    launchAckAt: 11_000,
+    remoteSpec: "host-b",
+  };
+  const agent = {
+    pid: 3333,
+    wrapper_pid: 3333,
+    agent_id: "agt_cccc3333",
+    cli: "codex",
+    cwd: "/repo/alpha",
+    started_at: 10_500,
+  };
+  expect(reconcile(row, [agent])).toMatchObject({
+    status: "live",
+    row: { pid: 3333, agentId: "agt_cccc3333", startedAt: 10_500, starting: false },
+  });
+  for (const changed of [
+    { started_at: 8_000 },
+    { started_at: 72_000 },
+    { cli: "claude" },
+    { cwd: "/repo/beta" },
+  ])
+    expect(reconcile(row, [{ ...agent, ...changed }]).status).toBe("unknown");
+  // Several fit: never guess, and say why.
+  const twin = { ...agent, pid: 4444, wrapper_pid: 4444, agent_id: "agt_dddd4444" };
+  expect(reconcile(row, [agent, twin])).toEqual({
+    status: "unknown",
+    row,
+    reason: "2 codex agents in /repo/alpha started during this launch; adopt the right one",
+  });
+  // The launcher's own child still wins over the fallback.
+  expect(reconcile(row, [twin, { ...agent, wrapper_pid: 1111 }]).row?.pid).toBe(3333);
+  // A host that returned an agent ID is matched by that ID alone.
+  expect(reconcile({ ...row, agentId: "agt_eeee5555" }, [agent]).status).toBe("unknown");
 });
 
 it("rejects unreadable state and a row filed under another role", async () => {
