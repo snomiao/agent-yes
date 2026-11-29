@@ -1,9 +1,18 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
   _setPlatformPackageFromForTesting,
+  _setRunFromCopyForTesting,
   chmodExtractedBinaries,
   ensureExecutable,
   extractZipWindows,
@@ -209,10 +218,26 @@ describe("npm platform package", () => {
 
   beforeAll(() => {
     base = mkdtempSync(path.join(os.tmpdir(), "ay-platform-"));
+    _setRunFromCopyForTesting(false); // the Windows copy has its own case below
   });
   afterAll(() => {
     _setPlatformPackageFromForTesting(null);
+    _setRunFromCopyForTesting(null);
     rmSync(base, { recursive: true, force: true });
+  });
+
+  it("runs a copy in this version's cache dir when copy mode is on (Windows)", () => {
+    const dist = install("nested", `1.272.0-${key}`, ["ayrs"]);
+    _setPlatformPackageFromForTesting(dist);
+    const copy = path.join(root, "agent-yes", "bin", "1.272.0", "ayrs" + ext);
+    _setRunFromCopyForTesting(true);
+    try {
+      expect(findInPlatformPackage("ayrs")).toBe(copy);
+      expect(readFileSync(copy, "utf8")).toBe("bin");
+    } finally {
+      _setRunFromCopyForTesting(false);
+      rmSync(path.dirname(copy), { recursive: true, force: true });
+    }
   });
 
   it("finds a nested platform package of this version", () => {
