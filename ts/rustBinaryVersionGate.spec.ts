@@ -225,6 +225,8 @@ describe("reading an older cache root", () => {
       mkdirSync(path.join(root, "1.300.0"), { recursive: true });
       writeFileSync(path.join(root, "1.300.0", "ayrs"), "x");
     }
+    // This version's dir stays, whichever root it is under.
+    mkdirSync(path.join(older, "1.309.0"), { recursive: true });
     const r = gcOldBinaryDirs();
     expect(r.removed).toEqual(["1.300.0", "1.300.0"]);
     expect(existsSync(path.join(primary, "1.300.0"))).toBe(false);
