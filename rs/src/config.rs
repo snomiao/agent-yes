@@ -1,8 +1,8 @@
 //! CLI tool configuration module
 
 use crate::config_loader::{
-    compile_regex_list, load_cascading_config, CliConfigOverride, ConfigFile,
-    InstallConfigOverride, RegexSource,
+    compile_regex_list, compile_screen_patterns, load_cascading_config, CliConfigOverride,
+    ConfigFile, InstallConfigOverride, RegexSource,
 };
 use anyhow::{anyhow, Context, Result};
 use regex::Regex;
@@ -175,11 +175,11 @@ fn build_cli_config(raw: CliConfigOverride) -> Result<CliConfig> {
         bunx: raw.bunx.unwrap_or(false),
         system_prompt: raw.system_prompt,
         system: raw.system,
-        ready: compile_regex_list(raw.ready)?,
+        ready: compile_screen_patterns(raw.ready, true)?,
         working: compile_regex_list(raw.working)?,
-        enter: compile_regex_list(raw.enter)?,
-        enter_exclude: compile_regex_list(raw.enter_exclude)?,
-        fatal: compile_regex_list(raw.fatal)?,
+        enter: compile_screen_patterns(raw.enter, true)?,
+        enter_exclude: compile_screen_patterns(raw.enter_exclude, true)?,
+        fatal: compile_screen_patterns(raw.fatal, true)?,
         auto_retry: compile_regex_list(raw.auto_retry)?,
         update_available: compile_regex_list(raw.update_available)?,
         typing_respond: compile_typing_respond(raw.typing_respond)?,
@@ -565,6 +565,22 @@ mod tests {
         let screen = "  \u{2503}  \u{25b3} Permission required\n  \u{2503}    \u{2190} Access external directory ~/.bun/bin\n  \u{2503}\n  \u{2503}  Patterns\n  \u{2503}  - /home/alice/.bun/bin/*\n  \u{2503}   Allow once   Allow always   Reject      ctrl+f fullscreen  \u{21c6} select  enter con\n";
         assert!(config.enter.iter().any(|p| p.is_match(screen)));
         assert!(!config.enter.iter().any(|p| p.is_match("we discussed Permission required dialogs")));
+    }
+
+    #[test]
+    fn prompt_patterns_match_at_the_start_of_any_rendered_row() {
+        let grok = get_cli_config("grok").unwrap();
+        assert!(grok
+            .enter
+            .iter()
+            .any(|p| p.is_match("Header\n   1. Yes\n   2. No")));
+        assert!(grok.ready.iter().any(|p| p.is_match("Header\n  │ ❯ ")));
+        assert!(!grok.enter.iter().any(|p| p.is_match("prefix   1. Yes")));
+        let amp = get_cli_config("amp").unwrap();
+        assert!(amp
+            .enter
+            .iter()
+            .any(|p| p.is_match("Header\n ▸ Approve  Deny")));
     }
 
     #[test]
