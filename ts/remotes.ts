@@ -1,5 +1,4 @@
 import { randomUUID } from "crypto";
-import { readFileSync } from "fs";
 import { mkdir, open, readFile, rename, rm } from "fs/promises";
 import { homedir } from "os";
 import path from "path";
@@ -43,17 +42,6 @@ export async function readRemotes(): Promise<Map<string, RemoteConfig>> {
   return parseRemotes(raw);
 }
 
-/** readRemotes for synchronous callers (e.g. naming a remote while parsing a fleet file). */
-export function readRemotesSync(): Map<string, RemoteConfig> {
-  let raw: string;
-  try {
-    raw = readFileSync(remotesPath(), "utf-8");
-  } catch {
-    return new Map();
-  }
-  return parseRemotes(raw);
-}
-
 function parseRemotes(raw: string): Map<string, RemoteConfig> {
   const doc = yaml.parse(raw) ?? {};
   const remotes = doc.remotes ?? {};
@@ -84,7 +72,13 @@ async function writeRemotes(remotes: Map<string, RemoteConfig>): Promise<void> {
     throw error;
   }
   await handle.close();
-  await rename(tmp, file);
+  try {
+    await rename(tmp, file);
+  } catch (error) {
+    // The temporary file holds every saved credential; never leave it behind.
+    await rm(tmp, { force: true });
+    throw error;
+  }
 }
 
 /**
@@ -281,8 +275,8 @@ export function maskRemoteUrl(url: string): string {
   return `${base}#${maskFragmentParams(frag)}`;
 }
 
-/** Secret-bearing fragment keys: `s` (room secret) and `k` (`ay share` token). */
-const SECRET_KEYS = new Set(["s", "k"]);
+/** Secret-bearing fragment keys: `s` (room secret), `j` (room join secret) and `k` (`ay share` token). */
+const SECRET_KEYS = new Set(["s", "j", "k"]);
 
 /**
  * Mask the values of SECRET_KEYS in a key=value fragment. Keys are compared

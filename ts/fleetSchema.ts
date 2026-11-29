@@ -3,19 +3,7 @@ import { homedir, hostname } from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 import z from "zod";
-import {
-  alias,
-  expandEnv,
-  hostLabel,
-  hostValues,
-  inlineRef,
-  isRemoteRef,
-  remoteTarget,
-  remoteTemplate,
-  restoreTemplates,
-  secretFreeDocument,
-  templateRef,
-} from "./fleetRemote.ts";
+import { alias, expandEnv, hostLabel, isHostRef, literalSecrets } from "./fleetRemote.ts";
 import { readRemotes } from "./remotes.ts";
 import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
 
@@ -94,8 +82,12 @@ export type FleetRole = FleetAgentSpec & {
   name: string;
   cwd: string;
   host: string;
-  /** A secret-free reference to the destination (see fleetRemote.ts), never a link with a credential. */
+  /** The destination as parsed, credentials included. Never stored. */
   remoteSpec?: string;
+  /** What the registry stores instead: the host as written, a `hosts:` key, alias or template. */
+  hostKey?: string;
+  /** The host is a link with its own secret written on the role itself; read it from the file again. */
+  inlineHost?: true;
   mode: "resident" | "on-demand";
   yes: boolean;
 };
@@ -144,24 +136,32 @@ export function sharedCwdGroups(
 
 type RawDoc = {
   defaults?: { host?: unknown };
-  hosts?: Record<string, { remote?: unknown } | null>;
-  agents?: Record<string, { host?: unknown; prompt?: unknown } | null>;
+  agents?: Record<
+    string,
+    { host?: unknown; cwd?: unknown; prompt_file?: unknown; fork?: { fromCwd?: unknown } }
+  >;
 };
 
 export function parseFleet(source: string, file: string, overrides?: FleetOverrides) {
   const doc = schema.parse(
     YAML.parse(source, (_key, value) => (typeof value === "string" ? expandEnv(value) : value)),
   );
-  // The document as written, so `${NAME}` references survive into what is stored.
+  // The document as written, with its `${NAME}` references unexpanded.
   const raw = YAML.parse(source) as RawDoc;
   const fleetPath = path.resolve(file);
   const dir = path.dirname(fleetPath);
   const roles = new Map<string, FleetRole>();
-  const promptFiles = new Map<string, string>();
   for (const [name, spec] of Object.entries(doc.agents)) {
-    let rawHost = spec.host === undefined ? raw.defaults?.host : raw.agents?.[name]?.host;
+    let written = spec.host === undefined ? raw.defaults?.host : raw.agents?.[name]?.host;
     if (overrides?.name === name) {
-      if (overrides.host !== undefined) spec.host = rawHost = host.parse(overrides.host);
+      if (overrides.host !== undefined) {
+        // An override appears in no file, so the registry could only keep it by copying it.
+        if (!isHostRef(overrides.host))
+          throw new Error(
+            "--host names a link with its own credential; save it with `ay remote add <alias> <link>` and pass the alias",
+          );
+        spec.host = written = host.parse(overrides.host);
+      }
       if (overrides.cwd !== undefined) {
         spec.cwd = overrides.cwd;
         delete spec.from;
@@ -173,14 +173,11 @@ export function parseFleet(source: string, file: string, overrides?: FleetOverri
       }
     }
     const hostName = spec.host ?? doc.defaults.host;
-    const entry = Object.hasOwn(doc.hosts, hostName) ? doc.hosts[hostName]?.remote : undefined;
-    const target = hostName === "local" ? undefined : (entry ?? hostName);
-    // Store the reference that produced the destination: its `${NAME}` template,
-    // the alias as written, or the saved alias for an inline link.
     const remoteSpec =
-      target &&
-      (remoteTemplate(entry === undefined ? rawHost : raw.hosts?.[hostName]?.remote) ??
-        (alias.test(target) ? target : inlineRef(target)));
+      hostName === "local"
+        ? undefined
+        : ((Object.hasOwn(doc.hosts, hostName) ? doc.hosts[hostName]?.remote : undefined) ??
+          hostName);
     if (["bash", "cmd", "powershell"].includes(spec.cli))
       throw new Error(`${name}: a raw shell executes the fleet briefing as commands`);
     if (remoteSpec) spawnOptionArgs(spec.cli, spec);
@@ -207,13 +204,20 @@ export function parseFleet(source: string, file: string, overrides?: FleetOverri
       }
       spec.prompt = [spec.prompt, content].filter(Boolean).join("\n");
       spec.prompt_file = undefined;
-      promptFiles.set(name, content);
     }
+    // The registry keeps the host as written when that holds no credential.
+    // Otherwise it reads the role's host from this file again when needed.
+    const reference = !remoteSpec
+      ? {}
+      : typeof written === "string" && isHostRef(written)
+        ? { hostKey: written }
+        : { inlineHost: true as const };
     roles.set(name, {
       ...spec,
       name,
       host: hostLabel(hostName),
       remoteSpec,
+      ...reference,
       cwd,
       mode: spec.mode ?? doc.defaults.mode,
       yes: spec.yes ?? doc.defaults.yes,
@@ -247,32 +251,47 @@ export function parseFleet(source: string, file: string, overrides?: FleetOverri
   const groups = sharedCwdGroups(roles.values());
   if (doc.defaults.shared_cwd === "isolated" && groups.length)
     throw new Error(`Isolated workspaces required: ${groups[0]!.roles.join(", ")} share a cwd`);
-  return { doc, raw, promptFiles, fleetPath, dir, roles, parents, order, sharedCwdGroups: groups };
-}
-
-/** Every link with a credential that the fleet names, expanded, for scrubbing stored copies. */
-export function fleetLinks(fleet: Fleet) {
-  const targets = [...fleet.roles.values()].map((r) => r.remoteSpec && remoteTarget(r.remoteSpec));
-  return [...hostValues(fleet.doc), ...targets].filter(
-    (link): link is string => !!link && !isRemoteRef(link),
-  );
+  return { doc, raw, fleetPath, dir, roles, parents, order, sharedCwdGroups: groups };
 }
 
 /**
- * The parsed document as a standalone file for a stdin start. Paths stay
- * resolved, each string that still equals the expansion of its `${NAME}`
- * template is written as the template, every inline host is replaced by its
- * saved alias, and no other string keeps a recognised credential (an inlined
- * prompt_file included). The aliases are saved before this returns.
+ * Where the document holds a credential written literally, as YAML paths
+ * (`hosts.room-b.remote`), which a stdin start refuses to save.
  */
-export async function fleetSnapshot(fleet: Fleet) {
-  const doc = restoreTemplates(fleet.doc, fleet.raw) as Fleet["doc"];
-  // An inline prompt merged with its prompt_file keeps its own template.
-  for (const [name, content] of fleet.promptFiles) {
-    const template = templateRef(fleet.raw.agents?.[name]?.prompt);
-    if (template !== undefined) doc.agents[name]!.prompt = [template, content].join("\n");
+export function fleetCredentials(fleet: Fleet) {
+  const found: string[] = [];
+  const walk = (value: unknown, at: string[]) => {
+    if (typeof value === "string") {
+      if (literalSecrets(value).length) found.push(at.join("."));
+    } else if (value && typeof value === "object")
+      for (const [key, child] of Object.entries(value)) walk(child, [...at, key]);
+  };
+  walk(fleet.raw, []);
+  return found;
+}
+
+const resolvedPath = (value: string) =>
+  path.isAbsolute(value) ||
+  path.win32.isAbsolute(value) ||
+  /^~(?=$|[/\\])/.test(value) ||
+  value.includes("${");
+
+/**
+ * The document as written for a stdin start, `${NAME}` references unexpanded.
+ * Only relative paths change: the copy lives in the registry directory, so they
+ * are made absolute against the directory the input was read in.
+ */
+export function stdinSnapshot(fleet: Fleet) {
+  const doc = structuredClone(fleet.raw);
+  const absolute = (value: unknown) =>
+    typeof value === "string" && !resolvedPath(value) ? path.resolve(fleet.dir, value) : value;
+  // The schema has checked the shape: every agent is a mapping, and so is a fork.
+  for (const agent of Object.values(doc.agents!)) {
+    agent.cwd = agent.cwd === undefined ? fleet.dir : absolute(agent.cwd);
+    if (agent.prompt_file !== undefined) agent.prompt_file = absolute(agent.prompt_file);
+    if (agent.fork) agent.fork.fromCwd = absolute(agent.fork.fromCwd);
   }
-  return secretFreeDocument(doc, fleetLinks(fleet));
+  return YAML.stringify(doc);
 }
 
 export function loadFleet(file?: string, overrides?: FleetOverrides) {
@@ -289,8 +308,7 @@ export async function validateFleetHosts(fleet: Fleet) {
   const remotes = await readRemotes();
   const self = process.env.AY_NAME?.trim() || hostname();
   for (const role of fleet.roles.values()) {
-    // Check what the reference stands for: an expanded template, or an inline link not yet saved.
-    const spec = role.remoteSpec && remoteTarget(role.remoteSpec);
+    const spec = role.remoteSpec;
     if (!spec || !alias.test(spec)) continue;
     const [name, member] = spec.split(":");
     if (member === self)

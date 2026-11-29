@@ -2,7 +2,6 @@ import { mkdtemp, mkdir, readFile, realpath, symlink, rm, stat, writeFile } from
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import YAML from "yaml";
 import { runFleet } from "./fleet.ts";
 import {
   fleetRuntime,
@@ -20,8 +19,7 @@ import {
   type LiveAgent,
 } from "./fleetState.ts";
 import { parseFleet } from "./fleetSchema.ts";
-import { remoteTarget } from "./fleetRemote.ts";
-import { readRemotes, resolveRemoteSpec } from "./remotes.ts";
+import YAML from "yaml";
 
 const yaml = `version: 1
 fleet: alpha
@@ -436,13 +434,8 @@ it.each([
   ["{cli: codex, host: missing-host}", /undefined host missing-host/],
   ["{cli: codex, host: 'host-a:host-self'}", /use host: local/],
   ["{cli: codex, host: host-b, args: [--help]}", /does not accept args/],
-  // A host named through a variable is checked as what it expands to.
-  ["{cli: codex, host: '${FLEET_HOST}'}", /undefined host missing-host/],
-  ["{cli: codex, host: 'host-a:${FLEET_MEMBER}'}", /use host: local/],
 ] as const)("rejects invalid placement %s before list or spawn", async (role, error) => {
   vi.stubEnv("AY_NAME", "host-self");
-  vi.stubEnv("FLEET_HOST", "missing-host");
-  vi.stubEnv("FLEET_MEMBER", "host-self");
   await writeFile(file, yaml.replace("{cli: claude, cwd: /repo/alpha}", role));
   for (const command of ["validate", "plan"]) await expect(cli(command)).rejects.toThrow(error);
   expect(runtime.list).not.toHaveBeenCalled();
@@ -758,6 +751,7 @@ const roomSecret = "e1." + "5ec2e7".repeat(10) + "5ec2";
 const joinSecret = "j1." + "7015ec".repeat(4);
 const shareToken = "tok-synthetic-4f1d";
 const directToken = "tok-synthetic-9a2b";
+const secrets = [roomSecret, joinSecret, shareToken, directToken, "abcd@"];
 const roomLink = `webrtc://room-alpha:${roomSecret}:${joinSecret}@signal.example`;
 const shareLink = `https://host-b.example/#k=${shareToken}`;
 const directLink = `${directToken}@host-c.example:7432`;
@@ -773,86 +767,162 @@ agents:
   direct: {cli: codex, host: "${directLink}", cwd: /repo/alpha, reports_to: lead}
   reviewer: {cli: opencode, cwd: /repo/alpha, mode: on-demand, reports_to: lead}
 `;
-const references = async () =>
-  Object.fromEntries(
-    [...(await readState(statePath("alpha")))].map(([role, row]) => [role, row.remoteSpec]),
-  );
 const registered = (role: string, cli: string) => ({
   cli,
   pid: 1111,
   agent_id: `agt_${role}`,
   cwd: "/repo/alpha",
 });
-// Register every launch under the destination reference the runtime received.
+// Register every launch under the destination the runtime was given.
 const launchAll = () =>
   vi.mocked(runtime.spawn).mockImplementation(async (r) => {
     agents.set(r.remoteSpec, [...(agents.get(r.remoteSpec) ?? []), registered(r.name, r.cli)]);
     return { agentId: `agt_${r.name}`, cwd: r.cwd };
   });
+const rows = async () =>
+  Object.fromEntries(
+    [...(await readState(statePath("alpha")))].map(([role, { hostKey, inlineHost, file: f }]) => [
+      role,
+      { hostKey, inlineHost, file: f },
+    ]),
+  );
+const storedText = async () => readFile(statePath("alpha"), "utf8");
+const expectNoSecrets = (text: string) => {
+  for (const secret of secrets) expect(text).not.toContain(secret);
+};
 
-it("stores only secret-free references for every kind of remote and still reaches each host", async () => {
+it("keeps credentials in the fleet file and reads each host from it again", async () => {
   vi.stubEnv("FLEET_REMOTE", shareLink);
   await writeFile(file, linked);
   launchAll();
   expect(await cli("up")).toBe(0);
-  const override = "https://host-d.example/#k=tok-synthetic-d0d0";
-  expect(await cli("spawn", "reviewer", "--host", override)).toBe(0);
-  const registry = await readFile(statePath("alpha"), "utf8");
-  for (const secret of [roomSecret, joinSecret, shareToken, directToken, "tok-synthetic-d0d0"])
-    expect(registry).not.toContain(secret);
-  expect(await references()).toEqual({
-    lead: undefined,
-    roomer: "fleet-room-room-alpha",
-    sharer: "${FLEET_REMOTE}",
-    direct: "fleet-host-c.example-7432",
-    reviewer: "fleet-host-d.example",
+  expectNoSecrets(await storedText());
+  const fleetFile = path.resolve(file);
+  expect(await rows()).toEqual({
+    lead: { hostKey: undefined, inlineHost: undefined, file: undefined },
+    roomer: { hostKey: "room-b", inlineHost: undefined, file: fleetFile },
+    sharer: { hostKey: "share-b", inlineHost: undefined, file: fleetFile },
+    direct: { hostKey: undefined, inlineHost: true, file: fleetFile },
   });
-  // The links live in the private remote store; the template's link stays in the environment.
-  const store = path.join(dir, "remotes.yaml");
-  const remotes = await readFile(store, "utf8");
-  for (const secret of [roomSecret, directToken, "tok-synthetic-d0d0"])
-    expect(remotes).toContain(secret);
-  for (const secret of [joinSecret, shareToken]) expect(remotes).not.toContain(secret);
-  if (process.platform !== "win32") expect((await stat(store)).mode & 0o777).toBe(0o600);
-  expect((await readRemotes()).get("fleet-room-room-alpha")?.url).toBe(
-    `webrtc://room-alpha:${roomSecret}@signal.example`,
-  );
-  expect(remoteTarget("${FLEET_REMOTE}")).toBe(shareLink);
-  expect(await resolveRemoteSpec("fleet-host-c.example-7432")).toMatchObject({
-    url: "http://host-c.example:7432",
-    token: directToken,
-  });
-  // Every role is still found, addressed and stopped through its reference.
+  // Nothing is copied into the saved remotes.
+  expect(await readFile(path.join(dir, "remotes.yaml"), "utf8")).not.toContain(roomSecret);
+  // Later commands re-read the file and reach the same destinations.
   expect(await cli("ps")).toBe(0);
-  expect(new Set(Object.values(statuses()))).toEqual(new Set(["live"]));
+  expect(statuses()).toEqual({
+    lead: "live",
+    roomer: "live",
+    sharer: "live",
+    direct: "live",
+    reviewer: "offline",
+  });
   expect(JSON.parse(output).roles).toContainEqual(
-    expect.objectContaining({ role: "sharer", host: "share-b", destination: "host-b.example" }),
+    expect.objectContaining({ role: "direct", host: "host-c.example:7432" }),
   );
   expect(await cli("send", "--all", "Check.")).toBe(0);
   expect(await cli("down")).toBe(0);
-  const destinations = Object.fromEntries(
-    vi.mocked(runtime.stop).mock.calls.map(([row]) => [row.role, row.remoteSpec]),
+  const reached = (calls: { role: string; remoteSpec?: string }[]) =>
+    Object.fromEntries(calls.map((row) => [row.role, row.remoteSpec]));
+  const expected = {
+    lead: undefined,
+    roomer: roomLink,
+    sharer: shareLink,
+    direct: directLink,
+  };
+  expect(reached(vi.mocked(runtime.stop).mock.calls.map(([row]) => row))).toEqual(expected);
+  expect(reached(vi.mocked(runtime.send).mock.calls.map(([row]) => row))).toEqual(expected);
+});
+
+it("finds a host through its key after the role is removed, and reports what it can't resolve", async () => {
+  vi.stubEnv("FLEET_REMOTE", shareLink);
+  await writeFile(file, linked);
+  launchAll();
+  await cli("up");
+  // Another file of the same fleet starts a role, then disappears.
+  const other = path.join(dir, "other.yaml");
+  await writeFile(
+    other,
+    `version: 1\nfleet: alpha\nhosts: {box: {remote: "${directLink}"}}\nagents:\n  boxed: {cli: codex, host: box, cwd: /repo/alpha}\n`,
   );
-  expect(destinations).toEqual(await references());
-  expect(
-    vi
-      .mocked(runtime.send)
-      .mock.calls.map(([row]) => row.remoteSpec)
-      .sort(),
-  ).toEqual(Object.values(destinations).sort());
+  expect(await runFleet(["up", "--json", "-f", other], deps, runtime)).toBe(0);
+  expectNoSecrets(await storedText());
+  await rm(other);
+  // The current file drops the roles whose hosts were written on them.
+  await writeFile(file, linked.replace(/  roomer: .*\n/, "").replace(/  direct: .*\n/, ""));
+  expect(await cli("ps")).toBe(1);
+  const roles = Object.fromEntries(
+    JSON.parse(output).roles.map((r: { role: string }) => [r.role, r]),
+  );
+  // A hosts key still resolves; the role's own inline host and a missing file don't.
+  expect(roles.roomer).toMatchObject({ status: "live" });
+  expect(roles.direct).toMatchObject({
+    status: "unknown",
+    destination: "host-c.example:7432",
+    error: expect.stringMatching(
+      /no longer names this role's host; run `ay fleet up` again after `ay fleet forget direct`/,
+    ),
+  });
+  expect(roles.boxed).toMatchObject({
+    status: "unknown",
+    error: expect.stringContaining(`Fleet file ${other} is gone`),
+  });
+  // Unresolved rows are kept until they are forgotten.
+  expect(await cli("down")).toBe(1);
+  expect([...(await readState(statePath("alpha"))).keys()]).toEqual(
+    expect.arrayContaining(["direct", "boxed"]),
+  );
+});
+
+it("names the missing variable when a host template can't be expanded", async () => {
+  vi.stubEnv("FLEET_REMOTE", shareLink);
+  await writeFile(file, linked);
+  launchAll();
+  await cli("up");
+  vi.stubEnv("FLEET_REMOTE", undefined);
+  await expect(cli("ps")).rejects.toThrow("Missing environment variable FLEET_REMOTE");
+  // Read through another file of the fleet, the role reports the variable instead.
+  const other = path.join(dir, "other.yaml");
+  await writeFile(
+    other,
+    "version: 1\nfleet: alpha\nagents:\n  lead: {cli: claude, cwd: /repo/alpha}\n",
+  );
+  expect(await runFleet(["ps", "--json", "-f", other], deps, runtime)).toBe(1);
+  expect(JSON.parse(output).roles).toContainEqual(
+    expect.objectContaining({
+      role: "sharer",
+      status: "unknown",
+      error: expect.stringContaining("Missing environment variable FLEET_REMOTE"),
+    }),
+  );
+});
+
+it("refuses a --host link with its own credential and stores an alias as written", async () => {
+  launchAll();
+  await expect(cli("spawn", "reviewer", "--host", shareLink)).rejects.toThrow(
+    /--host names a link with its own credential; save it with `ay remote add/,
+  );
+  expect(await cli("spawn", "reviewer", "--host", "host-a:member")).toBe(0);
+  expect((await rows()).reviewer).toEqual({
+    hostKey: "host-a:member",
+    inlineHost: undefined,
+    file: path.resolve(file),
+  });
 });
 
 it("adopts an agent on an inline host without storing its credential", async () => {
-  const link = "https://host-e.example/#k=tok-synthetic-e0e0";
-  agents.set("fleet-host-e.example", [registered("reviewer", "opencode")]);
-  expect(await cli("adopt", "reviewer", "agt_reviewer", "--host", link)).toBe(0);
-  expect(await readFile(statePath("alpha"), "utf8")).not.toContain("tok-synthetic-e0e0");
-  expect((await references()).reviewer).toBe("fleet-host-e.example");
+  await writeFile(file, linked.replace("${FLEET_REMOTE}", "host-a:member"));
+  agents.set(directLink, [registered("direct", "codex")]);
+  expect(await cli("adopt", "direct", "agt_direct")).toBe(0);
+  expectNoSecrets(await storedText());
+  expect((await rows()).direct).toEqual({
+    hostKey: undefined,
+    inlineHost: true,
+    file: path.resolve(file),
+  });
   expect(await cli("ps")).toBe(0);
-  expect(statuses()).toMatchObject({ reviewer: "live" });
+  expect(statuses()).toMatchObject({ direct: "live" });
 });
 
-it("migrates a registry and snapshot that hold links and keeps every role reachable", async () => {
+it("migrates a registry and snapshot that hold credentials and keeps what it can reach", async () => {
   vi.stubEnv("FLEET_REMOTE", shareLink);
   await writeFile(file, linked);
   const legacy = (role: string, cli: string, host: string, remoteSpec?: string) => ({
@@ -867,9 +937,9 @@ it("migrates a registry and snapshot that hold links and keeps every role reacha
     startedAt: 1000,
     starting: false,
   });
-  const retired = "https://host-f.example/#k=tok-synthetic-f0f0";
+  const retired = "abcd@short.example:7432";
   await mkdir(path.dirname(statePath("alpha")), { recursive: true });
-  // Written before references: the sharer row holds the link its template expanded to.
+  // An older release stored each destination itself.
   await writeFile(
     statePath("alpha"),
     JSON.stringify({
@@ -877,153 +947,168 @@ it("migrates a registry and snapshot that hold links and keeps every role reacha
       roomer: legacy("roomer", "codex", "room-b", roomLink),
       sharer: legacy("sharer", "opencode", "share-b", shareLink),
       direct: legacy("direct", "codex", "host-c.example:7432", directLink),
-      retired: legacy("retired", "codex", "host-f.example", retired),
+      gone: legacy("gone", "codex", "short.example:7432", retired),
+      aliased: legacy("aliased", "codex", "host-a:member", "host-a:member"),
     }),
   );
-  await writeFile(snapshotPath(statePath("alpha")), linked.replace("${FLEET_REMOTE}", shareLink));
+  // And its stdin snapshot was the expanded document, repeating a credential in text.
+  const snapshot = snapshotPath(statePath("alpha"));
+  await writeFile(
+    snapshot,
+    linked.replace("${FLEET_REMOTE}", shareLink) +
+      `  gone: {cli: codex, host: "${retired}", prompt: "Token abcd, see ${shareLink}"}\n`,
+  );
   agents.set(undefined, [registered("lead", "claude")]);
-  agents.set("fleet-room-room-alpha", [registered("roomer", "codex")]);
-  agents.set("${FLEET_REMOTE}", [registered("sharer", "opencode")]);
-  agents.set("fleet-host-c.example-7432", [registered("direct", "codex")]);
-  agents.set("fleet-host-f.example", [registered("retired", "codex")]);
-  expect(await cli("ps")).toBe(0);
+  agents.set(roomLink, [registered("roomer", "codex")]);
+  agents.set(shareLink, [registered("sharer", "opencode")]);
+  agents.set(directLink, [registered("direct", "codex")]);
+  agents.set("host-a:member", [registered("aliased", "codex")]);
+  expect(await cli("ps")).toBe(1);
   expect(statuses()).toEqual({
     lead: "live",
     roomer: "live",
     sharer: "live",
     direct: "live",
     reviewer: "offline",
-    retired: "live",
+    gone: "unknown",
+    aliased: "live",
   });
-  const stored = [
-    await readFile(statePath("alpha"), "utf8"),
-    await readFile(snapshotPath(statePath("alpha")), "utf8"),
-  ];
-  for (const text of stored)
-    for (const secret of [roomSecret, joinSecret, shareToken, directToken, "tok-synthetic-f0f0"])
-      expect(text).not.toContain(secret);
-  expect(await references()).toEqual({
-    lead: undefined,
-    roomer: "fleet-room-room-alpha",
-    sharer: "${FLEET_REMOTE}",
-    direct: "fleet-host-c.example-7432",
-    retired: "fleet-host-f.example",
+  expect(JSON.parse(output).roles).toContainEqual(
+    expect.objectContaining({
+      role: "gone",
+      error: expect.stringMatching(/no longer knows where gone runs; run `ay fleet up` again/),
+    }),
+  );
+  expectNoSecrets(await storedText());
+  const masked = await readFile(snapshot, "utf8");
+  expectNoSecrets(masked);
+  expect(YAML.parse(masked).agents.gone.prompt).toBe(
+    "Token ***, see https://host-b.example/#k=***",
+  );
+  expect(await rows()).toMatchObject({
+    roomer: { hostKey: "room-b", file: path.resolve(file) },
+    sharer: { hostKey: "share-b" },
+    direct: { inlineHost: true },
+    aliased: { hostKey: "host-a:member" },
   });
-  // The current file still names that host through its variable, so the template comes back.
-  expect(parseFleet(stored[1]!, file).roles.get("sharer")?.remoteSpec).toBe("${FLEET_REMOTE}");
-  expect(await cli("up")).toBe(0);
+  // Nothing relaunches, and down reaches the same hosts.
+  expect(await cli("up")).toBe(1);
   expect(runtime.spawn).not.toHaveBeenCalled();
-  expect(await cli("down")).toBe(0);
+  await cli("down");
   expect(
     Object.fromEntries(
       vi.mocked(runtime.stop).mock.calls.map(([row]) => [row.role, row.remoteSpec]),
     ),
-  ).toEqual(await references());
-});
-
-it("keeps a role whose host variable is unset as unknown instead of releasing it", async () => {
-  await mkdir(path.dirname(statePath("alpha")), { recursive: true });
-  const row = { ...newRecord(parseFleet(yaml, file).roles.get("reviewer")!), role: "retired" };
-  await saveState(
-    statePath("alpha"),
-    new Map([["retired", { ...row, remoteSpec: "${FLEET_GONE}" }]]),
-  );
-  // Resolve references the way the transport does.
-  vi.mocked(runtime.list).mockImplementation(async (spec) => {
-    if (spec) remoteTarget(spec);
-    return agents.get(spec) ?? [];
+  ).toEqual({
+    lead: undefined,
+    roomer: roomLink,
+    sharer: shareLink,
+    direct: directLink,
+    aliased: "host-a:member",
   });
+  // A clean registry and snapshot are left alone.
+  const before = await stat(snapshot);
   await cli("ps");
-  expect(JSON.parse(output).roles).toContainEqual(
-    expect.objectContaining({
-      role: "retired",
-      status: "unknown",
-      destination: "${FLEET_GONE}",
-      error: "Missing environment variable FLEET_GONE",
-    }),
-  );
-  expect(await cli("down")).toBe(1);
-  expect((await readState(statePath("alpha"))).has("retired")).toBe(true);
-  expect(await cli("forget", "retired")).toBe(0);
-  expect((await readState(statePath("alpha"))).size).toBe(0);
+  expect((await stat(snapshot)).mtimeMs).toBe(before.mtimeMs);
 });
 
-it("migrates a registry or a snapshot that holds a link on its own", async () => {
-  const link = "https://host-f.example/#k=tok-synthetic-f0f0";
-  const row = { ...newRecord(parseFleet(yaml, file).roles.get("reviewer")!), role: "retired" };
-  await mkdir(path.dirname(statePath("alpha")), { recursive: true });
-  const retired = { ...row, remoteSpec: link, agentId: "agt_retired", starting: false };
-  await writeFile(statePath("alpha"), JSON.stringify({ retired }));
-  expect(await cli("ps")).toBe(0);
-  expect(await readFile(statePath("alpha"), "utf8")).not.toContain("tok-synthetic-f0f0");
-  expect((await references()).retired).toBe("fleet-host-f.example");
-  const snapshot = snapshotPath(statePath("alpha"));
-  await writeFile(snapshot, yaml.replace('"host-a:member"', `"${link}"`));
-  expect(await cli("ps")).toBe(0);
-  expect(await readFile(snapshot, "utf8")).not.toContain("tok-synthetic-f0f0");
-  expect(YAML.parse(await readFile(snapshot, "utf8")).hosts["host-b"].remote).toBe(
-    "fleet-host-f.example",
-  );
-});
-
-it("treats a host with a literal credential around a variable as an inline link", async () => {
-  vi.stubEnv("FLEET_BOX", "host-x.example");
-  await writeFile(file, yaml.replace('"host-a:member"', '"tok-synthetic-77ab@${FLEET_BOX}:7432"'));
-  launchAll();
-  expect(await cli("spawn", "reviewer")).toBe(0);
-  expect(await readFile(statePath("alpha"), "utf8")).not.toContain("tok-synthetic-77ab");
-  expect((await references()).reviewer).toBe("fleet-host-x.example-7432");
-  expect((await readRemotes()).get("fleet-host-x.example-7432")).toEqual({
-    url: "http://host-x.example:7432",
-    token: "tok-synthetic-77ab",
-  });
-});
-
-it("scrubs credentials an older snapshot repeats outside its host fields", async () => {
-  vi.stubEnv("FLEET_REMOTE", shareLink);
-  // The current file names the host and the prompt through the variable.
-  await writeFile(
-    file,
-    `version: 1
-fleet: alpha
-agents:
-  lead: {cli: claude, cwd: /repo/alpha}
-  sharer: {cli: opencode, host: "\${FLEET_REMOTE}", cwd: /repo/alpha, prompt: "Connect \${FLEET_REMOTE}", reports_to: lead}
-`,
-  );
+it("doesn't bind old rows to an old snapshot it is about to mask", async () => {
   const snapshot = snapshotPath(statePath("alpha"));
   await mkdir(path.dirname(snapshot), { recursive: true });
-  // An older release expanded both, and the lead's prompt repeats another link.
+  await writeFile(snapshot, linked.replace("${FLEET_REMOTE}", shareLink));
+  const row = { ...newRecord(parseFleet(yaml, file).roles.get("reviewer")!), role: "sharer" };
   await writeFile(
-    snapshot,
-    `version: 1
-fleet: alpha
-agents:
-  lead: {cli: claude, cwd: /repo/alpha, prompt: "Also try ${directLink}"}
-  sharer: {cli: opencode, host: "${shareLink}", cwd: /repo/alpha, prompt: "Connect ${shareLink}", reports_to: lead}
-`,
+    statePath("alpha"),
+    JSON.stringify({
+      sharer: { ...row, remoteSpec: shareLink, starting: false, agentId: "agt_sharer" },
+    }),
   );
+  await runFleet(["ps", "--json", "-f", snapshot], deps, runtime);
+  expect(JSON.parse(output).roles).toContainEqual(
+    expect.objectContaining({ role: "sharer", status: "unknown" }),
+  );
+  expectNoSecrets(await readFile(snapshot, "utf8"));
+});
+
+it("re-reads a row stored without its file, and adopts onto the host a row already names", async () => {
+  const reviewer = parseFleet(yaml, file).roles.get("reviewer")!;
+  await mkdir(path.dirname(statePath("alpha")), { recursive: true });
+  // Written without a file or a destination label: the current fleet resolves it.
+  await saveState(
+    statePath("alpha"),
+    new Map([
+      [
+        "reviewer",
+        { ...newRecord(reviewer), destination: undefined, agentId: ids.reviewer, starting: false },
+      ],
+    ]),
+  );
+  agents.set("host-a:member", [registered("reviewer", "opencode")]);
+  agents.get("host-a:member")![0]!.agent_id = ids.reviewer;
   expect(await cli("ps")).toBe(0);
-  const text = await readFile(snapshot, "utf8");
-  for (const secret of [shareToken, directToken]) expect(text).not.toContain(secret);
-  expect(YAML.parse(text).agents).toMatchObject({
-    // Where the current file shows the provenance, the template comes back.
-    sharer: { host: "${FLEET_REMOTE}", prompt: "Connect ${FLEET_REMOTE}" },
-    // Otherwise the credential is removed.
-    lead: { prompt: "Also try ***@host-c.example:7432" },
+  expect(statuses()).toMatchObject({ reviewer: "live" });
+  expect(await cli("adopt", "reviewer", ids.reviewer!)).toBe(0);
+  expect((await readState(statePath("alpha"))).get("reviewer")).toMatchObject({
+    hostKey: "host-b",
+    agentId: ids.reviewer,
   });
-  // Hosts already referenced, but text still holding a link: rewritten as well.
+  // A row whose file is gone can't say where to look.
+  const gone = path.join(dir, "gone.yaml");
+  const state = await readState(statePath("alpha"));
+  state.set("reviewer", { ...state.get("reviewer")!, file: gone });
+  await saveState(statePath("alpha"), state);
+  await expect(cli("adopt", "reviewer", ids.reviewer!)).rejects.toThrow(
+    `Fleet file ${gone} is gone`,
+  );
+});
+
+it("migrates a registry or a snapshot on its own", async () => {
+  vi.stubEnv("FLEET_REMOTE", shareLink);
+  await writeFile(file, linked);
+  const row = {
+    ...newRecord(parseFleet(linked, file).roles.get("sharer")!),
+    agentId: "agt_sharer",
+  };
+  await mkdir(path.dirname(statePath("alpha")), { recursive: true });
   await writeFile(
-    snapshot,
-    `version: 1\nfleet: alpha\nagents:\n  lead: {cli: claude, cwd: /repo/alpha, prompt: "Open ${shareLink}"}\n`,
+    statePath("alpha"),
+    JSON.stringify({ sharer: { ...row, remoteSpec: shareLink, starting: false } }),
   );
+  agents.set(shareLink, [registered("sharer", "opencode")]);
   expect(await cli("ps")).toBe(0);
-  expect(YAML.parse(await readFile(snapshot, "utf8")).agents.lead.prompt).toBe(
-    "Open https://host-b.example/#k=***",
+  expect((await rows()).sharer).toEqual({
+    hostKey: "share-b",
+    inlineHost: undefined,
+    file: path.resolve(file),
+  });
+  // With the registry clean, an old snapshot that still holds a credential is masked.
+  const snapshot = snapshotPath(statePath("alpha"));
+  await writeFile(snapshot, linked.replace("${FLEET_REMOTE}", shareLink));
+  expect(await cli("ps")).toBe(0);
+  expectNoSecrets(await readFile(snapshot, "utf8"));
+});
+
+it("won't follow a hosts entry that now points a running role at another host", async () => {
+  vi.stubEnv("FLEET_REMOTE", shareLink);
+  await writeFile(file, linked);
+  launchAll();
+  await cli("up");
+  // A new secret for the same room still names the same destination.
+  const rotated = roomLink.replace(roomSecret, "e1." + "0ddba11".repeat(9) + "0");
+  agents.set(rotated, [registered("roomer", "codex")]);
+  await writeFile(file, linked.replace(roomLink, rotated));
+  expect(await cli("ps")).toBe(0);
+  expect(statuses()).toMatchObject({ roomer: "live" });
+  // Another room is somewhere else: the role stays reserved instead of looking there.
+  await writeFile(file, linked.replace(roomLink, rotated.replace("room-alpha", "room-beta")));
+  expect(await cli("ps")).toBe(1);
+  expect(JSON.parse(output).roles).toContainEqual(
+    expect.objectContaining({
+      role: "roomer",
+      status: "unknown",
+      error: expect.stringContaining("no longer names this role's host"),
+    }),
   );
-  // Once clean, later commands leave the snapshot alone.
-  const before = await stat(snapshot);
-  expect(await cli("ps")).toBe(0);
-  if (process.platform !== "win32") expect((await stat(snapshot)).ino).toBe(before.ino);
-  expect((await stat(snapshot)).mtimeMs).toBe(before.mtimeMs);
+  await cli("down");
+  expect((await readState(statePath("alpha"))).has("roomer")).toBe(true);
 });

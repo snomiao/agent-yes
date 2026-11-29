@@ -10,7 +10,7 @@ ay fleet up
 ay fleet ps
 ```
 
-The other presets are `voice-3tier` and `research-fanout`. Initialization creates a file exclusively unless you pass `--force`. Commands look for `fleet.yaml`, then `.fleet.yaml`. Use a positional filename or `-f <file>` to select another file. Use `-f -` for standard input. Starting an agent from standard input saves a private, resolved YAML snapshot alongside the registry so its briefing can name a readable file. A value written with `${ENV}` stays unexpanded in the snapshot unless an override or path resolution changed it.
+The other presets are `voice-3tier` and `research-fanout`. Initialization creates a file exclusively unless you pass `--force`. Commands look for `fleet.yaml`, then `.fleet.yaml`. Use a positional filename or `-f <file>` to select another file. Use `-f -` for standard input. Starting an agent from standard input saves the input as a private YAML copy alongside the registry, so its briefing can name a readable file. See [Remote credentials](#remote-credentials) for what the copy keeps.
 
 ## Example topology
 
@@ -50,21 +50,24 @@ agents:
     reports_to: lead
 ```
 
-The example expects a saved WebRTC remote named `team-room` with a member named `host-b`. A host can also reference a saved HTTP or Tailscale remote, a share link supplied through an environment variable such as `remote: "${FLEET_REMOTE}"`, or an inline link (see [Remote credentials](#remote-credentials)). `local` always means the machine running the fleet manager. Plans and status use the YAML host names. The fleet file lives on the managing machine. Remote briefings include a peer roster. Remote roles can reply using the address in an incoming message or a shared channel. Run logical routing commands on the managing machine, which holds the registry and the remote aliases.
+The example expects a saved WebRTC remote named `team-room` with a member named `host-b`. A host can also reference a saved HTTP or Tailscale remote, a share link supplied through an environment variable such as `remote: "${FLEET_REMOTE}"`, or a link written in the file itself. `local` always means the machine running the fleet manager. Plans and status use the YAML host names. The fleet file lives on the managing machine. Remote briefings include a peer roster. Remote roles can reply using the address in an incoming message or a shared channel. Run logical routing commands on the managing machine, which holds the registry and the remote aliases.
 
 Role keys name the recipients used by `routes`, `reports_to`, and `spawns`. Reporting and spawning relationships determine startup and shutdown order. Routes may be bidirectional. A role briefing includes these logical routes, the fleet file path, the role's responsibilities, shared-directory peers, and its optional verification command. Channel declarations describe the team's channels.
 
 ## Remote credentials
 
-The registry and the standard-input snapshot never store a remote credential. They name each remote host by a reference:
+The registry never stores a remote destination. For each remote role it records the host as written, such as a `hosts:` key, `team-room:host-b`, or `${FLEET_REMOTE}`, together with the fleet file it came from. Commands that need the destination read that file again, and `${ENV}` references are expanded at that moment. Credentials therefore stay where you put them: in the fleet file, in the environment, or in a saved remote.
 
-- A saved remote alias, such as `team-room:host-b`, is stored as written.
-- A host written as `${FLEET_REMOTE}` (or `team-room:${MEMBER}`) is stored as that template and expanded from the manager's environment whenever it contacts the host. Keep the variable set for `ps`, `send`, and `down`. While it is unset, the role reports `unknown` and keeps its registry entry.
-- A link that carries its own secret (an `ay share` link, `token@host:port`, or a room link), written in the fleet file or passed with `--host`, is saved in the private remote store `$AGENT_YES_HOME/remotes.yaml` (mode 0600) under an alias such as `fleet-host-b.example`. The registry stores the alias. An alias that already holds the same credential is reused, and an alias that holds a different one is never overwritten. For a room host link, only the view link is saved. A link with variables inside it, such as `https://${BOX}/#k=…`, is expanded and saved the same way. `validate`, `plan`, and dry runs save nothing.
+- While a variable a host needs is unset, a command that reads that file fails and names the variable. A role read through another file of the fleet reports `unknown` with the same message.
+- If a role's file is gone, or an edit points the running role at a different destination (another room, host, or alias), the role reports `unknown` instead of looking there. A new token for the same destination is fine. Run `ay fleet forget <role>`, then `ay fleet up`.
+- `--host` takes a `hosts:` key or a saved alias. For a link with its own credential, save it first with `ay remote add <alias> <link>`.
+- Standard input is saved as written, with `${ENV}` unexpanded. Its relative paths are made absolute, since the copy lives in the registry directory, and comments are not kept. Standard input that holds a credential written literally is refused, and the error names the field. This covers a room secret, a join secret, `#k=`, or a `token@host:port`, including in prompts or descriptions. Save the link with `ay remote add` or pass it in an environment variable instead.
 
-The snapshot also keeps credentials out of every other string, such as prompts, channels, descriptions, and inlined `prompt_file` contents. A value that still equals the expansion of its `${ENV}` template is written as the template. Elsewhere, a recognised link (a share link, a room link, or `token@host:port`) has its credential masked, as does any credential of a fleet host that the text repeats. The remote store is updated under a machine-wide lock shared with `ay remote` and `ay connect`, and is replaced atomically.
-
-A registry or snapshot written by an older release is rewritten on the next command that reads it. Each stored link is replaced by the reference the fleet file now uses for it, or by a saved alias. In the snapshot, a value that still equals the expansion of the current fleet file's template becomes the template again, and any other credential is removed.
+A registry from an older release, which stored destinations, is rewritten on the next command that reads it:
+- A row whose link the current fleet file still uses records that role's host.
+- A row stored as an alias keeps it.
+- Any other row reports `unknown` until you forget it and start the role again.
+- An older standard-input copy that holds a credential has it masked.
 
 ## Paths and interpolation
 

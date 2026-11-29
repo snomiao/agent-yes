@@ -1,16 +1,8 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
-import { parseFleet } from "./fleetSchema.ts";
-import {
-  reconcile,
-  readState,
-  saveState,
-  stripStoredSecrets,
-  withStateLock,
-  type FleetRecord,
-} from "./fleetState.ts";
+import { expect, it } from "vitest";
+import { reconcile, readState, saveState, withStateLock, type FleetRecord } from "./fleetState.ts";
 const base: FleetRecord = {
   role: "worker",
   cli: "codex",
@@ -110,40 +102,24 @@ it("matches local PID-only registrations by start time and resolved cwd", () => 
   ).toMatchObject({ status: "live", row: { cwd: "/private/tmp/alpha" } });
 });
 
-it("never writes a remote credential into the registry", async () => {
+it("stores where a role runs but never the destination itself", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "fleet-state-"));
   const file = path.join(dir, "alpha.json");
   try {
-    const row = { ...base, remoteSpec: "https://host-b.example/#k=tok-synthetic-4f1d" };
-    await expect(saveState(file, new Map([["worker", row]]))).rejects.toThrow(
+    const link = "https://host-b.example/#k=tok-synthetic-4f1d";
+    const row = { ...base, remoteSpec: link, hostKey: "share-b", file: "/repo/alpha/fleet.yaml" };
+    await saveState(file, new Map([["worker", { ...row, unresolved: "why" }]]));
+    const text = await readFile(file, "utf8");
+    expect(text).not.toContain("tok-synthetic-4f1d");
+    expect(text).not.toContain("unresolved");
+    expect((await readState(file)).get("worker")).toMatchObject({
+      hostKey: "share-b",
+      file: row.file,
+    });
+    await expect(saveState(file, new Map([["worker", { ...row, hostKey: link }]]))).rejects.toThrow(
       /Refusing to store a remote credential/,
     );
-    await expect(stat(file)).rejects.toThrow();
-    await saveState(file, new Map([["worker", { ...base, remoteSpec: "${FLEET_REMOTE}" }]]));
-    expect((await readState(file)).get("worker")?.remoteSpec).toBe("${FLEET_REMOTE}");
   } finally {
-    await rm(dir, { force: true, recursive: true });
-  }
-});
-
-it("removes a credential an older snapshot repeats in a prompt", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "fleet-state-"));
-  vi.stubEnv("AGENT_YES_HOME", dir);
-  try {
-    const source =
-      'version: 1\nfleet: alpha\nagents:\n  worker: {cli: codex, host: "synthetic-token@host-c.example:7432", cwd: /repo/alpha, prompt: "Connect synthetic-token@host-c.example:7432"}\n';
-    await mkdir(path.join(dir, "fleets"));
-    const snapshot = path.join(dir, "fleets", "alpha.yaml");
-    await writeFile(snapshot, source);
-    await stripStoredSecrets(
-      path.join(dir, "fleets", "alpha.json"),
-      parseFleet(source, path.join(dir, "fleet.yaml")),
-    );
-    const text = await readFile(snapshot, "utf8");
-    expect(text).not.toContain("synthetic-token");
-    expect(text).toContain("fleet-host-c.example-7432");
-  } finally {
-    vi.unstubAllEnvs();
     await rm(dir, { force: true, recursive: true });
   }
 });

@@ -2,8 +2,15 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { remoteTarget } from "./fleetRemote.ts";
-import { hostLabel, loadFleet, parseFleet, resolveFleetCwd } from "./fleetSchema.ts";
+import YAML from "yaml";
+import {
+  fleetCredentials,
+  hostLabel,
+  loadFleet,
+  parseFleet,
+  resolveFleetCwd,
+  stdinSnapshot,
+} from "./fleetSchema.ts";
 
 const config = (
   extra: string,
@@ -47,38 +54,15 @@ describe("fleet v1", () => {
     );
     expect(resolveFleetCwd("/repo/alpha", "/repo/alpha/../beta", "host-b")).toBe("/repo/beta");
   });
-  it("accepts an inline share without exposing its credentials in the label or reference", () => {
-    const home = mkdtempSync(path.join(tmpdir(), "fleet-home-"));
-    vi.stubEnv("AGENT_YES_HOME", home);
-    try {
-      const f = parseFleet(
-        config("", "  lead: {cli: codex, host: 'https://host-b.example/#k=example-only'}"),
-        file,
-      );
-      expect(f.roles.get("lead")).toMatchObject({
-        host: "host-b.example",
-        remoteSpec: "fleet-host-b.example",
-      });
-      expect(remoteTarget("fleet-host-b.example")).toBe("https://host-b.example/#k=example-only");
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-  it("keeps the template that named a host, including through a hosts entry", () => {
-    vi.stubEnv("FLEET_HOST", "host-b");
-    vi.stubEnv("FLEET_MEMBER", "member");
+  it("accepts an inline share without exposing its credentials in the host label", () => {
     const f = parseFleet(
-      config(
-        "hosts: {host-b: {remote: 'host-a:${FLEET_MEMBER}'}}\ndefaults: {host: '${FLEET_HOST}'}",
-        "  lead: {cli: codex}\n  worker: {cli: codex, host: 'team-room:${FLEET_MEMBER}'}",
-      ),
+      config("", "  lead: {cli: codex, host: 'https://host-b.example/#k=example-only'}"),
       file,
     );
     expect(f.roles.get("lead")).toMatchObject({
-      host: "host-b",
-      remoteSpec: "host-a:${FLEET_MEMBER}",
+      host: "host-b.example",
+      remoteSpec: "https://host-b.example/#k=example-only",
     });
-    expect(f.roles.get("worker")?.remoteSpec).toBe("team-room:${FLEET_MEMBER}");
   });
   it("resolves prompt files relative to the document and combines inline instructions", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "fleet-alpha-"));
@@ -169,6 +153,78 @@ describe("fleet v1", () => {
       expect(loadFleet().doc.fleet).toBe("alpha");
     } finally {
       process.chdir(cwd);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fleet hosts as stored", () => {
+  it("keeps each role's host as written unless it carries a credential", () => {
+    vi.stubEnv("FLEET_REMOTE", "https://host-b.example/#k=tok-synthetic-4f1d");
+    const f = parseFleet(
+      config(
+        "hosts: {host-b: {remote: 'host-a:member'}, share-b: {remote: '${FLEET_REMOTE}'}}\ndefaults: {host: 'tok-synthetic-9a2b@host-c.example:7432'}",
+        [
+          "  lead: {cli: claude, host: local}",
+          "  keyed: {cli: codex, host: host-b}",
+          "  shared: {cli: codex, host: share-b}",
+          "  aliased: {cli: codex, host: 'team-room:host-d'}",
+          "  templated: {cli: codex, host: '${FLEET_REMOTE}'}",
+          "  inline: {cli: codex, host: 'https://host-e.example/#k=tok-synthetic-e0e0'}",
+          "  defaulted: {cli: codex}",
+        ].join("\n"),
+      ),
+      file,
+    );
+    const stored = Object.fromEntries(
+      [...f.roles].map(([name, r]) => [name, { hostKey: r.hostKey, inlineHost: r.inlineHost }]),
+    );
+    expect(stored).toEqual({
+      lead: { hostKey: undefined, inlineHost: undefined },
+      keyed: { hostKey: "host-b", inlineHost: undefined },
+      shared: { hostKey: "share-b", inlineHost: undefined },
+      aliased: { hostKey: "team-room:host-d", inlineHost: undefined },
+      templated: { hostKey: "${FLEET_REMOTE}", inlineHost: undefined },
+      inline: { hostKey: undefined, inlineHost: true },
+      defaulted: { hostKey: undefined, inlineHost: true },
+    });
+    expect(f.roles.get("templated")?.remoteSpec).toBe(
+      "https://host-b.example/#k=tok-synthetic-4f1d",
+    );
+    // An override appears in no file, so a credential in it can't be kept.
+    expect(() =>
+      parseFleet(config(""), file, { name: "worker", host: "abcd@short.example:7432" }),
+    ).toThrow(/--host names a link with its own credential/);
+    expect(
+      parseFleet(config(""), file, { name: "worker", host: "host-b" }).roles.get("worker")?.hostKey,
+    ).toBe("host-b");
+  });
+  it("finds literal credentials and copies stdin as written with absolute paths", () => {
+    vi.stubEnv("FLEET_DIR", "/repo/beta");
+    const source = config(
+      "hosts: {box: {remote: 'abcd@short.example:7432', description: 'see https://host-b.example/#k=tok-synthetic-4f1d'}}",
+      [
+        "  lead: {cli: claude, prompt_file: brief.md, fork: {fromCwd: ., branch: topic}}",
+        "  worker: {cli: codex, cwd: '${FLEET_DIR}', reports_to: lead}",
+        "  homed: {cli: codex, cwd: '~/alpha', reports_to: lead}",
+      ].join("\n"),
+    );
+    const dir = mkdtempSync(path.join(tmpdir(), "fleet-alpha-"));
+    try {
+      writeFileSync(path.join(dir, "brief.md"), "Check.");
+      const f = parseFleet(source, path.join(dir, "fleet.yaml"));
+      expect(fleetCredentials(f).sort()).toEqual(["hosts.box.description", "hosts.box.remote"]);
+      expect(YAML.parse(stdinSnapshot(f)).agents).toEqual({
+        lead: {
+          cli: "claude",
+          cwd: dir,
+          prompt_file: path.join(dir, "brief.md"),
+          fork: { fromCwd: dir, branch: "topic" },
+        },
+        worker: { cli: "codex", cwd: "${FLEET_DIR}", reports_to: "lead" },
+        homed: { cli: "codex", cwd: "~/alpha", reports_to: "lead" },
+      });
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
