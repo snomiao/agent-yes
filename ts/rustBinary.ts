@@ -7,10 +7,12 @@ import {
   accessSync,
   chmodSync,
   constants as fsConstants,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -112,13 +114,79 @@ export function getPlatformPackageBinDir(): string | undefined {
 
 /**
  * `name` (no extension) from this machine's platform package, or undefined
- * when the package is not installed or did not ship it.
+ * when the package is not installed or did not ship it. On Windows this is
+ * the copy in this version's cache dir (see runFromCopy).
  */
 export function findInPlatformPackage(name: string): string | undefined {
   const dir = getPlatformPackageBinDir();
   if (!dir) return undefined;
-  const p = path.join(dir, name + (process.platform === "win32" ? ".exe" : ""));
-  return existsSync(p) ? ensureExecutable(p) : undefined;
+  const file = name + (process.platform === "win32" ? ".exe" : "");
+  const p = path.join(dir, file);
+  if (!existsSync(p)) return undefined;
+  return runFromCopy() ? cachedCopy(p, file) : ensureExecutable(p);
+}
+
+/**
+ * Windows: run the platform package's binaries from a copy, never from the
+ * package itself. A running .exe keeps its file in use, and upgrading the
+ * package means removing that file. npm then leaves the old package dir behind
+ * (EPERM on cleanup). bun, when the running file has no other name (its cache
+ * was cleared, or lives on another volume), swaps the files and then spins a
+ * CPU core until every old binary has exited. An upgrade, `ay`'s own
+ * auto-update included, would hang for as long as the serve daemon or any
+ * agent runs. The copy sits in this version's cache dir under the names a
+ * download uses, so the package manager never has to replace a running image.
+ * Elsewhere a running binary does not block replacing its file, so the
+ * package's own file runs.
+ */
+let runFromCopyOverride: boolean | null = null;
+
+/** Test-only: force copy mode on or off (null = the platform default). */
+export function _setRunFromCopyForTesting(on: boolean | null): void {
+  runFromCopyOverride = on;
+}
+
+function runFromCopy(): boolean {
+  return runFromCopyOverride ?? process.platform === "win32";
+}
+
+/**
+ * `src` copied to `<this version's cache dir>/<name>`, returning the copy's
+ * path. A copy of the same size already there is reused: an earlier run's, or
+ * this version's own download, which is the same build.
+ *
+ * The copy is written to a temp file and renamed into place, so a concurrent
+ * run never sees a partial binary. Returns `src` when no copy can be made
+ * (e.g. a read-only cache), which means running from the package as before.
+ */
+export function cachedCopy(src: string, name: string): string {
+  const dir = path.join(getCacheBinRoot(), getInstalledPackage().version);
+  const dest = path.join(dir, name);
+  try {
+    const size = statSync(src).size;
+    const sameSize = () => {
+      try {
+        return statSync(dest).size === size;
+      } catch {
+        return false;
+      }
+    };
+    if (sameSize()) return ensureExecutable(dest);
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${dest}.${process.pid}.tmp`;
+    copyFileSync(src, tmp);
+    try {
+      renameSync(tmp, dest);
+    } catch {
+      // Another run got there first, or a different file sits there and is
+      // running (Windows will not replace it).
+      rmSync(tmp, { force: true });
+      if (!sameSize()) return src;
+    }
+    return ensureExecutable(dest);
+  } catch {
+    return src;
+  }
 }
 
 /**
@@ -239,7 +307,15 @@ export function findRustBinary(verbose = false): string | undefined {
 
   const ext = process.platform === "win32" ? ".exe" : "";
   const platformBinDir = getPlatformPackageBinDir();
-  const platformRunner = platformBinDir && path.join(platformBinDir, `${NATIVE_RUNNER}${ext}`);
+  const packaged = platformBinDir && path.join(platformBinDir, `${NATIVE_RUNNER}${ext}`);
+  // On Windows the runner runs from its copy in the cache dir, named the way a
+  // download names it (see runFromCopy).
+  const platformRunner =
+    packaged && existsSync(packaged)
+      ? runFromCopy()
+        ? cachedCopy(packaged, binaryName)
+        : packaged
+      : undefined;
   const searchPaths = [
     // 1. Check relative to this script (in the repo during development)
     path.resolve(import.meta.dirname ?? import.meta.dir, `../rs/target/release/agent-yes${ext}`),
