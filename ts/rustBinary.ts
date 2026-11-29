@@ -47,19 +47,65 @@ export function getBinaryName(): string {
 }
 
 /**
- * The version-scoped download cache root (`~/.cache/agent-yes/bin/`) WITHOUT
- * the version segment. Independent of `getBinDir()`'s npm-package shortcut:
- * GC only ever touches the user cache, never a packaged bin dir.
+ * The download cache roots (`~/.cache/agent-yes/bin/`), WITHOUT the version
+ * segment. New downloads go to the first one. Any after it are older
+ * locations that are still read, so a host that already cached a version
+ * there does not fetch it again or break mid-upgrade.
+ *
+ * Windows without HOME: a service (an oxmgr or Task Scheduler daemon) has no
+ * HOME, so its root used to fall to `/tmp/.cache`, i.e. `C:\tmp\.cache`. A
+ * shell with HOME set (Git Bash, an ssh session) used `%HOME%\.cache`, so the
+ * daemon and the shell kept separate caches. Without HOME, Windows now uses
+ * the user profile (`%USERPROFILE%\.cache`, where HOME normally points) and
+ * keeps reading `\tmp\.cache`. Everything else is as before.
+ */
+export function cacheBinRoots(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const under = (cacheHome: string) => path.join(cacheHome, "agent-yes", "bin");
+  if (env.AGENT_YES_CACHE_DIR) return [path.join(env.AGENT_YES_CACHE_DIR, "bin")];
+  if (env.XDG_CACHE_HOME) return [under(env.XDG_CACHE_HOME)];
+  if (env.HOME) return [under(path.join(env.HOME, ".cache"))];
+  const legacy = under(path.join("/tmp", ".cache"));
+  if (platform === "win32") {
+    if (env.USERPROFILE) return [under(path.join(env.USERPROFILE, ".cache")), legacy];
+    if (env.LOCALAPPDATA) return [under(env.LOCALAPPDATA), legacy];
+  }
+  return [legacy];
+}
+
+let cacheBinRootsOverride: string[] | null = null;
+
+/** Test-only: use these cache roots instead of the ones the environment gives. */
+export function _setCacheBinRootsForTesting(roots: string[] | null): void {
+  cacheBinRootsOverride = roots;
+}
+
+function allCacheBinRoots(): string[] {
+  return cacheBinRootsOverride ?? cacheBinRoots();
+}
+
+/**
+ * The root new downloads go to. Independent of `getBinDir()`'s npm-package
+ * shortcut: GC only ever touches the user cache, never a packaged bin dir.
  */
 function getCacheBinRoot(): string {
-  const cacheDir =
-    process.env.AGENT_YES_CACHE_DIR ||
-    path.join(
-      process.env.XDG_CACHE_HOME || path.join(process.env.HOME || "/tmp", ".cache"),
-      "agent-yes",
-    );
+  return allCacheBinRoots()[0]!;
+}
 
-  return path.join(cacheDir, "bin");
+/**
+ * Every dir where this version's binaries may sit: getBinDir() (where
+ * downloads go) first, then this version's dir under each older cache root.
+ */
+function getBinDirs(): string[] {
+  const version = getInstalledPackage().version;
+  return [
+    getBinDir(),
+    ...allCacheBinRoots()
+      .slice(1)
+      .map((root) => path.join(root, version)),
+  ];
 }
 
 /**
@@ -132,25 +178,27 @@ export function gcOldBinaryDirs(): BinaryGcResult {
   const current = getInstalledPackage().version;
   if (!STRICT_SEMVER.test(current)) return result; // dev/pre-release current — do nothing
 
-  const root = getCacheBinRoot();
-  let entries: string[];
-  try {
-    entries = readdirSync(root);
-  } catch {
-    return result; // no cache dir at all — nothing to collect
-  }
-
-  for (const name of entries) {
-    if (!STRICT_SEMVER.test(name)) continue;
-    if (compareVersions(name, current) >= 0) continue;
-    const dir = path.join(root, name);
-    const size = dirSizeBytes(dir);
+  // Every root, the older ones too: nothing else would ever clean those.
+  for (const root of allCacheBinRoots()) {
+    let entries: string[];
     try {
-      rmSync(dir, { recursive: true, force: true });
-      result.removed.push(name);
-      result.freedBytes += size;
+      entries = readdirSync(root);
     } catch {
-      // locked/in-use dir — leave it for the next run
+      continue; // no cache dir there — nothing to collect
+    }
+
+    for (const name of entries) {
+      if (!STRICT_SEMVER.test(name)) continue;
+      if (compareVersions(name, current) >= 0) continue;
+      const dir = path.join(root, name);
+      const size = dirSizeBytes(dir);
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        result.removed.push(name);
+        result.freedBytes += size;
+      } catch {
+        // locked/in-use dir — leave it for the next run
+      }
     }
   }
   return result;
@@ -168,11 +216,9 @@ export function findRustBinary(verbose = false): string | undefined {
     path.resolve(import.meta.dirname ?? import.meta.dir, `../rs/target/release/agent-yes${ext}`),
     path.resolve(import.meta.dirname ?? import.meta.dir, `../rs/target/debug/agent-yes${ext}`),
 
-    // 2. Check in npm package bin directory
-    path.join(getBinDir(), binaryName),
-
-    // 3. Check in user's cache directory
-    path.join(getBinDir(), binaryName),
+    // 2. The npm package's bin dir, or this version's download cache dir (and
+    //    the same version under an older cache root)
+    ...getBinDirs().map((d) => path.join(d, binaryName)),
   ];
 
   if (verbose) {
@@ -209,9 +255,9 @@ export function findSpawnHiddenLauncher(): string | undefined {
     // 1. Dev build, right next to the target/release agent-yes.exe
     path.resolve(dir, "../rs/target/release/ay-spawn-hidden.exe"),
     path.resolve(dir, "../rs/target/debug/ay-spawn-hidden.exe"),
-    // 2. npm package bin / version-scoped download cache (getBinDir), where the
+    // 2. npm package bin / version-scoped download cache (getBinDirs), where the
     //    win32 release zip extracts it beside agent-yes-win32-x64.exe.
-    path.join(getBinDir(), "ay-spawn-hidden.exe"),
+    ...getBinDirs().map((d) => path.join(d, "ay-spawn-hidden.exe")),
     // 3. cargo-installed (`bun run build:rs`) → on PATH.
     Bun.which("ay-spawn-hidden") ?? "",
   ];
@@ -235,7 +281,7 @@ export function findTrayLauncher(): string | undefined {
   const searchPaths = [
     path.resolve(dir, `../rs-tray/target/release/${exe}`),
     path.resolve(dir, `../rs-tray/target/debug/${exe}`),
-    path.join(getBinDir(), exe),
+    ...getBinDirs().map((d) => path.join(d, exe)),
     Bun.which("agent-yes-tray") ?? "",
   ];
   for (const p of searchPaths) {
@@ -249,7 +295,17 @@ export function findTrayLauncher(): string | undefined {
  * the agent runtime — a dev `rs/target` build, the downloaded release bin dir
  * (CI ships ayrs in every platform bundle since #473), or `~/.cargo/bin` on
  * PATH after `bun run build:rs`. Undefined when absent (an older release, or a
- * platform whose bundle predates it) — callers fall back to the TS server.
+ * platform whose bundle predates it) — callers fall back to the TS server, or
+ * fetch this version's (ensureAyrsBinary).
+ *
+ * An ayrs on PATH counts only when its `--version` is exactly this package's,
+ * or when this package is a dev checkout (see isDevCheckout). After an upgrade
+ * the new version has no cache dir yet. If the lookup then took any ayrs on
+ * PATH (an old `~/.cargo/bin` build, or one from another worktree), the daemon
+ * would run that build: one that predates AY_WEBRTC_URL hosts the wrong room,
+ * and one that never stamps `.serve-heartbeat` fails every healthcheck, so the
+ * supervisor restarts it forever. Passing it over makes ensureAyrsBinary fetch
+ * the matching release instead.
  */
 export function findAyrsBinary(): string | undefined {
   const exe = process.platform === "win32" ? "ayrs.exe" : "ayrs";
@@ -257,11 +313,93 @@ export function findAyrsBinary(): string | undefined {
   const searchPaths = [
     path.resolve(dir, `../rs/target/release/${exe}`),
     path.resolve(dir, `../rs/target/debug/${exe}`),
-    path.join(getBinDir(), exe),
-    Bun.which("ayrs") ?? "",
+    ...getBinDirs().map((d) => path.join(d, exe)),
   ];
   for (const p of searchPaths) {
     if (p && existsSync(p)) return ensureExecutable(p);
+  }
+  const onPath = whichOnPath("ayrs");
+  if (onPath && existsSync(onPath)) {
+    ensureExecutable(onPath);
+    if (isDevCheckout()) return onPath;
+    const version = binaryVersion(onPath);
+    if (version === getInstalledPackage().version) {
+      skippedAyrsOnPath = undefined;
+      return onPath;
+    }
+    skippedAyrsOnPath = { path: onPath, version };
+  }
+  return undefined;
+}
+
+/** The ayrs on PATH that findAyrsBinary last passed over, with its version. */
+let skippedAyrsOnPath: { path: string; version: string | null } | undefined;
+
+let devCheckoutOverride: boolean | null = null;
+
+/** Test-only: treat this package as a dev checkout or not (null = detect). */
+export function _setDevCheckoutForTesting(on: boolean | null): void {
+  devCheckoutOverride = on;
+}
+
+/**
+ * Whether this package is a git checkout (a dev clone, or the worktree a
+ * global `ay` is `bun link`ed to) rather than an installed release. There, a
+ * local build on PATH (`bun run build:rs`) is the point, whatever version it
+ * reports.
+ */
+export function isDevCheckout(): boolean {
+  if (devCheckoutOverride !== null) return devCheckoutOverride;
+  return existsSync(path.resolve(import.meta.dirname ?? import.meta.dir, "../.git"));
+}
+
+const binaryVersions = new Map<string, string | null>();
+
+/**
+ * The version a binary reports with `--version`: the first `x.y.z[-pre]` it
+ * prints, or null when it prints none, fails or hangs. Memoized per file (path,
+ * size and mtime), so a lookup runs it at most once per build.
+ */
+export function binaryVersion(p: string): string | null {
+  let key: string;
+  try {
+    const st = statSync(p);
+    key = `${p}\0${st.size}\0${st.mtimeMs}`;
+  } catch {
+    return null;
+  }
+  const known = binaryVersions.get(key);
+  if (known !== undefined) return known;
+  let version: string | null = null;
+  try {
+    const out = execFileSync(p, ["--version"], {
+      timeout: 5000,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    version = out.match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/)?.[0] ?? null;
+  } catch {
+    /* not runnable, or no --version: unknown */
+  }
+  binaryVersions.set(key, version);
+  return version;
+}
+
+/** `name` on PATH (with PATHEXT on Windows), under bun or node. */
+function whichOnPath(name: string): string | undefined {
+  const bun = (
+    globalThis as { Bun?: { which(cmd: string, opts?: { PATH?: string }): string | null } }
+  ).Bun;
+  if (bun) return bun.which(name, { PATH: process.env.PATH ?? "" }) ?? undefined;
+  const exts =
+    process.platform === "win32" ? (process.env.PATHEXT || ".EXE;.CMD;.BAT").split(";") : [""];
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const p = path.join(dir, name + ext.toLowerCase());
+      if (existsSync(p)) return p;
+    }
   }
   return undefined;
 }
@@ -516,8 +654,13 @@ export function devBuildInfo(
 export async function ensureAyrsBinary(verbose = false): Promise<string | undefined> {
   const found = findAyrsBinary();
   if (found) return found;
+  const skipped = skippedAyrsOnPath;
   try {
-    process.stderr.write(`ay serve: fetching the Rust daemon (ayrs) for this version…\n`);
+    process.stderr.write(
+      skipped
+        ? `ay serve: not using ${skipped.path} (${skipped.version ? `version ${skipped.version}` : "unknown version"}, this is ${getInstalledPackage().version}); fetching this version's Rust daemon (ayrs)…\n`
+        : `ay serve: fetching the Rust daemon (ayrs) for this version…\n`,
+    );
     await getRustBinary({ verbose, forceDownload: !!findRustBinary() });
   } catch (err) {
     if (verbose) console.error(`[rust] ${err instanceof Error ? err.message : String(err)}`);
