@@ -186,8 +186,9 @@ impl PidStore {
         let records = self.read_all().ok()?;
         records
             .iter()
-            .find(|r| r.wrapper_pid == Some(pid))
-            .or_else(|| records.iter().find(|r| r.pid == pid))
+            .rev()
+            .find(|r| r.status != "exited" && r.wrapper_pid == Some(pid))
+            .or_else(|| records.iter().rev().find(|r| r.pid == pid))
             .cloned()
     }
 
@@ -395,8 +396,27 @@ impl PidStore {
         let _lock = acquire_lock(&self.path);
         let result = (|| -> Result<()> {
             let records = self.read_all()?;
-            let live: Vec<PidRecord> = records.into_iter().filter(keep_record).collect();
-            self.write_all(&live)
+            // Match the global TypeScript index's 500-line compaction threshold.
+            let original_len = records.len();
+            let compact_history = original_len > 500;
+            let mut seen = std::collections::HashSet::new();
+            let mut retained: Vec<_> = records
+                .into_iter()
+                .rev()
+                .filter(|r| seen.insert(r.pid))
+                .filter(|r| {
+                    if r.status == "exited" {
+                        !compact_history || is_process_alive(r.pid)
+                    } else {
+                        keep_record(r)
+                    }
+                })
+                .collect();
+            if retained.len() == original_len {
+                return Ok(());
+            }
+            retained.reverse();
+            self.write_all(&retained)
         })();
         if let Err(e) = result {
             warn!("PidStore: failed to clean stale: {}", e);
@@ -494,7 +514,7 @@ impl PidStore {
 
 /// RAII guard for the registry lock. Releases (`rmdir`) on drop so every exit
 /// path — including `?` early returns and panics — frees the lock.
-struct RegistryLock {
+pub(crate) struct RegistryLock {
     dir: PathBuf,
 }
 
@@ -528,7 +548,7 @@ fn lock_is_stale(dir: &Path) -> bool {
 /// takes over a lock dir older than `LOCK_STALE_MS` (a crashed holder). Returns
 /// `None` if it can't be acquired in time; callers then proceed best-effort
 /// (matching the pre-lock behavior) rather than dropping the write entirely.
-fn acquire_lock(path: &Path) -> Option<RegistryLock> {
+pub(crate) fn acquire_lock(path: &Path) -> Option<RegistryLock> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -703,13 +723,9 @@ fn log_recently_written(r: &PidRecord, now_ms: i64) -> bool {
 /// running and logging for days while absent from `ay ls`, unreachable by
 /// `ay send`, and invisible to the reaper.
 ///
-/// So a still-growing raw log now vetoes eviction. An exited record is still
-/// dropped unconditionally: that status is written by the wrapper itself on the
-/// way out, so it is a statement of fact rather than an inference.
+/// A still-growing raw log vetoes eviction of a non-exited record. Explicit exit
+/// history is handled separately during compaction.
 fn keep_record(r: &PidRecord) -> bool {
-    if r.status == "exited" {
-        return false;
-    }
     if is_process_alive(r.pid) {
         return true;
     }
@@ -880,9 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn test_clean_stale_evicts_exited_even_with_a_live_log() {
-        // "exited" is written by the wrapper on its way out — a statement of
-        // fact, not an inference — so it outranks any log activity.
+    fn test_clean_stale_retains_exit_history() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("1.raw.log");
         std::fs::write(&log, b"fresh").unwrap();
@@ -895,6 +909,29 @@ mod tests {
             Some(log.to_str().unwrap()),
         );
         store.update_status(std::process::id(), "exited", Some(0), Some("done"), None);
+        store.clean_stale();
+        let history = store.read_all().unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].status, "exited");
+        assert_eq!(history[0].exit_code, Some(0));
+    }
+
+    #[test]
+    fn registry_compaction_uses_the_latest_row_for_each_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PidStore::with_path(dir.path().join("pids.jsonl"));
+        store.register(999999, "example", None, "/repo", None);
+        let mut rows = store.read_all().unwrap();
+        let mut exited = rows[0].clone();
+        exited.status = "exited".into();
+        exited.exit_code = Some(7);
+        rows.push(exited);
+        store.write_all(&rows).unwrap();
+        store.clean_stale();
+        let kept = store.read_all().unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].exit_code, Some(7));
+        store.write_all(&vec![kept[0].clone(); 501]).unwrap();
         store.clean_stale();
         assert!(store.read_all().unwrap().is_empty());
     }

@@ -5,7 +5,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tracing::warn;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,7 +64,9 @@ fn is_uuid_at(b: &[u8], i: usize) -> bool {
 pub fn store_session(cwd: &str, session_id: &str) {
     let path = sessions_path();
     let result = (|| -> Result<()> {
-        let mut map = load(&path).unwrap_or_default();
+        let _lock = crate::pid_store::acquire_lock(&path)
+            .ok_or_else(|| anyhow::anyhow!("session map is busy"))?;
+        let mut map = load(&path)?;
         map.insert(
             cwd.to_string(),
             SessionEntry {
@@ -81,18 +83,34 @@ pub fn store_session(cwd: &str, session_id: &str) {
 
 /// Retrieve the last stored session ID for a working directory.
 pub fn get_session(cwd: &str) -> Option<String> {
-    let map = load(&sessions_path()).ok()?;
-    map.get(cwd).map(|e| e.session_id.clone())
+    let shared = sessions_path();
+    let legacy = dirs::config_dir().map(|p| p.join("agent-yes").join("codex-sessions.json"));
+    latest_session(cwd, &shared, legacy.as_deref())
+}
+
+fn latest_session(cwd: &str, shared: &Path, legacy: Option<&Path>) -> Option<String> {
+    let current = load(shared).ok().and_then(|mut map| map.remove(cwd));
+    let previous = legacy
+        .filter(|p| *p != shared)
+        .and_then(|p| load(p).ok()?.remove(cwd));
+    // Compare instants: JS writes UTC Z, older Rust versions can use +00:00.
+    let stamp = |e: &SessionEntry| chrono::DateTime::parse_from_rfc3339(&e.last_used).ok();
+    match (current, previous) {
+        (Some(a), Some(b)) if stamp(&b) > stamp(&a) => Some(b.session_id),
+        (Some(a), _) => Some(a.session_id),
+        (None, b) => b.map(|e| e.session_id),
+    }
 }
 
 fn sessions_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".config"))
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join(".config")
         .join("agent-yes")
         .join("codex-sessions.json")
 }
 
-fn load(path: &PathBuf) -> Result<SessionMap> {
+fn load(path: &Path) -> Result<SessionMap> {
     if !path.exists() {
         return Ok(HashMap::new());
     }
@@ -103,7 +121,9 @@ fn save(path: &PathBuf, map: &SessionMap) -> Result<()> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    fs::write(path, serde_json::to_string_pretty(map)?)?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(map)?)?;
+    fs::rename(tmp, path)?;
     Ok(())
 }
 
@@ -166,6 +186,35 @@ mod tests {
     }
 
     #[test]
+    fn resume_uses_the_newest_entry_across_locations() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().join("current.json");
+        let legacy = dir.path().join("legacy.json");
+        fs::write(
+            &legacy,
+            r#"{"/repo":{"sessionId":"older","lastUsed":"2026-01-01T00:00:00+00:00"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            latest_session("/repo", &canonical, Some(&legacy)).as_deref(),
+            Some("older")
+        );
+        fs::write(
+            &canonical,
+            r#"{"/repo":{"sessionId":"newer","lastUsed":"2026-01-01T00:01:00Z"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            latest_session("/repo", &canonical, Some(&legacy)).as_deref(),
+            Some("newer")
+        );
+        assert_eq!(
+            latest_session("/repo", &legacy, Some(&canonical)).as_deref(),
+            Some("newer")
+        );
+    }
+
+    #[test]
     fn test_load_missing_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nonexistent.json");
@@ -197,8 +246,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions.json");
 
-        // Store
-        let mut map = load(&path).unwrap_or_default();
+        let mut map = load(&path).unwrap();
         map.insert(
             "/tmp/myproject".to_string(),
             SessionEntry {
