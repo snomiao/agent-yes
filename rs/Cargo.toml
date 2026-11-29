@@ -26,6 +26,7 @@ name = "ay-spawn-hidden"
 path = "src/bin/ay-spawn-hidden.rs"
 
 [dependencies]
+form_urlencoded = "1"
 # Async runtime
 tokio = { version = "1", features = ["full", "signal"] }
 futures = "0.3"
@@ -139,6 +140,7 @@ default = []
 swarm = ["libp2p", "urlencoding"]
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 assert_cmd = "2"
 predicates = "3"
