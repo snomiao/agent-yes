@@ -626,6 +626,13 @@ clis:
       # footer — so prose merely mentioning Confirm/Cancel can't trigger it.
       # [\s\S]{0,4000} spans the heading→button gap across the wide TUI rows.
       - pattern: 'Always allow[\s\S]{0,4000}Confirm\s+Cancel[^\n]*⇆ select\s+enter confirm'
+      # The first-stage permission dialog ("△ Permission required ← Access
+      # external directory …" with "Allow once  Allow always  Reject"). Focus
+      # starts on "Allow once"; a bare Enter allows this one call and the run
+      # resumes, no second dialog (verified live on OpenCode 1.18.33). Anchored
+      # on the heading plus the three-button row; the footer is not required
+      # because it is cut short ("enter con") on narrower screens.
+      - pattern: 'Permission required[\s\S]{0,4000}Allow once\s+Allow always\s+Reject'
     # Any other OpenCode confirm dialog (one the enter list doesn't auto-accept)
     # still surfaces as needs_input instead of hanging silently.
     needsInput:
