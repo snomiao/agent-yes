@@ -371,6 +371,14 @@ clis:
       # until then it holds the keyboard, so press 0 to skip.
       "0":
         - '\[1\] Good +\[2\] Fine +\[3\] Bad +\[0\] Skip'
+      # A message queued while agy is busy (e.g. one delivered by `ay send`)
+      # waits until the turn ends, tagged "(alt+m to send immediately)". Press
+      # Alt+M so it is delivered now instead of sitting in the queue.
+      # Anchored on the queue row itself ("▸ <message>… (alt+m to send
+      # immediately)") so a transcript that merely quotes the hint can't fire it.
+      "\u001bm":
+        - pattern: '^\s*▸ .*\(alt\+m to send immediately\)\s*$'
+          flags: m
     enter:
       # First-launch trust dialog; cursor starts on "Yes, I trust this folder".
       - pattern: "^ {0,4}> ?Yes, I trust this folder"
