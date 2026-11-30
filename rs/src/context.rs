@@ -6,6 +6,7 @@ use crate::idle_waiter::IdleWaiter;
 use crate::log_files::LogWriter;
 use crate::messaging::{send_ctrl_c, send_esc, send_text, MessageContext};
 use crate::pty_spawner::{get_terminal_size, PtyContext};
+use crate::queued_immediate::QueuedImmediate;
 use crate::ready_manager::ReadyManager;
 use crate::utils::sleep_ms;
 use crate::vterm::VTermProxy;
@@ -264,6 +265,7 @@ pub struct AgentContext {
 
     // Buffer for pattern matching
     output_buffer: String,
+    queued_immediate: QueuedImmediate,
     vterm: VTermProxy,
     start_time: Instant,
 
@@ -419,6 +421,7 @@ impl AgentContext {
             next_stdout: ReadyManager::new(),
             idle_waiter: IdleWaiter::new(),
             output_buffer: String::new(),
+            queued_immediate: QueuedImmediate::default(),
             vterm: VTermProxy::new(term_rows, term_cols),
             start_time: Instant::now(),
             typing_sent_at: None,
@@ -1672,6 +1675,26 @@ impl AgentContext {
     async fn check_patterns(&mut self, msg_ctx: &mut MessageContext) -> Result<()> {
         // Use vterm rendered screen for pattern matching (correctly handles cursor movement, clearing, etc.)
         let buffer = self.vterm.contents();
+        let blocked = self
+            .cli_config
+            .needs_input
+            .iter()
+            .any(|rx| rx.is_match(&buffer));
+        if let Some(shortcut) =
+            self.queued_immediate
+                .next(&buffer, self.cli == "agy" && self.auto_yes_enabled, blocked)
+        {
+            {
+                let mut writer = msg_ctx
+                    .writer
+                    .lock()
+                    .map_err(|e| anyhow::anyhow!("Lock: {e}"))?;
+                writer.write_all(shortcut)?;
+                writer.flush()?;
+            }
+            self.idle_waiter.ping();
+            self.mark_stdin_sent();
+        }
 
         // Short-circuit if screen contents are byte-identical to the last
         // check. Sticky state (is_fatal, ready, pending_enter) cannot transition
@@ -1966,6 +1989,37 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(ms)).await;
             self.ctx.heartbeat_check(&mut self.msg).await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn queued_immediate_writes_only_alt_m_despite_spinner_redraws() {
+        let mut h = Harness::new();
+        h.ctx.cli = "agy".into();
+        h.ctx.cli_config = crate::config::get_cli_config("agy").unwrap();
+        let frame = "\u{1b}[2J\u{1b}[HRunning command...\r\n▸ synthetic message (alt+m to send immediately)\r\n> ";
+        h.screen(frame).await;
+        assert_eq!(h.out.take(), "\u{1b}m");
+        h.screen("\u{1b}[HRunning command... 2s").await;
+        h.tick(1200).await;
+        assert_eq!(h.out.take(), "", "neither Enter nor repeated Alt+M is sent");
+        h.screen("\u{1b}[2J\u{1b}[H> ").await;
+        h.screen(frame).await;
+        assert_eq!(h.out.take(), "\u{1b}m");
+    }
+
+    #[tokio::test]
+    async fn queued_immediate_respects_manual_mode_and_permission_menu() {
+        let mut h = Harness::new();
+        h.ctx.cli = "agy".into();
+        h.ctx.cli_config = crate::config::get_cli_config("agy").unwrap();
+        h.ctx.auto_yes_enabled = false;
+        h.screen("\u{1b}[2J\u{1b}[H▸ synthetic message (alt+m to send immediately)")
+            .await;
+        assert_eq!(h.out.take(), "");
+        h.ctx.auto_yes_enabled = true;
+        h.screen("\u{1b}[2J\u{1b}[H> 2. No\r\n▸ synthetic message (alt+m to send immediately)")
+            .await;
+        assert_eq!(h.out.take(), "");
     }
 
     #[tokio::test]

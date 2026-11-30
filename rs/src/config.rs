@@ -538,20 +538,6 @@ mod tests {
     }
 
     #[test]
-    fn agy_presses_alt_m_for_a_queued_message() {
-        let config = get_cli_config("agy").unwrap();
-        let pats = config
-            .typing_respond
-            .get("\u{1b}m")
-            .expect("agy typingRespond has an Alt+M entry");
-        let row = "▸ [dm] alice wrote to @bot (https://exa... (alt+m to send immediately)";
-        assert!(pats.iter().any(|p| p.is_match(row)));
-        // Prose that merely quotes the hint must not fire it.
-        let prose = "the footer says (alt+m to send immediately) when queued";
-        assert!(!pats.iter().any(|p| p.is_match(prose)));
-    }
-
-    #[test]
     fn test_grok_config() {
         let config = get_cli_config("grok").unwrap();
         assert_eq!(config.prompt_arg, "last-arg");

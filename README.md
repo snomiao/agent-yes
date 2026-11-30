@@ -36,6 +36,10 @@ Like `ay <cli>`, `ay serve` runs the Rust daemon (`ayrs serve`) by default for t
 
 ## Features
 
+When auto-yes is enabled for `agy`, a queued message row advertising `(alt+m to send immediately)`
+is sent immediately with Alt+M. Spinner redraws do not repeat the shortcut. Manual
+mode (Ctrl+Y) and permission prompts suppress this action.
+
 - **Multi-CLI Support**: Works with Claude, Codex, Copilot, and Cursor CLI tools
 - **Auto-Response**: Automatically responds to common prompts like "Yes, proceed" and "Yes"
 - **Continuous Operation**: Keeps the AI assistant running until your task is done, waiting for your next prompt

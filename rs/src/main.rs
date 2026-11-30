@@ -18,6 +18,7 @@ mod messaging;
 mod non_tty_renderer;
 mod pid_store;
 mod pty_spawner;
+mod queued_immediate;
 mod ready_manager;
 mod reaper;
 mod running_lock;
