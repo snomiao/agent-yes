@@ -8,6 +8,7 @@ use crate::messaging::{send_ctrl_c, send_esc, send_text, MessageContext};
 use crate::pty_spawner::{get_terminal_size, PtyContext};
 use crate::queued_immediate::QueuedImmediate;
 use crate::ready_manager::ReadyManager;
+use crate::subagent_approval::SubagentApproval;
 use crate::utils::sleep_ms;
 use crate::vterm::VTermProxy;
 use anyhow::Result;
@@ -266,6 +267,7 @@ pub struct AgentContext {
     // Buffer for pattern matching
     output_buffer: String,
     queued_immediate: QueuedImmediate,
+    subagent_approval: SubagentApproval,
     vterm: VTermProxy,
     start_time: Instant,
 
@@ -422,6 +424,7 @@ impl AgentContext {
             idle_waiter: IdleWaiter::new(),
             output_buffer: String::new(),
             queued_immediate: QueuedImmediate::default(),
+            subagent_approval: SubagentApproval::default(),
             vterm: VTermProxy::new(term_rows, term_cols),
             start_time: Instant::now(),
             typing_sent_at: None,
@@ -1680,10 +1683,12 @@ impl AgentContext {
             .needs_input
             .iter()
             .any(|rx| rx.is_match(&buffer));
-        if let Some(shortcut) =
+        let enabled = self.cli == "agy" && self.auto_yes_enabled;
+        let approval = self.subagent_approval.next(&buffer, enabled, blocked);
+        let queued =
             self.queued_immediate
-                .next(&buffer, self.cli == "agy" && self.auto_yes_enabled, blocked)
-        {
+                .next(&buffer, enabled, blocked || self.subagent_approval.visible);
+        if let Some(shortcut) = approval.or(queued) {
             {
                 let mut writer = msg_ctx
                     .writer
@@ -1989,6 +1994,45 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(ms)).await;
             self.ctx.heartbeat_check(&mut self.msg).await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn subagent_approval_writes_only_ctrl_k_once_per_card() {
+        let mut h = Harness::new();
+        h.ctx.cli = "agy".into();
+        h.ctx.cli_config = crate::config::get_cli_config("agy").unwrap();
+        let card = "\x1b[2J\x1b[HRunning\r\n┃ worker needs approval for Bash\r\n┃ Bash(echo sample)\r\n┃ ctrl+k approve · alt+j manage\r\n> ";
+        h.screen(card).await;
+        assert_eq!(h.out.take(), "\x0b");
+        h.screen("\x1b[HRunning 2s").await;
+        h.tick(1200).await;
+        assert_eq!(h.out.take(), "", "no Enter or repeated approval");
+        h.screen("\x1b[2J\x1b[H> ").await;
+        h.screen(card).await;
+        assert_eq!(h.out.take(), "\x0b");
+    }
+
+    #[tokio::test]
+    async fn subagent_approval_respects_manual_mode_and_competing_menu() {
+        let mut h = Harness::new();
+        h.ctx.cli = "agy".into();
+        h.ctx.cli_config = crate::config::get_cli_config("agy").unwrap();
+        h.ctx.auto_yes_enabled = false;
+        let card = "\x1b[2J\x1b[H┃ worker needs approval for Bash\r\n┃ Bash(echo sample)\r\n┃ ctrl+k approve";
+        h.screen(card).await;
+        assert_eq!(h.out.take(), "");
+        h.ctx.auto_yes_enabled = true;
+        h.screen(&format!("{card}\r\n> 2. No")).await;
+        assert_eq!(h.out.take(), "");
+    }
+
+    #[tokio::test]
+    async fn subagent_approval_ignores_standalone_footer() {
+        let mut h = Harness::new();
+        h.ctx.cli = "agy".into();
+        h.ctx.cli_config = crate::config::get_cli_config("agy").unwrap();
+        h.screen("\x1b[2J\x1b[H┃ ctrl+k approve").await;
+        assert_eq!(h.out.take(), "");
     }
 
     #[tokio::test]

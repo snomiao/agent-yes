@@ -22,6 +22,7 @@ mod queued_immediate;
 mod ready_manager;
 mod reaper;
 mod running_lock;
+mod subagent_approval;
 mod supported_clis;
 mod swarm;
 mod title_scanner;

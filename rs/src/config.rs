@@ -538,20 +538,6 @@ mod tests {
     }
 
     #[test]
-    fn agy_presses_ctrl_k_for_a_subagent_approval_card() {
-        let config = get_cli_config("agy").unwrap();
-        let pats = config
-            .typing_respond
-            .get("\u{b}")
-            .expect("agy typingRespond has a Ctrl+K entry");
-        let card = " \u{2503} self needs approval for Bash\n \u{2503}\n \u{2503} \u{25cf} Bash(ls -la)\n \u{2503}\n \u{2503} ctrl+k approve \u{b7} alt+j manage\n";
-        assert!(pats.iter().any(|p| p.is_match(card)));
-        assert!(pats.iter().any(|p| p.is_match(" \u{2503} ctrl+k approve\n")));
-        // Prose that merely quotes the hint must not fire it.
-        assert!(!pats.iter().any(|p| p.is_match("press ctrl+k approve · alt+j manage to continue")));
-    }
-
-    #[test]
     fn test_grok_config() {
         let config = get_cli_config("grok").unwrap();
         assert_eq!(config.prompt_arg, "last-arg");

@@ -371,15 +371,6 @@ clis:
       # until then it holds the keyboard, so press 0 to skip.
       "0":
         - '\[1\] Good +\[2\] Fine +\[3\] Bad +\[0\] Skip'
-      # A subagent's tool call waiting for approval shows a card in the main
-      # session ("┃ self needs approval for Bash" … "┃ ctrl+k approve · alt+j
-      # manage", or just "ctrl+k approve"). The numbered "1. Yes" menu below
-      # never appears for it, so nothing answered it and the subagent sat
-      # blocked for hours. Press Ctrl+K to approve. Anchored on the whole
-      # footer line so prose quoting it can't fire.
-      "\u000b":
-        - pattern: '^\s*┃?\s*ctrl\+k approve( · alt\+j manage)?\s*$'
-          flags: m
     enter:
       # First-launch trust dialog; cursor starts on "Yes, I trust this folder".
       - pattern: "^ {0,4}> ?Yes, I trust this folder"
