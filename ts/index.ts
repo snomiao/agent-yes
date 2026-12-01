@@ -1,6 +1,7 @@
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
 import { randomBytes } from "node:crypto";
 import { QueuedImmediate } from "./queuedImmediate.ts";
+import { SubagentApproval } from "./subagentApproval.ts";
 import { execaCommandSync, parseCommandString } from "execa";
 import { fromWritable } from "from-node-stream";
 import { mkdir, open, readFile, stat, unlink, writeFile } from "fs/promises";
@@ -956,9 +957,13 @@ export default async function agentYes({
   // Heartbeat for auto-response on rendered terminal output
   // This catches patterns that appear via CSI positioning instead of newlines
   const queuedImmediate = new QueuedImmediate();
+  const subagentApproval = new SubagentApproval();
   const sendQueuedImmediately = (screen: string) => {
     const blocked = conf.needsInput?.some((rx: RegExp) => rx.test(screen)) ?? false;
-    const shortcut = queuedImmediate.next(screen, cli === "agy" && ctx.autoYesEnabled, blocked);
+    const enabled = cli === "agy" && ctx.autoYesEnabled;
+    const approval = subagentApproval.next(screen, enabled, blocked);
+    const queued = queuedImmediate.next(screen, enabled, blocked || subagentApproval.visible);
+    const shortcut = approval ?? queued;
     if (!shortcut) return;
     // Raw shortcut only: sendMessage would append an unrelated Enter.
     ctx.nextStdout.unready();

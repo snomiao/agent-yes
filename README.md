@@ -40,6 +40,11 @@ When auto-yes is enabled for `agy`, a queued message row advertising `(alt+m to 
 is sent immediately with Alt+M. Spinner redraws do not repeat the shortcut. Manual
 mode (Ctrl+Y) and permission prompts suppress this action.
 
+Subagent approval cards in `agy` are approved with Ctrl+K while auto-yes is enabled.
+The shortcut requires the card heading and approval footer, emits no Enter, and
+does not repeat on spinner redraws. Manual mode and competing permission menus
+suppress automatic approval.
+
 - **Multi-CLI Support**: Works with Claude, Codex, Copilot, and Cursor CLI tools
 - **Auto-Response**: Automatically responds to common prompts like "Yes, proceed" and "Yes"
 - **Continuous Operation**: Keeps the AI assistant running until your task is done, waiting for your next prompt
