@@ -3784,6 +3784,44 @@ describe("subcommands.cmdRead replays at the ptysize sidecar geometry", () => {
   });
 });
 
+describe("subcommands.launchFlagsFromArgv", () => {
+  it("keeps model flags and drops binary, --cli and the prompt", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=agy", "--model", "m-low", "--", "do the thing"],
+        "agy",
+        "do the thing",
+      ),
+    ).toEqual({ wrapper: ["--model", "m-low"], passthrough: [] });
+  });
+  it("keeps args after -- and skips the bun script", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(
+      launchFlagsFromArgv(
+        [
+          "bun",
+          "/x/.bun/bin/agent-yes",
+          "--cli=agy",
+          "--",
+          "--model",
+          "m-high",
+          "--effort",
+          "high",
+        ],
+        "agy",
+      ),
+    ).toEqual({ wrapper: [], passthrough: ["--model", "m-high", "--effort", "high"] });
+  });
+  it("drops a positional cli name", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(launchFlagsFromArgv(["/x/ay", "claude", "-y"], "claude")).toEqual({
+      wrapper: ["-y"],
+      passthrough: [],
+    });
+  });
+});
+
 describe("subcommands.resolveResumeArgs", () => {
   it("replays the original prompt when --fresh", async () => {
     const { resolveResumeArgs } = await loadModule();

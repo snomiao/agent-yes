@@ -8193,6 +8193,56 @@ export function restartHintLines(
   };
 }
 
+/**
+ * Recover the launch flags (model, effort, -y, …) from a live agent's argv so
+ * `ay restart` relaunches with them instead of just `--cli=X --continue` — the
+ * registry stores no argv, so without this a restart silently fell back to the
+ * CLI's default model. Pure: drops the interpreter/script, the binary, the
+ * `--cli` selector and the original prompt (the session resume replaces it);
+ * returns the wrapper flags and the args after `--` separately.
+ */
+export function launchFlagsFromArgv(
+  argv: string[],
+  cli: string,
+  prompt?: string,
+): { wrapper: string[]; passthrough: string[] } {
+  let i = 1;
+  // `bun /path/agent-yes …` / `node /path/cli.js …`: skip the script too.
+  if (/(^|\/)(bun|node)(\.exe)?$/.test(argv[0] ?? "") && argv[1] && !argv[1].startsWith("-")) i = 2;
+  const rest = argv.slice(i);
+  const wrapper: string[] = [];
+  const passthrough: string[] = [];
+  let afterDashes = false;
+  for (let k = 0; k < rest.length; k++) {
+    const a = rest[k]!;
+    if (prompt && a === prompt) continue;
+    if (afterDashes) {
+      passthrough.push(a);
+      continue;
+    }
+    if (a === "--") {
+      afterDashes = true;
+      continue;
+    }
+    if (a === `--cli=${cli}`) continue;
+    if (a === "--cli" && rest[k + 1] === cli) {
+      k++;
+      continue;
+    }
+    if (wrapper.length === 0 && a === cli) continue; // positional `agent-yes claude …`
+    wrapper.push(a);
+  }
+  return { wrapper, passthrough };
+}
+
+/** Linux-only best effort: a live pid's argv, or null. */
+async function readLiveArgv(pid: number): Promise<string[] | null> {
+  const raw = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "");
+  const parts = raw.split("\0");
+  if (parts.at(-1) === "") parts.pop();
+  return parts.length ? parts : null;
+}
+
 async function cmdRestart(rest: string[]): Promise<number> {
   const y = yargs(rest)
     .usage("Usage: ay restart <keyword> [--fresh]")
@@ -8218,6 +8268,11 @@ async function cmdRestart(rest: string[]): Promise<number> {
   const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   const record = await resolveOne(keyword, opts);
   const fresh = Boolean(argv.fresh);
+  // Read the launch flags BEFORE stopping it — /proc/<pid> vanishes on exit.
+  const liveArgv = isPidAlive(record.pid) ? await readLiveArgv(record.pid) : null;
+  const launch = liveArgv
+    ? launchFlagsFromArgv(liveArgv, record.cli, record.prompt)
+    : { wrapper: [], passthrough: [] };
 
   // Live agent: gracefully stop it (claude /exit / double-Ctrl+C via FIFO), then
   // wait for it to actually exit before relaunching.
@@ -8293,12 +8348,21 @@ async function cmdRestart(rest: string[]): Promise<number> {
   // the sender restarted. The Rust/TS wrapper adopts AGENT_YES_AGENT_ID for its
   // own record and strips it from the wrapped CLI's env (pty_spawner.rs /
   // index.ts), so subagents don't collide on the id.
-  Bun.spawn(["agent-yes", "--cli=" + record.cli, ...resumeArgs], {
-    cwd: record.cwd,
-    detached: true,
-    stdio: ["ignore", "ignore", "ignore"],
-    env: record.agent_id ? { ...process.env, AGENT_YES_AGENT_ID: record.agent_id } : process.env,
-  });
+  Bun.spawn(
+    [
+      "agent-yes",
+      "--cli=" + record.cli,
+      ...launch.wrapper,
+      ...resumeArgs,
+      ...(launch.passthrough.length ? ["--", ...launch.passthrough] : []),
+    ],
+    {
+      cwd: record.cwd,
+      detached: true,
+      stdio: ["ignore", "ignore", "ignore"],
+      env: record.agent_id ? { ...process.env, AGENT_YES_AGENT_ID: record.agent_id } : process.env,
+    },
+  );
 
   const { out, err } = restartHintLines(record.cli, record.cwd, strategy);
   process.stdout.write(out);
