@@ -1142,13 +1142,14 @@ describe("invite / join helpers", () => {
     expect(firstMintWhy(ROOM)).toContain("rejected until they re-join with the new invite");
     expect(firstMintWhy(null)).toMatch(/^room has no join secret yet/);
     expect(joinSecretFile("/h", ROOM)).toBe(path.join("/h", `.share-join-${ROOM}`));
-    const v = inviteMessage("viewer", ROOM, "/h/v.txt", false);
+    // POSIX wording ("mode 0600"); Windows says "a private file", tested below.
+    const v = inviteMessage("viewer", ROOM, "/h/v.txt", false, "linux");
     expect(v).toContain(`wrote the view link for room ${ROOM} to /h/v.txt (mode 0600)`);
     expect(v).toContain(`ay connect "$(cat /h/v.txt)" <alias>`);
-    const m = inviteMessage("member", ROOM, "/h/m.txt", true);
+    const m = inviteMessage("member", ROOM, "/h/m.txt", true, "linux");
     expect(m).toContain("minted the room's join secret");
     expect(m).toContain("ay share join /h/m.txt --name <name>");
-    expect(inviteMessage("member", null, "/h/m.txt", false)).toBe(
+    expect(inviteMessage("member", null, "/h/m.txt", false, "linux")).toBe(
       `wrote the member invite to /h/m.txt (mode 0600).\n` +
         `It lets a machine HOST in this room, so hand it over privately. On that machine:\n` +
         `  ay share join /h/m.txt --name <name>\n`,
