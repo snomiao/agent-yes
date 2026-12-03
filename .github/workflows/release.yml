@@ -222,9 +222,9 @@ jobs:
 
       - run: bun run build
 
-      # Check immediately before the first remote beta write. Main can still
-      # move after this read; create/publish errors must remain hard failures.
-      - name: Check beta source is still main head
+      # Allow complete release-only advances immediately before the first remote
+      # beta write. The comparison is not atomic; write errors remain fatal.
+      - name: Check beta source is not superseded by newer changes
         id: beta_head
         env:
           GH_TOKEN: ${{ github.token }}
