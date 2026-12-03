@@ -45,6 +45,7 @@ export class PidStore {
    * tell apart from the previous one.
    */
   private lastStatusWritten = new Map<number, string>();
+  private backgroundTasks = new Set<Promise<unknown>>();
 
   constructor(workingDir: string) {
     this.storeDir = path.resolve(workingDir, ".agent-yes");
@@ -59,7 +60,7 @@ export class PidStore {
       // Best-effort, fire-and-forget: reclaim raw/rendered logs of long-dead
       // sessions across all projects. Index-driven so scattered pwd logs are
       // still swept. Never block startup on it.
-      pruneOldLogs().catch(() => null);
+      this.trackBackground(pruneOldLogs());
     } catch (error) {
       logger.warn("[pidStore] Failed to initialize:", error);
     }
@@ -139,24 +140,24 @@ export class PidStore {
 
     // Mirror to the cross-runtime global index (~/.agent-yes/pids.jsonl).
     // Fire-and-forget — failures must not block agent startup.
-    appendGlobalPid({
-      pid,
-      cli,
-      prompt: prompt ?? null,
-      cwd,
-      log_file: logFile,
-      fifo_file: fifoFile,
-      status: "active",
-      exit_code: null,
-      exit_reason: null,
-      started_at: now,
-      wrapper_pid: wrapperPid ?? null,
-      parent_pid: parentPid ?? null,
-      agent_id: agentId,
-      permissions: permissions ?? null,
-    })
-      .then(() => maybeCompactGlobalPids())
-      .catch(() => null);
+    this.trackBackground(
+      appendGlobalPid({
+        pid,
+        cli,
+        prompt: prompt ?? null,
+        cwd,
+        log_file: logFile,
+        fifo_file: fifoFile,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: now,
+        wrapper_pid: wrapperPid ?? null,
+        parent_pid: parentPid ?? null,
+        agent_id: agentId,
+        permissions: permissions ?? null,
+      }).then(() => maybeCompactGlobalPids()),
+    );
 
     return result;
   }
@@ -190,11 +191,13 @@ export class PidStore {
     logger.debug(`[pidStore] Updated process ${pid} status=${status}`);
 
     // Mirror to global index. Same fire-and-forget policy.
-    updateGlobalPidStatus(pid, {
-      status,
-      exit_code: extra?.exitCode ?? null,
-      exit_reason: extra?.exitReason ?? null,
-    }).catch(() => null);
+    this.trackBackground(
+      updateGlobalPidStatus(pid, {
+        status,
+        exit_code: extra?.exitCode ?? null,
+        exit_reason: extra?.exitReason ?? null,
+      }),
+    );
   }
 
   /** Record the child CLI's latest terminal title (see ts/titleScanner.ts —
@@ -205,7 +208,7 @@ export class PidStore {
       await this.store.updateById(existing._id!, { title });
     }
     // Mirror to global index. Same fire-and-forget policy as updateStatus.
-    updateGlobalPidStatus(pid, { title }).catch(() => null);
+    this.trackBackground(updateGlobalPidStatus(pid, { title }));
   }
 
   getAllRecords(): PidRecord[] {
@@ -252,7 +255,7 @@ export class PidStore {
     if (existing) {
       await this.store.updateById(existing._id!, { logFile: renderedPath });
     }
-    updateGlobalPidStatus(pid, { log_file: renderedPath }).catch(() => null);
+    this.trackBackground(updateGlobalPidStatus(pid, { log_file: renderedPath }));
   }
 
   async cleanStaleRecords(): Promise<void> {
@@ -269,7 +272,16 @@ export class PidStore {
     }
   }
 
+  private trackBackground(task: Promise<unknown>): void {
+    const pending = task.catch(() => null);
+    this.backgroundTasks.add(pending);
+    void pending.then(() => this.backgroundTasks.delete(pending));
+  }
+
   async close(): Promise<void> {
+    // Finish mirror writes and release their locks before callers remove the
+    // store directory or restore the global index home.
+    await Promise.all(this.backgroundTasks);
     try {
       await this.store.compact();
     } catch (error) {
