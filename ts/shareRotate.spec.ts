@@ -5,12 +5,19 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShareRuntime } from "./share.ts";
 import type { RotateTarget } from "./shareCore.ts";
-import { formatRotation, mintJoinSecret, rotateShare, type RotateDeps } from "./shareRotate.ts";
+import {
+  formatRotation,
+  mintJoinSecret,
+  roomLockHolder,
+  rotateShare,
+  type RotateDeps,
+  wrap,
+} from "./shareRotate.ts";
 
 const OLD_TOKEN = "ab".repeat(20);
 const OLD_ROOM = "r000000000000";
@@ -70,7 +77,8 @@ interface Setup {
   args?: string[] | null;
   http?: boolean;
   runtime?: ShareRuntime;
-  env?: Record<string, string>;
+  /** The daemon's env; null: it can't be read. */
+  env?: Record<string, string> | null;
   approve?: boolean;
   /** What the fake restart does; default: load the token and host the room on disk. */
   restart?: () => Promise<number>;
@@ -83,7 +91,8 @@ async function realisticRestart(runtime: ShareRuntime): Promise<number> {
   const id = /^webrtc:\/\/([^:]+):/.exec(room)?.[1];
   if (id && runtime === "rust") {
     await rm(file(`.share-host-${OLD_ROOM}.pid`), { force: true });
-    await writeFile(file(`.share-host-${id}.pid`), `${process.pid}\nhost=alpha\n`);
+    // As ayrs writes it: pid, then this machine's name.
+    await writeFile(file(`.share-host-${id}.pid`), `${process.pid}\nhost=${hostname()}\n`);
   }
   if (id && runtime === "ts")
     await writeFile(file(".share-link"), `https://agent-yes.com/w/#${id}:e1.x`);
@@ -101,8 +110,8 @@ function setup(s: Setup = {}) {
       const p = s.http === false ? null : port;
       return { args, port: p, httpUp: p !== null && (await status(p, token)) === 200 };
     },
-    runtime: async () => runtime,
-    daemonEnv: async () => s.env ?? {},
+    runtime: vi.fn(async () => runtime),
+    daemonEnv: async () => (s.env === undefined ? {} : s.env),
     confirm: vi.fn(async () => s.approve ?? true),
     restart: vi.fn(s.restart ?? (() => realisticRestart(runtime))),
     status,
@@ -111,6 +120,7 @@ function setup(s: Setup = {}) {
     out: (t) => void out.push(t),
     err: (t) => void err.push(t),
     verifyMs: 30,
+    stableMs: 0,
   };
   const text = () => out.join("") + err.join("");
   return { deps, out: () => out.join(""), err: () => err.join(""), text };
@@ -130,6 +140,8 @@ async function leaks(text: string): Promise<string[]> {
 }
 
 const run = (target: RotateTarget, deps: RotateDeps) => rotateShare(target, deps);
+/** Text with its line wrapping undone, for phrases that may wrap. */
+const flat = (text: string) => text.replace(/\s+/g, " ");
 
 describe("ay share rotate --token", () => {
   it("mints a new token, restarts, and proves the old one is refused", async () => {
@@ -153,7 +165,7 @@ describe("ay share rotate --token", () => {
     const h = setup();
     await run("token", h.deps);
     const [why, cmds] = vi.mocked(h.deps.confirm).mock.calls[0]!;
-    expect(why).toContain("stops working");
+    expect(flat(why)).toContain("stops working");
     expect(cmds).toEqual([
       ["rm", file(".serve-token")],
       ["ay", "serve", "restart"],
@@ -181,8 +193,8 @@ describe("ay share rotate --token", () => {
     await writeFile(file(".serve-token"), OLD_TOKEN);
     const h = setup({ restart: async () => 3 });
     expect(await run("token", h.deps)).toBe(3);
-    expect(h.err()).toContain("did not restart (exit 3)");
-    expect(h.err()).toContain("run `ay serve restart`");
+    expect(flat(h.err())).toContain("`ay serve restart` failed (exit 3)");
+    expect(flat(h.err())).toContain("run `ay serve restart`");
     expect((await readText(".serve-token"))!.trim()).not.toBe(OLD_TOKEN);
     expect(await leaks(h.text())).toEqual([]);
   });
@@ -258,13 +270,20 @@ describe("ay share rotate --room / --join", () => {
     file(runtime === "rust" ? ".share-room-ayrs" : ".share-room");
   const newRoomId = async (runtime: ShareRuntime = "rust") =>
     /^webrtc:\/\/([^:]+):/.exec((await readFile(roomFile(runtime), "utf-8")).trim())?.[1];
+  const oldJoinFile = () => file(`.share-join-${OLD_ROOM}`);
 
   async function ownerRoom(opts: { join?: boolean; runtime?: ShareRuntime } = {}) {
     await writeFile(roomFile(opts.runtime), OLD_ROOM_URL, { mode: 0o600 });
     // The old host: a dead pid, as after the restart killed it.
     await writeFile(file(`.share-host-${OLD_ROOM}.pid`), `${DEAD_PID}\n`);
-    if (opts.join) await writeFile(file(`.share-join-${OLD_ROOM}`), OLD_JOIN, { mode: 0o600 });
+    if (opts.join) await writeFile(oldJoinFile(), OLD_JOIN, { mode: 0o600 });
   }
+  /** A restart after which the old ayrs survives and still holds the old room. */
+  const oldHostSurvives = async () => {
+    await realisticRestart("rust");
+    await writeFile(file(`.share-host-${OLD_ROOM}.pid`), `${process.pid}\nhost=${hostname()}\n`);
+    return 0;
+  };
 
   it("--room moves to a new room on the same signaling host and verifies who hosts it", async () => {
     await ownerRoom();
@@ -278,15 +297,24 @@ describe("ay share rotate --room / --join", () => {
     expect(out).toContain(`rotated the room: ${OLD_ROOM} -> ${room}`);
     expect(out).toContain(`verified: ${roomFile()} holds the new room`);
     expect(out).toContain(`verified: pid ${process.pid} hosts the new room`);
-    expect(out).toContain(`verified: no live process hosts the old room ${OLD_ROOM}`);
-    expect(out).toContain(`Every viewer link of room ${OLD_ROOM} stops working.`);
+    expect(out).toContain(`verified: no process on this machine hosts the old room ${OLD_ROOM}`);
+    expect(flat(out)).toContain(`Every viewer link of room ${OLD_ROOM} stops working.`);
     expect(out).not.toContain("invite --member");
-    // No join requirement appears out of nowhere.
+    // No join requirement appears out of nowhere, and nothing is left behind.
     expect((await listing()).filter((n) => n.startsWith(".share-join-"))).toEqual([]);
+    expect((await listing()).filter((n) => n.endsWith(".tmp"))).toEqual([]);
     expect(await leaks(h.text())).toEqual([]);
   });
 
-  it("--room keeps a room's join requirement: it mints a join secret for the new room", async () => {
+  it("decides the runtime from the daemon's env, not this shell's", async () => {
+    await ownerRoom();
+    const env = { AGENT_YES_NO_RUST: "1" };
+    const h = setup({ args: owner, http: false, env });
+    await run("room", h.deps);
+    expect(h.deps.runtime).toHaveBeenCalledWith(owner, env);
+  });
+
+  it("--room keeps a room's join requirement and is honest about member hosts", async () => {
     await ownerRoom({ join: true });
     const h = setup({ args: owner, http: false });
     expect(await run("room", h.deps)).toBe(0);
@@ -297,55 +325,104 @@ describe("ay share rotate --room / --join", () => {
     if (process.platform !== "win32")
       expect((await stat(file(`.share-join-${room}`))).mode & 0o777).toBe(0o600);
     expect(await readText(`.share-join-${OLD_ROOM}`)).toBeNull();
-    const out = h.out();
+    const out = flat(h.out());
     expect(out).toContain(`new join secret: ${file(`.share-join-${room}`)} (0600)`);
     expect(out).toContain("verified: the old room's join secret is deleted");
-    expect(out).toContain("every member must re-join");
+    expect(out).toContain(`stops reaching this machine, and every member must re-join`);
+    expect(out).toContain(`the old view link still reaches their agents, until each re-joins`);
     expect(out).toContain("run `ay share invite --member` for each member");
-    const [, cmds] = vi.mocked(h.deps.confirm).mock.calls[0]!;
-    expect(cmds[0]).toEqual(["rm", roomFile(), file(`.share-join-${OLD_ROOM}`)]);
+    const [why, cmds] = vi.mocked(h.deps.confirm).mock.calls[0]!;
+    expect(flat(why)).toContain("the old join secret goes once no process here hosts the old room");
+    expect(cmds).toEqual([
+      ["rm", roomFile()],
+      ["ay", "serve", "restart"],
+      ["rm", oldJoinFile()],
+    ]);
     expect(await leaks(h.text())).toEqual([]);
   });
 
-  it("keeps the old join secret until the restart succeeded: the old daemon still reads it", async () => {
+  it("keeps the old join secret while the old room is still hosted here", async () => {
     await ownerRoom({ join: true });
-    let presentAtRestart: string | null = null;
-    const h = setup({
-      args: owner,
-      http: false,
-      restart: async () => {
-        presentAtRestart = await readText(`.share-join-${OLD_ROOM}`);
-        return 2;
-      },
-    });
-    expect(await run("room", h.deps)).toBe(2);
-    expect(presentAtRestart).toBe(OLD_JOIN);
-    // The restart failed: the old daemon keeps hosting with its join secret.
+    const h = setup({ args: owner, http: false, restart: oldHostSurvives });
+    expect(await run("room", h.deps)).toBe(1);
     expect(await readText(`.share-join-${OLD_ROOM}`)).toBe(OLD_JOIN);
-    expect(h.err()).toContain("did not restart (exit 2)");
+    const out = h.out();
+    expect(out).toContain(
+      `FAILED: pid ${process.pid} on this machine still hosts the old room ${OLD_ROOM}`,
+    );
+    expect(out).toContain(
+      `not verified: kept the old room's join secret: kill ${process.pid}, then rm ${oldJoinFile()}`,
+    );
     expect(await leaks(h.text())).toEqual([]);
+  });
+
+  it("keeps the old join secret when the restart fails, and says when to delete it", async () => {
+    for (const target of ["room", "join"] as const) {
+      await ownerRoom({ join: true });
+      let atRestart: string | null = null;
+      const h = setup({
+        args: owner,
+        http: false,
+        restart: async () => {
+          atRestart = await readText(`.share-join-${OLD_ROOM}`);
+          return 4;
+        },
+      });
+      expect(await run(target, h.deps)).toBe(4);
+      expect(atRestart).toBe(OLD_JOIN);
+      expect(await readText(`.share-join-${OLD_ROOM}`)).toBe(OLD_JOIN);
+      const err = flat(h.err());
+      expect(err).toContain("`ay serve restart` failed (exit 4)");
+      expect(err).toContain(`The old room's join secret stays in ${oldJoinFile()}`);
+      expect(err).toContain(`no process here hosts room ${OLD_ROOM}`);
+      expect(await leaks(h.text())).toEqual([]);
+    }
   });
 
   it("--join is a new room and a new join secret, and says every link breaks", async () => {
-    await ownerRoom();
+    await ownerRoom({ join: true });
     const h = setup({ args: owner, http: false });
     expect(await run("join", h.deps)).toBe(0);
     const room = (await newRoomId())!;
     expect(room).not.toBe(OLD_ROOM);
     expect(await readText(`.share-join-${room}`)).toMatch(/^j1\.[0-9a-f]{64}$/);
-    const [why] = vi.mocked(h.deps.confirm).mock.calls[0]!;
+    const why = flat(vi.mocked(h.deps.confirm).mock.calls[0]![0]);
     expect(why).toContain("pins a room's host token");
     expect(why).toContain("moves to a new room as well");
-    expect(why).toContain("Every viewer link and every member invite");
-    expect(h.out()).toContain("every member must re-join");
+    expect(why).toContain("Every viewer link and member invite");
+    expect(flat(h.out())).toContain("every member must re-join");
     expect(await leaks(h.text())).toEqual([]);
   });
 
-  it("the TypeScript host is verified by the link it announces", async () => {
+  it("--join on a room without a join secret mints its first one", async () => {
+    await ownerRoom();
+    const h = setup({ args: owner, http: false });
+    expect(await run("join", h.deps)).toBe(0);
+    expect(await readText(`.share-join-${(await newRoomId())!}`)).toMatch(/^j1\.[0-9a-f]{64}$/);
+    expect(flat(h.out())).toContain("run `ay share invite --member` for each member");
+  });
+
+  it("writes nothing when the new join secret can't be written", async () => {
+    await ownerRoom({ join: true });
+    const blocked = "r111111111111";
+    await writeFile(file(`.share-join-${blocked}`), "occupied");
+    const h = setup({ args: owner, http: false });
+    h.deps.mintRoom = () => `webrtc://${blocked}:e1.${"12".repeat(32)}@s.agent-yes.com`;
+    expect(await run("room", h.deps)).toBe(1);
+    expect(h.err()).toContain("could not write the new secret");
+    expect(h.deps.restart).not.toHaveBeenCalled();
+    expect(await readFile(roomFile(), "utf-8")).toBe(OLD_ROOM_URL);
+    expect(await readText(`.share-join-${blocked}`)).toBe("occupied");
+    expect(await readText(`.share-join-${OLD_ROOM}`)).toBe(OLD_JOIN);
+    expect((await listing()).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("the TypeScript host is verified by the link it announces, and says what it can't check", async () => {
     await ownerRoom({ runtime: "ts" });
     const h = setup({ args: owner, http: false, runtime: "ts" });
     expect(await run("room", h.deps)).toBe(0);
     expect(h.out()).toContain(`verified: the daemon serves the new room (${file(".share-link")})`);
+    expect(h.out()).toContain("not verified: not checked whether the old room is still hosted");
   });
 
   it("fails when the daemon never takes the new room", async () => {
@@ -355,19 +432,26 @@ describe("ay share rotate --room / --join", () => {
     expect(h.out()).toContain("FAILED: the daemon did not take the new room");
   });
 
+  it("a claim alone is not hosting: the holder must still be there a moment later", async () => {
+    await ownerRoom();
+    const h = setup({ args: owner, http: false });
+    h.deps.stableMs = 7;
+    h.deps.sleep = async (ms) => {
+      // The new host dies right after claiming the room.
+      if (ms === 7)
+        await writeFile(file(`.share-host-${(await newRoomId())!}.pid`), `${DEAD_PID}\n`);
+    };
+    expect(await run("room", h.deps)).toBe(1);
+    expect(h.out()).toContain("FAILED: the daemon did not take the new room");
+  });
+
   it("fails when the old room is still hosted", async () => {
     await ownerRoom();
-    const h = setup({
-      args: owner,
-      http: false,
-      restart: async () => {
-        await realisticRestart("rust");
-        await writeFile(file(`.share-host-${OLD_ROOM}.pid`), `${process.pid}\n`);
-        return 0;
-      },
-    });
+    const h = setup({ args: owner, http: false, restart: oldHostSurvives });
     expect(await run("room", h.deps)).toBe(1);
-    expect(h.out()).toContain(`FAILED: pid ${process.pid} still hosts the old room ${OLD_ROOM}`);
+    expect(h.out()).toContain(
+      `FAILED: pid ${process.pid} on this machine still hosts the old room`,
+    );
   });
 
   const refusals: [string, RotateTarget, Partial<Setup>, string][] = [
@@ -397,6 +481,12 @@ describe("ay share rotate --room / --join", () => {
       { env: { AY_JOIN_SECRET: OLD_JOIN } },
       "environment sets AY_JOIN_SECRET",
     ],
+    [
+      "a daemon env it can't read",
+      "join",
+      { env: null },
+      "could not read the daemon's environment",
+    ],
   ];
   it.each(refusals)("refuses %s (%s) before changing anything", async (_, target, s, message) => {
     await ownerRoom({ runtime: s.runtime });
@@ -409,6 +499,21 @@ describe("ay share rotate --room / --join", () => {
     expect(await listing()).toEqual(before);
     expect(await readFile(roomFile(s.runtime), "utf-8")).toBe(OLD_ROOM_URL);
     expect(await leaks(h.text())).toEqual([]);
+  });
+
+  it("refuses when the old join secret can't be read, instead of dropping it", async () => {
+    await ownerRoom();
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(oldJoinFile()); // EISDIR, not "absent"
+    const h = setup({ args: owner, http: false });
+    expect(await run("room", h.deps)).toBe(1);
+    expect(h.err()).toContain(`cannot read ${oldJoinFile()}`);
+    expect(await readFile(roomFile(), "utf-8")).toBe(OLD_ROOM_URL);
+  });
+
+  it("an unreadable daemon env does not block --room on a room without a join secret", async () => {
+    await ownerRoom();
+    expect(await run("room", setup({ args: owner, http: false, env: null }).deps)).toBe(0);
   });
 
   it("AY_JOIN_SECRET does not block --room on a room without a join secret", async () => {
@@ -435,11 +540,73 @@ describe("ay share rotate --room / --join", () => {
   });
 });
 
+describe("roomLockHolder (as ayrs's LockHolder::is_running)", () => {
+  const deps = (over: Partial<RotateDeps> = {}) =>
+    ({
+      pidAlive: (pid: number) => pid === 1111,
+      hostname: () => "alpha",
+      processStart: (pid: number) => (pid === 1111 ? "boot:42" : null),
+      ...over,
+    }) as RotateDeps;
+  const lock = async (text: string) => {
+    await writeFile(file("lock.pid"), text);
+    return file("lock.pid");
+  };
+
+  it("a live pid on this machine with its recorded start holds the room", async () => {
+    expect(await roomLockHolder(await lock("1111\nhost=alpha\nstart=boot:42\n"), deps())).toBe(
+      1111,
+    );
+    expect(await roomLockHolder(await lock("1111\n"), deps())).toBe(1111); // the old format
+  });
+
+  it("another machine's lock (a shared home) holds nothing here", async () => {
+    expect(await roomLockHolder(await lock("1111\nhost=beta\nstart=boot:42\n"), deps())).toBeNull();
+  });
+
+  it("a reused pid (another start) holds nothing", async () => {
+    expect(
+      await roomLockHolder(await lock("1111\nhost=alpha\nstart=boot:41\n"), deps()),
+    ).toBeNull();
+  });
+
+  it("a dead pid, a non-process, or no lock holds nothing", async () => {
+    expect(await roomLockHolder(await lock("2222\nhost=alpha\n"), deps())).toBeNull();
+    expect(await roomLockHolder(await lock("garbage"), deps())).toBeNull();
+    expect(await roomLockHolder(file("missing.pid"), deps())).toBeNull();
+    expect(
+      await roomLockHolder(await lock("1111\n"), deps({ processStart: () => null })),
+    ).toBeNull();
+  });
+
+  it.skipIf(process.platform !== "linux")("reads this process's real start on Linux", async () => {
+    const { linuxProcessStart } = await import("./shareRotate.ts");
+    const start = linuxProcessStart(process.pid);
+    expect(start).toMatch(/^[0-9a-f-]*:\d+$/);
+    const live = { pidAlive: (p: number) => p === process.pid } as RotateDeps;
+    expect(
+      await roomLockHolder(
+        await lock(`${process.pid}\nhost=${hostname()}\nstart=${start}\n`),
+        live,
+      ),
+    ).toBe(process.pid);
+    expect(
+      await roomLockHolder(await lock(`${process.pid}\nhost=${hostname()}\nstart=x:1\n`), live),
+    ).toBeNull();
+  });
+});
+
 describe("helpers", () => {
   it("mints join secrets in the format ayrs reads", () => {
     const a = mintJoinSecret();
     expect(a).toMatch(/^j1\.[0-9a-f]{64}$/);
     expect(mintJoinSecret()).not.toBe(a);
+  });
+
+  it("wraps plan text at 80 columns", () => {
+    const text = wrap("word ".repeat(40));
+    expect(text.split("\n").every((l) => l.length <= 80)).toBe(true);
+    expect(flat(text)).toBe("word ".repeat(40).trim());
   });
 
   it("formats each check by its outcome", () => {

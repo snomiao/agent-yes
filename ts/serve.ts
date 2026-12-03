@@ -1322,15 +1322,30 @@ export function oxmgrStatePath(
 
 /**
  * The env the process manager hands our daemon: oxmgr's per-process map, or
- * the env pm2 captured from the shell that registered it. {} when there is no
- * manager or it can't be read.
+ * the env pm2 captured from the shell that registered it. null when it can't
+ * be read: unknown, which a caller that relies on it must not treat as empty.
  */
-export async function readServeDaemonEnv(): Promise<Record<string, string>> {
+export async function readServeDaemonEnv(): Promise<Record<string, string> | null> {
   const mgr = await resolveActiveManager();
-  if (!mgr) return {};
-  if (mgr.id === "oxmgr") return readOxmgrDaemonEnv();
+  if (!mgr) return null;
+  if (mgr.id === "oxmgr") {
+    try {
+      const state = JSON.parse(await readFile(oxmgrStatePath(), "utf-8")) as {
+        processes?: Array<{ name?: string; env?: Record<string, unknown> }>;
+      };
+      const proc = state.processes?.find((x) => x.name === DAEMON_NAME);
+      if (!proc) return null;
+      return Object.fromEntries(
+        Object.entries(proc.env ?? {}).filter(
+          (e): e is [string, string] => typeof e[1] === "string",
+        ),
+      );
+    } catch {
+      return null;
+    }
+  }
   const r = await runManagerCmd([mgr.bin, "jlist"], { capture: true }).catch(() => null);
-  return (r?.code === 0 && parsePm2Daemon(r.stdout)?.env) || {};
+  return r?.code === 0 ? (parsePm2Daemon(r.stdout)?.env ?? null) : null;
 }
 
 async function readOxmgrDaemonEnv(): Promise<Record<string, string>> {

@@ -6,15 +6,12 @@
 // RotateDeps (ts/shareCmd.ts wires the real ones), so the whole flow is tested
 // against a stand-in daemon without restarting anything real.
 import { randomBytes } from "node:crypto";
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import path from "node:path";
 import { agentYesHome } from "./agentYesHome.ts";
-import {
-  loadOrCreateShareRoom,
-  readShareRoom,
-  shareRoomFileName,
-  type ShareRuntime,
-} from "./share.ts";
+import { mintShareRoomUrl, readShareRoom, shareRoomFileName, type ShareRuntime } from "./share.ts";
 import { daemonRoomSource, joinSecretFile, type RotateTarget, webrtcRole } from "./shareCore.ts";
 import { loadOrCreateServeToken, readServeToken } from "./serveToken.ts";
 import { parseWebrtcLink } from "./webrtcLink.ts";
@@ -28,10 +25,10 @@ export interface RotateDaemon {
 
 export interface RotateDeps {
   inspect(): Promise<RotateDaemon>;
-  /** Which runtime hosts the room of a daemon running `args`. */
-  runtime(args: string[]): Promise<ShareRuntime>;
-  /** The env the process manager hands the daemon. */
-  daemonEnv(): Promise<Record<string, string>>;
+  /** Which runtime hosts the room of a daemon running `args` with `env`. */
+  runtime(args: string[], env: Record<string, string>): Promise<ShareRuntime>;
+  /** The env the process manager hands the daemon; null when it can't be read. */
+  daemonEnv(): Promise<Record<string, string> | null>;
   /** Show the plan and ask [y/N]; true when approved (or -y). */
   confirm(why: string, cmds: string[][]): Promise<boolean>;
   /** `ay serve restart`; its exit code. */
@@ -44,6 +41,14 @@ export interface RotateDeps {
   err(text: string): void;
   /** How long to wait for the restarted daemon (default 30 s). */
   verifyMs?: number;
+  /** How long a new room's host must keep its lock to count (default 3 s). */
+  stableMs?: number;
+  /** This machine's name as ayrs writes it into a room lock (default os.hostname). */
+  hostname?(): string;
+  /** A pid's start as ayrs records it, or null (default: Linux /proc; none elsewhere). */
+  processStart?(pid: number): string | null;
+  /** A fresh room url (default share.ts mintShareRoomUrl). */
+  mintRoom?(sighost: string): string;
 }
 
 /** One check after the restart: passed, failed, or could not be made (null). */
@@ -55,41 +60,104 @@ export interface RotateCheck {
 interface Plan {
   why: string;
   cmds: string[][];
-  /** Delete and mint. Runs only after the user approved. */
+  /** Write the new secret. Runs only after the user approved. */
   apply(): Promise<void>;
-  /** What may go only once the new daemon runs: the old one still reads it. */
-  cleanup?(): Promise<void>;
   /** `before`: the daemon as it was before the restart. */
   verify(deps: RotateDeps, before: RotateDaemon): Promise<RotateCheck[]>;
   /** What changed and where the new secrets are, after apply. */
   done(): string[];
   /** What the user still has to do. */
   next: string;
+  /** What the user has to do when the restart failed. */
+  afterFailedRestart?: string;
 }
 
 const POLL_MS = 1_000;
+const errnoCode = (e: unknown) => (e as NodeJS.ErrnoException | null)?.code;
 const ignoreMissing = (e: unknown) => {
-  if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
-};
-const firstLinePid = async (file: string): Promise<number | null> => {
-  const pid = parseInt(await readFile(file, "utf-8").catch(() => ""), 10);
-  return pid > 0 ? pid : null;
+  if (errnoCode(e) !== "ENOENT") throw e;
 };
 
+/** Reflow one paragraph to `width` columns. */
+export function wrap(text: string, width = 80): string {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    if (line && line.length + 1 + word.length > width) {
+      lines.push(line);
+      line = word;
+    } else line = line ? `${line} ${word}` : word;
+  }
+  if (line) lines.push(line);
+  return lines.join("\n");
+}
 
 /** A join secret in the format ayrs mints (e2e::mint_join_secret): `j1.` + 64 hex. */
 export function mintJoinSecret(): string {
   return `j1.${randomBytes(32).toString("hex")}`;
 }
 
+/**
+ * A pid's start as ayrs records it in a room lock (share.rs process_start):
+ * `<boot id>:<starttime>` on Linux; null for a pid that is not a process
+ * (thread group leader) here.
+ */
+export function linuxProcessStart(pid: number): string | null {
+  try {
+    const status = readFileSync(`/proc/${pid}/status`, "utf-8");
+    if (Number(/^Tgid:\s*(\d+)/m.exec(status)?.[1]) !== pid) return null;
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf-8");
+    // Field 22; the command name in field 2 may hold spaces, so count from ")".
+    const start = stat
+      .slice(stat.lastIndexOf(")") + 1)
+      .trim()
+      .split(/\s+/)[19];
+    if (!start) return null;
+    let boot = "";
+    try {
+      boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf-8").trim();
+    } catch {
+      /* as ayrs: an empty boot id */
+    }
+    return `${boot}:${start}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The pid that holds a room lock (`.share-host-<room>.pid`) on THIS machine,
+ * decided as ayrs decides it (share.rs LockHolder::is_running): another
+ * machine's host= line, or a Linux pid whose start differs from the recorded
+ * one, holds nothing here. null: nobody here holds the room.
+ */
+export async function roomLockHolder(lock: string, deps: RotateDeps): Promise<number | null> {
+  const text = await readFile(lock, "utf-8").catch(() => "");
+  const [first = "", ...rest] = text.split("\n");
+  const pid = parseInt(first, 10);
+  if (!(pid > 0)) return null;
+  const field = (key: string) => rest.find((l) => l.startsWith(`${key}=`))?.slice(key.length + 1);
+  const host = field("host");
+  if (host !== undefined && host !== (deps.hostname ?? hostname)()) return null;
+  const start = deps.processStart ?? (process.platform === "linux" ? linuxProcessStart : null);
+  if (start) {
+    const now = start(pid);
+    if (now === null) return null;
+    const recorded = field("start");
+    if (recorded !== undefined && recorded !== now) return null;
+  }
+  return deps.pidAlive(pid) ? pid : null;
+}
+
 function planToken(home: string): Plan {
   const file = path.join(home, ".serve-token");
   let old: string | null = null;
   return {
-    why:
-      `Rotate this host's serve token: ay deletes it, mints a new one (0600, never\n` +
-      `printed) and restarts the serve daemon. Every share URL, \`ay remote\` alias and\n` +
-      `terminal token made from the old token stops working. ay will run:`,
+    why: wrap(
+      `Rotate this host's serve token: ay deletes it, mints a new one (0600, never printed) ` +
+        `and restarts the serve daemon. Every share URL, \`ay remote\` alias and terminal ` +
+        `token made from the old token stops working. ay will run:`,
+    ),
     cmds: [
       ["rm", file],
       ["ay", "serve", "restart"],
@@ -102,8 +170,10 @@ function planToken(home: string): Plan {
     verify: (deps, before) => verifyToken(old, deps, before),
     done: () => [`rotated the serve token`, `  new token: ${file} (0600)`],
     next:
-      `Every share URL, \`ay remote\` alias and terminal token made from the old token\n` +
-      `stops working: \`ay share ls --show\` prints this machine's new URLs.\n`,
+      wrap(
+        `Every share URL, \`ay remote\` alias and terminal token made from the old token ` +
+          `stops working: \`ay share ls --show\` prints this machine's new URLs.`,
+      ) + "\n",
   };
 }
 
@@ -151,11 +221,22 @@ async function verifyToken(
   return checks;
 }
 
+interface RoomRotation {
+  runtime: ShareRuntime;
+  home: string;
+  roomFile: string;
+  old: string;
+  newRoom: string;
+  /** The old room had a join secret, which goes once nobody here hosts the old room. */
+  oldJoin: string | null;
+}
+
 async function planRoom(
   target: "room" | "join",
   args: string[],
   home: string,
   deps: RotateDeps,
+  env: Record<string, string> | null,
 ): Promise<Plan | { error: string }> {
   const role = webrtcRole(args);
   if (role === null)
@@ -172,7 +253,7 @@ async function planRoom(
     return {
       error: `this daemon's room is fixed by its install args (\`--webrtc <link>\`): reinstall it without the link to host a room ay can rotate`,
     };
-  const runtime = await deps.runtime(args);
+  const runtime = await deps.runtime(args, env ?? {});
   if (target === "join" && runtime === "ts")
     return {
       error: `only the Rust daemon (ayrs) hosts room members, so this room has no join secret to rotate`,
@@ -184,68 +265,103 @@ async function planRoom(
     return {
       error: `no room has been minted yet (${roomFile}): the daemon mints one as it starts`,
     };
-  const oldJoin = joinSecretFile(home, old.room);
-  const hadJoin = !!(await readFile(oldJoin, "utf-8").catch(() => "")).trim();
+  // Only ayrs reads a room's join secret. Anything but "not there" is no
+  // answer: a join requirement that can't be read must not be dropped.
+  const oldJoinFile = joinSecretFile(home, old.room);
+  let hadJoin = false;
+  if (runtime === "rust") {
+    try {
+      hadJoin = !!(await readFile(oldJoinFile, "utf-8")).trim();
+    } catch (e) {
+      if (errnoCode(e) !== "ENOENT")
+        return {
+          error: `cannot read ${oldJoinFile} (${errnoCode(e) ?? (e as Error).message}), so ay cannot tell whether the room requires a join secret`,
+        };
+    }
+  }
   // A room that required a join secret must not come back without one: the
   // first host to present any host token would then pin the new room.
   const mintJoin = runtime === "rust" && (target === "join" || hadJoin);
-  if (mintJoin && (await deps.daemonEnv()).AY_JOIN_SECRET)
+  if (mintJoin && env === null)
+    return {
+      error: `could not read the daemon's environment to check for AY_JOIN_SECRET, which would override the join secret file`,
+    };
+  if (mintJoin && env?.AY_JOIN_SECRET)
     return {
       error: `the daemon's environment sets AY_JOIN_SECRET, which overrides the join secret file: change or remove it there, then rotate`,
     };
 
-  let newRoom = "";
-  const breaks = mintJoin
-    ? `Every viewer link and every member invite of room ${old.room} stops working;\nevery member must re-join.`
+  const r: RoomRotation = {
+    runtime,
+    home,
+    roomFile,
+    old: old.room,
+    newRoom: "",
+    oldJoin: hadJoin ? oldJoinFile : null,
+  };
+  // Member hosts keep the old room and its join secret: rotating this host
+  // cannot reach them, so do not claim the old link stops working for them.
+  const breaks = hadJoin
+    ? `Every viewer link and member invite of room ${old.room} stops reaching this machine, ` +
+      `and every member must re-join with a new invite: member hosts that joined room ` +
+      `${old.room} stay in it, and the old view link still reaches their agents, until ` +
+      `each re-joins or is stopped.`
     : `Every viewer link of room ${old.room} stops working.`;
-  const why =
-    (target === "join"
-      ? `Re-mint the room's join secret. The signaling server pins a room's host token,\n` +
-        `so this moves to a new room as well. `
-      : `Move this host to a new room. `) +
-    `ay deletes the room${hadJoin ? " and its join secret" : ""}, mints a new room${mintJoin ? " and join secret" : ""}\n` +
-    `(0600, never printed) and restarts the serve daemon. ${breaks} ay will run:`;
+  const intro =
+    target === "join"
+      ? `Re-mint the room's join secret. The signaling server pins a room's host token, ` +
+        `so this moves to a new room as well.`
+      : `Move this host to a new room.`;
   return {
-    why,
-    cmds: [
-      ["rm", roomFile, ...(hadJoin ? [oldJoin] : [])],
-      ["ay", "serve", "restart"],
-    ],
+    why: wrap(
+      `${intro} ay writes a new room${mintJoin ? " and join secret" : ""} (0600, never ` +
+        `printed) in place of the old room and restarts the serve daemon` +
+        (hadJoin ? `; the old join secret goes once no process here hosts the old room` : ``) +
+        `. ${breaks} ay will run:`,
+    ),
+    cmds: [["rm", roomFile], ["ay", "serve", "restart"], ...(hadJoin ? [["rm", oldJoinFile]] : [])],
     async apply() {
-      await unlink(roomFile).catch(ignoreMissing);
-      newRoom = parseWebrtcLink(await loadOrCreateShareRoom(old.host, runtime))!.room;
-      if (mintJoin)
-        await writeFile(joinSecretFile(home, newRoom), mintJoinSecret(), { mode: 0o600, flag: "wx" });
+      const url = (deps.mintRoom ?? mintShareRoomUrl)(old.host);
+      const newRoom = parseWebrtcLink(url)!.room;
+      const newJoin = joinSecretFile(home, newRoom);
+      const tmp = `${roomFile}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+      let wroteJoin = false;
+      try {
+        // The join secret first: the room must never be on disk without it.
+        if (mintJoin) {
+          await writeFile(newJoin, mintJoinSecret(), { mode: 0o600, flag: "wx" });
+          wroteJoin = true;
+        }
+        await writeFile(tmp, url, { mode: 0o600, flag: "wx" });
+        await rename(tmp, roomFile); // all or nothing: the old room until here
+      } catch (e) {
+        await unlink(tmp).catch(() => {});
+        if (wroteJoin) await unlink(newJoin).catch(() => {});
+        throw e;
+      }
+      r.newRoom = newRoom;
     },
-    // The running ayrs re-reads its room's join secret at every re-hello:
-    // without it the signaling server refuses the host, and ayrs mints a room
-    // of its own over the new room file. So it goes only after the restart.
-    async cleanup() {
-      if (hadJoin) await unlink(oldJoin).catch(ignoreMissing);
-    },
-    verify: (d) => verifyRoom({ runtime, home, roomFile, old: old.room, newRoom, hadJoin }, d),
+    verify: (d) => verifyRoom(r, d),
     done: () => [
-      `rotated the room: ${old.room} -> ${newRoom}`,
+      `rotated the room: ${old.room} -> ${r.newRoom}`,
       `  new room: ${roomFile} (0600)`,
-      ...(mintJoin ? [`  new join secret: ${joinSecretFile(home, newRoom)} (0600)`] : []),
+      ...(mintJoin ? [`  new join secret: ${joinSecretFile(home, r.newRoom)} (0600)`] : []),
     ],
     next:
-      `${breaks}\n\`ay share ls --show\` prints the new view link` +
-      (mintJoin ? `; run \`ay share invite --member\` for each member.\n` : `.\n`),
+      wrap(
+        `${breaks} \`ay share ls --show\` prints the new view link` +
+          (mintJoin ? `; run \`ay share invite --member\` for each member.` : `.`),
+      ) + "\n",
+    afterFailedRestart: hadJoin
+      ? wrap(
+          `The old room's join secret stays in ${oldJoinFile}: delete it once \`ay serve ` +
+            `restart\` succeeded and no process here hosts room ${old.room}.`,
+        ) + "\n"
+      : undefined,
   };
 }
 
-async function verifyRoom(
-  r: {
-    runtime: ShareRuntime;
-    home: string;
-    roomFile: string;
-    old: string;
-    newRoom: string;
-    hadJoin: boolean;
-  },
-  deps: RotateDeps,
-): Promise<RotateCheck[]> {
+async function verifyRoom(r: RoomRotation, deps: RotateDeps): Promise<RotateCheck[]> {
   const checks: RotateCheck[] = [];
   const onDisk = await readShareRoom(r.runtime);
   checks.push(
@@ -255,49 +371,70 @@ async function verifyRoom(
   );
   // Who hosts the new room: ayrs records its pid in .share-host-<room>.pid as
   // it claims the room; the TypeScript host writes the link it serves to
-  // .share-link.
+  // .share-link. A claim alone is not hosting: the same holder must still be
+  // there a few seconds later.
   const hostLock = (room: string) => path.join(r.home, `.share-host-${room}.pid`);
-  const hostsNew = async (): Promise<string | null> => {
-    if (r.runtime === "ts") {
-      const link = await readFile(path.join(r.home, ".share-link"), "utf-8").catch(() => "");
-      return link.includes(r.newRoom)
-        ? `the daemon serves the new room (${path.join(r.home, ".share-link")})`
-        : null;
-    }
-    const pid = await firstLinePid(hostLock(r.newRoom));
-    return pid && deps.pidAlive(pid)
-      ? `pid ${pid} hosts the new room (${hostLock(r.newRoom)})`
-      : null;
+  const shareLink = path.join(r.home, ".share-link");
+  const holder = async (): Promise<number | null> => {
+    if (r.runtime === "rust") return roomLockHolder(hostLock(r.newRoom), deps);
+    return (await readFile(shareLink, "utf-8").catch(() => "")).includes(r.newRoom) ? 0 : null;
   };
   const deadline = Date.now() + (deps.verifyMs ?? 30_000);
-  let hosted = await hostsNew();
-  while (!hosted && Date.now() < deadline) {
+  let hosted: number | null = null;
+  for (;;) {
+    const first = await holder();
+    if (first !== null) {
+      await deps.sleep(deps.stableMs ?? 3_000);
+      if ((await holder()) === first) {
+        hosted = first;
+        break;
+      }
+    }
+    if (Date.now() >= deadline) break;
     await deps.sleep(POLL_MS);
-    hosted = await hostsNew();
   }
   checks.push(
-    hosted
-      ? { ok: true, text: hosted }
-      : {
+    hosted === null
+      ? {
           ok: false,
           text: `the daemon did not take the new room within ${Math.round((deps.verifyMs ?? 30_000) / 1000)}s: see \`ay share ls\``,
-        },
+        }
+      : r.runtime === "rust"
+        ? { ok: true, text: `pid ${hosted} hosts the new room (${hostLock(r.newRoom)})` }
+        : { ok: true, text: `the daemon serves the new room (${shareLink})` },
   );
-  if (r.runtime === "rust") {
-    const pid = await firstLinePid(hostLock(r.old));
-    checks.push(
-      pid && deps.pidAlive(pid)
-        ? { ok: false, text: `pid ${pid} still hosts the old room ${r.old}` }
-        : { ok: true, text: `no live process hosts the old room ${r.old}` },
-    );
+  if (r.runtime === "ts") {
+    checks.push({
+      ok: null,
+      text: `not checked whether the old room is still hosted: the TypeScript host keeps no per-room lock`,
+    });
+    return checks;
   }
-  if (r.hadJoin) {
-    const left = await readFile(joinSecretFile(r.home, r.old), "utf-8").catch(() => null);
-    checks.push(
-      left === null
-        ? { ok: true, text: `the old room's join secret is deleted` }
-        : { ok: false, text: `${joinSecretFile(r.home, r.old)} is still there` },
-    );
+  // The old join secret may go only once nothing here hosts the old room: a
+  // surviving old ayrs re-reads it at every re-hello, and without it would be
+  // refused, then mint a room of its own (without a join secret) over the
+  // room file.
+  const oldHolder = await roomLockHolder(hostLock(r.old), deps);
+  if (oldHolder !== null) {
+    checks.push({
+      ok: false,
+      text: `pid ${oldHolder} on this machine still hosts the old room ${r.old}`,
+    });
+    if (r.oldJoin)
+      checks.push({
+        ok: null,
+        text: `kept the old room's join secret: kill ${oldHolder}, then rm ${r.oldJoin}`,
+      });
+    return checks;
+  }
+  checks.push({ ok: true, text: `no process on this machine hosts the old room ${r.old}` });
+  if (r.oldJoin) {
+    try {
+      await unlink(r.oldJoin).catch(ignoreMissing);
+      checks.push({ ok: true, text: `the old room's join secret is deleted` });
+    } catch (e) {
+      checks.push({ ok: false, text: `could not delete ${r.oldJoin}: ${(e as Error).message}` });
+    }
   }
   return checks;
 }
@@ -318,43 +455,55 @@ function refuse(deps: RotateDeps, why: string): number {
 
 /**
  * Rotate `target`, restart the daemon and verify. Every refusal is decided
- * before anything is deleted, and nothing is deleted or minted without the
- * user's yes. 0: rotated and nothing failed (some checks may not have been
- * possible, and say so); 1: refused, declined, or a check failed.
+ * before anything is written, and nothing is written without the user's yes.
+ * 0: rotated and nothing failed (some checks may not have been possible, and
+ * say so); 1: refused, declined, or a check failed.
  */
 export async function rotateShare(target: RotateTarget, deps: RotateDeps): Promise<number> {
   const home = agentYesHome();
   const daemon = await deps.inspect();
-  if (daemon.args === null) {
-    deps.err(
-      `ay share rotate: no serve daemon is installed, so nothing would pick up a new secret.\n` +
-        `  \`ay share new <mode>\` installs one.\n`,
+  if (daemon.args === null)
+    return refuse(
+      deps,
+      `no serve daemon is installed, so nothing would pick up a new secret.\n` +
+        `  \`ay share new <mode>\` installs one.`,
     );
-    return 1;
-  }
   if (target === "token" && daemon.args.some((a) => a === "--token" || a.startsWith("--token=")))
     return refuse(
       deps,
       `this daemon was installed with --token, so it never reads the token file: reinstall it without --token to use a token ay can rotate`,
     );
   const plan =
-    target === "token" ? planToken(home) : await planRoom(target, daemon.args, home, deps);
+    target === "token"
+      ? planToken(home)
+      : await planRoom(target, daemon.args, home, deps, await deps.daemonEnv());
   if ("error" in plan) return refuse(deps, plan.error);
   if (!(await deps.confirm(plan.why, plan.cmds))) {
     deps.err(`not changed: nothing was deleted or minted (-y approves without a prompt)\n`);
     return 1;
   }
-  await plan.apply();
+  try {
+    await plan.apply();
+  } catch (e) {
+    return refuse(
+      deps,
+      `could not write the new secret (${(e as Error).message}); the daemon was not restarted`,
+    );
+  }
   const code = await deps.restart();
   if (code !== 0) {
     deps.err(
       `${plan.done().join("\n")}\n` +
-        `ay share rotate: the daemon did not restart (exit ${code}), so it still uses the old\n` +
-        `secret. The new one is on disk: run \`ay serve restart\`, then \`ay share ls\`.\n`,
+        wrap(
+          `ay share rotate: \`ay serve restart\` failed (exit ${code}), so the daemon may still ` +
+            `run with the old secret. The new one is on disk: run \`ay serve restart\`, then ` +
+            `\`ay share ls\`.`,
+        ) +
+        "\n" +
+        (plan.afterFailedRestart ?? ""),
     );
     return code || 1;
   }
-  await plan.cleanup?.();
   const checks = await plan.verify(deps, daemon);
   deps.out(formatRotation(plan.done(), checks, plan.next));
   return checks.some((c) => c.ok === false) ? 1 : 0;

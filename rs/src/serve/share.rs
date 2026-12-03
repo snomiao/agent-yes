@@ -640,10 +640,10 @@ async fn claim_room_blocking_at(
 
 /// Daemon startup claim on the real lock path, with the production interval.
 /// While it waits, a rotated serve token ends the wait with an error (see
-/// ensure_token_unchanged).
+/// TokenWatch).
 async fn claim_room_blocking(room: &str, api_token: &str) -> Result<()> {
-    let token_path = api::token_path();
-    let still_current = || ensure_token_unchanged(api_token, &token_path);
+    let watch = TokenWatch::new(api_token, api::token_path());
+    let still_current = || watch.poll();
     claim_room_blocking_at(
         &room_lock_path(room),
         room,
@@ -653,37 +653,93 @@ async fn claim_room_blocking(room: &str, api_token: &str) -> Result<()> {
     .await
 }
 
-/// Err unless the serve token file still holds `loaded`, the token this
-/// process's HTTP server already serves. Read-only: it never mints. Checked
-/// after the claim, which can wait indefinitely behind the room's current
-/// host while the token is rotated: hosting with the old token while the file
-/// holds a new one would answer every client with 401.
-fn ensure_token_unchanged(loaded: &str, path: &std::path::Path) -> Result<()> {
-    const RESTART: &str =
-        "exiting so that a restart loads the current token into both the HTTP server and the room host";
+const TOKEN_RESTART: &str =
+    "exiting so that a restart loads the current token into both the HTTP server and the room host";
+
+/// What the serve token file says about `loaded`, the token this process's
+/// HTTP server already serves. Read-only: it never mints.
+enum TokenState {
+    Same,
+    /// Changed or removed: the token was rotated.
+    Rotated(anyhow::Error),
+    /// Not proof of a rotation (a transient Windows sharing violation, say).
+    Unreadable(std::io::Error),
+}
+
+fn token_state(loaded: &str, path: &std::path::Path) -> TokenState {
+    match std::fs::read_to_string(path) {
+        Ok(token) if token.trim() == loaded => TokenState::Same,
+        Ok(_) => TokenState::Rotated(anyhow!(
+            "the serve token in {} changed while waiting to host the room; {TOKEN_RESTART}",
+            path.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => TokenState::Rotated(anyhow!(
+            "the serve token file {} was removed (rotated) while waiting to host the room; \
+             {TOKEN_RESTART}",
+            path.display()
+        )),
+        Err(e) => TokenState::Unreadable(e),
+    }
+}
+
+fn token_unreadable(path: &std::path::Path, e: std::io::Error) -> anyhow::Error {
+    anyhow!(
+        "the serve token file {} could not be read: {e}; {TOKEN_RESTART}",
+        path.display()
+    )
+}
+
+/// The token check on every poll of the claim wait: hosting with the old
+/// token while the file holds a new one would answer every client with 401.
+/// One unreadable read is let pass; two in a row end the wait.
+struct TokenWatch<'a> {
+    loaded: &'a str,
+    path: PathBuf,
+    unreadable: std::cell::Cell<u32>,
+}
+
+impl<'a> TokenWatch<'a> {
+    fn new(loaded: &'a str, path: PathBuf) -> Self {
+        TokenWatch {
+            loaded,
+            path,
+            unreadable: std::cell::Cell::new(0),
+        }
+    }
+
+    fn poll(&self) -> Result<()> {
+        match token_state(self.loaded, &self.path) {
+            TokenState::Same => {
+                self.unreadable.set(0);
+                Ok(())
+            }
+            TokenState::Rotated(e) => Err(e),
+            TokenState::Unreadable(e) => {
+                self.unreadable.set(self.unreadable.get() + 1);
+                if self.unreadable.get() >= 2 {
+                    Err(token_unreadable(&self.path, e))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+/// Err unless the serve token file still holds `loaded`. Checked once more
+/// after the claim; an unreadable file is retried briefly without blocking
+/// the runtime.
+async fn ensure_token_unchanged(loaded: &str, path: &std::path::Path) -> Result<()> {
     let mut retries = 3;
     loop {
-        match std::fs::read_to_string(path) {
-            Ok(token) if token.trim() == loaded => return Ok(()),
-            Ok(_) => bail!(
-                "the serve token in {} changed while waiting to host the room; {RESTART}",
-                path.display()
-            ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
-                "the serve token file {} was removed (rotated) while waiting to host the room; \
-                 {RESTART}",
-                path.display()
-            ),
-            // A transient error (a sharing violation on Windows, say) is not
-            // proof of a rotation: look again before giving up.
-            Err(_) if retries > 0 => {
+        match token_state(loaded, path) {
+            TokenState::Same => return Ok(()),
+            TokenState::Rotated(e) => return Err(e),
+            TokenState::Unreadable(_) if retries > 0 => {
                 retries -= 1;
-                std::thread::sleep(Duration::from_millis(20));
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            Err(e) => bail!(
-                "the serve token file {} could not be read: {e}; {RESTART}",
-                path.display()
-            ),
+            TokenState::Unreadable(e) => return Err(token_unreadable(path, e)),
         }
     }
 }
@@ -692,28 +748,60 @@ fn ensure_token_unchanged(loaded: &str, path: &std::path::Path) -> Result<()> {
 mod claim_tests {
     use super::*;
 
-    #[test]
-    fn a_token_rotated_while_waiting_for_the_room_stops_the_host() {
+    #[tokio::test]
+    async fn a_token_rotated_while_waiting_for_the_room_stops_the_host() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".serve-token");
         std::fs::write(&path, "synthetic-token-a\n").unwrap();
-        ensure_token_unchanged("synthetic-token-a", &path).unwrap();
+        ensure_token_unchanged("synthetic-token-a", &path)
+            .await
+            .unwrap();
         std::fs::write(&path, "synthetic-token-b").unwrap();
-        let error = ensure_token_unchanged("synthetic-token-a", &path).unwrap_err();
+        let error = ensure_token_unchanged("synthetic-token-a", &path)
+            .await
+            .unwrap_err();
         assert!(
             error.to_string().contains("changed while waiting"),
             "{error}"
         );
         std::fs::remove_file(&path).unwrap();
-        let error = ensure_token_unchanged("synthetic-token-a", &path).unwrap_err();
+        let error = ensure_token_unchanged("synthetic-token-a", &path)
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("was removed"), "{error}");
         // Read-only: a missing file is not minted.
         assert!(!path.exists());
         // Unreadable (a directory where the file should be): retried, then
         // reported as such rather than as a rotation.
         std::fs::create_dir(&path).unwrap();
-        let error = ensure_token_unchanged("synthetic-token-a", &path).unwrap_err();
+        let error = ensure_token_unchanged("synthetic-token-a", &path)
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("could not be read"), "{error}");
+    }
+
+    #[test]
+    fn the_wait_lets_one_unreadable_read_pass_but_not_two() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".serve-token");
+        std::fs::write(&path, "synthetic-token-a").unwrap();
+        let watch = TokenWatch::new("synthetic-token-a", path.clone());
+        watch.poll().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap(); // unreadable, but not removed
+        watch.poll().unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "synthetic-token-a").unwrap();
+        watch.poll().unwrap(); // a good read resets the count
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        watch.poll().unwrap();
+        let error = watch.poll().unwrap_err();
+        assert!(error.to_string().contains("could not be read"), "{error}");
+        // A rotation ends it at once.
+        let rotated = TokenWatch::new("synthetic-token-a", dir.path().join("missing"));
+        let error = rotated.poll().unwrap_err();
+        assert!(error.to_string().contains("was removed"), "{error}");
     }
 
     #[cfg(unix)]
@@ -736,7 +824,8 @@ mod claim_tests {
                 std::fs::write(&token, "synthetic-token-b").unwrap();
             })
         };
-        let still_current = || ensure_token_unchanged("synthetic-token-a", &token);
+        let watch = TokenWatch::new("synthetic-token-a", token.clone());
+        let still_current = || watch.poll();
         let error = tokio::time::timeout(
             Duration::from_secs(10),
             claim_room_blocking_at(&p, "r1", Duration::from_millis(25), &still_current),
@@ -1124,7 +1213,7 @@ pub async fn run_share(mut cfg: ShareConfig) -> Result<()> {
     // over the moment it dies.
     claim_room_blocking(&room.room, &cfg.api_token).await?;
     let api_token = std::mem::take(&mut cfg.api_token);
-    ensure_token_unchanged(&api_token, &api::token_path())?;
+    ensure_token_unchanged(&api_token, &api::token_path()).await?;
 
     let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
     // Outlives connect_once so a peer keeps its serialized task across the

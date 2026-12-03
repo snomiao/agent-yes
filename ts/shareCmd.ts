@@ -665,7 +665,12 @@ async function cmdShareRotate(target: RotateTarget, { yes, show }: ShareOptions)
   const { isPidAlive } = await import("./subcommands.ts");
   return rotateShare(target, {
     inspect: inspectServeDaemon,
-    runtime: shareRuntimeOf,
+    // From the daemon's env, not this shell's: AGENT_YES_NO_RUST there decides.
+    async runtime(args, env) {
+      const { daemonShareRuntime } = await import("./serveRust.ts");
+      const { findAyrsBinary } = await import("./rustBinary.ts");
+      return daemonShareRuntime(args, () => !!findAyrsBinary(), env);
+    },
     daemonEnv: readServeDaemonEnv,
     confirm: (why, cmds) => confirmRun(why, cmds, yes, show),
     restart: () => cmdServe(["restart"]),
