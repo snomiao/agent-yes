@@ -311,11 +311,13 @@ it asks `[y/N]` first (`-y` to skip). Later invites reuse the secret.
 `ay share join` runs `AY_NAME=beta ay serve install --webrtc <link> --join --port <port>`
 (the daemon's port, else 7432) and then `ay connect <view link> fleet`, after
 showing both and asking `[y/N]`. It takes the invite file or a link; the file
-keeps the link out of your shell history and the command line, though the
-process manager still records the daemon's command (pm2 in its process list,
-oxmgr in its private state file). `ay share invite` (no flag) writes the plain
-view link instead, for someone who only watches. Either prints the file's path;
-`--show` prints the link itself.
+keeps the link out of your shell history and `ay share join`'s own arguments.
+The daemon still carries it: under pm2 its command line holds the member link
+(any local user can see it with `ps`); under oxmgr the link is on the
+`oxmgr start … --env AY_WEBRTC_URL=…` command line while the daemon is
+registered, then in oxmgr's private state file. `ay share invite` (no flag)
+writes the plain view link instead, for someone who only watches. Either prints
+the file's path; `--show` prints the link itself.
 
 ### Recurring reminders (`ay cron`)
 

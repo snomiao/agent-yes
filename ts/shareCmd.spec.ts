@@ -813,6 +813,9 @@ describe("review hardening (#632)", () => {
     expect(err).toContain(`${bad} holds a malformed member link`);
     err = "";
     expect(await share("join", "./missing.json", "-y")).toBe(1);
+    expect(err).toContain("no such file (--show prints the argument)");
+    err = "";
+    expect(await share("join", "./missing.json", "--show", "-y")).toBe(1);
     expect(err).toContain("no such file: ./missing.json");
     err = "";
     expect(await share("join", TOK, "-y")).toBe(1); // a token is not named
@@ -858,6 +861,29 @@ describe("review hardening (#632)", () => {
     daemon.cmdServe.mockResolvedValue(0);
     connect.cmdConnect.mockResolvedValue(0);
     expect(await share("join", hostLink, "-y")).toBe(0);
-    expect(err).toContain("note: pm2 keeps the daemon's command line, member link included");
+    expect(err).toContain(
+      "note: under pm2 the daemon runs as `ay serve --webrtc <member link> --join`",
+    );
+    expect(err).toContain("any\nlocal user can see the member link with ps");
   });
+});
+
+describe("join never echoes an argument it can't use (#632 re-review)", () => {
+  // Each looks like a path (a separator) yet carries a secret.
+  const inputs: [string, string][] = [
+    ["a link pasted without its scheme", `agent-yes.com/w/#${ROOM}:e1.${VIEW}:j1.${JOIN}`],
+    ["a scheme typo", `htps://agent-yes.com/w/#${ROOM}:e1.${VIEW}:j1.${JOIN}`],
+    ["a key=value link without room=", `https://agent-yes.com/room/#s=e1.${VIEW}&j=j1.${JOIN}`],
+    ["an http console link", `http://127.0.0.1:7432/#k=${TOK}`],
+    ["a token holding a slash", `${TOK}/${JOIN}`],
+  ];
+  for (const [what, arg] of inputs)
+    it(what, async () => {
+      expect(await share("join", arg, "-y")).toBe(1);
+      expect(err).toMatch(
+        /no such file \(--show prints the argument\)|--show prints what was given/,
+      );
+      expect(leaks(out + err)).toEqual([]);
+      expect(daemon.cmdServe).not.toHaveBeenCalled();
+    });
 });

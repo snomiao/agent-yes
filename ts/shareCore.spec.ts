@@ -1165,7 +1165,11 @@ describe("review hardening (#632)", () => {
       "--port given more than once",
     );
     expect(valueFlagProblem(["join", "x", "--name", "", "--port", "1"])).toBeNull();
-    expect(valueFlagProblem(["invite", "--out", "-"])).toBeNull(); // "-" is a value
+    expect(valueFlagProblem(["invite", "--out", "-"])).toBeNull(); // "-" is a value...
+    expect(parseShareArgs(["invite", "--out", "-"]).sub).toEqual({
+      kind: "error",
+      message: "--out needs a file; --show prints the link to stdout instead",
+    }); // ...but not a file to write
     expect(parseShareArgs(["join", "x", "--port"]).sub).toEqual({
       kind: "error",
       message: "--port needs a value",

@@ -573,16 +573,19 @@ async function cmdShareJoin(
 
   // A file (the invite `ay share invite --member` wrote: its JSON, or a plain
   // link) keeps the secret out of the shell history and this command's argv;
-  // a link argument works too. Errors name the file, never echo what it holds.
-  // (The daemon manager still keeps the link: pm2 in its process list, oxmgr
-  // in its state file.)
+  // a link argument works too. Errors name an existing file, never what it
+  // holds, and echo a typed argument only with --show: a mistyped link or a
+  // token can look like a path. The daemon is another matter: under pm2 its
+  // command line holds the link (any local user sees it with ps); under oxmgr
+  // it is on the `oxmgr start … --env AY_WEBRTC_URL=…` command line while the
+  // daemon is registered, then in oxmgr's private state file.
   let link = sub.link;
   let from: string | undefined;
   let fileName: string | undefined;
   // Neither a file nor a link: a path that is not there, when it looks like
   // one (it is safe to name); anything else gets the not-a-link message.
   if (!existsSync(sub.link) && !isWebrtcSpec(sub.link) && looksLikePath(sub.link))
-    return fail(`no such file: ${sub.link}`);
+    return fail(show ? `no such file: ${sub.link}` : `no such file (--show prints the argument)`);
   if (existsSync(sub.link)) {
     from = sub.link;
     let text: string;
@@ -633,8 +636,8 @@ async function cmdShareJoin(
   if (code !== 0) return code;
   if ((await inspectServeDaemon()).manager === "pm2")
     process.stderr.write(
-      `note: pm2 keeps the daemon's command line, member link included, in its process\n` +
-        `list (\`pm2 jlist\`): anyone who can run pm2 as you can read it.\n`,
+      `note: under pm2 the daemon runs as \`ay serve --webrtc <member link> --join\`, so any\n` +
+        `local user can see the member link with ps.\n`,
     );
   const { cmdConnect } = await import("./remotes.ts");
   return cmdConnect([plan.viewLink, plan.alias]);

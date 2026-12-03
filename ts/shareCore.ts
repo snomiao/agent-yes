@@ -261,9 +261,9 @@ export function shellQuote(argv: string[]): string {
 }
 
 /**
- * Whether a `join` argument that is neither a file nor a link reads as a
- * path (a separator or a file extension), so "no such file" may name it. A
- * bare token has neither, and is never echoed.
+ * Whether a `join` argument that is neither a file nor a link reads as a path
+ * (a separator or a file extension): it then gets "no such file" rather than
+ * "not a room link". Neither message echoes it without --show.
  */
 export function looksLikePath(arg: string): boolean {
   return /[/\\]/.test(arg) || /\.[A-Za-z]{2,5}$/.test(arg);
@@ -348,6 +348,14 @@ export function parseShareArgs(
     if (rest.includes("--member") && rest.includes("--viewer"))
       return { sub: { kind: "error", message: "pick one of --member, --viewer" }, opts };
     const out = flagValue(rest, "--out");
+    if (out === "-")
+      return {
+        sub: {
+          kind: "error",
+          message: "--out needs a file; --show prints the link to stdout instead",
+        },
+        opts,
+      };
     const name = flagValue(rest, "--name");
     const role: InviteRole = rest.includes("--member") ? "member" : "viewer";
     if (name !== undefined && role === "viewer")
