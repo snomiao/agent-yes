@@ -323,6 +323,35 @@ describe("parseShareArgs", () => {
     });
   });
 
+  it("rotate takes one of --token, --room, --join; the token by default", () => {
+    expect(sub("rotate")).toEqual({ kind: "rotate", target: "token" });
+    expect(sub("rotate", "--token")).toEqual({ kind: "rotate", target: "token" });
+    expect(sub("rotate", "--room", "-y")).toEqual({ kind: "rotate", target: "room" });
+    expect(sub("rotate", "--join", "--join")).toEqual({ kind: "rotate", target: "join" });
+    expect(sub("rotate", "--room", "--join")).toEqual({
+      kind: "error",
+      message: "rotate takes one of --token, --room, --join",
+    });
+    expect(sub("rotate", "--json")).toEqual({
+      kind: "error",
+      message: "rotate has no --json output",
+    });
+    // A mistyped target must not fall back to the token.
+    expect(sub("rotate", "--rooms", "-y")).toEqual({
+      kind: "error",
+      message: "unexpected argument 2 (--show prints it)",
+    });
+    expect(parseShareArgs(["rotate", "-y", "--port", "7432", "--show"]).sub).toEqual({
+      kind: "error",
+      message: "unexpected argument '--port'",
+    });
+    // A stray argument may be a secret: named by position only.
+    expect(sub("rotate", "ab".repeat(20))).toEqual({
+      kind: "error",
+      message: "unexpected argument 2 (--show prints it)",
+    });
+  });
+
   it("new <mode> is canonical; a bare mode is its alias", () => {
     expect(sub("new", "webrtc")).toEqual({ kind: "new", mode: "webrtc" });
     expect(sub("tailscale")).toEqual({ kind: "new", mode: "tailscale" });
@@ -349,7 +378,7 @@ describe("parseShareArgs", () => {
     expect(sub("frobnicate")).toEqual({
       kind: "error",
       message:
-        "unknown subcommand in argument 1 (--show prints it) — one of ls, new <local|portless|lan|tailscale|webrtc>, invite, join",
+        "unknown subcommand in argument 1 (--show prints it) — one of ls, new <local|portless|lan|tailscale|webrtc>, invite, join, rotate",
     });
   });
 

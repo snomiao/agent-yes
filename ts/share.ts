@@ -191,15 +191,20 @@ export async function readShareRoom(runtime: ShareRuntime = "ts"): Promise<strin
   return null;
 }
 
+/** A fresh encrypted room url (`webrtc://<room>:e1.<secret>@<sighost>`), not persisted. */
+export function mintShareRoomUrl(sighost = DEFAULT_SIGHOST): string {
+  const room = "r" + randomBytes(6).toString("hex");
+  const s = randomBytes(32).toString("hex");
+  return `webrtc://${room}:${MARKER}${s}@${sighost}`;
+}
+
 export async function loadOrCreateShareRoom(
   sighost = DEFAULT_SIGHOST,
   runtime: ShareRuntime = "ts",
 ): Promise<string> {
   const existing = await readShareRoom(runtime);
   if (existing) return existing;
-  const room = "r" + randomBytes(6).toString("hex");
-  const s = randomBytes(32).toString("hex");
-  const url = `webrtc://${room}:${MARKER}${s}@${sighost}`;
+  const url = mintShareRoomUrl(sighost);
   await mkdir(path.dirname(shareRoomPath(runtime)), { recursive: true });
   await writeFile(shareRoomPath(runtime), url, { mode: 0o600 });
   return url;
