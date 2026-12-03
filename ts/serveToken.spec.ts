@@ -1,7 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
 import {
   chmod,
-  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -14,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { loadOrCreateServeToken, readServeToken } from "./serveToken.ts";
 
 const run = promisify(execFile);
@@ -26,12 +25,11 @@ type Handle = Parameters<NonNullable<Ops["write"]>>[0];
 const noHardLinks = async () => {
   throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
 };
-const BOTH_PATHS: Ops[] = [{}, { link: noHardLinks }];
 
 /** A pid that certainly belonged to a process that has exited. */
 const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid;
 
-/** Everything next to the token but the token itself: temps and locks. */
+/** Everything next to the token but the token itself. */
 const leftovers = async (dir: string) =>
   (await readdir(dir)).filter((name) => name !== ".serve-token").sort();
 const homes: string[] = [];
@@ -118,13 +116,16 @@ it("waits for a token file that was created but not written yet", async () => {
   expect(token).toBe("synthetic-late-token");
 });
 
-it("falls back to a locked rename where the filesystem has no hard links", async () => {
+/** 16 concurrent loaders × 5 rounds; every `fallbackEvery`-th one lacks hard links. */
+async function race(fallbackEvery: number) {
   for (let round = 0; round < 5; round++) {
     const { dir } = await fresh();
     // A state dir that does not exist yet, too.
     const file = path.join(dir, "state", ".serve-token");
     const tokens = await Promise.all(
-      Array.from({ length: 16 }, () => loadOrCreateServeToken(file, { link: noHardLinks })),
+      Array.from({ length: 16 }, (_, i) =>
+        loadOrCreateServeToken(file, i % fallbackEvery === 0 ? { link: noHardLinks } : {}),
+      ),
     );
     expect(new Set(tokens).size).toBe(1);
     expect(tokens[0]).toMatch(/^[0-9a-f]{40}$/);
@@ -132,64 +133,98 @@ it("falls back to a locked rename where the filesystem has no hard links", async
     expect(await leftovers(path.dirname(file))).toEqual([]);
     if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
   }
-});
+}
 
-it("never lets a reader see a token whose write is split", async () => {
-  for (const ops of BOTH_PATHS) {
-    const { dir, file } = await fresh();
-    // What a reader finds at the final name halfway through each write.
-    const seen: (string | null)[] = [];
-    const write = async (handle: Handle, token: string) => {
-      await handle.write(token.slice(0, 5));
-      seen.push(await readServeToken(file));
-      await handle.write(token.slice(5));
-    };
-    const token = await loadOrCreateServeToken(file, { ...ops, write });
-    expect(await readFile(file, "utf8")).toBe(token);
-    expect(seen).toEqual([null]);
-    expect(await leftovers(dir)).toEqual([]);
-  }
-});
+it("falls back to an exclusive create where the filesystem has no hard links", () => race(1));
 
-it("publishes nothing when the sync fails", async () => {
-  for (const ops of BOTH_PATHS) {
-    const { dir, file } = await fresh();
-    const seen: boolean[] = [];
-    const sync = async () => {
-      seen.push((await readServeToken(file)) !== null);
-      throw Object.assign(new Error("synthetic sync failure"), { code: "EIO" });
-    };
-    await expect(loadOrCreateServeToken(file, { ...ops, sync, waitMs: 60 })).rejects.toThrow(
-      "synthetic sync failure",
-    );
-    // Nobody could have read the unsynced token: it never had the name.
-    expect(seen).toEqual([false]);
-    expect(await leftovers(dir)).toEqual([]);
-    expect(await readServeToken(file)).toBeNull();
-    const token = await loadOrCreateServeToken(file);
-    expect(await readFile(file, "utf8")).toBe(token);
-  }
-});
+it("mixed link and fallback publishers agree on one token", () => race(2));
 
-it("breaks a lock left by a dead publisher", async () => {
+it("a fallback publisher adopts a token linked while it wrote", async () => {
   const { dir, file } = await fresh();
-  await mkdir(`${file}.lock`);
-  await writeFile(path.join(`${file}.lock`, "owner"), String(deadPid()));
-  const token = await loadOrCreateServeToken(file, { link: noHardLinks });
-  expect(await readFile(file, "utf8")).toBe(token);
+  let linked: string | undefined;
+  // The linking publisher runs to completion inside the fallback publisher's
+  // first write, after it found no token.
+  const write = async (handle: Handle, token: string) => {
+    linked ??= await loadOrCreateServeToken(file);
+    await handle.writeFile(token);
+  };
+  const adopted = await loadOrCreateServeToken(file, { link: noHardLinks, write });
+  expect(adopted).toBe(linked);
+  expect(await readFile(file, "utf8")).toBe(linked);
   expect(await leftovers(dir)).toEqual([]);
 });
 
-it("waits on a live lock, then gives up without breaking it", async () => {
+it("a linking publisher adopts a token created while it wrote", async () => {
   const { dir, file } = await fresh();
-  const lock = `${file}.lock`;
-  await mkdir(lock);
-  await writeFile(path.join(lock, "owner"), String(process.pid));
-  const waited = loadOrCreateServeToken(file, { link: noHardLinks, waitMs: 60 });
-  await expect(waited).rejects.toMatchObject({ code: "ETIMEDOUT" });
-  await expect(waited).rejects.toThrow(lock);
-  expect(await readFile(path.join(lock, "owner"), "utf8")).toBe(String(process.pid));
-  expect(await leftovers(dir)).toEqual([".serve-token.lock"]);
+  let created: string | undefined;
+  const write = async (handle: Handle, token: string) => {
+    created ??= await loadOrCreateServeToken(file, { link: noHardLinks });
+    await handle.writeFile(token);
+  };
+  const adopted = await loadOrCreateServeToken(file, { write });
+  expect(adopted).toBe(created);
+  expect(await readFile(file, "utf8")).toBe(created);
+  expect(await leftovers(dir)).toEqual([]);
+});
+
+it("never lets a reader see a split write on the link path", async () => {
+  const { dir, file } = await fresh();
+  // What a reader finds at the final name halfway through the write.
+  const seen: (string | null)[] = [];
+  const write = async (handle: Handle, token: string) => {
+    await handle.write(token.slice(0, 5));
+    seen.push(await readServeToken(file));
+    await handle.write(token.slice(5));
+  };
+  const token = await loadOrCreateServeToken(file, { write });
+  expect(await readFile(file, "utf8")).toBe(token);
+  expect(seen).toEqual([null]);
+  expect(await leftovers(dir)).toEqual([]);
+});
+
+const failure = (what: string) =>
+  Object.assign(new Error(`synthetic ${what} failure`), { code: "EIO" });
+
+it("publishes nothing when the sync before linking fails", async () => {
+  const { dir, file } = await fresh();
+  const sync = async () => {
+    throw failure("sync");
+  };
+  await expect(loadOrCreateServeToken(file, { sync, waitMs: 60 })).rejects.toThrow(
+    "synthetic sync failure",
+  );
+  expect(await leftovers(dir)).toEqual([]);
+  expect(await readServeToken(file)).toBeNull();
+  const token = await loadOrCreateServeToken(file);
+  expect(await readFile(file, "utf8")).toBe(token);
+});
+
+it("keeps a visible fallback token when its sync fails", async () => {
+  const { file } = await fresh();
+  let calls = 0;
+  // The first sync is the temp file's; the second, the final name's.
+  const sync = async (handle: Handle) => {
+    if (++calls === 1) return handle.sync();
+    throw failure("sync");
+  };
+  const token = await loadOrCreateServeToken(file, { link: noHardLinks, sync });
+  expect(calls).toBe(2);
+  expect(await readFile(file, "utf8")).toBe(token);
+});
+
+it("removes a fallback file whose write failed", async () => {
+  const { dir, file } = await fresh();
+  let calls = 0;
+  const write = async (handle: Handle, token: string) => {
+    if (++calls === 1) return void (await handle.writeFile(token)); // the temp file
+    await handle.write(token.slice(0, 5));
+    throw failure("write");
+  };
+  await expect(
+    loadOrCreateServeToken(file, { link: noHardLinks, write, waitMs: 60 }),
+  ).rejects.toThrow("synthetic write failure");
+  expect(await leftovers(dir)).toEqual([]);
+  expect(await readServeToken(file)).toBeNull();
 });
 
 it("sweeps only old temp files of dead publishers", async () => {
@@ -210,6 +245,24 @@ it("sweeps only old temp files of dead publishers", async () => {
   expect(await leftovers(dir)).toEqual(
     [names.oldLive, names.newDead, names.noPid, names.unrelated].sort(),
   );
+});
+
+it("keeps temp files of a publisher it cannot inspect", async () => {
+  const { dir, file } = await fresh();
+  const old = new Date(Date.now() - 120_000);
+  const name = `.serve-token.${deadPid()}.aaaa.tmp`;
+  await writeFile(path.join(dir, name), "synthetic");
+  await utimes(path.join(dir, name), old, old);
+  // An access-denied probe: EPERM from signal 0 (on Windows, OpenProcess).
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+    throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+  });
+  try {
+    await loadOrCreateServeToken(file);
+  } finally {
+    kill.mockRestore();
+  }
+  expect(await leftovers(dir)).toEqual([name]);
 });
 
 it.skipIf(process.platform === "win32")(

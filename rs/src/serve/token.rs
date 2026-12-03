@@ -1,35 +1,42 @@
 //! Cross-runtime token publication: every loader (Rust or TypeScript, thread
-//! or process) ends up with the one token on disk, and no reader ever sees a
-//! partial one. Mirrored in ts/serveToken.ts.
+//! or process) ends up with the one token on disk. Mirrored in ts/serveToken.ts.
 //!
 //! A publisher writes and syncs a private temp file, then makes it the final
-//! name with `link`, which never replaces a rival's file. Where the filesystem
-//! has no hard links it renames the temp file into place instead, under a lock
-//! (see `publish_under_lock`).
+//! name with `link`. Where that fails it creates the final name exclusively
+//! instead (`create_final`). Both are create-if-absent, so no publisher, on
+//! either path, ever replaces a token another one has published.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-/// How long a loader waits on a token file that exists but is still empty
-/// (only an older or hand-rolled writer shows one, between its create and its
-/// write), and on another publisher's lock. A file still empty after this was
-/// left by a writer that died.
+/// How long a loader waits on a token file that exists but is still empty:
+/// the exclusive-create fallback (or an older writer) shows one between its
+/// create and its write. A file still empty after this was left by a writer
+/// that died.
 const WAIT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(20);
-/// A publication temp file older than this whose writer is dead was left by a
+/// A publication temp file older than this whose writer is gone was left by a
 /// crash before its cleanup. After a successful link it is a second name for
 /// the live token, so it must not outlive a rotation that deletes the token.
 const STALE_TEMPORARY_AGE: Duration = Duration::from_secs(60);
-/// A publisher holds the lock for milliseconds. One this old is abandoned even
-/// if its owner pid looks alive (the pid may have been reused).
-const STALE_LOCK_AGE: Duration = Duration::from_secs(30);
 
-/// The filesystem steps tests replace to force failures and interleavings.
+/// What a liveness probe established about a pid. Only `Gone` counts as
+/// dead: a publisher we cannot inspect may still be mid-publish.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PidState {
+    Alive,
+    Gone,
+    Unknown,
+}
+
+/// The filesystem and process steps tests replace to force failures and
+/// interleavings.
 struct Ops<'a> {
     link: &'a dyn Fn(&Path, &Path) -> io::Result<()>,
     write: &'a dyn Fn(&mut File, &str) -> io::Result<()>,
     sync: &'a dyn Fn(&File) -> io::Result<()>,
+    pid_state: &'a dyn Fn(u32) -> PidState,
 }
 
 fn real_link(from: &Path, to: &Path) -> io::Result<()> {
@@ -45,7 +52,71 @@ const REAL: Ops<'static> = Ops {
     link: &real_link,
     write: &real_write,
     sync: &real_sync,
+    pid_state: &probe_pid,
 };
+
+#[cfg(unix)]
+fn probe_pid(pid: u32) -> PidState {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return PidState::Unknown;
+    };
+    if pid <= 0 {
+        return PidState::Unknown;
+    }
+    // SAFETY: signal 0 only checks that the pid exists.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return PidState::Alive;
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(libc::ESRCH) => PidState::Gone,
+        _ => PidState::Unknown, // EPERM: alive, owned by someone else
+    }
+}
+
+#[cfg(windows)]
+fn probe_pid(pid: u32) -> PidState {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, FALSE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: plain Win32 calls on a handle we own and close.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if handle.is_null() {
+            return state_from_open_failure(GetLastError());
+        }
+        let mut code = 0u32;
+        let queried = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        state_from_exit_code(queried, code)
+    }
+}
+
+const ERROR_INVALID_PARAMETER: u32 = 87;
+const STILL_ACTIVE: u32 = 259;
+
+/// Windows `OpenProcess` failed. Only ERROR_INVALID_PARAMETER says no such
+/// process exists; access denied (a live process we may not open) and every
+/// other error leave it unknown.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn state_from_open_failure(error: u32) -> PidState {
+    if error == ERROR_INVALID_PARAMETER {
+        PidState::Gone
+    } else {
+        PidState::Unknown
+    }
+}
+
+/// Windows `GetExitCodeProcess` on an open handle. A process that exited with
+/// code 259 reads as still active, which errs on the alive side.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn state_from_exit_code(queried: bool, code: u32) -> PidState {
+    match (queried, code) {
+        (false, _) => PidState::Unknown,
+        (true, STILL_ACTIVE) => PidState::Alive,
+        (true, _) => PidState::Gone,
+    }
+}
 
 /// The trimmed contents ("" while the file is empty), or None when it is missing.
 fn read_trimmed(path: &Path) -> io::Result<Option<String>> {
@@ -54,10 +125,6 @@ fn read_trimmed(path: &Path) -> io::Result<Option<String>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-fn has_token(path: &Path) -> io::Result<bool> {
-    Ok(read_trimmed(path)?.is_some_and(|token| !token.is_empty()))
 }
 
 struct Temporary(PathBuf);
@@ -73,32 +140,31 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| ".serve-token".to_owned())
 }
 
-/// Conservative liveness: a pid we may not signal (EPERM) or cannot read
-/// counts as alive, so nothing of a possibly live publisher is removed.
-fn pid_may_be_alive(pid: u32) -> bool {
-    if pid == 0 || pid > i32::MAX as u32 {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        // SAFETY: signal 0 only checks that the pid exists.
-        let signalled = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
-        signalled || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-    #[cfg(windows)]
-    {
-        crate::pid_store::is_process_alive(pid)
-    }
-}
-
 fn age(path: &Path) -> Option<Duration> {
     let modified = fs::metadata(path).and_then(|meta| meta.modified()).ok()?;
     SystemTime::now().duration_since(modified).ok()
 }
 
+/// Open `path` for writing only if it does not exist yet, owner-only.
+/// Ok(None): it already exists.
+fn create_exclusive(path: &Path) -> io::Result<Option<File>> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Write `token` to a fresh private temp file next to `path`, synced. Nothing
-/// takes it for the token until it is linked or renamed into place, so a short
-/// or failed write is never seen. None: its random name collided.
+/// takes it for the token until it is linked into place, so a failure here
+/// publishes nothing. None: its random name collided.
 fn write_temporary(
     parent: &Path,
     path: &Path,
@@ -111,17 +177,8 @@ fn write_temporary(
         std::process::id(),
         super::e2e::random_hex(12)
     ));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = match options.open(&temporary) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(mut file) = create_exclusive(&temporary)? else {
+        return Ok(None);
     };
     let temporary = Temporary(temporary);
     let written = (ops.write)(&mut file, token).and_then(|()| (ops.sync)(&file));
@@ -130,103 +187,49 @@ fn write_temporary(
     Ok(Some(temporary))
 }
 
+/// The fallback where `link` fails (no hard links on FAT/exFAT and many SMB
+/// and FUSE mounts): create the final name exclusively and write the token
+/// into it. Like `link` it is create-if-absent, so mixed link and fallback
+/// publishers converge on whichever created the file first.
+///
+/// Known, accepted limit: during the write of these ~48 bytes, a reader on
+/// such a filesystem could see a partial token (an empty file is waited for).
+/// That is only on filesystems without hard links, and it is no worse than
+/// before atomic publication. Once the token is visible it may have been
+/// read, so a failed sync keeps it (durability, not correctness); only a
+/// failed write removes the file, which would otherwise hold a broken token.
+fn create_final(path: &Path, token: &str, ops: &Ops) -> io::Result<bool> {
+    let Some(mut file) = create_exclusive(path)? else {
+        return Ok(false);
+    };
+    if let Err(error) = (ops.write)(&mut file, token) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    let _ = (ops.sync)(&file);
+    Ok(true)
+}
+
 /// Publish a fresh token at `path` unless a rival got there first (Ok(None)).
-fn publish(parent: &Path, path: &Path, ops: &Ops, wait: Duration) -> io::Result<Option<String>> {
+fn publish(parent: &Path, path: &Path, ops: &Ops) -> io::Result<Option<String>> {
     fs::create_dir_all(parent)?;
     let token = super::e2e::random_hex(24);
     let Some(temporary) = write_temporary(parent, path, &token, ops)? else {
         return Ok(None); // go around again
     };
-    // Atomic create-if-absent, shared with TypeScript.
     match (ops.link)(&temporary.0, path) {
         Ok(()) => Ok(Some(token)),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
-        // No hard links here (FAT/exFAT, many SMB and FUSE mounts: ENOTSUP,
-        // EPERM, ENOSYS, EXDEV).
-        Err(_) => publish_under_lock(path, &temporary, token, wait),
+        Err(_) => Ok(create_final(path, &token, ops)?.then_some(token)),
     }
-}
-
-fn lock_path(path: &Path) -> PathBuf {
-    path.with_file_name(format!("{}.lock", file_name(path)))
-}
-
-fn lock_is_stale(lock: &Path) -> bool {
-    let owner = fs::read_to_string(lock.join("owner"))
-        .ok()
-        .and_then(|pid| pid.trim().parse::<u32>().ok());
-    if owner.is_some_and(|pid| !pid_may_be_alive(pid)) {
-        return true;
-    }
-    // No owner yet (its holder died between mkdir and writing it), or a pid
-    // that was reused.
-    age(lock).is_some_and(|age| age >= STALE_LOCK_AGE)
-}
-
-fn remove_lock(lock: &Path) -> bool {
-    let _ = fs::remove_file(lock.join("owner"));
-    fs::remove_dir(lock).is_ok()
-}
-
-/// The no-hard-link path. Publishers serialize on an atomic `mkdir` of
-/// `<token>.lock` (atomic on FAT and SMB too) and, holding it, rename their
-/// complete, synced temp file over the still-absent final name. Readers take
-/// no lock: a rename is all-or-nothing, so they see no token or a whole one.
-///
-/// The rename would replace a file that appeared without the lock, so this
-/// relies on every publisher on one filesystem taking this same path, which
-/// holds for this code: where links fail, they fail for all of it. An older ay
-/// writing the file directly during a concurrent first mint is not covered,
-/// and neither are two contenders breaking the same stale lock at once (that
-/// needs a crash mid-publish too).
-fn publish_under_lock(
-    path: &Path,
-    temporary: &Temporary,
-    token: String,
-    wait: Duration,
-) -> io::Result<Option<String>> {
-    let lock = lock_path(path);
-    let deadline = Instant::now() + wait;
-    loop {
-        match fs::create_dir(&lock) {
-            Ok(()) => break,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        if has_token(path)? {
-            return Ok(None); // the holder published
-        }
-        if lock_is_stale(&lock) && remove_lock(&lock) {
-            continue;
-        }
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "Serve token lock {} is still held; if nothing else is starting, \
-                     delete it and restart `ay serve`",
-                    lock.display()
-                ),
-            ));
-        }
-        std::thread::sleep(POLL);
-    }
-    let _ = fs::write(lock.join("owner"), std::process::id().to_string());
-    let published = match read_trimmed(path) {
-        // A holder before us published (or an older writer is mid-write).
-        Ok(Some(_)) => Ok(None),
-        Ok(None) => fs::rename(&temporary.0, path).map(|()| Some(token)),
-        Err(error) => Err(error),
-    };
-    remove_lock(&lock);
-    published
 }
 
 /// Remove publication temp files (`<name>.<pid>.<hex>.tmp`) whose writer is
-/// dead and that are older than STALE_TEMPORARY_AGE. A live writer's file is
-/// kept however old (it may be paused mid-publish), and so is one whose pid
-/// cannot be read.
-fn sweep_stale_temporaries(parent: &Path, path: &Path) {
+/// confirmed gone and that are older than STALE_TEMPORARY_AGE. A writer that
+/// may be alive keeps its file however old (it may be paused mid-publish),
+/// and so does one whose pid cannot be read.
+fn sweep_stale_temporaries(parent: &Path, path: &Path, ops: &Ops) {
     let prefix = format!("{}.", file_name(path));
     let Ok(entries) = fs::read_dir(parent) else {
         return;
@@ -243,7 +246,7 @@ fn sweep_stale_temporaries(parent: &Path, path: &Path) {
         let Some(pid) = rest.split('.').next().and_then(|pid| pid.parse().ok()) else {
             continue;
         };
-        if pid_may_be_alive(pid) {
+        if (ops.pid_state)(pid) != PidState::Gone {
             continue;
         }
         if age(&entry.path()).is_some_and(|age| age >= STALE_TEMPORARY_AGE) {
@@ -260,7 +263,7 @@ fn load_or_create_with(path: &Path, wait: Duration, ops: &Ops) -> io::Result<Str
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing token directory"))?;
-    sweep_stale_temporaries(parent, path);
+    sweep_stale_temporaries(parent, path, ops);
     // Every retry below goes through this deadline: a path that reads as
     // missing yet cannot be created (a dangling symlink) must not spin.
     let deadline = Instant::now() + wait;
@@ -269,7 +272,7 @@ fn load_or_create_with(path: &Path, wait: Duration, ops: &Ops) -> io::Result<Str
             Some(token) if !token.is_empty() => return Ok(token),
             Some(_) => {} // exists but empty: its writer has not written yet
             None => {
-                if let Some(token) = publish(parent, path, ops, wait)? {
+                if let Some(token) = publish(parent, path, ops)? {
                     return Ok(token);
                 }
                 // A rival published first.
@@ -294,7 +297,7 @@ fn load_or_create_with(path: &Path, wait: Duration, ops: &Ops) -> io::Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::process::{Child, Command, Stdio};
     use std::sync::{Arc, Barrier};
 
@@ -306,19 +309,18 @@ mod tests {
     }
     const NO_HARD_LINKS: Ops<'static> = Ops {
         link: &no_hard_links,
-        write: &real_write,
-        sync: &real_sync,
+        ..REAL
     };
-    type LinkFn = fn(&Path, &Path) -> io::Result<()>;
-    const BOTH_PATHS: [LinkFn; 2] = [real_link, no_hard_links];
 
-    /// Everything next to the token but the token itself: temps and locks.
+    /// Everything next to the token but the token itself.
     fn leftovers(dir: &Path) -> Vec<String> {
-        fs::read_dir(dir)
+        let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|name| name != ".serve-token")
-            .collect()
+            .collect();
+        names.sort();
+        names
     }
 
     /// A pid that certainly belonged to a process that has exited.
@@ -347,6 +349,10 @@ mod tests {
     }
     #[cfg(not(unix))]
     fn assert_private(_: &Path) {}
+
+    fn synthetic(what: &str) -> io::Error {
+        io::Error::other(format!("synthetic {what} failure"))
+    }
 
     #[test]
     fn existing_and_empty_tokens_are_never_replaced() {
@@ -383,8 +389,8 @@ mod tests {
         writer.join().unwrap();
     }
 
-    #[test]
-    fn falls_back_to_a_locked_rename_without_hard_links() {
+    /// 16 threads × 5 rounds; `fallback_every` picks which threads lack links.
+    fn race(fallback_every: usize) {
         for _round in 0..5 {
             let dir = tempfile::tempdir().unwrap();
             // A state dir that does not exist yet, too.
@@ -392,11 +398,16 @@ mod tests {
             let threads = 16;
             let barrier = Arc::new(Barrier::new(threads));
             let handles: Vec<_> = (0..threads)
-                .map(|_| {
+                .map(|i| {
                     let (barrier, path) = (barrier.clone(), path.clone());
                     std::thread::spawn(move || {
+                        let ops = if i % fallback_every == 0 {
+                            &NO_HARD_LINKS
+                        } else {
+                            &REAL
+                        };
                         barrier.wait();
-                        load_or_create_with(&path, WAIT, &NO_HARD_LINKS).unwrap()
+                        load_or_create_with(&path, WAIT, ops).unwrap()
                     })
                 })
                 .collect();
@@ -410,80 +421,143 @@ mod tests {
     }
 
     #[test]
-    fn a_split_token_write_is_never_visible() {
-        for link in BOTH_PATHS {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join(".serve-token");
-            // What a reader finds at the final name halfway through each write.
-            let seen = RefCell::new(Vec::new());
-            let write = |file: &mut File, token: &str| {
-                file.write_all(&token.as_bytes()[..5])?;
-                seen.borrow_mut().push(read_trimmed(&path).unwrap());
-                file.write_all(&token.as_bytes()[5..])
-            };
-            let ops = Ops {
-                link: &link,
-                write: &write,
-                sync: &real_sync,
-            };
-            let token = load_or_create_with(&path, WAIT, &ops).unwrap();
-            assert_eq!(fs::read_to_string(&path).unwrap(), token);
-            assert_eq!(*seen.borrow(), vec![None]);
-            assert_eq!(leftovers(dir.path()), Vec::<String>::new());
-        }
+    fn falls_back_to_an_exclusive_create_without_hard_links() {
+        race(1);
     }
 
     #[test]
-    fn a_failed_sync_publishes_nothing() {
-        for link in BOTH_PATHS {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join(".serve-token");
-            let seen = RefCell::new(Vec::new());
-            let sync = |_: &File| {
-                seen.borrow_mut().push(path.exists());
-                Err(io::Error::other("synthetic sync failure"))
-            };
-            let ops = Ops {
-                link: &link,
-                write: &real_write,
-                sync: &sync,
-            };
-            let error = load_or_create_with(&path, SHORT_WAIT, &ops).unwrap_err();
-            assert!(error.to_string().contains("synthetic sync failure"));
-            // Nobody could have read the unsynced token: it never had the name.
-            assert_eq!(*seen.borrow(), vec![false]);
-            assert!(!path.exists());
-            assert_eq!(leftovers(dir.path()), Vec::<String>::new());
-            let token = load_or_create(&path).unwrap();
-            assert_eq!(fs::read_to_string(&path).unwrap(), token);
-        }
+    fn mixed_link_and_fallback_publishers_agree() {
+        race(2);
     }
 
     #[test]
-    fn breaks_a_lock_left_by_a_dead_publisher() {
+    fn a_fallback_publisher_adopts_a_token_linked_while_it_wrote() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".serve-token");
-        let lock = lock_path(&path);
-        fs::create_dir(&lock).unwrap();
-        fs::write(lock.join("owner"), dead_pid().to_string()).unwrap();
-        let token = load_or_create_with(&path, WAIT, &NO_HARD_LINKS).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), token);
+        let linked = RefCell::new(None);
+        // The linking publisher runs to completion inside the fallback
+        // publisher's first write, after it found no token.
+        let write = |file: &mut File, token: &str| {
+            if linked.borrow().is_none() {
+                *linked.borrow_mut() = Some(load_or_create_with(&path, WAIT, &REAL).unwrap());
+            }
+            real_write(file, token)
+        };
+        let ops = Ops {
+            write: &write,
+            ..NO_HARD_LINKS
+        };
+        let adopted = load_or_create_with(&path, WAIT, &ops).unwrap();
+        let linked = linked.into_inner().unwrap();
+        assert_eq!(adopted, linked);
+        assert_eq!(fs::read_to_string(&path).unwrap(), linked);
         assert_eq!(leftovers(dir.path()), Vec::<String>::new());
     }
 
     #[test]
-    fn waits_on_a_live_lock_and_then_gives_up() {
+    fn a_linking_publisher_adopts_a_token_created_while_it_wrote() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".serve-token");
-        let lock = lock_path(&path);
-        fs::create_dir(&lock).unwrap();
-        fs::write(lock.join("owner"), std::process::id().to_string()).unwrap();
-        let error = load_or_create_with(&path, SHORT_WAIT, &NO_HARD_LINKS).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(error.to_string().contains(&lock.display().to_string()));
-        assert!(lock.join("owner").exists(), "a live lock is never broken");
+        let created = RefCell::new(None);
+        let write = |file: &mut File, token: &str| {
+            if created.borrow().is_none() {
+                *created.borrow_mut() =
+                    Some(load_or_create_with(&path, WAIT, &NO_HARD_LINKS).unwrap());
+            }
+            real_write(file, token)
+        };
+        let ops = Ops {
+            write: &write,
+            ..REAL
+        };
+        let adopted = load_or_create_with(&path, WAIT, &ops).unwrap();
+        let created = created.into_inner().unwrap();
+        assert_eq!(adopted, created);
+        assert_eq!(fs::read_to_string(&path).unwrap(), created);
+        assert_eq!(leftovers(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_split_write_on_the_link_path_is_never_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".serve-token");
+        // What a reader finds at the final name halfway through the write.
+        let seen = RefCell::new(Vec::new());
+        let write = |file: &mut File, token: &str| {
+            file.write_all(&token.as_bytes()[..5])?;
+            seen.borrow_mut().push(read_trimmed(&path).unwrap());
+            file.write_all(&token.as_bytes()[5..])
+        };
+        let ops = Ops {
+            write: &write,
+            ..REAL
+        };
+        let token = load_or_create_with(&path, WAIT, &ops).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), token);
+        assert_eq!(*seen.borrow(), vec![None]);
+    }
+
+    #[test]
+    fn a_failed_sync_before_linking_publishes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".serve-token");
+        let sync = |_: &File| Err(synthetic("sync"));
+        let ops = Ops {
+            sync: &sync,
+            ..REAL
+        };
+        let error = load_or_create_with(&path, SHORT_WAIT, &ops).unwrap_err();
+        assert!(error.to_string().contains("synthetic sync failure"));
         assert!(!path.exists());
-        assert_eq!(leftovers(dir.path()), vec![".serve-token.lock".to_owned()]);
+        assert_eq!(leftovers(dir.path()), Vec::<String>::new());
+        let token = load_or_create(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), token);
+    }
+
+    #[test]
+    fn a_failed_sync_after_the_fallback_create_keeps_the_visible_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".serve-token");
+        let calls = Cell::new(0);
+        // The first sync is the temp file's; the second, the final name's.
+        let sync = |file: &File| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                real_sync(file)
+            } else {
+                Err(synthetic("sync"))
+            }
+        };
+        let ops = Ops {
+            sync: &sync,
+            ..NO_HARD_LINKS
+        };
+        let token = load_or_create_with(&path, WAIT, &ops).unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(fs::read_to_string(&path).unwrap(), token);
+    }
+
+    #[test]
+    fn a_failed_fallback_write_removes_the_broken_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".serve-token");
+        let calls = Cell::new(0);
+        let write = |file: &mut File, token: &str| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                return real_write(file, token); // the temp file
+            }
+            file.write_all(&token.as_bytes()[..5])?;
+            Err(synthetic("write"))
+        };
+        let ops = Ops {
+            write: &write,
+            ..NO_HARD_LINKS
+        };
+        let error = load_or_create_with(&path, SHORT_WAIT, &ops).unwrap_err();
+        assert!(error.to_string().contains("synthetic write failure"));
+        assert!(!path.exists());
+        assert_eq!(leftovers(dir.path()), Vec::<String>::new());
     }
 
     #[test]
@@ -503,11 +577,47 @@ mod tests {
             set_age(&dir.path().join(name), Duration::from_secs(120));
         }
         load_or_create(&path).unwrap();
-        let mut left = leftovers(dir.path());
-        left.sort();
         let mut kept = vec![old_live, new_dead, no_pid, unrelated];
         kept.sort();
-        assert_eq!(left, kept);
+        assert_eq!(leftovers(dir.path()), kept);
+    }
+
+    #[test]
+    fn keeps_temporaries_of_a_publisher_it_cannot_inspect() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".serve-token");
+        let old = format!(".serve-token.{}.aaaa.tmp", dead_pid());
+        fs::write(dir.path().join(&old), "synthetic").unwrap();
+        set_age(&dir.path().join(&old), Duration::from_secs(120));
+        // What an access-denied probe (Windows OpenProcess) yields.
+        let denied = |_: u32| state_from_open_failure(5);
+        let ops = Ops {
+            pid_state: &denied,
+            ..REAL
+        };
+        load_or_create_with(&path, WAIT, &ops).unwrap();
+        assert_eq!(leftovers(dir.path()), vec![old]);
+    }
+
+    #[test]
+    fn only_a_confirmed_exit_counts_as_dead() {
+        // Real probes on this OS.
+        assert_eq!(probe_pid(std::process::id()), PidState::Alive);
+        assert_eq!(probe_pid(dead_pid()), PidState::Gone);
+        assert_eq!(probe_pid(0), PidState::Unknown);
+        // The Windows mapping, checked on every OS.
+        const ERROR_ACCESS_DENIED: u32 = 5;
+        assert_eq!(
+            state_from_open_failure(ERROR_ACCESS_DENIED),
+            PidState::Unknown
+        );
+        assert_eq!(
+            state_from_open_failure(ERROR_INVALID_PARAMETER),
+            PidState::Gone
+        );
+        assert_eq!(state_from_exit_code(false, 0), PidState::Unknown);
+        assert_eq!(state_from_exit_code(true, STILL_ACTIVE), PidState::Alive);
+        assert_eq!(state_from_exit_code(true, 0), PidState::Gone);
     }
 
     #[cfg(unix)]
@@ -515,7 +625,7 @@ mod tests {
     fn a_dangling_symlink_fails_within_the_wait_instead_of_spinning() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".serve-token");
-        // Reads as missing, yet link sees it as existing.
+        // Reads as missing, yet link and create_new both see it as existing.
         std::os::unix::fs::symlink(dir.path().join("missing-target"), &path).unwrap();
         let started = Instant::now();
         let error = load_or_create_with(&path, SHORT_WAIT, &REAL).unwrap_err();
