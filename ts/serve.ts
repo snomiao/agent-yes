@@ -55,7 +55,7 @@ import {
 } from "./subcommands.ts";
 import { answerAsk, listAsks } from "./askApi.ts";
 import { MASK, maskRemoteUrl } from "./remotes.ts";
-import { displayServeArgs, displayShareUrl } from "./shareCore.ts";
+import { displayServeArgs, displayShareUrl, showFlag } from "./shareCore.ts";
 import { importProvisionModule } from "./ws.ts";
 import { permissionBadge } from "./agentPermissions.ts";
 import { TYPING_BADGE } from "./badges.ts";
@@ -1456,7 +1456,12 @@ export function pm2StartEnv(
   const carried = (k: string) => isDaemonEnvName(k) || (envRoom && ENV_ROOM_NAMES.includes(k));
   const out: Record<string, string | undefined> = { ...live };
   for (const [k, v] of Object.entries(prior)) if (carried(k) && out[k] === undefined) out[k] = v;
-  for (const [k, v] of Object.entries(out)) if (v === "" && carried(k)) delete out[k];
+  for (const [k, v] of Object.entries(out)) {
+    if (v === "" && carried(k)) delete out[k];
+    // ay's names that describe one agent or one command (AGENT_YES_PID,
+    // AY_TERM_TOKEN, a join secret …), as daemonEnv leaves them out for oxmgr.
+    else if (/^(AGENT_YES|AY)_/.test(k) && !carried(k)) delete out[k];
+  }
   return out;
 }
 
@@ -1712,8 +1717,8 @@ async function readLegacyPm2Daemon(): Promise<{
  * whether it was there. It is a display flag, never a serve flag.
  */
 export function takeShowFlag(args: string[]): { args: string[]; show: boolean } {
-  const isShow = (a: string) => /^--show(=.*)?$/.test(a);
-  return { args: args.filter((a) => !isShow(a)), show: args.some(isShow) };
+  // Every spelling goes; `--show=false/0/no/off` stays off (showFlag).
+  return { args: args.filter((a) => !/^--show(=.*)?$/.test(a)), show: showFlag(args) };
 }
 
 /**
@@ -2318,7 +2323,7 @@ async function cmdServeStatus(args: string[]): Promise<number> {
   // Secrets follow `ay share`'s rule: in full on a terminal, masked when stdout
   // is not one (a pipe, a log, an agent's shell); --show prints them anyway.
   // The daemon args can hold a member's join secret: those only with --show.
-  const show = args.includes("--show");
+  const show = showFlag(args);
   const reveal = show || !!process.stdout.isTTY;
   const url = (u: string | null) => (u === null ? null : displayShareUrl(u, reveal));
   const mgr = await resolveActiveManager();
@@ -2696,7 +2701,10 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       // daemon install is judged by the flags its daemon will run. (Judge the
       // argv as given: plan.rest has --no-rust stripped.)
       const refusal = joinRefusal(rest);
-      rest = plan.rest;
+      // A daemon install keeps --no-rust: it is what the daemon must run with
+      // (`ay share rm` pins a TypeScript daemon, and its room, this way). The
+      // daemon's own foreground run strips it here.
+      if (rest[0] !== "install") rest = plan.rest;
       if (refusal !== null) {
         process.stderr.write(`ay serve: ${refusal}: joining rooms needs the Rust daemon\n`);
         return 1;

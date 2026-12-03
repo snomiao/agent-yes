@@ -73,9 +73,10 @@ export type RustServePlan =
 /**
  * An IPv4 or IPv6 literal, as `--ice-public-ip` accepts (anything else falls
  * back to TS). node:net's parser, so `:::` or `1:2` are refused here rather
- * than failing ayrs's own parse at startup.
+ * than failing ayrs's own parse at startup; so are `%` zone ids
+ * (`fe80::1%en0`), which node accepts and Rust's IpAddr does not.
  */
-export const isIp = (s: string) => isIP(s) !== 0;
+export const isIp = (s: string) => isIP(s) !== 0 && !s.includes("%"); // no zone ids: ayrs's IpAddr refuses them
 
 /**
  * The env ayrs reads its ICE settings from (rs/src/serve/ice_net.rs).

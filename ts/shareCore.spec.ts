@@ -1567,6 +1567,8 @@ describe("#637 review", () => {
   it("an IP must parse: `:::` and `1:2` are refused", () => {
     expect(msg("edit", "--ice-public-ip", ":::")).toMatch(/^--ice-public-ip takes/);
     expect(msg("edit", "--ice-public-ip", "1:2")).toMatch(/^--ice-public-ip takes/);
+    // node accepts a zone id; ayrs's IpAddr does not
+    expect(msg("edit", "--ice-public-ip", "fe80::1%en0")).toMatch(/^--ice-public-ip takes/);
     expect(parseShareArgs(["edit", "--ice-public-ip", "2001:db8::1,::1,auto"]).sub).toEqual({
       kind: "edit",
       edits: { icePublicIps: ["2001:db8::1", "::1", "auto"] },

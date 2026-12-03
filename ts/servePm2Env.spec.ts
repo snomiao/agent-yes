@@ -64,4 +64,21 @@ describe("pm2StartEnv", () => {
     expect(env.AY_NAME).toBe("gamma");
     expect("AGENT_YES_ICE_PUBLIC_IPS" in env).toBe(false);
   });
+
+  it("leaves out ay's per-agent and per-command names from this shell", async () => {
+    const { pm2StartEnv } = await load();
+    const live = {
+      PATH: "/bin",
+      AGENT_YES_PID: "1111",
+      AY_TERM_TOKEN: "term-token",
+      AY_JOIN_SECRET: "j1.shell",
+      AY_NAME: "beta",
+    };
+    const env = pm2StartEnv(live, {}, ["--webrtc", "--port", "7432"]);
+    expect(env).toEqual({ PATH: "/bin", AY_NAME: "beta" });
+    // an env-room member needs its join secret, still not AGENT_YES_PID
+    const member = pm2StartEnv(live, {}, ["--webrtc", "--join"]);
+    expect(member.AY_JOIN_SECRET).toBe("j1.shell");
+    expect(member.AGENT_YES_PID).toBeUndefined();
+  });
 });
