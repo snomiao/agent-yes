@@ -66,7 +66,15 @@ pub fn store_session(cwd: &str, session_id: &str) {
     let result = (|| -> Result<()> {
         let _lock = crate::pid_store::acquire_lock(&path)
             .ok_or_else(|| anyhow::anyhow!("session map is busy"))?;
-        let mut map = load(&path)?;
+        // An unparseable map is replaced (as the TS writer does) so it can't
+        // block every future store; an I/O error still aborts the write.
+        let mut map = load(&path).or_else(|e| {
+            if e.downcast_ref::<serde_json::Error>().is_some() {
+                Ok(SessionMap::new())
+            } else {
+                Err(e)
+            }
+        })?;
         map.insert(
             cwd.to_string(),
             SessionEntry {
