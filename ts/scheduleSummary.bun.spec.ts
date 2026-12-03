@@ -65,7 +65,9 @@ test.skipIf(process.platform === "win32")(
       await writeFile(command, "#!/bin/sh\necho 'private example' >&2\nexit 1\n");
       const failed = run();
       expect(await new Response(failed.stdout).text()).toBe("");
-      expect((await new Response(failed.stderr).text()).trim()).toBe("ay schedule: timetable unavailable");
+      expect((await new Response(failed.stderr).text()).trim()).toBe(
+        "ay schedule: timetable unavailable",
+      );
       expect(await failed.exited).toBe(1);
     } finally {
       await rm(dir, { recursive: true, force: true });

@@ -1257,7 +1257,15 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
     const savedAyPid = process.env.AGENT_YES_PID;
     delete process.env.AGENT_YES_PID;
     try {
-      await runSubcommand(["bun", "cli.js", "send", String(process.pid), body, "--force", "--raw-keys"]);
+      await runSubcommand([
+        "bun",
+        "cli.js",
+        "send",
+        String(process.pid),
+        body,
+        "--force",
+        "--raw-keys",
+      ]);
     } finally {
       process.stdout.write = orig;
       if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
