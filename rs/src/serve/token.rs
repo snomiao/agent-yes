@@ -79,6 +79,11 @@ fn probe_pid(pid: u32) -> PidState {
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
+    // Pid 0 is the System Idle Process, never a publisher; OpenProcess
+    // rejects it with ERROR_INVALID_PARAMETER, which would read as gone.
+    if pid == 0 {
+        return PidState::Unknown;
+    }
     // SAFETY: plain Win32 calls on a handle we own and close.
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
