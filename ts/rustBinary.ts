@@ -7,9 +7,12 @@ import {
   accessSync,
   chmodSync,
   constants as fsConstants,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
+  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -44,6 +47,146 @@ export function getBinaryName(): string {
   }
 
   return binaryName + (platform === "win32" ? ".exe" : "");
+}
+
+/**
+ * npm platform packages. A release can carry this version's native binaries
+ * as `agent-yes@<version>-<platform>` packages, which the main package pulls
+ * in as optional dependencies named `agent-yes-<platform>` (rustify's packer,
+ * `rustify` in package.json). The package manager then installs the one for
+ * this machine, so nothing has to be downloaded on the first run.
+ *
+ * Its binaries sit in its `bin/` under fixed names: the runner as
+ * `agent-yes-native`, plus `ayrs` and (Windows) `ay-spawn-hidden.exe`. The
+ * runner is deliberately NOT called `agent-yes`: ayrs uses a sibling named
+ * `agent-yes` as the `ay` command (rs/src/serve/control.rs `ay_bin`), and here
+ * that command must stay the JavaScript one on PATH, as it is for a download.
+ */
+export const PLATFORM_PACKAGE = "agent-yes";
+export const NATIVE_RUNNER = "agent-yes-native";
+
+/** This machine's platform key as the platform packages name it (`darwin-arm64`). */
+export function platformKey(): string {
+  const os = process.platform === "android" ? "linux" : process.platform;
+  return `${os}-${process.arch}`;
+}
+
+let platformPackageFrom: string | null = null;
+
+/** Test-only: search for the platform package from `dir` instead of this module's own dir. */
+export function _setPlatformPackageFromForTesting(dir: string | null): void {
+  platformPackageFrom = dir;
+}
+
+/**
+ * The `bin/` dir of the platform package installed for this machine, or
+ * undefined when there is none: a release that predates the platform
+ * packages, optional dependencies left out (`--omit=optional`), a platform
+ * without a build, or a dev checkout. Only a package of exactly this version
+ * counts — a stale one elsewhere on the lookup path must never be run.
+ *
+ * Looks the package up the way Node resolves a dependency: `node_modules/`
+ * in this module's dir and in every dir above it. That covers the nested
+ * (`agent-yes/node_modules/agent-yes-<platform>`) and the hoisted layout.
+ */
+export function getPlatformPackageBinDir(): string | undefined {
+  const key = platformKey();
+  const name = `${PLATFORM_PACKAGE}-${key}`;
+  const want = `${getInstalledPackage().version}-${key}`;
+  let dir = platformPackageFrom ?? import.meta.dirname ?? import.meta.dir;
+  for (;;) {
+    if (path.basename(dir) !== "node_modules") {
+      const manifest = path.join(dir, "node_modules", name, "package.json");
+      try {
+        const pkg = JSON.parse(readFileSync(manifest, "utf8")) as { version?: string };
+        // The nearest one is the one Node would load; if it is not this
+        // version's, do not look further for one that is.
+        return pkg.version === want ? path.join(path.dirname(manifest), "bin") : undefined;
+      } catch {
+        /* not here (or unreadable) — keep walking up */
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+/**
+ * `name` (no extension) from this machine's platform package, or undefined
+ * when the package is not installed or did not ship it. On Windows this is
+ * the copy in this version's cache dir (see runFromCopy).
+ */
+export function findInPlatformPackage(name: string): string | undefined {
+  const dir = getPlatformPackageBinDir();
+  if (!dir) return undefined;
+  const file = name + (process.platform === "win32" ? ".exe" : "");
+  const p = path.join(dir, file);
+  if (!existsSync(p)) return undefined;
+  return runFromCopy() ? cachedCopy(p, file) : ensureExecutable(p);
+}
+
+/**
+ * Windows: run the platform package's binaries from a copy, never from the
+ * package itself. A running .exe keeps its file in use, and upgrading the
+ * package means removing that file. npm then leaves the old package dir behind
+ * (EPERM on cleanup). bun, when the running file has no other name (its cache
+ * was cleared, or lives on another volume), swaps the files and then spins a
+ * CPU core until every old binary has exited. An upgrade, `ay`'s own
+ * auto-update included, would hang for as long as the serve daemon or any
+ * agent runs. The copy sits in this version's cache dir under the names a
+ * download uses, so the package manager never has to replace a running image.
+ * Elsewhere a running binary does not block replacing its file, so the
+ * package's own file runs.
+ */
+let runFromCopyOverride: boolean | null = null;
+
+/** Test-only: force copy mode on or off (null = the platform default). */
+export function _setRunFromCopyForTesting(on: boolean | null): void {
+  runFromCopyOverride = on;
+}
+
+function runFromCopy(): boolean {
+  return runFromCopyOverride ?? process.platform === "win32";
+}
+
+/**
+ * `src` copied to `<this version's cache dir>/<name>`, returning the copy's
+ * path. A copy of the same size already there is reused: an earlier run's, or
+ * this version's own download, which is the same build.
+ *
+ * The copy is written to a temp file and renamed into place, so a concurrent
+ * run never sees a partial binary. Returns `src` when no copy can be made
+ * (e.g. a read-only cache), which means running from the package as before.
+ */
+export function cachedCopy(src: string, name: string): string {
+  const dir = path.join(getCacheBinRoot(), getInstalledPackage().version);
+  const dest = path.join(dir, name);
+  try {
+    const size = statSync(src).size;
+    const sameSize = () => {
+      try {
+        return statSync(dest).size === size;
+      } catch {
+        return false;
+      }
+    };
+    if (sameSize()) return ensureExecutable(dest);
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${dest}.${process.pid}.tmp`;
+    copyFileSync(src, tmp);
+    try {
+      renameSync(tmp, dest);
+    } catch {
+      // Another run got there first, or a different file sits there and is
+      // running (Windows will not replace it).
+      rmSync(tmp, { force: true });
+      if (!sameSize()) return src;
+    }
+    return ensureExecutable(dest);
+  } catch {
+    return src;
+  }
 }
 
 /**
@@ -211,12 +354,25 @@ export function findRustBinary(verbose = false): string | undefined {
   const binaryName = getBinaryName();
 
   const ext = process.platform === "win32" ? ".exe" : "";
+  const platformBinDir = getPlatformPackageBinDir();
+  const packaged = platformBinDir && path.join(platformBinDir, `${NATIVE_RUNNER}${ext}`);
+  // On Windows the runner runs from its copy in the cache dir, named the way a
+  // download names it (see runFromCopy).
+  const platformRunner =
+    packaged && existsSync(packaged)
+      ? runFromCopy()
+        ? cachedCopy(packaged, binaryName)
+        : packaged
+      : undefined;
   const searchPaths = [
     // 1. Check relative to this script (in the repo during development)
     path.resolve(import.meta.dirname ?? import.meta.dir, `../rs/target/release/agent-yes${ext}`),
     path.resolve(import.meta.dirname ?? import.meta.dir, `../rs/target/debug/agent-yes${ext}`),
 
-    // 2. The npm package's bin dir, or this version's download cache dir (and
+    // 2. This version's npm platform package, installed with the package
+    ...(platformRunner ? [platformRunner] : []),
+
+    // 3. The npm package's bin dir, or this version's download cache dir (and
     //    the same version under an older cache root)
     ...getBinDirs().map((d) => path.join(d, binaryName)),
   ];
@@ -224,6 +380,11 @@ export function findRustBinary(verbose = false): string | undefined {
   if (verbose) {
     console.log(`[rust] Looking for binary: ${binaryName}`);
     console.log(`[rust] Search paths:`);
+    if (!platformRunner) {
+      console.log(
+        `[rust]   - npm platform package ${PLATFORM_PACKAGE}-${platformKey()}: not installed`,
+      );
+    }
   }
 
   for (const p of searchPaths) {
@@ -231,7 +392,7 @@ export function findRustBinary(verbose = false): string | undefined {
       console.log(`[rust]   - ${p}: ${existsSync(p) ? "FOUND" : "not found"}`);
     }
     if (existsSync(p)) {
-      return p;
+      return p === platformRunner ? ensureExecutable(p) : p;
     }
   }
 
@@ -255,10 +416,12 @@ export function findSpawnHiddenLauncher(): string | undefined {
     // 1. Dev build, right next to the target/release agent-yes.exe
     path.resolve(dir, "../rs/target/release/ay-spawn-hidden.exe"),
     path.resolve(dir, "../rs/target/debug/ay-spawn-hidden.exe"),
-    // 2. npm package bin / version-scoped download cache (getBinDirs), where the
+    // 2. This version's npm platform package (the Windows ones carry it).
+    findInPlatformPackage("ay-spawn-hidden") ?? "",
+    // 3. npm package bin / version-scoped download cache (getBinDirs), where the
     //    win32 release zip extracts it beside agent-yes-win32-x64.exe.
     ...getBinDirs().map((d) => path.join(d, "ay-spawn-hidden.exe")),
-    // 3. cargo-installed (`bun run build:rs`) → on PATH.
+    // 4. cargo-installed (`bun run build:rs`) → on PATH.
     Bun.which("ay-spawn-hidden") ?? "",
   ];
 
@@ -292,11 +455,12 @@ export function findTrayLauncher(): string | undefined {
 
 /**
  * Locate the `ayrs` binary (the Rust `serve` daemon). Same install shapes as
- * the agent runtime — a dev `rs/target` build, the downloaded release bin dir
- * (CI ships ayrs in every platform bundle since #473), or `~/.cargo/bin` on
- * PATH after `bun run build:rs`. Undefined when absent (an older release, or a
- * platform whose bundle predates it) — callers fall back to the TS server, or
- * fetch this version's (ensureAyrsBinary).
+ * the agent runtime — a dev `rs/target` build, this version's npm platform
+ * package, the downloaded release bin dir (CI ships ayrs in every platform
+ * bundle since #473), or `~/.cargo/bin` on PATH after `bun run build:rs`.
+ * Undefined when absent (an older release, or a platform whose bundle
+ * predates it) — callers fall back to the TS server, or fetch this version's
+ * (ensureAyrsBinary).
  *
  * An ayrs on PATH counts only when its `--version` is exactly this package's,
  * or when this package is a dev checkout (see isDevCheckout). After an upgrade
@@ -313,6 +477,7 @@ export function findAyrsBinary(): string | undefined {
   const searchPaths = [
     path.resolve(dir, `../rs/target/release/${exe}`),
     path.resolve(dir, `../rs/target/debug/${exe}`),
+    findInPlatformPackage("ayrs") ?? "",
     ...getBinDirs().map((d) => path.join(d, exe)),
   ];
   for (const p of searchPaths) {
