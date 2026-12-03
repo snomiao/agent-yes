@@ -44,24 +44,150 @@ const UNREACHABLE_POLL_MS: u64 = 100;
 
 // ── ordered JSON object ──────────────────────────────────────────────────────
 
+/// A JSON value whose objects keep JS key order at every depth (serde_json's
+/// `Map` sorts keys unless the crate-wide `preserve_order` feature is on).
+/// Only used to print nested values (e.g. `permissions`) exactly as read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OVal {
+    Prim(Value),
+    Arr(Vec<OVal>),
+    Map(Vec<(String, OVal)>),
+}
+
+impl OVal {
+    fn to_value(&self) -> Value {
+        match self {
+            OVal::Prim(v) => v.clone(),
+            OVal::Arr(a) => Value::Array(a.iter().map(OVal::to_value).collect()),
+            OVal::Map(m) => {
+                Value::Object(m.iter().map(|(k, v)| (k.clone(), v.to_value())).collect())
+            }
+        }
+    }
+    fn from_value(v: &Value) -> OVal {
+        match v {
+            Value::Array(a) => OVal::Arr(a.iter().map(OVal::from_value).collect()),
+            Value::Object(m) => OVal::Map(
+                m.iter()
+                    .map(|(k, v)| (k.clone(), OVal::from_value(v)))
+                    .collect(),
+            ),
+            p => OVal::Prim(p.clone()),
+        }
+    }
+}
+
+/// JS object semantics for a key list: a re-set key keeps its slot, last value wins.
+fn set_entry(m: &mut Vec<(String, OVal)>, k: String, v: OVal) {
+    match m.iter_mut().find(|(key, _)| *key == k) {
+        Some(slot) => slot.1 = v,
+        None => m.push((k, v)),
+    }
+}
+
+impl Serialize for OVal {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            OVal::Prim(v) => v.serialize(s),
+            OVal::Arr(a) => a.serialize(s),
+            OVal::Map(m) => {
+                let mut map = s.serialize_map(Some(m.len()))?;
+                for (k, v) in m {
+                    map.serialize_entry(k, v)?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OVal {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = OVal;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_bool<E>(self, b: bool) -> Result<OVal, E> {
+                Ok(OVal::Prim(Value::Bool(b)))
+            }
+            fn visit_i64<E>(self, n: i64) -> Result<OVal, E> {
+                Ok(OVal::Prim(Value::from(n)))
+            }
+            fn visit_u64<E>(self, n: u64) -> Result<OVal, E> {
+                Ok(OVal::Prim(Value::from(n)))
+            }
+            fn visit_f64<E>(self, n: f64) -> Result<OVal, E> {
+                Ok(OVal::Prim(Value::from(n)))
+            }
+            fn visit_str<E>(self, s: &str) -> Result<OVal, E> {
+                Ok(OVal::Prim(Value::String(s.to_string())))
+            }
+            fn visit_string<E>(self, s: String) -> Result<OVal, E> {
+                Ok(OVal::Prim(Value::String(s)))
+            }
+            fn visit_unit<E>(self) -> Result<OVal, E> {
+                Ok(OVal::Prim(Value::Null))
+            }
+            fn visit_none<E>(self) -> Result<OVal, E> {
+                Ok(OVal::Prim(Value::Null))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> Result<OVal, A::Error> {
+                let mut out = vec![];
+                while let Some(v) = a.next_element::<OVal>()? {
+                    out.push(v);
+                }
+                Ok(OVal::Arr(out))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<OVal, A::Error> {
+                let mut m = vec![];
+                while let Some((k, v)) = a.next_entry::<String, OVal>()? {
+                    set_entry(&mut m, k, v);
+                }
+                Ok(OVal::Map(m))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 /// A JSON object that keeps key order the way a JS object does: a re-set key
 /// keeps its slot, a new key goes to the end. `{...a, ...b}` is `merge`.
+/// Each entry carries a `Value` for reading and an `OVal` for printing.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Obj(pub Vec<(String, Value)>);
+pub struct Obj(pub Vec<(String, Value, OVal)>);
 
 impl Obj {
     pub fn get(&self, k: &str) -> Option<&Value> {
-        self.0.iter().find(|(key, _)| key == k).map(|(_, v)| v)
+        self.0
+            .iter()
+            .find(|(key, _, _)| key == k)
+            .map(|(_, v, _)| v)
     }
     pub fn set(&mut self, k: &str, v: Value) {
-        match self.0.iter_mut().find(|(key, _)| key == k) {
-            Some(slot) => slot.1 = v,
-            None => self.0.push((k.to_string(), v)),
+        let o = OVal::from_value(&v);
+        self.set_both(k, v, o);
+    }
+    fn set_both(&mut self, k: &str, v: Value, o: OVal) {
+        match self.0.iter_mut().find(|(key, _, _)| key == k) {
+            Some(slot) => {
+                slot.1 = v;
+                slot.2 = o;
+            }
+            None => self.0.push((k.to_string(), v, o)),
         }
     }
+    /// The value of `k` as read, nested key order intact.
+    fn get_ordered(&self, k: &str) -> Option<(Value, OVal)> {
+        self.0
+            .iter()
+            .find(|(key, _, _)| key == k)
+            .map(|(_, v, o)| (v.clone(), o.clone()))
+    }
     pub fn merge(&mut self, other: &Obj) {
-        for (k, v) in &other.0 {
-            self.set(k, v.clone());
+        for (k, v, o) in &other.0 {
+            self.set_both(k, v.clone(), o.clone());
         }
     }
     fn str(&self, k: &str) -> Option<&str> {
@@ -89,8 +215,8 @@ impl Obj {
 impl Serialize for Obj {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let mut m = s.serialize_map(Some(self.0.len()))?;
-        for (k, v) in &self.0 {
-            m.serialize_entry(k, v)?;
+        for (k, _, o) in &self.0 {
+            m.serialize_entry(k, o)?;
         }
         m.end()
     }
@@ -106,8 +232,9 @@ impl<'de> Deserialize<'de> for Obj {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Obj, A::Error> {
                 let mut o = Obj::default();
-                while let Some((k, v)) = a.next_entry::<String, Value>()? {
-                    o.set(&k, v); // a duplicate key keeps its first slot, last value wins (JSON.parse)
+                while let Some((k, v)) = a.next_entry::<String, OVal>()? {
+                    // a duplicate key keeps its first slot, last value wins (JSON.parse)
+                    o.set_both(&k, v.to_value(), v);
                 }
                 Ok(o)
             }
@@ -374,9 +501,15 @@ fn read_local_ts(cwd: &Path) -> Vec<Obj> {
             }
         }
     }
-    let or_null = |d: &Obj, k: &str| match d.get(k) {
-        None | Some(Value::Null) => Value::Null,
-        Some(v) => v.clone(),
+    // `d.src ?? fallback`; with no fallback a missing key stays missing.
+    let copy = |o: &mut Obj, d: &Obj, dst: &str, src: &str, fallback: Option<Value>| match (
+        d.get_ordered(src),
+        fallback,
+    ) {
+        (Some((v, _)), Some(f)) if v.is_null() => o.set(dst, f),
+        (Some((v, ov)), _) => o.set_both(dst, v, ov),
+        (None, Some(f)) => o.set(dst, f),
+        (None, None) => {}
     };
     order
         .into_iter()
@@ -385,33 +518,24 @@ fn read_local_ts(cwd: &Path) -> Vec<Obj> {
             // A doc without a numeric pid can't be merged or listed meaningfully.
             pid_key(d.get("pid"))?;
             let mut o = Obj::default();
-            o.set("pid", d.get("pid").cloned().unwrap_or(Value::Null));
-            if let Some(v) = d.get("cli") {
-                o.set("cli", v.clone());
-            }
-            o.set("prompt", or_null(&d, "prompt"));
-            if let Some(v) = d.get("cwd") {
-                o.set("cwd", v.clone());
-            }
-            o.set("log_file", or_null(&d, "logFile"));
-            o.set("fifo_file", or_null(&d, "fifoFile"));
-            o.set(
+            let null = || Some(Value::Null);
+            copy(&mut o, &d, "pid", "pid", None);
+            copy(&mut o, &d, "cli", "cli", None);
+            copy(&mut o, &d, "prompt", "prompt", null());
+            copy(&mut o, &d, "cwd", "cwd", None);
+            copy(&mut o, &d, "log_file", "logFile", null());
+            copy(&mut o, &d, "fifo_file", "fifoFile", null());
+            copy(
+                &mut o,
+                &d,
                 "status",
-                match d.get("status") {
-                    None | Some(Value::Null) => Value::String("active".into()),
-                    Some(v) => v.clone(),
-                },
+                "status",
+                Some(Value::String("active".into())),
             );
-            o.set("exit_code", or_null(&d, "exitCode"));
-            o.set("exit_reason", or_null(&d, "exitReason"));
-            o.set(
-                "started_at",
-                match d.get("startedAt") {
-                    None | Some(Value::Null) => Value::from(0),
-                    Some(v) => v.clone(),
-                },
-            );
-            o.set("title", or_null(&d, "title"));
+            copy(&mut o, &d, "exit_code", "exitCode", null());
+            copy(&mut o, &d, "exit_reason", "exitReason", null());
+            copy(&mut o, &d, "started_at", "startedAt", Some(Value::from(0)));
+            copy(&mut o, &d, "title", "title", null());
             Some(o)
         })
         .collect()
@@ -441,8 +565,10 @@ fn merge_records(buckets: Vec<Vec<Obj>>) -> Vec<Obj> {
 /// ts/workDir.ts resolveWorkDir (+ the exited branch of withWorkDirs).
 fn stamp_workdir(r: &mut Obj, home: &Path, cwd: &Path) {
     let spawn = |r: &mut Obj| {
-        let c = r.get("cwd").cloned().unwrap_or(Value::Null);
-        r.set("workdir", c);
+        // `workdir: r.cwd` — an absent cwd stays absent (JSON drops undefined).
+        if let Some((v, o)) = r.get_ordered("cwd") {
+            r.set_both("workdir", v, o);
+        }
         r.set("workdir_source", Value::String("spawn".into()));
         r.set("workdir_at", Value::Null);
     };
@@ -606,9 +732,10 @@ fn cli_patterns(cli: &str) -> Option<&'static (Vec<Regex>, Vec<Regex>)> {
 /// renderLogTailLines(log, 40): the last 32 KB through a 200x50 terminal, the
 /// rendered buffer (scrollback + screen, or the alt screen) with trailing
 /// blank lines dropped, last 40 lines. `None` on a read error or empty log.
-pub fn render_tail_lines(log_file: &str) -> Option<Vec<String>> {
+/// `size` is the length the caller stat'ed: the window ends there even if the
+/// log grew since, so the render matches the cache key it is stored under.
+pub fn render_tail_lines(log_file: &str, size: u64) -> Option<Vec<String>> {
     let mut f = std::fs::File::open(log_file).ok()?;
-    let size = f.metadata().ok()?.len();
     if size == 0 {
         return None;
     }
@@ -750,6 +877,7 @@ fn derive_states(rows: Vec<Obj>, home: &Path) -> Option<Vec<Obj>> {
     }
 
     let stuck_ms = stuck_threshold_ms();
+    let mut cache = RenderCache::new(home);
     let mut out = Vec::with_capacity(work.len());
     for w in work {
         let Row {
@@ -765,13 +893,120 @@ fn derive_states(rows: Vec<Obj>, home: &Path) -> Option<Vec<Obj>> {
         } else if rec.truthy("unresponsive") {
             ("stuck", Value::Null)
         } else {
-            screen_state(&rec, base, log_mtime, now, stuck_ms)
+            screen_state(&rec, base, log_mtime, now, stuck_ms, &mut cache)
         };
         rec.set("state", Value::String(state.into()));
         rec.set("question", question);
         out.push(rec);
     }
+    cache.save();
     Some(out)
+}
+
+/// Cross-run cache of rendered log tails, keyed by (path, size, mtime) — the
+/// same idea as TS's `ls-render.json` (enableRenderDiskCache): most agents are
+/// idle between two polls, so their tails need no replay. Only this run's
+/// entries are written back, so entries of changed or gone logs drop out.
+struct RenderCache {
+    file: PathBuf,
+    old: Option<HashMap<String, Value>>,
+    used: serde_json::Map<String, Value>,
+    dirty: bool,
+}
+
+impl RenderCache {
+    fn new(home: &Path) -> Self {
+        Self {
+            file: home.join("cache").join("ls-native-render.json"),
+            old: None,
+            used: serde_json::Map::new(),
+            dirty: false,
+        }
+    }
+
+    fn lines(&mut self, log: &str) -> Option<Vec<String>> {
+        let meta = std::fs::metadata(log).ok()?;
+        let size = meta.len();
+        let mtime_ns = meta
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_nanos()
+            .to_string();
+        let file = &self.file;
+        let old = self.old.get_or_insert_with(|| {
+            std::fs::read_to_string(file)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        });
+        let hit = old.get(log).and_then(|e| {
+            // A render from another build may differ: only reuse our own.
+            if e.get("v")?.as_str()? != env!("CARGO_PKG_VERSION")
+                || e.get("size")?.as_u64()? != size
+                || e.get("mtime_ns")?.as_str()? != mtime_ns
+            {
+                return None;
+            }
+            serde_json::from_value::<Vec<String>>(e.get("lines")?.clone()).ok()
+        });
+        let lines = match hit {
+            Some(l) => l,
+            None => {
+                // A failed read is not remembered: the next run retries.
+                let l = render_tail_lines(log, size)?;
+                self.dirty = true;
+                l
+            }
+        };
+        self.used.insert(
+            log.to_string(),
+            serde_json::json!({
+                "v": env!("CARGO_PKG_VERSION"),
+                "size": size,
+                "mtime_ns": mtime_ns,
+                "lines": lines,
+            }),
+        );
+        Some(lines)
+    }
+
+    fn save(&self) {
+        let shrank = self
+            .old
+            .as_ref()
+            .is_some_and(|o| o.len() != self.used.len());
+        if !self.dirty && !shrank {
+            return;
+        }
+        let res = (|| -> std::io::Result<()> {
+            let dir = self.file.parent().unwrap_or(Path::new("."));
+            std::fs::create_dir_all(dir)?;
+            let tmp = self
+                .file
+                .with_extension(format!("json.{}.tmp", std::process::id()));
+            let mut f = {
+                let mut o = std::fs::OpenOptions::new();
+                o.write(true).create(true).truncate(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    o.mode(0o600);
+                }
+                o.open(&tmp)?
+            };
+            f.write_all(
+                serde_json::to_string(&self.used)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            )?;
+            drop(f);
+            std::fs::rename(&tmp, &self.file)
+        })();
+        // A cache: losing it only costs the next run a replay.
+        let _ = res;
+    }
 }
 
 /// The log-tail half of deriveLiveState: needs_input, then stuck, else base.
@@ -781,6 +1016,7 @@ fn screen_state(
     log_mtime: Option<f64>,
     now: f64,
     stuck_ms: f64,
+    cache: &mut RenderCache,
 ) -> (&'static str, Value) {
     let base_str = if base == Base::Idle { "idle" } else { "active" };
     let Some(log) = rec.nonempty_str("log_file") else {
@@ -790,7 +1026,7 @@ fn screen_state(
         return (base_str, Value::Null);
     };
     let mut lines: Option<Option<Vec<String>>> = None;
-    let mut screen = || lines.get_or_insert_with(|| render_tail_lines(log)).clone();
+    let mut screen = || lines.get_or_insert_with(|| cache.lines(log)).clone();
     if !ni.is_empty() {
         if let Some(l) = screen() {
             if let Some(q) = crate::needs_input::classify_needs_input(&l, ni, working) {
@@ -1125,6 +1361,40 @@ mod tests {
     }
 
     #[test]
+    fn render_cache_reuses_an_unchanged_log_and_drops_gone_ones() {
+        let home = tempfile_dir("cache");
+        let log = home.join("1111.raw.log");
+        std::fs::write(&log, "hello\r\n").unwrap();
+        let l = log.to_string_lossy().to_string();
+        let mut c = RenderCache::new(&home);
+        assert_eq!(c.lines(&l), Some(vec!["hello".to_string()]));
+        c.save();
+        // Same (size, mtime): the stored render is used, not a replay.
+        let file = home.join("cache/ls-native-render.json");
+        let mut stored: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        stored[&l]["lines"] = json!(["from cache"]);
+        std::fs::write(&file, stored.to_string()).unwrap();
+        let mut c = RenderCache::new(&home);
+        assert_eq!(c.lines(&l), Some(vec!["from cache".to_string()]));
+        // The log changed: replayed again.
+        std::fs::write(&log, "hello world\r\n").unwrap();
+        let mut c = RenderCache::new(&home);
+        assert_eq!(c.lines(&l), Some(vec!["hello world".to_string()]));
+        c.save();
+        // An entry no run used any more is dropped on the next write.
+        let other = home.join("2222.raw.log");
+        std::fs::write(&other, "other\r\n").unwrap();
+        let mut c = RenderCache::new(&home);
+        assert!(c.lines(&other.to_string_lossy()).is_some());
+        c.save();
+        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let keys: Vec<&String> = stored.as_object().unwrap().keys().collect();
+        assert_eq!(keys, vec![&other.to_string_lossy().to_string()]);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn render_drops_trailing_blank_rows_before_taking_the_tail() {
         let mut body = String::new();
         for i in 0..60 {
@@ -1146,6 +1416,13 @@ mod tests {
             "[\n  {\n    \"pid\": 1,\n    \"permissions\": {\n      \"yolo\": true\n    },\n    \"q\": null,\n    \"e\": {}\n  }\n]\n"
         );
         assert_eq!(to_json(&[]), "[]\n");
+        // Nested objects keep their key order too (serde_json's Map would sort).
+        let r: Obj = serde_json::from_str(r#"{"p":{"z":1,"a":[{"y":2,"b":3}]}}"#).unwrap();
+        assert_eq!(
+            serde_json::to_string(&r).unwrap(),
+            r#"{"p":{"z":1,"a":[{"y":2,"b":3}]}}"#
+        );
+        assert_eq!(r.get("p").unwrap()["a"][0]["b"], json!(3));
     }
 
     fn tempfile_dir(tag: &str) -> PathBuf {
