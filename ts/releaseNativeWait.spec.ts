@@ -32,6 +32,7 @@ async function control(watch: Reply[], view: Reply[]) {
     grep: "/usr/bin/grep",
     mktemp: "/usr/bin/mktemp",
     rm: "/bin/rm",
+    node: process.execPath,
   }))
     await symlink(target, path.join(dir, name));
   const env: NodeJS.ProcessEnv = { PATH: dir, TMPDIR: dir, GH_MOCK_STATE: stateFile };
@@ -59,6 +60,7 @@ describe.skipIf(process.platform === "win32")("CI native-run publication gate", 
   });
   it.each([
     "HTTP 403: API rate limit exceeded for installation",
+    "gh: API rate limit exceeded for installation (HTTP 403)",
     "HTTP 429: Too Many Requests",
     "HTTP 503: Service Unavailable",
   ])("recovers only transient watch errors: %s", async (err) => {

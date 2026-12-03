@@ -9,21 +9,13 @@ trap 'rm -f "$error_file"' EXIT
 
 transient_error() {
   grep -Eiq 'HTTP[[:space:]:]+(429|5[0-9][0-9])([^0-9]|$)' "$error_file" ||
-    grep -Eiq 'HTTP[[:space:]:]+403([^0-9]|$).*(rate[ -]?limit exceeded|secondary rate[ -]?limit)' "$error_file"
+    { grep -Eiq 'HTTP[[:space:]:]+403([^0-9]|$)' "$error_file" &&
+      grep -Eiq 'rate[ -]?limit exceeded|secondary rate[ -]?limit' "$error_file"; }
 }
 
+script_dir=${BASH_SOURCE[0]%/*}
 conclusion() {
-  local attempt value
-  for ((attempt=1; attempt<=max_attempts; attempt++)); do
-    if value=$(gh run view "$run_id" --json conclusion --jq '.conclusion' 2>"$error_file"); then
-      printf '%s' "$value"
-      return 0
-    fi
-    cat "$error_file" >&2
-    if ! transient_error || ((attempt == max_attempts)); then return 1; fi
-    echo "Transient native run query error; retry $attempt/$max_attempts in 30s" >&2
-    sleep 30
-  done
+  node "$script_dir/gh-read.mjs" run view "$run_id" --json conclusion --jq '.conclusion'
 }
 
 for ((attempt=1; attempt<=max_attempts; attempt++)); do
