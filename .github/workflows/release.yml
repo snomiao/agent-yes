@@ -222,7 +222,16 @@ jobs:
 
       - run: bun run build
 
+      # Check immediately before the first remote beta write. Main can still
+      # move after this read; create/publish errors must remain hard failures.
+      - name: Check beta source is still main head
+        id: beta_head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/beta-head-guard.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+
       - name: Create GitHub prerelease
+        if: steps.beta_head.outputs.proceed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -235,6 +244,7 @@ jobs:
             --notes "Automated beta build from main at ${GITHUB_SHA}. Install with: npm install -g agent-yes@beta"
 
       - name: Trigger matching native binary build
+        if: steps.beta_head.outputs.proceed == 'true'
         id: rust
         env:
           GH_TOKEN: ${{ github.token }}
@@ -259,11 +269,13 @@ jobs:
           exit 1
 
       - name: Wait for native binaries
+        if: steps.beta_head.outputs.proceed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/wait-native-run.sh "${{ steps.rust.outputs.run_id }}"
 
       - name: Verify prerelease assets
+        if: steps.beta_head.outputs.proceed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -276,11 +288,13 @@ jobs:
           fi
 
       - name: Publish agent-yes@beta
+        if: steps.beta_head.outputs.proceed == 'true'
         run: npm publish --access public --tag beta --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Publish claude-yes@beta alias
+        if: steps.beta_head.outputs.proceed == 'true'
         shell: bash
         run: |
           npm pkg set name=claude-yes
