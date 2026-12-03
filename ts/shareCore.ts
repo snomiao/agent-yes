@@ -1,6 +1,7 @@
 import type { networkInterfaces } from "node:os";
 import path from "node:path";
 import { MASK, maskRemoteUrl } from "./remotes.ts";
+import { isIp } from "./serveRust.ts";
 import {
   explicitWebrtcUrl,
   hasJoinSecret,
@@ -8,6 +9,7 @@ import {
   parseWebrtcLink,
   splitRoomLink,
   toWebrtcUrl,
+  withRoomLink,
 } from "./webrtcLink.ts";
 
 // Pure helpers behind `ay share` (ts/shareCmd.ts, the interactive shell): which
@@ -190,7 +192,24 @@ export type ShareSub =
   // `ay share join <link|FILE> [--name N] [--alias A]`: become a member of that room
   | { kind: "join"; link: string; name?: string; alias: string }
   | { kind: "rotate"; target: RotateTarget }
+  // `ay share edit …`: change the daemon's share options and restart it
+  | { kind: "edit"; edits: ShareEdits }
+  // `ay share rm <mode>`: stop sharing that way
+  | { kind: "rm"; mode: ShareMode }
+  // `ay share members`: the member hosts of this machine's room, probed live
+  | { kind: "members"; timeoutMs: number; graceMs: number }
   | { kind: "error"; message: string };
+
+/**
+ * What `ay share edit` changes. A field left undefined stays as it is; an
+ * empty value clears it (`--ice-public-ip ""`, `--name ""`).
+ */
+export interface ShareEdits {
+  port?: string;
+  icePublicIps?: string[];
+  iceUdpPort?: string;
+  name?: string;
+}
 
 /** member = the HOST link (hosts in the room); viewer = the view link (watches it). */
 export type InviteRole = "member" | "viewer";
@@ -218,12 +237,33 @@ export interface ShareOptions {
   mount: string;
 }
 
-const SHARE_VALUE_FLAGS = ["--port", "--path", "--out", "--name", "--alias"];
+const SHARE_VALUE_FLAGS = [
+  "--port",
+  "--path",
+  "--out",
+  "--name",
+  "--alias",
+  "--ice-public-ip",
+  "--ice-udp-port",
+  "--timeout",
+  "--grace",
+];
+
+/** Every value of a flag that may repeat, in either spelling (`--f v`, `--f=v`). */
+export function flagValues(args: string[], flag: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === flag && i + 1 < args.length) out.push(args[++i]!);
+    else if (a.startsWith(`${flag}=`)) out.push(a.slice(flag.length + 1));
+  }
+  return out;
+}
 
 const isPort = (v: string) => /^\d{1,5}$/.test(v) && Number(v) >= 1 && Number(v) <= 65535;
 
 /** Value flags that may be given more than once (their values add up). */
-const SHARE_MULTI_FLAGS: string[] = [];
+const SHARE_MULTI_FLAGS: string[] = ["--ice-public-ip"];
 
 /**
  * A value flag given without its value (`--port` at the end, `--out --member`,
@@ -317,11 +357,57 @@ export function revealSecrets(show: boolean, stdoutIsTTY: boolean): boolean {
   return show || stdoutIsTTY;
 }
 
+/**
+ * `--show`, or `--show=<v>` unless v says no (false/0/no/off): print secrets
+ * in full. Any spelling is a display flag, never a daemon arg.
+ */
+export function showFlag(args: string[]): boolean {
+  return args.some((a) => {
+    const m = /^--show(?:=(.*))?$/.exec(a);
+    return !!m && !/^(false|0|no|off)$/i.test(m[1] ?? "");
+  });
+}
+
+/** Which subcommands take each value flag; given elsewhere it would be silently ignored. */
+const FLAG_SCOPES: Record<string, ShareSub["kind"][]> = {
+  "--port": ["new", "join", "edit"],
+  "--path": ["overview", "ls", "new", "edit", "rm"],
+  "--out": ["invite"],
+  "--name": ["invite", "join", "edit"],
+  "--alias": ["join"],
+  "--ice-public-ip": ["edit"],
+  "--ice-udp-port": ["edit"],
+  "--timeout": ["members"],
+  "--grace": ["members"],
+  "--json": ["ls", "new", "members"],
+};
+
+/** A flag the subcommand doesn't take, or null. */
+function flagScopeProblem(rest: string[], sub: ShareSub): string | null {
+  if (sub.kind === "help" || sub.kind === "error") return null;
+  const name = sub.kind === "overview" ? "ay share" : `ay share ${sub.kind}`;
+  for (const [flag, kinds] of Object.entries(FLAG_SCOPES))
+    if (!kinds.includes(sub.kind) && rest.some((a) => a === flag || a.startsWith(`${flag}=`)))
+      return flag === "--json" && sub.kind === "overview"
+        ? "--json goes with `ay share ls --json`"
+        : `${flag} does not apply to \`${name}\``;
+  return null;
+}
+
 export function parseShareArgs(
   rest: string[],
   stdoutIsTTY = false,
 ): { sub: ShareSub; opts: ShareOptions } {
-  const show = rest.some((a) => /^--show(=.*)?$/.test(a));
+  const parsed = parseShareArgsOnce(rest, stdoutIsTTY);
+  const problem = flagScopeProblem(rest, parsed.sub);
+  return problem ? { sub: { kind: "error", message: problem }, opts: parsed.opts } : parsed;
+}
+
+function parseShareArgsOnce(
+  rest: string[],
+  stdoutIsTTY: boolean,
+): { sub: ShareSub; opts: ShareOptions } {
+  const show = showFlag(rest);
   const opts: ShareOptions = {
     json: rest.includes("--json"),
     yes: rest.includes("-y") || rest.includes("--yes"),
@@ -333,11 +419,9 @@ export function parseShareArgs(
   if (rest.includes("-h") || rest.includes("--help")) return { sub: { kind: "help" }, opts };
   const flagProblem = valueFlagProblem(rest);
   if (flagProblem) return { sub: { kind: "error", message: flagProblem }, opts };
-  const valueIdx = new Set(
-    SHARE_VALUE_FLAGS.map((f) => rest.indexOf(f))
-      .filter((i) => i >= 0)
-      .map((i) => i + 1),
-  );
+  // Every occurrence: a value flag may repeat (`--ice-public-ip A --ice-public-ip B`).
+  const valueIdx = new Set<number>();
+  rest.forEach((a, i) => SHARE_VALUE_FLAGS.includes(a) && valueIdx.add(i + 1));
   const [first, second, ...extra] = rest.filter((a, i) => !a.startsWith("-") && !valueIdx.has(i));
   const isMode = (m: string | undefined): m is ShareMode => SHARE_MODES.includes(m as ShareMode);
   // A rejected argument can be a secret no pattern recognizes (a bare 40-hex
@@ -358,6 +442,16 @@ export function parseShareArgs(
     if (rest.includes("--member") && rest.includes("--viewer"))
       return { sub: { kind: "error", message: "pick one of --member, --viewer" }, opts };
     const out = flagValue(rest, "--out");
+    // A link pasted where the path goes: never a directory named after it,
+    // and never echoed.
+    if (
+      out !== undefined &&
+      (isWebrtcSpec(out) || /^[a-z][a-z0-9+.-]*:\/\//i.test(out) || maskSecretText(out) !== out) // an e1./j1. secret or a k= token
+    )
+      return {
+        sub: { kind: "error", message: "--out takes a file path, not a link" },
+        opts,
+      };
     if (out === "-")
       return {
         sub: {
@@ -377,6 +471,71 @@ export function parseShareArgs(
       return { sub: { kind: "error", message: `--name takes ${MEMBER_NAME_RULE}` }, opts };
     return {
       sub: { kind: "invite", role, ...(out ? { out } : {}), ...(name ? { name } : {}) },
+      opts,
+    };
+  }
+  if (first === "edit") {
+    if (second !== undefined) return { sub: unexpected(second, 2), opts };
+    const err = (message: string) => ({ sub: { kind: "error" as const, message }, opts });
+    const edits: ShareEdits = {};
+    if (opts.port !== undefined) {
+      if (!isPort(opts.port)) return err("--port needs a port number (1-65535)");
+      edits.port = opts.port;
+    }
+    const ips = flagValues(rest, "--ice-public-ip");
+    if (ips.length) {
+      const parts = ips
+        .flatMap((v) => v.split(","))
+        .map((v) => v.trim())
+        .filter(Boolean);
+      if (parts.some((v) => v.toLowerCase() !== "auto" && !isIp(v)))
+        return err('--ice-public-ip takes IP addresses or auto, comma-separated ("" clears it)');
+      edits.icePublicIps = parts;
+    }
+    const udp = flagValue(rest, "--ice-udp-port");
+    if (udp !== undefined) {
+      if (udp !== "" && !isPort(udp))
+        return err('--ice-udp-port needs a port number (1-65535), or "" to clear it');
+      edits.iceUdpPort = udp;
+    }
+    const name = flagValue(rest, "--name");
+    if (name !== undefined) {
+      if (name !== "" && !isMemberName(name))
+        return err(`--name takes ${MEMBER_NAME_RULE}, or "" to clear it`);
+      edits.name = name;
+    }
+    if (!Object.keys(edits).length)
+      return err("nothing to edit — pass --port, --ice-public-ip, --ice-udp-port or --name");
+    return { sub: { kind: "edit", edits }, opts };
+  }
+  if (first === "rm") {
+    if (second === undefined)
+      return {
+        sub: { kind: "error", message: `rm needs the way to stop sharing: one of ${modes}` },
+        opts,
+      };
+    if (!isMode(second))
+      return {
+        sub: { kind: "error", message: `unknown mode ${which(second, 2)} — one of ${modes}` },
+        opts,
+      };
+    return { sub: extra.length ? unexpected(extra[0]!, 3) : { kind: "rm", mode: second }, opts };
+  }
+  if (first === "members") {
+    if (second !== undefined) return { sub: unexpected(second, 2), opts };
+    const secs = (flag: string, dflt: number) => {
+      const v = flagValue(rest, flag);
+      return v === undefined ? dflt : /^\d+(\.\d+)?$/.test(v) ? Number(v) : NaN;
+    };
+    const timeout = secs("--timeout", 30);
+    const grace = secs("--grace", 3);
+    if (Number.isNaN(timeout) || Number.isNaN(grace))
+      return {
+        sub: { kind: "error", message: "--timeout and --grace take seconds" },
+        opts,
+      };
+    return {
+      sub: { kind: "members", timeoutMs: timeout * 1000, graceMs: grace * 1000 },
       opts,
     };
   }
@@ -446,7 +605,7 @@ export function parseShareArgs(
   return {
     sub: {
       kind: "error",
-      message: `unknown subcommand ${which(first, 1)} — one of ls, new <${SHARE_MODES.join("|")}>, invite, join, rotate`,
+      message: `unknown subcommand ${which(first, 1)} — one of ls, new <${SHARE_MODES.join("|")}>, invite, join, members, edit, rm, rotate`,
     },
     opts,
   };
@@ -574,6 +733,20 @@ export interface ShareReport {
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 /**
+ * Whether a daemon run with `args` serves HTTP: when its flags ask for it (TS:
+ * --http/--share, or no --webrtc at all), or when ayrs has a --port (its
+ * listener is the console, even next to --webrtc).
+ */
+export function daemonHttpOn(args: string[], runtime: "ts" | "rust"): boolean {
+  return (
+    hasFlag(args, "--http") ||
+    hasFlag(args, "--share") ||
+    webrtcRole(args) === null ||
+    (runtime === "rust" && flagValue(args, "--port") !== undefined)
+  );
+}
+
+/**
  * `reveal` decides the share URLs (on a terminal, or --show). The daemon's own
  * args follow `showArgs` (--show only): a member's args carry the room's join
  * secret, which lets a machine host in the room — more than a view link gives.
@@ -583,15 +756,8 @@ export function buildShareReport(f: ShareFacts, reveal: boolean, showArgs = reve
   const installed = f.daemon.args !== null;
   const role = webrtcRole(f.daemon.args);
   const fixedPortFlag = flagValue(args, "--port") !== undefined;
-  // HTTP is on when the flags ask for it (TS: --http/--share, or no --webrtc),
-  // when ayrs has a --port (its listener is the console), or when it answers.
-  const httpOn =
-    installed &&
-    (hasFlag(args, "--http") ||
-      hasFlag(args, "--share") ||
-      role === null ||
-      (f.runtime === "rust" && fixedPortFlag) ||
-      f.daemon.httpUp);
+  // ...or answers, whatever its flags say.
+  const httpOn = installed && (daemonHttpOn(args, f.runtime) || f.daemon.httpUp);
   const portless = httpOn && !fixedPortFlag;
   const http = !httpOn ? "off" : f.daemon.httpUp ? "up" : "down";
   const httpState: ShareState = http === "up" ? "on" : "down";
@@ -985,4 +1151,211 @@ export function inviteMessage(
     `It lets a machine HOST in this room, so hand it over privately. On that machine:\n` +
     `  ay share join ${file} --name <name>\n`
   );
+}
+
+// ---------------------------------------------------------------------------
+// `ay share edit` / `ay share rm` / `ay share members`
+// ---------------------------------------------------------------------------
+
+const NO_DAEMON = "no serve daemon is installed — `ay share new <mode>` sets one up";
+
+/** The daemon args without HTTP; `--share` (HTTP + WebRTC) becomes `--webrtc`. */
+export function stripHttp(args: string[]): string[] {
+  const { args: bare, link } = splitRoomLink(args);
+  const kept = ["--port", "--host", "--tls-cert", "--tls-key"]
+    .reduce(dropFlagWithValue, bare)
+    .filter((a) => a !== "--http" && a !== "--local")
+    .map((a) => (a === "--share" ? "--webrtc" : a));
+  return withRoomLink(kept, link);
+}
+
+/** The daemon args without WebRTC (room link, --join, ICE, sighost); `--share` becomes `--http`. */
+export function stripWebrtc(args: string[]): string[] {
+  const { args: bare } = splitRoomLink(args);
+  const kept = ["--ice-public-ip", "--ice-udp-port", "--sighost"]
+    .reduce(dropFlagWithValue, bare)
+    .filter((a) => !/^--(webrtc|join)(=|$)/.test(a))
+    .map((a) => (a === "--share" ? "--http" : a));
+  return kept.filter((a, i) => a !== "--http" || kept.indexOf("--http") === i);
+}
+
+export type EditPlan =
+  | {
+      kind: "ok";
+      args: string[];
+      /** Forwarded env to set for the daemon ("" removes a name; see daemonEnv). */
+      env: Record<string, string>;
+      /** The HTTP port moved: a tailscale route to the old one must follow. */
+      portMoved: { from: number; to: number } | null;
+    }
+  | { kind: "error"; message: string };
+
+/**
+ * The daemon args (and forwarded env) `ay share edit` installs. Refuses what
+ * the daemon can't take: a port for a daemon without HTTP or behind portless
+ * (portless picks it; `ay share new local` switches), ICE options without a
+ * Rust WebRTC host (a value ayrs can't take would silently fall back to TS).
+ */
+export function planEdit(
+  args: string[] | null,
+  runtime: "ts" | "rust",
+  edits: ShareEdits,
+): EditPlan {
+  if (args === null) return { kind: "error", message: NO_DAEMON };
+  let next = [...args];
+  const env: Record<string, string> = {};
+  let portMoved: { from: number; to: number } | null = null;
+  if (edits.port !== undefined) {
+    const current = flagValue(args, "--port");
+    if (!daemonHttpOn(args, runtime))
+      return {
+        kind: "error",
+        message: "this daemon serves no HTTP — `ay share new local` turns it on",
+      };
+    if (current === undefined)
+      return {
+        kind: "error",
+        message:
+          "this daemon serves HTTP through portless, which picks the port — " +
+          "`ay share new local` switches it to a fixed one",
+      };
+    next = [...dropFlagWithValue(next, "--port"), "--port", edits.port];
+    if (Number(current) !== Number(edits.port))
+      portMoved = { from: Number(current), to: Number(edits.port) };
+  }
+  if (edits.icePublicIps !== undefined || edits.iceUdpPort !== undefined) {
+    if (webrtcRole(args) === null)
+      return {
+        kind: "error",
+        message: "ICE options apply to a WebRTC host — `ay share new webrtc` first",
+      };
+    if (runtime !== "rust")
+      return {
+        kind: "error",
+        message: "ICE options need the Rust daemon (ayrs); this daemon runs --no-rust",
+      };
+  }
+  // A cleared ICE option is cleared in the forwarded env too, which ayrs also reads.
+  if (edits.icePublicIps !== undefined) {
+    next = dropFlagWithValue(next, "--ice-public-ip");
+    if (edits.icePublicIps.length) next.push("--ice-public-ip", edits.icePublicIps.join(","));
+    else env.AGENT_YES_ICE_PUBLIC_IPS = "";
+  }
+  if (edits.iceUdpPort !== undefined) {
+    next = dropFlagWithValue(next, "--ice-udp-port");
+    if (edits.iceUdpPort) next.push("--ice-udp-port", edits.iceUdpPort);
+    else env.AGENT_YES_ICE_UDP_PORT = "";
+  }
+  if (edits.name !== undefined) env.AY_NAME = edits.name;
+  return { kind: "ok", args: next, env, portMoved };
+}
+
+export type RemovePlan =
+  | { kind: "args"; args: string[]; endsHttp: boolean }
+  | { kind: "uninstall" }
+  | { kind: "tailscale" }
+  | { kind: "noop"; message: string };
+
+/**
+ * What `ay share rm <mode>` does to the daemon: new args, the uninstall when
+ * nothing would be left, or (tailscale) only the route. Never touches the
+ * room, join-secret or token files.
+ */
+export function planRemove(
+  args: string[] | null,
+  runtime: "ts" | "rust",
+  mode: ShareMode,
+): RemovePlan {
+  if (mode === "tailscale") return { kind: "tailscale" };
+  const not = { kind: "noop" as const, message: `this machine is not shared over ${mode}` };
+  if (args === null) return not;
+  const http = daemonHttpOn(args, runtime);
+  const fixed = flagValue(args, "--port") !== undefined;
+  const host = flagValue(args, "--host");
+  const webrtc = webrtcRole(args) !== null;
+  const dropHttp = (): RemovePlan =>
+    webrtc ? { kind: "args", args: stripHttp(args), endsHttp: true } : { kind: "uninstall" };
+  if (mode === "lan")
+    return http && fixed && host !== undefined && !LOOPBACK_HOSTS.has(host)
+      ? { kind: "args", args: dropFlagWithValue(args, "--host"), endsHttp: false }
+      : not;
+  if (mode === "local") return http && fixed ? dropHttp() : not;
+  if (mode === "portless") return http && !fixed ? dropHttp() : not;
+  if (!webrtc) return not;
+  return http ? { kind: "args", args: stripWebrtc(args), endsHttp: false } : { kind: "uninstall" };
+}
+
+/**
+ * The [y/N] text before `ay share rm` uninstalls the daemon. Agents it started
+ * run detached from it (their own session; out of its process tree on
+ * Windows), so they keep running; they just stop being reachable from here.
+ */
+export function uninstallWhy(o: { runtime: "ts" | "rust"; member: boolean }): string {
+  return (
+    `that leaves nothing shared, so ay will remove the serve daemon.\n` +
+    (o.runtime === "rust"
+      ? `Agents it started keep running (they run detached from it); they are just\n` +
+        `no longer reachable from other machines or the web console.\n`
+      : `Agents the TypeScript server started may stop with it; any that keep running\n` +
+        `are no longer reachable from other machines or the web console.\n`) +
+    (o.member
+      ? `The token stays; to host in the room again, run \`ay share join <invite>\`:`
+      : `The room, join secret and token stay, so \`ay share new <mode>\` brings the\n` +
+        `same links back:`)
+  );
+}
+
+/**
+ * A daemon whose room comes from its runtime's room file (TS and Rust keep
+ * different ones) must not change runtime when its args change, or it hosts
+ * another room and every link to the old one stops working. TS stays TS with
+ * --no-rust; Rust can't be kept by a flag, so that change is refused.
+ */
+export function keepRoomRuntime(
+  newArgs: string[],
+  from: "ts" | "rust",
+  to: "ts" | "rust",
+): { args: string[] } | { error: string } {
+  if (from === to || webrtcRole(newArgs) === null || daemonRoomSource(newArgs) !== "file")
+    return { args: newArgs };
+  if (from === "ts") return { args: [...newArgs, "--no-rust"] };
+  return {
+    error:
+      "that would move the room from the Rust daemon to the TypeScript server, which keeps a " +
+      "different room file, so every link to it would stop working — nothing changed",
+  };
+}
+
+/** Other tailscale routes proxying to the same loopback port (`edit --port` leaves them stale). */
+export function otherTailscaleRoutes(
+  serveStatus: any,
+  dns: string,
+  mount: string,
+  port: number,
+): string[] {
+  const handlers = serveStatus?.Web?.[`${dns}:443`]?.Handlers ?? {};
+  const want = mount.replace(/\/+$/, "");
+  return Object.entries<any>(handlers)
+    .filter(([p, h]) => {
+      if (p.replace(/\/+$/, "") === want) return false;
+      const m = /^(?:https?:\/\/)?(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)(\/.*)?$/.exec(
+        String(h?.Proxy ?? ""),
+      );
+      return !!m && Number(m[1]) === port;
+    })
+    .map(([p]) => p);
+}
+
+/** What `ay share members` says it cannot show. */
+export const MEMBERS_VIEWERS_NOTE =
+  "member hosts only: the room tells a viewer its hosts, never its other viewers";
+
+/**
+ * The name `ay share members` lists this machine's room under: a saved remote
+ * for the same room (so `ay send <alias>:<member>` works from the listing),
+ * else the room id.
+ */
+export function membersAlias(remoteUrls: [alias: string, url: string][], room: string): string {
+  for (const [alias, url] of remoteUrls) if (parseWebrtcLink(url)?.room === room) return alias;
+  return room;
 }

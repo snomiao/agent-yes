@@ -12,7 +12,11 @@ const daemon = vi.hoisted(() => ({
   inspectServeDaemon: vi.fn(),
   cmdServe: vi.fn(),
   ayrsServeEnv: () => ({}),
+  readDaemonName: vi.fn(),
 }));
+// `ay share members` probes the room; here it never leaves the process.
+const room = vi.hoisted(() => ({ probeWebrtcRoom: vi.fn() }));
+vi.mock("./webrtcRemote.ts", () => room);
 vi.mock("./serve.ts", () => daemon);
 const connect = vi.hoisted(() => ({ cmdConnect: vi.fn() }));
 // Pin the invite's temp-file name when a test needs to collide with it.
@@ -144,7 +148,13 @@ async function share(...rest: string[]): Promise<number> {
 }
 
 // What a developer's shell may carry, and the commands read: never from here.
-const AMBIENT = ["AY_JOIN_SECRET", "AGENT_YES_NO_RUST", "AY_WEBRTC_URL"];
+const AMBIENT = [
+  "AY_JOIN_SECRET",
+  "AGENT_YES_NO_RUST",
+  "AY_WEBRTC_URL",
+  "AGENT_YES_ICE_PUBLIC_IPS",
+  "AGENT_YES_ICE_UDP_PORT",
+];
 let savedAmbient: Record<string, string | undefined> = {};
 
 beforeEach(async () => {
@@ -179,6 +189,9 @@ beforeEach(async () => {
   });
   daemon.inspectServeDaemon.mockReset();
   daemon.cmdServe.mockReset();
+  daemon.readDaemonName.mockReset();
+  daemon.readDaemonName.mockResolvedValue(null);
+  room.probeWebrtcRoom.mockReset();
 });
 
 afterEach(async () => {
@@ -886,4 +899,363 @@ describe("join never echoes an argument it can't use (#632 re-review)", () => {
       expect(leaks(out + err)).toEqual([]);
       expect(daemon.cmdServe).not.toHaveBeenCalled();
     });
+});
+
+describe("invite --out never takes a link (#632 final review)", () => {
+  it("refuses a room link as --out: no directory named after it, nothing printed", async () => {
+    await writeRooms();
+    daemon.inspectServeDaemon.mockResolvedValue(webrtcDaemon);
+    const before = await readdir(home);
+    expect(await share("invite", "--out", hostLink)).toBe(1);
+    expect(err).toBe(
+      "ay share: --out takes a file path, not a link\n  run 'ay share --help' for usage\n",
+    );
+    expect(out).toBe("");
+    expect(await readdir(home)).toEqual(before);
+    expect(daemon.inspectServeDaemon).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ay share members / edit / rm
+// ---------------------------------------------------------------------------
+
+const memberProbe = (name: string, peer: string, o: Record<string, unknown> = {}) => ({
+  member: { peer, name },
+  self: false,
+  dialed: true,
+  connected: true,
+  error: null,
+  ls: [{ pid: 1111 }],
+  version: { version: "1.2.3" },
+  host: { hostname: name, platform: "linux", arch: "x64" },
+  ...o,
+});
+
+describe("ay share members", () => {
+  it("needs a room this machine hosts and can read", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    expect(await share("members")).toBe(1);
+    expect(err).toContain("this machine shares no WebRTC room");
+    err = "";
+    daemon.inspectServeDaemon.mockResolvedValue({ ...webrtcDaemon, args: ["--webrtc", "--join"] });
+    expect(await share("members")).toBe(1);
+    expect(err).toContain("AY_ROOM_URL");
+    expect(room.probeWebrtcRoom).not.toHaveBeenCalled();
+  });
+
+  it("lists the member hosts, recognizing this machine by the daemon's name", async () => {
+    await writeRooms();
+    daemon.inspectServeDaemon.mockResolvedValue(webrtcDaemon);
+    daemon.readDaemonName.mockResolvedValue("alpha");
+    let nameAtProbe: string | undefined;
+    room.probeWebrtcRoom.mockImplementation(async () => {
+      nameAtProbe = process.env.AY_NAME;
+      return {
+        members: [
+          memberProbe("alpha", "h-1111", { self: true, dialed: false, connected: false, ls: null }),
+          memberProbe("beta", "h-2222"),
+        ],
+        error: null,
+        phase: null,
+        roster: true,
+      };
+    });
+    expect(await share("members")).toBe(0);
+    expect(nameAtProbe).toBe("alpha");
+    expect(room.probeWebrtcRoom.mock.calls[0]![0]).toBe(roomUrl);
+    expect(out).toContain(`${ROOM}:alpha`);
+    expect(out).toContain(`${ROOM}:beta`);
+    expect(out).toContain("(member hosts only: the room tells a viewer its hosts");
+    expect(leaks(out + err)).toEqual([]);
+  });
+
+  it("uses the saved remote's alias for the same room, and --json says what it omits", async () => {
+    await writeRooms();
+    await writeFile(
+      path.join(home, "remotes.yaml"),
+      `remotes:\n  fleet:\n    url: "${roomUrl}"\n    token: ""\n`,
+    );
+    daemon.inspectServeDaemon.mockResolvedValue(webrtcDaemon);
+    room.probeWebrtcRoom.mockResolvedValue({
+      members: [memberProbe("beta", "h-2222"), memberProbe("gamma", "h-3333")],
+      error: null,
+      phase: null,
+      roster: true,
+    });
+    expect(await share("members", "--json", "--timeout", "5")).toBe(0);
+    const j = JSON.parse(out);
+    expect(j).toMatchObject({
+      room: ROOM,
+      alias: "fleet",
+      note: expect.stringMatching(/^member hosts only/),
+    });
+    expect(j.hosts.map((h: { host: string }) => h.host)).toEqual([
+      "fleet",
+      "fleet:beta",
+      "fleet:gamma",
+    ]);
+    expect(room.probeWebrtcRoom.mock.calls[0]![1]).toEqual({ timeoutMs: 5000, graceMs: 3000 });
+    expect(leaks(out)).toEqual([]);
+  });
+});
+
+// tailscale, simulated: `status --json`, `serve status --json`, and the serve commands.
+function fakeTailscale(
+  proxyPort: number,
+  o: { fail?: string; extra?: Record<string, string> } = {},
+) {
+  stubWhich((bin) => (bin === "tailscale" ? "/x/tailscale" : null));
+  spawn.mockImplementation((argv: string[]) => {
+    if (o.fail && argv.join(" ").includes(o.fail)) return proc("", "", 1);
+    if (argv[1] === "status")
+      return proc(
+        JSON.stringify({ BackendState: "Running", Self: { DNSName: "alpha.example.ts.net." } }),
+      );
+    if (argv[1] === "serve" && argv[2] === "status")
+      return proc(
+        JSON.stringify({
+          Web: {
+            "alpha.example.ts.net:443": {
+              Handlers: {
+                "/ay": { Proxy: `http://127.0.0.1:${proxyPort}` },
+                ...Object.fromEntries(
+                  Object.entries(o.extra ?? {}).map(([k, v]) => [k, { Proxy: v }]),
+                ),
+              },
+            },
+          },
+        }),
+      );
+    return proc(""); // tailscale serve … (runInherit): exit 0
+  });
+}
+const ran = () => spawn.mock.calls.map((c) => (c[0] as string[]).join(" "));
+
+describe("ay share edit", () => {
+  it("needs a daemon, and says why an option does not apply", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue(none);
+    expect(await share("edit", "--port", "9000")).toBe(1);
+    expect(err).toContain("no serve daemon is installed");
+    err = "";
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    expect(await share("edit", "--ice-udp-port", "47000", "-y")).toBe(1);
+    expect(err).toContain("ICE options apply to a WebRTC host");
+    expect(daemon.cmdServe).not.toHaveBeenCalled();
+  });
+
+  it("moves the port and restarts, re-registering even when pm2 can't tell", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    daemon.cmdServe.mockResolvedValue(0);
+    expect(await share("edit", "--port", "9000", "-y")).toBe(0);
+    expect(err).toContain("$ ay serve install --port 9000");
+    expect(daemon.cmdServe).toHaveBeenCalledWith(["install", "--port", "9000"], {
+      maskSecrets: true,
+      reinstall: true,
+    });
+  });
+
+  it("a name or a cleared ICE option goes through the forwarded env", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue({
+      ...memberDaemon,
+      args: [...memberDaemon.args!, "--ice-public-ip", "192.0.2.10"],
+    });
+    daemon.cmdServe.mockResolvedValue(0);
+    expect(await share("edit", "--name", "two words", "--ice-public-ip=", "-y")).toBe(0);
+    expect(err).toContain("$ AGENT_YES_ICE_PUBLIC_IPS= AY_NAME='two words' ay serve install");
+    expect(process.env.AY_NAME).toBe("two words");
+    expect(process.env.AGENT_YES_ICE_PUBLIC_IPS).toBe("");
+    expect(daemon.cmdServe.mock.calls[0]![0]).toEqual(["install", ...memberDaemon.args!]);
+    expect(leaks(err)).toEqual([]); // the member's join secret stays masked
+  });
+
+  it("declined: nothing changes", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    expect(await share("edit", "--port", "9000")).toBe(1);
+    expect(err).toContain("not changed");
+    expect(daemon.cmdServe).not.toHaveBeenCalled();
+  });
+
+  it("a tailscale route to the old port follows it, in the same prompt", async () => {
+    fakeTailscale(7432);
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    daemon.cmdServe.mockResolvedValue(0);
+    expect(await share("edit", "--port", "9000", "-y")).toBe(0);
+    expect(err).toContain("and point the tailscale /ay route at the new port");
+    expect(err).toContain(
+      "$ tailscale serve --bg --https=443 --set-path=/ay http://127.0.0.1:9000",
+    );
+    // --set-path replaces the route in place: never `off` first
+    expect(ran()).not.toContain("tailscale serve --https=443 --set-path=/ay off");
+    expect(ran()).toContain(
+      "tailscale serve --bg --https=443 --set-path=/ay http://127.0.0.1:9000",
+    );
+  });
+});
+
+describe("ay share rm", () => {
+  it("not shared that way: says so, changes nothing", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    expect(await share("rm", "lan")).toBe(0);
+    expect(err).toContain("ay share rm: this machine is not shared over lan");
+    expect(daemon.cmdServe).not.toHaveBeenCalled();
+  });
+
+  it("lan: back to loopback only", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue({
+      ...httpDaemon,
+      args: ["--port", "7432", "--host", "0.0.0.0"],
+    });
+    daemon.cmdServe.mockResolvedValue(0);
+    expect(await share("rm", "lan", "-y")).toBe(0);
+    expect(daemon.cmdServe).toHaveBeenCalledWith(["install", "--port", "7432"], {
+      maskSecrets: true,
+    });
+  });
+
+  it("the last share: offers the uninstall, says what it does, refuses without -y", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue(webrtcDaemon);
+    daemon.cmdServe.mockResolvedValue(0);
+    expect(await share("rm", "webrtc")).toBe(1);
+    expect(err).toContain("that leaves nothing shared");
+    expect(err).toContain("Agents it started keep running (they run detached from it)");
+    expect(err).toContain("$ ay serve uninstall");
+    expect(err).toContain("not changed");
+    expect(daemon.cmdServe).not.toHaveBeenCalled();
+    expect(await share("rm", "webrtc", "-y")).toBe(0);
+    expect(daemon.cmdServe).toHaveBeenCalledWith(["uninstall"]);
+  });
+
+  it("local under a live tailscale route: the route goes in the same prompt", async () => {
+    fakeTailscale(7432);
+    daemon.inspectServeDaemon.mockResolvedValue(memberDaemon);
+    daemon.cmdServe.mockResolvedValue(0);
+    expect(await share("rm", "local", "-y")).toBe(0);
+    expect(err).toContain("and drop the tailscale /ay route that points at it");
+    expect(daemon.cmdServe.mock.calls[0]![0]).toEqual(["install", "--webrtc", hostLink, "--join"]);
+    expect(ran()).toContain("tailscale serve --https=443 --set-path=/ay off");
+    expect(leaks(err)).toEqual([]);
+  });
+
+  it("tailscale: removes ay's route, leaves another app's alone", async () => {
+    fakeTailscale(7432);
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    expect(await share("rm", "tailscale", "-y")).toBe(0);
+    expect(ran()).toContain("tailscale serve --https=443 --set-path=/ay off");
+    expect(daemon.cmdServe).not.toHaveBeenCalled();
+    spawn.mockClear();
+    fakeTailscale(8000); // /ay proxies elsewhere
+    err = "";
+    expect(await share("rm", "tailscale", "-y")).toBe(0);
+    expect(err).toContain("/ay on your tailnet is not ay's — left as it is");
+    expect(ran()).not.toContain("tailscale serve --https=443 --set-path=/ay off");
+    stubWhich(() => null);
+    err = "";
+    expect(await share("rm", "tailscale")).toBe(0);
+    expect(err).toContain("not shared over tailscale");
+  });
+});
+
+describe("#637 review: failures, rooms and environments", () => {
+  it("edit: a failed install touches no route; a failed route says how to fix it", async () => {
+    fakeTailscale(7432, { extra: { "/console": "http://127.0.0.1:7432" } });
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    daemon.cmdServe.mockResolvedValue(1);
+    expect(await share("edit", "--port", "9000", "-y")).toBe(1);
+    expect(err).toContain("(also proxying to port 7432, left as they are: /console)");
+    expect(ran().filter((r) => r.includes("--set-path"))).toEqual([]);
+    fakeTailscale(7432, { fail: "http://127.0.0.1:9000" });
+    daemon.cmdServe.mockResolvedValue(0);
+    err = "";
+    expect(await share("edit", "--port", "9000", "-y")).toBe(1);
+    expect(err).toContain(
+      "ay share edit: the daemon now serves port 9000, but the tailscale /ay route still points at 7432. Point it at the new port with:\n" +
+        "  tailscale serve --bg --https=443 --set-path=/ay http://127.0.0.1:9000\n",
+    );
+  });
+
+  it("rm: a failed uninstall leaves the route; a failed `off` says how to finish", async () => {
+    fakeTailscale(7432);
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    daemon.cmdServe.mockResolvedValue(1);
+    expect(await share("rm", "local", "-y")).toBe(1);
+    expect(daemon.cmdServe).toHaveBeenCalledWith(["uninstall"]);
+    expect(ran()).not.toContain("tailscale serve --https=443 --set-path=/ay off");
+    fakeTailscale(7432, { fail: "off" });
+    daemon.cmdServe.mockResolvedValue(0);
+    err = "";
+    expect(await share("rm", "local", "-y")).toBe(1);
+    expect(err).toContain(
+      "the tailscale /ay route is still there. Remove it with:\n  tailscale serve --https=443 --set-path=/ay off\n",
+    );
+  });
+
+  it("rm lan on a TypeScript daemon keeps it TypeScript, and the room with it", async () => {
+    // Distinct rooms: the TS host's file and the Rust host's file.
+    const tsRoom = `webrtc://r111111111111:e1.${VIEW}@s.agent-yes.com`;
+    await writeFile(path.join(home, ".share-room"), tsRoom);
+    await writeFile(path.join(home, ".share-room-ayrs"), roomUrl);
+    const args = ["--http", "--webrtc", "--port", "7432", "--host", "0.0.0.0"]; // --host: TS only
+    daemon.inspectServeDaemon.mockResolvedValue({ ...httpDaemon, args });
+    daemon.cmdServe.mockResolvedValue(0);
+    expect(await share("rm", "lan", "-y")).toBe(0);
+    const installed = daemon.cmdServe.mock.calls[0]![0] as string[];
+    expect(installed).toEqual(["install", "--http", "--webrtc", "--port", "7432", "--no-rust"]);
+    expect(err).toContain("(--no-rust keeps the TypeScript server, and with it the room)");
+    // the daemon those args describe still hosts the TS room
+    daemon.inspectServeDaemon.mockResolvedValue({ ...httpDaemon, args: installed.slice(1) });
+    out = "";
+    expect(await share("ls", "--show")).toBe(0);
+    expect(out).toContain("room r111111111111");
+  });
+
+  it("the uninstall prompt fits a TypeScript daemon, and a member", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue({
+      ...webrtcDaemon,
+      args: ["--webrtc", "--no-rust"],
+    });
+    expect(await share("rm", "webrtc")).toBe(1);
+    expect(err).toContain("Agents the TypeScript server started may stop with it");
+    err = "";
+    daemon.inspectServeDaemon.mockResolvedValue({
+      ...webrtcDaemon,
+      args: ["--webrtc", hostLink, "--join"],
+    });
+    expect(await share("rm", "webrtc")).toBe(1);
+    expect(err).toContain("run `ay share join <invite>`");
+    expect(leaks(err)).toEqual([]);
+  });
+
+  it("an invalid IP changes nothing", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue(memberDaemon);
+    expect(await share("edit", "--ice-public-ip", ":::", "-y")).toBe(1);
+    expect(daemon.cmdServe).not.toHaveBeenCalled();
+    expect(daemon.inspectServeDaemon).not.toHaveBeenCalled();
+  });
+
+  it("the prompt names this shell's settings that reach the daemon", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    process.env.AY_SAMPLE_SETTING = "1";
+    try {
+      expect(await share("edit", "--port", "9000")).toBe(1);
+      expect(err).toContain("AY_SAMPLE_SETTING");
+      expect(err).toMatch(/also go(es)? to the daemon, over its own/);
+    } finally {
+      delete process.env.AY_SAMPLE_SETTING;
+    }
+  });
+
+  it("members: a daemon with no AY_NAME goes by its hostname, whatever this shell says", async () => {
+    await writeRooms();
+    daemon.inspectServeDaemon.mockResolvedValue(webrtcDaemon);
+    daemon.readDaemonName.mockResolvedValue("");
+    process.env.AY_NAME = "shell-name";
+    let nameAtProbe: string | undefined = "unset";
+    room.probeWebrtcRoom.mockImplementation(async () => {
+      nameAtProbe = process.env.AY_NAME;
+      return { members: [], error: "no host", phase: "no-host", roster: true };
+    });
+    expect(await share("members")).toBe(0);
+    expect(nameAtProbe).toBeUndefined();
+  });
 });

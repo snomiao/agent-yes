@@ -4,6 +4,11 @@ import path from "node:path";
 import { hasJoinSecret, parseWebrtcLink } from "./webrtcLink.ts";
 import {
   type ShareFacts,
+  MEMBERS_VIEWERS_NOTE,
+  keepRoomRuntime,
+  otherTailscaleRoutes,
+  showFlag,
+  uninstallWhy,
   buildShareReport,
   isMemberName,
   looksLikePath,
@@ -11,6 +16,13 @@ import {
   privateFileNote,
   shellQuote,
   valueFlagProblem,
+  daemonHttpOn,
+  flagValues,
+  membersAlias,
+  planEdit,
+  planRemove,
+  stripHttp,
+  stripWebrtc,
   maskSecretText,
   defaultInvitePath,
   inviteMessage,
@@ -378,7 +390,7 @@ describe("parseShareArgs", () => {
     expect(sub("frobnicate")).toEqual({
       kind: "error",
       message:
-        "unknown subcommand in argument 1 (--show prints it) — one of ls, new <local|portless|lan|tailscale|webrtc>, invite, join, rotate",
+        "unknown subcommand in argument 1 (--show prints it) — one of ls, new <local|portless|lan|tailscale|webrtc>, invite, join, members, edit, rm, rotate",
     });
   });
 
@@ -1204,6 +1216,15 @@ describe("review hardening (#632)", () => {
       kind: "error",
       message: "--out needs a file; --show prints the link to stdout instead",
     }); // ...but not a file to write
+    for (const link of [
+      hostLink,
+      `webrtc://${ROOM}:e1.${VIEW}@s.example.com`,
+      `http://127.0.0.1:7432/#k=${TOK}`,
+    ])
+      expect(parseShareArgs(["invite", "--out", link]).sub).toEqual({
+        kind: "error",
+        message: "--out takes a file path, not a link",
+      });
     expect(parseShareArgs(["join", "x", "--port"]).sub).toEqual({
       kind: "error",
       message: "--port needs a value",
@@ -1274,5 +1295,358 @@ describe("review hardening (#632)", () => {
     );
     expect(joinLinkProblem(short, "/h/inv.json")).toMatch(/^\/h\/inv\.json holds a malformed/);
     expect(leaks(joinLinkProblem(short)!)).toEqual([]);
+  });
+});
+
+describe("parseShareArgs: edit, rm, members", () => {
+  const sub = (...rest: string[]) => parseShareArgs(rest).sub;
+
+  it("edit takes each option; empty clears; repeated --ice-public-ip adds up", () => {
+    expect(sub("edit", "--port", "9000")).toEqual({ kind: "edit", edits: { port: "9000" } });
+    expect(
+      sub("edit", "--ice-public-ip", "192.0.2.10", "--ice-public-ip", "auto,2001:db8::1"),
+    ).toEqual({ kind: "edit", edits: { icePublicIps: ["192.0.2.10", "auto", "2001:db8::1"] } });
+    expect(sub("edit", "--ice-public-ip=")).toEqual({ kind: "edit", edits: { icePublicIps: [] } });
+    expect(sub("edit", "--ice-udp-port", "47000", "--name", "beta")).toEqual({
+      kind: "edit",
+      edits: { iceUdpPort: "47000", name: "beta" },
+    });
+    expect(sub("edit", "--ice-udp-port=", "--name=")).toEqual({
+      kind: "edit",
+      edits: { iceUdpPort: "", name: "" },
+    });
+  });
+
+  it("edit refuses bad values, nothing to do, and stray words", () => {
+    const msg = (...rest: string[]) => (sub(...rest) as { message: string }).message;
+    expect(msg("edit")).toMatch(/^nothing to edit/);
+    expect(msg("edit", "--port", "0")).toMatch(/^--port needs a port number/);
+    expect(msg("edit", "--port", "x")).toMatch(/^--port needs a port number/);
+    expect(msg("edit", "--ice-public-ip", "not-an-ip")).toMatch(/^--ice-public-ip takes/);
+    expect(msg("edit", "--ice-public-ip", "999.1.1.1")).toMatch(/^--ice-public-ip takes/);
+    expect(msg("edit", "--ice-udp-port", "70000")).toMatch(/^--ice-udp-port needs/);
+    expect(msg("edit", "--name", "be\nta")).toMatch(/^--name takes letters/);
+    expect(msg("edit", "--name", "a;id|sh")).toMatch(/^--name takes letters/);
+    expect(msg("edit", "now")).toBe("unexpected argument 2 (--show prints it)");
+  });
+
+  it("rm takes one mode", () => {
+    expect(sub("rm", "lan")).toEqual({ kind: "rm", mode: "lan" });
+    expect(sub("rm")).toMatchObject({ kind: "error", message: expect.stringMatching(/^rm needs/) });
+    expect(sub("rm", TOK)).toEqual({
+      kind: "error",
+      message:
+        "unknown mode in argument 2 (--show prints it) — one of local, portless, lan, tailscale, webrtc",
+    });
+    expect(sub("rm", "lan", "x")).toEqual({
+      kind: "error",
+      message: "unexpected argument 3 (--show prints it)",
+    });
+  });
+
+  it("members: seconds for --timeout and --grace", () => {
+    expect(sub("members")).toEqual({ kind: "members", timeoutMs: 30000, graceMs: 3000 });
+    expect(sub("members", "--timeout", "5", "--grace", "0.5")).toEqual({
+      kind: "members",
+      timeoutMs: 5000,
+      graceMs: 500,
+    });
+    expect(sub("members", "--timeout", "soon")).toEqual({
+      kind: "error",
+      message: "--timeout and --grace take seconds",
+    });
+    expect(sub("members", "x")).toMatchObject({ kind: "error" });
+  });
+
+  it("flagValues collects every value in both spellings", () => {
+    expect(flagValues(["--a", "1", "--a=2", "--b", "3", "--a"], "--a")).toEqual(["1", "2"]);
+  });
+});
+
+describe("daemon args: HTTP and WebRTC", () => {
+  it("daemonHttpOn", () => {
+    expect(daemonHttpOn([], "ts")).toBe(true); // bare `ay serve`: portless HTTP
+    expect(daemonHttpOn(["--webrtc"], "ts")).toBe(false);
+    expect(daemonHttpOn(["--webrtc", "--port", "7432"], "ts")).toBe(false);
+    expect(daemonHttpOn(["--webrtc", "--port", "7432"], "rust")).toBe(true);
+    expect(daemonHttpOn(["--webrtc", "--http"], "ts")).toBe(true);
+    expect(daemonHttpOn(["--share"], "ts")).toBe(true);
+  });
+
+  it("stripHttp keeps WebRTC (and its link) and drops every HTTP flag", () => {
+    expect(
+      stripHttp(["--http", "--port", "7432", "--host", "0.0.0.0", "--webrtc", hostLink, "--join"]),
+    ).toEqual(["--webrtc", hostLink, "--join"]);
+    expect(stripHttp(["--share", viewLink, "--port=7432"])).toEqual(["--webrtc", viewLink]);
+    expect(
+      stripHttp([`--share=${viewLink}`, "--local", "--tls-cert", "c", "--tls-key", "k"]),
+    ).toEqual(["--webrtc", viewLink]);
+  });
+
+  it("stripWebrtc keeps HTTP and drops the room, --join, ICE and sighost", () => {
+    expect(
+      stripWebrtc([
+        "--http",
+        "--port",
+        "7432",
+        "--webrtc",
+        hostLink,
+        "--join",
+        "--ice-public-ip",
+        "auto",
+        "--ice-udp-port",
+        "47000",
+        "--sighost",
+        "s.example.com",
+      ]),
+    ).toEqual(["--http", "--port", "7432"]);
+    expect(stripWebrtc([`--webrtc=${hostLink}`, "--port", "7432"])).toEqual(["--port", "7432"]);
+    expect(stripWebrtc(["--share", viewLink, "--http"])).toEqual(["--http"]);
+    expect(stripWebrtc(["--webrtc=", "--join=x", "--port", "1"])).toEqual(["--port", "1"]);
+  });
+});
+
+describe("planEdit", () => {
+  const owner = ["--webrtc", "--http", "--port", "7432"];
+
+  it("needs a daemon", () => {
+    expect(planEdit(null, "ts", { port: "9000" })).toMatchObject({
+      kind: "error",
+      message: expect.stringMatching(/^no serve daemon/),
+    });
+  });
+
+  it("moves a fixed port, and says so", () => {
+    expect(planEdit(owner, "rust", { port: "9000" })).toEqual({
+      kind: "ok",
+      args: ["--webrtc", "--http", "--port", "9000"],
+      env: {},
+      portMoved: { from: 7432, to: 9000 },
+    });
+    expect(planEdit(owner, "rust", { port: "7432" })).toMatchObject({ portMoved: null });
+  });
+
+  it("refuses a port without HTTP, or behind portless", () => {
+    expect(planEdit(["--webrtc"], "ts", { port: "9000" })).toMatchObject({
+      kind: "error",
+      message: expect.stringMatching(/serves no HTTP/),
+    });
+    expect(planEdit([], "ts", { port: "9000" })).toMatchObject({
+      kind: "error",
+      message: expect.stringMatching(/portless, which picks the port/),
+    });
+  });
+
+  it("sets or clears ICE options, the forwarded env included", () => {
+    expect(
+      planEdit([...owner, "--ice-public-ip", "192.0.2.1"], "rust", {
+        icePublicIps: ["auto", "192.0.2.10"],
+        iceUdpPort: "47000",
+      }),
+    ).toEqual({
+      kind: "ok",
+      args: [...owner, "--ice-public-ip", "auto,192.0.2.10", "--ice-udp-port", "47000"],
+      env: {},
+      portMoved: null,
+    });
+    expect(
+      planEdit([...owner, "--ice-public-ip=auto", "--ice-udp-port", "1"], "rust", {
+        icePublicIps: [],
+        iceUdpPort: "",
+      }),
+    ).toEqual({
+      kind: "ok",
+      args: owner,
+      env: { AGENT_YES_ICE_PUBLIC_IPS: "", AGENT_YES_ICE_UDP_PORT: "" },
+      portMoved: null,
+    });
+  });
+
+  it("ICE options need a Rust WebRTC host", () => {
+    expect(planEdit(["--port", "7432"], "rust", { iceUdpPort: "1" })).toMatchObject({
+      kind: "error",
+      message: expect.stringMatching(/apply to a WebRTC host/),
+    });
+    expect(planEdit(owner, "ts", { icePublicIps: ["auto"] })).toMatchObject({
+      kind: "error",
+      message: expect.stringMatching(/need the Rust daemon/),
+    });
+  });
+
+  it("names (or unnames) the member through AY_NAME", () => {
+    expect(planEdit(owner, "rust", { name: "beta" })).toEqual({
+      kind: "ok",
+      args: owner,
+      env: { AY_NAME: "beta" },
+      portMoved: null,
+    });
+    expect(planEdit(owner, "rust", { name: "" })).toMatchObject({ env: { AY_NAME: "" } });
+  });
+});
+
+describe("planRemove", () => {
+  const both = ["--http", "--port", "7432", "--host", "0.0.0.0", "--webrtc", hostLink, "--join"];
+
+  it("lan drops the host binding only", () => {
+    expect(planRemove(both, "ts", "lan")).toEqual({
+      kind: "args",
+      args: ["--http", "--port", "7432", "--webrtc", hostLink, "--join"],
+      endsHttp: false,
+    });
+    expect(planRemove(["--port", "7432"], "ts", "lan")).toMatchObject({ kind: "noop" });
+  });
+
+  it("local / portless drop HTTP, or uninstall when nothing else is shared", () => {
+    expect(planRemove(both, "ts", "local")).toEqual({
+      kind: "args",
+      args: ["--webrtc", hostLink, "--join"],
+      endsHttp: true,
+    });
+    expect(planRemove(["--port", "7432"], "ts", "local")).toEqual({ kind: "uninstall" });
+    expect(planRemove(["--port", "7432"], "ts", "portless")).toMatchObject({ kind: "noop" });
+    expect(planRemove(["--webrtc", "--http"], "ts", "portless")).toEqual({
+      kind: "args",
+      args: ["--webrtc"],
+      endsHttp: true,
+    });
+    expect(planRemove([], "ts", "portless")).toEqual({ kind: "uninstall" });
+    expect(planRemove([], "ts", "local")).toMatchObject({ kind: "noop" });
+  });
+
+  it("webrtc drops the room, or uninstalls a WebRTC-only daemon", () => {
+    expect(planRemove(both, "ts", "webrtc")).toEqual({
+      kind: "args",
+      args: ["--http", "--port", "7432", "--host", "0.0.0.0"],
+      endsHttp: false,
+    });
+    expect(planRemove(["--webrtc"], "ts", "webrtc")).toEqual({ kind: "uninstall" });
+    // ayrs serves HTTP on --port next to --webrtc: that HTTP stays
+    expect(planRemove(["--webrtc", "--port", "7432"], "rust", "webrtc")).toMatchObject({
+      kind: "args",
+      args: ["--port", "7432"],
+    });
+    expect(planRemove(["--port", "7432"], "ts", "webrtc")).toMatchObject({ kind: "noop" });
+  });
+
+  it("tailscale is the route only; no daemon is a no-op", () => {
+    expect(planRemove(both, "ts", "tailscale")).toEqual({ kind: "tailscale" });
+    expect(planRemove(null, "ts", "webrtc")).toEqual({
+      kind: "noop",
+      message: "this machine is not shared over webrtc",
+    });
+  });
+
+  it("the uninstall prompt says what happens to agents and secrets, by runtime and role", () => {
+    const rust = uninstallWhy({ runtime: "rust", member: false });
+    expect(rust).toContain("that leaves nothing shared");
+    expect(rust).toContain("Agents it started keep running (they run detached from it)");
+    expect(rust).toContain("`ay share new <mode>` brings the\nsame links back");
+    const ts = uninstallWhy({ runtime: "ts", member: false });
+    expect(ts).toContain("Agents the TypeScript server started may stop with it");
+    const member = uninstallWhy({ runtime: "rust", member: true });
+    expect(member).toContain("to host in the room again, run `ay share join <invite>`");
+    expect(member).not.toContain("ay share new");
+  });
+});
+
+describe("membersAlias", () => {
+  it("prefers a saved remote for the same room, else the room id", () => {
+    const saved: [string, string][] = [
+      ["build", "http://127.0.0.1:7432"],
+      ["fleet", `webrtc://${ROOM}:e1.${VIEW}@s.agent-yes.com`],
+    ];
+    expect(membersAlias(saved, ROOM)).toBe("fleet");
+    expect(membersAlias(saved, "r111111111111")).toBe("r111111111111");
+    expect(MEMBERS_VIEWERS_NOTE).toMatch(/^member hosts only/);
+  });
+});
+
+describe("#637 review", () => {
+  const msg = (...rest: string[]) => (parseShareArgs(rest).sub as { message?: string }).message;
+
+  it("an IP must parse: `:::` and `1:2` are refused", () => {
+    expect(msg("edit", "--ice-public-ip", ":::")).toMatch(/^--ice-public-ip takes/);
+    expect(msg("edit", "--ice-public-ip", "1:2")).toMatch(/^--ice-public-ip takes/);
+    // node accepts a zone id; ayrs's IpAddr does not
+    expect(msg("edit", "--ice-public-ip", "fe80::1%en0")).toMatch(/^--ice-public-ip takes/);
+    expect(parseShareArgs(["edit", "--ice-public-ip", "2001:db8::1,::1,auto"]).sub).toEqual({
+      kind: "edit",
+      edits: { icePublicIps: ["2001:db8::1", "::1", "auto"] },
+    });
+  });
+
+  it("--show, --show=<yes>; --show=false/0/no/off is not --show", () => {
+    expect(showFlag(["--show"])).toBe(true);
+    expect(showFlag(["--show=1"])).toBe(true);
+    expect(showFlag(["--show=true"])).toBe(true);
+    for (const no of ["false", "0", "no", "OFF"]) expect(showFlag([`--show=${no}`])).toBe(false);
+    expect(showFlag(["--shower"])).toBe(false);
+    expect(parseShareArgs(["ls", "--show=0"]).opts.show).toBe(false);
+  });
+
+  it("a flag outside the subcommand that takes it is refused, not ignored", () => {
+    expect(msg("ls", "--ice-udp-port", "1")).toBe("--ice-udp-port does not apply to `ay share ls`");
+    expect(msg("new", "local", "--timeout", "5")).toBe(
+      "--timeout does not apply to `ay share new`",
+    );
+    expect(msg("members", "--port", "1")).toBe("--port does not apply to `ay share members`");
+    expect(msg("rm", "lan", "--out", "x")).toBe("--out does not apply to `ay share rm`");
+    expect(msg("join", hostLink, "--grace=1")).toBe("--grace does not apply to `ay share join`");
+    expect(parseShareArgs(["new", "local", "--port", "9000"]).sub).toEqual({
+      kind: "new",
+      mode: "local",
+    });
+    expect(parseShareArgs(["lan", "--path", "/x"]).sub).toEqual({ kind: "new", mode: "lan" });
+  });
+
+  it("--json only where there is a JSON document", () => {
+    for (const sub of [["edit", "--port", "9000"], ["rm", "lan"], ["invite"], ["join", hostLink]])
+      expect(msg(...sub, "--json")).toBe(`--json does not apply to \`ay share ${sub[0]}\``);
+    expect(msg("--json")).toBe("--json goes with `ay share ls --json`");
+    expect(parseShareArgs(["members", "--json"]).sub.kind).toBe("members");
+  });
+
+  it("--out refuses a secret-shaped path too", () => {
+    for (const out of [`e1.${VIEW}`, `inv#k=${TOK}`, `./j1.${JOIN}.json`])
+      expect(msg("invite", "--out", out)).toBe("--out takes a file path, not a link");
+  });
+
+  it("keepRoomRuntime: a file room keeps its runtime", () => {
+    expect(keepRoomRuntime(["--http", "--webrtc", "--port", "1"], "ts", "rust")).toEqual({
+      args: ["--http", "--webrtc", "--port", "1", "--no-rust"],
+    });
+    expect(keepRoomRuntime(["--webrtc"], "rust", "ts")).toMatchObject({
+      error: expect.stringMatching(/different room file/),
+    });
+    const same = ["--webrtc", "--port", "1"];
+    expect(keepRoomRuntime(same, "rust", "rust")).toEqual({ args: same });
+    // a room named on the args, or no room at all: nothing to keep
+    expect(keepRoomRuntime(["--webrtc", viewLink], "ts", "rust")).toEqual({
+      args: ["--webrtc", viewLink],
+    });
+    expect(keepRoomRuntime(["--port", "1"], "ts", "rust")).toEqual({ args: ["--port", "1"] });
+  });
+
+  it("otherTailscaleRoutes: other paths proxying to the same port", () => {
+    const status = {
+      Web: {
+        "alpha.example.ts.net:443": {
+          Handlers: {
+            "/ay": { Proxy: "http://127.0.0.1:7432" },
+            "/console/": { Proxy: "http://localhost:7432/" },
+            "/other": { Proxy: "http://127.0.0.1:8000" },
+            "/static": { Path: "/srv" }, // a file handler: no proxy
+          },
+        },
+      },
+    };
+    expect(otherTailscaleRoutes(status, "alpha.example.ts.net", "/ay", 7432)).toEqual([
+      "/console/",
+    ]);
+    expect(otherTailscaleRoutes(null, "x", "/ay", 7432)).toEqual([]);
+    // inviteMessage's platform defaults to the running one
+    expect(inviteMessage("viewer", ROOM, "/h/v.txt", false)).toBe(
+      inviteMessage("viewer", ROOM, "/h/v.txt", false, process.platform),
+    );
   });
 });

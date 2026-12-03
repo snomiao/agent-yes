@@ -39,6 +39,9 @@ describe("install: --show and the receipt's rule", () => {
       show: true,
     });
     expect(takeShowFlag(["--shower"]).show).toBe(false);
+    // any spelling leaves the args; a "no" value is not --show
+    for (const no of ["--show=0", "--show=false", "--show=no", "--show=OFF"])
+      expect(takeShowFlag(["--port", "1", no])).toEqual({ args: ["--port", "1"], show: false });
   });
 
   it("renders the receipt's secrets in full, or masked with where to find them", async () => {
@@ -183,6 +186,13 @@ describe("ay serve status", () => {
     const shown = JSON.parse(out);
     expect(shown).toMatchObject({ shareLink: viewLink, masked: false });
     expect(out).toContain(TOK); // the portless console URL carries it
+  });
+
+  it("--show=<v> counts as --show; --show=off does not", async () => {
+    expect(await status("--show=1")).toBe(0);
+    expect(out).toContain(`token:        ${TOK}`);
+    expect(await status("--show=off")).toBe(0);
+    expect(leaks(out)).toEqual([]);
   });
 
   it("--json on a terminal: in full, and masked is false", async () => {

@@ -308,6 +308,14 @@ the room for every host: from then on it requires the secret, and member hosts
 already hosting without it are rejected until they re-join with a new invite, so
 it asks `[y/N]` first (`-y` to skip). Later invites reuse the secret.
 
+`ay share members` lists the member hosts of this machine's room, probed live
+like `ay ls --hosts` (viewers are not listed: the room never tells a viewer
+about other viewers). `ay share edit --port 9000`, `--ice-public-ip auto`,
+`--ice-udp-port 47000` or `--name beta` changes the daemon's share options and
+restarts it; `ay share rm <mode>` stops sharing that way, and on the last one
+offers to uninstall the daemon (agents it started keep running, and the room,
+join secret and token stay).
+
 `ay share join` runs `AY_NAME=beta ay serve install --webrtc <link> --join --port <port>`
 (the daemon's port, else 7432) and then `ay connect <view link> fleet`, after
 showing both and asking `[y/N]`. It takes the invite file or a link; the file

@@ -55,7 +55,7 @@ import {
 } from "./subcommands.ts";
 import { answerAsk, listAsks } from "./askApi.ts";
 import { MASK, maskRemoteUrl } from "./remotes.ts";
-import { displayServeArgs, displayShareUrl } from "./shareCore.ts";
+import { displayServeArgs, displayShareUrl, showFlag } from "./shareCore.ts";
 import { importProvisionModule } from "./ws.ts";
 import { permissionBadge } from "./agentPermissions.ts";
 import { TYPING_BADGE } from "./badges.ts";
@@ -69,7 +69,13 @@ import * as serveSampler from "./serveSampler.ts";
 import { withIpcLock } from "./ipcLock.ts";
 import { removeControlCharacters } from "./removeControlCharacters.ts";
 import { parseStatusText } from "./statusText.ts";
-import { daemonEnv, ensureNodeRuntime, liveEnv, resolveOxmgrBin } from "./nodeRuntime.ts";
+import {
+  daemonEnv,
+  ensureNodeRuntime,
+  isDaemonEnvName,
+  liveEnv,
+  resolveOxmgrBin,
+} from "./nodeRuntime.ts";
 import {
   cleanupPm2Migration,
   finishPm2Migration,
@@ -1239,7 +1245,13 @@ export const MANAGER_TIMED_OUT = 124;
  */
 export async function runManagerCmd(
   cmd: string[],
-  opts: { capture?: boolean; timeoutMs?: number; stdio?: "ignore" | "inherit" | "stderr" } = {},
+  opts: {
+    capture?: boolean;
+    timeoutMs?: number;
+    stdio?: "ignore" | "inherit" | "stderr";
+    /** The child's env; liveEnv() when not given. */
+    env?: Record<string, string | undefined>;
+  } = {},
 ): Promise<{ code: number; stdout: string; timedOut: boolean }> {
   const timeoutMs = opts.timeoutMs ?? MANAGER_TIMEOUT_MS;
   let p: ReturnType<typeof Bun.spawn>;
@@ -1250,7 +1262,7 @@ export async function runManagerCmd(
       stdin: "ignore",
       stdout: out,
       stderr: opts.stdio === "inherit" || opts.stdio === "stderr" ? "inherit" : "ignore",
-      env: liveEnv(),
+      env: opts.env ?? liveEnv(),
     });
   } catch {
     return { code: 1, stdout: "", timedOut: false };
@@ -1391,6 +1403,66 @@ export function daemonRegistration(o: {
   // "" removes the name in daemonEnv, so a dropped link does not linger.
   const link = o.args.length || split.link ? { [ROOM_LINK_ENV]: split.link ?? "" } : {};
   return { logical, args: split.args, env: daemonEnv({ ...o.env, ...link }, o.priorEnv) };
+}
+
+/**
+ * The AY_NAME the installed daemon runs with (its room member name): the
+ * name, "" when the daemon has none (it goes by its hostname), or null when
+ * it can't be read. oxmgr keeps the forwarded env in its state file, pm2 in
+ * `jlist`. Read-only.
+ */
+export async function readDaemonName(): Promise<string | null> {
+  const mgr = await resolveActiveManager({ bootstrap: false });
+  if (!mgr) return null;
+  let env: Record<string, unknown> | undefined;
+  if (mgr.id === "oxmgr") {
+    try {
+      const state = JSON.parse(await readFile(oxmgrStatePath(), "utf-8")) as {
+        processes?: Array<{ name?: string; env?: Record<string, unknown> }>;
+      };
+      const proc = state.processes?.find((x) => x.name === DAEMON_NAME);
+      env = proc ? (proc.env ?? {}) : undefined;
+    } catch {
+      env = undefined;
+    }
+  } else {
+    const r = await runManagerCmd([mgr.bin, "jlist"], { capture: true });
+    env = (r.code === 0 && parsePm2Daemon(r.stdout)?.env) || undefined;
+  }
+  if (env === undefined) return null;
+  return typeof env.AY_NAME === "string" ? env.AY_NAME.trim() : "";
+}
+
+/** The room settings a member reading its room from its own env needs (never forwarded by daemonEnv). */
+const ENV_ROOM_NAMES = ["AY_ROOM_URL", "AY_ROOM", "AY_JOIN_SECRET"];
+
+/**
+ * The env for `pm2 start` when it replaces a pm2 daemon. pm2 runs the new
+ * process with the env of the `pm2 start` command, so a reconfigure from a
+ * shell without the daemon's settings (AY_NAME, AGENT_YES_ICE_*, CF_TURN_*;
+ * for a `--webrtc --join` member with no link, its AY_ROOM_URL / AY_ROOM /
+ * AY_JOIN_SECRET) would drop them. Carry the old entry's over; this shell's
+ * own values win, and "" removes a name, as daemonEnv does for oxmgr.
+ */
+export function pm2StartEnv(
+  live: Record<string, string | undefined>,
+  prior: Record<string, string>,
+  args: string[],
+): Record<string, string | undefined> {
+  const envRoom =
+    args.includes("--join") &&
+    args.some((a) => a === "--webrtc" || a === "--share") &&
+    explicitWebrtcUrl(args) === undefined;
+  const carried = (k: string) => isDaemonEnvName(k) || (envRoom && ENV_ROOM_NAMES.includes(k));
+  const out: Record<string, string | undefined> = { ...live };
+  for (const [k, v] of Object.entries(prior)) if (carried(k) && out[k] === undefined) out[k] = v;
+  for (const [k, v] of Object.entries(out)) {
+    if (v === "" && carried(k)) delete out[k];
+    // ay's names that describe one agent or one command (AGENT_YES_PID,
+    // AY_TERM_TOKEN, a join secret …), as daemonEnv leaves them out for oxmgr.
+    else if (/^(AGENT_YES|AY)_/.test(k) && !carried(k)) delete out[k];
+  }
+  return out;
 }
 
 // The daemon's serve args with its room link in place. Under oxmgr the link
@@ -1645,8 +1717,8 @@ async function readLegacyPm2Daemon(): Promise<{
  * whether it was there. It is a display flag, never a serve flag.
  */
 export function takeShowFlag(args: string[]): { args: string[]; show: boolean } {
-  const isShow = (a: string) => /^--show(=.*)?$/.test(a);
-  return { args: args.filter((a) => !isShow(a)), show: args.some(isShow) };
+  // Every spelling goes; `--show=false/0/no/off` stays off (showFlag).
+  return { args: args.filter((a) => !/^--show(=.*)?$/.test(a)), show: showFlag(args) };
 }
 
 /**
@@ -1891,6 +1963,14 @@ async function cmdServeDaemon(
       mgr.id === "oxmgr" && priorArgs !== null
         ? await readOxmgrDaemonEnv()
         : (legacyPm2?.env ?? {});
+    // pm2 keeps the env the old entry was started with; `pm2 start` below
+    // would otherwise give the new one only this shell's (see pm2StartEnv).
+    const pm2PriorEnv =
+      mgr.id === "pm2" && priorArgs !== null
+        ? await runManagerCmd([mgr.bin, "jlist"], { capture: true }).then(
+            (r) => (r.code === 0 && parsePm2Daemon(r.stdout)?.env) || {},
+          )
+        : {};
     const {
       logical: logicalArgs,
       args: effArgs,
@@ -1986,7 +2066,7 @@ async function cmdServeDaemon(
         JSON.stringify(effEnv) === JSON.stringify(daemonEnv({}, priorEnv));
       const daemonPort = argsUsePortless(effArgs) ? await portlessAppPort() : portFromArgs(effArgs);
       const runningVer = await fetchDaemonVersion(daemonPort, token);
-      if (runningVer === current && sameConfig) {
+      if (runningVer === current && sameConfig && !opts.reinstall) {
         if (migration && (legacyPm2 || pendingCleanup)) {
           if (!(await migration.verify())) {
             process.stderr.write(
@@ -2106,6 +2186,7 @@ async function cmdServeDaemon(
           ];
     const started = await runManagerCmd(startArgv, {
       stdio: opts.stdoutToStderr ? "stderr" : "inherit",
+      ...(mgr.id === "pm2" ? { env: pm2StartEnv(liveEnv(), pm2PriorEnv, effArgs) } : {}),
     });
     let code = started.code;
     if (started.timedOut) {
@@ -2242,7 +2323,7 @@ async function cmdServeStatus(args: string[]): Promise<number> {
   // Secrets follow `ay share`'s rule: in full on a terminal, masked when stdout
   // is not one (a pipe, a log, an agent's shell); --show prints them anyway.
   // The daemon args can hold a member's join secret: those only with --show.
-  const show = args.includes("--show");
+  const show = showFlag(args);
   const reveal = show || !!process.stdout.isTTY;
   const url = (u: string | null) => (u === null ? null : displayShareUrl(u, reveal));
   const mgr = await resolveActiveManager();
@@ -2472,6 +2553,12 @@ export interface ServeCmdOptions {
    * the caller's stdout is one JSON document (`ay share new --json`).
    */
   stdoutToStderr?: boolean;
+  /**
+   * Re-register and restart even when the args and forwarded env look the
+   * same (`ay share edit`): pm2 keeps no forwarded env to compare, so a
+   * changed AY_NAME alone would otherwise never reach a running daemon.
+   */
+  reinstall?: boolean;
 }
 
 export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Promise<number> {
@@ -2614,7 +2701,10 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       // daemon install is judged by the flags its daemon will run. (Judge the
       // argv as given: plan.rest has --no-rust stripped.)
       const refusal = joinRefusal(rest);
-      rest = plan.rest;
+      // A daemon install keeps --no-rust: it is what the daemon must run with
+      // (`ay share rm` pins a TypeScript daemon, and its room, this way). The
+      // daemon's own foreground run strips it here.
+      if (rest[0] !== "install") rest = plan.rest;
       if (refusal !== null) {
         process.stderr.write(`ay serve: ${refusal}: joining rooms needs the Rust daemon\n`);
         return 1;
