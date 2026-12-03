@@ -15,6 +15,10 @@ import {
   joinCommands,
   joinLinkProblem,
   joinSecretFile,
+  looksLikePath,
+  outTargetProblem,
+  type OutTarget,
+  shellQuote,
   NO_WEBRTC_ROOM,
   webrtcRole,
   inviteFromText,
@@ -113,8 +117,6 @@ async function ask(q: string, output: NodeJS.WriteStream = process.stdout): Prom
   }
 }
 
-const showCmd = (argv: string[]) => argv.map((a) => (/[\s'"$]/.test(a) ? `'${a}'` : a)).join(" ");
-
 /**
  * Print the exact commands, then ask [y/N] (default NO). `--yes` answers yes;
  * without a TTY and without --yes it's a no, and the caller prints the manual
@@ -131,7 +133,7 @@ async function confirmRun(
   // secret): show the command with its secrets masked unless --show, on a
   // terminal too — this goes to stderr, and a join secret outranks a view link.
   process.stderr.write(
-    `\n${why}\n${cmds.map((c) => `  $ ${showCmd(displayServeArgs(c, show))}\n`).join("")}`,
+    `\n${why}\n${cmds.map((c) => `  $ ${shellQuote(displayServeArgs(c, show))}\n`).join("")}`,
   );
   if (yes) {
     process.stderr.write(`(--yes: running it)\n`);
@@ -231,8 +233,9 @@ const HELP =
   `                             it) in ~/.agent-yes/share-invite-member.json. The\n` +
   `                             first one mints the room's join secret, which changes\n` +
   `                             the room for every member host, so it asks first.\n` +
-  `  Files are mode 0600 (--out FILE picks another) and stdout prints the path;\n` +
-  `  --show prints the link instead.\n` +
+  `  Files are private (mode 0600 on POSIX); --out FILE picks another, and an\n` +
+  `  existing file there is replaced only if it is an earlier invite, or with -y.\n` +
+  `  Stdout prints the path; --show prints the link instead.\n` +
   `  On the other machine:  ay share join <that file or link> [--name <name>]\n` +
   `  = AY_NAME=<name> ay serve install --webrtc <link> --join --port <the daemon's,\n` +
   `    else ${DEFAULT_SHARE_PORT}>, then ay connect <view link> ${DEFAULT_JOIN_ALIAS} (--alias renames it)\n\n` +
@@ -403,12 +406,14 @@ async function mintMemberLink(
     };
   const { args, link } = ayrsLaunch(plan.argv);
   try {
-    const p = Bun.spawn([ayrs, ...args], {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      env: { ...ayrsServeEnv(), ...(link ? { [ROOM_LINK_ENV]: link } : {}) },
-    });
+    // Not this shell's AY_JOIN_SECRET: ayrs would hand out that one (maybe
+    // another room's) instead of the room's own, and skip the first-mint gate.
+    const env: Record<string, string | undefined> = {
+      ...ayrsServeEnv(),
+      ...(link ? { [ROOM_LINK_ENV]: link } : {}),
+    };
+    delete env.AY_JOIN_SECRET;
+    const p = Bun.spawn([ayrs, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const done = Promise.all([
       new Response(p.stdout).text(),
@@ -446,13 +451,28 @@ async function cmdShareInvite(
   const { inspectServeDaemon } = await import("./serve.ts");
   const { agentYesHome } = await import("./agentYesHome.ts");
   const { parseWebrtcLink } = await import("./webrtcLink.ts");
-  const { existsSync } = await import("node:fs");
-  const { chmod, mkdir, rename, rm, writeFile } = await import("node:fs/promises");
+  const { randomBytes } = await import("node:crypto");
+  const { chmod, lstat, mkdir, readFile, rename, rm, writeFile } = await import("node:fs/promises");
   const path = await import("node:path");
   const fail = (msg: string) => (process.stderr.write(`ay share invite: ${msg}\n`), 1);
 
-  // The output's directory first: a bad --out must fail before a mint changes the room.
+  // The output first: a bad --out must fail before a mint changes the room.
   const file = path.resolve(sub.out ?? defaultInvitePath(agentYesHome(), sub.role));
+  let target: OutTarget = { kind: "missing" };
+  try {
+    const st = await lstat(file);
+    target = st.isSymbolicLink()
+      ? { kind: "symlink" }
+      : st.isDirectory()
+        ? { kind: "dir" }
+        : st.isFile()
+          ? { kind: "file", content: await readFile(file, "utf-8").catch(() => "") }
+          : { kind: "other" };
+  } catch {
+    /* nothing there yet */
+  }
+  const outProblem = outTargetProblem(file, target, yes);
+  if (outProblem) return fail(outProblem);
   try {
     await mkdir(path.dirname(file), { recursive: true });
   } catch (e) {
@@ -466,9 +486,11 @@ async function cmdShareInvite(
   let link: string | null;
   let minted = false;
   if (sub.role === "viewer") {
+    // Before the room file: a daemon without WebRTC hosts no room, whatever
+    // an earlier one left on disk.
+    if (webrtcRole(args) === null) return fail(NO_WEBRTC_ROOM);
     link = d.args !== null ? await daemonShareLink(d.args) : foreground;
     if (!link) {
-      if (webrtcRole(args) === null) return fail(NO_WEBRTC_ROOM);
       return fail(
         daemonRoomSource(args!) === "env"
           ? "this member's room is in its own env (AY_ROOM_URL), which ay cannot read — ask the room's owner for an invite"
@@ -490,12 +512,13 @@ async function cmdShareInvite(
           return fail("the room is not minted yet — `ay share new webrtc` mints it");
       }
       const room = parseWebrtcLink(src.roomLink ?? (await daemonShareLink(args)) ?? "")?.room;
-      // ayrs reuses AY_JOIN_SECRET, else its .share-join-<room> file; only
-      // without either does it mint, which changes what the room accepts. A
-      // room that can't be read counts as not minted, so the gate asks.
+      // ayrs reuses the room's .share-join-<room> file (AY_JOIN_SECRET is
+      // kept from it, see mintMemberLink); without one, it mints, which changes
+      // what the room accepts. An empty file is no secret (ayrs reads it so),
+      // and a room that can't be read counts as not minted, so the gate asks.
       const had =
-        !!process.env.AY_JOIN_SECRET?.trim() ||
-        (!!room && existsSync(joinSecretFile(agentYesHome(), room)));
+        !!room &&
+        !!(await readFile(joinSecretFile(agentYesHome(), room), "utf-8").catch(() => "")).trim();
       if (!had) {
         const cmd = [
           "ayrs",
@@ -518,13 +541,16 @@ async function cmdShareInvite(
   const body = sub.role === "member" ? memberInviteJson(link, sub.name) : link + "\n";
   // A NEW 0600 file renamed over the target, as remotes.ts does: the secret
   // never sits in an existing, wider file, and a crash leaves no half invite.
-  const tmp = `${file}.${process.pid}.tmp`;
+  // The temp name is unguessable, and only a temp THIS run created is removed.
+  const tmp = `${file}.${randomBytes(8).toString("hex")}.tmp`;
+  let created = false;
   try {
     await writeFile(tmp, body, { mode: 0o600, flag: "wx" });
+    created = true;
     await chmod(tmp, 0o600); // in case the umask narrowed the mode further
     await rename(tmp, file);
   } catch (e) {
-    await rm(tmp, { force: true }).catch(() => {});
+    if (created) await rm(tmp, { force: true }).catch(() => {});
     return fail(`cannot write ${file}: ${(e as Error).message}`);
   }
   process.stderr.write(inviteMessage(sub.role, parseWebrtcLink(link)?.room ?? null, file, minted));
@@ -542,14 +568,21 @@ async function cmdShareJoin(
 ): Promise<number> {
   const { existsSync } = await import("node:fs");
   const { readFile } = await import("node:fs/promises");
+  const { isWebrtcSpec } = await import("./webrtcLink.ts");
   const fail = (msg: string) => (process.stderr.write(`ay share join: ${msg}\n`), 1);
 
   // A file (the invite `ay share invite --member` wrote: its JSON, or a plain
-  // link) keeps the secret out of the shell history and `ps`; a link argument
-  // works too. Errors name the file, never echo what it holds.
+  // link) keeps the secret out of the shell history and this command's argv;
+  // a link argument works too. Errors name the file, never echo what it holds.
+  // (The daemon manager still keeps the link: pm2 in its process list, oxmgr
+  // in its state file.)
   let link = sub.link;
   let from: string | undefined;
   let fileName: string | undefined;
+  // Neither a file nor a link: a path that is not there, when it looks like
+  // one (it is safe to name); anything else gets the not-a-link message.
+  if (!existsSync(sub.link) && !isWebrtcSpec(sub.link) && looksLikePath(sub.link))
+    return fail(`no such file: ${sub.link}`);
   if (existsSync(sub.link)) {
     from = sub.link;
     let text: string;
@@ -598,6 +631,11 @@ async function cmdShareJoin(
   if (plan.name) process.env.AY_NAME = plan.name;
   const code = await cmdServe(["install", ...plan.install], { maskSecrets: !reveal });
   if (code !== 0) return code;
+  if ((await inspectServeDaemon()).manager === "pm2")
+    process.stderr.write(
+      `note: pm2 keeps the daemon's command line, member link included, in its process\n` +
+        `list (\`pm2 jlist\`): anyone who can run pm2 as you can read it.\n`,
+    );
   const { cmdConnect } = await import("./remotes.ts");
   return cmdConnect([plan.viewLink, plan.alias]);
 }
@@ -768,7 +806,7 @@ async function cmdShareNew(
         for (const c of cmds) {
           if ((await runInherit(c, json)) !== 0) {
             process.stderr.write(
-              `ay share: \`${showCmd(c)}\` failed. "Access denied"? allow your user once:\n` +
+              `ay share: \`${shellQuote(c)}\` failed. "Access denied"? allow your user once:\n` +
                 `  sudo tailscale set --operator=$USER\n`,
             );
             return 1;

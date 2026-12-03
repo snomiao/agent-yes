@@ -7,6 +7,7 @@ import {
   isWebrtcSpec,
   parseWebrtcLink,
   splitRoomLink,
+  toWebrtcUrl,
 } from "./webrtcLink.ts";
 
 // Pure helpers behind `ay share` (ts/shareCmd.ts, the interactive shell): which
@@ -209,6 +210,93 @@ export interface ShareOptions {
 
 const SHARE_VALUE_FLAGS = ["--port", "--path", "--out", "--name", "--alias"];
 
+const isPort = (v: string) => /^\d{1,5}$/.test(v) && Number(v) >= 1 && Number(v) <= 65535;
+
+/** Value flags that may be given more than once (their values add up). */
+const SHARE_MULTI_FLAGS: string[] = [];
+
+/**
+ * A value flag given without its value (`--port` at the end, `--out --member`,
+ * `--alias -x`) or given twice: an error, so nothing guesses which one counts.
+ * An empty value (`--name ""`, `--name=`) is a value.
+ */
+export function valueFlagProblem(rest: string[]): string | null {
+  for (const flag of SHARE_VALUE_FLAGS) {
+    let seen = 0;
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]!;
+      if (a === flag) {
+        const v = rest[i + 1];
+        if (v === undefined || (v.startsWith("-") && v !== "-")) return `${flag} needs a value`;
+        seen++;
+        i++;
+      } else if (a.startsWith(`${flag}=`)) seen++;
+    }
+    if (seen > 1 && !SHARE_MULTI_FLAGS.includes(flag)) return `${flag} given more than once`;
+  }
+  return null;
+}
+
+/** A member name: what AY_NAME carries into a room's roster and the shown commands. */
+export function isMemberName(name: string): boolean {
+  return /^[A-Za-z0-9_.@ -]{1,64}$/.test(name);
+}
+
+const MEMBER_NAME_RULE = "letters, digits, space and _.@- (at most 64)";
+
+/**
+ * argv for a human to read or paste into a POSIX shell: anything not plainly
+ * safe is single-quoted, and a leading NAME=value keeps its name bare
+ * (`AY_NAME='a b' ay …`) so it is still an assignment.
+ */
+export function shellQuote(argv: string[]): string {
+  const q = (a: string) =>
+    /^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`;
+  return argv
+    .map((a) => {
+      const env = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(a);
+      return env ? `${env[1]}=${env[2] === "" ? "" : q(env[2]!)}` : q(a);
+    })
+    .join(" ");
+}
+
+/**
+ * Whether a `join` argument that is neither a file nor a link reads as a
+ * path (a separator or a file extension), so "no such file" may name it. A
+ * bare token has neither, and is never echoed.
+ */
+export function looksLikePath(arg: string): boolean {
+  return /[/\\]/.test(arg) || /\.[A-Za-z]{2,5}$/.test(arg);
+}
+
+/** "(mode 0600)" where that is what the file has; Windows has no such mode bits. */
+export function privateFileNote(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? "(a private file)" : "(mode 0600)";
+}
+
+/** What is at the --out path, as `ay share invite` sees it before writing. */
+export type OutTarget =
+  | { kind: "missing" }
+  | { kind: "file"; content: string }
+  | { kind: "symlink" }
+  | { kind: "dir" }
+  | { kind: "other" };
+
+/**
+ * Why `ay share invite` must not write to `file`, or null. A directory or a
+ * special file is refused; an existing file is replaced only when it is an
+ * earlier invite, or with -y. Checked before anything is minted.
+ */
+export function outTargetProblem(file: string, t: OutTarget, yes: boolean): string | null {
+  if (t.kind === "dir") return `${file} is a directory`;
+  if (t.kind === "other") return `${file} is not a regular file`;
+  if (t.kind !== "file" || yes) return null;
+  const earlier = inviteFromText(t.content);
+  return earlier && isWebrtcSpec(earlier.link)
+    ? null
+    : `${file} exists and is not an \`ay share invite\` file — -y replaces it`;
+}
+
 /**
  * Whether `ay share` prints links and tokens in full. A terminal is a person
  * looking: show them, as `ay share` always has. Anything else (a pipe, an
@@ -233,6 +321,8 @@ export function parseShareArgs(
     mount: "/" + (flagValue(rest, "--path") ?? DEFAULT_TS_PATH).replace(/^\/+|\/+$/g, ""),
   };
   if (rest.includes("-h") || rest.includes("--help")) return { sub: { kind: "help" }, opts };
+  const flagProblem = valueFlagProblem(rest);
+  if (flagProblem) return { sub: { kind: "error", message: flagProblem }, opts };
   const valueIdx = new Set(
     SHARE_VALUE_FLAGS.map((f) => rest.indexOf(f))
       .filter((i) => i >= 0)
@@ -260,11 +350,13 @@ export function parseShareArgs(
     const out = flagValue(rest, "--out");
     const name = flagValue(rest, "--name");
     const role: InviteRole = rest.includes("--member") ? "member" : "viewer";
-    if (name && role === "viewer")
+    if (name !== undefined && role === "viewer")
       return {
         sub: { kind: "error", message: "--name names a member: use it with --member" },
         opts,
       };
+    if (name !== undefined && !isMemberName(name))
+      return { sub: { kind: "error", message: `--name takes ${MEMBER_NAME_RULE}` }, opts };
     return {
       sub: { kind: "invite", role, ...(out ? { out } : {}), ...(name ? { name } : {}) },
       opts,
@@ -281,15 +373,19 @@ export function parseShareArgs(
         opts,
       };
     if (extra.length) return { sub: unexpected(extra[0]!, 3), opts };
-    if (opts.port !== undefined && !/^\d+$/.test(opts.port))
+    if (opts.port !== undefined && !isPort(opts.port))
       return {
         sub: {
           kind: "error",
-          message: show ? `--port needs a number, not '${opts.port}'` : `--port needs a number`,
+          message: show
+            ? `--port needs a port number (1-65535), not '${opts.port}'`
+            : `--port needs a port number (1-65535)`,
         },
         opts,
       };
     const name = flagValue(rest, "--name");
+    if (name !== undefined && !isMemberName(name))
+      return { sub: { kind: "error", message: `--name takes ${MEMBER_NAME_RULE}` }, opts };
     return {
       sub: {
         kind: "join",
@@ -705,7 +801,7 @@ export function inviteFromText(text: string): { link: string; name?: string } | 
       // The name comes from a file: it goes into a shown command and AY_NAME,
       // so control characters make the whole invite invalid.
       if (j.memberName !== undefined && typeof j.memberName !== "string") return null;
-      if (j.memberName && /[\u0000-\u001f\u007f]/.test(j.memberName)) return null;
+      if (j.memberName && !isMemberName(j.memberName)) return null;
       const name = j.memberName || undefined;
       return { link: j.roomUrl, ...(name ? { name } : {}) };
     } catch {
@@ -800,6 +896,11 @@ export function joinLinkProblem(link: string, from?: string, show = false): stri
       `  in it. Ask the room's owner for \`ay share invite --member\`, or just watch it:\n` +
       `  ay connect '<link>' <alias>`
     );
+  // An encrypted room (e1.) and a well-formed join secret, or the daemon would
+  // be installed only to fail at its first hello.
+  const raw = toWebrtcUrl(link, { join: true })!; // isWebrtcSpec held: it parses
+  if (!/^webrtc:\/\/[^:@/]+:e1\.[0-9a-f]{64}:j1\.[0-9a-f]{64}@./i.test(raw))
+    return `${from ? `${from} holds` : "that is"} a malformed member link (want e1.<64 hex> and j1.<64 hex>)`;
   return null;
 }
 
@@ -835,17 +936,19 @@ export function inviteMessage(
   room: string | null,
   file: string,
   minted: boolean,
+  platform: NodeJS.Platform = process.platform,
 ): string {
   const of = room ? ` for room ${room}` : "";
+  const priv = privateFileNote(platform);
   if (role === "viewer")
     return (
-      `wrote the view link${of} to ${file} (mode 0600).\n` +
+      `wrote the view link${of} to ${file} ${priv}.\n` +
       `Whoever holds it can watch and steer every agent in the room. Open it in a\n` +
       `browser, or on another machine:  ay connect "$(cat ${file})" <alias>\n`
     );
   return (
     (minted ? `minted the room's join secret: from now on every member host needs it.\n` : ``) +
-    `wrote the member invite${of} to ${file} (mode 0600).\n` +
+    `wrote the member invite${of} to ${file} ${priv}.\n` +
     `It lets a machine HOST in this room, so hand it over privately. On that machine:\n` +
     `  ay share join ${file} --name <name>\n`
   );

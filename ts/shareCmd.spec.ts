@@ -15,6 +15,16 @@ const daemon = vi.hoisted(() => ({
 }));
 vi.mock("./serve.ts", () => daemon);
 const connect = vi.hoisted(() => ({ cmdConnect: vi.fn() }));
+// Pin the invite's temp-file name when a test needs to collide with it.
+const fixedTmp = vi.hoisted(() => ({ on: false }));
+vi.mock("node:crypto", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("node:crypto")>();
+  return {
+    ...orig,
+    randomBytes: ((n: number) =>
+      fixedTmp.on ? Buffer.alloc(n, 0xab) : orig.randomBytes(n)) as typeof orig.randomBytes,
+  };
+});
 vi.mock("./remotes.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./remotes.ts")>()),
   cmdConnect: connect.cmdConnect,
@@ -133,7 +143,13 @@ async function share(...rest: string[]): Promise<number> {
   return cmdShare(rest);
 }
 
+// What a developer's shell may carry, and the commands read: never from here.
+const AMBIENT = ["AY_JOIN_SECRET", "AGENT_YES_NO_RUST", "AY_WEBRTC_URL"];
+let savedAmbient: Record<string, string | undefined> = {};
+
 beforeEach(async () => {
+  savedAmbient = Object.fromEntries(AMBIENT.map((k) => [k, process.env[k]]));
+  for (const k of AMBIENT) delete process.env[k];
   home = await mkdtemp(path.join(tmpdir(), "ay-share-cmd-"));
   savedHome = process.env.AGENT_YES_HOME;
   process.env.AGENT_YES_HOME = home;
@@ -179,6 +195,9 @@ afterEach(async () => {
   } else delete (globalThis as { Bun?: BunLike }).Bun;
   if (savedName === undefined) delete process.env.AY_NAME;
   else process.env.AY_NAME = savedName;
+  for (const k of AMBIENT)
+    if (savedAmbient[k] === undefined) delete process.env[k];
+    else process.env[k] = savedAmbient[k];
   if (savedHome === undefined) delete process.env.AGENT_YES_HOME;
   else process.env.AGENT_YES_HOME = savedHome;
   await rm(home, { recursive: true, force: true });
@@ -480,11 +499,11 @@ describe("ay share invite", () => {
     expect(daemon.inspectServeDaemon).toHaveBeenCalled();
   });
 
-  it("--show prints the link; --out tightens an existing file to 0600", async () => {
+  it("--show prints the link; an earlier invite at --out is replaced at 0600", async () => {
     await writeRooms();
     daemon.inspectServeDaemon.mockResolvedValue(webrtcDaemon);
     const file = path.join(home, "v.txt");
-    await writeFile(file, "old\n", { mode: 0o644 });
+    await writeFile(file, `${viewLink}\n`, { mode: 0o644 });
     await chmod(file, 0o644);
     expect(await share("invite", "--out", file, "--show")).toBe(0);
     expect(out).toBe(viewLink + "\n");
@@ -530,7 +549,7 @@ describe("ay share invite", () => {
     expect(leaks(out + err)).toEqual([]);
   });
 
-  it("asks on a terminal, and AY_JOIN_SECRET means nothing new is minted", async () => {
+  it("asks on a terminal; a stray AY_JOIN_SECRET neither skips the gate nor reaches ayrs", async () => {
     await writeRooms();
     daemon.inspectServeDaemon.mockResolvedValue(webrtcDaemon);
     spawn.mockImplementation(() => proc(`AY_ROOM=${hostLink}\n`)); // fresh streams per run
@@ -540,15 +559,14 @@ describe("ay share invite", () => {
     expect(out).toContain("run this? [y/N]: ");
     out = "";
     err = "";
-    process.env.AY_JOIN_SECRET = "j1.synthetic";
-    try {
-      setTTY(false);
-      expect(await share("invite", "--member")).toBe(0); // no prompt, no -y needed
-      expect(err).not.toContain("has no join secret yet");
-      expect(err).not.toContain("minted");
-    } finally {
-      delete process.env.AY_JOIN_SECRET;
-    }
+    expect(spawn.mock.calls[0]![1].env.AY_JOIN_SECRET).toBeUndefined();
+    process.env.AY_JOIN_SECRET = "j1." + "ee".repeat(32); // another room's, say
+    setTTY(false);
+    expect(await share("invite", "--member")).toBe(1); // still the room's first mint
+    expect(err).toContain("has no join secret yet");
+    spawn.mockClear();
+    expect(await share("invite", "--member", "-y")).toBe(0);
+    expect(spawn.mock.calls[0]![1].env.AY_JOIN_SECRET).toBeUndefined();
   });
 
   it("--member for a room named on the args passes it in ayrs's env, not its argv", async () => {
@@ -631,7 +649,7 @@ describe("ay share join", () => {
     expect(process.env.AY_NAME).toBe("beta");
     expect(connect.cmdConnect).toHaveBeenCalledWith([viewLink, "fleet"]);
     expect(err).toContain(
-      `$ AY_NAME=beta ay serve install --webrtc https://agent-yes.com/w/#${ROOM}:*** --join --port 7432`,
+      `$ AY_NAME=beta ay serve install --webrtc 'https://agent-yes.com/w/#${ROOM}:***' --join --port 7432`,
     );
     expect(leaks(out + err)).toEqual([]);
   });
@@ -729,5 +747,117 @@ describe("ay share join", () => {
       "9000",
     ]);
     expect(err).toContain("save the room as remote 'fleet' (replacing the remote of that name)");
+  });
+});
+
+describe("review hardening (#632)", () => {
+  it("a temp-name collision leaves the other file alone", async () => {
+    await writeRooms();
+    daemon.inspectServeDaemon.mockResolvedValue(webrtcDaemon);
+    const file = path.join(home, "v.txt");
+    const theirs = `${file}.${"ab".repeat(8)}.tmp`;
+    await writeFile(theirs, "someone else's\n");
+    fixedTmp.on = true;
+    try {
+      expect(await share("invite", "--out", file)).toBe(1);
+    } finally {
+      fixedTmp.on = false;
+    }
+    expect(err).toContain("ay share invite: cannot write");
+    expect(await readFile(theirs, "utf-8")).toBe("someone else's\n");
+  });
+
+  it("--out: a directory, or someone else's file without -y, is refused before any mint", async () => {
+    await writeRooms();
+    daemon.inspectServeDaemon.mockResolvedValue(webrtcDaemon);
+    spawn.mockImplementation(() => proc(`AY_ROOM=${hostLink}\n`));
+    expect(await share("invite", "--member", "-y", "--out", home)).toBe(1);
+    expect(err).toContain(`${home} is a directory`);
+    const notes = path.join(home, "notes.txt");
+    await writeFile(notes, "my notes\n");
+    err = "";
+    expect(await share("invite", "--member", "-y", "--out", notes)).toBe(0); // -y replaces it
+    err = "";
+    await writeFile(notes, "my notes\n");
+    expect(await share("invite", "--out", notes)).toBe(1);
+    expect(err).toContain("exists and is not an `ay share invite` file — -y replaces it");
+    expect(await readFile(notes, "utf-8")).toBe("my notes\n");
+    expect(spawn).toHaveBeenCalledTimes(1); // only the -y run minted
+  });
+
+  it("no WebRTC on the daemon: no invite, even with an old room file on disk", async () => {
+    await writeRooms();
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    expect(await share("invite")).toBe(1);
+    expect(err).toContain("this machine shares no WebRTC room");
+    expect(out).toBe("");
+  });
+
+  it("an empty .share-join file is no secret: the first-mint gate still asks", async () => {
+    await writeRooms();
+    await writeFile(path.join(home, `.share-join-${ROOM}`), "  \n");
+    daemon.inspectServeDaemon.mockResolvedValue(webrtcDaemon);
+    expect(await share("invite", "--member")).toBe(1);
+    expect(err).toContain("has no join secret yet");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("join checks its input before installing anything", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue(none);
+    const bad = path.join(home, "bad.json");
+    await writeFile(
+      bad,
+      JSON.stringify({ version: 1, roomUrl: `https://agent-yes.com/w/#${ROOM}:e1.${VIEW}:j1.abc` }),
+    );
+    expect(await share("join", bad, "-y")).toBe(1);
+    expect(err).toContain(`${bad} holds a malformed member link`);
+    err = "";
+    expect(await share("join", "./missing.json", "-y")).toBe(1);
+    expect(err).toContain("no such file: ./missing.json");
+    err = "";
+    expect(await share("join", TOK, "-y")).toBe(1); // a token is not named
+    expect(err).toContain("not a room link (--show prints what was given)");
+    err = "";
+    expect(await share("join", hostLink, "--port")).toBe(1);
+    expect(err).toContain("--port needs a value");
+    err = "";
+    expect(await share("join", hostLink, "--port", "1", "--port", "2")).toBe(1);
+    expect(err).toContain("--port given more than once");
+    err = "";
+    expect(await share("join", hostLink, "--port", "0", "-y")).toBe(1);
+    expect(err).toContain("--port needs a port number (1-65535)");
+    expect(daemon.cmdServe).not.toHaveBeenCalled();
+    expect(leaks(out + err)).toEqual([]);
+  });
+
+  it("a member name with a space reaches AY_NAME, and the shown command quotes it", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue(memberDaemon);
+    expect(await share("invite", "--member", "--name", "two words")).toBe(0);
+    const file = path.join(home, "share-invite-member.json");
+    daemon.inspectServeDaemon.mockResolvedValue(none);
+    daemon.cmdServe.mockResolvedValue(0);
+    connect.cmdConnect.mockResolvedValue(0);
+    err = "";
+    expect(await share("join", file, "-y")).toBe(0);
+    expect(err).toContain(`$ AY_NAME='two words' ay serve install`);
+    expect(process.env.AY_NAME).toBe("two words");
+  });
+
+  it("ay connect failing after the install is reported as a failure", async () => {
+    daemon.inspectServeDaemon.mockResolvedValue(none);
+    daemon.cmdServe.mockResolvedValue(0);
+    connect.cmdConnect.mockResolvedValue(1);
+    expect(await share("join", hostLink, "-y")).toBe(1);
+    expect(daemon.cmdServe).toHaveBeenCalled();
+  });
+
+  it("under pm2, says that pm2 keeps the member link", async () => {
+    daemon.inspectServeDaemon
+      .mockResolvedValueOnce(none)
+      .mockResolvedValueOnce({ ...memberDaemon, manager: "pm2" });
+    daemon.cmdServe.mockResolvedValue(0);
+    connect.cmdConnect.mockResolvedValue(0);
+    expect(await share("join", hostLink, "-y")).toBe(0);
+    expect(err).toContain("note: pm2 keeps the daemon's command line, member link included");
   });
 });

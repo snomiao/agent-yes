@@ -5,6 +5,12 @@ import { hasJoinSecret, parseWebrtcLink } from "./webrtcLink.ts";
 import {
   type ShareFacts,
   buildShareReport,
+  isMemberName,
+  looksLikePath,
+  outTargetProblem,
+  privateFileNote,
+  shellQuote,
+  valueFlagProblem,
   maskSecretText,
   defaultInvitePath,
   inviteMessage,
@@ -966,12 +972,15 @@ describe("parseShareArgs: invite and join", () => {
     });
     expect(sub("join", "a", "--port", "x")).toEqual({
       kind: "error",
-      message: "--port needs a number",
+      message: "--port needs a port number (1-65535)",
     });
     expect(sub("join", "a", "--port", "x", "--show")).toEqual({
       kind: "error",
-      message: "--port needs a number, not 'x'",
+      message: "--port needs a port number (1-65535), not 'x'",
     });
+    expect((sub("join", "a", "--port", "70000") as { message: string }).message).toMatch(
+      /^--port needs a port number/,
+    );
   });
 });
 
@@ -1144,5 +1153,88 @@ describe("invite / join helpers", () => {
         `It lets a machine HOST in this room, so hand it over privately. On that machine:\n` +
         `  ay share join /h/m.txt --name <name>\n`,
     );
+  });
+});
+
+describe("review hardening (#632)", () => {
+  it("a value flag needs its value, once", () => {
+    expect(valueFlagProblem(["join", "x", "--port"])).toBe("--port needs a value");
+    expect(valueFlagProblem(["invite", "--out", "--member"])).toBe("--out needs a value");
+    expect(valueFlagProblem(["join", "x", "--alias", "-x"])).toBe("--alias needs a value");
+    expect(valueFlagProblem(["join", "x", "--port", "1", "--port=2"])).toBe(
+      "--port given more than once",
+    );
+    expect(valueFlagProblem(["join", "x", "--name", "", "--port", "1"])).toBeNull();
+    expect(valueFlagProblem(["invite", "--out", "-"])).toBeNull(); // "-" is a value
+    expect(parseShareArgs(["join", "x", "--port"]).sub).toEqual({
+      kind: "error",
+      message: "--port needs a value",
+    });
+  });
+
+  it("member names: plain characters only", () => {
+    for (const ok of ["beta", "build-01", "a.b@c_d", "two words"])
+      expect(isMemberName(ok)).toBe(true);
+    for (const bad of ["", "a;id|sh", "x".repeat(65), "tab\there", "$(id)", "é"])
+      expect(isMemberName(bad)).toBe(false);
+    expect(
+      (parseShareArgs(["invite", "--member", "--name", "a;id|sh"]).sub as any).message,
+    ).toMatch(/^--name takes letters/);
+    expect((parseShareArgs(["join", "x", "--name", "$(id)"]).sub as any).message).toMatch(
+      /^--name takes letters/,
+    );
+    expect(inviteFromText(memberInviteJson(hostLink, "a;id|sh"))).toBeNull();
+  });
+
+  it("shellQuote: anything not plainly safe is single-quoted; NAME= stays an assignment", () => {
+    expect(shellQuote(["ay", "serve", "install", "--port", "7432"])).toBe(
+      "ay serve install --port 7432",
+    );
+    expect(shellQuote(["AY_NAME=two words", "ay", `--webrtc`, `https://h/w/#${ROOM}:***`])).toBe(
+      `AY_NAME='two words' ay --webrtc 'https://h/w/#${ROOM}:***'`,
+    );
+    expect(shellQuote(["a;id|sh", "it's", "AY_X="])).toBe(`'a;id|sh' 'it'\\''s' AY_X=`);
+  });
+
+  it("a private file is described for the platform", () => {
+    expect(privateFileNote("linux")).toBe("(mode 0600)");
+    expect(privateFileNote("win32")).toBe("(a private file)");
+    expect(privateFileNote()).toBe(privateFileNote(process.platform));
+    expect(inviteMessage("viewer", ROOM, "C:\\x\\v.txt", false, "win32")).toContain(
+      "(a private file)",
+    );
+  });
+
+  it("--out: refuse a directory, a special file, or someone else's file (unless -y)", () => {
+    expect(outTargetProblem("/h/x", { kind: "missing" }, false)).toBeNull();
+    expect(outTargetProblem("/h/x", { kind: "symlink" }, false)).toBeNull();
+    expect(outTargetProblem("/h/x", { kind: "dir" }, true)).toBe("/h/x is a directory");
+    expect(outTargetProblem("/h/x", { kind: "other" }, true)).toBe("/h/x is not a regular file");
+    expect(outTargetProblem("/h/x", { kind: "file", content: "notes\n" }, false)).toMatch(
+      /exists and is not an `ay share invite` file — -y replaces it/,
+    );
+    expect(outTargetProblem("/h/x", { kind: "file", content: "notes\n" }, true)).toBeNull();
+    expect(outTargetProblem("/h/x", { kind: "file", content: viewLink }, false)).toBeNull();
+    expect(
+      outTargetProblem("/h/x", { kind: "file", content: memberInviteJson(hostLink) }, false),
+    ).toBeNull();
+  });
+
+  it("a join argument that reads as a path may be named; a token may not", () => {
+    expect(looksLikePath("./inv.json")).toBe(true);
+    expect(looksLikePath("inv.json")).toBe(true);
+    expect(looksLikePath("C:\\x\\inv")).toBe(true);
+    expect(looksLikePath(TOK)).toBe(false);
+  });
+
+  it("a member link must be encrypted, with a well-formed join secret", () => {
+    expect(joinLinkProblem(hostLink)).toBeNull();
+    const short = `https://agent-yes.com/w/#${ROOM}:e1.${VIEW}:j1.abc`;
+    expect(joinLinkProblem(short)).toMatch(/malformed member link/);
+    expect(joinLinkProblem(`https://agent-yes.com/w/#${ROOM}:${VIEW}:j1.${JOIN}`)).toMatch(
+      /malformed member link/,
+    );
+    expect(joinLinkProblem(short, "/h/inv.json")).toMatch(/^\/h\/inv\.json holds a malformed/);
+    expect(leaks(joinLinkProblem(short)!)).toEqual([]);
   });
 });

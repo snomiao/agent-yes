@@ -1446,6 +1446,7 @@ export async function inspectServeDaemon(): Promise<{
   running: boolean; // the manager reports the daemon process online
   token: string;
   consoleUrl: string | null;
+  manager: DaemonManager["id"] | null;
 }> {
   const mgr = await resolveActiveManager({ bootstrap: false });
   const args = mgr ? await readDaemonLogicalArgs(mgr) : null;
@@ -1456,7 +1457,7 @@ export async function inspectServeDaemon(): Promise<{
     Boolean(token) && args !== null && (await fetchDaemonVersion(port, token)) !== null;
   const running = args !== null && (await readDaemonRunning(mgr!));
   const consoleUrl = portless ? await resolvedPortlessConsoleUrl(token || undefined) : null;
-  return { args, port, httpUp, running, token, consoleUrl };
+  return { args, port, httpUp, running, token, consoleUrl, manager: mgr?.id ?? null };
 }
 
 /**
