@@ -354,7 +354,9 @@ describe.skipIf(process.platform === "win32")("beta release-only comparison guar
     "reports incomplete manifest content as UNKNOWN: %s",
     async (kind) => {
       const scenario = releaseScenario();
-      const value = JSON.parse(scenario.content![2].out!);
+      const original = scenario.content?.[2]?.out;
+      if (typeof original !== "string") throw new Error("Missing synthetic manifest fixture");
+      const value = JSON.parse(original);
       if (kind === "size-mismatch") value.size++;
       else {
         value.encoding = "none";
