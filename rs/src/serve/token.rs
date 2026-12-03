@@ -4,7 +4,8 @@
 //! A publisher writes and syncs a private temp file, then makes it the final
 //! name with `link`. Where that fails it creates the final name exclusively
 //! instead (`create_final`). Both are create-if-absent, so no publisher, on
-//! either path, ever replaces a token another one has published.
+//! either path, ever replaces a token another one has published. Native room
+//! join credentials reuse this policy with their own generator.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -32,11 +33,13 @@ enum PidState {
 
 /// The filesystem and process steps tests replace to force failures and
 /// interleavings.
+#[derive(Clone, Copy)]
 struct Ops<'a> {
     link: &'a dyn Fn(&Path, &Path) -> io::Result<()>,
     write: &'a dyn Fn(&mut File, &str) -> io::Result<()>,
     sync: &'a dyn Fn(&File) -> io::Result<()>,
     pid_state: &'a dyn Fn(u32) -> PidState,
+    generate: &'a dyn Fn() -> String,
 }
 
 fn real_link(from: &Path, to: &Path) -> io::Result<()> {
@@ -48,11 +51,15 @@ fn real_write(file: &mut File, token: &str) -> io::Result<()> {
 fn real_sync(file: &File) -> io::Result<()> {
     file.sync_all()
 }
+fn generate_serve_token() -> String {
+    super::e2e::random_hex(24)
+}
 const REAL: Ops<'static> = Ops {
     link: &real_link,
     write: &real_write,
     sync: &real_sync,
     pid_state: &probe_pid,
+    generate: &generate_serve_token,
 };
 
 #[cfg(unix)]
@@ -197,7 +204,7 @@ fn write_temporary(
 /// into it. Like `link` it is create-if-absent, so mixed link and fallback
 /// publishers converge on whichever created the file first.
 ///
-/// Known, accepted limit: during the write of these ~48 bytes, a reader on
+/// Known, accepted limit: during the write of this short credential, a reader on
 /// such a filesystem could see a partial token (an empty file is waited for).
 /// That is only on filesystems without hard links, and it is no worse than
 /// before atomic publication. Once the token is visible it may have been
@@ -219,7 +226,7 @@ fn create_final(path: &Path, token: &str, ops: &Ops) -> io::Result<bool> {
 /// Publish a fresh token at `path` unless a rival got there first (Ok(None)).
 fn publish(parent: &Path, path: &Path, ops: &Ops) -> io::Result<Option<String>> {
     fs::create_dir_all(parent)?;
-    let token = super::e2e::random_hex(24);
+    let token = (ops.generate)();
     let Some(temporary) = write_temporary(parent, path, &token, ops)? else {
         return Ok(None); // go around again
     };
@@ -262,6 +269,17 @@ fn sweep_stale_temporaries(parent: &Path, path: &Path, ops: &Ops) {
 
 pub fn load_or_create(path: &Path) -> io::Result<String> {
     load_or_create_with(path, WAIT, &REAL)
+}
+
+/// Reuse the existing publication policy for another private credential format.
+/// Hard links publish complete contents; the exclusive-create fallback retains
+/// the documented partial-read window on filesystems without hard links.
+pub fn load_or_create_generated(path: &Path, generate: impl Fn() -> String) -> io::Result<String> {
+    let ops = Ops {
+        generate: &generate,
+        ..REAL
+    };
+    load_or_create_with(path, WAIT, &ops)
 }
 
 fn load_or_create_with(path: &Path, wait: Duration, ops: &Ops) -> io::Result<String> {
@@ -639,6 +657,76 @@ mod tests {
         assert!(leftovers(dir.path())
             .iter()
             .all(|name| !name.ends_with(".tmp")));
+    }
+
+    #[test]
+    fn generated_join_credentials_converge_after_all_contenders_observe_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".share-join-room-synthetic");
+        let barrier = Arc::new(Barrier::new(4));
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let (path, barrier) = (path.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    load_or_create_generated(&path, || {
+                        barrier.wait(); // The factory runs only after observing no final file.
+                        super::super::e2e::mint_join_secret()
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+        let values: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        let persisted = fs::read_to_string(&path).unwrap();
+        assert!(persisted.starts_with("j1.") && persisted.len() == 67);
+        assert!(values.iter().all(|value| value == &persisted));
+        assert_private(&path);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn generated_credentials_preserve_existing_bytes_without_calling_the_factory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".share-join-room-synthetic");
+        let existing = format!("j1.{}\n", "a".repeat(64));
+        fs::write(&path, &existing).unwrap();
+        let value =
+            load_or_create_generated(&path, || panic!("Existing credential was replaced")).unwrap();
+        assert!(value == existing.trim());
+        assert!(fs::read_to_string(&path).unwrap() == existing);
+    }
+
+    #[test]
+    fn generated_credentials_are_private_before_writing_on_link_and_fallback_paths() {
+        for (base, expected_writes) in [(&REAL, 1), (&NO_HARD_LINKS, 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(".share-join-room-synthetic");
+            let writes = Cell::new(0);
+            let write = |file: &mut File, value: &str| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
+                }
+                assert_eq!(file.metadata()?.len(), 0); // Observe before any credential bytes.
+                writes.set(writes.get() + 1);
+                real_write(file, value)
+            };
+            let ops = Ops {
+                write: &write,
+                generate: &super::super::e2e::mint_join_secret,
+                ..*base
+            };
+            let value = load_or_create_with(&path, WAIT, &ops).unwrap();
+            assert!(value.starts_with("j1.") && value.len() == 67);
+            assert!(fs::read_to_string(&path).unwrap() == value);
+            assert_eq!(writes.get(), expected_writes);
+            assert_private(&path);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
     }
 
     #[test]

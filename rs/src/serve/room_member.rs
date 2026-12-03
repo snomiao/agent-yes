@@ -15,6 +15,8 @@
 //!   written by `ayrs serve join-secret` on the machine that hands the room out.
 
 use anyhow::{bail, Result};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::PathBuf;
 
 use super::e2e;
@@ -34,16 +36,31 @@ fn join_secret_path(room: &str) -> PathBuf {
     global_dir().join(format!(".share-join-{room}"))
 }
 
+/// New files are private at open, before any bytes or later permission changes.
+fn open_private(path: &std::path::Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
 fn write_private(path: &std::path::Path, text: &str) -> Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    std::fs::write(path, text)?;
+    let mut file = open_private(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
+    // Tighten existing files before replacing their contents too.
+    file.set_len(0)?;
+    file.write_all(text.as_bytes())?;
     Ok(())
 }
 
@@ -83,14 +100,17 @@ pub fn join_secret(room: &str) -> Option<String> {
 }
 
 /// The room's join secret, minted and saved when there is none yet. The room
-/// starts requiring it the next time this host says hello.
+/// starts requiring it the next time this host says hello. Concurrent publishers
+/// reuse the stored credential instead of overwriting it. Publication uses the
+/// serve-token policy, including its partial-read limit without hard links.
 pub fn join_secret_or_mint(room: &str) -> Result<String> {
     if let Some(j) = join_secret(room) {
         return Ok(j);
     }
-    let j = e2e::mint_join_secret();
-    write_private(&join_secret_path(room), &j)?;
-    Ok(j)
+    Ok(super::token::load_or_create_generated(
+        &join_secret_path(room),
+        e2e::mint_join_secret,
+    )?)
 }
 
 /// `join`: this host was asked to join someone else's room, which needs J.
@@ -117,4 +137,152 @@ pub fn for_room(room: &str, sighost: &str, join: bool, from_link: Option<&str>) 
         name: member_name(),
         host_token,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    struct Workers(Vec<Child>);
+    impl Drop for Workers {
+        fn drop(&mut self) {
+            for child in &mut self.0 {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    #[test]
+    fn credential_child() {
+        if std::env::var("AY_TEST_JOIN_CHILD").as_deref() != Ok("1") {
+            return;
+        }
+        let gate = PathBuf::from(std::env::var_os("AY_TEST_JOIN_GATE").unwrap());
+        std::fs::write(std::env::var_os("AY_TEST_JOIN_READY").unwrap(), "ready").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !gate.exists() {
+            assert!(Instant::now() < deadline, "Join worker barrier timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let value = join_secret_or_mint("room-synthetic").unwrap();
+        write_private(
+            &PathBuf::from(std::env::var_os("AY_TEST_JOIN_RECEIPT").unwrap()),
+            &value,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn processes_mint_one_join_credential_and_preserve_it_on_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let gate = dir.path().join("gate");
+        let mut workers = Workers(Vec::new());
+        for i in 0..6 {
+            workers.0.push(
+                Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "serve::room_member::tests::credential_child"])
+                    .env_remove("AY_JOIN_SECRET")
+                    .env("AGENT_YES_HOME", &home)
+                    .env("AY_TEST_JOIN_CHILD", "1")
+                    .env("AY_TEST_JOIN_GATE", &gate)
+                    .env("AY_TEST_JOIN_READY", dir.path().join(format!("ready-{i}")))
+                    .env(
+                        "AY_TEST_JOIN_RECEIPT",
+                        dir.path().join(format!("receipt-{i}")),
+                    )
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while (0..6).any(|i| !dir.path().join(format!("ready-{i}")).exists()) {
+            assert!(
+                Instant::now() < deadline,
+                "Join workers did not reach barrier"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::write(&gate, "go").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        for child in &mut workers.0 {
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success(), "Join worker failed");
+                    break;
+                }
+                assert!(Instant::now() < deadline, "Join worker timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let path = home.join(".share-join-room-synthetic");
+        let value = std::fs::read_to_string(&path).unwrap();
+        assert!(value.starts_with("j1.") && value.len() == 67);
+        for i in 0..6 {
+            assert!(
+                std::fs::read_to_string(dir.path().join(format!("receipt-{i}"))).unwrap() == value
+            );
+        }
+        // A subsequent process adopts exactly the same persisted credential.
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "serve::room_member::tests::credential_child"])
+            .env_remove("AY_JOIN_SECRET")
+            .env("AGENT_YES_HOME", &home)
+            .env("AY_TEST_JOIN_CHILD", "1")
+            .env("AY_TEST_JOIN_GATE", &gate)
+            .env("AY_TEST_JOIN_READY", dir.path().join("ready-reuse"))
+            .env("AY_TEST_JOIN_RECEIPT", dir.path().join("receipt-reuse"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(std::fs::read_to_string(dir.path().join("receipt-reuse")).unwrap() == value);
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_creation_child() {
+        if std::env::var("AY_TEST_PRIVATE_CHILD").as_deref() != Ok("1") {
+            return;
+        }
+        // This disposable child alone changes its umask, not the test runner.
+        // SAFETY: this disposable child changes only its own process umask.
+        unsafe {
+            libc::umask(0o022);
+        }
+        let path = PathBuf::from(std::env::var_os("AY_TEST_PRIVATE_PATH").unwrap());
+        let file = open_private(&path).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        // Inspect immediately after open: no writer or chmod has run yet.
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(file.metadata().unwrap().len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_private_files_are_0600_at_creation_under_umask_022() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "serve::room_member::tests::private_creation_child",
+            ])
+            .env("AY_TEST_PRIVATE_CHILD", "1")
+            .env("AY_TEST_PRIVATE_PATH", dir.path().join("private-file"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "Creation-time permissions were not private"
+        );
+    }
 }
