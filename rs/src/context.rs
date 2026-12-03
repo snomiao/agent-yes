@@ -534,6 +534,26 @@ impl AgentContext {
         idle_action: Option<&str>,
         fifo_path: Option<std::path::PathBuf>,
     ) -> Result<i32> {
+        // Start the vterm where the real cursor is, so the child's first
+        // cursor query gets a true answer (see VTermProxy::seed_cursor). Asked
+        // here: after everything the wrapper prints at startup, and before the
+        // stdin reader below exists to swallow the terminal's reply. Unix only:
+        // Windows' console API reports buffer rows, which include scrollback.
+        // shortcut: first spawn only, as a restart's old stdin reader may still be blocked in read() and race the reply; re-ask per spawn if restarts misdraw.
+        #[cfg(unix)]
+        {
+            static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !self.render_plain
+                && std::io::IsTerminal::is_terminal(&std::io::stdin())
+                && std::io::IsTerminal::is_terminal(&std::io::stdout())
+                && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                if let Ok(pos) = crossterm::cursor::position() {
+                    self.vterm.seed_cursor(pos);
+                }
+            }
+        }
+
         let writer = pty.get_writer();
 
         // Shell "typed" prompt: once the shell prompt is first ready, type the

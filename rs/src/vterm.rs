@@ -205,6 +205,16 @@ impl VTermProxy {
         self.parser.process(data);
     }
 
+    /// Start the virtual cursor where the real terminal's cursor is, as the
+    /// 0-based `(col, row)` crossterm's `cursor::position()` returns. Without
+    /// it the vterm answers the child's first `ESC[6n` with `1;1` even when
+    /// the child starts lower on the screen, and a child that positions
+    /// absolutely from that answer (ConPTY: a Windows exe launched from WSL
+    /// inherits the cursor this way) draws every row that many lines too high.
+    pub fn seed_cursor(&mut self, (col, row): (u16, u16)) {
+        self.process(format!("\x1b[{};{}H", row + 1, col + 1).as_bytes());
+    }
+
     /// Take any pending terminal query responses (DSR, DA, etc.).
     /// These bytes should be written back to the child process PTY stdin.
     pub fn take_responses(&self) -> Vec<Vec<u8>> {
@@ -369,6 +379,23 @@ mod tests {
         let responses = vt.take_responses();
         assert_eq!(responses.len(), 1);
         assert_eq!(responses[0], b"\x1b[5;10R");
+    }
+
+    #[test]
+    fn test_dsr_response_after_seed_cursor() {
+        // A child started on row 4 of the real screen asks where it is first
+        // thing; the answer must be row 4, not the empty vterm's 1;1.
+        let mut vt = VTermProxy::new(24, 80);
+        vt.seed_cursor((0, 3));
+        vt.process(b"\x1b[6n");
+        assert_eq!(vt.take_responses(), vec![b"\x1b[4;1R".to_vec()]);
+
+        // A position past the screen (stale size, odd terminal) clamps
+        // instead of panicking.
+        let mut vt = VTermProxy::new(24, 80);
+        vt.seed_cursor((200, 100));
+        vt.process(b"\x1b[6n");
+        assert_eq!(vt.take_responses(), vec![b"\x1b[24;80R".to_vec()]);
     }
 
     #[test]
