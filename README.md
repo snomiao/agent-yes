@@ -744,6 +744,13 @@ Each supported CLI has its own configuration defining:
 
 This project was inspired by: [Claude Code full auto while I sleep : r/ClaudeAI](https://www.reddit.com/r/ClaudeAI/comments/1klk6aw/claude_code_full_auto_while_i_sleep/)
 
+## Related Projects & References
+
+Third-party projects and articles on similar topics. These are not affiliated
+with or endorsed by agent-yes.
+
+- [Zhihu column article (Chinese)](https://zhuanlan.zhihu.com/p/2111127664228557601)
+
 ## Contributing
 
 Contributions from humans and coding agents are welcome. Please read
