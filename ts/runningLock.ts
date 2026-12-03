@@ -144,6 +144,9 @@ async function readLockFile(file = getLockFile()): Promise<LockFile> {
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { tasks: [] };
+    // A corrupt or malformed queue must not block every future launch: treat
+    // it as empty (the next write replaces it), matching the Rust runtime.
+    if (error instanceof SyntaxError || error instanceof TypeError) return { tasks: [] };
     throw error;
   }
 }

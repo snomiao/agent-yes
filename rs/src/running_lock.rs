@@ -51,7 +51,13 @@ impl RunningLock {
         let mut waited_secs = 0;
         loop {
             let blocker = {
-                let _guard = self.guard()?;
+                // A metadata lock still busy after acquire_lock's retry budget
+                // means a slow peer, not a fatal error: wait and retry instead
+                // of aborting the agent launch.
+                let Ok(_guard) = self.guard() else {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                };
                 let mut queue = self.read()?;
                 queue
                     .tasks
@@ -143,7 +149,16 @@ impl Drop for RunningLock {
 
 fn read_queue(path: &Path) -> Result<LockFile> {
     match fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        // A corrupt queue file must not block every future launch: treat it as
+        // empty (the next write replaces it), as both runtimes did before.
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            warn!(
+                "RunningLock: ignoring unreadable queue {}: {}",
+                path.display(),
+                e
+            );
+            LockFile::default()
+        })),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LockFile::default()),
         Err(e) => Err(e.into()),
     }
@@ -356,6 +371,14 @@ mod tests {
         fs::write(&lock.path, r#"{"tasks":[]}"#).unwrap();
         lock.acquire(None).await.unwrap();
         assert_eq!(lock.read().unwrap().tasks[0].pid, lock.pid);
+    }
+
+    #[test]
+    fn corrupt_queue_file_reads_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = test_lock(dir.path());
+        fs::write(&lock.path, "{not json").unwrap();
+        assert!(lock.read().unwrap().tasks.is_empty());
     }
 
     #[test]

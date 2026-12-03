@@ -322,6 +322,12 @@ describe("runningLock", () => {
     });
   });
 
+  it("treats a corrupt queue file as empty", async () => {
+    await mkdir(LOCK_DIR, { recursive: true });
+    await writeFile(LOCK_FILE, "{not json");
+    expect((await readSharedQueue()).tasks).toEqual([]);
+  });
+
   describe("lock file structure", () => {
     it("should have all required fields", async () => {
       await acquireLock(TEST_DIR, "Complete task");
