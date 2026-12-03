@@ -171,10 +171,22 @@ describe("PidStore", () => {
     describe("writes only on change", () => {
       const storeFile = () => path.join(TEST_DIR, ".agent-yes", "pid-records.jsonl");
       const globalFile = () => path.join(GLOBAL_TEST_DIR, "pids.jsonl");
-      const lines = async (file: string) =>
-        (await readFile(file, "utf-8").catch(() => "")).split("\n").filter((l) => l.trim()).length;
+      // The project store is awaited, but the global mirror is fire-and-forget:
+      // an earlier test's mirror write can land after beforeEach wiped the dir
+      // (seen on slow Windows CI), so count only this test's pid there.
+      let pid = 0;
+      const lines = async (file: string, onlyPid = false) =>
+        (await readFile(file, "utf-8").catch(() => "")).split("\n").filter((l) => {
+          if (!l.trim()) return false;
+          if (!onlyPid) return true;
+          try {
+            return JSON.parse(l)?.pid === pid;
+          } catch {
+            return false;
+          }
+        }).length;
       // [project store, global index] line counts: one line per append.
-      const counts = async () => [await lines(storeFile()), await lines(globalFile())];
+      const counts = async () => [await lines(storeFile()), await lines(globalFile(), true)];
       // The global mirror is fire-and-forget (behind a file lock), so poll until
       // both files reach `want`, then hold a quiet window so a stray late append
       // would still show up in the count.
@@ -186,6 +198,7 @@ describe("PidStore", () => {
       };
 
       it("appends N identical updateStatus('active') calls once, to both files", async () => {
+        pid = 4441;
         await store.registerProcess({ pid: 4441, cli: "test", args: [], cwd: "/tmp" });
         await expectCounts([1, 1]);
         for (let i = 0; i < 10; i++) await store.updateStatus(4441, "active");
@@ -193,6 +206,7 @@ describe("PidStore", () => {
       });
 
       it("appends an overlapping burst once (the per-chunk caller doesn't await)", async () => {
+        pid = 4442;
         await store.registerProcess({ pid: 4442, cli: "test", args: [], cwd: "/tmp" });
         await expectCounts([1, 1]);
         await Promise.all(Array.from({ length: 10 }, () => store.updateStatus(4442, "active")));
@@ -200,6 +214,7 @@ describe("PidStore", () => {
       });
 
       it("still writes every transition: active -> idle -> active", async () => {
+        pid = 4443;
         await store.registerProcess({ pid: 4443, cli: "test", args: [], cwd: "/tmp" });
         await expectCounts([1, 1]);
         await store.updateStatus(4443, "active");
@@ -212,6 +227,7 @@ describe("PidStore", () => {
       });
 
       it("writes an exit again when it gains a reason or code", async () => {
+        pid = 4444;
         await store.registerProcess({ pid: 4444, cli: "test", args: [], cwd: "/tmp" });
         await expectCounts([1, 1]);
         await store.updateStatus(4444, "exited");
@@ -224,6 +240,7 @@ describe("PidStore", () => {
       });
 
       it("re-registering a pid forgets its last status write", async () => {
+        pid = 4445;
         await store.registerProcess({ pid: 4445, cli: "test", args: [], cwd: "/tmp" });
         await expectCounts([1, 1]);
         await store.updateStatus(4445, "active");
