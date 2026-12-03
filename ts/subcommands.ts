@@ -1,3 +1,5 @@
+import { eventFile, readStreamSnapshot } from "./stream/state.ts";
+import { sendStream } from "./stream/send.ts";
 /**
  * `ay ls / read / cat / tail / head / send` subcommand implementations.
  *
@@ -12,6 +14,7 @@
  */
 
 import { randomBytes } from "crypto";
+import { interruptBeforeSend, interruptScreenState } from "./interruptSend.ts";
 import {
   closeSync,
   constants as fsConstants,
@@ -25,9 +28,15 @@ import {
 import { execFileSync, spawn as spawnChild } from "node:child_process";
 import { appendFile, mkdir, open, readFile, rm, stat, writeFile } from "fs/promises";
 import ms from "ms";
+import { getInstalledPackage } from "./versionChecker.ts";
 import { homedir } from "os";
 import path from "path";
-import { type GlobalPidRecord, readGlobalPids, updateGlobalPidStatus } from "./globalPidIndex.ts";
+import {
+  getGlobalPidIndexPath,
+  type GlobalPidRecord,
+  readGlobalPids,
+  updateGlobalPidStatus,
+} from "./globalPidIndex.ts";
 import { formatIdentity, localHost, localUser } from "./identity.ts";
 import { hostedRoomMember, roomAliasPlaceholder } from "./roomReplyAlias.ts";
 import { buildAgentForest, flattenForest } from "./agentTree.ts";
@@ -130,8 +139,11 @@ import { isWithin, resolveWorkDir } from "./workDir.ts";
 import {
   bodyHash,
   classifyComposer,
+  BOXED_COMPOSER_CLIS,
   composerBoxed,
   composerPromptRow,
+  ownEnvelopeNonce,
+  stripPromptGlyph,
   DUPLICATE_WINDOW_MS,
   findRecentDuplicate,
   noteRecentSend,
@@ -684,6 +696,7 @@ const SUBCOMMANDS = new Set([
   "history",
   "send",
   "send-drain",
+  "submit",
   "msgs",
   "key",
   "select",
@@ -728,8 +741,12 @@ const SUBCOMMANDS = new Set([
 // Kept one name per line so both runtimes' copies stay easy to keep in sync.
 const MANAGER_SUBCOMMANDS = new Set([
   // manage this host
+  "fleet",
   "setup",
   "ws",
+  "schedules",
+  "sched",
+  "cron",
   // prompt-word verbs
   "read",
   "share",
@@ -889,8 +906,12 @@ export function envelopeAttribution(via: SenderVia): string {
   }
 }
 
-export async function envelopeCostFor(body: string, raw: boolean): Promise<number> {
-  if (raw || isSlashCommand(body)) return 0;
+export async function envelopeCostFor(
+  body: string,
+  raw: boolean,
+  remote?: ResolvedRemote,
+): Promise<number> {
+  if (raw || isSlashCommand(body) || (remote && body === "-")) return 0;
   const sender = await senderContext();
   if (!sender.agent) return 0;
   const nonce = "00000000"; // 4 random bytes as hex — fixed width, so any value sizes alike
@@ -902,6 +923,7 @@ export async function envelopeCostFor(body: string, raw: boolean): Promise<numbe
     identity,
     replyTarget,
     via: sender.via,
+    remote: remote && (await remoteEnvelopeRoute(remote)),
   });
   return prefix.length + suffix.length;
 }
@@ -1018,7 +1040,7 @@ export function isBareManagerInvocation(argv: string[], managerCommands: boolean
  * The CLI ends with `process.exit()`, which DISCARDS bytes still sitting in the
  * pipe buffer. Writing to a file completes synchronously so this never showed
  * there, but any consumer that PIPES us silently lost everything past 64KiB.
- * Measured on `ay ls --json` with a large fleet (example-project-3 CTO, 2026-08-05):
+ * Measured on `ay ls --json` with a representative fleet (2026-08-05):
  *
  *     ay ls --json > file    118055 bytes, valid JSON
  *     ay ls --json | consumer 65536 bytes, cut mid-multibyte — will not parse
@@ -1096,6 +1118,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await cmdSend(rest);
       case "send-drain":
         return await cmdSendDrain(rest);
+      case "submit":
+        return await cmdSubmit(rest);
       case "ls-refresh":
         return await cmdLsRefresh(rest);
       case "msgs":
@@ -1118,6 +1142,18 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await (await import("./cmdKill.ts")).cmdKill(rest);
       case "note":
         return await cmdNote(rest);
+      case "fleet": {
+        const { runFleet } = await import("./fleet.ts");
+        return await runFleet(rest, {
+          remotePost,
+          envelopeCost: (msg, remote) =>
+            envelopeCostFor(msg, !remote && process.env.AGENT_YES_SEND_RAW === "1", remote),
+          remoteSend: (remote, msg) => runRemoteSend(remote, msg, "enter", false, true),
+          gracefulExit: async (cli) =>
+            GRACEFUL_EXIT_COMMANDS[cli] ?? (await cliDefaults())[cli]?.exitCommands?.[0],
+          maxBody: SEND_BODY_MAX_CHARS,
+        });
+      }
       case "ask":
       case "answer": {
         // `ay ask` needs `ay send`'s delivery path and this file's agent
@@ -1179,6 +1215,15 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
       case "ws": {
         const { cmdWs } = await import("./ws.ts");
         return cmdWs(rest);
+      }
+      case "schedules":
+      case "sched": {
+        const { cmdSchedules } = await import("./schedulesCli.ts");
+        return cmdSchedules(rest);
+      }
+      case "cron": {
+        const { cmdCron } = await import("./schedulesCli.ts");
+        return cmdCron(rest);
       }
       case "schedule": {
         const { cmdSchedule } = await import("./schedule.ts");
@@ -1304,7 +1349,11 @@ async function buildAgentContextSection(self: GlobalPidRecord): Promise<string> 
     dutyLine +
     `\n` +
     `As an agent, you can:\n` +
-    `  Spawn a sub-agent:\n` +
+    `  Parallel work: in the SAME cwd use your harness's own subagents (e.g. the Agent\n` +
+    `    tool), NOT a second \`ay\` there (two top-level agents in one checkout is strongly\n` +
+    `    not recommended). For another branch, spawn \`ay\` in a SEPARATE cwd (git worktree)\n` +
+    `    and harvest it by git (merge/PR).\n` +
+    `  Spawn a sub-agent (in its own cwd):\n` +
     `    ay <cli> -- "<prompt>"                                  auto-links as your child\n` +
     `    ay claude --model sonnet --advisor opus -- "<prompt>"   routine task\n` +
     `    ay claude --model opus --advisor fable -- "<prompt>"    complex task\n` +
@@ -1337,8 +1386,11 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
     : ``;
   // `ws` is manager-only for the same reason as `setup`.
   const wsLines = managerCommands
-    ? `  ay ws ls [--status]                 list <owner>/<repo>/tree/<branch> workspaces\n` +
-      `  ay ws new <owner>/<repo>[@branch]   clone/refresh a workspace (ay ws help for more)\n`
+    ? `  ay fleet <command>                 manage a YAML fleet (ay fleet help for commands)\n` +
+      `  ay ws ls [--status]                 list <owner>/<repo>/tree/<branch> workspaces\n` +
+      `  ay ws new <owner>/<repo>[@branch]   clone/refresh a workspace (ay ws help for more)\n` +
+      `  ay cron "<cron>" <target> <msg>     recurring reminder sent to an agent (ay cron help)\n` +
+      `  ay schedules ls|daemon              all schedules on this machine + the scheduler daemon\n`
     : ``;
   // `read` is manager-entry-only too, but for the opposite reason: it's a word
   // people open prompts with, so `cy read …` runs the agent. Unlike setup/ws the
@@ -1366,6 +1418,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `Management:\n` +
       `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
       `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
+      `  ay ls --hosts [--json]              list machines instead: local, each remote, each room\n` +
+      `                                        member — online/offline, agents, version, OS\n` +
       `  ay ps [keyword]                     per-agent CPU/RSS, rolled up over each\n` +
       `                                        agent's whole process tree, + box vitals\n` +
       `  ay tail [-f] [-n N] <keyword>       last N lines (96), -f to follow\n` +
@@ -1387,6 +1441,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay widget ls | read selection|dom   read an opted-in page widget's context (selection/DOM) (ay widget help)\n` +
       `  ay mint <target> --caps ...         mint a scoped, short-TTL capability token (embeddable in a page)\n` +
       `  ay key <keyword> <key...>           send raw keystrokes (down/up/enter/esc/…) — drives menus\n` +
+      `  ay submit <keyword>                 press Enter on text left in its input box\n` +
       `  ay select <keyword> <N>             pick option N of a needs_input selection menu\n` +
       `  ay attach <keyword>                 interactive attach (detach: Ctrl-\\)\n` +
       `  ay stop <keyword>                   graceful shutdown (/exit for claude/codex)\n` +
@@ -1423,6 +1478,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `Run an agent (naming a CLI is what launches one — bare 'ay' shows this help):\n` +
       `  ay <claude|codex|...> [options] -- [prompt]\n` +
       `  ay claude -- "fix the bug in auth.ts"\n` +
+      `  ay --stream claude "task"           use the Claude stream JSON protocol\n` +
       `  ay --detach claude -- "…"           start it in the background and return at once\n` +
       `                                        (e.g. over ssh); prints its pid + how to drive it\n` +
       `  cy [options] -- [prompt]            shortcut for 'ay claude' (bare 'cy' starts claude)\n` +
@@ -1657,6 +1713,53 @@ async function pickInteractive(matches: GlobalPidRecord[]): Promise<GlobalPidRec
   });
 }
 
+/** Edit distance (Levenshtein), small strings only. */
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0]!;
+    d[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = d[j]!;
+      d[j] = Math.min(d[j]! + 1, d[j - 1]! + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return d[b.length]!;
+}
+
+/**
+ * The live agents closest to a keyword that matched nothing, best first (at
+ * most `max`): each agent is scored by its cwd path segments and title words,
+ * so a typo ("lumne" for "lumen") or a stale name still points at the right lane.
+ */
+export function suggestAgents(
+  records: GlobalPidRecord[],
+  keyword: string,
+  max = 3,
+): GlobalPidRecord[] {
+  const kw = keyword.toLowerCase();
+  if (!kw || /^\d+$/.test(kw)) return [];
+  const scored = records
+    .filter((r) => r.status !== "exited")
+    .map((r) => {
+      const tokens = `${r.cwd ?? ""} ${(r as { title?: string }).title ?? ""}`
+        .toLowerCase()
+        .split(/[\s/\\._:@[\]-]+/)
+        .filter((t) => t.length >= 2);
+      const best = Math.min(
+        Infinity,
+        ...tokens.map((t) =>
+          t.includes(kw) ? 0 : editDistance(kw, t) / Math.max(kw.length, t.length),
+        ),
+      );
+      return { r, best };
+    })
+    .filter((x) => x.best < 0.5)
+    .sort((a, b) => a.best - b.best || b.r.started_at - a.r.started_at);
+  return scored.slice(0, max).map((x) => x.r);
+}
+
 export async function resolveOne(
   keyword: string | undefined,
   opts: CommonOpts,
@@ -1674,7 +1777,14 @@ export async function resolveOne(
           `Find the current one with \`ay ls\`; nothing was sent.`,
       );
     }
-    throw new Error(`no agent matched "${keyword}"`);
+    const near = suggestAgents(await listRecords(undefined, opts), keyword);
+    throw new Error(
+      `no agent matched "${keyword}"` +
+        (near.length
+          ? ` — closest live agents:\n` +
+            near.map((r) => `  ${r.pid}  ${r.agent_id ?? ""}  ${shortenPath(r.cwd)}`).join("\n")
+          : ""),
+    );
   }
   // Exact identity beats fuzzy. A numeric pid or a full agent_id names exactly
   // one agent; without this, that agent gets pooled with prompt-substring
@@ -2032,15 +2142,27 @@ async function runRemoteRead(
   // Static read (cat/head/tail without -f)
   const params = new URLSearchParams({ mode, n: String(n) });
   const res = await remoteGet(remote, `/api/read/${encodeURIComponent(keyword)}?${params}`);
-  if (!res.ok) {
-    process.stderr.write(`remote error ${res.status}: ${await res.text()}\n`);
-    return 1;
+  let text: string;
+  if (res.ok) {
+    text = await res.text();
+  } else {
+    const body = await res.text();
+    // An older Rust host has no /api/read/: render its raw tail snapshot here.
+    const raw = isMissingRoute(res.status, body) ? await remoteRawSnapshot(remote, keyword) : null;
+    if (raw === null) {
+      process.stderr.write(`remote error ${res.status}: ${body}\n`);
+      return 1;
+    }
+    text = await renderRawLog(new TextEncoder().encode(raw), { mode, n });
   }
-  const text = await res.text();
   process.stderr.write(`[remote ${remote.label}  ${keyword}]\n`);
   process.stdout.write(text);
   if (!text.endsWith("\n")) process.stdout.write("\n");
   return 0;
+}
+
+async function remoteEnvelopeRoute(remote: ResolvedRemote) {
+  return { senderHost: localHost(), room: await hostedRoomMember(remote.room) };
 }
 
 async function runRemoteSend(
@@ -2048,6 +2170,7 @@ async function runRemoteSend(
   msg: string,
   code: string,
   raw = false,
+  fleetDelivery = false,
 ): Promise<number> {
   const keyword = remote.keyword ?? "";
   if (!keyword) {
@@ -2087,13 +2210,25 @@ async function runRemoteSend(
       replyTarget: sender.agent.agent_id || sender.agent.pid,
       via: sender.via,
       // The receiver needs a route back to OUR host, not our label for theirs.
-      remote: { senderHost: localHost(), room: await hostedRoomMember(remote.room) },
+      remote: await remoteEnvelopeRoute(remote),
     });
     wire = prefix + msg + suffix;
   }
-  const res = await remotePost(remote, "/api/send", { keyword, msg: wire, code, from });
+  if (fleetDelivery) {
+    const error = sendPayloadCapError(msg.length, wire.length - msg.length);
+    if (error) throw new Error(error);
+  }
+  const res = await remotePost(remote, "/api/send", {
+    keyword,
+    msg: wire,
+    code,
+    from,
+    ...(fleetDelivery ? { force: true } : {}),
+  });
   if (!res.ok) {
-    process.stderr.write(`remote error ${res.status}: ${await res.text()}\n`);
+    const detail = (await res.text()).trim();
+    if (fleetDelivery) throw new Error(`/api/send returned HTTP ${res.status}: ${detail}`);
+    process.stderr.write(`remote error ${res.status}: ${detail}\n`);
     return 1;
   }
   const data = (await res.json()) as {
@@ -2102,7 +2237,8 @@ async function runRemoteSend(
     cwd?: string;
     agentId?: string;
   };
-  process.stdout.write(`sent to remote pid ${data.pid} (${remote.label}  ${keyword})\n`);
+  if (!fleetDelivery)
+    process.stdout.write(`sent to remote pid ${data.pid} (${remote.label}  ${keyword})\n`);
   // Record the sender's half of the exchange locally (the recipient's inbox is
   // recorded on the remote host by its /api/send handler). Only real bodies.
   if (msg && msg !== "-") {
@@ -2221,11 +2357,118 @@ async function runRemoteStatus(remote: ResolvedRemote): Promise<number> {
   }
   const res = await remoteGet(remote, `/api/status/${encodeURIComponent(keyword)}`);
   if (!res.ok) {
-    process.stderr.write(`remote error ${res.status}: ${await res.text()}\n`);
+    const body = await res.text();
+    if (isMissingRoute(res.status, body)) {
+      const snap = await remoteStatusFromLs(remote, keyword);
+      if (snap) {
+        process.stdout.write(JSON.stringify(snap, null, 2) + "\n");
+        return 0;
+      }
+    }
+    process.stderr.write(`remote error ${res.status}: ${body}\n`);
     return 1;
   }
   process.stdout.write(JSON.stringify(await res.json(), null, 2) + "\n");
   return 0;
+}
+
+/**
+ * True when a 404 is the server's router saying it has no such ROUTE, not a
+ * resolver saying it has no such agent ("no agent match…"). Rust `ay serve`
+ * daemons before 1.309 had no /api/status/ or /api/read/ and answered every
+ * remote `ay status|read|tail <host>:<kw>` this way, even for a live agent.
+ */
+export function isMissingRoute(status: number, body: string): boolean {
+  return status === 404 && body.trim().toLowerCase() === "not found";
+}
+
+/**
+ * `ay status` against a host without /api/status/: the same snapshot shape,
+ * derived from its /api/ls row (which every daemon serves). Null when the host
+ * lists no match, so the caller reports the original error.
+ */
+async function remoteStatusFromLs(
+  remote: ResolvedRemote,
+  keyword: string,
+): Promise<Record<string, unknown> | null> {
+  const params = new URLSearchParams({ keyword, all: "1" });
+  const res = await remoteGet(remote, `/api/ls?${params}`).catch(() => null);
+  if (!res?.ok) return null;
+  const rows = (await res.json().catch(() => null)) as any[] | null;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const r = pickRemoteRow(rows, keyword);
+  return statusSnapshotFromLsRow(r);
+}
+
+/** Same precedence as resolveOne: exact pid, then exact agent_id, then a live row. */
+export function pickRemoteRow(rows: any[], keyword: string): any {
+  if (/^\d+$/.test(keyword)) {
+    const byPid = rows.find((r) => r.pid === Number(keyword));
+    if (byPid) return byPid;
+  }
+  const kw = keyword.toLowerCase();
+  return (
+    rows.find((r) => typeof r.agent_id === "string" && r.agent_id.toLowerCase() === kw) ??
+    rows.find((r) => r.status !== "exited") ??
+    rows[0]
+  );
+}
+
+/** Map an /api/ls row to the `ay status` snapshot fields (see snapshotStatus). */
+export function statusSnapshotFromLsRow(r: any, now = Date.now()): Record<string, unknown> {
+  const state = r.status === "exited" ? "stopped" : (r.status ?? "idle");
+  return {
+    pid: r.pid,
+    cli: r.cli,
+    cwd: r.cwd,
+    workdir: r.workdir ?? r.cwd,
+    workdir_source: r.workdir_source ?? "spawn",
+    state,
+    activity: r.status_text ?? null,
+    question: r.question ?? null,
+    note: r.note ?? null,
+    log_mtime_ms: state === "stopped" ? null : (r.last_active_at ?? null),
+    started_at: r.started_at,
+    age_ms: typeof r.started_at === "number" ? now - r.started_at : null,
+    exit_code: r.exit_code ?? null,
+    exit_reason: r.exit_reason ?? null,
+    log_file: r.log_file ?? null,
+  };
+}
+
+/**
+ * The raw PTY snapshot an /api/tail?raw=1 stream opens with (the last 64KB of
+ * the log), for hosts without /api/read/. Null when the stream can't be read.
+ */
+async function remoteRawSnapshot(remote: ResolvedRemote, keyword: string): Promise<string | null> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 15_000);
+  try {
+    const res = await fetch(`${remote.url}/api/tail/${encodeURIComponent(keyword)}?raw=1`, {
+      headers: { Authorization: `Bearer ${remote.token}`, Accept: "text/event-stream" },
+      signal: ac.signal,
+    });
+    if (!res.ok || !res.body) return null;
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return null;
+      buf += dec.decode(value, { stream: true });
+      const m = /^data: (.*)$/m.exec(buf);
+      if (m && buf.indexOf("\n", m.index) >= 0) {
+        // Abandon the stream; never wait on it (see CLAUDE.md on draining readers).
+        void reader.cancel().catch(() => {});
+        return JSON.parse(m[1]!) as string;
+      }
+    }
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    ac.abort();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2633,6 +2876,54 @@ async function runAllRemotesLs(opts: {
   return failed ? 1 : 0;
 }
 
+/**
+ * `ay ls --hosts [alias|local]`: one row per machine (ts/lsHosts.ts), probed
+ * live, each remote within its budget.
+ */
+async function runLsHosts(opts: {
+  only: string | undefined;
+  json: boolean;
+  timeoutMs: number;
+  graceMs: number;
+}): Promise<number> {
+  const { collectHostRows, formatHostsJson, formatHostsTable } = await import("./lsHosts.ts");
+  const remotes = await readRemotes();
+  if (opts.only !== undefined && opts.only !== "local" && !remotes.has(opts.only)) {
+    process.stderr.write(
+      `ay ls --hosts: no saved remote "${opts.only}" ` +
+        `(saved: ${[...remotes.keys()].join(", ") || "none"}; or \`local\`)\n`,
+    );
+    return 2;
+  }
+  const rows = await collectHostRows(
+    { only: opts.only, timeoutMs: opts.timeoutMs, graceMs: opts.graceMs },
+    {
+      readRemotes: async () => remotes,
+      localAgents: async () =>
+        (
+          await listRecords(undefined, {
+            all: false,
+            active: false,
+            json: false,
+            latest: false,
+            cwdScope: null,
+          })
+        ).length,
+      localVersion: getInstalledPackage().version,
+      probeRoom: async (link, o) => (await import("./webrtcRemote.ts")).probeWebrtcRoom(link, o),
+    },
+  );
+  if (opts.json) await writeStdoutFlushed(formatHostsJson(rows));
+  else
+    process.stdout.write(
+      formatHostsTable(
+        rows,
+        process.stdout.isTTY ? ((process.stdout as any).columns ?? 120) : null,
+      ),
+    );
+  return 0;
+}
+
 // ---------------------------------------------------------------------------
 // ay ls
 // ---------------------------------------------------------------------------
@@ -2648,6 +2939,8 @@ async function runAllRemotesLs(opts: {
  */
 export async function deriveLiveStatus(r: GlobalPidRecord): Promise<"active" | "idle" | "exited"> {
   if (r.status === "exited" || !isPidAlive(r.pid)) return "exited";
+  if (r.mode === "stream")
+    return (await readStreamSnapshot(r)).state === "idle" ? "idle" : "active";
   if (!r.log_file) return "active";
   const mtime = await stat(r.log_file)
     .then((s) => s.mtimeMs)
@@ -2809,6 +3102,12 @@ export async function deriveLiveState(
 ): Promise<{ state: LiveState; question: string | null }> {
   const base = await deriveLiveStatus(r);
   if (base === "exited") return { state: "stopped", question: null };
+  if (r.mode === "stream") {
+    if (reachabilityProbeApplies(r, base) && (await confirmStdinUnreachable(r)))
+      return { state: "unreachable", question: null };
+    const { state, question } = await readStreamSnapshot(r);
+    return { state, question };
+  }
   // Alive but nothing can be delivered to it. Wins over every state below,
   // including needs_input: a question we cannot answer is not a state a caller
   // should be invited to act on, and reporting it as `idle` is what let a
@@ -3016,7 +3315,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     .option("interval", {
       type: "number",
       default: 2,
-      description: "Poll interval in seconds (--watch)",
+      description: "Fallback poll interval in seconds for --watch on Windows",
     })
     .option("latest", {
       type: "boolean",
@@ -3045,12 +3344,30 @@ async function cmdLs(rest: string[]): Promise<number> {
     .option("timeout", {
       type: "number",
       default: 30,
-      description: "Seconds to wait per remote with --waitFor",
+      description:
+        "Seconds to wait per remote with --waitFor (with --hosts: for a remote's first answer)",
+    })
+    .option("hosts", {
+      type: "boolean",
+      default: false,
+      description:
+        "List the machines instead of their agents: local, each saved remote, and each member " +
+        "of a WebRTC room (<alias>:<member>), with online/offline, agent count, version and OS. " +
+        "Probes live; a positional alias (or `local`) narrows it to that one",
+    })
+    .option("grace", {
+      type: "number",
+      default: 3,
+      description:
+        "With --hosts: once one member of a room has answered, seconds the others get " +
+        "before they are reported as no answer (offline or asleep)",
     })
     .option("help", { alias: "h", type: "boolean", default: false, description: "Show this help" })
     .example("ay ls", "local live + remotes from their last snapshot (refreshed in the background)")
     .example("ay ls --waitFor=all", "block until every machine answered (or timed out)")
     .example("ay ls --json --all-remotes", "{local, remotes:{alias:{fetchedAt, stale, records…}}}")
+    .example("ay ls --hosts", "every machine this one can see, and whether each is online")
+    .example("ay ls --hosts --json", "the same as a flat JSON array of host rows")
     .example("ay ls --local", "only this machine's agents")
     .example("ay ls --all", "include exited agents")
     .example("ay ls --json", "machine-readable output")
@@ -3067,11 +3384,21 @@ async function cmdLs(rest: string[]): Promise<number> {
     return 0;
   }
 
+  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
+  // `--hosts` lists machines, not agents. Decided before anything below dials
+  // a remote (a keyword naming one, the fleet view), so plain `ay ls` is untouched.
+  if (argv.hosts)
+    return runLsHosts({
+      only: keyword,
+      json: argv.json,
+      timeoutMs: Math.max(1, Number(argv.timeout) || 30) * 1000,
+      graceMs: Math.max(0, Number.isFinite(argv.grace) ? Number(argv.grace) : 3) * 1000,
+    });
+
   // one-shot `ay ls` only: reuse renders of logs that did not change since the last run (not --watch, which
   // polls changing logs for as long as it runs and would keep every version)
   if (!argv.watch) enableRenderDiskCache();
 
-  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   // A keyword naming a specific remote (alias or token@host:port) → just that
   // remote, regardless of the local/all-remotes default below.
   if (keyword) {
@@ -3093,11 +3420,82 @@ async function cmdLs(rest: string[]): Promise<number> {
   // its own fan-out. Output is the same `deriveLiveState` shape `ay ls --json`
   // already reports, so consumers parse one schema.
   if (argv.watch) {
-    const intervalMs = Math.max(500, (Number.isFinite(argv.interval) ? argv.interval : 2) * 1000);
-    process.stderr.write(`watching agents every ${intervalMs / 1000}s… (Ctrl-C to stop)\n`);
+    const fallbackMs = Math.max(500, (Number.isFinite(argv.interval) ? argv.interval : 2) * 1000);
+    const rescanMs = Math.max(15_000, fallbackMs * 15);
+    const tailers = new Map<
+      string,
+      { child: ReturnType<typeof spawnChild>; identity: string | null }
+    >();
+    const indexFiles = new Set([
+      getGlobalPidIndexPath(),
+      path.join(process.cwd(), ".agent-yes", "pid-records.jsonl"),
+      ...(opts.cwdScope ? [path.join(opts.cwdScope, ".agent-yes", "pid-records.jsonl")] : []),
+    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let fallback: ReturnType<typeof setInterval> | undefined;
     let prev = new Map<number, LsAgentState>();
-    const tick = async (): Promise<void> => {
+    let pending = Promise.resolve();
+    let closing = false;
+    const identityOf = async (file: string): Promise<string | null> => {
+      try {
+        const info = await stat(file);
+        return `${info.dev}:${info.ino}`;
+      } catch {
+        return null;
+      }
+    };
+    const follow = async (file: string, checkIdentity = false): Promise<void> => {
+      if (process.platform === "win32") return;
+      const existing = tailers.get(file);
+      if (existing && !checkIdentity) return;
+      const identity = await identityOf(file);
+      if (existing && (!checkIdentity || existing.identity === identity)) return;
+      if (existing) {
+        tailers.delete(file);
+        existing.child.kill("SIGTERM");
+      }
+      // macOS tail -f follows appends with kqueue. Unlike -F it does not
+      // poll for replacement; the slow rescan below detects a new inode.
+      const child = spawnChild("tail", ["-f", "-n", "0", file], {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      child.stdout?.on("data", schedule);
+      const forget = (): void => {
+        if (tailers.get(file)?.child === child) tailers.delete(file);
+      };
+      child.on("error", forget);
+      child.on("exit", forget);
+      tailers.set(file, { child, identity });
+    };
+    const queueSnapshot = (checkIdentity = false): void => {
+      pending = pending
+        .then(() => snapshot(checkIdentity))
+        .catch((error) => {
+          process.stderr.write(`ay ls --watch: ${String(error)}\n`);
+        });
+    };
+    const schedule = (): void => {
+      if (closing) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        queueSnapshot();
+      }, 75);
+    };
+    const snapshot = async (checkIdentity = false): Promise<void> => {
       const recs = await listRecords(keyword, opts);
+      const targets = new Set([
+        ...indexFiles,
+        ...recs
+          .map((record) => (record.mode === "stream" ? eventFile(record) : record.log_file))
+          .filter((file): file is string => !!file),
+      ]);
+      for (const [file, follower] of tailers) {
+        if (!targets.has(file)) {
+          tailers.delete(file);
+          follower.child.kill("SIGTERM");
+        }
+      }
+      await Promise.all([...targets].map((file) => follow(file, checkIdentity)));
       const cur: LsAgentState[] = await Promise.all(
         recs.map(async (r) => {
           const { state, question } = await deriveLiveState(r);
@@ -3108,15 +3506,28 @@ async function cmdLs(rest: string[]): Promise<number> {
       for (const e of events) process.stdout.write(JSON.stringify(e) + "\n");
       prev = next;
     };
-    await tick();
+    process.stderr.write(
+      process.platform === "win32"
+        ? `watching agents with a ${fallbackMs / 1000}s fallback poll… (Ctrl-C to stop)\n`
+        : `watching agent indexes and logs with tail -f; rescanning for replacement files every ${rescanMs / 1000}s… (Ctrl-C to stop)\n`,
+    );
+    // Start the index follower before the baseline so an agent registered
+    // during startup is either included in the baseline or triggers a follow-up.
+    for (const file of indexFiles) await follow(file);
+    await snapshot();
     await new Promise<void>((resolve) => {
-      const timer = setInterval(() => {
-        void tick();
-      }, intervalMs);
       process.on("SIGINT", () => {
-        clearInterval(timer);
+        closing = true;
+        if (timer) clearTimeout(timer);
+        if (fallback) clearInterval(fallback);
+        for (const follower of tailers.values()) follower.child.kill("SIGTERM");
         resolve();
       });
+      if (process.platform === "win32") {
+        fallback = setInterval(schedule, fallbackMs);
+      } else {
+        fallback = setInterval(() => queueSnapshot(true), rescanMs);
+      }
     });
     return 0;
   }
@@ -3159,7 +3570,11 @@ async function cmdLs(rest: string[]): Promise<number> {
     // an orchestrator parses) reports the same status the human table does. The
     // original `status` field is preserved for backward compatibility.
     const enriched = await Promise.all(
-      records.map(async (r) => ({ ...r, ...(await deriveLiveState(r)) })),
+      records.map(async (r) => ({
+        ...r,
+        ...(await deriveLiveState(r)),
+        ...(r.mode === "stream" ? { cost_usd: (await readStreamSnapshot(r)).costUsd ?? null } : {}),
+      })),
     );
     await writeStdoutFlushed(JSON.stringify(enriched, null, 2) + "\n");
     return 0;
@@ -3187,14 +3602,26 @@ async function cmdLs(rest: string[]): Promise<number> {
   const ageOf = (r: GlobalPidRecord) => humanizeAge(now - (lastActive.get(r.pid) ?? r.started_at));
 
   const rawCwds = records.map((r) => cwdLabel(r));
+  const costs = new Map(
+    await Promise.all(
+      records.map(
+        async (r) =>
+          [r.pid, r.mode === "stream" ? (await readStreamSnapshot(r)).costUsd : undefined] as const,
+      ),
+    ),
+  );
+  const costOf = (r: GlobalPidRecord) =>
+    costs.get(r.pid) === undefined ? "-" : `$${costs.get(r.pid)!.toFixed(4)}`;
   const widths = {
+    cost: Math.max(4, ...records.map((r) => costOf(r).length)),
     pid: Math.max(3, ...records.map((r) => String(r.pid).length)),
     cli: Math.max(3, ...records.map((r) => r.cli.length)),
     status: Math.max(6, ...records.map((r) => r.status.length)),
     age: Math.max(3, ...records.map((r) => ageOf(r).length)),
     cwd: Math.max(3, ...rawCwds.map((c) => c.length)),
   };
-  const fixedWidth = widths.pid + widths.cli + widths.status + widths.age + widths.cwd + 5 * 2; // 5 separators of "  "
+  const fixedWidth =
+    widths.pid + widths.cli + widths.status + widths.age + widths.cwd + widths.cost + 6 * 2; // 6 separators of "  "
   const promptBudget = Math.max(20, termWidth - fixedWidth - 1);
 
   // Reorder into the agent>subagent forest: a nested `ay` launched from inside
@@ -3258,6 +3685,7 @@ async function cmdLs(rest: string[]): Promise<number> {
         cli: r.cli,
         status: displayStatus,
         age: ageOf(r),
+        cost: costOf(r),
         cwd: cwdLabel(r),
         label,
         hasNote,
@@ -3272,6 +3700,7 @@ async function cmdLs(rest: string[]): Promise<number> {
       "CLI".padEnd(widths.cli),
       "STATUS".padEnd(widths.status),
       "AGE".padEnd(widths.age),
+      "COST".padEnd(widths.cost),
       "CWD".padEnd(widths.cwd),
       "NOTE/PROMPT",
     ].join("  ") + "\n";
@@ -3284,6 +3713,7 @@ async function cmdLs(rest: string[]): Promise<number> {
         r.cli.padEnd(widths.cli),
         r.status.padEnd(widths.status),
         r.age.padEnd(widths.age),
+        r.cost.padEnd(widths.cost),
         r.cwd.padEnd(widths.cwd),
         r.label,
       ].join("  ") + "\n",
@@ -3574,7 +4004,12 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
 
   if (follow) {
     // Follow mode ignores pagination: print the initial context, then stream deltas.
-    const rendered = await renderRawLog(buf, { mode, n, cols: size?.cols, rows: size?.rows });
+    const rendered =
+      record.mode === "stream"
+        ? n
+          ? Buffer.from(buf).toString("utf8").trimEnd().split("\n").slice(-n).join("\n")
+          : Buffer.from(buf).toString("utf8")
+        : await renderRawLog(buf, { mode, n, cols: size?.cols, rows: size?.rows });
     process.stderr.write(header + "\n");
     // `--until -q` is a predicate, not a reader: no context window, no stream —
     // only the matching line, so a caller can capture it without filtering.
@@ -3606,6 +4041,23 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
     // Seed the follow from the log's REAL byte frontier (`stats.size`), not
     // `buf.length` — `buf` may be a capped tail window, so its length is not the
     // file offset. `buf` still seeds the terminal render (identical final state).
+    if (record.mode === "stream")
+      return followTranscriptLocal(
+        logPath,
+        stats.size,
+        tally
+          ? {
+              tally,
+              failTally,
+              pattern: until as string,
+              failPattern: failOn,
+              quiet: Boolean(argv.quiet),
+              timeoutMs: untilTimeoutMs,
+              matchBacklog: Boolean(argv["match-backlog"]),
+              pid: record.pid,
+            }
+          : undefined,
+      );
     return plain
       ? followPlainLocal(
           logPath,
@@ -3633,7 +4085,10 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
 
   // Static read: render the full log once, then window into the rendered lines
   // so line numbers (and the pagination cursor in the footer) are exact.
-  const allLines = await renderRawLogLines(buf, { cols: size?.cols, rows: size?.rows });
+  const allLines =
+    record.mode === "stream"
+      ? Buffer.from(buf).toString("utf8").trimEnd().split("\n")
+      : await renderRawLogLines(buf, { cols: size?.cols, rows: size?.rows });
   const total = allLines.length;
   const win = resolveReadWindow({
     total,
@@ -3778,6 +4233,69 @@ async function watchAppend(
     void pump();
   });
   return offset;
+}
+
+/** Follow the already-readable stream transcript without terminal wrapping. */
+async function followTranscriptLocal(
+  logPath: string,
+  startOffset: number,
+  until?: FollowUntil,
+): Promise<number> {
+  const { StringDecoder } = await import("node:string_decoder");
+  const decoder = new StringDecoder("utf8");
+  const ac = new AbortController();
+  const judge = until ? makeJudge(until.tally, until.failTally) : null;
+  let pending = "";
+  let outcome: UntilOutcome = "stopped";
+  const feed = (chunk: Uint8Array) => {
+    const text = decoder.write(Buffer.from(chunk));
+    if (!until?.quiet) process.stdout.write(text);
+    pending += text;
+    let end: number;
+    while ((end = pending.indexOf("\n")) !== -1) {
+      const line = pending.slice(0, end);
+      pending = pending.slice(end + 1);
+      if (judge && !judge.settled && judge.test(line)) {
+        outcome = judge.outcome ?? "match";
+        ac.abort();
+      }
+    }
+  };
+  process.stderr.write(
+    until ? untilBanner(until) : "following transcript... (Ctrl-C / SIGTERM to stop)\n",
+  );
+  const timer =
+    until?.timeoutMs != null
+      ? setTimeout(() => {
+          outcome = "timeout";
+          ac.abort();
+        }, until.timeoutMs)
+      : undefined;
+  const liveness = until
+    ? setInterval(() => {
+        if (!isPidAlive(until.pid)) {
+          outcome = "exited";
+          ac.abort();
+        }
+      }, 250)
+    : undefined;
+  try {
+    const offset = await watchAppend(logPath, startOffset, feed, () => {}, ac.signal);
+    // Catch output written just before process exit but after the last watch notification.
+    const remaining = await readFile(logPath).catch(() => Buffer.alloc(0));
+    if (remaining.length > offset) feed(remaining.subarray(offset));
+    if (pending && judge && !judge.settled && judge.test(pending))
+      outcome = judge.outcome ?? "match";
+    return until
+      ? reportUntil(outcome, judge?.matched ?? null, until.quiet, until.failPattern, {
+          hits: until.tally.hits,
+          needed: until.tally.needed,
+        })
+      : 0;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (liveness) clearInterval(liveness);
+  }
 }
 
 /**
@@ -4494,6 +5012,21 @@ function isTaskCounts(v: unknown): v is TaskCounts {
 // Shared CLI defaults (ready/working/needsInput patterns), loaded once per
 // process from default.config.yaml. Type-only import of AgentCliConfig keeps the
 // heavy ts/index.ts module out of the `ay ls`/`ay status` startup path.
+/** Interactive shells agent-yes can host (`ay bash …`) — not AI agents. */
+const NON_AGENT_CLIS = new Set(["bash", "sh", "zsh", "fish", "cmd", "powershell", "pwsh"]);
+
+/**
+ * Whether `ay send` may type a prompt into a target running `cli`. Shells are
+ * never agents; any other CLI must be a known agent from the shared defaults.
+ * An empty map (defaults failed to load — already warned on stderr) falls back
+ * to the shell check alone rather than refusing every send.
+ */
+export function isAgentSendTarget(cli: string, known: Record<string, unknown>): boolean {
+  if (NON_AGENT_CLIS.has(cli)) return false;
+  if (Object.keys(known).length === 0) return true;
+  return Object.hasOwn(known, cli);
+}
+
 let _cliDefaults: Promise<Record<string, AgentCliConfig>> | null = null;
 export function cliDefaults(): Promise<Record<string, AgentCliConfig>> {
   return (_cliDefaults ??= loadSharedCliDefaults().catch((err) => {
@@ -4679,7 +5212,7 @@ function dropComposerTerm(logPath: string) {
 
 /**
  * The bottom 40 rows of a log as the composer check sees them: rendered from
- * the 32 KB tail and, for Claude, from further back until its composer box is
+ * the 32 KB tail and, for Claude and agy, from further back until its composer box is
  * on screen (see COMPOSER_WINDOWS). Keeps per-cell attributes. Null for an
  * empty log; throws when the log cannot be read or rendered.
  */
@@ -4691,7 +5224,7 @@ async function renderComposerRows(
   const logPath = record.log_file;
   const geom = (await readAgentPtysize(record)) ?? undefined;
   const key = `${geom?.cols}x${geom?.rows}:${record.cli}:${windows.join()}`;
-  const claude = record.cli === "claude";
+  const ruled = BOXED_COMPOSER_CLIS.has(record.cli);
   try {
     const { size } = await stat(logPath);
     if (size === 0) return null;
@@ -4710,7 +5243,14 @@ async function renderComposerRows(
       }
       rows = rowsFromXterm(ct.term as never, 40, fromContent);
       next = ct.whole ? windows.length : ct.window + 1;
-      if (!claude || composerBoxed(rows.map((r) => r.text))) next = windows.length;
+      if (
+        composerBoxed(
+          rows.map((r) => r.text),
+          record.cli,
+          ruled,
+        )
+      )
+        next = windows.length;
     }
     for (let w = next; w < windows.length; w++) {
       const from = Math.max(0, size - windows[w]!);
@@ -4734,7 +5274,15 @@ async function renderComposerRows(
       if (composerTerms.size > COMPOSER_TERMS_MAX)
         dropComposerTerm(composerTerms.keys().next().value!); // oldest first
       rows = rowsFromXterm(term as never, 40, fromContent);
-      if (!claude || from === 0 || composerBoxed(rows.map((r) => r.text))) break;
+      if (
+        from === 0 ||
+        composerBoxed(
+          rows.map((r) => r.text),
+          record.cli,
+          ruled,
+        )
+      )
+        break;
     }
     return rows ?? [];
   } catch (e) {
@@ -4755,14 +5303,29 @@ export async function readComposerState(
 ): Promise<ComposerState> {
   const logPath = record.log_file;
   if (!logPath) return { kind: "unknown", reason: "no log file recorded" };
-  const claude = record.cli === "claude";
+  const ruled = BOXED_COMPOSER_CLIS.has(record.cli);
   try {
     const rows = await renderComposerRows({ ...record, log_file: logPath }, windows);
     if (!rows) return { kind: "unknown", reason: "log unreadable or empty" };
-    const state = classifyComposer(rows);
+    const state = classifyComposer(rows, record.cli);
+    const own =
+      state.kind === "draft"
+        ? ownEnvelopeNonce(
+            rows.map((r) => r.text),
+            record.cli,
+          )
+        : null;
+    if (state.kind === "draft" && own) return { ...state, own };
     // No window showed the box, so a "draft" was read under some other prompt
     // row, possibly an old turn: say so instead of reporting it as a draft.
-    if (claude && state.kind === "draft" && !composerBoxed(rows.map((r) => r.text)))
+    if (
+      state.kind === "draft" &&
+      !composerBoxed(
+        rows.map((r) => r.text),
+        record.cli,
+        ruled,
+      )
+    )
       return { kind: "hidden", reason: "its input box is not on screen" };
     return state;
   } catch (e) {
@@ -4771,6 +5334,66 @@ export async function readComposerState(
       reason: `log unreadable or render failed: ${(e as Error)?.message ?? e}`,
     };
   }
+}
+
+/** Waits between re-reads of a draft before it counts as abandoned (~15 s in all). */
+export const DRAFT_STABLE_WAITS_MS = [1000, 2000, 4000, 8000];
+
+/** The bottom of the screen as plain text, to tell "unchanged" from "changed". */
+async function composerFingerprint(record: GlobalPidRecord): Promise<string | null> {
+  if (!record.log_file) return null;
+  try {
+    const rows = await renderComposerRows({ ...record, log_file: record.log_file });
+    return rows
+      ? rows
+          .slice(-8)
+          .map((r) => r.text)
+          .join("\n")
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The target's input box holds text and has not changed for DRAFT_STABLE_WAITS_MS
+ * (1, 2, 4, 8 s): nobody is typing, so submit it with Enter and report true once
+ * the box reads empty again. Only a draft: a menu or yes/no prompt is a question
+ * agent-yes deliberately does not answer. Any change, or a box that never clears,
+ * returns false and the caller parks the message as before. An `ay send`
+ * envelope whose Enter was swallowed (ownEnvelopeNonce) is submitted at once; a
+ * "hidden" box (a draft taller than the box check allows) after twice the wait,
+ * unless the screen shows a menu or dialog.
+ */
+export async function submitStableDraft(
+  record: GlobalPidRecord,
+  waits: number[] = DRAFT_STABLE_WAITS_MS,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<boolean> {
+  const state = await readComposerState(record);
+  if (state.kind !== "draft" && state.kind !== "hidden") return false;
+  // A draft too tall for the box to read as on screen is "hidden": give it twice
+  // the wait (~30 s by default), and never press Enter on a menu or dialog.
+  if (state.kind === "hidden") {
+    if (!record.log_file || (await extractNeedsInput(record.log_file, record.cli))) return false;
+  }
+  const base = await composerFingerprint(record);
+  if (base === null) return false;
+  const total = waits.reduce((a, b) => a + b, 0);
+  // ay's own envelope left whole in the box lost its Enter: nobody is editing it.
+  const plan =
+    state.kind === "draft" && state.own ? [] : state.kind === "hidden" ? [...waits, total] : waits;
+  for (const ms of plan) {
+    await sleep(ms);
+    if ((await composerFingerprint(record)) !== base) return false;
+  }
+  if (!record.fifo_file) return false;
+  await withIpcLock(record.pid, () => writeToIpc(record.fifo_file!, "\r"));
+  for (let i = 0; i < 5; i++) {
+    await sleep(500);
+    if ((await readComposerState(record)).kind === "empty") return true;
+  }
+  return false;
 }
 
 /** Bytes `[from, to)` of a log file. */
@@ -5176,6 +5799,7 @@ type SubmissionState = "submitted" | "queued" | "not-submitted";
 export function inspectSubmission(
   screen: string[],
   identity: string,
+  cli?: string,
 ): {
   submission: SubmissionState;
   retry: boolean;
@@ -5207,7 +5831,7 @@ export function inspectSubmission(
   // The same boundary the draft check uses: a quoted `› line` inside our own
   // unsent message must not be taken for the prompt (that would count the
   // message's nonce as transcript evidence — codex review).
-  const prompt = composerPromptRow(screen);
+  const prompt = composerPromptRow(screen, cli);
   if (prompt < 0) {
     // No composer on screen: a plain shell (cmd, bash, an ssh session) has no
     // `❯` row to inspect. It echoes the submitted line after its prompt and
@@ -5240,7 +5864,7 @@ export function inspectSubmission(
   // suggestion containing that character. Match whole rendered message lines.
   let transcriptMatches = wrapped ? occurrences(transcript) : 0;
   if (!wrapped) {
-    const lines = transcriptLines.map((line) => compact(line.replace(/^\s*[❯›]\s*/u, "")));
+    const lines = transcriptLines.map((line) => compact(stripPromptGlyph(line, cli)));
     for (let start = 0; start < lines.length; start++) {
       let candidate = "";
       for (let end = start; end < lines.length && candidate.length < needle.length; end++) {
@@ -5252,7 +5876,7 @@ export function inspectSubmission(
       }
     }
   }
-  const input: string[] = [screen[prompt]!.replace(/^\s*[❯›]\s*/u, "")];
+  const input: string[] = [stripPromptGlyph(screen[prompt]!, cli)];
   for (const line of screen.slice(prompt + 1)) {
     // A rule or the Claude/Codex footer chrome (incl. the model/cwd status row).
     if (isComposerChrome(line)) break;
@@ -5285,8 +5909,8 @@ export function inspectSubmission(
   return { ...unknown, composerVisible: true };
 }
 
-export function submissionState(screen: string[], identity = ""): SubmissionState {
-  return inspectSubmission(screen, identity).submission;
+export function submissionState(screen: string[], identity = "", cli?: string): SubmissionState {
+  return inspectSubmission(screen, identity, cli).submission;
 }
 
 /** A collapsed paste is not delivery evidence; it can only authorize a retry. */
@@ -5373,7 +5997,7 @@ export async function submitAndConfirm(
   const geometry = (await readAgentPtysize(record)) ?? undefined;
   const cfg = (await cliDefaults())[record.cli];
   let screen = await renderSendScreen(target, geometry);
-  const before = inspectSubmission(screen, identity);
+  const before = inspectSubmission(screen, identity, record.cli);
   const baseline = before.transcriptMatches;
   // Delivered = a NEW copy in the transcript, or — what a count in a rolling
   // 40-line window cannot show for a repeated raw message like "continue" —
@@ -5393,14 +6017,17 @@ export async function submitAndConfirm(
     };
   };
   const ownPaste = ownedCollapsedPaste(record.cli, beforePaste, screen);
+  // Immediate-send shortcuts may cancel work. A requested shortcut is sent
+  // once; only native Enter is safe to retry against an owned composer.
   const canRetry = (evidence: ReturnType<typeof inspectSubmission>, current: string[]) =>
-    evidence.retry || (ownPaste !== null && collapsedPasteToken(current) === ownPaste);
+    trailing === "\r" &&
+    (evidence.retry || (ownPaste !== null && collapsedPasteToken(current) === ownPaste));
   for (let attempt = 0; attempt <= SEND_SUBMIT_MAX_RETRIES; attempt++) {
     if (attempt) {
       await new Promise((r) => setTimeout(r, Math.min(400, 150 * 1.618 ** (attempt - 1))));
       // Recheck after the delay: the target could have accepted the earlier Enter.
       screen = await renderSendScreen(target, geometry);
-      const settled = inspectSubmission(screen, identity);
+      const settled = inspectSubmission(screen, identity, record.cli);
       if (delivered(settled)) return outcome(settled, screen);
       if (
         !canRetry(settled, screen) ||
@@ -5412,7 +6039,7 @@ export async function submitAndConfirm(
     await writeToIpc(fifoPath, trailing);
     await waitForLogQuiet(logFile, SEND_CONFIRM_QUIET_MS, SEND_CONFIRM_MAX_MS);
     screen = await renderSendScreen(target, geometry);
-    const evidence = inspectSubmission(screen, identity);
+    const evidence = inspectSubmission(screen, identity, record.cli);
     if (delivered(evidence)) return outcome(evidence, screen);
     if (!canRetry(evidence, screen)) break;
   }
@@ -5477,6 +6104,43 @@ async function deliverBody(
     screen: [],
     submission: canConfirm ? "not-submitted" : "unchecked",
   };
+}
+
+/** Called under the same input lock as the subsequent paste and submit. */
+export async function interruptSendTarget(
+  record: GlobalPidRecord,
+  fifoPath: string,
+): Promise<string> {
+  const cfg = (await cliDefaults())[record.cli] ?? {};
+  const result = await interruptBeforeSend(record.cli, {
+    readState: async () => {
+      if (!record.log_file) return "unknown";
+      const screen = await renderSendScreen({ ...record, log_file: record.log_file });
+      return interruptScreenState(record.cli, screen, cfg);
+    },
+    write: (code) => writeToIpc(fifoPath, code),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  });
+  const notice =
+    result === "permission"
+      ? "ay send: --interrupt skipped: target is at a permission/confirmation prompt; sending as usual"
+      : result === "unknown" || result === "unsupported"
+        ? `ay send: --interrupt skipped: ${result === "unknown" ? "could not verify the target's screen" : `unsupported CLI ${record.cli}`}; sending as usual`
+        : `ay send: ${result === "interrupted" ? "current turn interrupted; idle prompt confirmed" : "target is already idle"}`;
+  process.stderr.write(notice + "\n");
+  return notice;
+}
+
+async function interruptPermissionPrompt(record: GlobalPidRecord): Promise<boolean> {
+  if (!record.log_file) return false;
+  const cfg = (await cliDefaults())[record.cli] ?? {};
+  return (
+    interruptScreenState(
+      record.cli,
+      await renderSendScreen({ ...record, log_file: record.log_file }),
+      cfg,
+    ) === "permission"
+  );
 }
 
 // Drainer pacing: poll the parked target with a φ backoff from 500 ms up to 5 s,
@@ -5622,6 +6286,9 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
       }
       const record = (await readGlobalPids()).find((r) => r.pid === pid);
       let result: Awaited<ReturnType<typeof deliverBody>> | null = null;
+      // A draft nobody touches (unchanged at 1/2/4/8 s) is submitted for its
+      // owner here too, so a message parked behind it is not stuck forever.
+      if (record && !msg.interrupt && !(await isUserTyping(pid))) await submitStableDraft(record);
       if (record && !(await isUserTyping(pid))) {
         await withIpcLock(pid, async () => {
           // Re-check under the lock, right before the write.
@@ -5630,6 +6297,10 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           // screen or one without a composer (a menu) waits for the next poll.
           const composer = await readComposerState(record);
           if (composer.kind !== "empty") return;
+          if (msg.interrupt) {
+            await interruptSendTarget(record, msg.fifoPath);
+            if ((await readComposerState(record)).kind !== "empty") return;
+          }
           if (!(await claimPending(pid, name))) return;
           result = await deliverBody(
             record,
@@ -5637,7 +6308,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
             msg.fullBody,
             msg.trailing,
             msg.identity,
-            msg.trailing === "\r" && Boolean(record.log_file),
+            isSubmitCode(msg.trailing) && Boolean(record.log_file),
           );
         });
       }
@@ -5665,6 +6336,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
 
 async function cmdSend(rest: string[]): Promise<number> {
   const y = yargs(rest)
+    .help(false)
     // Disable yargs' `--no-<flag>` negation: without this, `--no-wait` is parsed
     // as negating a phantom `wait` option (argv.wait=false) instead of setting our
     // explicitly-defined `no-wait`/`noWait` flag — so `--no-wait` silently did
@@ -5673,6 +6345,9 @@ async function cmdSend(rest: string[]): Promise<number> {
     .parserConfiguration({ "boolean-negation": false })
     .usage(
       "Usage: ay send <keyword> <msg|-> [options]\n\n" +
+        "Busy targets receive input without waiting for idle using native Enter input.\n" +
+        "Explicit --code=alt-m requests immediate send and may interrupt work.\n" +
+        "Existing drafts are protected and may defer delivery.\n\n" +
         "Exit: 0 sent, 3 target unreachable (nothing sent; ay ls shows it as\n" +
         "'unreachable' — ay restart <pid> revives it), 4 QUEUED (accepted, not yet\n" +
         "submitted: either the CLI queued it, or its input box held someone's draft and\n" +
@@ -5685,8 +6360,17 @@ async function cmdSend(rest: string[]): Promise<number> {
     .option("code", {
       type: "string",
       default: "enter",
-      description: "Trailing control code (enter|esc|ctrl-c|ctrl-y|tab|none)",
+      description:
+        "Trailing control code (enter|alt-m|esc|ctrl-c|ctrl-y|tab|none); alt-m may interrupt work",
     })
+    .option("interrupt", {
+      alias: "i",
+      type: "boolean",
+      default: false,
+      description:
+        "Stop a local target's current turn, wait for idle, then deliver; never cancel a permission/confirmation prompt",
+    })
+    .option("help", { alias: "h", type: "boolean", description: "Show send options" })
     .option("all", { type: "boolean", default: false, description: "Include exited agents" })
     .option("latest", { type: "boolean", default: false, description: "Use most recent match" })
     .option("cwd", { type: "string", description: "Restrict to agents under this dir" })
@@ -5703,6 +6387,12 @@ async function cmdSend(rest: string[]): Promise<number> {
       description:
         "Fire-and-forget: skip the paste-settle wait and submit confirmation, don't retry a swallowed Enter (also: AGENT_YES_SEND_NO_WAIT=1)",
     })
+    .option("raw-keys", {
+      type: "boolean",
+      default: false,
+      description:
+        "Allow sending to a target that is not an AI agent (a bare shell such as bash/cmd/powershell, or an unknown CLI): the text is typed into it as keystrokes",
+    })
     .option("raw", {
       type: "boolean",
       default: false,
@@ -5710,7 +6400,6 @@ async function cmdSend(rest: string[]): Promise<number> {
       description:
         "Send the body verbatim: omit the <ay-msg …> attribution wrapper that agent senders add by default (also: AGENT_YES_SEND_RAW=1)",
     })
-    .help(false)
     .version(false)
     // An UNKNOWN flag must be an error, never a silent reinterpretation of the
     // message. yargs otherwise swallows `--body-file /tmp/x` as an ad-hoc option
@@ -5724,6 +6413,10 @@ async function cmdSend(rest: string[]): Promise<number> {
     .exitProcess(false);
 
   const argv = await y.parseAsync();
+  if (argv.help) {
+    process.stdout.write((await y.getHelp()) + "\n");
+    return 0;
+  }
   const opts: CommonOpts = {
     all: argv.all,
     active: false,
@@ -5735,7 +6428,9 @@ async function cmdSend(rest: string[]): Promise<number> {
   const rawMessage = argv._.slice(1).map(String).join(" ");
 
   if (!keyword)
-    throw new Error("usage: ay send <keyword> <msg|-> [--code=enter|esc|ctrl-c|ctrl-y|tab|none]");
+    throw new Error(
+      "usage: ay send <keyword> <msg|-> [--code=enter|alt-m|esc|ctrl-c|ctrl-y|tab|none]",
+    );
 
   // Second line of defence, independent of how the message went missing: never
   // deliver nothing. Sending an empty body is never what anyone meant, and its
@@ -5753,6 +6448,10 @@ async function cmdSend(rest: string[]): Promise<number> {
     const remote = await resolveRemoteSpec(keyword);
     // --raw / AGENT_YES_SEND_RAW means "deliver verbatim"; it has to be honoured
     // on this path too, now that the remote path wraps at all.
+    if (remote && argv.interrupt)
+      throw new Error(
+        "ay send: --interrupt requires a local target; run ay send --interrupt on the target host",
+      );
     if (remote)
       return runRemoteSend(
         remote,
@@ -5770,10 +6469,22 @@ async function cmdSend(rest: string[]): Promise<number> {
   // unintended session in another tree (resolveOne returns a lone fuzzy match
   // with no prompt). Echo exactly where it resolved to stderr BEFORE injecting,
   // so the sender can catch a wrong target instead of only finding out when the
-  // reply never comes. Numeric identity sends stay quiet.
-  if (!/^\d+$/.test(keyword)) {
-    process.stderr.write(
-      `ay send → pid ${record.pid} ${record.cli} @ ${shortenPath(record.cwd)}\n`,
+  // reply never comes.
+  //
+  // Always printed now, numeric pids included: a pid is an exact identity but
+  // says nothing about WHAT it is, and the CLI is the one fact that tells a
+  // sender it is about to type into a shell or a TUI rather than an agent.
+  process.stderr.write(`ay send → pid ${record.pid} ${record.cli} @ ${shortenPath(record.cwd)}\n`);
+
+  // Non-agent guard: `ay send` TYPES the body into the target. An agent reads
+  // that as a prompt; a bare shell or any other TUI running under agent-yes
+  // reads it as keystrokes — each letter can be a hotkey (a menu toggle, a
+  // confirm, a live/dry-run switch). Refuse unless the caller says so.
+  if (!argv["raw-keys"] && !isAgentSendTarget(record.cli, await cliDefaults())) {
+    throw new Error(
+      `ay send: refusing — pid ${record.pid} runs ${record.cli}, which is not an AI agent, so the message ` +
+        `would be typed into it as raw keystrokes (each letter can trigger a hotkey). ` +
+        `If you really mean to type into it, pass --raw-keys.`,
     );
   }
 
@@ -5793,7 +6504,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   // `-` is the exception: resolving it means reading stdin, and a send that
   // cannot land must not first consume the caller's piped body. That form keeps
   // the reachability gate first and pays its cap check afterwards.
-  if (rawMessage !== "-") {
+  if (rawMessage !== "-" && record.mode !== "stream") {
     const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
     const err = sendPayloadCapError(rawMessage.length, await envelopeCostFor(rawMessage, rawFlag));
     if (err) throw new Error(err);
@@ -5803,6 +6514,11 @@ async function cmdSend(rest: string[]): Promise<number> {
   // Both shapes of "there is nobody to deliver to" exit with the same
   // distinguishable status, before we read stdin or take the input lock — a
   // send that cannot land should not first consume the caller's piped body.
+  if (!fifoPath && record.mode === "stream") {
+    throw new Error(
+      "ay send: this native stream invocation has no replay-confirmed input; relaunch with --input-format stream-json --replay-user-messages",
+    );
+  }
   if (!fifoPath) {
     process.stderr.write(
       `ay send: pid ${record.pid}: no fifo_file recorded — this agent didn't register a stdin FIFO (an older agent, or one not started with --stdpush), so there is no channel to deliver on. If it is still running, restarting it (ay restart ${record.pid}) registers one; if the row is stale, ay stop ${record.pid} retires it.\n`,
@@ -5848,7 +6564,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   // send guards run. The AUTHORITATIVE check is on the transmitted payload,
   // below, once the envelope's length is known — see sendPayloadCapError.
   {
-    const err = sendPayloadCapError(body.length, 0);
+    const err = record.mode === "stream" ? null : sendPayloadCapError(body.length, 0);
     if (err) throw new Error(err);
   }
 
@@ -5861,7 +6577,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   // literal `/exit` command, so `ay send <pid> exit` lands as plain text and the
   // model just replies "Exiting…" while the process keeps running. Route an exact
   // exit request to a real graceful shutdown instead, recording who asked.
-  if (isExitRequest(body)) {
+  if (record.mode !== "stream" && isExitRequest(body)) {
     const reason = sender.agent
       ? `requested by ${sender.agent.cli} #${sender.agent.pid} @ ${shortenPath(sender.agent.cwd)}`
       : `requested via 'ay send ${keyword} exit'`;
@@ -5896,7 +6612,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   let prefix = "";
   let suffix = "";
   let nonce: string | undefined;
-  if (sender.agent && !isSlashCommand(body) && !raw) {
+  if (record.mode !== "stream" && sender.agent && !isSlashCommand(body) && !raw) {
     nonce = randomBytes(4).toString("hex");
     // The standardized identity (<user>@<host>:<path>:<branch>#<pid>) names the
     // sender in one token: the branch usually carries the lane name for free
@@ -5927,6 +6643,46 @@ async function cmdSend(rest: string[]): Promise<number> {
     }
   }
 
+  if (record.mode === "stream") {
+    if (codeName !== "enter")
+      throw new Error("ay send: --code is not supported for stream sessions; use --interrupt");
+    if (argv.noWait || process.env.AGENT_YES_SEND_NO_WAIT === "1")
+      throw new Error("ay send: stream sessions require a replay receipt; omit --no-wait");
+    const receipt = await sendStream(record, body, {
+      interrupt: Boolean(argv.interrupt),
+      write: (payload) =>
+        withIpcLock(
+          record.pid,
+          () => writeToIpc(fifoPath, payload),
+          (reason) => {
+            throw new Error(`ay send: cannot lock stream input (${reason}); nothing sent`);
+          },
+        ),
+    });
+    await recordMessage({
+      at: Date.now(),
+      nonce,
+      origin: sender.agent ? undefined : "shell",
+      from_via: sender.via,
+      sender_observed: observedSender(),
+      from: sender.agent
+        ? {
+            pid: sender.agent.pid,
+            cli: sender.agent.cli,
+            cwd: sender.agent.cwd,
+            agent_id: sender.agent.agent_id,
+          }
+        : null,
+      to: { pid: record.pid, cli: record.cli, cwd: record.cwd, agent_id: record.agent_id },
+      body,
+      confirmed: true,
+      submission: "submitted",
+      wrapped: Boolean(nonce),
+    });
+    process.stdout.write(`sent to pid ${record.pid} (${record.cli}); replay receipt ${receipt}\n`);
+    return 0;
+  }
+
   // Deliver as ONE paste when the target CLI supports it, instead of a burst it
   // has to segment by arrival timing — which silently eats the head of a long
   // body. See ts/bracketedPaste.ts for the measurement and why no length or
@@ -5946,6 +6702,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   }
   const fullBody = framePaste ? frameAsPaste(prefix + body + suffix) : prefix + body + suffix;
   const noWait = Boolean(argv.noWait) || process.env.AGENT_YES_SEND_NO_WAIT === "1";
+  let interrupt = argv.interrupt;
 
   // Back off while the user is typing at the target's terminal — injecting our
   // body mid-line fuses into their text and submits a mangled line. Only for a
@@ -5964,12 +6721,12 @@ async function cmdSend(rest: string[]): Promise<number> {
       );
     }
   }
-  // Submit-confirm only applies to an actual submit (Enter/CR) with a body and a
+  // Submit-confirm only applies to an actual submit (Enter/CR or explicit Alt+M) with a body and a
   // log to watch — other trailing codes (esc/ctrl-c/tab/none) don't have a "did
   // it land" signal in the same sense, and retrying e.g. ctrl-c could
   // double-interrupt. Checked against the resolved byte, not the code NAME, so
-  // every alias that resolves to Enter (--code=enter or --code=cr) is covered.
-  const canConfirm = trailing === "\r" && Boolean(fullBody) && !noWait;
+  // every submit alias is covered. Alt+M is never automatically retried.
+  const canConfirm = isSubmitCode(trailing) && Boolean(fullBody) && !noWait;
   const identity = nonce ? `<ay-msg ${nonce}` : body;
   let confirmed = !canConfirm;
   const receipt: { submission: "submitted" | "queued" | "not-submitted" | "unchecked" } = {
@@ -5999,6 +6756,17 @@ async function cmdSend(rest: string[]): Promise<number> {
     code: trailing === "\r" ? undefined : codeName,
     wrapped: Boolean(nonce),
   };
+  // A draft nobody is touching (unchanged at 1, 2, 4, 8 s) is submitted for its
+  // owner, so it does not hold this message until someone clears the box.
+  if (
+    fullBody &&
+    !interrupt &&
+    !noWait &&
+    !parkReason &&
+    (await listPending(record.pid)).length === 0
+  ) {
+    await submitStableDraft(record);
+  }
   // The body and its Enter are ONE transaction: every gap between them (the
   // paste-settle wait, the submit-confirm retries) is a window where another
   // writer's bytes would land mid-message. See ts/ipcLock.ts.
@@ -6018,6 +6786,26 @@ async function cmdSend(rest: string[]): Promise<number> {
         if (dedupeKey) {
           duplicateOf = await findRecentDuplicate(record.pid, dedupeKey, body);
           if (duplicateOf) return;
+        }
+        const park = async () => {
+          if (dedupeKey) await noteRecentSend(record.pid, dedupeKey, body, "queued");
+          await enqueuePending({
+            queuedAt: Date.now(),
+            pid: record.pid,
+            fifoPath,
+            fullBody,
+            trailing,
+            interrupt,
+            identity,
+            record: mailBase,
+          });
+          parked = true;
+        };
+        if (interrupt && (await interruptPermissionPrompt(record))) {
+          process.stderr.write(
+            "ay send: --interrupt skipped: target is at a permission/confirmation prompt; sending as usual\n",
+          );
+          interrupt = false;
         }
         if (fullBody) {
           // A prompt hides the input box, so the composer check below would park
@@ -6041,19 +6829,19 @@ async function cmdSend(rest: string[]): Promise<number> {
                 `warning: ay send could not see pid ${record.pid}'s input box (${composer.reason}) — sending without the draft check.\n`,
               );
           }
-          if (dedupeKey)
-            await noteRecentSend(record.pid, dedupeKey, body, parkReason ? "queued" : "sent");
           if (parkReason) {
-            await enqueuePending({
-              queuedAt: Date.now(),
-              pid: record.pid,
-              fifoPath,
-              fullBody,
-              trailing,
-              identity,
-              record: mailBase,
-            });
-            parked = true;
+            await park();
+            return;
+          }
+        }
+        if (interrupt) {
+          await interruptSendTarget(record, fifoPath);
+          // Cancellation can restore a prior draft. Recheck before pasting so
+          // stopping the turn never submits or overwrites that restored input.
+          const composer = await readComposerState(record);
+          if (composer.kind === "draft" || composer.kind === "hidden") {
+            parkReason = "input box was occupied after cancelling the current turn";
+            await park();
             return;
           }
         }
@@ -6062,6 +6850,7 @@ async function cmdSend(rest: string[]): Promise<number> {
           screen: lastScreen,
           submission: receipt.submission,
         } = await deliverBody(record, fifoPath, fullBody, trailing, identity, canConfirm));
+        if (dedupeKey) await noteRecentSend(record.pid, dedupeKey, body, "sent");
       },
       (why) =>
         process.stderr.write(
@@ -6379,6 +7168,78 @@ async function recordKeyEvent(
   });
 }
 
+/**
+ * `ay submit <keyword>`: press Enter on whatever sits in the target's input box —
+ * typically an `ay send` whose Enter was swallowed, holding every later message
+ * in the queue. Does nothing to an empty box or a screen without one (a menu is
+ * answered with `ay key`/`ay select`, not Enter).
+ */
+async function cmdSubmit(rest: string[]): Promise<number> {
+  const y = yargs(rest)
+    .usage(
+      "Usage: ay submit <keyword> [options]\n\n" +
+        "Press Enter on the text left in a live agent's input box, e.g. an `ay send`\n" +
+        "whose Enter was swallowed and that is now holding later messages in the\n" +
+        "queue. Leaves an empty box and any menu or dialog alone.",
+    )
+    .option("all", { type: "boolean", default: false, description: "Include exited agents" })
+    .option("latest", { type: "boolean", default: false, description: "Use most recent match" })
+    .option("cwd", { type: "string", description: "Restrict to agents under this dir" })
+    .option("force", {
+      type: "boolean",
+      default: false,
+      description: "Skip the recency/self-send guard (also: AGENT_YES_FORCE_SEND=1)",
+    })
+    .help(false)
+    .version(false)
+    .exitProcess(false);
+  const argv = await y.parseAsync();
+  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
+  if (!keyword) throw new Error("usage: ay submit <keyword>");
+  const opts: CommonOpts = {
+    all: argv.all,
+    active: false,
+    json: false,
+    latest: argv.latest,
+    cwdScope: typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null,
+  };
+  const record = await resolveWritableAgent(keyword, opts);
+  const force = Boolean(argv.force) || process.env.AGENT_YES_FORCE_SEND === "1";
+  const sender = await enforceSendGuards(record, force);
+  const before = await readComposerState(record);
+  if (before.kind !== "draft" && before.kind !== "hidden") {
+    process.stdout.write(
+      `nothing to submit in pid ${record.pid} (${record.cli}): ${
+        before.kind === "empty" ? "its input box is empty" : before.reason
+      }\n`,
+    );
+    return 0;
+  }
+  await withIpcLock(
+    record.pid,
+    () => writeToIpc(record.fifo_file!, "\r"),
+    (why) =>
+      process.stderr.write(
+        `warning: ay submit writing pid ${record.pid} without the input lock (${why})\n`,
+      ),
+  );
+  await recordKeyEvent(sender, record, "key", "enter");
+  let after: ComposerState = before;
+  for (let i = 0; i < 6 && after.kind !== "empty"; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    after = await readComposerState(record);
+  }
+  if ((await listPending(record.pid)).length) await ensureSendDrainer(record.pid);
+  if (after.kind === "empty") {
+    process.stdout.write(`submitted pid ${record.pid} (${record.cli})'s input box\n`);
+    return 0;
+  }
+  process.stdout.write(
+    `pressed Enter on pid ${record.pid} (${record.cli}), but its input box still reads ${after.kind} — check: ay tail ${record.pid}\n`,
+  );
+  return 1;
+}
+
 async function cmdKey(rest: string[]): Promise<number> {
   const y = yargs(rest)
     .usage(
@@ -6567,12 +7428,19 @@ export const GRACEFUL_EXIT_COMMANDS: Record<string, string> = {
   powershell: "exit",
 };
 
+export function isSubmitCode(code: string): boolean {
+  return code === "\r" || code === "\x1bm";
+}
+
 export function controlCodeFromName(name: string): string {
   switch (name) {
     case "enter":
     case "cr":
     case "return":
       return "\r";
+    case "alt-m":
+    case "alt+m":
+      return "\x1bm";
     case "esc":
     case "escape":
       return "\x1b";
@@ -7593,9 +8461,15 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   // not disagree about whether a row can be given work.
   const alive = record.status !== "exited" && isPidAlive(record.pid);
   let state: LiveState;
+  let question: string | null = null;
   let logMtimeMs: number | null = null;
   if (!alive) {
     state = "stopped";
+  } else if (record.mode === "stream") {
+    ({ state, question } = await deriveLiveState(record));
+    logMtimeMs = await stat(eventFile(record))
+      .then((info) => info.mtimeMs)
+      .catch(() => null);
   } else if (record.log_file) {
     logMtimeMs = await stat(record.log_file)
       .then((s) => s.mtimeMs)
@@ -7608,11 +8482,12 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   // rewrite `state`. Gates the reachability probe.
   const baseState: "active" | "idle" = state === "idle" ? "idle" : "active";
   const activity =
-    state !== "stopped" && record.log_file ? await extractActivity(record.log_file) : null;
+    state !== "stopped" && record.mode !== "stream" && record.log_file
+      ? await extractActivity(record.log_file)
+      : null;
   // A blocked interactive menu overrides active/idle — the agent is alive and
   // quiet, but quiet because it's waiting for an answer, not because it's done.
-  let question: string | null = null;
-  if (state !== "stopped" && record.log_file) {
+  if (record.mode !== "stream" && state !== "stopped" && record.log_file) {
     const ni = await extractNeedsInput(record.log_file, record.cli);
     if (ni) {
       state = "needs_input";
@@ -7625,12 +8500,13 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   // The Rust supervisor's unresponsive flag is an authoritative wedge signal —
   // it overrides the log-tail heuristics above (but never a dead agent, which
   // Rust clears the flag on anyway).
-  if (alive && record.unresponsive) state = "stuck";
+  if (alive && record.mode !== "stream" && record.unresponsive) state = "stuck";
   // Alive but undeliverable outranks all of the above, exactly as in
   // deriveLiveState — `ay status` and `ay ls` must not disagree about whether a
   // row can be given work. Same grace period, from the same helper.
   if (
     alive &&
+    record.mode !== "stream" &&
     reachabilityProbeApplies(record, baseState) &&
     (await confirmStdinUnreachable(record))
   ) {

@@ -1,5 +1,9 @@
 # Agent-Yes! for Claude/Codex/Cursor/Copilot/Qwen/Auggie
 
+![Scripted 10-second demo: ay claude automatically confirms a folder-trust prompt, then ay ls lists the running agent.](docs/readme-demo.gif)
+
+*Scripted with synthetic data; no live agent session is recorded.*
+
 A wrapper tool that automates interactions with various AI CLI tools by automatically handling common prompts and responses. Originally designed for Claude CLI, now supports multiple AI coding assistants. Rewritten in Rust for improved performance and reliability.
 
 ⚠️ **Important Security Warning**: Only run this on trusted repositories. This tool automatically responds to prompts and can execute commands without user confirmation. Be aware of potential prompt injection attacks where malicious code or instructions could be embedded in files or user inputs to manipulate the automated responses.
@@ -28,13 +32,22 @@ Then: `ay claude` (run an agent with auto-yes) · `ay serve --share` (web consol
 
 `ay` on its own prints the command list — `ay` **is** agent-yes, the fleet manager, so
 starting an agent names a CLI (`ay claude`, `ay codex`, …). `cy` remains the one-word
-shortcut that launches claude with no arguments.
+shortcut that launches claude with no arguments. Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md).
 
 For the local web console, install [Portless](https://portless.sh/) once with `npm install -g portless`, then run `ay serve`. It assigns a free internal port and serves the console at `https://agent-yes.localhost/`. `ay serve --port N` remains available for a fixed-port API listener.
 
 Like `ay <cli>`, `ay serve` runs the Rust daemon (`ayrs serve`) by default for the flags it supports — `--webrtc [webrtc://url]`, `--port N`, `--sighost H`. The bare `ay serve` (Portless), `--share`, and the `install`/`status`/`logs` subcommands still run the TypeScript server; `--no-rust` (or `AGENT_YES_NO_RUST=1`) forces it for everything.
 
 ## Features
+
+When auto-yes is enabled for `agy`, a queued message row advertising `(alt+m to send immediately)`
+is sent immediately with Alt+M. Spinner redraws do not repeat the shortcut. Manual
+mode (Ctrl+Y) and permission prompts suppress this action.
+
+Subagent approval cards in `agy` are approved with Ctrl+K while auto-yes is enabled.
+The shortcut requires the card heading and approval footer, emits no Enter, and
+does not repeat on spinner redraws. Manual mode and competing permission menus
+suppress automatic approval.
 
 - **Multi-CLI Support**: Works with Claude, Codex, Copilot, and Cursor CLI tools
 - **Auto-Response**: Automatically responds to common prompts like "Yes, proceed" and "Yes"
@@ -172,6 +185,7 @@ running on the machine — both TS- and Rust-spawned ones:
 ```bash
 cy ls                                  # list all running agents
 cy ls codex                            # filter (matches pid, cwd, cli, or prompt)
+ay ls --hosts                          # list machines instead: local, remotes, room members
 cy tail <keyword>                      # render last 96 lines via @xterm/headless
 cy cat <keyword>                       # full rendered log
 ay read <keyword>                      # same, with pagination (--last/--range/…)
@@ -181,6 +195,53 @@ cy send <keyword> "" --code=ctrl-c     # send a Ctrl+C
 cy attach <keyword>                    # interactive attach (detach: Ctrl-\)
 cy stop <keyword>                      # graceful shutdown (claude/codex: /exit)
 ```
+
+`ay send` writes to busy agents without waiting for idle, using native Enter
+delivery (including the CLI's own queue). Existing drafts and active typing
+remain protected, so these can defer delivery. It never substitutes a
+cancellation shortcut based on a busy indicator or a shortcut hint.
+
+To explicitly request agy's immediate-send shortcut, use
+`ay send <keyword> "message" --code=alt-m`. This sends `ESC m` after pasting and
+may interrupt the current turn; native queued delivery remains the default.
+The explicit shortcut is supported by `--no-wait` and the drainer too, and is
+never retried automatically.
+
+Use `ay send <keyword> "message" --interrupt` (or `-i`) to stop a running local
+Claude, Codex, or agy turn first. It sends Escape once, waits up to eight seconds
+for an idle input prompt, then pastes and submits the message. If cancellation
+does not reach idle, the message is not sent. Permission and confirmation
+prompts are never cancelled: the command reports that interruption was skipped
+and uses the normal send path. Existing drafts remain protected. `--no-wait`
+still waits for cancellation before skipping message submission confirmation.
+
+#### Which machines are up (`ay ls --hosts`)
+
+`ay ls` groups a WebRTC room's agents under the remote's alias. To see the
+machines themselves, which members a room has, and which ones answer, use
+`ay ls --hosts`. It prints one row for `local`, one per saved remote, and one
+per member of a room with several hosts (`<alias>:<member>`, the address
+`ay send` takes):
+
+```text
+HOST         KIND    STATE    AGENTS  VERSION  OS            HOSTNAME  PEER    NOTE
+local        local   online   4       1.2.3    darwin/arm64  alpha     -
+build        http    online   2       1.2.3    linux/x64     build01   -
+fleet        webrtc  online   3       -        -             -         -       3 members: 1 online, 1 offline, 1 self
+fleet:alpha  member  self     4       1.2.3    darwin/arm64  alpha     h-1111  this machine (agents under local)
+fleet:beta   member  online   3       1.2.3    linux/x64     beta      h-2222
+fleet:gamma  member  offline  -       -        -             -         h-3333  no answer (offline or asleep)
+```
+
+It probes live, so every remote gets a deadline: `--timeout` (seconds, default 30) bounds the wait for a remote's first answer. Http remotes are capped at 8s
+and room members at the 25s WebRTC connect timeout, as in plain `ay ls`. Once
+one member of a room has answered, the others get `--grace` seconds (default 3).
+A member still silent after that is reported as `no answer (offline or
+asleep)`: a sleeping laptop can stay listed in the room while its connection
+can no longer complete. A member that has left the room keeps an `offline` row
+for a week. `ay ls --hosts <alias>` (or `local`) narrows the list, and
+`--json` prints the rows as a flat array. Neither output contains a room
+link, secret or token.
 
 #### Tips
 
@@ -194,6 +255,25 @@ cy stop <keyword>                      # graceful shutdown (claude/codex: /exit)
 `~/.agent-yes/pids.jsonl` and a per-pid FIFO at `~/.agent-yes/fifo/<pid>.stdin`,
 so subcommands work whether the target agent is the TS or Rust runtime.
 Detailed reference (Japanese): [`docs/cy-subcommands.md`](./docs/cy-subcommands.md).
+
+### Recurring reminders (`ay cron`)
+
+Send a message to an agent on a 5-field cron (timezone `$AY_CRON_TZ`, default Asia/Tokyo):
+
+```bash
+ay cron "*/30 9-18 * * 1-5" lane:alpha "progress report please ({now})"
+ay cron ls                        # id, cron, target, next run, last result
+ay cron rm c1
+ay schedule list --json           # read the local timetable as JSON
+ay schedules ls                   # everything: cron reminders + legacy `ay schedule` jobs
+ay schedules daemon status        # the per-machine scheduler daemon
+```
+
+Reminders live in one store (`~/.config/agent-yes/schedules.json`). One scheduler
+daemon per machine fires them (it sleeps until the next fire, no polling, and wakes when the store changes) with `ay send --force`; it is kept alive by oxmgr when
+installed, else systemd --user, launchd, Windows Task Scheduler, or a detached process.
+A tick missed while the daemon was down is skipped. Fires are logged as JSONL to
+`~/.local/share/agent-yes/schedules.log`; a target that isn't live is logged and skipped.
 
 ### Shared task list across agents (`ay todo`)
 
@@ -386,6 +466,12 @@ the Docker host's LAN IP for viewers on the same network. Viewers elsewhere
 need that port forwarded to the host, or a TURN relay (`CF_TURN_KEY_ID` +
 `CF_TURN_API_TOKEN`). On a Linux host, `--network host` gives the container
 the host's own network and skips Docker's NAT.
+
+When the daemon is installed with `ay serve install` / `ay share` under oxmgr
+(e.g. a container without systemd), the `AGENT_YES_*` / `AY_*` and `CF_TURN_*`
+settings of the installing shell are forwarded to it and kept across later
+re-installs; set one to an empty value (`AGENT_YES_ICE_PUBLIC_IPS= ay serve install`)
+to drop it.
 
 **Available platforms:**
 
@@ -672,3 +758,56 @@ be committed.
 ## License
 
 MIT
+
+### Claude stream sessions (preview)
+
+PTY remains the default. When Claude's own arguments request
+`--output-format stream-json`, `ay` detects the protocol, records `mode: "stream"`,
+and captures NDJSON through pipes in the TypeScript runtime. It does not add
+stream flags to a native invocation:
+
+```sh
+ay claude -p --input-format stream-json --output-format stream-json --verbose --replay-user-messages -- "task"
+```
+
+`ay --stream claude "task"` is optional shorthand that appends those native
+flags (and the stdio permission protocol). There is no config transport default.
+Output-only stream invocations are also captured; bidirectional sends require
+explicit `--input-format stream-json --replay-user-messages`.
+
+Each session writes normalized `<pid>.events.jsonl`, original `<pid>.native.jsonl`,
+and a readable `<pid>.raw.log` under the working directory's `.agent-yes/`.
+Stream capture currently requires macOS or Linux. `ay --detach claude ...` starts a
+background TypeScript wrapper and prints its registered CLI pid.
+Permission requests are recorded; use an explicit Claude permission policy for
+unattended sessions until approval commands are available.
+
+For stream sessions, `ay status` and `ay ls --watch` derive state from events.
+Permission requests and questions appear as `needs_input`; protocol errors appear
+as `stuck`. `ay ls` shows the latest reported cumulative session cost in `COST`
+(and `cost_usd` in JSON), with `-` when cost is unavailable.
+
+`ay send <pid> "message"` sends one JSON line and returns success only after
+Claude echoes that message's unique ID. Bodies are sent verbatim; sender provenance
+stays in mailbox history rather than adding reply instructions to the task. `--interrupt` sends Claude's native
+interrupt request before the new message. Receipt timeouts report an uncertain
+outcome and never retry automatically. Stream sessions require receipts, so
+`--no-wait` and terminal control codes are not supported. `ay tail`, including
+follow and `--until`, reads the transcript without terminal wrapping.
+
+A local preview executable such as `aysj` can forward arguments unchanged to a
+worktree build. It behaves exactly like `ay`, including the PTY default; its name
+does not enable stream capture.
+
+Native stream flags also work after the wrapper separator, for example
+`ay --detach claude -- -p --input-format stream-json --output-format stream-json --verbose --replay-user-messages --model haiku "task"`.
+The initial stream task is passed verbatim, without PTY init-message envelopes.
+The registry mirrors active/idle turn transitions, and event files preserve stream
+identity when an older registry writer drops the transport field.
+
+Successful CLI exit also cleans up its detached process group, including remaining
+descendants that inherited the output pipes.
+
+`ay status` uses the same normalized stream state and pending question as `ay ls`,
+including permission requests. Output-only native stream invocations forward piped
+stdin unchanged and preserve EOF; they do not convert text input into JSON messages.

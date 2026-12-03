@@ -4,6 +4,7 @@
 // filtering, age formatting, and the Alt+PageUp/PageDown selection clamp.
 import { describe, it, expect } from "vitest";
 import {
+  agentDir,
   cliLabel,
   repoBranch,
   ident,
@@ -12,6 +13,7 @@ import {
   cpuPct,
   memPct,
   resLabel,
+  roomFailHint,
   age,
   matches,
   nextIndex,
@@ -166,6 +168,13 @@ describe("repoBranch", () => {
       branch: "main",
       sub: "",
     });
+  });
+  it("follows the dir the agent works in (workdir) over its spawn cwd", () => {
+    const moved = agent({ cwd: "/home/alice", workdir: "/x/acme/widget/tree/feat-a" });
+    expect(agentDir(moved)).toBe("/x/acme/widget/tree/feat-a");
+    expect(repoBranch(moved)).toEqual({ owner: "acme", repo: "widget", branch: "feat-a", sub: "" });
+    expect(agentDir(agent({ cwd: "/home/alice" }))).toBe("/home/alice");
+    expect(agentDir(null)).toBe("");
   });
   it("returns null when the cwd doesn't match the layout", () => {
     expect(repoBranch(agent({ cwd: "/tmp/scratch" }))).toBeNull();
@@ -1452,5 +1461,23 @@ describe("cpuPct / memPct / resLabel — the room row's resource chip", () => {
 
   it("ignores hosts that have not reported yet instead of throwing", () => {
     expect(resLabel([null, undefined, host()]).label).toBe("cpu 50% · mem 50%");
+  });
+});
+
+// A saved room that never connects must say why on its row, not retry behind
+// a bare "offline" dot (a stale share link looked exactly like a slow host).
+describe("roomFailHint", () => {
+  it("names a stale link, a rotated room, an offline host, and a NAT problem", () => {
+    expect(roomFailHint("room rejected: room not open")?.label).toBe("not hosted");
+    expect(roomFailHint("room rejected: room not open")?.tip).toMatch(/ay serve status/);
+    expect(roomFailHint("room rejected: forbidden")?.label).toBe("link rejected");
+    expect(roomFailHint("no host in room")?.label).toBe("host offline");
+    expect(roomFailHint("no network path to host (ice checking)")?.tip).toMatch(/--ice-public-ip/);
+  });
+
+  it("is null for nothing or an error it cannot explain", () => {
+    expect(roomFailHint(null)).toBeNull();
+    expect(roomFailHint("")).toBeNull();
+    expect(roomFailHint("signaling closed")).toBeNull();
   });
 });

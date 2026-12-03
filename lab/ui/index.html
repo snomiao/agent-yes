@@ -7,6 +7,26 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <title>agent-yes · console</title>
+    <script>
+      // The account menu lives at the hosted site's root /auth/ (this console is
+      // its /w/). A self-hosted `ay serve` has no /auth/ or /api/auth, and behind
+      // a path prefix (tailscale serve at /ay/) root-absolute URLs escape the
+      // mount entirely — the console 404'd both files and refused the module as
+      // text/html. Load it only where it exists.
+      if (location.pathname.startsWith("/w/")) {
+        const css = document.createElement("link");
+        css.rel = "stylesheet";
+        css.href = "/auth/profile.css";
+        document.head.append(css);
+        // After parsing: profile.js mounts on [data-ay-account] at load time.
+        addEventListener("DOMContentLoaded", () => {
+          const js = document.createElement("script");
+          js.type = "module";
+          js.src = "/auth/profile.js";
+          document.head.append(js);
+        });
+      }
+    </script>
     <!-- PWA: installable console under /w/ (manifest scope is /w/). The service
          worker is network-first so it never serves a stale wire protocol — the
          cache is only an offline-launch fallback. -->
@@ -322,7 +342,8 @@
         border: 1px solid var(--line);
         border-radius: 8px;
         padding: 4px;
-        min-width: 140px;
+        min-width: min(210px, 85vw);
+        white-space: nowrap;
         box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
       }
       .rmenupanel[hidden] {
@@ -381,6 +402,7 @@
       }
       /* A viewer can't steer/share — hide the composer, key bar and every agent
          action in the ⋯ menu (Share/Stop/Restart/Kill). View prefs stay. */
+      .app.readonly-agent .input-tools-toggle,
       .app.readonly-agent .composer,
       .app.readonly-agent .keybar,
       .app.readonly-agent .rmenuact {
@@ -735,6 +757,7 @@
       }
       #q {
         flex: 1;
+        min-width: 0;
         background: transparent;
         border: 0;
         outline: 0;
@@ -811,6 +834,11 @@
       .rooms .rstat.off {
         color: var(--muted);
         opacity: 0.6;
+      }
+      .rooms .rstat.fail {
+        color: var(--red);
+        opacity: 1;
+        cursor: help;
       }
       .rooms .rname {
         font-family: var(--mono);
@@ -937,7 +965,8 @@
         outline: none;
       }
       .omni-results {
-        max-height: 52vh;
+        max-height: min(52vh, calc(85dvh - 100px));
+        padding-bottom: 6px;
         overflow-y: auto;
       }
       .omni-row {
@@ -1188,7 +1217,10 @@
         min-width: 150px;
         box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
       }
-      .viewmenupanel[hidden] {
+      #sync-dialog { max-width: min(32rem, 90vw); max-height: 80vh; overflow: auto; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; }
+      #sync-dialog button { cursor: pointer; margin-block: 4px; }
+      #sync-dialog::backdrop { background: #0008; }
+      #device-sync[hidden], .viewmenupanel[hidden] {
         display: none;
       }
       .viewmenuitem {
@@ -1258,13 +1290,15 @@
       }
 
       .list {
+        scroll-padding-block: 2px;
+        padding-bottom: 2px;
         overflow-y: auto;
         flex: 1;
         min-height: 0;
         /* clear the home-indicator / gesture bar so the last row stays tappable,
            plus room for the floating New-agent FAB parked at the bottom-right —
            without it the last row can never be scrolled out from under the button. */
-        padding-bottom: calc(var(--sab) + 60px);
+        margin-bottom: calc(var(--sab) + 54px);
       }
       .row {
         padding: 11px 18px;
@@ -1294,7 +1328,7 @@
         background: var(--panel);
       }
       .row.sel {
-        background: var(--panel);
+        background: color-mix(in srgb, var(--accent) 18%, var(--panel));
         box-shadow: inset 3px 0 0 var(--accent);
       }
       /* A human peer (not you) is watching this agent: yellow, mirrored on the
@@ -1305,7 +1339,7 @@
         background: color-mix(in srgb, var(--peer) 7%, transparent);
       }
       .row.sel.peerfocus {
-        background: var(--panel);
+        background: color-mix(in srgb, var(--accent) 18%, var(--panel));
         box-shadow:
           inset 3px 0 0 var(--accent),
           inset -3px 0 0 var(--peer);
@@ -1586,7 +1620,11 @@
         font-family: var(--mono);
         font-size: 11.5px;
         color: var(--green);
-        flex: none;
+        flex: 0 1 34%;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
       }
       .crow .cname {
         font-weight: 600;
@@ -1872,6 +1910,9 @@
         border-top: 1px solid var(--line);
         background: var(--panel);
       }
+      .app.show-input-tools:not(.readonly-agent) .keybar,
+      .app.show-input-tools:not(.readonly-agent) .composer { display: flex; }
+      @media (pointer: coarse), (max-width: 720px) { .input-tools-toggle { display: none; } }
       .composer textarea {
         flex: 1;
         min-width: 0;
@@ -2167,6 +2208,7 @@
          share QR codes render offline under `ay serve --http`. Classic script:
          defines the global `qrcode`. -->
     <script src="./qrcode.js"></script>
+
     <script type="module">
       // codehost room transport — vendored from codehost's `bun run build:lib`.
       // Loaded as a module (deferred), so the classic script below awaits the
@@ -2177,6 +2219,13 @@
     </script>
   </head>
   <body>
+    <dialog id="sync-dialog" aria-labelledby="sync-title">
+      <h2 id="sync-title">Sync devices</h2>
+      <p>Open this on two devices signed in to the same account. Sync now exchanges saved room access tokens, agent status and schedule times directly between them. Use devices you trust.</p>
+      <p>Copies stay on each device for offline use. Jobs run on their original host.</p>
+      <button class="pair">Sync now</button> <button class="forget">Clear saved copies</button> <button class="close">Close</button>
+      <p role="status"></p><div class="copies"></div>
+    </dialog>
     <div class="app">
       <div class="left">
         <div class="head">
@@ -2218,17 +2267,19 @@
             <span class="mag">⌕</span>
             <input
               id="q"
-              placeholder="filter…  repo:agent-yes  claude  (space = AND)"
+              placeholder="Filter agents…"
               aria-label="Filter agents by repo, CLI, or title"
               autocomplete="off"
               autofocus
             />
+            <button type="button" class="viewbtn" id="open-search" aria-label="Search agents and commands">Search</button>
           </div>
           <div class="meta">
             <span class="metaleft">
               <span id="count" class="count"></span>
             </span>
             <span class="metaright">
+              <span data-ay-account></span>
               <span class="viewmenu">
                 <button
                   id="viewmenubtn"
@@ -2246,10 +2297,10 @@
                     type="button"
                     title="fold subagent trees"
                   >
-                    ⊞ subs
+                    Expand subagents
                   </button>
                   <button id="sortbtn" class="viewmenuitem" type="button" title="cycle sort order">
-                    ⇅ state
+                    Sort by state
                   </button>
                   <button
                     id="stalebtn"
@@ -2259,15 +2310,20 @@
                     aria-checked="false"
                     title="show stale stopped agents (exited over 5 minutes ago)"
                   >
-                    ◌ stale
+                    Show stopped agents
                   </button>
+                  <button
+                    id="idle-filter" class="viewmenuitem" type="button" role="checkbox" aria-checked="false">
+                    Hide agents idle over a day
+                  </button>
+                  <button hidden id="device-sync" class="viewmenuitem" type="button">Sync devices…</button>
                   <button
                     id="portsbtn"
                     class="viewmenuitem"
                     type="button"
                     title="manage exposed localhost ports"
                   >
-                    ⇄ ports
+                    Exposed ports
                   </button>
                   <button
                     id="rguibtn"
@@ -2275,7 +2331,7 @@
                     type="button"
                     title="open the agent graph view (/r/) for this fleet"
                   >
-                    ⌗ graph
+                    Agent graph
                   </button>
                 </div>
               </span>
@@ -2340,6 +2396,7 @@
                   <button type="button" id="fontUp" aria-label="larger font">A+</button>
                 </span>
               </div>
+              <label class="rmenuitem input-tools-toggle"><input type="checkbox" id="input-tools"> Terminal input tools</label>
               <div class="rmenusep"></div>
               <label class="rmenuitem"
                 ><input type="checkbox" id="perfToggle" /> <span>Perf HUD</span></label
@@ -2548,7 +2605,7 @@
       <div class="omnibox">
         <input
           id="omni-input"
-          placeholder='Search agents &amp; workspaces, then output…  ·  "/" commands  ·  /ws workspaces'
+          placeholder='Search agents, workspaces or /commands'
           spellcheck="false"
           autocapitalize="off"
           autocomplete="off"
@@ -2569,6 +2626,7 @@
       // script is a module (deferred, runs after the codehost shim above sets
       // window.__codehost), so a static import is safe.
       import {
+        agentDir,
         cliLabel,
         repoBranch,
         ident,
@@ -2577,13 +2635,10 @@
         age,
         matches,
         nextIndex,
-        identContext,
-        compactIdent,
-        IDENT_CAP,
+        identFields,
         rowTitle,
         isTransientTitle,
         fullIdent,
-        hasIdent,
         deviceCount,
         layeredRows,
         foldSummaries,
@@ -2593,6 +2648,7 @@
         cpuPct,
         memPct,
         resLabel,
+        roomFailHint,
         badgesFor,
         advanceStdinFlashes,
         focusSummary,
@@ -2637,6 +2693,11 @@
       const SEND_FLASH_MS = 2000;
       const SEND_FADE_MS = 20000; // wire fully faded this long after delivery
       let es = null; // live-tail subscription closer
+      // Set per selection once the live tail runs (null before that): reset the
+      // xterm and re-subscribe, so the snapshot replays onto the current grid.
+      let replayTail = null;
+      let replayTailTimer = 0;
+      let tailGen = 0; // bumps per subscription; a closed one's late events are dropped
       let term = null; // xterm.js Terminal rendering the raw PTY stream
       let fit = null;
       // One-shot on OPEN (select): fit the terminal to our pane, then adopt — push
@@ -4509,6 +4570,7 @@
           return;
         }
         if (sz.cols !== term.cols || sz.rows !== term.rows) {
+          const colsChanged = sz.cols !== term.cols;
           agentSize = sz;
           // Grid-level twin of snapIfHeightOnly: the host regrids rows-only in
           // response to our keyboard-shrunk capacity report — keep the bottom
@@ -4521,6 +4583,16 @@
             try {
               term.scrollToBottom();
             } catch {}
+          }
+          // Someone else (another viewer's negotiation, a local tty) changed the
+          // width. The agent repainted at the new width the moment its PTY was
+          // resized, but we only learn the size on the next /api/size poll — so
+          // that repaint already landed on our old grid, split mid-word, and a
+          // TUI does not repaint again. Replay the tail onto the new grid, like a
+          // fresh open does. Coalesced, since negotiation can step a few times.
+          if (colsChanged && replayTail) {
+            clearTimeout(replayTailTimer);
+            replayTailTimer = setTimeout(() => replayTail && replayTail(), 300);
           }
         }
         applyCanvasScale();
@@ -5669,6 +5741,7 @@ my.translate = async (text, lang) => {
       // to the IME/autocorrect glitches that dog xterm's hidden input. Enter
       // sends text + a carriage return in one write (identical to typing then ↵);
       // Shift+Enter inserts a literal newline.
+      $("input-tools").onchange = (event) => document.querySelector(".app").classList.toggle("show-input-tools", event.target.checked);
       (function composerBoot() {
         const form = $("composer"),
           ta = $("cmpin");
@@ -5970,9 +6043,19 @@ my.translate = async (text, lang) => {
       const isStaleStopped = (e) =>
         e.status === "exited" &&
         Date.now() - (e.last_active_at || e.started_at || 0) > STALE_STOP_MS;
+      let hideOldIdle = localStorage.getItem("ay.hideOldIdle") === "1";
+      $("idle-filter").onclick = () => {
+        hideOldIdle = !hideOldIdle;
+        localStorage.setItem("ay.hideOldIdle", hideOldIdle ? "1" : "0");
+        renderList();
+      };
       function pruneStale(list) {
-        if (showStale) return list;
-        const keep = new Set(list.filter((e) => !isStaleStopped(e) || e._key === sel));
+        const cutoff = Date.now() - 86400000;
+        const keep = new Set(list.filter((e) => {
+          const last = e.last_active_at || e.started_at;
+          return e._key === sel || ((showStale || !isStaleStopped(e)) &&
+            !(hideOldIdle && e.status === "idle" && last && last < cutoff));
+        }));
         for (let grew = true; grew;) {
           grew = false;
           const wanted = new Set();
@@ -6174,7 +6257,9 @@ my.translate = async (text, lang) => {
         const toks = $("q").value.trim().split(/\s+/).filter(Boolean);
         // Build the full signalling-server > rooms > peers > agents > subagents
         // tree. Single-node room/peer layers fold away; ≥2 become ├ └ │ branches.
-        const fullRows = layeredRows(orderedEntries(toks));
+        const fullRows = layeredRows(orderedEntries(toks), { showHost: true });
+        const connected = [...sources.values()].some((s) => s.live);
+        const emptyLabel = entries.length && toks.length ? "No matching agents" : connected ? "No agents to show" : ($("conn").textContent || "Connecting…").replace(/^●\s*/, "");
         const agentRows = fullRows.filter((r) => r.kind === "agent");
         // Fold: summarize each root's hidden descendants, then drop subagent rows
         // (any agent row with a parent agent). The count still reports every
@@ -6185,20 +6270,19 @@ my.translate = async (text, lang) => {
           : fullRows;
         shownAgentCount = agentRows.length;
         updateSummary(); // one consolidated "agents · rooms · peers" badge
-        $("foldbtn").textContent = foldSubs ? "⊞ subs" : "⊟ subs";
+        $("foldbtn").textContent = foldSubs ? "Expand subagents" : "Collapse subagents";
+        $("idle-filter").setAttribute("aria-checked", String(hideOldIdle));
+        $("idle-filter").classList.toggle("on", hideOldIdle);
         $("stalebtn").classList.toggle("on", showStale);
         $("stalebtn").setAttribute("aria-checked", showStale ? "true" : "false");
-        $("stalebtn").textContent = showStale ? "◉ stale" : "◌ stale";
+        $("stalebtn").textContent = showStale ? "Hide stopped agents" : "Show stopped agents";
         $("foldbtn").classList.toggle("on", !foldSubs);
         // Show the active sort mode on the button so it's self-documenting; the
         // default ("state") is also highlighted to hint it's the implicit order.
-        $("sortbtn").textContent = `⇅ ${sortMode}`;
+        $("sortbtn").textContent = `Sort by ${sortMode}`;
         $("sortbtn").classList.toggle("on", sortMode !== "state");
-        // identContext blanks any field uniform across the shown list (so a
-        // single-device fleet shows no device); multiDevice gates the detailed
-        // host tag so it only appears when machines are actually mixed.
+        // The detailed host tag only earns space when multiple devices are shown.
         const shownEntries = agentRows.map((r) => r.entry);
-        const ctx = identContext(shownEntries);
         const multiDevice = deviceCount(shownEntries) > 1;
         if (compactList) {
           $("list").innerHTML =
@@ -6210,13 +6294,15 @@ my.translate = async (text, lang) => {
                 // (spinner / "· done" stamp) doesn't replace it on the next draw.
                 if (e.title && !isTransientTitle(e.title)) topicTitles.set(e._key, e.title);
                 const t = rowTitle(e, topicTitles.get(e._key));
-                const id = compactIdent(e, ctx, IDENT_CAP, r.parentEntry);
+                const fields = identFields(e);
+                const path = [fields.owner, fields.repo, fields.branch].filter(Boolean).join("/");
+                const id = [path, fields.sub].filter(Boolean).join(" → ") || `PID ${e.pid}`;
                 const cli = cliLabel(e);
                 return `<div class="row crow ${e._key === sel ? "sel" : ""}${rowFlags(e)}" data-key="${esc(e._key)}">${rowIoHeat(e)}
         ${r.branch ? `<span class="tbranch">${esc(r.branch)}</span>` : ""}
         ${pinMarkHtml(e)}
         <span class="dot ${esc(e.status)}"></span>
-        ${hasIdent(id) ? `<span class="cident" title="${esc(fullIdent(e))}">${esc(id)}</span>` : ""}
+        <span class="cident" title="${esc(fullIdent(e))}">${esc(id)}</span>
         ${cli ? `<span class="cname">${esc(cli)}</span>` : ""}
         <span class="ctitle ${e.title ? "" : "dim"}" title="${esc(t)}">${esc(t)}</span>
         ${foldChipHtml(e)}
@@ -6226,7 +6312,7 @@ my.translate = async (text, lang) => {
         ${peerChipHtml(e)}
         <span class="age">${age(e)}</span></div>`;
               })
-              .join("") || `<div class="empty">no match</div>`;
+              .join("") || `<div class="empty">${esc(emptyLabel)}</div>`;
           renderSendWires(); // rows were replaced — re-draw the overlay (see below)
           return;
         }
@@ -6266,7 +6352,7 @@ my.translate = async (text, lang) => {
         <div class="rowtags">${tags}</div>
       </div>`;
             })
-            .join("") || `<div class="empty">no match</div>`;
+            .join("") || `<div class="empty">${esc(emptyLabel)}</div>`;
         // The innerHTML above replaced every row — and with them the wire overlay
         // (a child of #list). Re-draw it against the fresh rects, or an in-flight
         // wire would vanish on the next list render.
@@ -6385,6 +6471,7 @@ my.translate = async (text, lang) => {
           } else {
             sel = e._key;
             renderList();
+            $("list").querySelector(".row.sel")?.scrollIntoView({ block: "nearest" });
           }
         }
       }
@@ -6446,6 +6533,7 @@ my.translate = async (text, lang) => {
         const pid = e.pid;
         const tx = txFor(e);
         renderList();
+        $("list").querySelector(".row.sel")?.scrollIntoView({ block: "nearest" });
         // Mobile: flip the single-column layout to the terminal ("detail") pane.
         // Done BEFORE term.open below so xterm measures a visible container.
         // Entering detail FROM the list gets a history entry, so the hardware
@@ -6476,7 +6564,7 @@ my.translate = async (text, lang) => {
         // Split off the leading "/" before the rtl-ellipsis path span — it sits
         // at the bidi paragraph edge and would otherwise get reordered to the
         // far end of the line (see the .rcwd-path comment).
-        const cwd = e.cwd || "";
+        const cwd = agentDir(e);
         const cwdLead = cwd.startsWith("/") ? "/" : "";
         $("rcwdlead").textContent = cwdLead;
         $("rcwdpath").textContent = cwd.slice(cwdLead.length);
@@ -6485,6 +6573,8 @@ my.translate = async (text, lang) => {
         // Render the agent's native TUI with xterm.js by feeding it the raw PTY
         // stream (ANSI/cursor control intact) — see /api/tail?raw=1.
         if (es) es.close();
+        replayTail = null;
+        clearTimeout(replayTailTimer);
         if (term) {
           term.dispose();
           term = null;
@@ -6973,6 +7063,7 @@ my.translate = async (text, lang) => {
           if (sel !== selKey || !term) return; // switched away during size sync
           $("livedot").className = "dot idle";
           $("livetxt").textContent = "connecting…";
+          const gen = ++tailGen;
           const close = tx.subscribe(
             "/api/tail/" + encodeURIComponent(pid) + "?raw=1",
             (raw) => {
@@ -6981,7 +7072,8 @@ my.translate = async (text, lang) => {
               // be written into the NEW terminal — otherwise the previous agent's
               // raw bleeds into the one we just switched to. Preview makes switches
               // frequent, so this race is no longer theoretical.
-              if (term && sel === selKey) {
+              // The same applies to our own replayTail re-subscription (gen).
+              if (term && sel === selKey && gen === tailGen) {
                 // Stay on xterm's public write path. Reaching into its private
                 // render debouncer and cancelling the scheduled animation frame
                 // can strand later dirty rows, making a live terminal appear
@@ -6991,15 +7083,24 @@ my.translate = async (text, lang) => {
               }
             },
             () => {
+              if (gen !== tailGen) return;
               $("livedot").className = "dot active";
               $("livetxt").textContent = "live";
             },
             () => {
+              if (gen !== tailGen) return;
               $("livedot").className = "dot stopped";
               $("livetxt").textContent = "disconnected";
             },
           );
           es = { close };
+          replayTail = () => {
+            if (sel !== selKey || !term) return;
+            if (es) es.close();
+            es = null;
+            term.reset();
+            startTail();
+          };
         };
         Promise.resolve(resyncTerm()).finally(startTail);
       }
@@ -7124,7 +7225,7 @@ my.translate = async (text, lang) => {
         location.href = "/r/" + frag;
       });
       // Cycle the sort order: state → created → identity → state.
-      // "◌ stale" checkbox: show/hide stopped agents older than 5 min.
+      // "Show stopped agents" checkbox: show/hide stopped agents older than 5 min.
       $("stalebtn").addEventListener("click", () => {
         showStale = !showStale;
         localStorage.setItem("ay.showStale", showStale ? "1" : "0");
@@ -7372,6 +7473,8 @@ my.translate = async (text, lang) => {
       let omniPreviewTimer = null;
       const omniOpen = () => $("omni").style.display !== "none";
 
+      $("open-search").textContent = IS_MAC ? "Search ⌘K" : "Search Ctrl+K";
+      $("open-search").onclick = openOmni;
       function openOmni() {
         omniReturnSel = sel;
         omniWasDetail = document.querySelector(".app").classList.contains("show-detail");
@@ -7425,7 +7528,7 @@ my.translate = async (text, lang) => {
       // (forkWorktree needs a worktree with a branch/origin).
       function omniForkSource() {
         const cur = omniReturnSel ? entries.find((x) => x._key === omniReturnSel) : null;
-        return cur && cur.cwd && cur.git && cur.git.branch ? cur : null;
+        return cur && agentDir(cur) && cur.git && cur.git.branch ? cur : null;
       }
 
       // Slash commands that act on the OPEN agent (the omnibox anchor), mirroring the
@@ -7484,7 +7587,7 @@ my.translate = async (text, lang) => {
               kind: "fork",
               branch: forkSlug(parts.slice(1).join(" "), src.git.branch),
               srcBranch: src.git.branch,
-              fromCwd: src.cwd,
+              fromCwd: agentDir(src),
               cli: src.cli,
               src: src._src,
             });
@@ -7715,7 +7818,7 @@ my.translate = async (text, lang) => {
                 <span class="dot active"></span>
                 <div class="omni-main">
                   <div class="omni-title">✦ Spawn new ${esc(anchor?.cli || "claude")} agent here</div>
-                  <div class="omni-sub">${esc(anchor?.cwd || "(host default)")} &nbsp;·&nbsp; prompt: ${esc(q || "(empty)")}</div>
+                  <div class="omni-sub">${esc(agentDir(anchor) || "(host default)")} &nbsp;·&nbsp; prompt: ${esc(q || "(empty)")}</div>
                 </div></div>`;
             }
             if (r.kind === "fork") {
@@ -7807,7 +7910,7 @@ my.translate = async (text, lang) => {
               <span class="dot ${esc(e.status)}"></span>
               <div class="omni-main">
                 <div class="omni-title">${esc(e.title || cliLabel(e) || ident(e) || "agent")}</div>
-                <div class="omni-sub">${esc((e.cli || "") + " · " + (e.cwd || ""))}</div>
+                <div class="omni-sub">${esc([e.cli, "PID " + e.pid, agentDir(e)].filter(Boolean).join(" · "))}</div>
                 ${snip}
               </div></div>`;
           })
@@ -7868,7 +7971,7 @@ my.translate = async (text, lang) => {
               kind: "fork",
               branch: forkSlug(q, forkSrc.git.branch),
               srcBranch: forkSrc.git.branch,
-              fromCwd: forkSrc.cwd,
+              fromCwd: agentDir(forkSrc),
               cli: forkSrc.cli,
               src: forkSrc._src,
             });
@@ -8043,7 +8146,11 @@ my.translate = async (text, lang) => {
         if (forceSpawn || (row && row.kind === "spawn")) {
           closeOmni(false); // committing — keep the bg as-is, spawnAndSelect takes over
           await spawnAndSelect(
-            { cli: anchor?.cli || "claude", cwd: anchor?.cwd || undefined, prompt: q || undefined },
+            {
+              cli: anchor?.cli || "claude",
+              cwd: agentDir(anchor) || undefined,
+              prompt: q || undefined,
+            },
             anchor?._src,
           );
           return;
@@ -8068,7 +8175,7 @@ my.translate = async (text, lang) => {
           return;
         }
         if (row && row.kind === "spawncwd") {
-          const cwd = prompt("Spawn in which working directory?", anchor?.cwd || "");
+          const cwd = prompt("Spawn in which working directory?", agentDir(anchor));
           if (cwd == null) return; // cancelled
           closeOmni(false);
           await spawnAndSelect(
@@ -8174,6 +8281,40 @@ my.translate = async (text, lang) => {
         }
         localStorage.setItem(ROOMS_KEY, JSON.stringify(r));
       };
+      if (location.pathname.startsWith("/w/")) {
+        const btn = $("device-sync");
+        btn.hidden = false;
+        let openSync;
+        btn.onclick = async () => {
+          const { mountDeviceSync } = await import("./device-sync.js");
+          openSync ??= mountDeviceSync({
+            dialog: $("sync-dialog"),
+            connect: async (r) => {
+              const existing = loadRooms()[r.name];
+              if (existing && (existing.token !== r.token || existing.host !== r.host)) return false;
+              await addRoomSource(r.name, r.token, r.host);
+              return true;
+            },
+            getLocal: async () => {
+              const rooms = Object.entries(loadRooms()).map(([name, r]) => ({
+                name, token: r.token, host: r.host || SIG_DEFAULT, ts: r.ts || Date.now(),
+              }));
+              const agents = entries.map(e => ({ room: e._src, pid: e.pid, status: e.status || "unknown" }));
+              const schedules = [], unavailable = [];
+              await Promise.all([...sources.values()].filter(s => !s.readonly).map(async s => {
+                try {
+                  if (!s.live || !s.tx) throw Error();
+                  const jobs = await s.tx.fetchJSON("/api/schedule-summary");
+                  if (!Array.isArray(jobs)) throw Error();
+                  for (const j of jobs) schedules.push({ host:s.id, name:j.name, cron:j.cron, tz:j.tz, enabled:j.enabled });
+                } catch { unavailable.push(s.id); }
+              }));
+              return { rooms, agents, schedules, unavailable };
+            },
+          });
+          await openSync();
+        };
+      }
       const dropRoom = (room) => {
         const r = loadRooms();
         delete r[room];
@@ -8304,6 +8445,7 @@ my.translate = async (text, lang) => {
           } catch {
             c.fastInput = false;
           }
+          s.lastError = null;
           s.reconnectDelay = RTC_BACKOFF_MIN; // a healthy connect resets the backoff
           s.failCount = 0; // …and the dead-room escalation (see RTC_BACKOFF_DEAD_MAX)
           clearTimeout(s.reconnectTimer); // cancel any reconnect queued during replace
@@ -8369,9 +8511,11 @@ my.translate = async (text, lang) => {
             // subscription + send closures). Re-select to rebind it to the new
             // transport, else the room looks live but the terminal stays frozen.
             if (sel && sel.startsWith(s.id + "#")) select(sel);
-          } catch {
+          } catch (e) {
             s.live = false;
+            s.lastError = String(e?.message ?? e); // shown on the room row (roomStatus)
             s.failCount = (s.failCount || 0) + 1; // dead-room escalation counter
+            renderRoomsIfOpen();
             scheduleRtcReconnect(s); // keep trying
           }
         }, delay);
@@ -8494,6 +8638,7 @@ my.translate = async (text, lang) => {
           s.live = true;
         } catch (e) {
           s.live = false;
+          s.lastError = String(e?.message ?? e); // shown on the room row (roomStatus)
           s.failCount = (s.failCount || 0) + 1; // dead-room escalation counter
           scheduleRtcReconnect(s);
         }
@@ -8555,7 +8700,14 @@ my.translate = async (text, lang) => {
       // connected, so we show the source's last-known serverCount.
       function roomStatus(n) {
         if (!sources.has(n) && !chRooms.has(n)) return `<span class="rstat off">○</span>`;
-        if (!roomLive(n)) return `<span class="rstat off" title="offline">○</span>`;
+        if (!roomLive(n)) {
+          // Say WHY it is not connecting (stale link, unreachable host…)
+          // instead of an endless silent retry behind a bare ○.
+          const hint = roomFailHint(roomSources(n).find((s) => s.lastError)?.lastError);
+          return hint
+            ? `<span class="rstat off fail" title="${esc(hint.tip)}">○ ${esc(hint.label)}</span>`
+            : `<span class="rstat off" title="offline">○</span>`;
+        }
         const c = roomSources(n).filter((s) => s.live).length;
         return `<span class="rstat on" title="${c} live ${c === 1 ? "server" : "servers"}">● ${c}</span>`;
       }
@@ -8632,7 +8784,7 @@ my.translate = async (text, lang) => {
               .map(
                 (n) => `<div class="ritem ${roomLive(n) ? "cur" : ""}">
           ${roomStatus(n)}
-          <span class="rname" data-room="${esc(n)}">${esc(n)}</span>
+          <span class="rname" data-room="${esc(n)}" title="${esc(n)}">${esc([...new Set(roomSources(n).map((s) => hostStats.get(s.id)?.host).filter(Boolean))].join(", ") || n)}</span>
           <span class="rhost">${esc(r[n].host)}</span>
           ${resChipHtml(n)}
           <span class="rx" data-del="${esc(n)}" title="forget">✕</span></div>`,
@@ -8640,7 +8792,7 @@ my.translate = async (text, lang) => {
               .join("")
           : `<div class="empty2">no saved rooms — paste a share link below</div>`;
         $("rooms").innerHTML = `<div class="rtitle">rooms · stored on this device</div>${items}
-      <div class="radd"><input id="roomin" placeholder="room:token  or  https://…/#room:token" /><button id="roomadd">add</button></div>
+      <div class="radd"><input id="roomin" placeholder="room:token  or  https://…/#room:token" /><button id="roomadd">Add</button></div>
       <div class="rconnect">new here? install agent-yes (bun or npm, auto):
         <code id="cmdinstall" class="copy" title="click to copy">curl -fsSL https://agent-yes.com/setup.sh | sh</code>
         <span style="opacity:.6">Windows:</span>
@@ -8883,7 +9035,7 @@ my.translate = async (text, lang) => {
           .filter((e) => (room ? e._src === room : true))
           .sort((a, b) => (b.exit_code == null) - (a.exit_code == null));
         for (const e of pool) {
-          const c = (e.cwd || "").replace(/\/+$/, "");
+          const c = agentDir(e).replace(/\/+$/, "");
           if (c && !seen.has(c)) {
             seen.add(c);
             out.push(`<option value="${esc(c)}"></option>`);
@@ -8893,7 +9045,7 @@ my.translate = async (text, lang) => {
       }
       function showNew() {
         const here = entries.find((x) => x._key === sel);
-        const cwd = here?.cwd || "";
+        const cwd = agentDir(here);
         // CLI preselect chain: current selected agent > last-used > none (forces
         // an explicit pick — the Launch handler refuses an empty CLI).
         let lastCli = "";
@@ -8923,10 +9075,10 @@ my.translate = async (text, lang) => {
       <div class="nfield"><label>Prompt — optional</label><textarea id="nf-prompt" rows="3" placeholder="initial message to send the agent…"></textarea></div>
       <div class="lrow">
         <button class="lfleet" id="nf-go">▷ Launch</button>
-        <button class="lcancel" id="nf-cancel">cancel</button>
+        <button class="lcancel" id="nf-cancel">Cancel</button>
       </div>
       <div id="nf-hook" class="lhint" style="display:none"></div>
-      <div class="lhint">POST /api/spawn on this machine. ${IS_MAC ? "⌘" : "Ctrl"}+Enter to launch.</div></div>`;
+      <div class="lhint">${IS_MAC ? "⌘" : "Ctrl"}+Enter to launch.</div></div>`;
         $("newform").style.display = "flex";
         setTimeout(() => $("nf-prompt")?.focus(), 0);
         // Retarget the form when the user picks another machine — the spawn-hook
@@ -9058,7 +9210,10 @@ my.translate = async (text, lang) => {
         const parsed = parseRepoInput($("nf-repo")?.value || "");
         const row = $("nf-branch-row");
         const hint = $("nf-branch-hint");
-        nfRemoteBranches = null;
+        if (parsed?.kind !== "github") {
+          delete row.dataset.lookup;
+          nfRemoteBranches = null;
+        }
         if (row) row.style.display = parsed ? "" : "none";
         updateProvisionCwd();
         if (!parsed) return;
@@ -9080,6 +9235,10 @@ my.translate = async (text, lang) => {
       }
       function loadBranchPicker(target, repo) {
         const dl = $("nf-branch-list");
+        const row = $("nf-branch-row");
+        const lookup = JSON.stringify([target?.id, repo]);
+        if (row.dataset.lookup === lookup) return;
+        row.dataset.lookup = lookup;
         const hint = $("nf-branch-hint");
         nfRemoteBranches = null;
         if (dl) dl.innerHTML = "";
@@ -9094,7 +9253,7 @@ my.translate = async (text, lang) => {
           .then((d) => {
             // user picked another repo meanwhile (value may be a URL — normalize)
             const cur = parseRepoInput($("nf-repo")?.value || "");
-            if (!cur || cur.kind !== "github" || `${cur.owner}/${cur.repo}` !== want) return;
+            if (row !== $("nf-branch-row") || row.dataset.lookup !== lookup || !cur || cur.kind !== "github" || `${cur.owner}/${cur.repo}` !== want) return;
             const branches = (d && d.branches) || [];
             nfRemoteBranches = new Set(branches.filter((b) => b.remote).map((b) => b.name));
             if (dl)
@@ -9108,6 +9267,8 @@ my.translate = async (text, lang) => {
             updateProvisionCwd();
           })
           .catch(() => {
+            if (row !== $("nf-branch-row") || row.dataset.lookup !== lookup) return;
+            delete row.dataset.lookup;
             if (hint) hint.textContent = "branch list unavailable — type a branch name";
           });
       }
@@ -9217,7 +9378,7 @@ my.translate = async (text, lang) => {
             (e) =>
               (room ? e._src === room : true) &&
               e.exit_code == null &&
-              norm(e.cwd) === norm(spec.cwd),
+              norm(agentDir(e)) === norm(spec.cwd),
           );
           if (
             busy &&
@@ -9309,6 +9470,15 @@ my.translate = async (text, lang) => {
           } catch {}
           // SECURITY: strip the token from the URL immediately.
           history.replaceState(null, document.title, location.pathname + location.search);
+          // boot() already ran ensureLocalSource() before this token was stored,
+          // and on a non-localhost origin (a tailnet share) that opened the
+          // /api/ls/subscribe EventSource WITHOUT it: one 401, and EventSource
+          // never retries a non-200, so the live stream stayed dead all session.
+          // Re-subscribe now that requests carry the token.
+          if (sources.has(LOCAL)) {
+            unsubscribeSource(sources.get(LOCAL));
+            sources.delete(LOCAL);
+          }
           ensureLocalSource();
           startPolling();
           connectAllRooms();

@@ -35,6 +35,8 @@ export interface ComposerCell {
   inverse: boolean;
   /** Drawn in a non-default foreground colour (Claude's footer is; typed text is not). */
   colored: boolean;
+  /** Drawn in bright black (SGR 90): agy's input-row notices; typed text is not. */
+  gray?: boolean;
 }
 
 /** A rendered row: its plain text plus per-cell attributes. */
@@ -47,7 +49,12 @@ export type ComposerState =
   /** Nothing typed: an empty prompt, possibly showing dim ghost text. */
   | { kind: "empty"; ghost: boolean }
   /** Real input is sitting in the composer. `chars` counts the real cells. */
-  | { kind: "draft"; chars: number }
+  | {
+      kind: "draft";
+      chars: number;
+      /** The draft is a whole `ay send` envelope with this nonce (see ownEnvelopeNonce). */
+      own?: string;
+    }
   /** No composer is visible (menu, trust dialog, unknown CLI screen). */
   | { kind: "unknown"; reason: string }
   /**
@@ -58,6 +65,18 @@ export type ComposerState =
   | { kind: "hidden"; reason: string };
 
 const PROMPT_RE = /^\s*[❯›]($|\s)/u;
+// agy (Antigravity CLI) draws its input row with a plain ASCII `>`. Only for the
+// CLIs listed here: in Claude/Codex transcripts a `> ` row is a markdown quote.
+const ASCII_PROMPT_RE = /^\s*[❯›>]($|\s)/u;
+const ASCII_PROMPT_CLIS = new Set(["agy"]);
+/** A row with its leading prompt glyph (and the space after it) removed. */
+export function stripPromptGlyph(line: string, cli?: string): string {
+  return line.replace(cli && ASCII_PROMPT_CLIS.has(cli) ? /^\s*[❯›>]\s*/u : /^\s*[❯›]\s*/u, "");
+}
+/** The input-row matcher for a CLI (see ASCII_PROMPT_CLIS). */
+export function promptRe(cli?: string): RegExp {
+  return cli && ASCII_PROMPT_CLIS.has(cli) ? ASCII_PROMPT_RE : PROMPT_RE;
+}
 // Same chrome inspectSubmission stops at: the separator rule under the box and
 // the Claude/Codex footer rows.
 const SEPARATOR_RE = /^\s*[─━]{3,}/u;
@@ -83,11 +102,31 @@ const FOOTER_SEGMENT_RE = /·\s*(?:[←→] .*agents?|↓ |esc to interrupt)|\(s
  * any box (Codex) it is the last prompt-looking row. Shared by the draft check
  * and by submission confirmation, so both agree on where history ends.
  */
-export function composerPromptRow(texts: string[]): number {
+export function composerPromptRow(texts: string[], cli?: string): number {
+  const re = promptRe(cli);
   for (let i = texts.length - 2; i >= 0; i--) {
-    if (SEPARATOR_RE.test(texts[i]!) && PROMPT_RE.test(texts[i + 1]!)) return i + 1;
+    if (SEPARATOR_RE.test(texts[i]!) && re.test(texts[i + 1]!)) return i + 1;
   }
-  return texts.findLastIndex((t) => PROMPT_RE.test(t));
+  return texts.findLastIndex((t) => re.test(t));
+}
+
+/**
+ * The nonce of an `ay send` envelope sitting whole in the input box — its
+ * `<ay-msg NONCE …` header on the prompt row and its `</ay-msg NONCE>` closer as
+ * the last text above the footer — or null. That is ay's own message whose Enter
+ * was swallowed, not someone's draft, however many rows it spans.
+ */
+export function ownEnvelopeNonce(texts: string[], cli?: string): string | null {
+  const prompt = composerPromptRow(texts, cli);
+  if (prompt < 0) return null;
+  const nonce = /^<ay-msg ([0-9a-f]{8}) /.exec(stripPromptGlyph(texts[prompt]!, cli))?.[1];
+  if (!nonce) return null;
+  const close = texts.findLastIndex((t, i) => i > prompt && t.trim() === `</ay-msg ${nonce}>`);
+  if (close < 0) return null;
+  const below = texts.slice(close + 1).filter((t) => t.trim());
+  if (below.length > MAX_ROWS_BELOW_AGY_BOX || below.some((t) => promptRe(cli).test(t)))
+    return null;
+  return nonce;
 }
 
 /**
@@ -101,18 +140,26 @@ export function composerPromptRow(texts: string[]): number {
  * A real draft longer than MAX_DRAFT_ROWS fails too and reads "hidden", which
  * parks the send just as a draft does.
  */
-export function composerBoxed(texts: string[]): boolean {
-  const prompt = composerPromptRow(texts);
-  if (prompt < 1 || !SEPARATOR_RE.test(texts[prompt - 1]!)) return false;
+export function composerBoxed(texts: string[], cli?: string, needRule = true): boolean {
+  const prompt = composerPromptRow(texts, cli);
+  if (prompt < 0) return false;
+  // Codex draws no rule above its composer; its footer under the prompt row is
+  // what shows the live composer rather than an echoed `›` message in history.
+  if (needRule && (prompt < 1 || !SEPARATOR_RE.test(texts[prompt - 1]!))) return false;
   const nonBlank = (rows: string[]) => rows.filter((t) => t.trim());
   const close = texts.findIndex((t, i) => i > prompt && isComposerChrome(t));
   if (close < 0) return false;
+  // agy's box is closed by a rule and has its task list (a few rows, a rule) and
+  // footer under it. Its past turns are drawn as a rule over a `> …` row too, so
+  // a box closed only by the footer is an old turn left above a partial redraw.
+  const agy = cli === "agy";
+  if (agy && !SEPARATOR_RE.test(texts[close]!)) return false;
   const inside = nonBlank(texts.slice(prompt + 1, close));
   const below = nonBlank(texts.slice(close + 1));
   return (
     inside.length <= MAX_DRAFT_ROWS &&
-    below.length <= MAX_ROWS_BELOW_BOX &&
-    ![...inside, ...below].some((t) => PROMPT_RE.test(t))
+    below.length <= (agy ? MAX_ROWS_BELOW_AGY_BOX : MAX_ROWS_BELOW_BOX) &&
+    ![...inside, ...below].some((t) => promptRe(cli).test(t))
   );
 }
 
@@ -120,6 +167,10 @@ export function composerBoxed(texts: string[]): boolean {
 const MAX_DRAFT_ROWS = 8;
 /** Footer rows Claude Code draws under its composer box (mode, hints, agents, notices). */
 const MAX_ROWS_BELOW_BOX = 4;
+/** agy: its task list (up to ~5 rows and a "↓ N more" row), a rule, the footer. */
+const MAX_ROWS_BELOW_AGY_BOX = 10;
+/** CLIs whose composer box has a rule above its prompt row (composerBoxed's needRule). */
+export const BOXED_COMPOSER_CLIS = new Set(["claude", "agy"]);
 
 /**
  * Is this row composer chrome (a rule or a Claude/Codex footer) — the end of the
@@ -150,9 +201,13 @@ export function isComposerChrome(text: string, cells?: ComposerCell[]): boolean 
  * draft is not. A draft whose own line starts with a prompt glyph can still be
  * misread there.
  */
-export function classifyComposer(rows: ComposerRow[]): ComposerState {
-  const prompt = composerPromptRow(rows.map((r) => r.text));
+export function classifyComposer(rows: ComposerRow[], cli?: string): ComposerState {
+  const prompt = composerPromptRow(
+    rows.map((r) => r.text),
+    cli,
+  );
   if (prompt < 0) return { kind: "unknown", reason: "no prompt row on screen" };
+  const agyGhost = cli === "agy";
   let real = 0;
   let ghost = false;
   for (let i = prompt; i < rows.length; i++) {
@@ -164,13 +219,16 @@ export function classifyComposer(rows: ComposerRow[]): ComposerState {
     let cells = row.cells;
     if (i === prompt) {
       // Skip the indentation and the prompt glyph itself.
-      const glyph = cells.findIndex((c) => c.ch === "❯" || c.ch === "›");
+      let glyph = cells.findIndex((c) => c.ch.trim() !== "");
+      if (glyph >= 0 && !promptRe(cli).test(cells[glyph]!.ch)) glyph = -1;
       cells = glyph >= 0 ? cells.slice(glyph + 1) : cells;
     }
     for (const c of cells) {
       if (!c.ch.trim() || c.ch === "\u00a0") continue;
       if (c.inverse) continue;
-      if (c.dim) ghost = true;
+      // agy writes its mode notice ("Auto mode: … (shift+tab to cycle)") into the
+      // empty input row in gray, where Claude/Codex use dim ghost text.
+      if (c.dim || (c.gray && agyGhost)) ghost = true;
       else real++;
     }
   }
@@ -191,6 +249,8 @@ type XtermLike = {
                   isDim(): number;
                   isInverse(): number;
                   isFgDefault(): boolean;
+                  isFgPalette(): boolean;
+                  getFgColor(): number;
                   getWidth(): number;
                 }
               | undefined;
@@ -226,6 +286,7 @@ export function rowsFromXterm(term: XtermLike, n: number, fromContent = false): 
         dim: c.isDim() !== 0,
         inverse: c.isInverse() !== 0,
         colored: !c.isFgDefault(),
+        gray: c.isFgPalette() && c.getFgColor() === 8,
       });
     }
     rows.push({ text: line.translateToString(true), cells });
@@ -248,6 +309,8 @@ export interface PendingSend {
   /** Exactly what cmdSend would have written (envelope + paste framing). */
   fullBody: string;
   trailing: string;
+  /** Explicitly cancel a running turn before delivery once the draft is clear. */
+  interrupt?: boolean;
   /** Submit-confirm identity (`<ay-msg nonce` or the raw body). */
   identity: string;
   /** The mailbox record to append once the outcome is known. */

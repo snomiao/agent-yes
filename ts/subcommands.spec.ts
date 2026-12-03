@@ -116,11 +116,38 @@ describe("subcommands.readLogForRender", () => {
   });
 });
 
+describe("subcommands.isAgentSendTarget (ay send non-agent guard)", () => {
+  const known = { claude: {}, codex: {}, bash: {}, cmd: {} };
+  it("allows known agent CLIs", async () => {
+    const { isAgentSendTarget } = await loadModule();
+    expect(isAgentSendTarget("claude", known)).toBe(true);
+    expect(isAgentSendTarget("codex", known)).toBe(true);
+  });
+  it("refuses shells even though they are configured CLIs", async () => {
+    const { isAgentSendTarget } = await loadModule();
+    for (const cli of ["bash", "cmd", "powershell", "zsh"])
+      expect(isAgentSendTarget(cli, known)).toBe(false);
+  });
+  it("refuses unknown CLIs, but falls back to the shell check when defaults failed to load", async () => {
+    const { isAgentSendTarget } = await loadModule();
+    expect(isAgentSendTarget("some-tui", known)).toBe(false);
+    expect(isAgentSendTarget("some-tui", {})).toBe(true);
+    expect(isAgentSendTarget("bash", {})).toBe(false);
+  });
+});
+
 describe("subcommands.controlCodeFromName", () => {
+  it("confirms submit codes while excluding cancellation and navigation", async () => {
+    const { isSubmitCode } = await loadModule();
+    for (const code of ["\r", "\x1bm"]) expect(isSubmitCode(code)).toBe(true);
+    for (const code of ["\x1b", "\x03", "\t", ""]) expect(isSubmitCode(code)).toBe(false);
+  });
   it("maps named codes to the right control bytes", async () => {
     const { controlCodeFromName } = await loadModule();
     expect(controlCodeFromName("enter")).toBe("\r");
     expect(controlCodeFromName("cr")).toBe("\r");
+    expect(controlCodeFromName("alt-m")).toBe("\x1bm");
+    expect(controlCodeFromName("alt+m")).toBe("\x1bm");
     expect(controlCodeFromName("esc")).toBe("\x1b");
     expect(controlCodeFromName("ctrl-c")).toBe("\x03");
     expect(controlCodeFromName("ctrl-y")).toBe("\x19");
@@ -206,7 +233,9 @@ describe("subcommands.isSubcommand", () => {
     // and explain it` and `cy connect the frontend to the API` must reach claude.
     // The commands live on the manager entry (`ay read`, `ay share`, `ay connect`).
     // `kill` likewise: `cy kill the stale dev server on :3000` is a prompt.
-    for (const sub of ["read", "share", "connect", "kill"]) {
+    // `cron` / `schedules` / `sched` manage the host (`ay cron …`), so
+    // `cy cron job is broken, fix it` must also stay a prompt.
+    for (const sub of ["read", "share", "connect", "kill", "cron", "schedules", "sched"]) {
       expect(isSubcommand(sub, true)).toBe(true);
       expect(isSubcommand(sub, false)).toBe(false);
     }
@@ -905,7 +934,7 @@ describe("subcommands.cmdLs human table", () => {
     } finally {
       cap.restore();
     }
-    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+CWD\s+NOTE\/PROMPT/);
+    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+COST\s+CWD\s+NOTE\/PROMPT/);
     expect(cap.text).toMatch(new RegExp(`${process.pid}\\s`));
     expect(cap.text).toMatch(/claude/);
     expect(cap.text).toMatch(/table format test/);
@@ -997,7 +1026,7 @@ describe("subcommands.cmdLs human table", () => {
     }
     // The local table has an AGE column under NOTE/PROMPT; the aggregated remote
     // table has a HOST column and no AGE. --local must pick the former.
-    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+CWD\s+NOTE\/PROMPT/);
+    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+COST\s+CWD\s+NOTE\/PROMPT/);
     expect(cap.text).not.toMatch(/^HOST\s/m);
     expect(cap.text).toMatch(new RegExp(`${process.pid}\\s`));
   });
@@ -1228,7 +1257,15 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
     const savedAyPid = process.env.AGENT_YES_PID;
     delete process.env.AGENT_YES_PID;
     try {
-      await runSubcommand(["bun", "cli.js", "send", String(process.pid), body, "--force"]);
+      await runSubcommand([
+        "bun",
+        "cli.js",
+        "send",
+        String(process.pid),
+        body,
+        "--force",
+        "--raw-keys",
+      ]);
     } finally {
       process.stdout.write = orig;
       if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
@@ -1435,7 +1472,10 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
    * false-positive guard below deliberately treats as NOT confirmed).
    */
   async function withFifo(
-    fn: (fifo: string, onKeystroke: () => Promise<boolean>) => Promise<void>,
+    fn: (
+      fifo: string,
+      onKeystroke: (timeoutMs?: number, observe?: (bytes: string) => void) => Promise<boolean>,
+    ) => Promise<void>,
   ) {
     const { spawnSync } = await import("child_process");
     const dir = await mkdtemp(path.join(tmpdir(), "ay-confirm-"));
@@ -1449,12 +1489,19 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
       // keystroke is still here to be observed. O_NONBLOCK is load-bearing —
       // a blocking readSync on an empty fifo wedges the whole vitest worker.
       const readFd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-      const onKeystroke = async (timeoutMs = 5_000): Promise<boolean> => {
+      const onKeystroke = async (
+        timeoutMs = 5_000,
+        observe?: (bytes: string) => void,
+      ): Promise<boolean> => {
         const buf = Buffer.alloc(64);
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
           try {
-            if (fs.readSync(readFd, buf, 0, buf.length, null) > 0) return true;
+            const count = fs.readSync(readFd, buf, 0, buf.length, null);
+            if (count > 0) {
+              observe?.(buf.subarray(0, count).toString());
+              return true;
+            }
           } catch (err: any) {
             if (err?.code !== "EAGAIN") throw err; // EAGAIN = nothing yet
           }
@@ -1472,6 +1519,66 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
       await rm(dir, { recursive: true, force: true }).catch(() => null);
     }
   }
+
+  it.skipIf(!itUnix).each([
+    ["agy", "\r"],
+    ["claude", "\r"],
+    ["codex", "\r"],
+    ["agy", "\x1bm"],
+  ])("delivers %s submit %j without substituting a cancellation key", async (cli, code) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-immediate-"));
+    try {
+      const log = path.join(dir, "agent.log");
+      const marker = "<ay-msg abc12345";
+      const prompt = cli === "agy" ? ">" : "❯";
+      const busy = cli === "agy" ? "Running command..." : "Working (esc to interrupt)";
+      await writeFile(log, `${busy}\r\n${prompt} ${marker}\r\nAlt+M to send immediately\r\n`);
+      const { submitAndConfirm } = await loadModule();
+      await withFifo(async (fifo, onKeystroke) => {
+        let bytes = "";
+        const reaction = onKeystroke(5000, (value) => {
+          bytes = value;
+        }).then(async (got) => {
+          if (got) await writeFile(log, `${prompt} ${marker}\r\nAccepted\r\n${prompt}\r\n`);
+          return got;
+        });
+        const result = await submitAndConfirm(rec({ cli, log_file: log }), fifo, code, marker);
+        expect(await reaction).toBe(true);
+        expect(bytes).toBe(code);
+        expect(result.submission).toBe("submitted");
+        expect(result.confirmed).toBe(true);
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!itUnix)(
+    "never retries an explicit immediate shortcut even when input stays in the composer",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-immediate-once-"));
+      try {
+        const log = path.join(dir, "agent.log");
+        const marker = "<ay-msg abc12345";
+        await writeFile(log, `> ${marker}\r\nAlt+M to send immediately\r\n`);
+        const { submitAndConfirm } = await loadModule();
+        await withFifo(async (fifo, onKeystroke) => {
+          const received = onKeystroke();
+          const result = await submitAndConfirm(
+            rec({ cli: "agy", log_file: log }),
+            fifo,
+            "\x1bm",
+            marker,
+          );
+          expect(await received).toBe(true);
+          expect(result.confirmed).toBe(false);
+          expect(await onKeystroke(100)).toBe(false);
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.skipIf(!itUnix)(
     "confirms on the first attempt when the busy marker newly appears after sending",
@@ -1695,6 +1802,17 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("confirms a send to agy, whose prompt row is a plain `>`", async () => {
+    // Regression: agy received every message, but with no `❯` row on screen
+    // `ay send` reported NOT SUBMITTED (rc 1) each time.
+    const { submissionState } = await loadModule();
+    const marker = "<ay-msg abc12345";
+    const rule = "─".repeat(40);
+    const sent = [rule, `> ${marker} from claude`, "  …", "", "  Done.", rule, ">", rule];
+    expect(submissionState([...sent, "? for shortcuts"], marker, "agy")).toBe("submitted");
+    expect(submissionState([rule, `> ${marker}`, rule], marker, "agy")).toBe("not-submitted");
   });
 
   it("requires our identity to move out of the composer into the transcript", async () => {
@@ -2135,6 +2253,83 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
       if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
     }
   }
+
+  it.skipIf(!itUnix).each(["--interrupt", "-i"])(
+    "%s cancels before pasting and waits for idle even with --no-wait",
+    async (flag) => {
+      const log = path.join(testHome, "interrupt.log");
+      const box = "────────\r\n❯ \r\n────────\r\n";
+      await writeFile(log, BUSY + box);
+      const chunks: string[] = [];
+      let idleDrawn = false;
+      let pastedBeforeIdle = false;
+      let transition: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await withDrainedFifo(
+          async (fifo) => {
+            const result = await send(fifo, log, "replacement-task", [flag, "--no-wait"]);
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            expect(result.code).toBe(0);
+          },
+          (bytes) => {
+            chunks.push(bytes);
+            if (bytes === "\x1b")
+              transition = setTimeout(() => {
+                appendFileSync(log, "\x1b[2J\x1b[H" + box);
+                idleDrawn = true;
+              }, 150);
+            if (bytes.includes("replacement-task") && !idleDrawn) pastedBeforeIdle = true;
+          },
+        );
+        expect(chunks[0]).toBe("\x1b");
+        expect(chunks.join("")).toContain("replacement-task");
+        expect(chunks.join("").endsWith("\r")).toBe(true);
+        expect(pastedBeforeIdle).toBe(false);
+        expect(idleDrawn).toBe(true);
+      } finally {
+        if (transition) clearTimeout(transition);
+      }
+    },
+  );
+
+  it("send --help documents interrupt and its short alias without needing a target", async () => {
+    const { runSubcommand } = await loadModule();
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "send", "--help"])).toBe(0);
+      const help = out.mock.calls.map(([value]) => String(value)).join("");
+      expect(help).toContain("--interrupt");
+      expect(help).toContain("-i");
+      expect(help).toContain("permission/confirmation");
+    } finally {
+      out.mockRestore();
+    }
+  });
+
+  it("reports a permission prompt without writing a cancellation key", async () => {
+    const log = path.join(testHome, "permission.log");
+    await writeFile(
+      log,
+      BUSY + "Do you want to allow this command?\r\n❯ 1. Allow\r\n  2. Deny\r\n",
+    );
+    const { interruptSendTarget } = await loadModule();
+    const notice = await interruptSendTarget(
+      {
+        pid: 1111,
+        cli: "claude",
+        cwd: "/repo/alpha",
+        prompt: null,
+        log_file: log,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: 0,
+      },
+      path.join(testHome, "nonexistent.fifo"),
+    );
+    expect(notice).toContain("permission/confirmation prompt");
+    expect(notice).toContain("sending as usual");
+  });
 
   it.skipIf(!itUnix)(
     "exits 0 and reports 'sent' when a working marker appears after the Enter (genuine confirm)",
@@ -4903,6 +5098,124 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     return readComposerState({ pid: 1111, cli, log_file: file } as never, windows);
   }
 
+  // A codex screen whose input box holds a whole `ay send` envelope, taller than
+  // a draft may be for the box to count as on screen.
+  function codexEnvelopeLog(withDraft: boolean | "plain" = true): string {
+    const rows = ["• done: committed, not pushed", ""];
+    if (withDraft === "plain") {
+      rows.push("› a long pasted note");
+      for (let i = 0; i < 12; i++) rows.push(`  - note ${i}`);
+    } else if (withDraft) {
+      rows.push(
+        '› <ay-msg 1a2b3c4d from claude alice@box:/repo/alpha:main#1111 — reply: ay send 1111 "...">',
+      );
+      for (let i = 0; i < 12; i++) rows.push(`  - note ${i}`);
+      rows.push("  </ay-msg 1a2b3c4d>");
+    } else rows.push("› ");
+    rows.push("", "  gpt-x default · ~/repo", "  ? for shortcuts");
+    return "\x1b[2J" + rows.map((t, i) => at(50 - rows.length + i + 1, t)).join("");
+  }
+
+  it("reads ay's own tall envelope in a codex box as a draft it owns, not hidden", async () => {
+    expect(await stateOf(codexEnvelopeLog(), "codex")).toEqual({
+      kind: "draft",
+      chars: expect.any(Number),
+      own: "1a2b3c4d",
+    });
+  });
+
+  describe("submitStableDraft", () => {
+    async function setup(draft: string) {
+      const { submitStableDraft } = await loadModule();
+      const n = 2000 + logs++;
+      const log_file = path.join(testHome, `${n}.raw.log`);
+      const fifo_file = path.join(testHome, `${n}.fifo`);
+      await writeFile(log_file, idleLog(draft));
+      await writeFile(fifo_file, "");
+      const record = { pid: n, cli: "claude", log_file, fifo_file } as never;
+      return { submitStableDraft, record, log_file, fifo_file };
+    }
+
+    // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
+    it.skipIf(process.platform === "win32")(
+      "submits a draft that is unchanged at every check, then sees the box clear",
+      async () => {
+        const { submitStableDraft, record, log_file, fifo_file } = await setup("btw how");
+        const waits: number[] = [];
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async (ms) => {
+          waits.push(ms);
+          // Once Enter has been written, the CLI redraws an empty box.
+          if ((await readFile(fifo_file, "utf-8")).includes("\r"))
+            await writeFile(log_file, idleLog(""));
+        });
+        expect(sent).toBe(true);
+        expect(waits.slice(0, 4)).toEqual([1, 2, 4, 8]);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      },
+    );
+
+    it("leaves a draft alone when it changes between checks (someone is typing)", async () => {
+      const { submitStableDraft, record, log_file, fifo_file } = await setup("btw how");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) await writeFile(log_file, idleLog("btw how are you"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
+    it.skipIf(process.platform === "win32")(
+      "submits ay's own envelope left in a codex box at once, without the stability waits",
+      async () => {
+        const { submitStableDraft } = await loadModule();
+        const n = 2000 + logs++;
+        const log_file = path.join(testHome, `${n}.raw.log`);
+        const fifo_file = path.join(testHome, `${n}.fifo`);
+        await writeFile(log_file, codexEnvelopeLog());
+        await writeFile(fifo_file, "");
+        const record = { pid: n, cli: "codex", log_file, fifo_file } as never;
+        const waits: number[] = [];
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async (ms) => {
+          waits.push(ms);
+          if ((await readFile(fifo_file, "utf-8")).includes("\r"))
+            await writeFile(log_file, codexEnvelopeLog(false));
+        });
+        expect(sent).toBe(true);
+        expect(waits.slice(0, 4)).not.toEqual([1, 2, 4, 8]);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      },
+    );
+
+    it.skipIf(process.platform === "win32")(
+      "submits a tall draft that reads hidden only after twice the wait",
+      async () => {
+        const { submitStableDraft } = await loadModule();
+        const n = 2000 + logs++;
+        const log_file = path.join(testHome, `${n}.raw.log`);
+        const fifo_file = path.join(testHome, `${n}.fifo`);
+        await writeFile(log_file, codexEnvelopeLog("plain"));
+        await writeFile(fifo_file, "");
+        const record = { pid: n, cli: "codex", log_file, fifo_file } as never;
+        const waits: number[] = [];
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async (ms) => {
+          waits.push(ms);
+          if ((await readFile(fifo_file, "utf-8")).includes("\r"))
+            await writeFile(log_file, codexEnvelopeLog(false));
+        });
+        expect(sent).toBe(true);
+        expect(waits.slice(0, 5)).toEqual([1, 2, 4, 8, 15]);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      },
+    );
+
+    it("does nothing for an empty box", async () => {
+      const { submitStableDraft, record, fifo_file } = await setup("");
+      expect(await submitStableDraft(record, [1], async () => {})).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+  });
+
   it("reads the empty composer drawn before the last 32 KB, not the transcript", async () => {
     // The 32 KB tail alone renders the old turn as the prompt and its answer as a draft.
     expect(await stateOf(idleLog(""))).toEqual({ kind: "empty", ghost: false });
@@ -4935,8 +5248,37 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       kind: "hidden",
       reason: "its input box is not on screen",
     });
-    // CLIs without a box keep reading the last prompt row in the 32 KB tail.
-    expect((await stateOf(turn.repeat(3000), "codex")).kind).toBe("draft");
+    // Codex has no rule, but a prompt row with no footer under it is history too.
+    expect((await stateOf(turn.repeat(3000), "codex")).kind).toBe("hidden");
+  });
+
+  // agy: past turns are a rule over a `> …` row, like its input row; the box is
+  // followed by a task list, a rule and the footer. The full frame is drawn once,
+  // then >32 KB of redraws touch only the last past turn, the tasks and the footer.
+  function agyIdleLog(composer: string, bytes = 200 * 1024): string {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const screen: string[] = [];
+    for (let i = 0; i < 30; i++) screen.push(`  step ${i}: lorem ipsum dolor sit amet`);
+    screen.push(rule, "> please summarise the plan", "  answer 1", "  answer 2", "  answer 3");
+    screen.push("", rule, `> ${composer}`, rule);
+    screen.push("  ● [10:00:00] build", "  ● [10:01:00] test", "  ↓ 3 more", rule);
+    screen.push(`${GRAY}? for shortcuts\x1b[0m`);
+    const redrawn = new Set([31, 32, 33, 34, 35, 40, 41, 42, 44]);
+    let log = "\x1b[2J" + screen.map((t, i) => at(i + 1, t)).join("") + "\x1b[38;3H";
+    for (let k = 0; log.length < bytes; k++) {
+      for (const r of redrawn) log += at(r, screen[r - 1]! + (r === 42 ? ` ${k % 10}` : ""));
+      log += "\x1b[38;3H";
+    }
+    return log;
+  }
+
+  it("reads agy's empty box drawn before the last 32 KB, not a past `>` turn", async () => {
+    // The 32 KB tail alone shows the past turn as the prompt and its answer as a draft.
+    expect(await stateOf(agyIdleLog(""), "agy")).toEqual({ kind: "empty", ghost: false });
+  });
+
+  it("still reads a typed draft in agy's box", async () => {
+    expect(await stateOf(agyIdleLog("btw how"), "agy")).toEqual({ kind: "draft", chars: 6 });
   });
 
   it("follows what is appended after the first reading, and a truncated log", async () => {

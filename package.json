@@ -1,6 +1,6 @@
 {
   "name": "agent-yes",
-  "version": "1.303.1",
+  "version": "1.312.0",
   "description": "A wrapper tool that automates interactions with various AI CLI tools by automatically handling common prompts and responses.",
   "keywords": [
     "ai",
@@ -65,6 +65,8 @@
     "!ts/terminal/*.spec.ts",
     "dist/**/*.js",
     "lab/ui/console-logic.js",
+    "lab/ui/device-sync.js",
+    "lab/ui/device-transfer.js",
     "lab/ui/e2e.d.ts",
     "lab/ui/e2e.js",
     "lab/ui/icon.svg",
@@ -73,7 +75,10 @@
     "lab/ui/manifest.webmanifest",
     "lab/ui/qrcode.js",
     "lab/ui/room-client.js",
+    "lab/ui/rtc.js",
     "lab/ui/sw.js",
+    "lab/ui/vendor/*.min.css",
+    "lab/ui/vendor/*.min.js",
     "ts/channels/*.ts",
     "ts/terminal/*.ts",
     "lab/ui/lab/**",
@@ -194,12 +199,14 @@
     "test:coverage": "vitest run --coverage",
     "test:ui": "vitest run --config tests/ui-test/vitest.config.ts",
     "test:ui-dom": "vitest run --config tests/ui-dom/vitest.config.ts",
+    "test:auth": "bun test tests/auth/",
     "test:theme": "node tests/ui-test/theme.e2e.mjs"
   },
   "dependencies": {
     "@snomiao/bun-pty": "^0.3.4",
     "@snomiao/ws-provision": "^0.1.0",
     "@xterm/headless": "^6.0.0",
+    "better-auth": "1.7.25",
     "bun-pty": "^0.4.8",
     "execa": "^9.6.1",
     "from-node-stream": "^0.2.0",
