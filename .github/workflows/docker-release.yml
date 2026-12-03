@@ -40,24 +40,31 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release version: $VERSION"; exit 1; }
           # A successful publish can precede registry/CDN visibility by several
           # minutes. A fresh public registry request avoids cached negative results.
-          for i in $(seq 1 90); do
-            if node --input-type=module -e '
-              const version = process.env.VERSION;
+          node --input-type=module -e '
+            const version = process.env.VERSION;
+            const deadline = Date.now() + 15 * 60 * 1000;
+            while (Date.now() < deadline) {
               const url = new URL(`https://registry.npmjs.org/agent-yes/${encodeURIComponent(version)}`);
               url.searchParams.set("release-check", `${Date.now()}-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`);
               try {
-                const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
-                if (!response.ok) process.exit(1);
-                const metadata = await response.json();
-                process.exit(metadata.version === version ? 0 : 1);
+                const response = await fetch(url, {
+                  signal: AbortSignal.timeout(Math.min(15000, deadline - Date.now())),
+                });
+                if (response.ok && (await response.json()).version === version && Date.now() < deadline) {
+                  process.exit(0);
+                }
               } catch {
-                process.exit(1);
+                // Retry unavailable or malformed metadata until the deadline.
               }
-            '; then exit 0; fi
-            echo "Waiting for agent-yes@$VERSION on npm ($i/90)..."
-            sleep 10
-          done
-          echo "agent-yes@$VERSION is not on npm"; exit 1
+              const remaining = deadline - Date.now();
+              if (remaining > 0) {
+                console.log(`Waiting for agent-yes@${version} on npm...`);
+                await new Promise(resolve => setTimeout(resolve, Math.min(10000, remaining)));
+              }
+            }
+            console.error(`agent-yes@${version} is not on npm after 15 minutes`);
+            process.exit(1);
+          '
 
       - uses: actions/checkout@v4
 
