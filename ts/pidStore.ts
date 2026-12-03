@@ -36,6 +36,15 @@ export interface PidRecord {
 export class PidStore {
   private storeDir: string;
   private store: JsonlStore<PidRecord>;
+  /**
+   * Signature of the last status patch this process wrote, per pid, so
+   * `updateStatus` can skip an identical write. The runtime calls
+   * `updateStatus(pid, "active")` for every PTY chunk (an idle Claude polls
+   * `ESC[?6n` ~5x/s), and each call used to append to the project store AND
+   * lock, re-read and append to the global index — for a value no reader could
+   * tell apart from the previous one.
+   */
+  private lastStatusWritten = new Map<number, string>();
 
   constructor(workingDir: string) {
     this.storeDir = path.resolve(workingDir, ".agent-yes");
@@ -109,6 +118,9 @@ export class PidStore {
       agentId,
     };
 
+    // Registration rewrites the whole record, so forget any earlier status
+    // write: the next updateStatus for this pid goes to disk again.
+    this.lastStatusWritten.delete(pid);
     if (existing) {
       await this.store.updateById(existing._id!, record);
     } else {
@@ -157,11 +169,24 @@ export class PidStore {
     const existing = this.store.findOne((doc) => doc.pid === pid);
     if (!existing) return;
 
+    // Write only on change. Claimed before the first await: the per-chunk
+    // caller doesn't await, so a burst of calls overlaps, and each must see
+    // the claim of the one before it.
+    const sig = JSON.stringify([status, extra?.exitReason, extra?.exitCode]);
+    if (this.lastStatusWritten.get(pid) === sig) return;
+    this.lastStatusWritten.set(pid, sig);
+
     const patch: Partial<PidRecord> = { status };
     if (extra?.exitReason !== undefined) patch.exitReason = extra.exitReason;
     if (extra?.exitCode !== undefined) patch.exitCode = extra.exitCode;
 
-    await this.store.updateById(existing._id!, patch);
+    try {
+      await this.store.updateById(existing._id!, patch);
+    } catch (error) {
+      // Not written: let the next identical call try again.
+      if (this.lastStatusWritten.get(pid) === sig) this.lastStatusWritten.delete(pid);
+      throw error;
+    }
     logger.debug(`[pidStore] Updated process ${pid} status=${status}`);
 
     // Mirror to global index. Same fire-and-forget policy.
