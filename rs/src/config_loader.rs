@@ -985,14 +985,21 @@ logsDir: /custom/logs
 // shipped `needsInput`/`working` patterns without pulling in the whole runtime.
 
 pub fn compile_regex_list(sources: Option<Vec<RegexSource>>) -> Result<Vec<Regex>> {
+    compile_screen_patterns(sources, false)
+}
+
+pub fn compile_screen_patterns(
+    sources: Option<Vec<RegexSource>>,
+    line_anchors: bool,
+) -> Result<Vec<Regex>> {
     sources
         .unwrap_or_default()
         .into_iter()
-        .map(compile_regex)
+        .map(|source| compile_regex(source, line_anchors))
         .collect()
 }
 
-fn compile_regex(source: RegexSource) -> Result<Regex> {
+fn compile_regex(source: RegexSource, line_anchors: bool) -> Result<Regex> {
     let (pattern, flags) = match source {
         RegexSource::Pattern(pattern) => (pattern, None),
         RegexSource::Structured { pattern, flags } => (pattern, flags),
@@ -1000,7 +1007,10 @@ fn compile_regex(source: RegexSource) -> Result<Regex> {
 
     let inline_flags = compile_inline_flags(flags.as_deref().unwrap_or(""))?;
     let compiled = format!("{}{}", inline_flags, pattern);
-    Regex::new(&compiled).with_context(|| format!("Invalid regex pattern '{}'", pattern))
+    regex::RegexBuilder::new(&compiled)
+        .multi_line(line_anchors)
+        .build()
+        .with_context(|| format!("Invalid regex pattern '{}'", pattern))
 }
 
 fn compile_inline_flags(flags: &str) -> Result<String> {
