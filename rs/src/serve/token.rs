@@ -4,7 +4,8 @@
 //! A publisher writes and syncs a private temp file, then makes it the final
 //! name with `link`. Where that fails it creates the final name exclusively
 //! instead (`create_final`). Both are create-if-absent, so no publisher, on
-//! either path, ever replaces a token another one has published.
+//! either path, ever replaces a token another one has published. Native room
+//! join credentials reuse this policy with their own generator.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -32,11 +33,15 @@ enum PidState {
 
 /// The filesystem and process steps tests replace to force failures and
 /// interleavings.
+#[derive(Clone, Copy)]
 struct Ops<'a> {
     link: &'a dyn Fn(&Path, &Path) -> io::Result<()>,
     write: &'a dyn Fn(&mut File, &str) -> io::Result<()>,
     sync: &'a dyn Fn(&File) -> io::Result<()>,
     pid_state: &'a dyn Fn(u32) -> PidState,
+    generate: &'a dyn Fn() -> String,
+    label: &'a str,
+    remedy: &'a str,
 }
 
 fn real_link(from: &Path, to: &Path) -> io::Result<()> {
@@ -48,11 +53,17 @@ fn real_write(file: &mut File, token: &str) -> io::Result<()> {
 fn real_sync(file: &File) -> io::Result<()> {
     file.sync_all()
 }
+fn generate_serve_token() -> String {
+    super::e2e::random_hex(24)
+}
 const REAL: Ops<'static> = Ops {
     link: &real_link,
     write: &real_write,
     sync: &real_sync,
     pid_state: &probe_pid,
+    generate: &generate_serve_token,
+    label: "Serve token file",
+    remedy: "delete it and restart `ay serve`",
 };
 
 #[cfg(unix)]
@@ -161,7 +172,17 @@ fn create_exclusive(path: &Path) -> io::Result<Option<File>> {
         options.mode(0o600);
     }
     match options.open(path) {
-        Ok(file) => Ok(Some(file)),
+        Ok(file) => {
+            #[cfg(all(test, unix))]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Sample the actual creation, before writing or any chmod.
+                // The umask-022 child reaches this via join_secret_or_mint.
+                assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
+                assert_eq!(file.metadata()?.len(), 0);
+            }
+            Ok(Some(file))
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
         Err(error) => Err(error),
     }
@@ -199,10 +220,10 @@ fn write_temporary(
 /// create-if-absent, so mixed link and fallback publishers converge on
 /// whichever created the file first.
 ///
-/// Known, accepted limit: during the write of these ~48 bytes, a reader could
-/// see a partial token (an empty file is waited for). That can happen only
-/// when this fallback runs, so mostly on filesystems without hard links, and
-/// it is no worse than before atomic publication. Once the token is visible it may have been
+/// Known, accepted limit: during the write of this short credential, a reader
+/// could see a partial token (an empty file is waited for). That can happen
+/// whenever this fallback runs, and is no worse than before atomic publication.
+/// Once the token is visible it may have been
 /// read, so a failed sync keeps it (durability, not correctness); only a
 /// failed write removes the file, which would otherwise hold a broken token.
 fn create_final(path: &Path, token: &str, ops: &Ops) -> io::Result<bool> {
@@ -221,7 +242,7 @@ fn create_final(path: &Path, token: &str, ops: &Ops) -> io::Result<bool> {
 /// Publish a fresh token at `path` unless a rival got there first (Ok(None)).
 fn publish(parent: &Path, path: &Path, ops: &Ops) -> io::Result<Option<String>> {
     fs::create_dir_all(parent)?;
-    let token = super::e2e::random_hex(24);
+    let token = (ops.generate)();
     let Some(temporary) = write_temporary(parent, path, &token, ops)? else {
         return Ok(None); // go around again
     };
@@ -250,7 +271,17 @@ fn sweep_stale_temporaries(parent: &Path, path: &Path, ops: &Ops) {
         else {
             continue;
         };
-        let Some(pid) = rest.split('.').next().and_then(|pid| pid.parse().ok()) else {
+        let Some((digits, nonce)) = rest.split_once('.') else {
+            continue;
+        };
+        if digits.is_empty()
+            || !digits.bytes().all(|c| c.is_ascii_digit())
+            || nonce.len() != 24
+            || !nonce.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            continue;
+        }
+        let Some(pid) = digits.parse().ok() else {
             continue;
         };
         if (ops.pid_state)(pid) != PidState::Gone {
@@ -264,6 +295,24 @@ fn sweep_stale_temporaries(parent: &Path, path: &Path, ops: &Ops) {
 
 pub fn load_or_create(path: &Path) -> io::Result<String> {
     load_or_create_with(path, WAIT, &REAL)
+}
+
+/// Reuse the existing publication policy for another private credential format.
+/// Hard links publish complete contents; the exclusive-create fallback retains
+/// its documented partial-read window whenever linking fails.
+pub fn load_or_create_generated(
+    path: &Path,
+    label: &str,
+    remedy: &str,
+    generate: impl Fn() -> String,
+) -> io::Result<String> {
+    let ops = Ops {
+        generate: &generate,
+        label,
+        remedy,
+        ..REAL
+    };
+    load_or_create_with(path, WAIT, &ops)
 }
 
 fn load_or_create_with(path: &Path, wait: Duration, ops: &Ops) -> io::Result<String> {
@@ -287,19 +336,22 @@ fn load_or_create_with(path: &Path, wait: Duration, ops: &Ops) -> io::Result<Str
         match on_disk {
             Some(token) if !token.is_empty() => return Ok(token),
             _ if Instant::now() < deadline => std::thread::sleep(POLL),
-            Some(_) => return Err(unusable(path, "is empty")),
-            None => return Err(unusable(path, "reads as missing but cannot be created")),
+            Some(_) => return Err(unusable(path, "is empty", ops)),
+            None => {
+                return Err(unusable(
+                    path,
+                    "reads as missing but cannot be created",
+                    ops,
+                ))
+            }
         }
     }
 }
 
-fn unusable(path: &Path, why: &str) -> io::Error {
+fn unusable(path: &Path, why: &str, ops: &Ops) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        format!(
-            "Serve token file {} {why}; delete it and restart `ay serve`",
-            path.display()
-        ),
+        format!("{} {} {why}; {}", ops.label, path.display(), ops.remedy),
     )
 }
 
@@ -582,10 +634,10 @@ mod tests {
         let path = dir.path().join(".serve-token");
         let exited = exited_child();
         let (dead, live) = (exited.id(), std::process::id());
-        let old_dead = format!(".serve-token.{dead}.aaaa.tmp");
-        let old_live = format!(".serve-token.{live}.bbbb.tmp"); // a paused publisher
-        let new_dead = format!(".serve-token.{dead}.cccc.tmp");
-        let no_pid = ".serve-token.x.dddd.tmp".to_owned();
+        let old_dead = format!(".serve-token.{dead}.aaaaaaaaaaaaaaaaaaaaaaaa.tmp");
+        let old_live = format!(".serve-token.{live}.bbbbbbbbbbbbbbbbbbbbbbbb.tmp"); // a paused publisher
+        let new_dead = format!(".serve-token.{dead}.cccccccccccccccccccccccc.tmp");
+        let no_pid = ".serve-token.x.dddddddddddddddddddddddd.tmp".to_owned();
         let unrelated = "other.1111.tmp".to_owned();
         for name in [&old_dead, &old_live, &new_dead, &no_pid, &unrelated] {
             fs::write(dir.path().join(name), "synthetic").unwrap();
@@ -600,11 +652,40 @@ mod tests {
     }
 
     #[test]
+    fn sweep_requires_exact_pid_and_24_hex_nonce_not_a_neighbor_room_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".share-join-a");
+        let nonce = "a".repeat(24);
+        let removed = format!(".share-join-a.12345.{nonce}.tmp");
+        let kept = vec![
+            format!(".share-join-a.12345.x.456.{nonce}.tmp"),
+            ".share-join-a.12345.abcd.tmp".to_owned(),
+            format!(".share-join-a.+12345.{nonce}.tmp"),
+            format!(".share-join-a.12345.{nonce}.extra.tmp"),
+            format!(".share-join-a.12345.{}g.tmp", "a".repeat(23)),
+        ];
+        for name in std::iter::once(&removed).chain(kept.iter()) {
+            fs::write(dir.path().join(name), "synthetic").unwrap();
+            set_age(&dir.path().join(name), Duration::from_secs(120));
+        }
+        let gone = |_: u32| PidState::Gone;
+        let ops = Ops {
+            pid_state: &gone,
+            ..REAL
+        };
+        load_or_create_with(&path, WAIT, &ops).unwrap();
+        assert!(!dir.path().join(removed).exists());
+        for name in kept {
+            assert!(dir.path().join(name).exists());
+        }
+    }
+
+    #[test]
     fn keeps_temporaries_of_a_publisher_it_cannot_inspect() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".serve-token");
         let exited = exited_child();
-        let old = format!(".serve-token.{}.aaaa.tmp", exited.id());
+        let old = format!(".serve-token.{}.aaaaaaaaaaaaaaaaaaaaaaaa.tmp", exited.id());
         fs::write(dir.path().join(&old), "synthetic").unwrap();
         set_age(&dir.path().join(&old), Duration::from_secs(120));
         // What an access-denied probe (Windows OpenProcess) yields.
@@ -662,6 +743,94 @@ mod tests {
         assert!(leftovers(dir.path())
             .iter()
             .all(|name| !name.ends_with(".tmp")));
+    }
+
+    #[test]
+    fn generated_join_credentials_converge_after_all_contenders_observe_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".share-join-room-synthetic");
+        let arrivals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let (path, arrivals) = (path.clone(), arrivals.clone());
+                std::thread::spawn(move || {
+                    load_or_create_generated(
+                        &path,
+                        "Join secret file",
+                        "rerun `ay serve join-secret`",
+                        || {
+                            arrivals.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let deadline = Instant::now() + Duration::from_secs(10);
+                            while arrivals.load(std::sync::atomic::Ordering::SeqCst) < 4 {
+                                assert!(
+                                    Instant::now() < deadline,
+                                    "Credential factory barrier timed out"
+                                );
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            super::super::e2e::mint_join_secret()
+                        },
+                    )
+                    .unwrap()
+                })
+            })
+            .collect();
+        let values: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        let persisted = fs::read_to_string(&path).unwrap();
+        assert!(persisted.starts_with("j1.") && persisted.len() == 67);
+        assert!(values.iter().all(|value| value == &persisted));
+        assert_private(&path);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn generated_credentials_preserve_existing_bytes_without_calling_the_factory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".share-join-room-synthetic");
+        let existing = format!("j1.{}\n", "a".repeat(64));
+        fs::write(&path, &existing).unwrap();
+        let value = load_or_create_generated(
+            &path,
+            "Join secret file",
+            "rerun `ay serve join-secret`",
+            || panic!("Existing credential was replaced"),
+        )
+        .unwrap();
+        assert!(value == existing.trim());
+        assert!(fs::read_to_string(&path).unwrap() == existing);
+    }
+
+    #[test]
+    fn generated_credentials_are_private_before_writing_on_link_and_fallback_paths() {
+        for (base, expected_writes) in [(&REAL, 1), (&NO_HARD_LINKS, 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(".share-join-room-synthetic");
+            let writes = Cell::new(0);
+            let write = |file: &mut File, value: &str| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
+                }
+                assert_eq!(file.metadata()?.len(), 0); // Observe before any credential bytes.
+                writes.set(writes.get() + 1);
+                real_write(file, value)
+            };
+            let ops = Ops {
+                write: &write,
+                generate: &super::super::e2e::mint_join_secret,
+                ..*base
+            };
+            let value = load_or_create_with(&path, WAIT, &ops).unwrap();
+            assert!(value.starts_with("j1.") && value.len() == 67);
+            assert!(fs::read_to_string(&path).unwrap() == value);
+            assert_eq!(writes.get(), expected_writes);
+            assert_private(&path);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
     }
 
     #[test]
