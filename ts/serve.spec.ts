@@ -365,7 +365,7 @@ describe("serveLauncher", () => {
         platform: "linux",
         realpath: (p) => p.replace("/home/alice/.bun/bin/ay", `${pkg}/dist/bin/ay`),
       }),
-    ).toEqual(["/usr/bin/bun", `${pkg}/dist/agent-yes.js`]);
+    ).toEqual(["/usr/bin/bun", path.join(pkg, "dist", "agent-yes.js")]);
   });
 
   it("falls back to the running script, never to a bare `ay`, when nothing is on PATH", () => {

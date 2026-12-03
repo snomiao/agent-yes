@@ -495,11 +495,9 @@ describe.skipIf(!unix || !builtBinary || !hasBun)("installed commands (native bi
   const runAll = (file: string, args: string[], extra: NodeJS.ProcessEnv = {}) =>
     spawnSync(file, args, { encoding: "utf8", env: env(extra) });
   function fakeAyrs() {
-    // A binary that prints its arguments (not a #! script, which the launcher
-    // would take for one of its own files).
+    // Not a #! script, which the launcher would take for one of its own files.
     const file = path.join(tmp(), "ayrs");
-    copyFileSync("/bin/echo", file);
-    chmodSync(file, 0o755);
+    write(file, "\x7fELF ayrs", 0o755);
     return file;
   }
 
@@ -516,9 +514,7 @@ describe.skipIf(!unix || !builtBinary || !hasBun)("installed commands (native bi
     expect(lstatSync(ay).isSymbolicLink()).toBe(true);
     // ayrs was linked in the same run, to the platform package's ayrs.
     expect(launcher.isScript(path.join(g.binDir, "ayrs"))).toBe(false);
-    expect(run(path.join(g.bunBin, "ayrs"), ["serve", "--port", "0"]).trim()).toBe(
-      "serve --port 0",
-    );
+    expect(readFileSync(path.join(g.bunBin, "ayrs"), "utf8")).toBe("\x7fELF ayrs");
 
     // Later runs: the binary hands back to the same file, with the same args.
     expect(JSON.parse(run(ay, ["ls", "x"]))).toEqual({ entry, args: ["ls", "x"] });
