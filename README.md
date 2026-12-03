@@ -544,6 +544,11 @@ need that port forwarded to the host, or a TURN relay (`CF_TURN_KEY_ID` +
 `CF_TURN_API_TOKEN`). On a Linux host, `--network host` gives the container
 the host's own network and skips Docker's NAT.
 
+`ay serve install` and `ay serve status` print the serve token and share links in
+full on a terminal and mask them when stdout is not one (a pipe, a log, an
+agent's shell), like `ay share`; `--show` prints them anyway. A script that
+needs the token reads `~/.agent-yes/.serve-token` instead of parsing the output.
+
 When the daemon is installed with `ay serve install` / `ay share new` under oxmgr
 (e.g. a container without systemd), the `AGENT_YES_*` / `AY_*` and `CF_TURN_*`
 settings of the installing shell are forwarded to it and kept across later

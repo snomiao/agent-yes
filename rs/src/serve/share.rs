@@ -215,7 +215,9 @@ pub fn format_room_url(room: &RoomUrl) -> String {
 
 /// What a log gets instead of a room link: the room id, without its secret.
 fn link_not_logged(room: &str) -> String {
-    format!("room {room} (the link carries its secret, so it is not logged; `ay serve status` prints it)")
+    format!(
+        "room {room} (the link carries its secret, so it is not logged; `ay serve status --show` prints it)"
+    )
 }
 
 // The errors below never echo `s`: it carries the room secret, and they land
