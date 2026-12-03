@@ -116,6 +116,26 @@ describe("subcommands.readLogForRender", () => {
   });
 });
 
+describe("subcommands.isAgentSendTarget (ay send non-agent guard)", () => {
+  const known = { claude: {}, codex: {}, bash: {}, cmd: {} };
+  it("allows known agent CLIs", async () => {
+    const { isAgentSendTarget } = await loadModule();
+    expect(isAgentSendTarget("claude", known)).toBe(true);
+    expect(isAgentSendTarget("codex", known)).toBe(true);
+  });
+  it("refuses shells even though they are configured CLIs", async () => {
+    const { isAgentSendTarget } = await loadModule();
+    for (const cli of ["bash", "cmd", "powershell", "zsh"])
+      expect(isAgentSendTarget(cli, known)).toBe(false);
+  });
+  it("refuses unknown CLIs, but falls back to the shell check when defaults failed to load", async () => {
+    const { isAgentSendTarget } = await loadModule();
+    expect(isAgentSendTarget("some-tui", known)).toBe(false);
+    expect(isAgentSendTarget("some-tui", {})).toBe(true);
+    expect(isAgentSendTarget("bash", {})).toBe(false);
+  });
+});
+
 describe("subcommands.controlCodeFromName", () => {
   it("confirms submit codes while excluding cancellation and navigation", async () => {
     const { isSubmitCode } = await loadModule();
@@ -1237,7 +1257,7 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
     const savedAyPid = process.env.AGENT_YES_PID;
     delete process.env.AGENT_YES_PID;
     try {
-      await runSubcommand(["bun", "cli.js", "send", String(process.pid), body, "--force"]);
+      await runSubcommand(["bun", "cli.js", "send", String(process.pid), body, "--force", "--raw-keys"]);
     } finally {
       process.stdout.write = orig;
       if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;

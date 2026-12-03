@@ -1,6 +1,6 @@
 {
   "name": "agent-yes",
-  "version": "1.308.1",
+  "version": "1.312.0",
   "description": "A wrapper tool that automates interactions with various AI CLI tools by automatically handling common prompts and responses.",
   "keywords": [
     "ai",
@@ -76,7 +76,10 @@
     "lab/ui/manifest.webmanifest",
     "lab/ui/qrcode.js",
     "lab/ui/room-client.js",
+    "lab/ui/rtc.js",
     "lab/ui/sw.js",
+    "lab/ui/vendor/*.min.css",
+    "lab/ui/vendor/*.min.js",
     "ts/channels/*.ts",
     "ts/terminal/*.ts",
     "lab/ui/lab/**",
