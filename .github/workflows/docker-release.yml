@@ -38,9 +38,23 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release version: $VERSION"; exit 1; }
-          # The Dockerfile installs this version from npm: wait until it is there.
-          for i in $(seq 1 30); do
-            npm view "agent-yes@$VERSION" version >/dev/null 2>&1 && exit 0
+          # A successful publish can precede registry/CDN visibility by several
+          # minutes. A fresh public registry request avoids cached negative results.
+          for i in $(seq 1 90); do
+            if node --input-type=module -e '
+              const version = process.env.VERSION;
+              const url = new URL(`https://registry.npmjs.org/agent-yes/${encodeURIComponent(version)}`);
+              url.searchParams.set("release-check", `${Date.now()}-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`);
+              try {
+                const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+                if (!response.ok) process.exit(1);
+                const metadata = await response.json();
+                process.exit(metadata.version === version ? 0 : 1);
+              } catch {
+                process.exit(1);
+              }
+            '; then exit 0; fi
+            echo "Waiting for agent-yes@$VERSION on npm ($i/90)..."
             sleep 10
           done
           echo "agent-yes@$VERSION is not on npm"; exit 1
