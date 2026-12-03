@@ -766,9 +766,9 @@ mod claim_tests {
 
     #[test]
     fn a_new_fleet_token_is_two_env_lines_in_the_expected_shapes() {
-        let out = format_new_fleet_token(DEFAULT_SIGHOST);
+        let out = format_new_fleet_token(DEFAULT_SIGHOST).unwrap();
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 2, "{out}");
+        assert_eq!(lines.len(), 2);
         let url = lines[0].strip_prefix("AY_ROOM_URL=").unwrap();
         let r = parse_share_url(url).unwrap();
         assert!(r.room.len() == 13 && r.room.starts_with('r'));
@@ -778,7 +778,48 @@ mod claim_tests {
         assert!(r.join.is_none());
         let j = lines[1].strip_prefix("AY_JOIN_SECRET=").unwrap();
         assert!(e2e::derive_host_token(j, &r.room, &r.host).is_ok());
-        assert_ne!(out, format_new_fleet_token(DEFAULT_SIGHOST));
+        assert_ne!(out, format_new_fleet_token(DEFAULT_SIGHOST).unwrap());
+    }
+
+    #[test]
+    fn fleet_token_hosts_are_safe_unquoted_shell_values() {
+        for host in [
+            "s.example",
+            "localhost:7778",
+            "127.0.0.1:3478",
+            "[::1]:7778",
+            "s.example.",
+        ] {
+            let out = format_new_fleet_token(host).expect("valid signaling host");
+            let url = out
+                .lines()
+                .next()
+                .unwrap()
+                .strip_prefix("AY_ROOM_URL=")
+                .unwrap();
+            assert_eq!(parse_share_url(url).unwrap().host, host);
+        }
+        for host in [
+            "",
+            "s.example space",
+            "s.example;echo",
+            "$(echo)",
+            "s.example\n",
+            "https://s.example",
+            "s.example/path",
+            "user@s.example",
+            "s.example:0",
+            "s.example:65536",
+            "s.example:",
+            "[invalid]:7778",
+            "-bad.example",
+            "s..example",
+        ] {
+            assert!(
+                format_new_fleet_token(host).is_err(),
+                "unsafe signaling host accepted"
+            );
+        }
     }
 
     #[test]
@@ -971,13 +1012,61 @@ fn normalize_room_link(v: &str) -> Option<String> {
 /// `ayrs serve join-secret --new`: a fresh room link and join secret for a
 /// fleet that shares one room with no creator. Writes nothing: every member
 /// (this machine included) gets both from its environment.
-pub fn format_new_fleet_token(sighost: &str) -> String {
+fn validate_signaling_host(host: &str) -> Result<()> {
+    let invalid =
+        || anyhow!("invalid signaling host: use a hostname or IP address with an optional port");
+    let (name, port) = if let Some(bracketed) = host.strip_prefix('[') {
+        let (address, rest) = bracketed.split_once(']').ok_or_else(invalid)?;
+        address
+            .parse::<std::net::Ipv6Addr>()
+            .map_err(|_| invalid())?;
+        let port = if rest.is_empty() {
+            None
+        } else {
+            Some(rest.strip_prefix(':').ok_or_else(invalid)?)
+        };
+        (None, port)
+    } else {
+        let (name, port) = host
+            .split_once(':')
+            .map_or((host, None), |(name, port)| (name, Some(port)));
+        (Some(name), port)
+    };
+    if let Some(name) = name {
+        let name = name.strip_suffix('.').unwrap_or(name);
+        if name.is_empty()
+            || name.len() > 253
+            || name.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || !label.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    || !label.ends_with(|c: char| c.is_ascii_alphanumeric())
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return Err(invalid());
+        }
+    }
+    if let Some(port) = port {
+        if !port.bytes().all(|b| b.is_ascii_digit())
+            || port.parse::<u16>().ok().filter(|p| *p != 0).is_none()
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+pub fn format_new_fleet_token(sighost: &str) -> Result<String> {
+    validate_signaling_host(sighost)?;
     let room = mint_room(sighost);
-    format!(
+    Ok(format!(
         "AY_ROOM_URL={}\nAY_JOIN_SECRET={}\n",
         format_room_url(&room),
         e2e::mint_join_secret()
-    )
+    ))
 }
 
 pub async fn run_share(mut cfg: ShareConfig) -> Result<()> {

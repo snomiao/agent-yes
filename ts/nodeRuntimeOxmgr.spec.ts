@@ -47,6 +47,7 @@ describe("daemonEnv", () => {
         AGENT_YES_PID: "1111",
         AY_TERM_TOKEN: "t",
         AY_JOIN_SECRET: "s",
+        AY_ROOM_URL: "webrtc://room:e1.synthetic@s.example",
         HOME: "/home/alice",
         AGENT_YES_UNSET: undefined,
       }),
@@ -78,5 +79,17 @@ describe("daemonEnv", () => {
     expect(isDaemonEnvName("AYX")).toBe(false);
     expect(isDaemonEnvName("CF_TURN_API_TOKEN")).toBe(true);
     expect(isDaemonEnvName("CF_OTHER")).toBe(false);
+    expect(isDaemonEnvName("AY_ROOM_URL")).toBe(false);
+  });
+
+  it("drops all room credentials from both current and prior registrations", () => {
+    const credentials = {
+      AY_ROOM: "webrtc://room:e1.synthetic@s.example",
+      AY_ROOM_URL: "webrtc://room:e1.synthetic:j1.synthetic@s.example",
+      AY_JOIN_SECRET: "j1.synthetic",
+    };
+    expect(daemonEnv(credentials)).toEqual({});
+    expect(daemonEnv({}, credentials)).toEqual({});
+    expect(daemonEnv({ AY_NAME: "worker" }, credentials)).toEqual({ AY_NAME: "worker" });
   });
 });
