@@ -322,9 +322,9 @@ describe("joinRefusal", () => {
   });
 
   it("refuses a daemon install whose flags would not run on ayrs", () => {
-    expect(joinRefusal(["install", "--webrtc", "--join"], env)).toBe(
-      "--join needs --webrtc <room link>",
-    );
+    // A bare --webrtc is fine: the daemon reads the link from AY_ROOM_URL.
+    expect(joinRefusal(["install", "--webrtc", "--join"], env)).toBeNull();
+    expect(joinRefusal(["install", "--join"], env)).toBe("--join needs --webrtc [room link]");
     expect(joinRefusal(["install", "--webrtc", link, "--join", "--token", "t"], env)).toBe(
       "--token",
     );
