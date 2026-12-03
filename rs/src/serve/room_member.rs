@@ -109,6 +109,8 @@ pub fn join_secret_or_mint(room: &str) -> Result<String> {
     }
     Ok(super::token::load_or_create_generated(
         &join_secret_path(room),
+        "Join secret file",
+        "delete it and rerun `ay serve join-secret` or `ay share invite --member`",
         e2e::mint_join_secret,
     )?)
 }
@@ -151,6 +153,73 @@ mod tests {
             for child in &mut self.0 {
                 let _ = child.kill();
                 let _ = child.wait();
+            }
+        }
+    }
+
+    fn wait_child(child: &mut Child) -> std::process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("Test child timed out");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn invalid_join_child() {
+        if std::env::var("AY_TEST_INVALID_JOIN_CHILD").as_deref() != Ok("1") {
+            return;
+        }
+        let error = join_secret_or_mint("room-synthetic")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Join secret file"));
+        assert!(error.contains(&std::env::var("AY_TEST_JOIN_WHY").unwrap()));
+        assert!(error.contains("rerun `ay serve join-secret` or `ay share invite --member`"));
+        assert!(!error.contains("restart `ay serve`"));
+    }
+
+    #[test]
+    fn empty_or_uncreatable_join_files_report_the_join_specific_remedy() {
+        for missing in [false, true] {
+            if missing && !cfg!(unix) {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(".share-join-room-synthetic");
+            if missing {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(dir.path().join("missing-target"), &path).unwrap();
+            } else {
+                std::fs::write(&path, " \n").unwrap();
+            }
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "serve::room_member::tests::invalid_join_child"])
+                .env_remove("AY_JOIN_SECRET")
+                .env("AGENT_YES_HOME", dir.path())
+                .env("AY_TEST_INVALID_JOIN_CHILD", "1")
+                .env(
+                    "AY_TEST_JOIN_WHY",
+                    if missing {
+                        "reads as missing but cannot be created"
+                    } else {
+                        "is empty"
+                    },
+                )
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            assert!(wait_child(&mut child).success());
+            if !missing {
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), " \n");
             }
         }
     }
@@ -229,7 +298,7 @@ mod tests {
             );
         }
         // A subsequent process adopts exactly the same persisted credential.
-        let status = Command::new(std::env::current_exe().unwrap())
+        let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "serve::room_member::tests::credential_child"])
             .env_remove("AY_JOIN_SECRET")
             .env("AGENT_YES_HOME", &home)
@@ -239,9 +308,9 @@ mod tests {
             .env("AY_TEST_JOIN_RECEIPT", dir.path().join("receipt-reuse"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .spawn()
             .unwrap();
-        assert!(status.success());
+        assert!(wait_child(&mut child).success());
         assert!(std::fs::read_to_string(dir.path().join("receipt-reuse")).unwrap() == value);
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
     }
@@ -258,8 +327,20 @@ mod tests {
             libc::umask(0o022);
         }
         let path = PathBuf::from(std::env::var_os("AY_TEST_PRIVATE_PATH").unwrap());
-        let file = open_private(&path).unwrap();
+        let value = join_secret_or_mint("room-synthetic").unwrap();
+        assert!(value.starts_with("j1.") && value.len() == 67);
+        // The actual creator never chmods the published credential: this mode
+        // comes from its exclusive creation under the child's umask 022.
         use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(join_secret_path("room-synthetic"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        let file = open_private(&path).unwrap();
         // Inspect immediately after open: no writer or chmod has run yet.
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(file.metadata().unwrap().len(), 0);
@@ -269,19 +350,21 @@ mod tests {
     #[test]
     fn new_private_files_are_0600_at_creation_under_umask_022() {
         let dir = tempfile::tempdir().unwrap();
-        let status = Command::new(std::env::current_exe().unwrap())
+        let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "serve::room_member::tests::private_creation_child",
             ])
+            .env_remove("AY_JOIN_SECRET")
+            .env("AGENT_YES_HOME", dir.path())
             .env("AY_TEST_PRIVATE_CHILD", "1")
             .env("AY_TEST_PRIVATE_PATH", dir.path().join("private-file"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .spawn()
             .unwrap();
         assert!(
-            status.success(),
+            wait_child(&mut child).success(),
             "Creation-time permissions were not private"
         );
     }
