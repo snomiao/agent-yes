@@ -148,7 +148,7 @@ async fn run(env_room: Option<String>) -> anyhow::Result<()> {
                     if webrtc.as_deref().is_some_and(|w| !w.is_empty()) {
                         anyhow::bail!("join-secret --new mints a new room; drop --webrtc <link>");
                     }
-                    print!("{}", serve::share::format_new_fleet_token(&sighost));
+                    print!("{}", serve::share::format_new_fleet_token(&sighost)?);
                     return Ok(());
                 }
                 Some(ServeAction::JoinSecret { new: false }) => {

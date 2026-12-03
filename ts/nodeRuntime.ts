@@ -132,6 +132,7 @@ const DAEMON_ENV_EXCLUDE = new Set([
   "AY_CH_NAME",
   "AY_CH_LINK",
   "AY_ROOM",
+  "AY_ROOM_URL",
   "AY_JOIN_SECRET",
 ]);
 
