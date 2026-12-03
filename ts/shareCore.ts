@@ -223,33 +223,37 @@ export function parseShareArgs(
   );
   const [first, second, ...extra] = rest.filter((a, i) => !a.startsWith("-") && !valueIdx.has(i));
   const isMode = (m: string | undefined): m is ShareMode => SHARE_MODES.includes(m as ShareMode);
-  // Error messages echo what was typed, which can be a room link: masked
-  // unless --show, like everything else `ay share` prints.
-  const echo = (a: string) => (show ? a : maskSecretText(a));
-  const unexpected = (a: string): ShareSub => ({
+  // A rejected argument can be a secret no pattern recognizes (a bare 40-hex
+  // serve token), so errors name it by position and echo it only with --show.
+  const which = (a: string, pos: number) =>
+    show ? `'${a}'` : `in argument ${pos} (--show prints it)`;
+  const unexpected = (a: string, pos: number): ShareSub => ({
     kind: "error",
-    message: `unexpected argument '${echo(a)}'`,
+    message: show ? `unexpected argument '${a}'` : `unexpected argument ${pos} (--show prints it)`,
   });
   const modes = SHARE_MODES.join(", ");
   if (first === undefined) return { sub: { kind: "overview" }, opts };
   if (first === "help") return { sub: { kind: "help" }, opts };
   if (first === "ls" || first === "status")
-    return { sub: second === undefined ? { kind: "ls" } : unexpected(second), opts };
+    return { sub: second === undefined ? { kind: "ls" } : unexpected(second, 2), opts };
   if (first === "new") {
     if (second === undefined) return { sub: { kind: "new" }, opts };
     if (!isMode(second))
       return {
-        sub: { kind: "error", message: `unknown mode '${echo(second)}' — one of ${modes}` },
+        sub: { kind: "error", message: `unknown mode ${which(second, 2)} — one of ${modes}` },
         opts,
       };
-    return { sub: extra.length ? unexpected(extra[0]!) : { kind: "new", mode: second }, opts };
+    return { sub: extra.length ? unexpected(extra[0]!, 3) : { kind: "new", mode: second }, opts };
   }
   if (isMode(first))
-    return { sub: second === undefined ? { kind: "new", mode: first } : unexpected(second), opts };
+    return {
+      sub: second === undefined ? { kind: "new", mode: first } : unexpected(second, 2),
+      opts,
+    };
   return {
     sub: {
       kind: "error",
-      message: `unknown subcommand '${echo(first)}' — one of ls, new <${SHARE_MODES.join("|")}>`,
+      message: `unknown subcommand ${which(first, 1)} — one of ls, new <${SHARE_MODES.join("|")}>`,
     },
     opts,
   };

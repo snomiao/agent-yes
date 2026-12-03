@@ -1,5 +1,4 @@
 import { networkInterfaces } from "node:os";
-import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
 import {
   DEFAULT_SHARE_PORT,
@@ -84,8 +83,14 @@ async function detectTailscale(): Promise<{
   };
 }
 
-async function ask(q: string): Promise<string> {
-  const rl = createInterface({ input: stdin, output: stdout });
+// Prompts go where the human reads: stdout, or stderr when stdout is one JSON
+// document (--json). The process streams are read at call time, not imported,
+// so a test can drive the real readline with its own input.
+const promptOut = (json: boolean) => (json ? process.stderr : process.stdout);
+const interactive = (out: NodeJS.WriteStream) => !!(process.stdin.isTTY && out.isTTY);
+
+async function ask(q: string, output: NodeJS.WriteStream = process.stdout): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output });
   try {
     return (await rl.question(q)).trim();
   } finally {
@@ -98,13 +103,14 @@ const showCmd = (argv: string[]) => argv.map((a) => (/[\s'"$]/.test(a) ? `'${a}'
 /**
  * Print the exact commands, then ask [y/N] (default NO). `--yes` answers yes;
  * without a TTY and without --yes it's a no, and the caller prints the manual
- * steps. Returns whether the user approved.
+ * steps. Returns whether the user approved. `json`: the prompt goes to stderr.
  */
 async function confirmRun(
   why: string,
   cmds: string[][],
   yes: boolean,
   show = false,
+  json = false,
 ): Promise<boolean> {
   // The daemon's args can carry its room link (a member's holds the join
   // secret): show the command with its secrets masked unless --show, on a
@@ -116,8 +122,9 @@ async function confirmRun(
     process.stderr.write(`(--yes: running it)\n`);
     return true;
   }
-  if (!(stdin.isTTY && stdout.isTTY)) return false;
-  return /^y(es)?$/i.test(await ask(`run ${cmds.length > 1 ? "these" : "this"}? [y/N]: `));
+  const out = promptOut(json);
+  if (!interactive(out)) return false;
+  return /^y(es)?$/i.test(await ask(`run ${cmds.length > 1 ? "these" : "this"}? [y/N]: `, out));
 }
 
 // `toStderr`: our stdout is JSON (`--json`), so the child's goes to stderr.
@@ -320,7 +327,7 @@ async function cmdShareOverview({ mount, reveal, show }: ShareOptions): Promise<
 }
 
 export async function cmdShare(rest: string[]): Promise<number> {
-  const { sub, opts } = parseShareArgs(rest, !!stdout.isTTY);
+  const { sub, opts } = parseShareArgs(rest, !!process.stdout.isTTY);
   switch (sub.kind) {
     case "help":
       process.stdout.write(HELP);
@@ -371,7 +378,7 @@ async function cmdShareNew(
       { mode: "webrtc", desc: "agent-yes.com link — anywhere, e2e encrypted", ok: true },
     ];
     const def = ts ? 4 : 1;
-    if (!(stdin.isTTY && stdout.isTTY)) {
+    if (!interactive(promptOut(json))) {
       process.stderr.write(`ay share new: pick a mode — ${SHARE_MODES.join(" | ")}\n\n` + HELP);
       return 1;
     }
@@ -379,7 +386,7 @@ async function cmdShareNew(
     choices.forEach((o, i) =>
       say(`  ${i + 1}) ${o.mode.padEnd(10)} ${o.desc}${o.ok ? "" : "  (unavailable)"}\n`),
     );
-    const ans = await ask(`choose [${def}]: `);
+    const ans = await ask(`choose [${def}]: `, promptOut(json));
     const n = ans ? Number(ans) : def;
     const picked = choices[n - 1] ?? choices.find((o) => o.mode === ans);
     if (!picked || !picked.ok) {
@@ -410,7 +417,13 @@ async function cmdShareNew(
       return 1;
     }
     if (
-      !(await confirmRun("portless (third-party) isn't installed. To install it:", [argv], yes))
+      !(await confirmRun(
+        "portless (third-party) isn't installed. To install it:",
+        [argv],
+        yes,
+        show,
+        json,
+      ))
     ) {
       process.stderr.write(`not installed — run it yourself, then \`ay share new portless\`\n`);
       return 1;
@@ -445,7 +458,7 @@ async function cmdShareNew(
       mode === "portless"
         ? `\n(the daemon then runs under third-party portless: \`portless agent-yes ay serve …\`)`
         : "";
-    if (!(await confirmRun(why + note, [["ay", "serve", "install", ...want]], yes, show))) {
+    if (!(await confirmRun(why + note, [["ay", "serve", "install", ...want]], yes, show, json))) {
       const masked = displayServeArgs(want, show).some((a, i) => a !== want[i]);
       process.stderr.write(
         `not changed — run the command above, then \`ay share new ${mode}\`` +
@@ -493,7 +506,7 @@ async function cmdShareNew(
           ? `${mount} on your tailnet already proxies to ${show ? route.proxy : maskSecretText(route.proxy)}; to point it at ay instead`
           : `to route https://${ts!.dns}${mount}/ to ay (tailnet-only, TLS by tailscale)`) +
         `, ay will run third-party tailscale:`;
-      if (await confirmRun(why, cmds, yes)) {
+      if (await confirmRun(why, cmds, yes, show, json)) {
         for (const c of cmds) {
           if ((await runInherit(c, json)) !== 0) {
             process.stderr.write(

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, readdir, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
+import { PassThrough } from "stream";
 
 // `ay share` end to end through its CLI shell, with the daemon mocked: no real
 // serve daemon, tailscale, portless or network is touched. The room files are
@@ -66,6 +67,8 @@ let err = "";
 let stdoutSpy: ReturnType<typeof vi.spyOn>;
 let stderrSpy: ReturnType<typeof vi.spyOn>;
 let ttyDesc: PropertyDescriptor | undefined;
+let errTtyDesc: PropertyDescriptor | undefined;
+let stdinDesc: PropertyDescriptor | undefined;
 let savedHome: string | undefined;
 let hadBun: boolean;
 let savedWhich: unknown;
@@ -87,6 +90,21 @@ function setTTY(isTTY: boolean) {
     writable: true,
   });
 }
+function setStderrTTY(isTTY: boolean) {
+  Object.defineProperty(process.stderr, "isTTY", {
+    value: isTTY,
+    configurable: true,
+    writable: true,
+  });
+}
+// A terminal on stdin that types `text`, read by the real readline.
+function typeOnStdin(text: string) {
+  const input = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode: () => void };
+  input.isTTY = true;
+  input.setRawMode = () => {};
+  Object.defineProperty(process, "stdin", { value: input, configurable: true, writable: true });
+  input.write(text);
+}
 
 // Both runtimes' room files, so the result does not depend on which runtime
 // serveRust.ts picks here (AGENT_YES_NO_RUST, platform).
@@ -107,7 +125,10 @@ beforeEach(async () => {
   savedWhich = (globalThis as { Bun?: BunLike }).Bun?.which;
   stubWhich(() => null); // no tailscale, no portless
   ttyDesc = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+  errTtyDesc = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+  stdinDesc = Object.getOwnPropertyDescriptor(process, "stdin");
   setTTY(false);
+  setStderrTTY(false);
   out = "";
   err = "";
   stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((s: any) => {
@@ -127,6 +148,9 @@ afterEach(async () => {
   stderrSpy.mockRestore();
   if (ttyDesc) Object.defineProperty(process.stdout, "isTTY", ttyDesc);
   else delete (process.stdout as { isTTY?: boolean }).isTTY;
+  if (errTtyDesc) Object.defineProperty(process.stderr, "isTTY", errTtyDesc);
+  else delete (process.stderr as { isTTY?: boolean }).isTTY;
+  if (stdinDesc) Object.defineProperty(process, "stdin", stdinDesc);
   if (hadBun) (globalThis as { Bun: BunLike }).Bun.which = savedWhich;
   else delete (globalThis as { Bun?: BunLike }).Bun;
   if (savedHome === undefined) delete process.env.AGENT_YES_HOME;
@@ -222,7 +246,7 @@ describe("ay share ls / status", () => {
 describe("errors", () => {
   it("an unknown subcommand", async () => {
     expect(await share("frobnicate")).toBe(1);
-    expect(err).toContain("ay share: unknown subcommand 'frobnicate'");
+    expect(err).toContain("ay share: unknown subcommand in argument 1 (--show prints it)");
     expect(daemon.inspectServeDaemon).not.toHaveBeenCalled();
   });
 
@@ -318,12 +342,16 @@ describe("nothing secret in what a rejected argument echoes", () => {
     ["new", "webrtc", hostLink],
     ["webrtc", hostLink],
     [hostLink],
+    // a bare serve token matches no secret pattern; it must not be echoed either
+    ["new", TOK],
+    ["ls", TOK],
+    [TOK],
   ];
   for (const argv of paths)
-    it(`ay share ${argv[0] === hostLink ? "<link>" : argv.join(" ").replace(hostLink, "<link>")}`, async () => {
+    it(`ay share ${argv.join(" ").replace(hostLink, "<link>").replace(TOK, "<token>")}`, async () => {
       expect(await share(...argv)).toBe(1);
       expect(err).toMatch(/^ay share: (unexpected argument|unknown (mode|subcommand))/);
-      expect(err).toContain(`#${ROOM}:***`);
+      expect(err).toContain("(--show prints it)");
       expect(leaks(out + err)).toEqual([]);
       expect(daemon.inspectServeDaemon).not.toHaveBeenCalled();
     });
@@ -353,5 +381,57 @@ describe("--json keeps stdout one JSON document", () => {
       masked: true,
     });
     expect(err).toContain("installed");
+  });
+});
+
+describe("interactive prompts, through the real readline", () => {
+  it("--json on a terminal: the [y/N] goes to stderr, stdout stays one JSON document", async () => {
+    setTTY(true);
+    setStderrTTY(true);
+    typeOnStdin("y\n");
+    daemon.inspectServeDaemon.mockResolvedValueOnce(none).mockResolvedValueOnce(httpDaemon);
+    daemon.cmdServe.mockResolvedValue(0);
+    expect(await share("new", "local", "--json")).toBe(0);
+    expect(err).toContain("run this? [y/N]: ");
+    expect(JSON.parse(out)).toEqual({
+      mode: "local",
+      url: `http://127.0.0.1:7432/#k=${TOK}`,
+      masked: false,
+    });
+    expect(daemon.cmdServe).toHaveBeenCalledWith(["install", "--port", "7432"], {
+      maskSecrets: false,
+      stdoutToStderr: true,
+    });
+  });
+
+  it("--json piped: still asks on a terminal stderr, and a no changes nothing", async () => {
+    setStderrTTY(true); // stdout is a pipe (into jq, say)
+    typeOnStdin("n\n");
+    daemon.inspectServeDaemon.mockResolvedValue(none);
+    expect(await share("new", "local", "--json")).toBe(1);
+    expect(err).toContain("run this? [y/N]: ");
+    expect(out).toBe("");
+    expect(daemon.cmdServe).not.toHaveBeenCalled();
+  });
+
+  it("--json: the mode picker asks on stderr", async () => {
+    setTTY(true);
+    setStderrTTY(true);
+    typeOnStdin("1\n"); // local — already served, so no install to confirm
+    daemon.inspectServeDaemon.mockResolvedValue(httpDaemon);
+    expect(await share("new", "--json")).toBe(0);
+    expect(err).toContain("How should this machine be shared?");
+    expect(err).toContain("choose [1]: ");
+    expect(JSON.parse(out)).toMatchObject({ mode: "local" });
+  });
+
+  it("without --json the prompt stays on stdout", async () => {
+    setTTY(true);
+    typeOnStdin("y\n");
+    daemon.inspectServeDaemon.mockResolvedValueOnce(none).mockResolvedValueOnce(httpDaemon);
+    daemon.cmdServe.mockResolvedValue(0);
+    expect(await share("new", "local")).toBe(0);
+    expect(out).toContain("run this? [y/N]: ");
+    expect(out).toContain(`ay connect 'http://127.0.0.1:7432/#k=${TOK}'`);
   });
 });

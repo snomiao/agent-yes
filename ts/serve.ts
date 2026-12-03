@@ -1134,10 +1134,14 @@ export function legacyAyrsTaskArgv(step: "query" | "end" | "delete"): string[] {
   return step === "query" ? [...base, "/fo", "LIST"] : step === "delete" ? [...base, "/f"] : base;
 }
 
-async function stopLegacyAyrsTask(): Promise<void> {
+// `out`: where the notice goes — stderr when install's caller wants stdout to
+// stay one JSON document (`ay share new --json`, see ServeCmdOptions).
+export async function stopLegacyAyrsTask(
+  out: NodeJS.WritableStream = process.stdout,
+): Promise<void> {
   if (process.platform !== "win32") return;
   if ((await spawnExit(legacyAyrsTaskArgv("query"))) !== 0) return; // not registered
-  process.stdout.write(
+  out.write(
     `stopping legacy scheduled task '${LEGACY_AYRS_TASK}' (it would keep hosting the WebRTC room)\n`,
   );
   await spawnExit(legacyAyrsTaskArgv("end"));
@@ -1910,7 +1914,7 @@ async function cmdServeDaemon(
     }
     // A pre-oxmgr scheduled-task host left behind would keep the WebRTC room
     // and the new daemon would wait on it forever.
-    await stopLegacyAyrsTask();
+    await stopLegacyAyrsTask(out);
     if (legacyPm2) {
       out.write(`migrating '${DAEMON_NAME}' from pm2 to oxmgr (same args)…\n`);
       const stopped = await stopPm2ForMigration(migration!);

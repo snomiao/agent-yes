@@ -297,7 +297,10 @@ describe("parseShareArgs", () => {
     expect(sub("ls")).toEqual({ kind: "ls" });
     expect(sub("status")).toEqual({ kind: "ls" });
     expect(sub("ls", "--json")).toEqual({ kind: "ls" });
-    expect(sub("ls", "extra")).toEqual({ kind: "error", message: "unexpected argument 'extra'" });
+    expect(sub("ls", "extra")).toEqual({
+      kind: "error",
+      message: "unexpected argument 2 (--show prints it)",
+    });
   });
 
   it("new <mode> is canonical; a bare mode is its alias", () => {
@@ -307,18 +310,50 @@ describe("parseShareArgs", () => {
     expect(sub("new")).toEqual({ kind: "new" });
   });
 
-  it("rejects unknown modes, subcommands and stray words", () => {
+  it("rejects unknown modes, subcommands and stray words, naming them by position", () => {
+    // What was typed can be a secret no pattern recognizes (a bare serve
+    // token), so it is echoed only with --show.
     expect(sub("new", "carrier-pigeon")).toEqual({
       kind: "error",
-      message: "unknown mode 'carrier-pigeon' — one of local, portless, lan, tailscale, webrtc",
+      message:
+        "unknown mode in argument 2 (--show prints it) — one of local, portless, lan, tailscale, webrtc",
     });
-    expect(sub("new", "lan", "x")).toEqual({ kind: "error", message: "unexpected argument 'x'" });
-    expect(sub("lan", "x")).toEqual({ kind: "error", message: "unexpected argument 'x'" });
+    expect(sub("new", "lan", "x")).toEqual({
+      kind: "error",
+      message: "unexpected argument 3 (--show prints it)",
+    });
+    expect(sub("lan", "x")).toEqual({
+      kind: "error",
+      message: "unexpected argument 2 (--show prints it)",
+    });
     expect(sub("frobnicate")).toEqual({
       kind: "error",
       message:
-        "unknown subcommand 'frobnicate' — one of ls, new <local|portless|lan|tailscale|webrtc>",
+        "unknown subcommand in argument 1 (--show prints it) — one of ls, new <local|portless|lan|tailscale|webrtc>",
     });
+  });
+
+  it("--show echoes the rejected argument as typed", () => {
+    expect(sub("new", "carrier-pigeon", "--show")).toMatchObject({
+      message: expect.stringMatching(/^unknown mode 'carrier-pigeon' — /),
+    });
+    expect(sub("lan", "x", "--show")).toEqual({
+      kind: "error",
+      message: "unexpected argument 'x'",
+    });
+    expect(sub("frobnicate", "--show")).toMatchObject({
+      message: expect.stringMatching(/^unknown subcommand 'frobnicate' — /),
+    });
+  });
+
+  it("a bare serve token never reaches an error message without --show", () => {
+    for (const argv of [["new", TOK], ["ls", TOK], [TOK], ["lan", TOK]]) {
+      const { sub: s } = parseShareArgs(argv);
+      expect(leaks((s as { message: string }).message)).toEqual([]);
+    }
+    expect((parseShareArgs(["new", TOK, "--show"]).sub as { message: string }).message).toContain(
+      TOK,
+    );
   });
 
   it("flag values are not taken for positionals", () => {
