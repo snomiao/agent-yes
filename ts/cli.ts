@@ -237,6 +237,7 @@ if (config.useRust) {
       waitForRegistration,
       confirmAgentStarted,
       predictedLogPath,
+      detachedChildEnv,
     } = await import("./forkNested.ts");
     if (
       shouldForkNested({
@@ -249,7 +250,7 @@ if (config.useRust) {
       const forked = spawn(rustBinary, rustArgs, {
         detached: true,
         stdio: "ignore",
-        env: process.env,
+        env: detachedChildEnv(process.env),
         cwd: process.cwd(),
       });
       const forkedPid = forked.pid;
@@ -297,6 +298,17 @@ if (config.useRust) {
       }
       console.log(buildSpawnTutorial(config.cli || "agent", forkedPid));
       process.exit(0);
+    }
+
+    // Become the native binary (execve) instead of idling as its parent: a
+    // resident bun launcher costs ~11 MB per lane for nothing. Falls through to
+    // the spawn below where exec is unsupported or fails (AGENT_YES_NO_EXEC=1
+    // forces the spawn path).
+    // Loading the helper itself resolves bun:ffi. Node must reach spawn
+    // without evaluating that module.
+    if (process.versions.bun && (process.platform === "linux" || process.platform === "darwin")) {
+      const { execReplace } = await import("./execReplace.ts");
+      execReplace(rustBinary, rustArgs, process.env);
     }
 
     const child = spawn(rustBinary, rustArgs, {

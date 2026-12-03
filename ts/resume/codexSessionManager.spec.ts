@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { extractSessionId, extractSessionIdFromSessionMeta } from "./codexSessionManager";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import {
+  extractSessionId,
+  extractSessionIdFromSessionMeta,
+  getSessionForCwd,
+  storeSessionForCwd,
+} from "./codexSessionManager";
 
 describe("codexSessionManager", () => {
   describe("extractSessionId", () => {
@@ -43,4 +51,36 @@ describe("codexSessionManager", () => {
       expect(sessionId).toBe(null);
     });
   });
+});
+
+it("resumes legacy Rust sessions and preserves concurrent updates to the shared map", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "resume-map-"));
+  vi.stubEnv("CLI_YES_TEST_HOME", home);
+  vi.stubEnv("XDG_CONFIG_HOME", path.join(home, "xdg"));
+  try {
+    const config =
+      process.platform === "darwin"
+        ? path.join(home, "Library", "Application Support")
+        : process.platform === "win32"
+          ? path.join(home, "AppData", "Roaming")
+          : path.join(home, "xdg");
+    const dir = path.join(config, "agent-yes");
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      path.join(dir, "codex-sessions.json"),
+      JSON.stringify({
+        "/repo/a": { sessionId: "previous", lastUsed: "2024-01-01T01:00:00Z" },
+      }),
+    );
+    expect(await getSessionForCwd("/repo/a")).toBe("previous");
+    await Promise.all([
+      storeSessionForCwd("/repo/a", "current"),
+      storeSessionForCwd("/repo/b", "other"),
+    ]);
+    expect(await getSessionForCwd("/repo/a")).toBe("current");
+    expect(await getSessionForCwd("/repo/b")).toBe("other");
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  }
 });

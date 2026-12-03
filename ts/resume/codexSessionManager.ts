@@ -1,12 +1,25 @@
-import { mkdir, readdir, readFile, writeFile } from "fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "fs/promises";
 import { homedir } from "os";
 import path from "path";
+import { lock } from "proper-lockfile";
 
 // Allow overriding for testing
+const sessionHome = () => process.env.CLI_YES_TEST_HOME || homedir();
 const getSessionsFile = () =>
-  process.env.CLI_YES_TEST_HOME
-    ? path.join(process.env.CLI_YES_TEST_HOME, ".config", "agent-yes", "codex-sessions.json")
-    : path.join(homedir(), ".config", "agent-yes", "codex-sessions.json");
+  path.join(sessionHome(), ".config", "agent-yes", "codex-sessions.json");
+
+function legacySessionsFile(): string | undefined {
+  const home = sessionHome();
+  let config: string | undefined;
+  if (process.platform === "darwin") config = path.join(home, "Library", "Application Support");
+  else if (process.platform === "win32")
+    config = process.env.CLI_YES_TEST_HOME
+      ? path.join(home, "AppData", "Roaming")
+      : process.env.APPDATA;
+  else if (process.env.XDG_CONFIG_HOME && path.isAbsolute(process.env.XDG_CONFIG_HOME))
+    config = process.env.XDG_CONFIG_HOME;
+  return config && path.join(config, "agent-yes", "codex-sessions.json");
+}
 
 const getCodexSessionsDir = () =>
   process.env.CLI_YES_TEST_HOME
@@ -35,9 +48,9 @@ export interface CodexSession {
 /**
  * Load the session map from the config file
  */
-async function loadSessionMap(): Promise<CodexSessionMap> {
+async function loadSessionMap(file = getSessionsFile()): Promise<CodexSessionMap> {
   try {
-    const content = await readFile(getSessionsFile(), "utf-8");
+    const content = await readFile(file, "utf-8");
     return JSON.parse(content);
   } catch {
     // File doesn't exist or is invalid, return empty map
@@ -45,30 +58,23 @@ async function loadSessionMap(): Promise<CodexSessionMap> {
   }
 }
 
-/**
- * Save the session map to the config file
- */
-async function saveSessionMap(sessionMap: CodexSessionMap): Promise<void> {
+/** Persist a cwd under the same short-lived directory lock as the Rust writer. */
+export async function storeSessionForCwd(cwd: string, sessionId: string): Promise<void> {
+  const file = getSessionsFile();
   try {
-    const sessionsFile = getSessionsFile();
-    // Ensure the directory exists
-    await mkdir(path.dirname(sessionsFile), { recursive: true });
-    await writeFile(sessionsFile, JSON.stringify(sessionMap, null, 2));
+    await mkdir(path.dirname(file), { recursive: true });
+    const release = await lock(file, { realpath: false, retries: { retries: 5, minTimeout: 50 } });
+    try {
+      const sessions = await loadSessionMap(file);
+      sessions[cwd] = { sessionId, lastUsed: new Date().toISOString() };
+      await writeFile(file + ".tmp", JSON.stringify(sessions, null, 2));
+      await rename(file + ".tmp", file);
+    } finally {
+      await release();
+    }
   } catch (error) {
     console.warn("Failed to save codex session map:", error);
   }
-}
-
-/**
- * Store a session ID for a specific working directory
- */
-export async function storeSessionForCwd(cwd: string, sessionId: string): Promise<void> {
-  const sessionMap = await loadSessionMap();
-  sessionMap[cwd] = {
-    sessionId,
-    lastUsed: new Date().toISOString(),
-  };
-  await saveSessionMap(sessionMap);
 }
 
 /**
@@ -179,8 +185,15 @@ export async function getSessionForCwd(cwd: string): Promise<string | null> {
   }
 
   // Fall back to stored mapping
-  const sessionMap = await loadSessionMap();
-  return sessionMap[cwd]?.sessionId || null;
+  const current = (await loadSessionMap())[cwd];
+  const legacy = legacySessionsFile();
+  if (legacy && legacy !== getSessionsFile()) {
+    const previous = (await loadSessionMap(legacy))[cwd];
+    if (previous && (!current || Date.parse(previous.lastUsed) > Date.parse(current.lastUsed))) {
+      return previous.sessionId;
+    }
+  }
+  return current?.sessionId || null;
 }
 
 /**

@@ -1,6 +1,6 @@
 {
   "name": "agent-yes",
-  "version": "1.311.1",
+  "version": "1.314.0",
   "description": "A wrapper tool that automates interactions with various AI CLI tools by automatically handling common prompts and responses.",
   "keywords": [
     "ai",
@@ -67,6 +67,7 @@
     "lab/ui/console-logic.js",
     "lab/ui/device-sync.js",
     "lab/ui/device-transfer.js",
+    "lab/ui/sync-storage.js",
     "lab/ui/e2e.d.ts",
     "lab/ui/e2e.js",
     "lab/ui/icon.svg",
@@ -267,6 +268,28 @@
   },
   "engines": {
     "node": ">=22.0.0"
+  },
+  "rustify": {
+    "mode": "hybrid",
+    "bins": {},
+    "extra": [
+      "agent-yes-native",
+      "ayrs",
+      "ay-spawn-hidden"
+    ],
+    "extraPlatforms": {
+      "ay-spawn-hidden": [
+        "win32-x64",
+        "win32-arm64"
+      ]
+    },
+    "platforms": [
+      "linux-x64",
+      "linux-arm64",
+      "darwin-x64",
+      "darwin-arm64",
+      "win32-x64"
+    ]
   },
   "trustedDependencies": [
     "node-datachannel",

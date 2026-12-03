@@ -4,6 +4,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import YAML from "yaml";
 import {
+  fleetCredentials,
   hostLabel,
   loadFleet,
   localFleetCwd,
@@ -11,16 +12,21 @@ import {
   resolveFleetCwd,
   resolveFleetPath,
   sharedCwdGroups,
+  stdinSnapshot,
   type Fleet,
   type FleetRole,
 } from "./fleetSchema.ts";
 import { buildRoleBootstrapPrompt, formatBroadcastMessage } from "./fleetPrompt.ts";
 import { fleetRuntime, LaunchRejected, type FleetDeps, type FleetRuntime } from "./fleetRuntime.ts";
 import {
+  migrateRegistry,
   newRecord,
+  persisted,
   readState,
   reconcile,
+  resolveDestinations,
   saveState,
+  snapshotPath,
   statePath,
   withStateLock,
   writePrivateFile,
@@ -208,6 +214,11 @@ async function observe(views: Map<string, View>, runtime: FleetRuntime) {
     return lists.get(spec)!;
   };
   for (const [name, { spec, row }] of views) {
+    // A remote row whose fleet file no longer resolves is never looked up elsewhere.
+    if (row?.unresolved) {
+      views.set(name, { spec, row, status: "unknown", error: row.unresolved });
+      continue;
+    }
     try {
       const previousHost = row ? row.remoteSpec : spec.remoteSpec;
       const observation = reconcile(row, await list(previousHost));
@@ -233,7 +244,7 @@ async function startRole(
   stateFile: string,
 ) {
   const role = view.spec;
-  const reservation = newRecord(role);
+  const reservation = newRecord(role, fleet.fleetPath);
   if (!role.remoteSpec) reservation.agentId = randomBytes(6).toString("hex");
   state.set(role.name, reservation);
   await saveState(stateFile, state);
@@ -268,6 +279,7 @@ async function execute(
   const { command, values } = cmd;
   const dry = Boolean(values["dry-run"]);
   const state = await readState(stateFile);
+  resolveDestinations(state, fleet);
   const views = registryViews(fleet, state);
   if (command !== "adopt" && !(command === "forget" && cmd.target)) await observe(views, runtime);
   const names = [...views.keys()];
@@ -306,7 +318,11 @@ async function execute(
       role: name,
       cli: r.cli,
       host: r.host,
-      destination: r.remoteSpec ? hostLabel(r.remoteSpec) : "local",
+      destination: r.remoteSpec
+        ? hostLabel(r.remoteSpec)
+        : r.hostKey !== undefined || r.inlineHost
+          ? r.host
+          : "local",
       cwd: workspace(r.cwd, r.remoteSpec),
       status,
       parents: [...(fleet.parents.get(name) ?? [])],
@@ -333,6 +349,7 @@ async function execute(
     const role = fleet.roles.get(name)!;
     const previous = state.get(name);
     const destination = (!values.host && previous) || role;
+    if (previous?.unresolved && destination === previous) throw new Error(previous.unresolved);
     const candidates = await runtime.list(destination.remoteSpec, false);
     const matches = candidates.filter(
       (a) => a.agent_id === cmd.message || String(a.pid) === cmd.message,
@@ -352,9 +369,18 @@ async function execute(
         throw new Error(`Agent already belongs to ${other}`);
     }
     const row = {
-      ...newRecord(role),
+      ...newRecord(role, fleet.fleetPath),
+      // Adopting on the host a row already names keeps that row's placement.
+      ...(destination === previous
+        ? {
+            hostKey: previous.hostKey,
+            inlineHost: previous.inlineHost,
+            file: previous.file,
+          }
+        : {}),
       host: destination.host,
       remoteSpec: destination.remoteSpec,
+      destination: destination.remoteSpec ? hostLabel(destination.remoteSpec) : undefined,
       cwd: agent.cwd,
       pid: agent.pid,
       agentId: agent.agent_id ?? undefined,
@@ -435,7 +461,12 @@ async function execute(
           const observed = v.row;
           await withStateLock(stateFile, async () => {
             const current = await readState(stateFile);
-            if (JSON.stringify(current.get(name)) !== JSON.stringify(previous)) return;
+            const stored = current.get(name);
+            if (
+              !stored ||
+              JSON.stringify(persisted(stored)) !== JSON.stringify(persisted(previous))
+            )
+              return;
             current.set(name, observed);
             await saveState(stateFile, current);
           });
@@ -565,13 +596,24 @@ export async function runFleet(argv: string[], deps: FleetDeps, runtime = fleetR
     return 0;
   }
   const stateFile = statePath(fleet.doc.fleet);
-  const saveInput = file === "-" && ["up", "spawn", "send"].includes(command) && !values["dry-run"];
-  if (file === "-") fleet.fleetPath = path.resolve(stateFile.replace(/\.json$/, ".yaml"));
+  const saveInput =
+    file === "-" && ["up", "spawn", "send", "adopt"].includes(command) && !values["dry-run"];
+  if (file === "-") fleet.fleetPath = path.resolve(snapshotPath(stateFile));
+  // A stdin start is saved as written, so a credential in it would be copied.
+  const credentials = saveInput ? fleetCredentials(fleet) : [];
+  if (credentials.length)
+    throw new Error(
+      `Standard input holds a remote credential in ${credentials.join(", ")}. ` +
+        "Save the link with `ay remote add <alias> <link>` or pass it in an environment variable, and name that instead",
+    );
+  // Strip what an older release stored, under its own brief lock: the state
+  // lock isn't reentrant, and a locked command takes it below.
+  await migrateRegistry(stateFile, fleet, { stdin: file === "-", saving: saveInput });
   const locked =
     saveInput ||
     (!values["dry-run"] && ["up", "spawn", "down", "adopt", "forget"].includes(command));
   const run = async () => {
-    if (saveInput) await writePrivateFile(fleet.fleetPath, YAML.stringify(fleet.doc));
+    if (saveInput) await writePrivateFile(fleet.fleetPath, stdinSnapshot(fleet));
     const result = await execute(fleet, cmd, runtime, deps.maxBody, stateFile, locked);
     print(values.json, result, [
       `Fleet ${fleet.doc.fleet}`,

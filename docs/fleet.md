@@ -10,7 +10,7 @@ ay fleet up
 ay fleet ps
 ```
 
-The other presets are `voice-3tier` and `research-fanout`. Initialization creates a file exclusively unless you pass `--force`. Commands look for `fleet.yaml`, then `.fleet.yaml`. Use a positional filename or `-f <file>` to select another file. Use `-f -` for standard input. Starting an agent from standard input saves a private, resolved YAML snapshot alongside the registry so its briefing can name a readable file.
+The other presets are `voice-3tier` and `research-fanout`. Initialization creates a file exclusively unless you pass `--force`. Commands look for `fleet.yaml`, then `.fleet.yaml`. Use a positional filename or `-f <file>` to select another file. Use `-f -` for standard input. Starting an agent from standard input saves the input as a private YAML copy alongside the registry, so its briefing can name a readable file. See [Remote credentials](#remote-credentials) for what the copy keeps.
 
 ## Example topology
 
@@ -50,9 +50,26 @@ agents:
     reports_to: lead
 ```
 
-The example expects a saved WebRTC remote named `team-room` with a member named `host-b`. A host can also reference a saved HTTP or Tailscale remote, or a share link supplied through an environment variable such as `remote: "${FLEET_REMOTE}"`. `local` always means the machine running the fleet manager. Plans and status use the YAML host names. The fleet file lives on the managing machine. Remote briefings include a peer roster. Remote roles can reply using the address in an incoming message or a shared channel. Run logical routing commands on the managing machine, which holds the registry and the remote aliases.
+The example expects a saved WebRTC remote named `team-room` with a member named `host-b`. A host can also reference a saved HTTP or Tailscale remote, a share link supplied through an environment variable such as `remote: "${FLEET_REMOTE}"`, or a link written in the file itself. `local` always means the machine running the fleet manager. Plans and status use the YAML host names. The fleet file lives on the managing machine. Remote briefings include a peer roster. Remote roles can reply using the address in an incoming message or a shared channel. Run logical routing commands on the managing machine, which holds the registry and the remote aliases.
 
 Role keys name the recipients used by `routes`, `reports_to`, and `spawns`. Reporting and spawning relationships determine startup and shutdown order. Routes may be bidirectional. A role briefing includes these logical routes, the fleet file path, the role's responsibilities, shared-directory peers, and its optional verification command. Channel declarations describe the team's channels.
+
+## Remote credentials
+
+The registry never stores a remote destination. For each remote role it records the host as written, such as a `hosts:` key, `team-room:host-b`, or `${FLEET_REMOTE}`, together with the fleet file it came from. Commands that need the destination read that file again, and `${ENV}` references are expanded at that moment. Credentials therefore stay where you put them: in the fleet file, in the environment, or in a saved remote.
+
+- While a variable a host needs is unset, a command that reads that file fails and names the variable. A role read through another file of the fleet reports `unknown` with the same message.
+- If a role's file is gone, or an edit points the running role at a different destination (another room, host, or alias), the role reports `unknown` instead of looking there. A new token for the same destination is fine. Run `ay fleet forget <role>`, then `ay fleet up`.
+- `--host` takes a `hosts:` key or a saved alias. For a link with its own credential, save it first with `ay remote add <alias> <link>`.
+- Standard input is saved as written, with `${ENV}` unexpanded. Its relative paths are made absolute, since the copy lives in the registry directory, and comments are not kept. Standard input that holds a credential written literally is refused, and the error names the field. This covers a room secret, a join secret, `#k=`, or a `token@host:port`, including in prompts or descriptions. Save the link with `ay remote add` or pass it in an environment variable instead.
+
+A registry from an older release, which stored destinations, is rewritten on the next command that reads it:
+- A row whose link the current fleet file still uses records that role's host.
+- A row stored as an alias keeps it.
+- Any other row reports `unknown` until you forget it and start the role again.
+- An older standard-input copy that holds a credential has it masked.
+
+## Paths and interpolation
 
 Strings support `${ENV}` interpolation. Relative directories and `prompt_file` paths use the YAML file's directory, or the current directory for standard input. A leading `~` in a path expands to the manager user's home. Use an absolute destination path for a remote workspace. A prompt file can supplement an inline `prompt`.
 
