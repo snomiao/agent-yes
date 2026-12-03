@@ -228,6 +228,13 @@ jobs:
         shell: bash
         run: cargo test --release --target ${{ matrix.target }} --bin ayrs serve::token
 
+      # The room claim, and the serve-token checks made while waiting for it
+      # (share.rs claim_tests). Linux only: the tests park on a `sleep` child.
+      - name: Test room claim and token checks (Linux)
+        if: github.event_name == 'pull_request' && matrix.target == 'x86_64-unknown-linux-gnu'
+        working-directory: rs
+        run: cargo test --release --target ${{ matrix.target }} --bin ayrs serve::share::claim_tests
+
       - name: Prepare artifact
         shell: bash
         run: |
