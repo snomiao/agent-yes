@@ -223,9 +223,12 @@ export function parseShareArgs(
   );
   const [first, second, ...extra] = rest.filter((a, i) => !a.startsWith("-") && !valueIdx.has(i));
   const isMode = (m: string | undefined): m is ShareMode => SHARE_MODES.includes(m as ShareMode);
+  // Error messages echo what was typed, which can be a room link: masked
+  // unless --show, like everything else `ay share` prints.
+  const echo = (a: string) => (show ? a : maskSecretText(a));
   const unexpected = (a: string): ShareSub => ({
     kind: "error",
-    message: `unexpected argument '${a}'`,
+    message: `unexpected argument '${echo(a)}'`,
   });
   const modes = SHARE_MODES.join(", ");
   if (first === undefined) return { sub: { kind: "overview" }, opts };
@@ -236,7 +239,7 @@ export function parseShareArgs(
     if (second === undefined) return { sub: { kind: "new" }, opts };
     if (!isMode(second))
       return {
-        sub: { kind: "error", message: `unknown mode '${second}' — one of ${modes}` },
+        sub: { kind: "error", message: `unknown mode '${echo(second)}' — one of ${modes}` },
         opts,
       };
     return { sub: extra.length ? unexpected(extra[0]!) : { kind: "new", mode: second }, opts };
@@ -246,10 +249,21 @@ export function parseShareArgs(
   return {
     sub: {
       kind: "error",
-      message: `unknown subcommand '${first}' — one of ls, new <${SHARE_MODES.join("|")}>`,
+      message: `unknown subcommand '${echo(first)}' — one of ls, new <${SHARE_MODES.join("|")}>`,
     },
     opts,
   };
+}
+
+/**
+ * Every secret in free text masked: links in any spelling (maskRemoteUrl), and
+ * bare `e1.`/`j1.` room secrets or `k=` tokens outside a link.
+ */
+export function maskSecretText(text: string): string {
+  return text
+    .replace(/\b(?:https?|webrtc):\/\/\S+/gi, (u) => maskRemoteUrl(u))
+    .replace(/\b([ej]1\.)[0-9A-Za-z_-]+/g, `$1${MASK}`)
+    .replace(/([#&?]k=)[^&\s]+/g, `$1${MASK}`);
 }
 
 /** A share link or console URL for display: secrets masked unless `reveal`. */
@@ -430,13 +444,22 @@ export function buildShareReport(f: ShareFacts, reveal: boolean, showArgs = reve
     tailscale = { protocol: "tailscale", state: "unavailable", url: null, note: "not running" };
   else if (ts.route.status === "missing") tailscale = off("tailscale", `no ${f.mount} route`);
   else if (ts.route.status === "conflict")
-    tailscale = off("tailscale", `${f.mount} → ${ts.route.proxy} (not ay)`);
+    // Another proxy's target is no link of ours, and can carry a credential:
+    // masked unless --show, like the daemon args.
+    tailscale = off(
+      "tailscale",
+      `${f.mount} → ${showArgs ? ts.route.proxy : maskSecretText(ts.route.proxy)} (not ay)`,
+    );
   else
     tailscale = {
       protocol: "tailscale",
       state: ts.health === null ? httpState : ts.health.ok ? "on" : "failing",
       url: consoleAt(`https://${ts.dns}${f.mount}`),
-      note: ts.health?.text ?? "not checked: this host has no serve token yet",
+      note: ts.health
+        ? showArgs
+          ? ts.health.text
+          : maskSecretText(ts.health.text)
+        : "not checked: this host has no serve token yet",
     };
 
   let webrtc: ShareRow = off("webrtc");
@@ -478,7 +501,9 @@ export function buildShareReport(f: ShareFacts, reveal: boolean, showArgs = reve
       http,
     },
     shares,
-    masked: [...shares.map((s) => s.url ?? ""), ...(shownArgs ?? [])].some((x) => x.includes(MASK)),
+    masked: [...shares.flatMap((s) => [s.url ?? "", s.note ?? ""]), ...(shownArgs ?? [])].some(
+      (x) => x.includes(MASK),
+    ),
     ok: (http === "up" || webrtc.state === "on") && tailscale.state !== "failing",
   };
 }

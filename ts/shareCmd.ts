@@ -17,6 +17,7 @@ import {
   flagValue,
   formatShareNew,
   formatShareReport,
+  maskSecretText,
   httpShareUrl,
   parseShareArgs,
   pickLanIp,
@@ -119,9 +120,10 @@ async function confirmRun(
   return /^y(es)?$/i.test(await ask(`run ${cmds.length > 1 ? "these" : "this"}? [y/N]: `));
 }
 
-async function runInherit(argv: string[]): Promise<number> {
+// `toStderr`: our stdout is JSON (`--json`), so the child's goes to stderr.
+async function runInherit(argv: string[], toStderr = false): Promise<number> {
   try {
-    const p = Bun.spawn(argv, { stdio: ["inherit", "inherit", "inherit"] });
+    const p = Bun.spawn(argv, { stdio: ["inherit", toStderr ? 2 : "inherit", "inherit"] });
     return (await p.exited) ?? 1;
   } catch (e) {
     process.stderr.write(`failed to run ${argv[0]}: ${(e as Error).message}\n`);
@@ -413,7 +415,7 @@ async function cmdShareNew(
       process.stderr.write(`not installed — run it yourself, then \`ay share new portless\`\n`);
       return 1;
     }
-    if ((await runInherit(argv)) !== 0 || !Bun.which("portless")) {
+    if ((await runInherit(argv, json)) !== 0 || !Bun.which("portless")) {
       process.stderr.write(`ay share: installing portless failed\n`);
       return 1;
     }
@@ -452,7 +454,10 @@ async function cmdShareNew(
       );
       return 1;
     }
-    const code = await cmdServe(["install", ...want], { maskSecrets: !reveal });
+    const code = await cmdServe(["install", ...want], {
+      maskSecrets: !reveal,
+      stdoutToStderr: json,
+    });
     if (code !== 0) return code;
     state = await inspectServeDaemon();
   }
@@ -485,12 +490,12 @@ async function cmdShareNew(
       ];
       const why =
         (route.status === "conflict"
-          ? `${mount} on your tailnet already proxies to ${route.proxy}; to point it at ay instead`
+          ? `${mount} on your tailnet already proxies to ${show ? route.proxy : maskSecretText(route.proxy)}; to point it at ay instead`
           : `to route https://${ts!.dns}${mount}/ to ay (tailnet-only, TLS by tailscale)`) +
         `, ay will run third-party tailscale:`;
       if (await confirmRun(why, cmds, yes)) {
         for (const c of cmds) {
-          if ((await runInherit(c)) !== 0) {
+          if ((await runInherit(c, json)) !== 0) {
             process.stderr.write(
               `ay share: \`${showCmd(c)}\` failed. "Access denied"? allow your user once:\n` +
                 `  sudo tailscale set --operator=$USER\n`,

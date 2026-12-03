@@ -265,6 +265,7 @@ describe("ay share new <mode>", () => {
     expect(err).toContain("$ ay serve install --port 7432");
     expect(daemon.cmdServe).toHaveBeenCalledWith(["install", "--port", "7432"], {
       maskSecrets: true,
+      stdoutToStderr: false,
     });
     expect(out).toContain("http://127.0.0.1:7432/#k=***");
     expect(out).toContain("ay share new local --show");
@@ -278,6 +279,7 @@ describe("ay share new <mode>", () => {
     expect(await share("local", "-y")).toBe(0);
     expect(daemon.cmdServe).toHaveBeenCalledWith(["install", "--port", "7432"], {
       maskSecrets: false,
+      stdoutToStderr: false,
     });
     expect(out).toContain(`ay connect 'http://127.0.0.1:7432/#k=${TOK}'`);
   });
@@ -304,5 +306,52 @@ describe("ay share new <mode>", () => {
     expect(await share("new", "local")).toBe(1);
     expect(err).toContain("(its secrets are masked here; `--show` prints them)");
     expect(leaks(err)).toEqual([]);
+  });
+});
+
+describe("nothing secret in what a rejected argument echoes", () => {
+  // Every path that turns a stray argument into an error message.
+  const paths: string[][] = [
+    ["ls", hostLink],
+    ["status", hostLink],
+    ["new", hostLink],
+    ["new", "webrtc", hostLink],
+    ["webrtc", hostLink],
+    [hostLink],
+  ];
+  for (const argv of paths)
+    it(`ay share ${argv[0] === hostLink ? "<link>" : argv.join(" ").replace(hostLink, "<link>")}`, async () => {
+      expect(await share(...argv)).toBe(1);
+      expect(err).toMatch(/^ay share: (unexpected argument|unknown (mode|subcommand))/);
+      expect(err).toContain(`#${ROOM}:***`);
+      expect(leaks(out + err)).toEqual([]);
+      expect(daemon.inspectServeDaemon).not.toHaveBeenCalled();
+    });
+
+  it("--show echoes it as typed", async () => {
+    expect(await share("ls", hostLink, "--show")).toBe(1);
+    expect(err).toContain(hostLink);
+  });
+});
+
+describe("--json keeps stdout one JSON document", () => {
+  it("the install receipt goes to stderr", async () => {
+    daemon.inspectServeDaemon.mockResolvedValueOnce(none).mockResolvedValueOnce(httpDaemon);
+    // Like the real install: the receipt goes to stdout unless told otherwise.
+    daemon.cmdServe.mockImplementation(async (_argv: string[], o: { stdoutToStderr?: boolean }) => {
+      (o.stdoutToStderr ? process.stderr : process.stdout).write(`token: ***\ninstalled\n`);
+      return 0;
+    });
+    expect(await share("new", "local", "-y", "--json")).toBe(0);
+    expect(daemon.cmdServe).toHaveBeenCalledWith(["install", "--port", "7432"], {
+      maskSecrets: true,
+      stdoutToStderr: true,
+    });
+    expect(JSON.parse(out)).toEqual({
+      mode: "local",
+      url: "http://127.0.0.1:7432/#k=***",
+      masked: true,
+    });
+    expect(err).toContain("installed");
   });
 });

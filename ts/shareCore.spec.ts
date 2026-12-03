@@ -3,6 +3,7 @@ import { cmdConnect, defaultConnectAlias, parseShareUrl } from "./remotes.ts";
 import {
   type ShareFacts,
   buildShareReport,
+  maskSecretText,
   daemonRoomSource,
   displayServeArgs,
   displayShareUrl,
@@ -790,5 +791,80 @@ describe("ay share new output", () => {
       url: viewLink,
       masked: false,
     });
+  });
+});
+
+describe("maskSecretText", () => {
+  it("masks links, bare room secrets and k= tokens; leaves the rest", () => {
+    expect(maskSecretText(`see ${hostLink} now`)).toBe(
+      `see https://agent-yes.com/w/#${ROOM}:*** now`,
+    );
+    expect(maskSecretText(`${ROOM}:e1.${VIEW}:j1.${JOIN}`)).toBe(`${ROOM}:e1.***:j1.***`);
+    expect(maskSecretText(`box/ay/#k=${TOK}&x=1`)).toBe("box/ay/#k=***&x=1");
+    expect(maskSecretText(`http://${TOK}@127.0.0.1:8000`)).toBe("http://***@127.0.0.1:8000");
+    expect(maskSecretText("frobnicate")).toBe("frobnicate");
+  });
+
+  it("parse errors echo arguments masked, unless --show", () => {
+    for (const argv of [
+      ["ls", hostLink],
+      ["new", hostLink],
+      ["new", "lan", hostLink],
+      ["lan", hostLink],
+      [hostLink],
+    ]) {
+      const { sub } = parseShareArgs(argv);
+      expect(sub.kind).toBe("error");
+      expect(leaks((sub as { message: string }).message)).toEqual([]);
+    }
+    const shown = parseShareArgs(["ls", hostLink, "--show"]).sub as { message: string };
+    expect(shown.message).toContain(hostLink);
+  });
+
+  it("a conflicting tailscale route's credential is masked in notes, and counts as masked", () => {
+    const facts: ShareFacts = {
+      daemon: {
+        args: ["--port", "7432"],
+        port: 7432,
+        httpUp: true,
+        running: true,
+        token: "",
+        consoleUrl: null,
+      },
+      runtime: "ts",
+      lanIp: null,
+      webrtcLink: null,
+      foregroundWebrtc: false,
+      tailscale: {
+        kind: "up",
+        dns: "alpha.example.ts.net",
+        route: { status: "conflict", proxy: `http://${TOK}@127.0.0.1:8000` },
+        health: null,
+      },
+      mount: "/ay",
+    };
+    const r = buildShareReport(facts, true, false);
+    const ts = r.shares.find((s) => s.protocol === "tailscale")!;
+    expect(ts.note).toBe("/ay → http://***@127.0.0.1:8000 (not ay)");
+    expect(r.masked).toBe(true);
+    expect(leaks(JSON.stringify(r) + formatShareReport(r))).toEqual([]);
+    expect(formatShareReport(r)).toContain("add --show");
+    const shown = buildShareReport(facts, true, true);
+    expect(shown.shares.find((s) => s.protocol === "tailscale")!.note).toContain(TOK);
+    // a health text is masked the same way, and shown with --show
+    const failing: ShareFacts = {
+      ...facts,
+      tailscale: {
+        kind: "up",
+        dns: "alpha.example.ts.net",
+        route: { status: "ok" },
+        health: { ok: false, text: `fetch http://${TOK}@x failed` },
+      },
+    };
+    expect(leaks(JSON.stringify(buildShareReport(failing, true, false)))).toEqual([]);
+    const note = buildShareReport(failing, true, true).shares.find(
+      (s) => s.protocol === "tailscale",
+    )!.note;
+    expect(note).toBe(`fetch http://${TOK}@x failed`);
   });
 });

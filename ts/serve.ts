@@ -935,8 +935,10 @@ async function managerProbe(mgr: DaemonManager): Promise<{ ok: boolean; stderr: 
 // fails (see ensureNodeRuntime, applied here so every probe self-heals). Probe
 // with `--version`: exit 0 means runnable; a non-zero exit or spawn failure
 // means the shim is on PATH but unusable.
-async function managerRunnable(mgr: DaemonManager): Promise<boolean> {
-  await ensureNodeRuntime();
+// `bootstrap: false` (read-only callers) never writes the node→bun shim: a
+// manager that only runs through a shim that isn't there yet counts as not runnable.
+async function managerRunnable(mgr: DaemonManager, bootstrap = true): Promise<boolean> {
+  await ensureNodeRuntime(undefined, { write: bootstrap });
   return (await managerProbe(mgr)).ok;
 }
 
@@ -947,7 +949,7 @@ async function managerRunnable(mgr: DaemonManager): Promise<boolean> {
 // serves. For reporting, probe each present manager and prefer the one that is
 // runnable AND has our daemon registered; fall back to the first runnable one,
 // else whatever resolveDaemonManager returns.
-async function resolveActiveManager(): Promise<DaemonManager | null> {
+async function resolveActiveManager({ bootstrap = true } = {}): Promise<DaemonManager | null> {
   const oxmgr = resolveOxmgrBin();
   const pm2 = Bun.which("pm2");
   const present: DaemonManager[] = [];
@@ -955,7 +957,7 @@ async function resolveActiveManager(): Promise<DaemonManager | null> {
   if (pm2) present.push({ id: "pm2", bin: pm2 });
   let firstRunnable: DaemonManager | null = null;
   for (const m of present) {
-    if (!(await managerRunnable(m))) continue;
+    if (!(await managerRunnable(m, bootstrap))) continue;
     firstRunnable ??= m;
     if ((await readDaemonServeArgs(m)) !== null) return m; // this one holds the daemon
   }
@@ -985,7 +987,10 @@ export function installerArgv(
 // Linux box with only bun from setup.sh works), then confirm the resulting
 // binary actually execs. Returns a runnable manager, or null if the install
 // failed or the binary can't run here (caller then tries the next candidate).
-async function installAndVerify(pkg: "oxmgr" | "pm2"): Promise<DaemonManager | null> {
+async function installAndVerify(
+  pkg: "oxmgr" | "pm2",
+  toStderr = false,
+): Promise<DaemonManager | null> {
   const installer = installerArgv(pkg, Bun.which("bun"), Bun.which("npm"));
   if (!installer) return null;
   // The node→bun shim must exist BEFORE the install, not just before the probe:
@@ -996,7 +1001,7 @@ async function installAndVerify(pkg: "oxmgr" | "pm2"): Promise<DaemonManager | n
   process.stderr.write(`ay serve install: installing ${pkg}…\n`);
   const code =
     (await Bun.spawn(installer, {
-      stdio: ["ignore", "inherit", "inherit"],
+      stdio: ["ignore", toStderr ? 2 : "inherit", "inherit"],
       env: liveEnv(),
     }).exited) ?? 1;
   if (code !== 0) {
@@ -1047,12 +1052,14 @@ async function installAndVerify(pkg: "oxmgr" | "pm2"): Promise<DaemonManager | n
 // through to pm2 — pure JS, runs anywhere bun/node does. This is why the old
 // `cargo install oxmgr`-only hint left serve-install dead on arrival on Linux.
 // AGENT_YES_NO_PM_BOOTSTRAP=1 opts out.
-async function bootstrapDaemonManager(): Promise<DaemonManager | null> {
+// `toStderr`: the caller's stdout is JSON (`ay share new --json`), so the
+// package manager's output goes to stderr.
+async function bootstrapDaemonManager(toStderr = false): Promise<DaemonManager | null> {
   if (process.env.AGENT_YES_NO_PM_BOOTSTRAP === "1") return null;
   const candidates: Array<"oxmgr" | "pm2"> =
     process.platform === "win32" ? ["pm2", "oxmgr"] : ["oxmgr", "pm2"];
   for (const pkg of candidates) {
-    const mgr = await installAndVerify(pkg);
+    const mgr = await installAndVerify(pkg, toStderr);
     if (mgr) return mgr;
   }
   return null;
@@ -1227,16 +1234,17 @@ export const MANAGER_TIMED_OUT = 124;
  */
 export async function runManagerCmd(
   cmd: string[],
-  opts: { capture?: boolean; timeoutMs?: number; stdio?: "ignore" | "inherit" } = {},
+  opts: { capture?: boolean; timeoutMs?: number; stdio?: "ignore" | "inherit" | "stderr" } = {},
 ): Promise<{ code: number; stdout: string; timedOut: boolean }> {
   const timeoutMs = opts.timeoutMs ?? MANAGER_TIMEOUT_MS;
   let p: ReturnType<typeof Bun.spawn>;
   try {
-    const out = opts.capture ? "pipe" : (opts.stdio ?? "ignore");
+    // "stderr": like "inherit", with the child's stdout on our stderr (fd 2).
+    const out = opts.capture ? "pipe" : opts.stdio === "stderr" ? 2 : (opts.stdio ?? "ignore");
     p = Bun.spawn(cmd, {
       stdin: "ignore",
       stdout: out,
-      stderr: opts.stdio === "inherit" ? "inherit" : "ignore",
+      stderr: opts.stdio === "inherit" || opts.stdio === "stderr" ? "inherit" : "ignore",
       env: liveEnv(),
     });
   } catch {
@@ -1425,7 +1433,7 @@ export async function resolveLocalServeUrl(): Promise<string | null> {
  * installed with (null = none installed), whether its HTTP API answers, and the token.
  * `port` is the loopback HTTP port (fixed --port, else the portless backend).
  * Read-only: the token is "" when this host has none yet, and the HTTP probe
- * is skipped then.
+ * is skipped then; manager discovery writes no node→bun shim either.
  */
 export async function inspectServeDaemon(): Promise<{
   args: string[] | null;
@@ -1435,7 +1443,7 @@ export async function inspectServeDaemon(): Promise<{
   token: string;
   consoleUrl: string | null;
 }> {
-  const mgr = await resolveActiveManager();
+  const mgr = await resolveActiveManager({ bootstrap: false });
   const args = mgr ? await readDaemonLogicalArgs(mgr) : null;
   const token = (await loadTokenReadOnly()) ?? "";
   const portless = args !== null && argsUsePortless(args);
@@ -1673,9 +1681,9 @@ async function cmdServeDaemon(
     process.stderr.write(
       `ay serve install: oxmgr not found — installing it (the pm2 daemon, if any, is migrated)…\n`,
     );
-    mgr = (await installAndVerify("oxmgr")) ?? mgr;
+    mgr = (await installAndVerify("oxmgr", opts.stdoutToStderr)) ?? mgr;
   }
-  if (!mgr) mgr = await bootstrapDaemonManager();
+  if (!mgr) mgr = await bootstrapDaemonManager(opts.stdoutToStderr);
   if (!mgr) {
     process.stderr.write(
       "ay serve install: no usable process manager (need oxmgr or pm2)\n" +
@@ -1688,6 +1696,7 @@ async function cmdServeDaemon(
   }
 
   if (sub === "install") {
+    const out = opts.stdoutToStderr ? process.stderr : process.stdout;
     const token = await loadOrCreateToken(undefined);
 
     // Re-running install rolls a stale daemon forward: reuse the args it was
@@ -1716,7 +1725,8 @@ async function cmdServeDaemon(
           pm2: pm2Bin,
           online: legacyPm2?.online ?? false,
           replacement: mgr.bin,
-          run: async (argv) => (await runManagerCmd(argv, { stdio: "inherit" })).code,
+          run: async (argv) =>
+            (await runManagerCmd(argv, { stdio: opts.stdoutToStderr ? "stderr" : "inherit" })).code,
           verify: async () => {
             // A successful `start` only registers the command. Require two running
             // observations so an immediately exiting replacement is not accepted.
@@ -1822,7 +1832,7 @@ async function cmdServeDaemon(
     const emitShareLink = async () => {
       if (!webrtcDaemon) return;
       if (envRoomJoin) {
-        process.stdout.write(
+        out.write(
           `\njoining the room in AY_ROOM_URL as a member: the daemon must get AY_ROOM_URL\n` +
             `and AY_JOIN_SECRET from its own environment (they are not forwarded, to keep\n` +
             `them out of argv) — e.g. a systemd unit with EnvironmentFile=<0600 file>.\n`,
@@ -1830,7 +1840,7 @@ async function cmdServeDaemon(
         return;
       }
       if (shareLink) {
-        process.stdout.write(
+        out.write(
           (opts.maskSecrets
             ? `\nshared over WebRTC (secret masked — \`ay share ls --show\` prints the link):\n` +
               `  ${maskRemoteUrl(shareLink)}\n`
@@ -1842,10 +1852,13 @@ async function cmdServeDaemon(
         );
         // Offer to jump straight into the console (default yes); no-ops on a
         // non-TTY or headless box, leaving the link printed above.
-        const { offerOpenInBrowser } = await import("./openBrowser.ts");
-        await offerOpenInBrowser(shareLink);
+        // Not when stdout is JSON: the offer is an interactive prompt on stdout.
+        if (!opts.stdoutToStderr) {
+          const { offerOpenInBrowser } = await import("./openBrowser.ts");
+          await offerOpenInBrowser(shareLink);
+        }
       } else
-        process.stdout.write(
+        out.write(
           `\nthe WebRTC share link carries a secret, so the daemon does NOT log it —\n` +
             `read it with \`ay share ls\`. The room persists in\n` +
             `~/.agent-yes/${roomFile}, so the link survives restarts.\n`,
@@ -1880,14 +1893,14 @@ async function cmdServeDaemon(
           if (cleaned !== 0) return cleaned;
         }
         await ensureBootAutostart(mgr);
-        process.stdout.write(`'${DAEMON_NAME}' already running v${current} (up to date)\n`);
+        out.write(`'${DAEMON_NAME}' already running v${current} (up to date)\n`);
         await emitShareLink();
         return 0;
       }
       // Outdated, unreachable, or reconfigured → graceful roll-forward. `stop` sends
       // SIGTERM, which cmdServe handles cleanly (closing share peers so browsers
       // reconnect fast), then we re-create with the new binary/args.
-      process.stdout.write(
+      out.write(
         runningVer === current
           ? `reconfiguring '${DAEMON_NAME}' (serve args or forwarded env changed)…\n`
           : `rolling '${DAEMON_NAME}' ${runningVer ? `v${runningVer}` : "(unknown)"} → v${current}…\n`,
@@ -1899,7 +1912,7 @@ async function cmdServeDaemon(
     // and the new daemon would wait on it forever.
     await stopLegacyAyrsTask();
     if (legacyPm2) {
-      process.stdout.write(`migrating '${DAEMON_NAME}' from pm2 to oxmgr (same args)…\n`);
+      out.write(`migrating '${DAEMON_NAME}' from pm2 to oxmgr (same args)…\n`);
       const stopped = await stopPm2ForMigration(migration!);
       if (stopped !== 0) return stopped;
     }
@@ -1982,7 +1995,9 @@ async function cmdServeDaemon(
             "--",
             ...managedArgv.slice(1),
           ];
-    const started = await runManagerCmd(startArgv, { stdio: "inherit" });
+    const started = await runManagerCmd(startArgv, {
+      stdio: opts.stdoutToStderr ? "stderr" : "inherit",
+    });
     let code = started.code;
     if (started.timedOut) {
       process.stderr.write(
@@ -1992,8 +2007,7 @@ async function cmdServeDaemon(
     }
     if (legacyPm2 && migration) {
       code = await finishPm2Migration(migration, code);
-      if (code === 0)
-        process.stdout.write(`removed '${DAEMON_NAME}' from pm2 (now managed by oxmgr)\n`);
+      if (code === 0) out.write(`removed '${DAEMON_NAME}' from pm2 (now managed by oxmgr)\n`);
     } else if (code === 0 && pendingCleanup && migration) {
       if (!(await migration.verify())) return 1;
       code = await cleanupPm2Migration(migration, false);
@@ -2010,22 +2024,22 @@ async function cmdServeDaemon(
       const httpish =
         effArgs.some((a) => a.startsWith("--http") || a.startsWith("--share")) ||
         !effArgs.some((a) => a.startsWith("--webrtc"));
-      process.stdout.write(
+      out.write(
         `\n${priorArgs !== null ? `rolled '${DAEMON_NAME}' forward to` : `installed '${DAEMON_NAME}' as a daemon via ${mgr.id} —`} v${current}\n`,
       );
-      if (trayShown) process.stdout.write(`tray:         shown (hide it with \`ay tray hide\`)\n`);
+      if (trayShown) out.write(`tray:         shown (hide it with \`ay tray hide\`)\n`);
       // Names only: values may be secrets (oxmgr keeps them in its state file).
       const envNames = Object.keys(effEnv);
       if (envNames.length)
-        process.stdout.write(`env:          ${envNames.join(", ")} (forwarded to the daemon)\n`);
+        out.write(`env:          ${envNames.join(", ")} (forwarded to the daemon)\n`);
       if (mgr.id === "oxmgr" && process.platform === "win32")
-        process.stdout.write(
+        out.write(
           onBoot
             ? `start-on-login: enabled (Task Scheduler ONLOGON runs \`oxmgr daemon run\`)\n`
             : `start-on-login: not registered — run \`oxmgr service install\` to enable\n`,
         );
       else if (mgr.id === "oxmgr")
-        process.stdout.write(
+        out.write(
           onBoot
             ? process.platform === "darwin"
               ? `start-on-boot: enabled (launchd user agent, starts at login)\n`
@@ -2035,36 +2049,36 @@ async function cmdServeDaemon(
               : `start-on-boot: not registered — needs a user systemd session; run \`oxmgr service install\` to enable\n`,
         );
       else if (process.platform === "win32")
-        process.stdout.write(
+        out.write(
           onBoot
             ? `start-on-login: enabled (a HKCU Run entry runs \`pm2 resurrect\`)\n`
             : `start-on-login: not registered — \`pm2 save\` or the registry write failed\n`,
         );
       else
-        process.stdout.write(
+        out.write(
           onBoot
             ? `start-on-boot: enabled (pm2 startup registered with the system init)\n`
             : `start-on-boot: not registered — run \`pm2 startup\` (may need sudo) to enable\n`,
         );
       // Reached via `ay share new` without --show: say where the token is
       // instead of printing it (`ay share` then prints its URL, masked).
-      process.stdout.write(
+      out.write(
         opts.maskSecrets
           ? `token: ${MASK} (masked — \`ay serve status\` prints it)\n\n`
           : `token: ${token}\n\n`,
       );
       if (httpish) {
         if (argsUsePortless(effArgs)) {
-          process.stdout.write(
+          out.write(
             `  web console: ${opts.maskSecrets && localUrl ? maskRemoteUrl(localUrl) : localUrl}\n`,
           );
         } else if (port !== null && !opts.maskSecrets) {
-          process.stdout.write(`  ay ls   ${token}@<host>:${port}\n`);
-          process.stdout.write(`  ay remote add <alias> http://${token}@<host>:${port}\n`);
+          out.write(`  ay ls   ${token}@<host>:${port}\n`);
+          out.write(`  ay remote add <alias> http://${token}@<host>:${port}\n`);
         }
       }
-      process.stdout.write(`  ay serve logs                # view server logs\n`);
-      process.stdout.write(`  ay serve uninstall           # remove daemon\n`);
+      out.write(`  ay serve logs                # view server logs\n`);
+      out.write(`  ay serve uninstall           # remove daemon\n`);
       await emitShareLink();
     }
     return code ?? 1;
@@ -2324,6 +2338,11 @@ async function runAyrsServe(
 export interface ServeCmdOptions {
   /** Mask the token and share link in the install receipt (`ay share new` without --show). */
   maskSecrets?: boolean;
+  /**
+   * Send everything install prints, its children's output included, to stderr:
+   * the caller's stdout is one JSON document (`ay share new --json`).
+   */
+  stdoutToStderr?: boolean;
 }
 
 export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Promise<number> {
