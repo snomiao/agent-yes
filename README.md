@@ -256,6 +256,38 @@ link, secret or token.
 so subcommands work whether the target agent is the TS or Rust runtime.
 Detailed reference (Japanese): [`docs/cy-subcommands.md`](./docs/cy-subcommands.md).
 
+### Share this machine (`ay share`)
+
+`ay share` makes this machine's agents reachable with one URL: open it in a
+browser for the web console, or pass it to `ay connect` on another machine.
+
+```bash
+ay share                  # this help + how this machine is shared (read-only)
+ay share ls [--json]      # every way it is shared: daemon, HTTP, each mode's URL
+ay share new tailscale    # share it one more way: local | portless | lan | tailscale | webrtc
+```
+
+`ay share` and `ay share ls` only read: they never prompt, install a daemon or
+mint a room. `ay share new <mode>` shows every command it would run for you (the
+serve daemon install, `tailscale serve`, a portless install) and asks `[y/N]`
+first; `-y` approves them. The older spellings `ay share <mode>` and
+`ay share status` still work.
+
+```text
+daemon:    ay serve --http --port 7432 --webrtc — running
+http:      up on 127.0.0.1:7432
+local:     on  http://127.0.0.1:7432/#k=***
+lan:       off
+portless:  off
+tailscale: on  https://alpha.example.ts.net/ay/#k=***  (https://alpha.example.ts.net/ay/ ok)
+webrtc:    on  https://agent-yes.com/w/#r000000000000:***  (owner of room r000000000000)
+```
+
+A share URL carries this host's serve token or room secret, so whoever holds it
+can read and steer every agent here. On a terminal `ay share` prints it in full;
+when stdout is not a terminal (a pipe, a log, an agent's shell), the secrets
+are masked as `***`, `--json` included. Add `--show` to print them anyway.
+
 ### Recurring reminders (`ay cron`)
 
 Send a message to an agent on a 5-field cron (timezone `$AY_CRON_TZ`, default Asia/Tokyo):
@@ -467,7 +499,7 @@ need that port forwarded to the host, or a TURN relay (`CF_TURN_KEY_ID` +
 `CF_TURN_API_TOKEN`). On a Linux host, `--network host` gives the container
 the host's own network and skips Docker's NAT.
 
-When the daemon is installed with `ay serve install` / `ay share` under oxmgr
+When the daemon is installed with `ay serve install` / `ay share new` under oxmgr
 (e.g. a container without systemd), the `AGENT_YES_*` / `AY_*` and `CF_TURN_*`
 settings of the installing shell are forwarded to it and kept across later
 re-installs; set one to an empty value (`AGENT_YES_ICE_PUBLIC_IPS= ay serve install`)

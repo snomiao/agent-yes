@@ -118,8 +118,8 @@ export function describeConnectFailure(
       return Promise.resolve(
         `no host in the room at ${host}: ${cause}\n` +
           `  The signaling server is reachable and accepted the join — the daemon on the\n` +
-          `  other machine is not attached to this room. There, run \`ay share status\`:\n` +
-          `  if it prints a different link, the room rotated (or the daemon was\n` +
+          `  other machine is not attached to this room. There, run \`ay share ls\`:\n` +
+          `  if it shows a different room or link, the room rotated (or the daemon was\n` +
           `  reinstalled) and this saved remote is stale — re-add it with the new link.`,
       );
     case "rejected":
@@ -127,7 +127,7 @@ export function describeConnectFailure(
         `join rejected by the signaling host ${host}: ${cause}\n` +
           `  The room id or secret in this saved remote no longer matches what the host\n` +
           `  serves (it rotated, or the link was copied from a different machine).\n` +
-          `  On the host run \`ay share status\` and re-add the remote with that link.`,
+          `  On the host run \`ay share ls\` and re-add the remote with that link.`,
       );
     case "ice-timeout":
       return Promise.resolve(

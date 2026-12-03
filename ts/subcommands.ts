@@ -1463,7 +1463,10 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `\n` +
       `Remote:\n` +
       setupLine +
-      `  ay share [local|lan|tailscale|webrtc]  share this machine: one URL for web console + CLI\n` +
+      `  ay share                            how this machine is shared (+ ay share help)\n` +
+      `  ay share ls [--json]                every way this machine is shared: daemon, HTTP, each URL\n` +
+      `  ay share new <mode>                 share this machine: one URL for web console + CLI\n` +
+      `                                        (local|portless|lan|tailscale|webrtc)\n` +
       `  ay connect <share-url> [alias]      save another machine's share URL as a remote\n` +
       shareAliasNote +
       `  ay schedule <when> <cli> -- <msg>   run an agent on a schedule (HH:MM or cron)\n` +
