@@ -205,8 +205,8 @@ impl VTermProxy {
         self.parser.process(data);
     }
 
-    /// Start the virtual cursor where the real terminal's cursor is, as the
-    /// 0-based `(col, row)` crossterm's `cursor::position()` returns. Without
+    /// Start the virtual cursor where the real terminal's cursor is, given as
+    /// a 0-based `(col, row)`. Without
     /// it the vterm answers the child's first `ESC[6n` with `1;1` even when
     /// the child starts lower on the screen, and a child that positions
     /// absolutely from that answer (ConPTY: a Windows exe launched from WSL
