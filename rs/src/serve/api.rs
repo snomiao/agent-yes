@@ -72,8 +72,12 @@ fn global_dir() -> PathBuf {
 
 /// Load or mint the serve API bearer token — same file the TS daemon uses
 /// (`~/.agent-yes/.serve-token`), so links/tokens stay interchangeable.
+pub fn token_path() -> PathBuf {
+    global_dir().join(".serve-token")
+}
+
 pub fn load_or_create_token() -> std::io::Result<String> {
-    let path = global_dir().join(".serve-token");
+    let path = token_path();
     if let Ok(t) = std::fs::read_to_string(&path) {
         let t = t.trim().to_string();
         if !t.is_empty() {
@@ -1059,6 +1063,13 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
         durable_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         #[cfg(unix)]
         durable_tick.tick().await; // the snapshot already caught up to EOF
+        #[cfg(unix)]
+        let mut pings = {
+            let period = Duration::from_millis(SSE_PING_MS);
+            let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            timer
+        };
         loop {
             #[cfg(unix)]
             tokio::select! {
@@ -1127,7 +1138,7 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                         return;
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_millis(SSE_PING_MS)) => {
+                _ = pings.tick() => {
                     if tx.send(b": ping\n\n".to_vec()).await.is_err() { return; }
                 }
                 _ = durable_tick.tick() => {
@@ -1452,13 +1463,13 @@ fn res_field(pid: u32) -> Value {
 // ---- router -------------------------------------------------------------------
 
 fn parse_query(query: &str) -> std::collections::HashMap<String, String> {
-    query
-        .split('&')
-        .filter_map(|kv| {
-            let mut it = kv.splitn(2, '=');
-            Some((it.next()?.to_string(), it.next().unwrap_or("").to_string()))
-        })
-        .collect()
+    let mut values = std::collections::HashMap::new();
+    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+        values
+            .entry(key.into_owned())
+            .or_insert_with(|| value.into_owned());
+    }
+    values
 }
 
 pub(crate) fn url_decode(s: &str) -> String {
@@ -2069,6 +2080,31 @@ mod tests {
             let body = String::from_utf8_lossy(&b);
             assert!(body.contains("no agent matches"), "{path}: {body}");
         }
+    }
+
+    #[test]
+    fn query_parameters_follow_form_encoding() {
+        let q = parse_query("%71=a+b%2B%26%3D%2F%C3%A9&q=ignored&empty&encoded=%252F");
+        assert_eq!(q["q"], "a b+&=/é");
+        assert_eq!(q["empty"], "");
+        assert_eq!(q["encoded"], "%2F");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn quiet_tail_sends_a_heartbeat() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut tail = spawn_tail(
+            4_000_000_002,
+            file.path().to_string_lossy().into_owned(),
+            true,
+        );
+        tail.recv().await.unwrap();
+        let ping = tokio::time::timeout(Duration::from_millis(SSE_PING_MS + 500), tail.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ping, b": ping\n\n");
     }
 
     #[tokio::test]

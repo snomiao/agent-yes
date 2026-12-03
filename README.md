@@ -1,5 +1,9 @@
 # Agent-Yes! for Claude/Codex/Cursor/Copilot/Qwen/Auggie
 
+![Scripted 10-second demo: ay claude automatically confirms a folder-trust prompt, then ay ls lists the running agent.](docs/readme-demo.gif)
+
+*Scripted with synthetic data; no live agent session is recorded.*
+
 A wrapper tool that automates interactions with various AI CLI tools by automatically handling common prompts and responses. Originally designed for Claude CLI, now supports multiple AI coding assistants. Rewritten in Rust for improved performance and reliability.
 
 ⚠️ **Important Security Warning**: Only run this on trusted repositories. This tool automatically responds to prompts and can execute commands without user confirmation. Be aware of potential prompt injection attacks where malicious code or instructions could be embedded in files or user inputs to manipulate the automated responses.
@@ -28,13 +32,22 @@ Then: `ay claude` (run an agent with auto-yes) · `ay serve --share` (web consol
 
 `ay` on its own prints the command list — `ay` **is** agent-yes, the fleet manager, so
 starting an agent names a CLI (`ay claude`, `ay codex`, …). `cy` remains the one-word
-shortcut that launches claude with no arguments.
+shortcut that launches claude with no arguments. Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md).
 
 For the local web console, install [Portless](https://portless.sh/) once with `npm install -g portless`, then run `ay serve`. It assigns a free internal port and serves the console at `https://agent-yes.localhost/`. `ay serve --port N` remains available for a fixed-port API listener.
 
 Like `ay <cli>`, `ay serve` runs the Rust daemon (`ayrs serve`) by default for the flags it supports — `--webrtc [webrtc://url]`, `--port N`, `--sighost H`. The bare `ay serve` (Portless), `--share`, and the `install`/`status`/`logs` subcommands still run the TypeScript server; `--no-rust` (or `AGENT_YES_NO_RUST=1`) forces it for everything.
 
 ## Features
+
+When auto-yes is enabled for `agy`, a queued message row advertising `(alt+m to send immediately)`
+is sent immediately with Alt+M. Spinner redraws do not repeat the shortcut. Manual
+mode (Ctrl+Y) and permission prompts suppress this action.
+
+Subagent approval cards in `agy` are approved with Ctrl+K while auto-yes is enabled.
+The shortcut requires the card heading and approval footer, emits no Enter, and
+does not repeat on spinner redraws. Manual mode and competing permission menus
+suppress automatic approval.
 
 - **Multi-CLI Support**: Works with Claude, Codex, Copilot, and Cursor CLI tools
 - **Auto-Response**: Automatically responds to common prompts like "Yes, proceed" and "Yes"
@@ -172,6 +185,7 @@ running on the machine — both TS- and Rust-spawned ones:
 ```bash
 cy ls                                  # list all running agents
 cy ls codex                            # filter (matches pid, cwd, cli, or prompt)
+ay ls --hosts                          # list machines instead: local, remotes, room members
 cy tail <keyword>                      # render last 96 lines via @xterm/headless
 cy cat <keyword>                       # full rendered log
 ay read <keyword>                      # same, with pagination (--last/--range/…)
@@ -200,6 +214,34 @@ does not reach idle, the message is not sent. Permission and confirmation
 prompts are never cancelled: the command reports that interruption was skipped
 and uses the normal send path. Existing drafts remain protected. `--no-wait`
 still waits for cancellation before skipping message submission confirmation.
+
+#### Which machines are up (`ay ls --hosts`)
+
+`ay ls` groups a WebRTC room's agents under the remote's alias. To see the
+machines themselves, which members a room has, and which ones answer, use
+`ay ls --hosts`. It prints one row for `local`, one per saved remote, and one
+per member of a room with several hosts (`<alias>:<member>`, the address
+`ay send` takes):
+
+```text
+HOST         KIND    STATE    AGENTS  VERSION  OS            HOSTNAME  PEER    NOTE
+local        local   online   4       1.2.3    darwin/arm64  alpha     -
+build        http    online   2       1.2.3    linux/x64     build01   -
+fleet        webrtc  online   3       -        -             -         -       3 members: 1 online, 1 offline, 1 self
+fleet:alpha  member  self     4       1.2.3    darwin/arm64  alpha     h-1111  this machine (agents under local)
+fleet:beta   member  online   3       1.2.3    linux/x64     beta      h-2222
+fleet:gamma  member  offline  -       -        -             -         h-3333  no answer (offline or asleep)
+```
+
+It probes live, so every remote gets a deadline: `--timeout` (seconds, default 30) bounds the wait for a remote's first answer. Http remotes are capped at 8s
+and room members at the 25s WebRTC connect timeout, as in plain `ay ls`. Once
+one member of a room has answered, the others get `--grace` seconds (default 3).
+A member still silent after that is reported as `no answer (offline or
+asleep)`: a sleeping laptop can stay listed in the room while its connection
+can no longer complete. A member that has left the room keeps an `offline` row
+for a week. `ay ls --hosts <alias>` (or `local`) narrows the list, and
+`--json` prints the rows as a flat array. Neither output contains a room
+link, secret or token.
 
 #### Tips
 

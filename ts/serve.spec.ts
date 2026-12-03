@@ -4,6 +4,7 @@ import path from "path";
 import { describe, expect, it } from "vitest";
 import {
   ayrsServeEnv,
+  daemonRegistration,
   installerArgv,
   LEGACY_AYRS_TASK,
   legacyAyrsTaskArgv,
@@ -15,6 +16,7 @@ import {
   oxmgrVersionHasWindowsFix,
   parseGitUrl,
   portlessConsoleUrl,
+  serveBanner,
   shareLinkStatus,
   vendorAssetType,
 } from "./serve.ts";
@@ -23,6 +25,40 @@ describe("portlessConsoleUrl", () => {
   it("uses the stable local HTTPS hostname and keeps auth in the fragment", () => {
     expect(portlessConsoleUrl()).toBe("https://agent-yes.localhost/");
     expect(portlessConsoleUrl("a b")).toBe("https://agent-yes.localhost/#k=a%20b");
+  });
+});
+
+describe("serveBanner", () => {
+  const base = {
+    scheme: "http",
+    host: "0.0.0.0",
+    uiHost: "127.0.0.1",
+    port: 7432,
+    token: "tok-1111",
+    tokenFile: "/x/state/.serve-token",
+    portless: false,
+    https: false,
+  };
+  it("shows the token to a terminal", () => {
+    const b = serveBanner({ ...base, tty: true });
+    expect(b).toContain("token:    tok-1111\n");
+    expect(b).toContain("  http://127.0.0.1:7432/#k=tok-1111\n");
+    expect(b).toContain("  ay remote add <alias> http://tok-1111@<host>:7432\n");
+  });
+  it("keeps the token out of a log and says where it is", () => {
+    for (const portless of [false, true]) {
+      const b = serveBanner({ ...base, portless, tty: false });
+      expect(b).not.toContain("tok-1111");
+      expect(b).not.toContain("#k=");
+      expect(b).toContain("token:    not logged; it is in /x/state/.serve-token (mode 0600)\n");
+      expect(b).toContain("  ay ls   <token>@<host>:7432\n");
+    }
+    expect(serveBanner({ ...base, tty: false })).toContain("  http://127.0.0.1:7432/\n");
+  });
+  it("names --token as the source when the token did not come from the file", () => {
+    const b = serveBanner({ ...base, tokenFile: null, tty: false });
+    expect(b).not.toContain("tok-1111");
+    expect(b).toContain("token:    not logged; it is the --token value\n");
   });
 });
 
@@ -427,5 +463,62 @@ describe("oxmgrStatePath", () => {
     expect(oxmgrStatePath({}, "darwin", "/Users/alice")).toBe(
       path.join("/Users/alice", "Library", "Application Support", "oxmgr", "state.json"),
     );
+  });
+});
+
+describe("daemonRegistration", () => {
+  const link = `https://agent-yes.com/w/#r1:e1.${"ab".repeat(32)}:j1.${"cd".repeat(32)}`;
+  const base = { priorArgs: null, priorEnv: {}, env: {} };
+
+  it("registers a bare --webrtc and moves the link into the oxmgr env", () => {
+    const r = daemonRegistration({
+      ...base,
+      manager: "oxmgr",
+      args: ["--webrtc", link, "--join", "--port", "7432"],
+    });
+    expect(r.args).toEqual(["--webrtc", "--join", "--port", "7432"]);
+    expect(r.args.join(" ")).not.toContain("e1.");
+    expect(r.env.AY_WEBRTC_URL).toBe(link);
+    expect(r.logical).toEqual(["--webrtc", link, "--join", "--port", "7432"]);
+  });
+
+  it("keeps a re-install of the same registration unchanged", () => {
+    const prior = { priorArgs: ["--webrtc", "--port", "7432"], priorEnv: { AY_WEBRTC_URL: link } };
+    const r = daemonRegistration({ ...base, ...prior, manager: "oxmgr", args: [] });
+    expect(r.args).toEqual(prior.priorArgs);
+    expect(r.env).toEqual(prior.priorEnv);
+    expect(r.logical).toEqual(["--webrtc", link, "--port", "7432"]);
+  });
+
+  it("moves the link out of an older registration's args", () => {
+    const r = daemonRegistration({
+      ...base,
+      manager: "oxmgr",
+      args: [],
+      priorArgs: ["--webrtc", link, "--port", "7432"],
+    });
+    expect(r.args).toEqual(["--webrtc", "--port", "7432"]);
+    expect(r.env.AY_WEBRTC_URL).toBe(link);
+  });
+
+  it("drops the registered link when new args name none", () => {
+    const r = daemonRegistration({
+      ...base,
+      manager: "oxmgr",
+      args: ["--webrtc"],
+      priorArgs: ["--webrtc"],
+      priorEnv: { AY_WEBRTC_URL: link, AY_NAME: "alpha" },
+    });
+    expect(r.args).toEqual(["--webrtc"]);
+    expect(r.env).toEqual({ AY_NAME: "alpha" });
+  });
+
+  it("leaves pm2 registrations as they were", () => {
+    const args = ["--webrtc", link];
+    expect(daemonRegistration({ ...base, manager: "pm2", args })).toEqual({
+      logical: args,
+      args,
+      env: {},
+    });
   });
 });

@@ -341,7 +341,7 @@ describe("parsePm2Daemon", () => {
       online: true,
     });
   });
-  it("drops the script path pm2 lists before serve (seen on a real sym102 daemon)", () => {
+  it("drops the script path pm2 lists before serve (as some pm2 versions list it)", () => {
     const out = jlist([
       {
         name: "agent-yes",
