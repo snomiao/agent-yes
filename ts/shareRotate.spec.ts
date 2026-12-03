@@ -5,17 +5,19 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShareRuntime } from "./share.ts";
 import type { RotateTarget } from "./shareCore.ts";
 import {
   formatRotation,
+  lockHostname,
   mintJoinSecret,
   roomLockHolder,
   rotateShare,
   type RotateDeps,
+  sameLockHost,
   wrap,
 } from "./shareRotate.ts";
 
@@ -92,7 +94,7 @@ async function realisticRestart(runtime: ShareRuntime): Promise<number> {
   if (id && runtime === "rust") {
     await rm(file(`.share-host-${OLD_ROOM}.pid`), { force: true });
     // As ayrs writes it: pid, then this machine's name.
-    await writeFile(file(`.share-host-${id}.pid`), `${process.pid}\nhost=${hostname()}\n`);
+    await writeFile(file(`.share-host-${id}.pid`), `${process.pid}\nhost=${lockHostname()}\n`);
   }
   if (id && runtime === "ts")
     await writeFile(file(".share-link"), `https://agent-yes.com/w/#${id}:e1.x`);
@@ -281,7 +283,10 @@ describe("ay share rotate --room / --join", () => {
   /** A restart after which the old ayrs survives and still holds the old room. */
   const oldHostSurvives = async () => {
     await realisticRestart("rust");
-    await writeFile(file(`.share-host-${OLD_ROOM}.pid`), `${process.pid}\nhost=${hostname()}\n`);
+    await writeFile(
+      file(`.share-host-${OLD_ROOM}.pid`),
+      `${process.pid}\nhost=${lockHostname()}\n`,
+    );
     return 0;
   };
 
@@ -332,9 +337,10 @@ describe("ay share rotate --room / --join", () => {
     expect(out).toContain(`the old view link still reaches their agents, until each re-joins`);
     expect(out).toContain("run `ay share invite --member` for each member");
     const [why, cmds] = vi.mocked(h.deps.confirm).mock.calls[0]!;
+    expect(flat(why)).toContain(`ay replaces ${roomFile()} with a new room and join secret`);
     expect(flat(why)).toContain("the old join secret goes once no process here hosts the old room");
+    // Only what really runs: the room file is replaced in place, not removed.
     expect(cmds).toEqual([
-      ["rm", roomFile()],
       ["ay", "serve", "restart"],
       ["rm", oldJoinFile()],
     ]);
@@ -516,10 +522,22 @@ describe("ay share rotate --room / --join", () => {
     expect(await run("room", setup({ args: owner, http: false, env: null }).deps)).toBe(0);
   });
 
-  it("AY_JOIN_SECRET does not block --room on a room without a join secret", async () => {
+  it("AY_JOIN_SECRET does not block --room, and its members are not promised away", async () => {
     await ownerRoom();
     const h = setup({ args: owner, http: false, env: { AY_JOIN_SECRET: OLD_JOIN } });
     expect(await run("room", h.deps)).toBe(0);
+    // The env's join secret let member hosts into the old room; they stay there.
+    expect(flat(h.out())).toContain("the old view link still reaches their agents");
+    expect(h.out()).not.toContain(OLD_JOIN);
+  });
+
+  it("a room with no join secret anywhere says plainly that its links stop working", async () => {
+    await ownerRoom();
+    const h = setup({ args: owner, http: false, env: {} });
+    expect(await run("room", h.deps)).toBe(0);
+    expect(flat(h.out())).toContain(`Every viewer link of room ${OLD_ROOM} stops working.`);
+    expect(h.out()).not.toContain("member");
+    expect(vi.mocked(h.deps.confirm).mock.calls[0]![1]).toEqual([["ay", "serve", "restart"]]);
   });
 
   it("refuses when no room has been minted yet", async () => {
@@ -579,6 +597,25 @@ describe("roomLockHolder (as ayrs's LockHolder::is_running)", () => {
     ).toBeNull();
   });
 
+  it("names this machine as ayrs does: COMPUTERNAME on Windows, compared without case", () => {
+    expect(lockHostname("win32", { COMPUTERNAME: "ALPHA-BUILD-BOX" })).toBe("ALPHA-BUILD-BOX");
+    expect(lockHostname("win32", {})).toBe("");
+    expect(sameLockHost("ALPHA-BUILD-BOX", "alpha-build-box", "win32")).toBe(true);
+    expect(sameLockHost("ALPHA-BUILD-BOX", "alpha-build-box", "linux")).toBe(false);
+    expect(sameLockHost("alpha", "alpha", "darwin")).toBe(true);
+  });
+
+  it.skipIf(process.platform !== "win32")(
+    "on Windows a lock by COMPUTERNAME is this machine's",
+    async () => {
+      const live = { pidAlive: (p: number) => p === process.pid } as RotateDeps;
+      const name = (process.env.COMPUTERNAME ?? "").toLowerCase();
+      expect(await roomLockHolder(await lock(`${process.pid}\nhost=${name}\n`), live)).toBe(
+        process.pid,
+      );
+    },
+  );
+
   it.skipIf(process.platform !== "linux")("reads this process's real start on Linux", async () => {
     const { linuxProcessStart } = await import("./shareRotate.ts");
     const start = linuxProcessStart(process.pid);
@@ -586,12 +623,12 @@ describe("roomLockHolder (as ayrs's LockHolder::is_running)", () => {
     const live = { pidAlive: (p: number) => p === process.pid } as RotateDeps;
     expect(
       await roomLockHolder(
-        await lock(`${process.pid}\nhost=${hostname()}\nstart=${start}\n`),
+        await lock(`${process.pid}\nhost=${lockHostname()}\nstart=${start}\n`),
         live,
       ),
     ).toBe(process.pid);
     expect(
-      await roomLockHolder(await lock(`${process.pid}\nhost=${hostname()}\nstart=x:1\n`), live),
+      await roomLockHolder(await lock(`${process.pid}\nhost=${lockHostname()}\nstart=x:1\n`), live),
     ).toBeNull();
   });
 });

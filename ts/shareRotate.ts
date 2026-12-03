@@ -43,7 +43,7 @@ export interface RotateDeps {
   verifyMs?: number;
   /** How long a new room's host must keep its lock to count (default 3 s). */
   stableMs?: number;
-  /** This machine's name as ayrs writes it into a room lock (default os.hostname). */
+  /** This machine's name as ayrs writes it into a room lock (default lockHostname). */
   hostname?(): string;
   /** A pid's start as ayrs records it, or null (default: Linux /proc; none elsewhere). */
   processStart?(pid: number): string | null;
@@ -126,6 +126,28 @@ export function linuxProcessStart(pid: number): string | null {
 }
 
 /**
+ * This machine's name as ayrs writes it into a room lock's host= line
+ * (identity.rs raw_hostname): gethostname on Unix, which os.hostname reads
+ * too, and COMPUTERNAME on Windows (the NetBIOS name: upper-case, at most 15
+ * characters), which os.hostname (the DNS name) does not match.
+ */
+export function lockHostname(
+  platform: NodeJS.Platform = process.platform,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  return platform === "win32" ? (env.COMPUTERNAME ?? "") : hostname();
+}
+
+/** Whether a lock's host= names this machine; Windows names ignore case. */
+export function sameLockHost(
+  recorded: string,
+  here: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === "win32" ? recorded.toLowerCase() === here.toLowerCase() : recorded === here;
+}
+
+/**
  * The pid that holds a room lock (`.share-host-<room>.pid`) on THIS machine,
  * decided as ayrs decides it (share.rs LockHolder::is_running): another
  * machine's host= line, or a Linux pid whose start differs from the recorded
@@ -138,7 +160,7 @@ export async function roomLockHolder(lock: string, deps: RotateDeps): Promise<nu
   if (!(pid > 0)) return null;
   const field = (key: string) => rest.find((l) => l.startsWith(`${key}=`))?.slice(key.length + 1);
   const host = field("host");
-  if (host !== undefined && host !== (deps.hostname ?? hostname)()) return null;
+  if (host !== undefined && !sameLockHost(host, (deps.hostname ?? lockHostname)())) return null;
   const start = deps.processStart ?? (process.platform === "linux" ? linuxProcessStart : null);
   if (start) {
     const now = start(pid);
@@ -291,6 +313,9 @@ async function planRoom(
       error: `the daemon's environment sets AY_JOIN_SECRET, which overrides the join secret file: change or remove it there, then rotate`,
     };
 
+  // Member hosts exist wherever the room took a join secret: from the file,
+  // or from AY_JOIN_SECRET in the daemon's env (or an env we can't read).
+  const members = hadJoin || env === null || !!env.AY_JOIN_SECRET;
   const r: RoomRotation = {
     runtime,
     home,
@@ -301,7 +326,7 @@ async function planRoom(
   };
   // Member hosts keep the old room and its join secret: rotating this host
   // cannot reach them, so do not claim the old link stops working for them.
-  const breaks = hadJoin
+  const breaks = members
     ? `Every viewer link and member invite of room ${old.room} stops reaching this machine, ` +
       `and every member must re-join with a new invite: member hosts that joined room ` +
       `${old.room} stay in it, and the old view link still reaches their agents, until ` +
@@ -314,12 +339,12 @@ async function planRoom(
       : `Move this host to a new room.`;
   return {
     why: wrap(
-      `${intro} ay writes a new room${mintJoin ? " and join secret" : ""} (0600, never ` +
-        `printed) in place of the old room and restarts the serve daemon` +
+      `${intro} ay replaces ${roomFile} with a new room${mintJoin ? " and join secret" : ""} ` +
+        `(0600, never printed) and restarts the serve daemon` +
         (hadJoin ? `; the old join secret goes once no process here hosts the old room` : ``) +
         `. ${breaks} ay will run:`,
     ),
-    cmds: [["rm", roomFile], ["ay", "serve", "restart"], ...(hadJoin ? [["rm", oldJoinFile]] : [])],
+    cmds: [["ay", "serve", "restart"], ...(hadJoin ? [["rm", oldJoinFile]] : [])],
     async apply() {
       const url = (deps.mintRoom ?? mintShareRoomUrl)(old.host);
       const newRoom = parseWebrtcLink(url)!.room;

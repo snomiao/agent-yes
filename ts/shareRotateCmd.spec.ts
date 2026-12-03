@@ -18,6 +18,7 @@ vi.mock("./rustBinary.ts", () => ({
 }));
 
 import { cmdShare } from "./shareCmd.ts";
+import { shellQuote } from "./shareCore.ts";
 
 const OLD_TOKEN = "ab".repeat(20);
 let home: string;
@@ -65,7 +66,8 @@ it("refuses to rotate the room of a member host", async () => {
 it("without a terminal and without -y it shows the plan and changes nothing", async () => {
   daemon.inspectServeDaemon.mockResolvedValue(state(["--webrtc"]));
   expect(await cmdShare(["rotate"])).toBe(1);
-  expect(err).toContain(`$ rm ${path.join(home, ".serve-token")}`);
+  // As the plan renders it: shellQuote quotes a Windows path (\ and ~).
+  expect(err).toContain(`$ ${shellQuote(["rm", path.join(home, ".serve-token")])}`);
   expect(err).toContain("$ ay serve restart");
   expect(err).toContain("not changed");
   expect(daemon.cmdServe).not.toHaveBeenCalled();
