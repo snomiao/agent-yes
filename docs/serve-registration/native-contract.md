@@ -1,9 +1,30 @@
 # Native installer contract for #602
 
 This is the next preparatory step after #618, whose inventory/catalog is included
-unchanged. No production caller imports these contracts. There is no native
-delegation, live evidence collector, private-file loader, or migration adapter.
+unchanged. No production caller imports the TypeScript contracts. There is no
+TypeScript-to-native installer delegation, live evidence collector, or migration adapter.
 #602 remains open until its implementation is released.
+
+The next native slice updates the actual `ayrs` parser, effective configuration,
+platform renderers, and startup receipts. Extended installation requests refuse
+before any supervisor operation until transactional staging/rollback is ready.
+The private invite reader currently opens only on Linux:
+it uses no-follow/nonblocking open, owner/mode/fstat checks and identity revalidation.
+macOS extended-ACL privacy and Windows private ACLs are not implemented, so both
+platforms refuse file loading rather than trusting mode bits. No native private
+file loading on this Mac is claimed. Private-file startup output is redacted even
+on a TTY. Raw explicit-room startup emits no installation attestation; HTTP-only
+receipts capture actual port/settings, and file-based receipts require identity.
+
+The merged #625 single-loaded-token startup/API handoff is preserved. No changes
+are made to the token publisher or room-member backend. Pending settings overlays
+retain explicit empty values until merge/removal, and unknown settings refuse.
+The actual platform renderers have synthetic argument/env fixtures; these do not
+prove manager registration, stopped staging, durable rollback or live parity.
+Native Linux/Windows PR CI runs the service and private-output fixtures, including
+Linux creation-time 0600 permissions, permission/content/path read races, and
+Windows explicit ACL refusal. Those platform runs are pending until pushed; local
+macOS checks establish its ACL refusal and the portable renderer/schema controls.
 
 The intended policy is native Rust canonical installation after feature parity,
 explicit migration only, and refusal rather than loss of unsupported settings.

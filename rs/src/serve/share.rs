@@ -416,6 +416,12 @@ pub struct ShareConfig {
     /// (`api::load_or_create_token`), so the room host and the HTTP server
     /// never hold different tokens.
     pub api_token: String,
+    /// Invite-file credentials are never printed, even on an interactive TTY.
+    pub private_room: bool,
+}
+
+fn link_for_output(link: &str, room: &str, terminal: bool, private_room: bool) -> String {
+    super::secret_line(link, &link_not_logged(room), terminal && !private_room).to_string()
 }
 
 /// Path of the advisory lock recording which pid is hosting a given room.
@@ -995,9 +1001,42 @@ pub fn room_url_from_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<
 
 /// `webrtc://…` as-is, or a console link `https://agent-yes.com/w/#room:e1.…`
 /// / `http://localhost:7778/w/#room:e1.…@host` turned into it.
-fn normalize_room_link(v: &str) -> Option<String> {
+pub(super) fn normalize_room_link(v: &str) -> Option<String> {
     if v.starts_with("webrtc://") {
         return parse_share_url(v).ok().map(|_| v.to_string());
+    }
+    if let Some((base, frag)) = v.split_once('#') {
+        if (base.starts_with("https://") || base.starts_with("http://"))
+            && frag
+                .trim_start_matches('?')
+                .split_once('=')
+                .is_some_and(|(key, _)| {
+                    !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+        {
+            let rows: Vec<_> =
+                form_urlencoded::parse(frag.trim_start_matches('?').as_bytes()).collect();
+            let get = |name: &str| {
+                let found: Vec<_> = rows.iter().filter(|(key, _)| key == name).collect();
+                if found.len() == 1 {
+                    Some(found[0].1.to_string())
+                } else {
+                    None
+                }
+            };
+            if ["room", "s", "sig", "j"]
+                .iter()
+                .any(|name| rows.iter().filter(|(k, _)| k == name).count() > 1)
+            {
+                return None;
+            }
+            let room = get("room")?;
+            let token = get("s")?;
+            let host = get("sig").unwrap_or_else(|| DEFAULT_SIGHOST.to_string());
+            let join = get("j").map(|j| format!(":{j}")).unwrap_or_default();
+            let url = format!("webrtc://{room}:{token}{join}@{host}");
+            return parse_share_url(&url).ok().map(|_| url);
+        }
     }
     let (base, frag) = v.split_once("/w/#")?;
     let (roomtok, host) = match frag.rsplit_once('@') {
@@ -1061,10 +1100,11 @@ pub async fn run_share(mut cfg: ShareConfig) -> Result<()> {
     eprintln!("[ayrs share] room {} via {}", room.room, room.host);
     println!(
         "{}",
-        super::secret_line(
+        link_for_output(
             &link,
-            &link_not_logged(&room.room),
-            super::stdout_is_terminal()
+            &room.room,
+            super::stdout_is_terminal(),
+            cfg.private_room
         )
     );
     // Fails here, before any signaling, when --join has no join secret.
@@ -1149,10 +1189,11 @@ pub async fn run_share(mut cfg: ShareConfig) -> Result<()> {
                 let link = format_share_link(&room.room, &secret, &room.host);
                 eprintln!(
                     "[ayrs share] room rotated: {}",
-                    super::secret_line(
+                    link_for_output(
                         &link,
-                        &link_not_logged(&room.room),
-                        super::stderr_is_terminal()
+                        &room.room,
+                        super::stderr_is_terminal(),
+                        cfg.private_room
                     )
                 );
             }
@@ -2667,5 +2708,24 @@ mod latency_trace_tests {
             request_trace_span(&json!({"trace":{"span":"x".repeat(97)}})),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod private_invite_output_tests {
+    use super::*;
+    #[test]
+    fn private_file_links_are_masked_for_both_tty_and_log_output() {
+        let link = format!(
+            "https://agent-yes.com/w/#r000000000000:e1.{}",
+            "a".repeat(64)
+        );
+        for terminal in [true, false] {
+            let output = link_for_output(&link, "r000000000000", terminal, true);
+            assert!(!output.contains("e1."));
+            assert!(!output.contains(&link));
+            assert!(output.contains("r000000000000"));
+        }
+        assert_eq!(link_for_output(&link, "r000000000000", true, false), link);
     }
 }

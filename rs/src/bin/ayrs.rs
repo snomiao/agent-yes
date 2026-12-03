@@ -60,8 +60,11 @@ enum Command {
         /// Needs the room's join secret in AY_JOIN_SECRET; AY_NAME names this
         /// member (default: the hostname). With a bare --webrtc the room link
         /// comes from AY_ROOM_URL (else AY_ROOM), keeping it out of argv.
-        #[arg(long, requires = "webrtc")]
+        #[arg(long)]
         join: bool,
+        /// Private version-1 invite file; only its path is persisted.
+        #[arg(long)]
+        room_file: Option<std::path::PathBuf>,
         /// Signaling host when minting a room
         #[arg(long, default_value = serve::share::DEFAULT_SIGHOST)]
         sighost: String,
@@ -119,28 +122,85 @@ fn main() -> anyhow::Result<()> {
     // The TS server drops it at startup too (ts/serve.ts), but that code never
     // runs when `ay serve` hands off to ayrs.
     std::env::remove_var("AGENT_YES_PID");
+    let cli = Cli::parse();
+    let private_room = match &cli.command {
+        Command::Serve {
+            room_file: Some(path),
+            webrtc,
+            join,
+            action: None,
+            ..
+        } => {
+            if env_room.is_some() || webrtc.as_ref().is_some_and(|v| !v.is_empty()) {
+                anyhow::bail!("choose --room-file or an explicit room link, not both");
+            }
+            let loaded = serve::service_config::read_private_room(path, None)?;
+            if *join {
+                loaded.require_member()?;
+            }
+            Some(loaded)
+        }
+        _ => None,
+    };
+    // This runs before the Tokio runtime creates threads. Member naming never
+    // needs a credential-bearing supervisor environment variable.
+    if let Some(name) = private_room.as_ref().and_then(|r| r.member_name.as_ref()) {
+        std::env::set_var("AY_NAME", name);
+    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(env_room))
+        .block_on(run(cli, env_room, private_room))
 }
 
-async fn run(env_room: Option<String>) -> anyhow::Result<()> {
-    let cli = Cli::parse();
+async fn run(
+    cli: Cli,
+    env_room: Option<String>,
+    private_room: Option<serve::service_config::PrivateRoom>,
+) -> anyhow::Result<()> {
     match cli.command {
         Command::Serve {
             webrtc,
             join,
+            room_file,
             sighost,
             action,
             port,
         } => {
             // A bare --webrtc takes the link from the env when one was given.
-            let webrtc = serve::service::resolve_webrtc(webrtc, env_room);
+            let webrtc = if let Some(room) = &private_room {
+                Some(room.url.clone())
+            } else {
+                serve::service::resolve_webrtc(webrtc, env_room)
+            };
+            let join = join
+                || private_room.as_ref().is_some_and(|r| {
+                    serve::share::parse_share_url(&r.url).is_ok_and(|r| r.join.is_some())
+                });
+            if join && webrtc.is_none() && room_file.is_none() {
+                anyhow::bail!("--join requires WebRTC");
+            }
+            let settings_overlay =
+                serve::service_config::settings_overlay(|name| std::env::var(name).ok());
+            let config = serve::service_config::ServiceConfig {
+                webrtc: webrtc.is_some()
+                    || room_file.is_some()
+                    || (matches!(&action, Some(ServeAction::Install)) && port.is_none()),
+                join,
+                port,
+                sighost: sighost.clone(),
+                room_file,
+                settings: serve::service_config::merge_settings(
+                    &std::collections::BTreeMap::new(),
+                    &settings_overlay,
+                )?,
+            };
             match action {
                 // Service management never needs a room up front: the unit
                 // re-runs `ayrs serve --webrtc` which loads/mints as usual.
-                Some(ServeAction::Install) => return serve::service::install(&webrtc, &sighost),
+                Some(ServeAction::Install) => {
+                    return serve::service::install(&webrtc, &config, &settings_overlay)
+                }
                 Some(ServeAction::Uninstall) => return serve::service::uninstall(),
                 Some(ServeAction::Restart) => return serve::service::restart(),
                 Some(ServeAction::Status) => return serve::service::status(),
@@ -201,18 +261,18 @@ async fn run(env_room: Option<String>) -> anyhow::Result<()> {
             } else {
                 String::new() // nothing to serve: bailed out below
             };
+            // Attest actual transport config and file identity, never credentials.
+            // A raw explicit link has no noncredential persistent identity to
+            // attest. Do not let it masquerade as the default persisted room.
+            if private_room.is_some() || !webrtc.as_ref().is_some_and(|v| !v.is_empty()) {
+                serve::service::write_run_receipt(
+                    &config,
+                    private_room.as_ref().map(|r| &r.identity),
+                );
+            }
             let http = port.map(|p| tokio::spawn(serve::http::run(p, token.clone())));
             match webrtc {
                 Some(webrtc) => {
-                    // Record what we're running so a later `ayrs serve install`
-                    // can detect it's already current and skip a needless
-                    // restart. Only the WebRTC path writes it — that's the shape
-                    // the installed service unit runs, so the args match exactly
-                    // what `install` recomputes for the same webrtc/sighost.
-                    serve::service::write_run_receipt(
-                        &serve::service::service_args(&sighost),
-                        &Some(webrtc.clone()),
-                    );
                     let url = if webrtc.is_empty() {
                         None
                     } else {
@@ -223,6 +283,7 @@ async fn run(env_room: Option<String>) -> anyhow::Result<()> {
                         sighost,
                         join,
                         api_token: token,
+                        private_room: private_room.is_some(),
                     })
                     .await
                 }
