@@ -1,6 +1,7 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import {
   chmod,
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -17,6 +18,22 @@ import { afterEach, expect, it } from "vitest";
 import { loadOrCreateServeToken, readServeToken } from "./serveToken.ts";
 
 const run = promisify(execFile);
+
+type Ops = NonNullable<Parameters<typeof loadOrCreateServeToken>[1]>;
+type Handle = Parameters<NonNullable<Ops["write"]>>[0];
+
+/** What `link` throws on a filesystem without hard links. */
+const noHardLinks = async () => {
+  throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
+};
+const BOTH_PATHS: Ops[] = [{}, { link: noHardLinks }];
+
+/** A pid that certainly belonged to a process that has exited. */
+const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid;
+
+/** Everything next to the token but the token itself: temps and locks. */
+const leftovers = async (dir: string) =>
+  (await readdir(dir)).filter((name) => name !== ".serve-token").sort();
 const homes: string[] = [];
 async function fresh() {
   const dir = await mkdtemp(path.join(tmpdir(), "ay-token-test-"));
@@ -49,7 +66,7 @@ it("preserves an existing token and never mints on a read-only lookup", async ()
 it("refuses to replace an empty existing token and propagates read errors", async () => {
   const { file, dir } = await fresh();
   await writeFile(file, "", { mode: 0o600 });
-  const refused = loadOrCreateServeToken(file, { emptyWaitMs: 60 });
+  const refused = loadOrCreateServeToken(file, { waitMs: 60 });
   await expect(refused).rejects.toThrow(file);
   await expect(refused).rejects.toThrow("is empty; delete it and restart `ay serve`");
   expect((await stat(file)).size).toBe(0);
@@ -101,10 +118,7 @@ it("waits for a token file that was created but not written yet", async () => {
   expect(token).toBe("synthetic-late-token");
 });
 
-it("falls back to an exclusive create where the filesystem has no hard links", async () => {
-  const noHardLinks = async () => {
-    throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
-  };
+it("falls back to a locked rename where the filesystem has no hard links", async () => {
   for (let round = 0; round < 5; round++) {
     const { dir } = await fresh();
     // A state dir that does not exist yet, too.
@@ -115,24 +129,87 @@ it("falls back to an exclusive create where the filesystem has no hard links", a
     expect(new Set(tokens).size).toBe(1);
     expect(tokens[0]).toMatch(/^[0-9a-f]{40}$/);
     expect(await readFile(file, "utf8")).toBe(tokens[0]);
-    expect(await readdir(path.dirname(file))).toEqual([".serve-token"]);
+    expect(await leftovers(path.dirname(file))).toEqual([]);
     if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
   }
 });
 
-it("sweeps only stale publication temp files", async () => {
+it("never lets a reader see a token whose write is split", async () => {
+  for (const ops of BOTH_PATHS) {
+    const { dir, file } = await fresh();
+    // What a reader finds at the final name halfway through each write.
+    const seen: (string | null)[] = [];
+    const write = async (handle: Handle, token: string) => {
+      await handle.write(token.slice(0, 5));
+      seen.push(await readServeToken(file));
+      await handle.write(token.slice(5));
+    };
+    const token = await loadOrCreateServeToken(file, { ...ops, write });
+    expect(await readFile(file, "utf8")).toBe(token);
+    expect(seen).toEqual([null]);
+    expect(await leftovers(dir)).toEqual([]);
+  }
+});
+
+it("publishes nothing when the sync fails", async () => {
+  for (const ops of BOTH_PATHS) {
+    const { dir, file } = await fresh();
+    const seen: boolean[] = [];
+    const sync = async () => {
+      seen.push((await readServeToken(file)) !== null);
+      throw Object.assign(new Error("synthetic sync failure"), { code: "EIO" });
+    };
+    await expect(loadOrCreateServeToken(file, { ...ops, sync, waitMs: 60 })).rejects.toThrow(
+      "synthetic sync failure",
+    );
+    // Nobody could have read the unsynced token: it never had the name.
+    expect(seen).toEqual([false]);
+    expect(await leftovers(dir)).toEqual([]);
+    expect(await readServeToken(file)).toBeNull();
+    const token = await loadOrCreateServeToken(file);
+    expect(await readFile(file, "utf8")).toBe(token);
+  }
+});
+
+it("breaks a lock left by a dead publisher", async () => {
   const { dir, file } = await fresh();
-  const stale = `${file}.1111.aaaa.tmp`;
-  const fresher = `${file}.2222.bbbb.tmp`;
-  const unrelated = path.join(dir, "other.1111.tmp");
-  for (const f of [stale, fresher, unrelated]) await writeFile(f, "synthetic");
+  await mkdir(`${file}.lock`);
+  await writeFile(path.join(`${file}.lock`, "owner"), String(deadPid()));
+  const token = await loadOrCreateServeToken(file, { link: noHardLinks });
+  expect(await readFile(file, "utf8")).toBe(token);
+  expect(await leftovers(dir)).toEqual([]);
+});
+
+it("waits on a live lock, then gives up without breaking it", async () => {
+  const { dir, file } = await fresh();
+  const lock = `${file}.lock`;
+  await mkdir(lock);
+  await writeFile(path.join(lock, "owner"), String(process.pid));
+  const waited = loadOrCreateServeToken(file, { link: noHardLinks, waitMs: 60 });
+  await expect(waited).rejects.toMatchObject({ code: "ETIMEDOUT" });
+  await expect(waited).rejects.toThrow(lock);
+  expect(await readFile(path.join(lock, "owner"), "utf8")).toBe(String(process.pid));
+  expect(await leftovers(dir)).toEqual([".serve-token.lock"]);
+});
+
+it("sweeps only old temp files of dead publishers", async () => {
+  const { dir, file } = await fresh();
+  const dead = deadPid();
+  const names = {
+    oldDead: `.serve-token.${dead}.aaaa.tmp`,
+    oldLive: `.serve-token.${process.pid}.bbbb.tmp`, // a paused publisher
+    newDead: `.serve-token.${dead}.cccc.tmp`,
+    noPid: ".serve-token.x.dddd.tmp",
+    unrelated: "other.1111.tmp",
+  };
+  for (const name of Object.values(names)) await writeFile(path.join(dir, name), "synthetic");
   const old = new Date(Date.now() - 120_000);
-  for (const f of [stale, unrelated]) await utimes(f, old, old);
+  for (const name of [names.oldDead, names.oldLive, names.noPid, names.unrelated])
+    await utimes(path.join(dir, name), old, old);
   await loadOrCreateServeToken(file);
-  const names = await readdir(dir);
-  expect(names).not.toContain(path.basename(stale));
-  expect(names).toContain(path.basename(fresher)); // a live writer's temp file
-  expect(names).toContain("other.1111.tmp");
+  expect(await leftovers(dir)).toEqual(
+    [names.oldLive, names.newDead, names.noPid, names.unrelated].sort(),
+  );
 });
 
 it.skipIf(process.platform === "win32")(
@@ -141,7 +218,7 @@ it.skipIf(process.platform === "win32")(
     const { dir, file } = await fresh();
     // Reads as missing, yet both link and "wx" see it as existing.
     await symlink(path.join(dir, "missing-target"), file);
-    await expect(loadOrCreateServeToken(file, { emptyWaitMs: 60 })).rejects.toThrow("is empty");
+    await expect(loadOrCreateServeToken(file, { waitMs: 60 })).rejects.toThrow("is empty");
     expect((await readdir(dir)).some((name) => name.endsWith(".tmp"))).toBe(false);
   },
 );
