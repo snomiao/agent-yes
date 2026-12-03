@@ -564,7 +564,10 @@ mod tests {
         let config = get_cli_config("opencode").unwrap();
         let screen = "  \u{2503}  \u{25b3} Permission required\n  \u{2503}    \u{2190} Access external directory ~/.bun/bin\n  \u{2503}\n  \u{2503}  Patterns\n  \u{2503}  - /home/alice/.bun/bin/*\n  \u{2503}   Allow once   Allow always   Reject      ctrl+f fullscreen  \u{21c6} select  enter con\n";
         assert!(config.enter.iter().any(|p| p.is_match(screen)));
-        assert!(!config.enter.iter().any(|p| p.is_match("we discussed Permission required dialogs")));
+        assert!(!config
+            .enter
+            .iter()
+            .any(|p| p.is_match("we discussed Permission required dialogs")));
     }
 
     #[test]

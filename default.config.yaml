@@ -46,14 +46,9 @@ clis:
       # and `ay ls` called it idle — a lane silently stuck on the dialog.
       - pattern: '(❯|>) ?(\d\. ?)?(Yes, I trust this folder|No, exit)'
         flags: m
-      # First-run onboarding (fresh HOME / ~/.claude.json without
-      # hasCompletedOnboarding): the theme picker. Normally auto-answered by the
-      # `enter` pattern below; if it lingers it is needs_input, not idle.
-      - pattern: "Choose the text style that looks best with your terminal"
-        flags: m
-      # First-run login screen. Never auto-answered (choosing an account /
-      # signing in is the operator's call) — surface it as needs_input.
-      - pattern: "Select login method"
+      # Match the active theme cursor, not onboarding headings that can also
+      # occur in ordinary output. Login menus use the numbered cursor above.
+      - pattern: '^[ \t]*❯ ?✔ ?(Auto \(match terminal\)|(Dark|Light) mode)[ \t]*$'
         flags: m
     typingRespond:
       "1\n":
@@ -75,7 +70,7 @@ clis:
         flags: m
       # First-run theme picker, current un-numbered layout
       # ("❯ ✔ Auto (match terminal)" / "❯ ✔ Dark mode"): accept the default.
-      - pattern: '❯ ?✔ ?(Auto \(match terminal\)|(Dark|Light) mode)'
+      - pattern: '^[ \t]*❯ ?✔ ?(Auto \(match terminal\)|(Dark|Light) mode)[ \t]*$'
         flags: m
       - pattern: '❯ ?1\. ?Dark mode ?✔'
         flags: m
@@ -227,14 +222,9 @@ clis:
       # and `ay ls` called it idle — a lane silently stuck on the dialog.
       - pattern: '(❯|>) ?(\d\. ?)?(Yes, I trust this folder|No, exit)'
         flags: m
-      # First-run onboarding (fresh HOME / ~/.claude.json without
-      # hasCompletedOnboarding): the theme picker. Normally auto-answered by the
-      # `enter` pattern below; if it lingers it is needs_input, not idle.
-      - pattern: "Choose the text style that looks best with your terminal"
-        flags: m
-      # First-run login screen. Never auto-answered (choosing an account /
-      # signing in is the operator's call) — surface it as needs_input.
-      - pattern: "Select login method"
+      # Match the active theme cursor, not onboarding headings that can also
+      # occur in ordinary output. Login menus use the numbered cursor above.
+      - pattern: '^[ \t]*❯ ?✔ ?(Auto \(match terminal\)|(Dark|Light) mode)[ \t]*$'
         flags: m
     typingRespond:
       "1\n":
@@ -256,7 +246,7 @@ clis:
         flags: m
       # First-run theme picker, current un-numbered layout
       # ("❯ ✔ Auto (match terminal)" / "❯ ✔ Dark mode"): accept the default.
-      - pattern: '❯ ?✔ ?(Auto \(match terminal\)|(Dark|Light) mode)'
+      - pattern: '^[ \t]*❯ ?✔ ?(Auto \(match terminal\)|(Dark|Light) mode)[ \t]*$'
         flags: m
       - pattern: '❯ ?1\. ?Dark mode ?✔'
         flags: m
