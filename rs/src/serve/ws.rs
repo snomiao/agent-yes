@@ -24,13 +24,52 @@ fn home() -> PathBuf {
 }
 
 fn expand_tilde(s: &str) -> PathBuf {
-    if let Some(rest) = s.strip_prefix("~/") {
-        return home().join(rest);
-    }
+    expand_tilde_in(s, &home())
+}
+
+/// `~`, `~/…` and `~\…` under `home`; anything else unchanged. Mirrors
+/// expandTilde in ts/workspaceConfig.ts, which accepts both separators.
+fn expand_tilde_in(s: &str, home: &Path) -> PathBuf {
     if s == "~" {
-        return home();
+        return home.to_path_buf();
+    }
+    if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+        return home.join(rest);
     }
     PathBuf::from(s)
+}
+
+/// Resolve a requested spawn `cwd` the way the TS server does (resolveSpawnCwd
+/// in ts/workspaceConfig.ts):
+/// - empty: the workspace root;
+/// - a bare name: `<workspace>/<name>`;
+/// - `~`, `~/…`, `~\…`: under the home dir;
+/// - anything else with a path separator, or absolute: resolved as-is.
+///
+/// The cwd comes from a remote caller, so only this host can expand `~`.
+/// Taken literally, `~/repo` was a path relative to the daemon's own cwd, and
+/// the spawn's mkdir -p created a `~` tree there.
+pub fn resolve_spawn_cwd(requested: &str) -> PathBuf {
+    resolve_spawn_cwd_in(requested, &spawn_workspace(), &home())
+}
+
+fn resolve_spawn_cwd_in(requested: &str, root: &Path, home: &Path) -> PathBuf {
+    let v = requested.trim();
+    if v.is_empty() {
+        return root.to_path_buf();
+    }
+    let p = if v.starts_with('~') {
+        expand_tilde_in(v, home)
+    } else if v.contains('/') || v.contains('\\') || Path::new(v).is_absolute() {
+        PathBuf::from(v)
+    } else {
+        return root.join(v);
+    };
+    if p.is_absolute() {
+        p
+    } else {
+        std::env::current_dir().map(|c| c.join(&p)).unwrap_or(p)
+    }
 }
 
 /// ~/.agent-yes/config.json with the TS tamper guard: a symlinked, other-owned,
@@ -925,6 +964,32 @@ pub fn fork_worktree(from_cwd: &Path, branch: &str) -> Result<Provisioned, (u16,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spawn_cwd_resolves_like_the_ts_server() {
+        let root = Path::new("/x/ws");
+        let home = Path::new("/x/home");
+        let r = |s: &str| resolve_spawn_cwd_in(s, root, home);
+        // Empty → workspace root; a bare name → under it.
+        assert_eq!(r(""), root);
+        assert_eq!(r("  "), root);
+        assert_eq!(r("proj"), root.join("proj"));
+        // `~` forms → under this host's home, with either separator.
+        assert_eq!(r("~"), home);
+        assert_eq!(r("~/repo/tree/main"), home.join("repo/tree/main"));
+        assert_eq!(r("~\\repo"), home.join("repo"));
+        assert_eq!(r("  ~/repo  "), home.join("repo"));
+        // A relative path with a separator is resolved, not joined to the workspace.
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(r("a/b"), cwd.join("a/b"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_cwd_keeps_an_absolute_path() {
+        let r = resolve_spawn_cwd_in("/srv/alpha", Path::new("/x/ws"), Path::new("/x/home"));
+        assert_eq!(r, Path::new("/srv/alpha"));
+    }
 
     #[test]
     fn spawn_workspace_defaults_to_home() {

@@ -7,8 +7,26 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <title>agent-yes · console</title>
-    <link rel="stylesheet" href="/auth/profile.css" />
-    <script type="module" src="/auth/profile.js"></script>
+    <script>
+      // The account menu lives at the hosted site's root /auth/ (this console is
+      // its /w/). A self-hosted `ay serve` has no /auth/ or /api/auth, and behind
+      // a path prefix (tailscale serve at /ay/) root-absolute URLs escape the
+      // mount entirely — the console 404'd both files and refused the module as
+      // text/html. Load it only where it exists.
+      if (location.pathname.startsWith("/w/")) {
+        const css = document.createElement("link");
+        css.rel = "stylesheet";
+        css.href = "/auth/profile.css";
+        document.head.append(css);
+        // After parsing: profile.js mounts on [data-ay-account] at load time.
+        addEventListener("DOMContentLoaded", () => {
+          const js = document.createElement("script");
+          js.type = "module";
+          js.src = "/auth/profile.js";
+          document.head.append(js);
+        });
+      }
+    </script>
     <!-- PWA: installable console under /w/ (manifest scope is /w/). The service
          worker is network-first so it never serves a stale wire protocol — the
          cache is only an offline-launch fallback. -->
@@ -816,6 +834,11 @@
       .rooms .rstat.off {
         color: var(--muted);
         opacity: 0.6;
+      }
+      .rooms .rstat.fail {
+        color: var(--red);
+        opacity: 1;
+        cursor: help;
       }
       .rooms .rname {
         font-family: var(--mono);
@@ -2625,6 +2648,7 @@
         cpuPct,
         memPct,
         resLabel,
+        roomFailHint,
         badgesFor,
         advanceStdinFlashes,
         focusSummary,
@@ -2669,6 +2693,11 @@
       const SEND_FLASH_MS = 2000;
       const SEND_FADE_MS = 20000; // wire fully faded this long after delivery
       let es = null; // live-tail subscription closer
+      // Set per selection once the live tail runs (null before that): reset the
+      // xterm and re-subscribe, so the snapshot replays onto the current grid.
+      let replayTail = null;
+      let replayTailTimer = 0;
+      let tailGen = 0; // bumps per subscription; a closed one's late events are dropped
       let term = null; // xterm.js Terminal rendering the raw PTY stream
       let fit = null;
       // One-shot on OPEN (select): fit the terminal to our pane, then adopt — push
@@ -4541,6 +4570,7 @@
           return;
         }
         if (sz.cols !== term.cols || sz.rows !== term.rows) {
+          const colsChanged = sz.cols !== term.cols;
           agentSize = sz;
           // Grid-level twin of snapIfHeightOnly: the host regrids rows-only in
           // response to our keyboard-shrunk capacity report — keep the bottom
@@ -4553,6 +4583,16 @@
             try {
               term.scrollToBottom();
             } catch {}
+          }
+          // Someone else (another viewer's negotiation, a local tty) changed the
+          // width. The agent repainted at the new width the moment its PTY was
+          // resized, but we only learn the size on the next /api/size poll — so
+          // that repaint already landed on our old grid, split mid-word, and a
+          // TUI does not repaint again. Replay the tail onto the new grid, like a
+          // fresh open does. Coalesced, since negotiation can step a few times.
+          if (colsChanged && replayTail) {
+            clearTimeout(replayTailTimer);
+            replayTailTimer = setTimeout(() => replayTail && replayTail(), 300);
           }
         }
         applyCanvasScale();
@@ -6533,6 +6573,8 @@ my.translate = async (text, lang) => {
         // Render the agent's native TUI with xterm.js by feeding it the raw PTY
         // stream (ANSI/cursor control intact) — see /api/tail?raw=1.
         if (es) es.close();
+        replayTail = null;
+        clearTimeout(replayTailTimer);
         if (term) {
           term.dispose();
           term = null;
@@ -7021,6 +7063,7 @@ my.translate = async (text, lang) => {
           if (sel !== selKey || !term) return; // switched away during size sync
           $("livedot").className = "dot idle";
           $("livetxt").textContent = "connecting…";
+          const gen = ++tailGen;
           const close = tx.subscribe(
             "/api/tail/" + encodeURIComponent(pid) + "?raw=1",
             (raw) => {
@@ -7029,7 +7072,8 @@ my.translate = async (text, lang) => {
               // be written into the NEW terminal — otherwise the previous agent's
               // raw bleeds into the one we just switched to. Preview makes switches
               // frequent, so this race is no longer theoretical.
-              if (term && sel === selKey) {
+              // The same applies to our own replayTail re-subscription (gen).
+              if (term && sel === selKey && gen === tailGen) {
                 // Stay on xterm's public write path. Reaching into its private
                 // render debouncer and cancelling the scheduled animation frame
                 // can strand later dirty rows, making a live terminal appear
@@ -7039,15 +7083,24 @@ my.translate = async (text, lang) => {
               }
             },
             () => {
+              if (gen !== tailGen) return;
               $("livedot").className = "dot active";
               $("livetxt").textContent = "live";
             },
             () => {
+              if (gen !== tailGen) return;
               $("livedot").className = "dot stopped";
               $("livetxt").textContent = "disconnected";
             },
           );
           es = { close };
+          replayTail = () => {
+            if (sel !== selKey || !term) return;
+            if (es) es.close();
+            es = null;
+            term.reset();
+            startTail();
+          };
         };
         Promise.resolve(resyncTerm()).finally(startTail);
       }
@@ -8392,6 +8445,7 @@ my.translate = async (text, lang) => {
           } catch {
             c.fastInput = false;
           }
+          s.lastError = null;
           s.reconnectDelay = RTC_BACKOFF_MIN; // a healthy connect resets the backoff
           s.failCount = 0; // …and the dead-room escalation (see RTC_BACKOFF_DEAD_MAX)
           clearTimeout(s.reconnectTimer); // cancel any reconnect queued during replace
@@ -8457,9 +8511,11 @@ my.translate = async (text, lang) => {
             // subscription + send closures). Re-select to rebind it to the new
             // transport, else the room looks live but the terminal stays frozen.
             if (sel && sel.startsWith(s.id + "#")) select(sel);
-          } catch {
+          } catch (e) {
             s.live = false;
+            s.lastError = String(e?.message ?? e); // shown on the room row (roomStatus)
             s.failCount = (s.failCount || 0) + 1; // dead-room escalation counter
+            renderRoomsIfOpen();
             scheduleRtcReconnect(s); // keep trying
           }
         }, delay);
@@ -8582,6 +8638,7 @@ my.translate = async (text, lang) => {
           s.live = true;
         } catch (e) {
           s.live = false;
+          s.lastError = String(e?.message ?? e); // shown on the room row (roomStatus)
           s.failCount = (s.failCount || 0) + 1; // dead-room escalation counter
           scheduleRtcReconnect(s);
         }
@@ -8643,7 +8700,14 @@ my.translate = async (text, lang) => {
       // connected, so we show the source's last-known serverCount.
       function roomStatus(n) {
         if (!sources.has(n) && !chRooms.has(n)) return `<span class="rstat off">○</span>`;
-        if (!roomLive(n)) return `<span class="rstat off" title="offline">○</span>`;
+        if (!roomLive(n)) {
+          // Say WHY it is not connecting (stale link, unreachable host…)
+          // instead of an endless silent retry behind a bare ○.
+          const hint = roomFailHint(roomSources(n).find((s) => s.lastError)?.lastError);
+          return hint
+            ? `<span class="rstat off fail" title="${esc(hint.tip)}">○ ${esc(hint.label)}</span>`
+            : `<span class="rstat off" title="offline">○</span>`;
+        }
         const c = roomSources(n).filter((s) => s.live).length;
         return `<span class="rstat on" title="${c} live ${c === 1 ? "server" : "servers"}">● ${c}</span>`;
       }
@@ -9406,6 +9470,15 @@ my.translate = async (text, lang) => {
           } catch {}
           // SECURITY: strip the token from the URL immediately.
           history.replaceState(null, document.title, location.pathname + location.search);
+          // boot() already ran ensureLocalSource() before this token was stored,
+          // and on a non-localhost origin (a tailnet share) that opened the
+          // /api/ls/subscribe EventSource WITHOUT it: one 401, and EventSource
+          // never retries a non-200, so the live stream stayed dead all session.
+          // Re-subscribe now that requests carry the token.
+          if (sources.has(LOCAL)) {
+            unsubscribeSource(sources.get(LOCAL));
+            sources.delete(LOCAL);
+          }
           ensureLocalSource();
           startPolling();
           connectAllRooms();

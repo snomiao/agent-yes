@@ -1,3 +1,5 @@
+import { eventFile, readStreamSnapshot } from "./stream/state.ts";
+import { sendStream } from "./stream/send.ts";
 /**
  * `ay ls / read / cat / tail / head / send` subcommand implementations.
  *
@@ -26,6 +28,7 @@ import {
 import { execFileSync, spawn as spawnChild } from "node:child_process";
 import { appendFile, mkdir, open, readFile, rm, stat, writeFile } from "fs/promises";
 import ms from "ms";
+import { getInstalledPackage } from "./versionChecker.ts";
 import { homedir } from "os";
 import path from "path";
 import {
@@ -739,6 +742,7 @@ const SUBCOMMANDS = new Set([
 // Kept one name per line so both runtimes' copies stay easy to keep in sync.
 const MANAGER_SUBCOMMANDS = new Set([
   // manage this host
+  "fleet",
   "setup",
   "ws",
   "schedules",
@@ -903,8 +907,12 @@ export function envelopeAttribution(via: SenderVia): string {
   }
 }
 
-export async function envelopeCostFor(body: string, raw: boolean): Promise<number> {
-  if (raw || isSlashCommand(body)) return 0;
+export async function envelopeCostFor(
+  body: string,
+  raw: boolean,
+  remote?: ResolvedRemote,
+): Promise<number> {
+  if (raw || isSlashCommand(body) || (remote && body === "-")) return 0;
   const sender = await senderContext();
   if (!sender.agent) return 0;
   const nonce = "00000000"; // 4 random bytes as hex — fixed width, so any value sizes alike
@@ -916,6 +924,7 @@ export async function envelopeCostFor(body: string, raw: boolean): Promise<numbe
     identity,
     replyTarget,
     via: sender.via,
+    remote: remote && (await remoteEnvelopeRoute(remote)),
   });
   return prefix.length + suffix.length;
 }
@@ -1134,6 +1143,18 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await (await import("./cmdKill.ts")).cmdKill(rest);
       case "note":
         return await cmdNote(rest);
+      case "fleet": {
+        const { runFleet } = await import("./fleet.ts");
+        return await runFleet(rest, {
+          remotePost,
+          envelopeCost: (msg, remote) =>
+            envelopeCostFor(msg, !remote && process.env.AGENT_YES_SEND_RAW === "1", remote),
+          remoteSend: (remote, msg) => runRemoteSend(remote, msg, "enter", false, true),
+          gracefulExit: async (cli) =>
+            GRACEFUL_EXIT_COMMANDS[cli] ?? (await cliDefaults())[cli]?.exitCommands?.[0],
+          maxBody: SEND_BODY_MAX_CHARS,
+        });
+      }
       case "ask":
       case "answer": {
         // `ay ask` needs `ay send`'s delivery path and this file's agent
@@ -1366,7 +1387,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
     : ``;
   // `ws` is manager-only for the same reason as `setup`.
   const wsLines = managerCommands
-    ? `  ay ws ls [--status]                 list <owner>/<repo>/tree/<branch> workspaces\n` +
+    ? `  ay fleet <command>                 manage a YAML fleet (ay fleet help for commands)\n` +
+      `  ay ws ls [--status]                 list <owner>/<repo>/tree/<branch> workspaces\n` +
       `  ay ws new <owner>/<repo>[@branch]   clone/refresh a workspace (ay ws help for more)\n` +
       `  ay cron "<cron>" <target> <msg>     recurring reminder sent to an agent (ay cron help)\n` +
       `  ay schedules ls|daemon              all schedules on this machine + the scheduler daemon\n`
@@ -1397,6 +1419,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `Management:\n` +
       `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
       `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
+      `  ay ls --hosts [--json]              list machines instead: local, each remote, each room\n` +
+      `                                        member — online/offline, agents, version, OS\n` +
       `  ay ps [keyword]                     per-agent CPU/RSS, rolled up over each\n` +
       `                                        agent's whole process tree, + box vitals\n` +
       `  ay tail [-f] [-n N] <keyword>       last N lines (96), -f to follow\n` +
@@ -1455,6 +1479,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `Run an agent (naming a CLI is what launches one — bare 'ay' shows this help):\n` +
       `  ay <claude|codex|...> [options] -- [prompt]\n` +
       `  ay claude -- "fix the bug in auth.ts"\n` +
+      `  ay --stream claude "task"           use the Claude stream JSON protocol\n` +
       `  ay --detach claude -- "…"           start it in the background and return at once\n` +
       `                                        (e.g. over ssh); prints its pid + how to drive it\n` +
       `  cy [options] -- [prompt]            shortcut for 'ay claude' (bare 'cy' starts claude)\n` +
@@ -2118,15 +2143,27 @@ async function runRemoteRead(
   // Static read (cat/head/tail without -f)
   const params = new URLSearchParams({ mode, n: String(n) });
   const res = await remoteGet(remote, `/api/read/${encodeURIComponent(keyword)}?${params}`);
-  if (!res.ok) {
-    process.stderr.write(`remote error ${res.status}: ${await res.text()}\n`);
-    return 1;
+  let text: string;
+  if (res.ok) {
+    text = await res.text();
+  } else {
+    const body = await res.text();
+    // An older Rust host has no /api/read/: render its raw tail snapshot here.
+    const raw = isMissingRoute(res.status, body) ? await remoteRawSnapshot(remote, keyword) : null;
+    if (raw === null) {
+      process.stderr.write(`remote error ${res.status}: ${body}\n`);
+      return 1;
+    }
+    text = await renderRawLog(new TextEncoder().encode(raw), { mode, n });
   }
-  const text = await res.text();
   process.stderr.write(`[remote ${remote.label}  ${keyword}]\n`);
   process.stdout.write(text);
   if (!text.endsWith("\n")) process.stdout.write("\n");
   return 0;
+}
+
+async function remoteEnvelopeRoute(remote: ResolvedRemote) {
+  return { senderHost: localHost(), room: await hostedRoomMember(remote.room) };
 }
 
 async function runRemoteSend(
@@ -2134,6 +2171,7 @@ async function runRemoteSend(
   msg: string,
   code: string,
   raw = false,
+  fleetDelivery = false,
 ): Promise<number> {
   const keyword = remote.keyword ?? "";
   if (!keyword) {
@@ -2173,13 +2211,25 @@ async function runRemoteSend(
       replyTarget: sender.agent.agent_id || sender.agent.pid,
       via: sender.via,
       // The receiver needs a route back to OUR host, not our label for theirs.
-      remote: { senderHost: localHost(), room: await hostedRoomMember(remote.room) },
+      remote: await remoteEnvelopeRoute(remote),
     });
     wire = prefix + msg + suffix;
   }
-  const res = await remotePost(remote, "/api/send", { keyword, msg: wire, code, from });
+  if (fleetDelivery) {
+    const error = sendPayloadCapError(msg.length, wire.length - msg.length);
+    if (error) throw new Error(error);
+  }
+  const res = await remotePost(remote, "/api/send", {
+    keyword,
+    msg: wire,
+    code,
+    from,
+    ...(fleetDelivery ? { force: true } : {}),
+  });
   if (!res.ok) {
-    process.stderr.write(`remote error ${res.status}: ${await res.text()}\n`);
+    const detail = (await res.text()).trim();
+    if (fleetDelivery) throw new Error(`/api/send returned HTTP ${res.status}: ${detail}`);
+    process.stderr.write(`remote error ${res.status}: ${detail}\n`);
     return 1;
   }
   const data = (await res.json()) as {
@@ -2188,7 +2238,8 @@ async function runRemoteSend(
     cwd?: string;
     agentId?: string;
   };
-  process.stdout.write(`sent to remote pid ${data.pid} (${remote.label}  ${keyword})\n`);
+  if (!fleetDelivery)
+    process.stdout.write(`sent to remote pid ${data.pid} (${remote.label}  ${keyword})\n`);
   // Record the sender's half of the exchange locally (the recipient's inbox is
   // recorded on the remote host by its /api/send handler). Only real bodies.
   if (msg && msg !== "-") {
@@ -2307,11 +2358,118 @@ async function runRemoteStatus(remote: ResolvedRemote): Promise<number> {
   }
   const res = await remoteGet(remote, `/api/status/${encodeURIComponent(keyword)}`);
   if (!res.ok) {
-    process.stderr.write(`remote error ${res.status}: ${await res.text()}\n`);
+    const body = await res.text();
+    if (isMissingRoute(res.status, body)) {
+      const snap = await remoteStatusFromLs(remote, keyword);
+      if (snap) {
+        process.stdout.write(JSON.stringify(snap, null, 2) + "\n");
+        return 0;
+      }
+    }
+    process.stderr.write(`remote error ${res.status}: ${body}\n`);
     return 1;
   }
   process.stdout.write(JSON.stringify(await res.json(), null, 2) + "\n");
   return 0;
+}
+
+/**
+ * True when a 404 is the server's router saying it has no such ROUTE, not a
+ * resolver saying it has no such agent ("no agent match…"). Rust `ay serve`
+ * daemons before 1.309 had no /api/status/ or /api/read/ and answered every
+ * remote `ay status|read|tail <host>:<kw>` this way, even for a live agent.
+ */
+export function isMissingRoute(status: number, body: string): boolean {
+  return status === 404 && body.trim().toLowerCase() === "not found";
+}
+
+/**
+ * `ay status` against a host without /api/status/: the same snapshot shape,
+ * derived from its /api/ls row (which every daemon serves). Null when the host
+ * lists no match, so the caller reports the original error.
+ */
+async function remoteStatusFromLs(
+  remote: ResolvedRemote,
+  keyword: string,
+): Promise<Record<string, unknown> | null> {
+  const params = new URLSearchParams({ keyword, all: "1" });
+  const res = await remoteGet(remote, `/api/ls?${params}`).catch(() => null);
+  if (!res?.ok) return null;
+  const rows = (await res.json().catch(() => null)) as any[] | null;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const r = pickRemoteRow(rows, keyword);
+  return statusSnapshotFromLsRow(r);
+}
+
+/** Same precedence as resolveOne: exact pid, then exact agent_id, then a live row. */
+export function pickRemoteRow(rows: any[], keyword: string): any {
+  if (/^\d+$/.test(keyword)) {
+    const byPid = rows.find((r) => r.pid === Number(keyword));
+    if (byPid) return byPid;
+  }
+  const kw = keyword.toLowerCase();
+  return (
+    rows.find((r) => typeof r.agent_id === "string" && r.agent_id.toLowerCase() === kw) ??
+    rows.find((r) => r.status !== "exited") ??
+    rows[0]
+  );
+}
+
+/** Map an /api/ls row to the `ay status` snapshot fields (see snapshotStatus). */
+export function statusSnapshotFromLsRow(r: any, now = Date.now()): Record<string, unknown> {
+  const state = r.status === "exited" ? "stopped" : (r.status ?? "idle");
+  return {
+    pid: r.pid,
+    cli: r.cli,
+    cwd: r.cwd,
+    workdir: r.workdir ?? r.cwd,
+    workdir_source: r.workdir_source ?? "spawn",
+    state,
+    activity: r.status_text ?? null,
+    question: r.question ?? null,
+    note: r.note ?? null,
+    log_mtime_ms: state === "stopped" ? null : (r.last_active_at ?? null),
+    started_at: r.started_at,
+    age_ms: typeof r.started_at === "number" ? now - r.started_at : null,
+    exit_code: r.exit_code ?? null,
+    exit_reason: r.exit_reason ?? null,
+    log_file: r.log_file ?? null,
+  };
+}
+
+/**
+ * The raw PTY snapshot an /api/tail?raw=1 stream opens with (the last 64KB of
+ * the log), for hosts without /api/read/. Null when the stream can't be read.
+ */
+async function remoteRawSnapshot(remote: ResolvedRemote, keyword: string): Promise<string | null> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 15_000);
+  try {
+    const res = await fetch(`${remote.url}/api/tail/${encodeURIComponent(keyword)}?raw=1`, {
+      headers: { Authorization: `Bearer ${remote.token}`, Accept: "text/event-stream" },
+      signal: ac.signal,
+    });
+    if (!res.ok || !res.body) return null;
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return null;
+      buf += dec.decode(value, { stream: true });
+      const m = /^data: (.*)$/m.exec(buf);
+      if (m && buf.indexOf("\n", m.index) >= 0) {
+        // Abandon the stream; never wait on it (see CLAUDE.md on draining readers).
+        void reader.cancel().catch(() => {});
+        return JSON.parse(m[1]!) as string;
+      }
+    }
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    ac.abort();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2719,6 +2877,54 @@ async function runAllRemotesLs(opts: {
   return failed ? 1 : 0;
 }
 
+/**
+ * `ay ls --hosts [alias|local]`: one row per machine (ts/lsHosts.ts), probed
+ * live, each remote within its budget.
+ */
+async function runLsHosts(opts: {
+  only: string | undefined;
+  json: boolean;
+  timeoutMs: number;
+  graceMs: number;
+}): Promise<number> {
+  const { collectHostRows, formatHostsJson, formatHostsTable } = await import("./lsHosts.ts");
+  const remotes = await readRemotes();
+  if (opts.only !== undefined && opts.only !== "local" && !remotes.has(opts.only)) {
+    process.stderr.write(
+      `ay ls --hosts: no saved remote "${opts.only}" ` +
+        `(saved: ${[...remotes.keys()].join(", ") || "none"}; or \`local\`)\n`,
+    );
+    return 2;
+  }
+  const rows = await collectHostRows(
+    { only: opts.only, timeoutMs: opts.timeoutMs, graceMs: opts.graceMs },
+    {
+      readRemotes: async () => remotes,
+      localAgents: async () =>
+        (
+          await listRecords(undefined, {
+            all: false,
+            active: false,
+            json: false,
+            latest: false,
+            cwdScope: null,
+          })
+        ).length,
+      localVersion: getInstalledPackage().version,
+      probeRoom: async (link, o) => (await import("./webrtcRemote.ts")).probeWebrtcRoom(link, o),
+    },
+  );
+  if (opts.json) await writeStdoutFlushed(formatHostsJson(rows));
+  else
+    process.stdout.write(
+      formatHostsTable(
+        rows,
+        process.stdout.isTTY ? ((process.stdout as any).columns ?? 120) : null,
+      ),
+    );
+  return 0;
+}
+
 // ---------------------------------------------------------------------------
 // ay ls
 // ---------------------------------------------------------------------------
@@ -2734,6 +2940,8 @@ async function runAllRemotesLs(opts: {
  */
 export async function deriveLiveStatus(r: GlobalPidRecord): Promise<"active" | "idle" | "exited"> {
   if (r.status === "exited" || !isPidAlive(r.pid)) return "exited";
+  if (r.mode === "stream")
+    return (await readStreamSnapshot(r)).state === "idle" ? "idle" : "active";
   if (!r.log_file) return "active";
   const mtime = await stat(r.log_file)
     .then((s) => s.mtimeMs)
@@ -2895,6 +3103,12 @@ export async function deriveLiveState(
 ): Promise<{ state: LiveState; question: string | null }> {
   const base = await deriveLiveStatus(r);
   if (base === "exited") return { state: "stopped", question: null };
+  if (r.mode === "stream") {
+    if (reachabilityProbeApplies(r, base) && (await confirmStdinUnreachable(r)))
+      return { state: "unreachable", question: null };
+    const { state, question } = await readStreamSnapshot(r);
+    return { state, question };
+  }
   // Alive but nothing can be delivered to it. Wins over every state below,
   // including needs_input: a question we cannot answer is not a state a caller
   // should be invited to act on, and reporting it as `idle` is what let a
@@ -3135,12 +3349,30 @@ async function cmdLs(rest: string[]): Promise<number> {
     .option("timeout", {
       type: "number",
       default: 30,
-      description: "Seconds to wait per remote with --waitFor",
+      description:
+        "Seconds to wait per remote with --waitFor (with --hosts: for a remote's first answer)",
+    })
+    .option("hosts", {
+      type: "boolean",
+      default: false,
+      description:
+        "List the machines instead of their agents: local, each saved remote, and each member " +
+        "of a WebRTC room (<alias>:<member>), with online/offline, agent count, version and OS. " +
+        "Probes live; a positional alias (or `local`) narrows it to that one",
+    })
+    .option("grace", {
+      type: "number",
+      default: 3,
+      description:
+        "With --hosts: once one member of a room has answered, seconds the others get " +
+        "before they are reported as no answer (offline or asleep)",
     })
     .option("help", { alias: "h", type: "boolean", default: false, description: "Show this help" })
     .example("ay ls", "local live + remotes from their last snapshot (refreshed in the background)")
     .example("ay ls --waitFor=all", "block until every machine answered (or timed out)")
     .example("ay ls --json --all-remotes", "{local, remotes:{alias:{fetchedAt, stale, records…}}}")
+    .example("ay ls --hosts", "every machine this one can see, and whether each is online")
+    .example("ay ls --hosts --json", "the same as a flat JSON array of host rows")
     .example("ay ls --local", "only this machine's agents")
     .example("ay ls --all", "include exited agents")
     .example("ay ls --json", "machine-readable output")
@@ -3157,11 +3389,21 @@ async function cmdLs(rest: string[]): Promise<number> {
     return 0;
   }
 
+  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
+  // `--hosts` lists machines, not agents. Decided before anything below dials
+  // a remote (a keyword naming one, the fleet view), so plain `ay ls` is untouched.
+  if (argv.hosts)
+    return runLsHosts({
+      only: keyword,
+      json: argv.json,
+      timeoutMs: Math.max(1, Number(argv.timeout) || 30) * 1000,
+      graceMs: Math.max(0, Number.isFinite(argv.grace) ? Number(argv.grace) : 3) * 1000,
+    });
+
   // one-shot `ay ls` only: reuse renders of logs that did not change since the last run (not --watch, which
   // polls changing logs for as long as it runs and would keep every version)
   if (!argv.watch) enableRenderDiskCache();
 
-  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   // A keyword naming a specific remote (alias or token@host:port) → just that
   // remote, regardless of the local/all-remotes default below.
   if (keyword) {
@@ -3248,7 +3490,9 @@ async function cmdLs(rest: string[]): Promise<number> {
       const recs = await listRecords(keyword, opts);
       const targets = new Set([
         ...indexFiles,
-        ...recs.map((record) => record.log_file).filter((file): file is string => !!file),
+        ...recs
+          .map((record) => (record.mode === "stream" ? eventFile(record) : record.log_file))
+          .filter((file): file is string => !!file),
       ]);
       for (const [file, follower] of tailers) {
         if (!targets.has(file)) {
@@ -3331,7 +3575,11 @@ async function cmdLs(rest: string[]): Promise<number> {
     // an orchestrator parses) reports the same status the human table does. The
     // original `status` field is preserved for backward compatibility.
     const enriched = await Promise.all(
-      records.map(async (r) => ({ ...r, ...(await deriveLiveState(r)) })),
+      records.map(async (r) => ({
+        ...r,
+        ...(await deriveLiveState(r)),
+        ...(r.mode === "stream" ? { cost_usd: (await readStreamSnapshot(r)).costUsd ?? null } : {}),
+      })),
     );
     await writeStdoutFlushed(JSON.stringify(enriched, null, 2) + "\n");
     return 0;
@@ -3359,14 +3607,26 @@ async function cmdLs(rest: string[]): Promise<number> {
   const ageOf = (r: GlobalPidRecord) => humanizeAge(now - (lastActive.get(r.pid) ?? r.started_at));
 
   const rawCwds = records.map((r) => cwdLabel(r));
+  const costs = new Map(
+    await Promise.all(
+      records.map(
+        async (r) =>
+          [r.pid, r.mode === "stream" ? (await readStreamSnapshot(r)).costUsd : undefined] as const,
+      ),
+    ),
+  );
+  const costOf = (r: GlobalPidRecord) =>
+    costs.get(r.pid) === undefined ? "-" : `$${costs.get(r.pid)!.toFixed(4)}`;
   const widths = {
+    cost: Math.max(4, ...records.map((r) => costOf(r).length)),
     pid: Math.max(3, ...records.map((r) => String(r.pid).length)),
     cli: Math.max(3, ...records.map((r) => r.cli.length)),
     status: Math.max(6, ...records.map((r) => r.status.length)),
     age: Math.max(3, ...records.map((r) => ageOf(r).length)),
     cwd: Math.max(3, ...rawCwds.map((c) => c.length)),
   };
-  const fixedWidth = widths.pid + widths.cli + widths.status + widths.age + widths.cwd + 5 * 2; // 5 separators of "  "
+  const fixedWidth =
+    widths.pid + widths.cli + widths.status + widths.age + widths.cwd + widths.cost + 6 * 2; // 6 separators of "  "
   const promptBudget = Math.max(20, termWidth - fixedWidth - 1);
 
   // Reorder into the agent>subagent forest: a nested `ay` launched from inside
@@ -3432,6 +3692,7 @@ async function cmdLs(rest: string[]): Promise<number> {
         cli: r.cli,
         status: displayStatus,
         age: ageOf(r),
+        cost: costOf(r),
         cwd: cwdLabel(r),
         label,
         hasNote,
@@ -3449,6 +3710,7 @@ async function cmdLs(rest: string[]): Promise<number> {
       "CLI".padEnd(widths.cli),
       "STATUS".padEnd(widths.status),
       "AGE".padEnd(widths.age),
+      "COST".padEnd(widths.cost),
       "CWD".padEnd(widths.cwd),
       "NOTE/PROMPT",
     ].join("  ") + "\n";
@@ -3461,6 +3723,7 @@ async function cmdLs(rest: string[]): Promise<number> {
         r.cli.padEnd(widths.cli),
         r.status.padEnd(widths.status),
         r.age.padEnd(widths.age),
+        r.cost.padEnd(widths.cost),
         r.cwd.padEnd(widths.cwd),
         r.label,
       ].join("  ") + "\n",
@@ -3766,7 +4029,12 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
 
   if (follow) {
     // Follow mode ignores pagination: print the initial context, then stream deltas.
-    const rendered = await renderRawLog(buf, { mode, n, cols: size?.cols, rows: size?.rows });
+    const rendered =
+      record.mode === "stream"
+        ? n
+          ? Buffer.from(buf).toString("utf8").trimEnd().split("\n").slice(-n).join("\n")
+          : Buffer.from(buf).toString("utf8")
+        : await renderRawLog(buf, { mode, n, cols: size?.cols, rows: size?.rows });
     process.stderr.write(header + "\n");
     // `--until -q` is a predicate, not a reader: no context window, no stream —
     // only the matching line, so a caller can capture it without filtering.
@@ -3798,6 +4066,23 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
     // Seed the follow from the log's REAL byte frontier (`stats.size`), not
     // `buf.length` — `buf` may be a capped tail window, so its length is not the
     // file offset. `buf` still seeds the terminal render (identical final state).
+    if (record.mode === "stream")
+      return followTranscriptLocal(
+        logPath,
+        stats.size,
+        tally
+          ? {
+              tally,
+              failTally,
+              pattern: until as string,
+              failPattern: failOn,
+              quiet: Boolean(argv.quiet),
+              timeoutMs: untilTimeoutMs,
+              matchBacklog: Boolean(argv["match-backlog"]),
+              pid: record.pid,
+            }
+          : undefined,
+      );
     return plain
       ? followPlainLocal(
           logPath,
@@ -3825,7 +4110,10 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
 
   // Static read: render the full log once, then window into the rendered lines
   // so line numbers (and the pagination cursor in the footer) are exact.
-  const allLines = await renderRawLogLines(buf, { cols: size?.cols, rows: size?.rows });
+  const allLines =
+    record.mode === "stream"
+      ? Buffer.from(buf).toString("utf8").trimEnd().split("\n")
+      : await renderRawLogLines(buf, { cols: size?.cols, rows: size?.rows });
   const total = allLines.length;
   const win = resolveReadWindow({
     total,
@@ -3970,6 +4258,69 @@ async function watchAppend(
     void pump();
   });
   return offset;
+}
+
+/** Follow the already-readable stream transcript without terminal wrapping. */
+async function followTranscriptLocal(
+  logPath: string,
+  startOffset: number,
+  until?: FollowUntil,
+): Promise<number> {
+  const { StringDecoder } = await import("node:string_decoder");
+  const decoder = new StringDecoder("utf8");
+  const ac = new AbortController();
+  const judge = until ? makeJudge(until.tally, until.failTally) : null;
+  let pending = "";
+  let outcome: UntilOutcome = "stopped";
+  const feed = (chunk: Uint8Array) => {
+    const text = decoder.write(Buffer.from(chunk));
+    if (!until?.quiet) process.stdout.write(text);
+    pending += text;
+    let end: number;
+    while ((end = pending.indexOf("\n")) !== -1) {
+      const line = pending.slice(0, end);
+      pending = pending.slice(end + 1);
+      if (judge && !judge.settled && judge.test(line)) {
+        outcome = judge.outcome ?? "match";
+        ac.abort();
+      }
+    }
+  };
+  process.stderr.write(
+    until ? untilBanner(until) : "following transcript... (Ctrl-C / SIGTERM to stop)\n",
+  );
+  const timer =
+    until?.timeoutMs != null
+      ? setTimeout(() => {
+          outcome = "timeout";
+          ac.abort();
+        }, until.timeoutMs)
+      : undefined;
+  const liveness = until
+    ? setInterval(() => {
+        if (!isPidAlive(until.pid)) {
+          outcome = "exited";
+          ac.abort();
+        }
+      }, 250)
+    : undefined;
+  try {
+    const offset = await watchAppend(logPath, startOffset, feed, () => {}, ac.signal);
+    // Catch output written just before process exit but after the last watch notification.
+    const remaining = await readFile(logPath).catch(() => Buffer.alloc(0));
+    if (remaining.length > offset) feed(remaining.subarray(offset));
+    if (pending && judge && !judge.settled && judge.test(pending))
+      outcome = judge.outcome ?? "match";
+    return until
+      ? reportUntil(outcome, judge?.matched ?? null, until.quiet, until.failPattern, {
+          hits: until.tally.hits,
+          needed: until.tally.needed,
+        })
+      : 0;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (liveness) clearInterval(liveness);
+  }
 }
 
 /**
@@ -4686,6 +5037,21 @@ function isTaskCounts(v: unknown): v is TaskCounts {
 // Shared CLI defaults (ready/working/needsInput patterns), loaded once per
 // process from default.config.yaml. Type-only import of AgentCliConfig keeps the
 // heavy ts/index.ts module out of the `ay ls`/`ay status` startup path.
+/** Interactive shells agent-yes can host (`ay bash …`) — not AI agents. */
+const NON_AGENT_CLIS = new Set(["bash", "sh", "zsh", "fish", "cmd", "powershell", "pwsh"]);
+
+/**
+ * Whether `ay send` may type a prompt into a target running `cli`. Shells are
+ * never agents; any other CLI must be a known agent from the shared defaults.
+ * An empty map (defaults failed to load — already warned on stderr) falls back
+ * to the shell check alone rather than refusing every send.
+ */
+export function isAgentSendTarget(cli: string, known: Record<string, unknown>): boolean {
+  if (NON_AGENT_CLIS.has(cli)) return false;
+  if (Object.keys(known).length === 0) return true;
+  return Object.hasOwn(known, cli);
+}
+
 let _cliDefaults: Promise<Record<string, AgentCliConfig>> | null = null;
 export function cliDefaults(): Promise<Record<string, AgentCliConfig>> {
   return (_cliDefaults ??= loadSharedCliDefaults().catch((err) => {
@@ -6013,6 +6379,12 @@ async function cmdSend(rest: string[]): Promise<number> {
       description:
         "Fire-and-forget: skip the paste-settle wait and submit confirmation, don't retry a swallowed Enter (also: AGENT_YES_SEND_NO_WAIT=1)",
     })
+    .option("raw-keys", {
+      type: "boolean",
+      default: false,
+      description:
+        "Allow sending to a target that is not an AI agent (a bare shell such as bash/cmd/powershell, or an unknown CLI): the text is typed into it as keystrokes",
+    })
     .option("raw", {
       type: "boolean",
       default: false,
@@ -6089,10 +6461,22 @@ async function cmdSend(rest: string[]): Promise<number> {
   // unintended session in another tree (resolveOne returns a lone fuzzy match
   // with no prompt). Echo exactly where it resolved to stderr BEFORE injecting,
   // so the sender can catch a wrong target instead of only finding out when the
-  // reply never comes. Numeric identity sends stay quiet.
-  if (!/^\d+$/.test(keyword)) {
-    process.stderr.write(
-      `ay send → pid ${record.pid} ${record.cli} @ ${shortenPath(record.cwd)}\n`,
+  // reply never comes.
+  //
+  // Always printed now, numeric pids included: a pid is an exact identity but
+  // says nothing about WHAT it is, and the CLI is the one fact that tells a
+  // sender it is about to type into a shell or a TUI rather than an agent.
+  process.stderr.write(`ay send → pid ${record.pid} ${record.cli} @ ${shortenPath(record.cwd)}\n`);
+
+  // Non-agent guard: `ay send` TYPES the body into the target. An agent reads
+  // that as a prompt; a bare shell or any other TUI running under agent-yes
+  // reads it as keystrokes — each letter can be a hotkey (a menu toggle, a
+  // confirm, a live/dry-run switch). Refuse unless the caller says so.
+  if (!argv["raw-keys"] && !isAgentSendTarget(record.cli, await cliDefaults())) {
+    throw new Error(
+      `ay send: refusing — pid ${record.pid} runs ${record.cli}, which is not an AI agent, so the message ` +
+        `would be typed into it as raw keystrokes (each letter can trigger a hotkey). ` +
+        `If you really mean to type into it, pass --raw-keys.`,
     );
   }
 
@@ -6112,7 +6496,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   // `-` is the exception: resolving it means reading stdin, and a send that
   // cannot land must not first consume the caller's piped body. That form keeps
   // the reachability gate first and pays its cap check afterwards.
-  if (rawMessage !== "-") {
+  if (rawMessage !== "-" && record.mode !== "stream") {
     const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
     const err = sendPayloadCapError(rawMessage.length, await envelopeCostFor(rawMessage, rawFlag));
     if (err) throw new Error(err);
@@ -6122,6 +6506,11 @@ async function cmdSend(rest: string[]): Promise<number> {
   // Both shapes of "there is nobody to deliver to" exit with the same
   // distinguishable status, before we read stdin or take the input lock — a
   // send that cannot land should not first consume the caller's piped body.
+  if (!fifoPath && record.mode === "stream") {
+    throw new Error(
+      "ay send: this native stream invocation has no replay-confirmed input; relaunch with --input-format stream-json --replay-user-messages",
+    );
+  }
   if (!fifoPath) {
     process.stderr.write(
       `ay send: pid ${record.pid}: no fifo_file recorded — this agent didn't register a stdin FIFO (an older agent, or one not started with --stdpush), so there is no channel to deliver on. If it is still running, restarting it (ay restart ${record.pid}) registers one; if the row is stale, ay stop ${record.pid} retires it.\n`,
@@ -6167,7 +6556,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   // send guards run. The AUTHORITATIVE check is on the transmitted payload,
   // below, once the envelope's length is known — see sendPayloadCapError.
   {
-    const err = sendPayloadCapError(body.length, 0);
+    const err = record.mode === "stream" ? null : sendPayloadCapError(body.length, 0);
     if (err) throw new Error(err);
   }
 
@@ -6180,7 +6569,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   // literal `/exit` command, so `ay send <pid> exit` lands as plain text and the
   // model just replies "Exiting…" while the process keeps running. Route an exact
   // exit request to a real graceful shutdown instead, recording who asked.
-  if (isExitRequest(body)) {
+  if (record.mode !== "stream" && isExitRequest(body)) {
     const reason = sender.agent
       ? `requested by ${sender.agent.cli} #${sender.agent.pid} @ ${shortenPath(sender.agent.cwd)}`
       : `requested via 'ay send ${keyword} exit'`;
@@ -6215,7 +6604,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   let prefix = "";
   let suffix = "";
   let nonce: string | undefined;
-  if (sender.agent && !isSlashCommand(body) && !raw) {
+  if (record.mode !== "stream" && sender.agent && !isSlashCommand(body) && !raw) {
     nonce = randomBytes(4).toString("hex");
     // The standardized identity (<user>@<host>:<path>:<branch>#<pid>) names the
     // sender in one token: the branch usually carries the lane name for free
@@ -6244,6 +6633,46 @@ async function cmdSend(rest: string[]): Promise<number> {
           `Send the bare body instead (or pass --raw if you really mean to deliver a pre-built envelope verbatim; forwarding a quoted message inside a plain body is fine).\n`,
       );
     }
+  }
+
+  if (record.mode === "stream") {
+    if (codeName !== "enter")
+      throw new Error("ay send: --code is not supported for stream sessions; use --interrupt");
+    if (argv.noWait || process.env.AGENT_YES_SEND_NO_WAIT === "1")
+      throw new Error("ay send: stream sessions require a replay receipt; omit --no-wait");
+    const receipt = await sendStream(record, body, {
+      interrupt: Boolean(argv.interrupt),
+      write: (payload) =>
+        withIpcLock(
+          record.pid,
+          () => writeToIpc(fifoPath, payload),
+          (reason) => {
+            throw new Error(`ay send: cannot lock stream input (${reason}); nothing sent`);
+          },
+        ),
+    });
+    await recordMessage({
+      at: Date.now(),
+      nonce,
+      origin: sender.agent ? undefined : "shell",
+      from_via: sender.via,
+      sender_observed: observedSender(),
+      from: sender.agent
+        ? {
+            pid: sender.agent.pid,
+            cli: sender.agent.cli,
+            cwd: sender.agent.cwd,
+            agent_id: sender.agent.agent_id,
+          }
+        : null,
+      to: { pid: record.pid, cli: record.cli, cwd: record.cwd, agent_id: record.agent_id },
+      body,
+      confirmed: true,
+      submission: "submitted",
+      wrapped: Boolean(nonce),
+    });
+    process.stdout.write(`sent to pid ${record.pid} (${record.cli}); replay receipt ${receipt}\n`);
+    return 0;
   }
 
   // Deliver as ONE paste when the target CLI supports it, instead of a burst it
@@ -8010,9 +8439,15 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   // not disagree about whether a row can be given work.
   const alive = record.status !== "exited" && isPidAlive(record.pid);
   let state: LiveState;
+  let question: string | null = null;
   let logMtimeMs: number | null = null;
   if (!alive) {
     state = "stopped";
+  } else if (record.mode === "stream") {
+    ({ state, question } = await deriveLiveState(record));
+    logMtimeMs = await stat(eventFile(record))
+      .then((info) => info.mtimeMs)
+      .catch(() => null);
   } else if (record.log_file) {
     logMtimeMs = await stat(record.log_file)
       .then((s) => s.mtimeMs)
@@ -8025,11 +8460,12 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   // rewrite `state`. Gates the reachability probe.
   const baseState: "active" | "idle" = state === "idle" ? "idle" : "active";
   const activity =
-    state !== "stopped" && record.log_file ? await extractActivity(record.log_file) : null;
+    state !== "stopped" && record.mode !== "stream" && record.log_file
+      ? await extractActivity(record.log_file)
+      : null;
   // A blocked interactive menu overrides active/idle — the agent is alive and
   // quiet, but quiet because it's waiting for an answer, not because it's done.
-  let question: string | null = null;
-  if (state !== "stopped" && record.log_file) {
+  if (record.mode !== "stream" && state !== "stopped" && record.log_file) {
     const ni = await extractNeedsInput(record.log_file, record.cli);
     if (ni) {
       state = "needs_input";
@@ -8042,7 +8478,7 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   // The Rust supervisor's unresponsive flag is an authoritative wedge signal —
   // it overrides the log-tail heuristics above (but never a dead agent, which
   // Rust clears the flag on anyway).
-  if (alive && record.unresponsive) state = "stuck";
+  if (alive && record.mode !== "stream" && record.unresponsive) state = "stuck";
   // Waiting out a quota cap: quiet by design, see deriveLiveState.
   if (alive && record.quota_wait) state = "quota-wait";
   // Alive but undeliverable outranks all of the above, exactly as in
@@ -8050,6 +8486,7 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   // row can be given work. Same grace period, from the same helper.
   if (
     alive &&
+    record.mode !== "stream" &&
     reachabilityProbeApplies(record, baseState) &&
     (await confirmStdinUnreachable(record))
   ) {
