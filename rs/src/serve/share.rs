@@ -608,6 +608,7 @@ async fn claim_room_blocking_at(
     path: &std::path::Path,
     room: &str,
     interval: Duration,
+    still_current: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     let mut announced: Option<i32> = None;
     loop {
@@ -628,6 +629,9 @@ async fn claim_room_blocking_at(
                         interval.as_secs().max(1)
                     );
                 }
+                // With --port the HTTP server already serves this process's
+                // token while it waits: stop as soon as that goes stale.
+                still_current()?;
                 tokio::time::sleep(interval).await;
             }
         }
@@ -635,8 +639,18 @@ async fn claim_room_blocking_at(
 }
 
 /// Daemon startup claim on the real lock path, with the production interval.
-async fn claim_room_blocking(room: &str) -> Result<()> {
-    claim_room_blocking_at(&room_lock_path(room), room, CLAIM_RETRY_INTERVAL).await
+/// While it waits, a rotated serve token ends the wait with an error (see
+/// ensure_token_unchanged).
+async fn claim_room_blocking(room: &str, api_token: &str) -> Result<()> {
+    let token_path = api::token_path();
+    let still_current = || ensure_token_unchanged(api_token, &token_path);
+    claim_room_blocking_at(
+        &room_lock_path(room),
+        room,
+        CLAIM_RETRY_INTERVAL,
+        &still_current,
+    )
+    .await
 }
 
 /// Err unless the serve token file still holds `loaded`, the token this
@@ -645,17 +659,33 @@ async fn claim_room_blocking(room: &str) -> Result<()> {
 /// host while the token is rotated: hosting with the old token while the file
 /// holds a new one would answer every client with 401.
 fn ensure_token_unchanged(loaded: &str, path: &std::path::Path) -> Result<()> {
-    let on_disk = std::fs::read_to_string(path)
-        .ok()
-        .map(|token| token.trim().to_owned());
-    if on_disk.as_deref() == Some(loaded) {
-        return Ok(());
+    const RESTART: &str =
+        "exiting so that a restart loads the current token into both the HTTP server and the room host";
+    let mut retries = 3;
+    loop {
+        match std::fs::read_to_string(path) {
+            Ok(token) if token.trim() == loaded => return Ok(()),
+            Ok(_) => bail!(
+                "the serve token in {} changed while waiting to host the room; {RESTART}",
+                path.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
+                "the serve token file {} was removed (rotated) while waiting to host the room; \
+                 {RESTART}",
+                path.display()
+            ),
+            // A transient error (a sharing violation on Windows, say) is not
+            // proof of a rotation: look again before giving up.
+            Err(_) if retries > 0 => {
+                retries -= 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => bail!(
+                "the serve token file {} could not be read: {e}; {RESTART}",
+                path.display()
+            ),
+        }
     }
-    bail!(
-        "the serve token in {} changed while waiting to host the room; exiting so that a \
-         restart loads the current token into both the HTTP server and the room host",
-        path.display()
-    )
 }
 
 #[cfg(test)]
@@ -675,9 +705,54 @@ mod claim_tests {
             "{error}"
         );
         std::fs::remove_file(&path).unwrap();
-        assert!(ensure_token_unchanged("synthetic-token-a", &path).is_err());
+        let error = ensure_token_unchanged("synthetic-token-a", &path).unwrap_err();
+        assert!(error.to_string().contains("was removed"), "{error}");
         // Read-only: a missing file is not minted.
         assert!(!path.exists());
+        // Unreadable (a directory where the file should be): retried, then
+        // reported as such rather than as a rotation.
+        std::fs::create_dir(&path).unwrap();
+        let error = ensure_token_unchanged("synthetic-token-a", &path).unwrap_err();
+        assert!(error.to_string().contains("could not be read"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_parked_claim_stops_when_the_token_is_rotated() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("lock.pid");
+        let token = dir.path().join(".serve-token");
+        std::fs::write(&token, "synthetic-token-a").unwrap();
+        // A live holder the claim would otherwise wait on for 30 s.
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        std::fs::write(&p, child.id().to_string()).unwrap();
+        let rotate = {
+            let token = token.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                std::fs::write(&token, "synthetic-token-b").unwrap();
+            })
+        };
+        let still_current = || ensure_token_unchanged("synthetic-token-a", &token);
+        let error = tokio::time::timeout(
+            Duration::from_secs(10),
+            claim_room_blocking_at(&p, "r1", Duration::from_millis(25), &still_current),
+        )
+        .await
+        .expect("a rotated token must end the wait")
+        .unwrap_err();
+        let _ = child.kill();
+        let _ = child.wait();
+        rotate.join().unwrap();
+        assert!(
+            error.to_string().contains("changed while waiting"),
+            "{error}"
+        );
+        // The live holder keeps the room.
+        assert_eq!(held_pid(&p), child.id() as i32);
     }
 
     fn held_pid(p: &std::path::Path) -> i32 {
@@ -901,7 +976,7 @@ mod claim_tests {
         // assertion here rather than just a CI guard.
         tokio::time::timeout(
             Duration::from_secs(5),
-            claim_room_blocking_at(&p, "r1", Duration::from_secs(3600)),
+            claim_room_blocking_at(&p, "r1", Duration::from_secs(3600), &|| Ok(())),
         )
         .await
         .expect("free room must not park")
@@ -935,7 +1010,7 @@ mod claim_tests {
         // timeout turns any regression into a fast failure instead of a hung CI.
         tokio::time::timeout(
             Duration::from_secs(10),
-            claim_room_blocking_at(&p, "r1", Duration::from_millis(25)),
+            claim_room_blocking_at(&p, "r1", Duration::from_millis(25), &|| Ok(())),
         )
         .await
         .expect("park must take over once the holder exits")
@@ -1047,7 +1122,7 @@ pub async fn run_share(mut cfg: ShareConfig) -> Result<()> {
     // exiting here is what produced the relaunch storm. Waiting costs nothing:
     // the room is already being served correctly by the incumbent, and we take
     // over the moment it dies.
-    claim_room_blocking(&room.room).await?;
+    claim_room_blocking(&room.room, &cfg.api_token).await?;
     let api_token = std::mem::take(&mut cfg.api_token);
     ensure_token_unchanged(&api_token, &api::token_path())?;
 
