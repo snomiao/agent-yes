@@ -311,7 +311,7 @@ export function parseShareArgs(
   rest: string[],
   stdoutIsTTY = false,
 ): { sub: ShareSub; opts: ShareOptions } {
-  const show = rest.includes("--show");
+  const show = rest.some((a) => /^--show(=.*)?$/.test(a));
   const opts: ShareOptions = {
     json: rest.includes("--json"),
     yes: rest.includes("-y") || rest.includes("--yes"),

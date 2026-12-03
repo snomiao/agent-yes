@@ -33,6 +33,64 @@ describe("install: --show and the receipt's rule", () => {
       show: true,
     });
     expect(takeShowFlag(["--port", "7432"])).toEqual({ args: ["--port", "7432"], show: false });
+    // --show=<anything> too: it would otherwise persist and push the daemon to TS
+    expect(takeShowFlag(["--show=1", "--webrtc", "--show="])).toEqual({
+      args: ["--webrtc"],
+      show: true,
+    });
+    expect(takeShowFlag(["--shower"]).show).toBe(false);
+  });
+
+  it("renders the receipt's secrets in full, or masked with where to find them", async () => {
+    const { renderReceiptSecrets } = await import("./serve.ts");
+    const base = {
+      token: TOK,
+      tokenFile: "/h/.serve-token",
+      httpish: true,
+      portless: false,
+      localUrl: null,
+      port: 7432,
+    };
+    const full = renderReceiptSecrets({ ...base, mask: false });
+    expect(full).toBe(
+      `token: ${TOK}\n\n` +
+        `  ay ls   ${TOK}@<host>:7432\n` +
+        `  ay remote add <alias> http://${TOK}@<host>:7432\n`,
+    );
+    const masked = renderReceiptSecrets({ ...base, mask: true });
+    expect(leaks(masked)).toEqual([]);
+    expect(masked).toBe(
+      "token: *** (masked; it is in /h/.serve-token, and `ay serve status --show` prints it)\n\n" +
+        "  ay ls   <token>@<host>:7432\n" +
+        "  ay remote add <alias> http://<token>@<host>:7432\n",
+    );
+    const portless = {
+      ...base,
+      portless: true,
+      port: null,
+      localUrl: `https://agent-yes.localhost/#k=${TOK}`,
+    };
+    expect(renderReceiptSecrets({ ...portless, mask: true })).toContain(
+      "  web console: https://agent-yes.localhost/#k=***\n",
+    );
+    expect(renderReceiptSecrets({ ...portless, mask: false })).toContain(`#k=${TOK}`);
+    // a WebRTC-only daemon: no HTTP lines
+    expect(renderReceiptSecrets({ ...base, httpish: false, mask: true })).toBe(
+      "token: *** (masked; it is in /h/.serve-token, and `ay serve status --show` prints it)\n\n",
+    );
+  });
+
+  it("renders the receipt's room link in full, or masked with how to print it", async () => {
+    const { renderReceiptShareLink } = await import("./serve.ts");
+    const o = { link: viewLink, minted: true, roomFile: ".share-room-ayrs" };
+    const masked = renderReceiptShareLink({ ...o, mask: true });
+    expect(leaks(masked)).toEqual([]);
+    expect(masked).toContain("(secret masked — `ay serve status --show` prints the link)");
+    expect(masked).toContain(`  https://agent-yes.com/w/#${ROOM}:***\n`);
+    expect(masked).toContain("delete ~/.agent-yes/.share-room-ayrs to rotate");
+    const full = renderReceiptShareLink({ ...o, mask: false, minted: false });
+    expect(full).toContain(`  ${viewLink}\n`);
+    expect(full).not.toContain("rotate");
   });
 
   it("masks unless on a terminal or --show; `ay share` decides when it asks", async () => {
@@ -125,5 +183,23 @@ describe("ay serve status", () => {
     const shown = JSON.parse(out);
     expect(shown).toMatchObject({ shareLink: viewLink, masked: false });
     expect(out).toContain(TOK); // the portless console URL carries it
+  });
+
+  it("--json on a terminal: in full, and masked is false", async () => {
+    setTTY(true);
+    expect(await status("--json")).toBe(0);
+    expect(JSON.parse(out)).toMatchObject({ shareLink: viewLink, masked: false });
+  });
+
+  it("--json masked tracks the fields it masks, not the token it never prints", async () => {
+    await rm(path.join(dir, ".share-link"));
+    process.env.PORTLESS_URL = "https://agent-yes.localhost";
+    try {
+      expect(await status("--json")).toBe(0);
+      // the portless console URL carries the token, so it is masked: masked stays true
+      expect(JSON.parse(out)).toMatchObject({ shareLink: null, masked: true });
+    } finally {
+      delete process.env.PORTLESS_URL;
+    }
   });
 });

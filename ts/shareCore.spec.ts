@@ -413,6 +413,10 @@ describe("parseShareArgs", () => {
       show: true,
       reveal: true,
     });
+    expect(parseShareArgs(["ls", "--show=1"], false).opts).toMatchObject({
+      show: true,
+      reveal: true,
+    });
     expect(revealSecrets(false, false)).toBe(false);
     expect(revealSecrets(true, false)).toBe(true);
     expect(revealSecrets(false, true)).toBe(true);

@@ -1617,7 +1617,55 @@ async function readLegacyPm2Daemon(): Promise<{
  * whether it was there. It is a display flag, never a serve flag.
  */
 export function takeShowFlag(args: string[]): { args: string[]; show: boolean } {
-  return { args: args.filter((a) => a !== "--show"), show: args.includes("--show") };
+  const isShow = (a: string) => /^--show(=.*)?$/.test(a);
+  return { args: args.filter((a) => !isShow(a)), show: args.some(isShow) };
+}
+
+/**
+ * The install receipt's secret-bearing lines: the token, and how to connect.
+ * Masked, they name where the token lives and how to print it in full.
+ */
+export function renderReceiptSecrets(o: {
+  token: string;
+  tokenFile: string;
+  mask: boolean;
+  httpish: boolean;
+  portless: boolean;
+  localUrl: string | null;
+  port: number | null;
+}): string {
+  let s = o.mask
+    ? `token: ${MASK} (masked; it is in ${o.tokenFile}, and \`ay serve status --show\` prints it)\n\n`
+    : `token: ${o.token}\n\n`;
+  if (o.httpish) {
+    if (o.portless)
+      s += `  web console: ${o.mask && o.localUrl ? maskRemoteUrl(o.localUrl) : o.localUrl}\n`;
+    else if (o.port !== null) {
+      const t = o.mask ? "<token>" : o.token;
+      s += `  ay ls   ${t}@<host>:${o.port}\n`;
+      s += `  ay remote add <alias> http://${t}@<host>:${o.port}\n`;
+    }
+  }
+  return s;
+}
+
+/** The install receipt's WebRTC link line; masked, it says how to print the link. */
+export function renderReceiptShareLink(o: {
+  link: string;
+  mask: boolean;
+  minted: boolean;
+  roomFile: string;
+}): string {
+  return (
+    (o.mask
+      ? `\nshared over WebRTC (secret masked — \`ay serve status --show\` prints the link):\n` +
+        `  ${maskRemoteUrl(o.link)}\n`
+      : `\nshared over WebRTC — open this link (the token is eaten from the URL on open):\n` +
+        `  ${o.link}\n`) +
+    (o.minted
+      ? `  (persistent room — same link across restarts; delete ~/.agent-yes/${o.roomFile} to rotate)\n`
+      : ``)
+  );
 }
 
 /**
@@ -1734,7 +1782,11 @@ async function cmdServeDaemon(
     // started with (so a bare `ay serve install` stays "the same daemon"), unless
     // new args are given. The persisted room + token mean the share link is
     // unchanged across the restart.
-    const priorArgs = await readDaemonServeArgs(mgr);
+    // --show is a display flag: an older ay registered it with the daemon, so
+    // clean it out of what gets reused (the raw list still decides sameConfig,
+    // so a stale --show triggers one cleaning reinstall).
+    const rawPriorArgs = await readDaemonServeArgs(mgr);
+    const priorArgs = rawPriorArgs && takeShowFlag(rawPriorArgs).args;
     // pm2 → oxmgr migration: a daemon still registered with pm2 while oxmgr is
     // the manager now. Carry its serve args (and ay's forwarded env) over so the
     // oxmgr daemon is "the same daemon" — the token and share room live in
@@ -1818,7 +1870,7 @@ async function cmdServeDaemon(
     } = daemonRegistration({
       manager: mgr.id,
       args,
-      priorArgs: priorArgs ?? legacyPm2?.args ?? null,
+      priorArgs: priorArgs ?? (legacyPm2 ? takeShowFlag(legacyPm2.args).args : null),
       priorEnv,
       env: process.env,
     });
@@ -1872,14 +1924,12 @@ async function cmdServeDaemon(
       }
       if (shareLink) {
         out.write(
-          (maskSecrets
-            ? `\nshared over WebRTC (secret masked — \`ay share ls --show\` prints the link):\n` +
-              `  ${maskRemoteUrl(shareLink)}\n`
-            : `\nshared over WebRTC — open this link (the token is eaten from the URL on open):\n` +
-              `  ${shareLink}\n`) +
-            (shareLinkMinted
-              ? `  (persistent room — same link across restarts; delete ~/.agent-yes/${roomFile} to rotate)\n`
-              : ``),
+          renderReceiptShareLink({
+            link: shareLink,
+            mask: maskSecrets,
+            minted: shareLinkMinted,
+            roomFile,
+          }),
         );
         // Offer to jump straight into the console (default yes); no-ops on a
         // non-TTY or headless box, leaving the link printed above.
@@ -1904,7 +1954,7 @@ async function cmdServeDaemon(
       // share link for a WebRTC bridge that isn't actually running. A bare re-run
       // passes no args, so effArgs === priorArgs and this stays a no-op as before.
       const sameConfig =
-        JSON.stringify(effArgs) === JSON.stringify(priorArgs) &&
+        JSON.stringify(effArgs) === JSON.stringify(rawPriorArgs) &&
         JSON.stringify(effEnv) === JSON.stringify(daemonEnv({}, priorEnv));
       const daemonPort = argsUsePortless(effArgs) ? await portlessAppPort() : portFromArgs(effArgs);
       const runningVer = await fetchDaemonVersion(daemonPort, token);
@@ -2091,22 +2141,17 @@ async function cmdServeDaemon(
             ? `start-on-boot: enabled (pm2 startup registered with the system init)\n`
             : `start-on-boot: not registered — run \`pm2 startup\` (may need sudo) to enable\n`,
         );
-      // Masked: say where the token is instead of printing it.
       out.write(
-        maskSecrets
-          ? `token: ${MASK} (masked; it is in ${tokenPath()}, and --show prints it)\n\n`
-          : `token: ${token}\n\n`,
+        renderReceiptSecrets({
+          token,
+          tokenFile: tokenPath(),
+          mask: maskSecrets,
+          httpish,
+          portless: argsUsePortless(effArgs),
+          localUrl,
+          port,
+        }),
       );
-      if (httpish) {
-        if (argsUsePortless(effArgs)) {
-          out.write(
-            `  web console: ${maskSecrets && localUrl ? maskRemoteUrl(localUrl) : localUrl}\n`,
-          );
-        } else if (port !== null && !maskSecrets) {
-          out.write(`  ay ls   ${token}@<host>:${port}\n`);
-          out.write(`  ay remote add <alias> http://${token}@<host>:${port}\n`);
-        }
-      }
       out.write(`  ay serve logs                # view server logs\n`);
       out.write(`  ay serve uninstall           # remove daemon\n`);
       await emitShareLink();
@@ -2213,6 +2258,8 @@ async function cmdServeStatus(args: string[]): Promise<number> {
     (!reveal && (!!token || !!share.link || (httpish && !!localUrl))) ||
     shownArgs.some((x, i) => x !== a[i]);
   const shownLocal = url(localUrl);
+  const jsonMasked =
+    (!reveal && (!!share.link || (httpish && !!localUrl))) || shownArgs.some((x, i) => x !== a[i]);
 
   if (json) {
     process.stdout.write(
@@ -2239,8 +2286,9 @@ async function cmdServeStatus(args: string[]): Promise<number> {
           // true when the link file is left over from an earlier --share install
           // and the registered daemon no longer hosts that room.
           shareLinkStale: share.stale,
-          // Secrets above are masked (see `reveal`); --show prints them.
-          masked,
+          // A field above is masked (see `reveal`); --show prints it. The token
+          // itself is never in this JSON (only hasToken).
+          masked: jsonMasked,
         },
         null,
         2,
