@@ -6,6 +6,8 @@ mod config_loader;
 #[cfg(any(windows, test))]
 mod conpty_mode_filter;
 mod context;
+#[cfg(unix)]
+mod cursor_query;
 mod fifo;
 mod identity;
 mod idle_waiter;

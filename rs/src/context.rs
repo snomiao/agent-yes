@@ -551,6 +551,39 @@ impl AgentContext {
         idle_action: Option<&str>,
         fifo_path: Option<std::path::PathBuf>,
     ) -> Result<i32> {
+        // Start the vterm where the real cursor is, so the child's first
+        // cursor query gets a true answer (see VTermProxy::seed_cursor). Asked
+        // here: after everything the wrapper prints at startup, and before the
+        // stdin reader below exists to swallow the terminal's reply. Keys that
+        // arrive while waiting are kept in `early_input` and forwarded below.
+        // Unix only: it reads the terminal through termios.
+        // shortcut: first spawn only, as a restart's old stdin reader may still be blocked in read() and race the reply; re-ask per spawn if restarts misdraw.
+        #[cfg(unix)]
+        let early_input = {
+            static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !self.render_plain
+                && std::io::IsTerminal::is_terminal(&std::io::stdin())
+                && std::io::IsTerminal::is_terminal(&std::io::stdout())
+                && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                let (pos, keys) = crate::cursor_query::query(
+                    0,
+                    &mut std::io::stdout(),
+                    // crossterm's wait: long enough for a reply over a slow
+                    // SSH/VPN link, which would otherwise reach the child late.
+                    Duration::from_secs(2),
+                );
+                if let Some(pos) = pos {
+                    self.vterm.seed_cursor(pos);
+                }
+                crate::cursor_query::chunks(&keys)
+            } else {
+                Vec::new()
+            }
+        };
+        #[cfg(not(unix))]
+        let early_input: Vec<Vec<u8>> = Vec::new();
+
         let writer = pty.get_writer();
 
         // Shell "typed" prompt: once the shell prompt is first ready, type the
@@ -604,6 +637,12 @@ impl AgentContext {
         // converge here, so /auto detection, Ctrl+C handling, and PTY forwarding
         // work the same regardless of input origin.
         let (stdin_tx, mut stdin_rx) = mpsc::channel::<Vec<u8>>(100);
+        // Keys typed while the cursor query above waited go first, as typed.
+        // The channel is empty and holds 100: only some 50 Ctrl+C/Ctrl+Y
+        // presses during the wait could overflow it.
+        for chunk in early_input {
+            let _ = stdin_tx.try_send(chunk);
+        }
 
         // Spawn stdin reader task
         let stdin_handle = tokio::spawn({
