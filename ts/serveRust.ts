@@ -70,7 +70,8 @@ export type RustServePlan =
   | { kind: "rust-only"; argv: string[]; feature: string; ice?: IceFlags };
 
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-const isIp = (s: string) =>
+/** An IPv4 or IPv6 literal, as `--ice-public-ip` accepts (anything else falls back to TS). */
+export const isIp = (s: string) =>
   IPV4.test(s)
     ? s.split(".").every((n) => Number(n) <= 255)
     : /^[0-9a-fA-F:]+:[0-9a-fA-F:.]*$/.test(s);

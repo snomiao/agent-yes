@@ -1393,6 +1393,22 @@ export function daemonRegistration(o: {
   return { logical, args: split.args, env: daemonEnv({ ...o.env, ...link }, o.priorEnv) };
 }
 
+/**
+ * The AY_NAME the installed daemon runs with (its room member name), or null:
+ * oxmgr keeps the forwarded env in its state file, pm2 in `jlist`. Read-only.
+ */
+export async function readDaemonName(): Promise<string | null> {
+  const mgr = await resolveActiveManager({ bootstrap: false });
+  if (!mgr) return null;
+  let env: Record<string, string> = {};
+  if (mgr.id === "oxmgr") env = await readOxmgrDaemonEnv();
+  else {
+    const r = await runManagerCmd([mgr.bin, "jlist"], { capture: true });
+    env = (r.code === 0 && parsePm2Daemon(r.stdout)?.env) || {};
+  }
+  return env.AY_NAME?.trim() || null;
+}
+
 // The daemon's serve args with its room link in place. Under oxmgr the link
 // is registered in the daemon's env (ROOM_LINK_ENV) next to a bare --webrtc,
 // not in its command line; put it back so callers read the room as before.
@@ -1986,7 +2002,7 @@ async function cmdServeDaemon(
         JSON.stringify(effEnv) === JSON.stringify(daemonEnv({}, priorEnv));
       const daemonPort = argsUsePortless(effArgs) ? await portlessAppPort() : portFromArgs(effArgs);
       const runningVer = await fetchDaemonVersion(daemonPort, token);
-      if (runningVer === current && sameConfig) {
+      if (runningVer === current && sameConfig && !opts.reinstall) {
         if (migration && (legacyPm2 || pendingCleanup)) {
           if (!(await migration.verify())) {
             process.stderr.write(
@@ -2472,6 +2488,12 @@ export interface ServeCmdOptions {
    * the caller's stdout is one JSON document (`ay share new --json`).
    */
   stdoutToStderr?: boolean;
+  /**
+   * Re-register and restart even when the args and forwarded env look the
+   * same (`ay share edit`): pm2 keeps no forwarded env to compare, so a
+   * changed AY_NAME alone would otherwise never reach a running daemon.
+   */
+  reinstall?: boolean;
 }
 
 export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Promise<number> {
