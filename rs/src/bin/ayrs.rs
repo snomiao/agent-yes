@@ -190,7 +190,18 @@ async fn run(env_room: Option<String>) -> anyhow::Result<()> {
 
             // --port and --webrtc are independent transports over the SAME API
             // surface; running both is the normal local+remote setup.
-            let http = port.map(|p| tokio::spawn(serve::http::run(p)));
+            //
+            // Load the serve token ONCE, here, for both of them. Each used to load
+            // it on its own as they started, so on a fresh home both could mint a
+            // token: the file kept one, and the HTTP server could hold the other
+            // and answer every client with 401 until the next restart.
+            let token = if port.is_some() || webrtc.is_some() {
+                use anyhow::Context as _;
+                serve::api::load_or_create_token().context("serve token")?
+            } else {
+                String::new() // nothing to serve: bailed out below
+            };
+            let http = port.map(|p| tokio::spawn(serve::http::run(p, token.clone())));
             match webrtc {
                 Some(webrtc) => {
                     // Record what we're running so a later `ayrs serve install`
@@ -207,7 +218,13 @@ async fn run(env_room: Option<String>) -> anyhow::Result<()> {
                     } else {
                         Some(webrtc)
                     };
-                    serve::share::run_share(serve::share::ShareConfig { url, sighost, join }).await
+                    serve::share::run_share(serve::share::ShareConfig {
+                        url,
+                        sighost,
+                        join,
+                        api_token: token,
+                    })
+                    .await
                 }
                 None => match http {
                     Some(h) => h.await?,

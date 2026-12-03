@@ -37,3 +37,32 @@ it("daemon inspection with no token is read-only and reports HTTP down", async (
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("daemon inspection writes no node→bun shim on a bun-only box with a manager present", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "ay-inspect-test-"));
+  const previous = process.env.AGENT_YES_HOME;
+  const savedPath = process.env.PATH;
+  inspectionHome.value = dir;
+  process.env.AGENT_YES_HOME = dir;
+  // pm2 is on PATH (a synthetic path that cannot run), bun is, node is not:
+  // the manager probe used to write $AGENT_YES_HOME/bin/node to run pm2.
+  const which = (cmd: string) =>
+    cmd === "pm2" ? "/x/missing/pm2" : cmd === "bun" ? "/x/missing/bun" : null;
+  try {
+    if (globalThis.Bun) vi.spyOn(Bun, "which").mockImplementation(which as typeof Bun.which);
+    else vi.stubGlobal("Bun", { which });
+    const { inspectServeDaemon } = await import("./serve.ts");
+    const state = await inspectServeDaemon();
+    expect(state.args).toBeNull();
+    expect(state.running).toBe(false);
+    expect(await readdir(dir)).toEqual([]);
+    expect(process.env.PATH).toBe(savedPath);
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    process.env.PATH = savedPath;
+    if (previous === undefined) delete process.env.AGENT_YES_HOME;
+    else process.env.AGENT_YES_HOME = previous;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

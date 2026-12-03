@@ -1,8 +1,40 @@
 import { describe, expect, it, vi } from "vitest";
 import { cmdConnect, defaultConnectAlias, parseShareUrl } from "./remotes.ts";
+import path from "node:path";
+import { hasJoinSecret, parseWebrtcLink } from "./webrtcLink.ts";
 import {
+  type ShareFacts,
+  buildShareReport,
+  isMemberName,
+  looksLikePath,
+  outTargetProblem,
+  privateFileNote,
+  shellQuote,
+  valueFlagProblem,
+  maskSecretText,
+  defaultInvitePath,
+  inviteMessage,
+  joinCommands,
+  joinLinkProblem,
+  joinSecretFile,
+  inviteFromText,
+  firstMintWhy,
+  memberInviteJson,
+  linkFromJoinSecretOutput,
+  memberLinkSource,
+  planJoin,
+  viewLinkOf,
+  daemonRoomSource,
+  displayServeArgs,
+  displayShareUrl,
   findTailscaleRoute,
+  formatShareNew,
+  formatShareReport,
   httpShareUrl,
+  parseShareArgs,
+  revealSecrets,
+  shareNewJson,
+  webrtcRole,
   pickLanIp,
   planDaemonArgs,
   portlessInstallArgv,
@@ -251,5 +283,963 @@ describe("tailscaleUserspace", () => {
     expect(t).toContain("127.0.0.1:7432 ok");
     expect(t).toContain("userspace networking");
     expect(t).not.toContain("FAILS");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// `ay share` subcommands — synthetic secrets only.
+// ---------------------------------------------------------------------------
+
+const VIEW = "ab".repeat(32); // the e1. room secret
+const JOIN = "cd".repeat(32); // the j1. join secret
+const TOK = "ef".repeat(20); // the serve token
+const ROOM = "r000000000000";
+const viewLink = `https://agent-yes.com/w/#${ROOM}:e1.${VIEW}`;
+const hostLink = `${viewLink}:j1.${JOIN}`;
+const SECRETS = [VIEW, JOIN, TOK];
+const leaks = (text: string) => SECRETS.filter((x) => text.includes(x));
+
+describe("parseShareArgs", () => {
+  const sub = (...rest: string[]) => parseShareArgs(rest).sub;
+
+  it("bare `ay share` is the read-only overview", () => {
+    expect(sub()).toEqual({ kind: "overview" });
+    expect(sub("--show")).toEqual({ kind: "overview" });
+  });
+
+  it("-h/--help wins over everything; `ay share help` is help too", () => {
+    expect(sub("--help")).toEqual({ kind: "help" });
+    expect(sub("help")).toEqual({ kind: "help" });
+    expect(sub("new", "webrtc", "-h")).toEqual({ kind: "help" });
+  });
+
+  it("ls, and status as its alias", () => {
+    expect(sub("ls")).toEqual({ kind: "ls" });
+    expect(sub("status")).toEqual({ kind: "ls" });
+    expect(sub("ls", "--json")).toEqual({ kind: "ls" });
+    expect(sub("ls", "extra")).toEqual({
+      kind: "error",
+      message: "unexpected argument 2 (--show prints it)",
+    });
+  });
+
+  it("new <mode> is canonical; a bare mode is its alias", () => {
+    expect(sub("new", "webrtc")).toEqual({ kind: "new", mode: "webrtc" });
+    expect(sub("tailscale")).toEqual({ kind: "new", mode: "tailscale" });
+    // no mode: the TTY picker decides (or a non-TTY error) — never a bare `ay share`
+    expect(sub("new")).toEqual({ kind: "new" });
+  });
+
+  it("rejects unknown modes, subcommands and stray words, naming them by position", () => {
+    // What was typed can be a secret no pattern recognizes (a bare serve
+    // token), so it is echoed only with --show.
+    expect(sub("new", "carrier-pigeon")).toEqual({
+      kind: "error",
+      message:
+        "unknown mode in argument 2 (--show prints it) — one of local, portless, lan, tailscale, webrtc",
+    });
+    expect(sub("new", "lan", "x")).toEqual({
+      kind: "error",
+      message: "unexpected argument 3 (--show prints it)",
+    });
+    expect(sub("lan", "x")).toEqual({
+      kind: "error",
+      message: "unexpected argument 2 (--show prints it)",
+    });
+    expect(sub("frobnicate")).toEqual({
+      kind: "error",
+      message:
+        "unknown subcommand in argument 1 (--show prints it) — one of ls, new <local|portless|lan|tailscale|webrtc>, invite, join",
+    });
+  });
+
+  it("--show echoes the rejected argument as typed", () => {
+    expect(sub("new", "carrier-pigeon", "--show")).toMatchObject({
+      message: expect.stringMatching(/^unknown mode 'carrier-pigeon' — /),
+    });
+    expect(sub("lan", "x", "--show")).toEqual({
+      kind: "error",
+      message: "unexpected argument 'x'",
+    });
+    expect(sub("frobnicate", "--show")).toMatchObject({
+      message: expect.stringMatching(/^unknown subcommand 'frobnicate' — /),
+    });
+  });
+
+  it("a bare serve token never reaches an error message without --show", () => {
+    for (const argv of [["new", TOK], ["ls", TOK], [TOK], ["lan", TOK]]) {
+      const { sub: s } = parseShareArgs(argv);
+      expect(leaks((s as { message: string }).message)).toEqual([]);
+    }
+    expect((parseShareArgs(["new", TOK, "--show"]).sub as { message: string }).message).toContain(
+      TOK,
+    );
+  });
+
+  it("flag values are not taken for positionals", () => {
+    expect(sub("--port", "9000", "new", "local")).toEqual({ kind: "new", mode: "local" });
+    expect(sub("--path", "ls")).toEqual({ kind: "overview" }); // `ls` is --path's value
+  });
+
+  it("reads the options", () => {
+    const { opts } = parseShareArgs([
+      "new",
+      "tailscale",
+      "-y",
+      "--json",
+      "--port",
+      "9000",
+      "--path",
+      "/x/",
+    ]);
+    expect(opts).toEqual({
+      json: true,
+      yes: true,
+      show: false,
+      reveal: false,
+      port: "9000",
+      mount: "/x",
+    });
+    expect(parseShareArgs(["--yes"]).opts.yes).toBe(true);
+    expect(parseShareArgs([]).opts).toMatchObject({ json: false, yes: false, mount: "/ay" });
+    expect(parseShareArgs(["--port=1"]).opts.port).toBe("1");
+  });
+
+  it("reveals secrets on a terminal or with --show, masks them otherwise", () => {
+    expect(parseShareArgs(["ls"]).opts.reveal).toBe(false); // default: not a TTY
+    expect(parseShareArgs(["ls"], false).opts.reveal).toBe(false);
+    expect(parseShareArgs(["ls"], true).opts.reveal).toBe(true);
+    expect(parseShareArgs(["ls", "--show"], false).opts).toMatchObject({
+      show: true,
+      reveal: true,
+    });
+    expect(revealSecrets(false, false)).toBe(false);
+    expect(revealSecrets(true, false)).toBe(true);
+    expect(revealSecrets(false, true)).toBe(true);
+  });
+});
+
+describe("secret masking", () => {
+  it("masks a share URL unless revealed", () => {
+    expect(displayShareUrl(hostLink, true)).toBe(hostLink);
+    expect(displayShareUrl(hostLink, false)).toBe(`https://agent-yes.com/w/#${ROOM}:***`);
+    expect(displayShareUrl(`http://127.0.0.1:7432/#k=${TOK}`, false)).toBe(
+      "http://127.0.0.1:7432/#k=***",
+    );
+  });
+
+  it("masks every secret a daemon's args can carry, in every spelling", () => {
+    const args = [
+      "--webrtc",
+      hostLink,
+      "--join",
+      `--share=https://agent-yes.com/room/#room=${ROOM}&s=e1.${VIEW}&j=j1.${JOIN}`,
+      `--webrtc=webrtc://${ROOM}:e1.${VIEW}:j1.${JOIN}@s.example.com`,
+      "--token",
+      TOK,
+      `--token=${TOK}`,
+      "--port",
+      "7432",
+    ];
+    const shown = displayServeArgs(args, false);
+    expect(leaks(shown.join(" "))).toEqual([]);
+    expect(shown).toEqual([
+      "--webrtc",
+      `https://agent-yes.com/w/#${ROOM}:***`,
+      "--join",
+      `--share=https://agent-yes.com/room/#room=${ROOM}&s=***&j=***`,
+      `--webrtc=webrtc://${ROOM}:***@s.example.com`,
+      "--token",
+      "***",
+      "--token=***",
+      "--port",
+      "7432",
+    ]);
+    expect(displayServeArgs(args, true)).toBe(args);
+    // a trailing --token with no value has nothing to mask
+    expect(displayServeArgs(["--token"], false)).toEqual(["--token"]);
+  });
+});
+
+describe("webrtc role and room source", () => {
+  it("member with --join, owner otherwise, null without webrtc", () => {
+    expect(webrtcRole(null)).toBeNull();
+    expect(webrtcRole(["--port", "7432"])).toBeNull();
+    expect(webrtcRole(["--webrtc"])).toBe("owner");
+    expect(webrtcRole(["--share"])).toBe("owner");
+    expect(webrtcRole(["--webrtc", viewLink])).toBe("owner");
+    expect(webrtcRole(["--webrtc", hostLink, "--join"])).toBe("member");
+    expect(webrtcRole([`--webrtc=${hostLink}`, "--join"])).toBe("member");
+  });
+
+  it("a member without a link reads its room from its own env", () => {
+    expect(daemonRoomSource(["--webrtc", hostLink, "--join"])).toBe("args");
+    expect(daemonRoomSource(["--webrtc", "--join"])).toBe("env");
+    expect(daemonRoomSource(["--webrtc"])).toBe("file");
+  });
+});
+
+describe("buildShareReport", () => {
+  const facts = (over: Partial<ShareFacts> = {}, daemon: Partial<ShareFacts["daemon"]> = {}) =>
+    ({
+      runtime: "ts",
+      lanIp: "192.168.1.5",
+      webrtcLink: null,
+      foregroundWebrtc: false,
+      tailscale: { kind: "not-installed" },
+      mount: "/ay",
+      ...over,
+      daemon: {
+        args: ["--port", "7432"],
+        port: 7432,
+        httpUp: true,
+        running: true,
+        token: TOK,
+        consoleUrl: null,
+        ...daemon,
+      },
+    }) as ShareFacts;
+  const row = (r: ReturnType<typeof buildShareReport>, p: string) =>
+    r.shares.find((s) => s.protocol === p)!;
+
+  it("no daemon: everything off, not ok", () => {
+    const r = buildShareReport(
+      facts({}, { args: null, port: null, httpUp: false, running: false }),
+      false,
+    );
+    expect(r.daemon).toEqual({
+      installed: false,
+      running: false,
+      args: null,
+      port: null,
+      http: "off",
+    });
+    expect(r.shares.map((s) => s.state)).toEqual(["off", "off", "off", "unavailable", "off"]);
+    expect(row(r, "tailscale").note).toBe("not installed");
+    expect(r.ok).toBe(false);
+    expect(r.masked).toBe(false); // nothing to mask
+  });
+
+  it("a fixed-port HTTP daemon is shared locally; the token is masked unless revealed", () => {
+    const r = buildShareReport(facts(), false);
+    expect(r.daemon.http).toBe("up");
+    expect(row(r, "local")).toEqual({
+      protocol: "local",
+      state: "on",
+      url: "http://127.0.0.1:7432/#k=***",
+    });
+    expect(row(r, "lan").state).toBe("off");
+    expect(row(r, "portless").state).toBe("off");
+    expect(r.ok).toBe(true);
+    const shown = buildShareReport(facts(), true);
+    expect(row(shown, "local").url).toBe(`http://127.0.0.1:7432/#k=${TOK}`);
+    expect(shown.masked).toBe(false);
+    expect(r.masked).toBe(true);
+  });
+
+  it("HTTP next to --webrtc: ayrs serves it on --port, TypeScript only with --http", () => {
+    const args = ["--webrtc", "--port", "7432"];
+    const http = (runtime: "ts" | "rust", httpUp: boolean) =>
+      buildShareReport(facts({ runtime }, { args, httpUp }), false).daemon.http;
+    expect(http("rust", true)).toBe("up");
+    expect(http("rust", false)).toBe("down"); // configured, not answering
+    expect(http("ts", false)).toBe("off");
+    expect(http("ts", true)).toBe("up"); // whatever answers is on
+    const rust = buildShareReport(facts({ runtime: "rust" }, { args }), false);
+    expect(row(rust, "local")).toMatchObject({ state: "on", url: "http://127.0.0.1:7432/#k=***" });
+  });
+
+  it("a daemon that does not answer is down, and not ok", () => {
+    const r = buildShareReport(facts({}, { httpUp: false }), false);
+    expect(r.daemon.http).toBe("down");
+    expect(row(r, "local").state).toBe("down");
+    expect(r.ok).toBe(false);
+  });
+
+  it("without a serve token the URL carries none", () => {
+    const r = buildShareReport(facts({}, { token: "" }), true);
+    expect(row(r, "local").url).toBe("http://127.0.0.1:7432");
+  });
+
+  it("lan: on when the daemon binds a non-loopback host", () => {
+    const any = facts({}, { args: ["--port", "7432", "--host", "0.0.0.0"] });
+    expect(row(buildShareReport(any, true), "lan")).toEqual({
+      protocol: "lan",
+      state: "on",
+      url: `http://192.168.1.5:7432/#k=${TOK}`,
+    });
+    expect(row(buildShareReport({ ...any, lanIp: null }, true), "lan")).toEqual({
+      protocol: "lan",
+      state: "on",
+      url: null,
+      note: "binds 0.0.0.0, but no private LAN address found",
+    });
+    const pinned = facts({}, { args: ["--port", "7432", "--host", "192.0.2.7"] });
+    expect(row(buildShareReport(pinned, true), "lan").url).toBe(`http://192.0.2.7:7432/#k=${TOK}`);
+    const loop = facts({}, { args: ["--port", "7432", "--host", "127.0.0.1"] });
+    expect(row(buildShareReport(loop, true), "lan").state).toBe("off");
+  });
+
+  it("portless: HTTP without --port", () => {
+    const url = `https://agent-yes.localhost/#k=${TOK}`;
+    const r = buildShareReport(facts({}, { args: [], port: 4100, consoleUrl: url }), false);
+    expect(row(r, "portless")).toEqual({
+      protocol: "portless",
+      state: "on",
+      url: "https://agent-yes.localhost/#k=***",
+    });
+    expect(row(r, "local").state).toBe("off");
+    const unknown = buildShareReport(facts({}, { args: [], port: null, consoleUrl: null }), false);
+    expect(row(unknown, "portless").url).toBeNull();
+  });
+
+  it("tailscale: unavailable, no route, conflicting route, healthy, failing, unchecked", () => {
+    const ts = (tailscale: ShareFacts["tailscale"]) =>
+      row(buildShareReport(facts({ tailscale }), false), "tailscale");
+    expect(ts({ kind: "not-running" })).toMatchObject({
+      state: "unavailable",
+      note: "not running",
+    });
+    const up = { kind: "up" as const, dns: "alpha.example.ts.net" };
+    expect(ts({ ...up, route: { status: "missing" }, health: null })).toEqual({
+      protocol: "tailscale",
+      state: "off",
+      url: null,
+      note: "no /ay route",
+    });
+    expect(
+      ts({ ...up, route: { status: "conflict", proxy: "http://127.0.0.1:1" }, health: null }),
+    ).toMatchObject({ state: "off", note: "/ay → http://127.0.0.1:1 (not ay)" });
+    expect(ts({ ...up, route: { status: "ok" }, health: { ok: true, text: "fine" } })).toEqual({
+      protocol: "tailscale",
+      state: "on",
+      url: "https://alpha.example.ts.net/ay/#k=***",
+      note: "fine",
+    });
+    const failing = buildShareReport(
+      facts({ tailscale: { ...up, route: { status: "ok" }, health: { ok: false, text: "bad" } } }),
+      false,
+    );
+    expect(row(failing, "tailscale")).toMatchObject({ state: "failing", note: "bad" });
+    expect(failing.ok).toBe(false); // a checked route that fails fails `status`
+    expect(ts({ ...up, route: { status: "ok" }, health: null })).toMatchObject({
+      state: "on",
+      note: "not checked: this host has no serve token yet",
+    });
+  });
+
+  it("webrtc owner: room id, role and a masked link", () => {
+    const owner = facts(
+      { webrtcLink: viewLink },
+      { args: ["--webrtc"], port: null, httpUp: false },
+    );
+    const r = buildShareReport(owner, false);
+    expect(r.daemon.http).toBe("off");
+    expect(row(r, "webrtc")).toEqual({
+      protocol: "webrtc",
+      state: "on",
+      url: `https://agent-yes.com/w/#${ROOM}:***`,
+      role: "owner",
+      room: ROOM,
+    });
+    expect(r.ok).toBe(true);
+    const stopped = buildShareReport(
+      { ...owner, daemon: { ...owner.daemon, running: false } },
+      false,
+    );
+    expect(row(stopped, "webrtc").state).toBe("down");
+    expect(stopped.ok).toBe(false);
+    const unminted = buildShareReport({ ...owner, webrtcLink: null }, false);
+    expect(row(unminted, "webrtc")).toMatchObject({
+      url: null,
+      room: null,
+      note: "room not minted yet — `ay share new webrtc` mints it",
+    });
+  });
+
+  it("webrtc member: role member, and the join secret never shows", () => {
+    const member = facts(
+      { webrtcLink: viewLink },
+      { args: ["--http", "--port", "7432", "--webrtc", hostLink, "--join"] },
+    );
+    const r = buildShareReport(member, false);
+    expect(row(r, "webrtc")).toMatchObject({ state: "on", role: "member", room: ROOM });
+    expect(leaks(JSON.stringify(r))).toEqual([]);
+    expect(leaks(formatShareReport(r))).toEqual([]);
+  });
+
+  it("a member whose room is in its own env: no link, and not the room file's", () => {
+    const r = buildShareReport(
+      facts({ webrtcLink: viewLink }, { args: ["--webrtc", "--join"], httpUp: false }),
+      true,
+    );
+    expect(row(r, "webrtc")).toEqual({
+      protocol: "webrtc",
+      state: "on",
+      url: null,
+      role: "member",
+      room: null,
+      note: "room from the daemon's own AY_ROOM_URL / AY_ROOM env",
+    });
+    expect(formatShareReport(r)).toContain(
+      "webrtc:    on  (member; room from the daemon's own AY_ROOM_URL / AY_ROOM env)\n",
+    );
+  });
+
+  it("a foreground `ayrs serve --webrtc` counts when no daemon is installed", () => {
+    const r = buildShareReport(
+      facts(
+        { webrtcLink: viewLink, foregroundWebrtc: true },
+        { args: null, port: null, httpUp: false, running: false },
+      ),
+      false,
+    );
+    expect(row(r, "webrtc")).toMatchObject({
+      state: "on",
+      role: "owner",
+      room: ROOM,
+      note: "foreground `ayrs serve`, not the daemon",
+    });
+    expect(r.ok).toBe(true);
+  });
+
+  it("an unparseable link still lists, without a room id", () => {
+    const r = buildShareReport(
+      facts({ webrtcLink: "not-a-link" }, { args: ["--webrtc"], httpUp: false }),
+      true,
+    );
+    expect(row(r, "webrtc")).toMatchObject({ url: "not-a-link", room: null });
+  });
+});
+
+describe("formatShareReport", () => {
+  const base: ShareFacts = {
+    daemon: {
+      args: ["--http", "--port", "7432", "--webrtc", hostLink, "--join"],
+      port: 7432,
+      httpUp: true,
+      running: true,
+      token: TOK,
+      consoleUrl: null,
+    },
+    runtime: "ts",
+    lanIp: null,
+    webrtcLink: viewLink,
+    foregroundWebrtc: false,
+    tailscale: { kind: "not-installed" },
+    mount: "/ay",
+  };
+
+  it("masked: one line per item, a hint, and no secret anywhere", () => {
+    const text = formatShareReport(buildShareReport(base, false));
+    expect(text).toBe(
+      `daemon:    ay serve --http --port 7432 --webrtc https://agent-yes.com/w/#${ROOM}:*** --join — running\n` +
+        `http:      up on 127.0.0.1:7432\n` +
+        `local:     on  http://127.0.0.1:7432/#k=***\n` +
+        `lan:       off\n` +
+        `portless:  off\n` +
+        `tailscale: unavailable  (not installed)\n` +
+        `webrtc:    on  https://agent-yes.com/w/#${ROOM}:***  (member of room ${ROOM})\n` +
+        `\nsecrets are masked — add --show to print them\n`,
+    );
+    expect(leaks(text)).toEqual([]);
+  });
+
+  it("--show: full links, full args, no hint", () => {
+    const text = formatShareReport(buildShareReport(base, true, true));
+    expect(text).toContain(`local:     on  http://127.0.0.1:7432/#k=${TOK}\n`);
+    expect(text).toContain(hostLink);
+    expect(text).not.toContain("masked");
+  });
+
+  it("on a terminal: full share links, but a member's join secret stays masked", () => {
+    const r = buildShareReport(base, true, false);
+    const text = formatShareReport(r);
+    expect(text).toContain(`webrtc:    on  ${viewLink}  (member of room ${ROOM})\n`);
+    expect(text).not.toContain(JOIN);
+    expect(text).toContain(`--webrtc https://agent-yes.com/w/#${ROOM}:*** --join`);
+    expect(r.masked).toBe(true);
+    expect(text).toContain("add --show");
+  });
+
+  it("a masked --token in the args alone still gets the hint", () => {
+    const r = buildShareReport(
+      {
+        ...base,
+        webrtcLink: null,
+        daemon: { ...base.daemon, args: ["--token", TOK], httpUp: false, port: null },
+      },
+      false,
+    );
+    const text = formatShareReport(r);
+    expect(text).toContain("daemon:    ay serve --token *** — running\n");
+    expect(text).toContain("http:      DOWN (port unknown)\n");
+    expect(text).toContain("add --show");
+  });
+
+  it("nothing shared: says how to start", () => {
+    const text = formatShareReport(
+      buildShareReport(
+        {
+          ...base,
+          webrtcLink: null,
+          daemon: { ...base.daemon, args: null, port: null, httpUp: false, running: false },
+        },
+        false,
+      ),
+    );
+    expect(text).toContain("daemon:    not installed\n");
+    expect(text).toContain("http:      off\n");
+    expect(text).toContain(
+      "nothing is shared — start with: ay share new <local|portless|lan|tailscale|webrtc>",
+    );
+    expect(text).not.toContain("--show");
+  });
+
+  it("a stopped daemon on portless defaults", () => {
+    const text = formatShareReport(
+      buildShareReport(
+        {
+          ...base,
+          webrtcLink: null,
+          daemon: { ...base.daemon, args: [], running: false, httpUp: false, port: 4100 },
+        },
+        false,
+      ),
+    );
+    expect(text).toContain("daemon:    ay serve (defaults: portless) — stopped\n");
+    expect(text).toContain("http:      DOWN (127.0.0.1:4100)\n");
+    expect(text).toContain("portless:  down\n");
+  });
+});
+
+describe("ay share new output", () => {
+  const url = `http://127.0.0.1:7432/#k=${TOK}`;
+
+  it("revealed: the URL and how to use it", () => {
+    const text = formatShareNew("local", url, true);
+    expect(text).toContain(`  ${url}\n`);
+    expect(text).toContain(`ay connect '${url}'`);
+    expect(text).not.toContain("plain HTTP");
+  });
+
+  it("masked: no secret, and how to print it", () => {
+    const text = formatShareNew("local", url, false);
+    expect(leaks(text)).toEqual([]);
+    expect(text).toContain("http://127.0.0.1:7432/#k=***");
+    expect(text).toContain("ay share new local --show");
+  });
+
+  it("lan warns about plain HTTP either way", () => {
+    expect(formatShareNew("lan", url, true)).toContain("plain HTTP");
+    expect(formatShareNew("lan", url, false)).toContain("plain HTTP");
+  });
+
+  it("--json: url masked with masked:true, or in full", () => {
+    expect(JSON.parse(shareNewJson("webrtc", viewLink, false))).toEqual({
+      mode: "webrtc",
+      url: `https://agent-yes.com/w/#${ROOM}:***`,
+      masked: true,
+    });
+    expect(JSON.parse(shareNewJson("webrtc", viewLink, true))).toEqual({
+      mode: "webrtc",
+      url: viewLink,
+      masked: false,
+    });
+  });
+});
+
+describe("maskSecretText", () => {
+  it("masks links, bare room secrets and k= tokens; leaves the rest", () => {
+    expect(maskSecretText(`see ${hostLink} now`)).toBe(
+      `see https://agent-yes.com/w/#${ROOM}:*** now`,
+    );
+    expect(maskSecretText(`${ROOM}:e1.${VIEW}:j1.${JOIN}`)).toBe(`${ROOM}:e1.***:j1.***`);
+    expect(maskSecretText(`box/ay/#k=${TOK}&x=1`)).toBe("box/ay/#k=***&x=1");
+    expect(maskSecretText(`http://${TOK}@127.0.0.1:8000`)).toBe("http://***@127.0.0.1:8000");
+    expect(maskSecretText("frobnicate")).toBe("frobnicate");
+  });
+
+  it("parse errors echo arguments masked, unless --show", () => {
+    for (const argv of [
+      ["ls", hostLink],
+      ["new", hostLink],
+      ["new", "lan", hostLink],
+      ["lan", hostLink],
+      [hostLink],
+    ]) {
+      const { sub } = parseShareArgs(argv);
+      expect(sub.kind).toBe("error");
+      expect(leaks((sub as { message: string }).message)).toEqual([]);
+    }
+    const shown = parseShareArgs(["ls", hostLink, "--show"]).sub as { message: string };
+    expect(shown.message).toContain(hostLink);
+  });
+
+  it("a conflicting tailscale route's credential is masked in notes, and counts as masked", () => {
+    const facts: ShareFacts = {
+      daemon: {
+        args: ["--port", "7432"],
+        port: 7432,
+        httpUp: true,
+        running: true,
+        token: "",
+        consoleUrl: null,
+      },
+      runtime: "ts",
+      lanIp: null,
+      webrtcLink: null,
+      foregroundWebrtc: false,
+      tailscale: {
+        kind: "up",
+        dns: "alpha.example.ts.net",
+        route: { status: "conflict", proxy: `http://${TOK}@127.0.0.1:8000` },
+        health: null,
+      },
+      mount: "/ay",
+    };
+    const r = buildShareReport(facts, true, false);
+    const ts = r.shares.find((s) => s.protocol === "tailscale")!;
+    expect(ts.note).toBe("/ay → http://***@127.0.0.1:8000 (not ay)");
+    expect(r.masked).toBe(true);
+    expect(leaks(JSON.stringify(r) + formatShareReport(r))).toEqual([]);
+    expect(formatShareReport(r)).toContain("add --show");
+    const shown = buildShareReport(facts, true, true);
+    expect(shown.shares.find((s) => s.protocol === "tailscale")!.note).toContain(TOK);
+    // a health text is masked the same way, and shown with --show
+    const failing: ShareFacts = {
+      ...facts,
+      tailscale: {
+        kind: "up",
+        dns: "alpha.example.ts.net",
+        route: { status: "ok" },
+        health: { ok: false, text: `fetch http://${TOK}@x failed` },
+      },
+    };
+    expect(leaks(JSON.stringify(buildShareReport(failing, true, false)))).toEqual([]);
+    const note = buildShareReport(failing, true, true).shares.find(
+      (s) => s.protocol === "tailscale",
+    )!.note;
+    expect(note).toBe(`fetch http://${TOK}@x failed`);
+  });
+});
+
+describe("parseShareArgs: invite and join", () => {
+  const sub = (...rest: string[]) => parseShareArgs(rest).sub;
+
+  it("invite writes the view link unless --member", () => {
+    expect(sub("invite")).toEqual({ kind: "invite", role: "viewer" });
+    expect(sub("invite", "--viewer")).toEqual({ kind: "invite", role: "viewer" });
+    expect(sub("invite", "--member", "--out", "/tmp/x.txt")).toEqual({
+      kind: "invite",
+      role: "member",
+      out: "/tmp/x.txt",
+    });
+    expect(sub("invite", "--member", "--viewer")).toEqual({
+      kind: "error",
+      message: "pick one of --member, --viewer",
+    });
+    expect(sub("invite", "bob")).toEqual({
+      kind: "error",
+      message: "unexpected argument 2 (--show prints it)",
+    });
+    expect(sub("invite", "--member", "--name", "beta")).toEqual({
+      kind: "invite",
+      role: "member",
+      name: "beta",
+    });
+    expect(sub("invite", "--name", "beta")).toEqual({
+      kind: "error",
+      message: "--name names a member: use it with --member",
+    });
+  });
+
+  it("join takes a link or file, a name, a port and an alias (default fleet)", () => {
+    expect(sub("join", hostLink)).toEqual({ kind: "join", link: hostLink, alias: "fleet" });
+    expect(sub("join", "./inv.txt", "--name", "beta", "--alias", "lab", "--port", "9000")).toEqual({
+      kind: "join",
+      link: "./inv.txt",
+      name: "beta",
+      alias: "lab",
+    });
+    expect(sub("join")).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining("member link"),
+    });
+    expect(sub("join", "a", "b")).toEqual({
+      kind: "error",
+      message: "unexpected argument 3 (--show prints it)",
+    });
+    expect(sub("join", "a", "--port", "x")).toEqual({
+      kind: "error",
+      message: "--port needs a port number (1-65535)",
+    });
+    expect(sub("join", "a", "--port", "x", "--show")).toEqual({
+      kind: "error",
+      message: "--port needs a port number (1-65535), not 'x'",
+    });
+    expect((sub("join", "a", "--port", "70000") as { message: string }).message).toMatch(
+      /^--port needs a port number/,
+    );
+  });
+});
+
+describe("invite / join helpers", () => {
+  it("the view link is the member link without its join part, in every spelling", () => {
+    const cases: [string, string][] = [
+      [hostLink, viewLink],
+      [`${hostLink}@s.example.com`, `${viewLink}@s.example.com`],
+      [
+        `https://agent-yes.com/room/#room=${ROOM}&s=e1.${VIEW}&j=j1.${JOIN}&sig=s.example.com`,
+        `https://agent-yes.com/room/#room=${ROOM}&s=e1.${VIEW}&sig=s.example.com`,
+      ],
+      [
+        `https://agent-yes.com/room/#?j=j1.${JOIN}&room=${ROOM}&s=e1.${VIEW}`,
+        `https://agent-yes.com/room/#?room=${ROOM}&s=e1.${VIEW}`,
+      ],
+      [
+        `webrtc://${ROOM}:e1.${VIEW}:j1.${JOIN}@s.example.com`,
+        `webrtc://${ROOM}:e1.${VIEW}@s.example.com`,
+      ],
+      [viewLink, viewLink],
+    ];
+    for (const [member, view] of cases) {
+      expect(viewLinkOf(member)).toBe(view);
+      expect(hasJoinSecret(viewLinkOf(member))).toBe(false);
+      expect(parseWebrtcLink(viewLinkOf(member))).toEqual(parseWebrtcLink(member));
+    }
+  });
+
+  it("reads an invite file: the member JSON, or a plain link", () => {
+    expect(inviteFromText(memberInviteJson(hostLink, "beta"))).toEqual({
+      link: hostLink,
+      name: "beta",
+    });
+    expect(inviteFromText(memberInviteJson(hostLink))).toEqual({ link: hostLink });
+    expect(inviteFromText(`{"version":1,"roomUrl":"${hostLink}","memberName":""}`)).toEqual({
+      link: hostLink,
+    });
+    expect(inviteFromText(`{"version":2,"roomUrl":"${hostLink}"}`)).toBeNull();
+    // the name goes into a shown command and AY_NAME: no control characters
+    expect(inviteFromText(memberInviteJson(hostLink, "be\nta"))).toBeNull();
+    expect(inviteFromText(memberInviteJson(hostLink, "be\u001b[2Jta"))).toBeNull();
+    expect(inviteFromText(`{"version":1,"roomUrl":"${hostLink}","memberName":7}`)).toBeNull();
+    expect(inviteFromText(`{"version":1}`)).toBeNull();
+    expect(inviteFromText(`{not json`)).toBeNull();
+    expect(inviteFromText(`${hostLink}\n`)).toEqual({ link: hostLink });
+    expect(inviteFromText(`\n  AY_ROOM=${hostLink}\n`)).toEqual({ link: hostLink });
+    expect(inviteFromText(`export AY_ROOM="${hostLink}"`)).toEqual({ link: hostLink });
+    expect(inviteFromText(`AY_ROOM='${hostLink}'\r\nAY_JOIN_SECRET=x`)).toEqual({ link: hostLink });
+    // `join-secret --new`'s AY_ROOM_URL carries no join secret: not a member link
+    expect(inviteFromText(`AY_ROOM_URL=${hostLink}`)?.link).not.toBe(hostLink);
+    expect(inviteFromText("\n \n")).toBeNull();
+  });
+
+  it("writes the member invite as the room-file JSON", () => {
+    expect(JSON.parse(memberInviteJson(hostLink, "beta"))).toEqual({
+      version: 1,
+      roomUrl: hostLink,
+      memberName: "beta",
+    });
+    expect(JSON.parse(memberInviteJson(hostLink))).toEqual({ version: 1, roomUrl: hostLink });
+  });
+
+  it("finds the host link in `ayrs serve join-secret` output", () => {
+    expect(linkFromJoinSecretOutput(`AY_ROOM=${hostLink}\n`)).toBe(hostLink);
+    expect(linkFromJoinSecretOutput("nothing here\n")).toBeNull();
+  });
+
+  it("masks every link inside free text (an error from ayrs)", () => {
+    const text = maskSecretText(`bad room ${hostLink} and webrtc://${ROOM}:e1.${VIEW}@h end`);
+    expect(leaks(text)).toEqual([]);
+    expect(text).toBe(
+      `bad room https://agent-yes.com/w/#${ROOM}:*** and webrtc://${ROOM}:***@h end`,
+    );
+  });
+
+  it("where a member link comes from, by role", () => {
+    expect(memberLinkSource(null)).toMatchObject({ kind: "error" });
+    expect(memberLinkSource(["--port", "7432"])).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining("ay share new webrtc"),
+    });
+    // a member reuses the host link it joined with — never mints for a room it doesn't own
+    expect(memberLinkSource(["--webrtc", hostLink, "--join"])).toEqual({
+      kind: "args",
+      link: hostLink,
+    });
+    expect(memberLinkSource([`--webrtc=${hostLink}`, "--join"])).toEqual({
+      kind: "args",
+      link: hostLink,
+    });
+    expect(memberLinkSource(["--webrtc", viewLink, "--join"])).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining("AY_JOIN_SECRET"),
+    });
+    expect(memberLinkSource(["--webrtc", "--join"])).toMatchObject({ kind: "error" });
+    expect(memberLinkSource(["--webrtc"])).toEqual({ kind: "mint" });
+    // an owner given a host link presents that secret: reuse it, never mint another
+    expect(memberLinkSource(["--webrtc", hostLink])).toEqual({ kind: "args", link: hostLink });
+    expect(memberLinkSource(["--share", viewLink])).toEqual({ kind: "mint", roomLink: viewLink });
+  });
+
+  it("refuses to join with anything but a member link, never echoing the input", () => {
+    expect(joinLinkProblem(hostLink)).toBeNull();
+    expect(joinLinkProblem(viewLink)).toContain("that is a view link");
+    expect(joinLinkProblem(viewLink, "/h/inv.txt")).toContain("/h/inv.txt holds a view link");
+    // a file holding a bare token: name the file, not its content
+    const fromFile = joinLinkProblem(TOK, "/h/token.txt")!;
+    expect(fromFile).toMatch(/^\/h\/token\.txt holds no room link — /);
+    expect(leaks(fromFile)).toEqual([]);
+    const arg = joinLinkProblem(`http://127.0.0.1:7432/#k=${TOK}`)!;
+    expect(arg).toMatch(/^not a room link \(--show prints what was given\)/);
+    expect(leaks(arg)).toEqual([]);
+    expect(joinLinkProblem(TOK, undefined, true)).toContain(`'${TOK}'`);
+  });
+
+  it("plans the install and the connect, and shows them masked unless --show", () => {
+    const plan = planJoin(hostLink, 7432, "fleet", "beta");
+    expect(plan).toEqual({
+      name: "beta",
+      install: ["--webrtc", hostLink, "--join", "--port", "7432"],
+      viewLink,
+      alias: "fleet",
+    });
+    const masked = joinCommands(plan, false);
+    expect(masked).toEqual([
+      [
+        "AY_NAME=beta",
+        "ay",
+        "serve",
+        "install",
+        "--webrtc",
+        `https://agent-yes.com/w/#${ROOM}:***`,
+        "--join",
+        "--port",
+        "7432",
+      ],
+      ["ay", "connect", `https://agent-yes.com/w/#${ROOM}:***`, "fleet"],
+    ]);
+    expect(leaks(JSON.stringify(masked))).toEqual([]);
+    const shown = joinCommands(planJoin(hostLink, 9000, "lab"), true);
+    expect(shown[0]).toEqual([
+      "ay",
+      "serve",
+      "install",
+      "--webrtc",
+      hostLink,
+      "--join",
+      "--port",
+      "9000",
+    ]);
+    expect(shown[1]).toEqual(["ay", "connect", viewLink, "lab"]);
+  });
+
+  it("invite paths and messages", () => {
+    expect(defaultInvitePath("/h", "member")).toBe(path.join("/h", "share-invite-member.json"));
+    expect(defaultInvitePath("/h", "viewer")).toBe(path.join("/h", "share-invite-viewer.txt"));
+    expect(firstMintWhy(ROOM)).toContain(`room ${ROOM} has no join secret yet`);
+    expect(firstMintWhy(ROOM)).toContain("rejected until they re-join with the new invite");
+    expect(firstMintWhy(null)).toMatch(/^room has no join secret yet/);
+    expect(joinSecretFile("/h", ROOM)).toBe(path.join("/h", `.share-join-${ROOM}`));
+    // POSIX wording ("mode 0600"); Windows says "a private file", tested below.
+    const v = inviteMessage("viewer", ROOM, "/h/v.txt", false, "linux");
+    expect(v).toContain(`wrote the view link for room ${ROOM} to /h/v.txt (mode 0600)`);
+    expect(v).toContain(`ay connect "$(cat /h/v.txt)" <alias>`);
+    const m = inviteMessage("member", ROOM, "/h/m.txt", true, "linux");
+    expect(m).toContain("minted the room's join secret");
+    expect(m).toContain("ay share join /h/m.txt --name <name>");
+    expect(inviteMessage("member", null, "/h/m.txt", false, "linux")).toBe(
+      `wrote the member invite to /h/m.txt (mode 0600).\n` +
+        `It lets a machine HOST in this room, so hand it over privately. On that machine:\n` +
+        `  ay share join /h/m.txt --name <name>\n`,
+    );
+  });
+});
+
+describe("review hardening (#632)", () => {
+  it("a value flag needs its value, once", () => {
+    expect(valueFlagProblem(["join", "x", "--port"])).toBe("--port needs a value");
+    expect(valueFlagProblem(["invite", "--out", "--member"])).toBe("--out needs a value");
+    expect(valueFlagProblem(["join", "x", "--alias", "-x"])).toBe("--alias needs a value");
+    expect(valueFlagProblem(["join", "x", "--port", "1", "--port=2"])).toBe(
+      "--port given more than once",
+    );
+    expect(valueFlagProblem(["join", "x", "--name", "", "--port", "1"])).toBeNull();
+    expect(valueFlagProblem(["invite", "--out", "-"])).toBeNull(); // "-" is a value...
+    expect(parseShareArgs(["invite", "--out", "-"]).sub).toEqual({
+      kind: "error",
+      message: "--out needs a file; --show prints the link to stdout instead",
+    }); // ...but not a file to write
+    expect(parseShareArgs(["join", "x", "--port"]).sub).toEqual({
+      kind: "error",
+      message: "--port needs a value",
+    });
+  });
+
+  it("member names: plain characters only", () => {
+    for (const ok of ["beta", "build-01", "a.b@c_d", "two words"])
+      expect(isMemberName(ok)).toBe(true);
+    for (const bad of ["", "a;id|sh", "x".repeat(65), "tab\there", "$(id)", "é"])
+      expect(isMemberName(bad)).toBe(false);
+    expect(
+      (parseShareArgs(["invite", "--member", "--name", "a;id|sh"]).sub as any).message,
+    ).toMatch(/^--name takes letters/);
+    expect((parseShareArgs(["join", "x", "--name", "$(id)"]).sub as any).message).toMatch(
+      /^--name takes letters/,
+    );
+    expect(inviteFromText(memberInviteJson(hostLink, "a;id|sh"))).toBeNull();
+  });
+
+  it("shellQuote: anything not plainly safe is single-quoted; NAME= stays an assignment", () => {
+    expect(shellQuote(["ay", "serve", "install", "--port", "7432"])).toBe(
+      "ay serve install --port 7432",
+    );
+    expect(shellQuote(["AY_NAME=two words", "ay", `--webrtc`, `https://h/w/#${ROOM}:***`])).toBe(
+      `AY_NAME='two words' ay --webrtc 'https://h/w/#${ROOM}:***'`,
+    );
+    expect(shellQuote(["a;id|sh", "it's", "AY_X="])).toBe(`'a;id|sh' 'it'\\''s' AY_X=`);
+  });
+
+  it("a private file is described for the platform", () => {
+    expect(privateFileNote("linux")).toBe("(mode 0600)");
+    expect(privateFileNote("win32")).toBe("(a private file)");
+    expect(privateFileNote()).toBe(privateFileNote(process.platform));
+    expect(inviteMessage("viewer", ROOM, "C:\\x\\v.txt", false, "win32")).toContain(
+      "(a private file)",
+    );
+  });
+
+  it("--out: refuse a directory, a special file, or someone else's file (unless -y)", () => {
+    expect(outTargetProblem("/h/x", { kind: "missing" }, false)).toBeNull();
+    expect(outTargetProblem("/h/x", { kind: "symlink" }, false)).toBeNull();
+    expect(outTargetProblem("/h/x", { kind: "dir" }, true)).toBe("/h/x is a directory");
+    expect(outTargetProblem("/h/x", { kind: "other" }, true)).toBe("/h/x is not a regular file");
+    expect(outTargetProblem("/h/x", { kind: "file", content: "notes\n" }, false)).toMatch(
+      /exists and is not an `ay share invite` file — -y replaces it/,
+    );
+    expect(outTargetProblem("/h/x", { kind: "file", content: "notes\n" }, true)).toBeNull();
+    expect(outTargetProblem("/h/x", { kind: "file", content: viewLink }, false)).toBeNull();
+    expect(
+      outTargetProblem("/h/x", { kind: "file", content: memberInviteJson(hostLink) }, false),
+    ).toBeNull();
+  });
+
+  it("a join argument that reads as a path may be named; a token may not", () => {
+    expect(looksLikePath("./inv.json")).toBe(true);
+    expect(looksLikePath("inv.json")).toBe(true);
+    expect(looksLikePath("C:\\x\\inv")).toBe(true);
+    expect(looksLikePath(TOK)).toBe(false);
+  });
+
+  it("a member link must be encrypted, with a well-formed join secret", () => {
+    expect(joinLinkProblem(hostLink)).toBeNull();
+    const short = `https://agent-yes.com/w/#${ROOM}:e1.${VIEW}:j1.abc`;
+    expect(joinLinkProblem(short)).toMatch(/malformed member link/);
+    expect(joinLinkProblem(`https://agent-yes.com/w/#${ROOM}:${VIEW}:j1.${JOIN}`)).toMatch(
+      /malformed member link/,
+    );
+    expect(joinLinkProblem(short, "/h/inv.json")).toMatch(/^\/h\/inv\.json holds a malformed/);
+    expect(leaks(joinLinkProblem(short)!)).toEqual([]);
   });
 });

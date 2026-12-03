@@ -256,6 +256,69 @@ link, secret or token.
 so subcommands work whether the target agent is the TS or Rust runtime.
 Detailed reference (Japanese): [`docs/cy-subcommands.md`](./docs/cy-subcommands.md).
 
+### Share this machine (`ay share`)
+
+`ay share` makes this machine's agents reachable with one URL: open it in a
+browser for the web console, or pass it to `ay connect` on another machine.
+
+```bash
+ay share                  # this help + how this machine is shared (read-only)
+ay share ls [--json]      # every way it is shared: daemon, HTTP, each mode's URL
+ay share new tailscale    # share it one more way: local | portless | lan | tailscale | webrtc
+```
+
+`ay share` and `ay share ls` only read: they never prompt, install a daemon or
+mint a room. `ay share new <mode>` shows every command it would run for you (the
+serve daemon install, `tailscale serve`, a portless install) and asks `[y/N]`
+first; `-y` approves them. The older spellings `ay share <mode>` and
+`ay share status` still work.
+
+```text
+daemon:    ay serve --http --port 7432 --webrtc — running
+http:      up on 127.0.0.1:7432
+local:     on  http://127.0.0.1:7432/#k=***
+lan:       off
+portless:  off
+tailscale: on  https://alpha.example.ts.net/ay/#k=***  (https://alpha.example.ts.net/ay/ ok)
+webrtc:    on  https://agent-yes.com/w/#r000000000000:***  (owner of room r000000000000)
+```
+
+A share URL carries this host's serve token or room secret, so whoever holds it
+can read and steer every agent here. On a terminal `ay share` prints it in full;
+when stdout is not a terminal (a pipe, a log, an agent's shell), the secrets
+are masked as `***`, `--json` included. Add `--show` to print them anyway.
+The daemon args and the commands shown at a `[y/N]` prompt can carry a room's
+join secret, so they are masked unless `--show`, even on a terminal.
+
+**One room, several machines.** A WebRTC room can have several member hosts,
+and every viewer sees all of their agents (`ay ls --hosts` lists them):
+
+```bash
+# on the machine that owns the room
+ay share new webrtc
+ay share invite --member --name beta   # writes ~/.agent-yes/share-invite-member.json (0600)
+
+# copy that file to the other machine privately, then there:
+ay share join ./share-invite-member.json
+```
+
+The member invite is a small JSON file, `{"version":1,"roomUrl":"<member link>","memberName":"beta"}`.
+The first `ay share invite --member` mints the room's join secret. That changes
+the room for every host: from then on it requires the secret, and member hosts
+already hosting without it are rejected until they re-join with a new invite, so
+it asks `[y/N]` first (`-y` to skip). Later invites reuse the secret.
+
+`ay share join` runs `AY_NAME=beta ay serve install --webrtc <link> --join --port <port>`
+(the daemon's port, else 7432) and then `ay connect <view link> fleet`, after
+showing both and asking `[y/N]`. It takes the invite file or a link; the file
+keeps the link out of your shell history and `ay share join`'s own arguments.
+The daemon still carries it: under pm2 its command line holds the member link
+(any local user can see it with `ps`); under oxmgr the link is on the
+`oxmgr start … --env AY_WEBRTC_URL=…` command line while the daemon is
+registered, then in oxmgr's private state file. `ay share invite` (no flag)
+writes the plain view link instead, for someone who only watches. Either prints
+the file's path; `--show` prints the link itself.
+
 ### Recurring reminders (`ay cron`)
 
 Send a message to an agent on a 5-field cron (timezone `$AY_CRON_TZ`, default Asia/Tokyo):
@@ -467,7 +530,7 @@ need that port forwarded to the host, or a TURN relay (`CF_TURN_KEY_ID` +
 `CF_TURN_API_TOKEN`). On a Linux host, `--network host` gives the container
 the host's own network and skips Docker's NAT.
 
-When the daemon is installed with `ay serve install` / `ay share` under oxmgr
+When the daemon is installed with `ay serve install` / `ay share new` under oxmgr
 (e.g. a container without systemd), the `AGENT_YES_*` / `AY_*` and `CF_TURN_*`
 settings of the installing shell are forwarded to it and kept across later
 re-installs; set one to an empty value (`AGENT_YES_ICE_PUBLIC_IPS= ay serve install`)

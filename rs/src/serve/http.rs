@@ -325,8 +325,10 @@ fn url_query_value(query: &str, key: &str) -> Option<String> {
 
 /// Bind the listener and serve until the process exits. Returns the bound
 /// address (port 0 resolves to a real port, which the caller prints).
-pub async fn run(port: u16) -> Result<()> {
-    let token = Arc::new(api::load_or_create_token().context("serve token")?);
+/// `token` is the serve token the caller loaded once for every transport
+/// (`api::load_or_create_token`), so this server and the room host agree.
+pub async fn run(port: u16, token: String) -> Result<()> {
+    let token = Arc::new(token);
     // Prime + start the per-agent resource sampler so the console's left-panel
     // heatmap has data on the first poll (probe blocks for one /proc or ps pass;
     // the background thread then ticks at the adaptive bucket width).

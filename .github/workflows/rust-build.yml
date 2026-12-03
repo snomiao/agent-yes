@@ -17,6 +17,9 @@ on:
       # (job `npm`) is what proves that it finds the packaged ones.
       - "ts/rustBinary.ts"
       - "package.json"
+      # The TS token loader: the serve token test below runs it against the
+      # Rust one across processes.
+      - "ts/serveToken.ts"
 
   # Triggered by release.yml after semantic-release creates a new tag
   workflow_dispatch:
@@ -209,6 +212,21 @@ jobs:
           cargo test --release --target ${{ matrix.target }} --test spawn_hidden_detach
           cargo test --release --target ${{ matrix.target }} --bin ay-spawn-hidden
           cargo test --release --target ${{ matrix.target }} --bin ayrs spawn_detached
+
+      # The serve token loader (rs/src/serve/token.rs) publishes the token with
+      # a hard link, falls back to an exclusive create, and must agree with the
+      # TypeScript loader across processes. Nothing else runs these tests: one
+      # native Linux leg plus Windows (NTFS hard links), reusing the release
+      # build above. Bun lets the cross-runtime test include its TS workers.
+      - name: Install Bun (serve token tests)
+        if: github.event_name == 'pull_request' && (matrix.target == 'x86_64-unknown-linux-gnu' || runner.os == 'Windows')
+        uses: oven-sh/setup-bun@v2
+
+      - name: Test serve token publication
+        if: github.event_name == 'pull_request' && (matrix.target == 'x86_64-unknown-linux-gnu' || runner.os == 'Windows')
+        working-directory: rs
+        shell: bash
+        run: cargo test --release --target ${{ matrix.target }} --bin ayrs serve::token
 
       - name: Prepare artifact
         shell: bash
