@@ -1,8 +1,9 @@
 # Offline serve registration inventory (#602)
 
 This is preparatory conflict detection, not an installer policy change or a fix
-for #602. Rust is the intended canonical installer after feature parity; migration
-must be explicit. Existing installers and their cleanup behavior are unchanged.
+for #602. Making Rust the canonical installer after feature parity is a proposal
+pending policy approval. Explicit migration is also part of that proposal.
+Existing installers and their cleanup behavior are unchanged.
 
 ## Registration inventory
 
