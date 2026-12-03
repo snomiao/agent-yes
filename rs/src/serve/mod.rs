@@ -26,6 +26,7 @@ pub mod sampler;
 pub mod service;
 pub mod share;
 pub mod shell_env;
+pub mod token;
 pub mod widget;
 pub mod ws;
 
