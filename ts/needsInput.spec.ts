@@ -228,3 +228,14 @@ test("claude login-method menu is needs_input and is never auto-answered", () =>
   expect(r!.question).toContain("Select login method");
   expect(matchesAny(claudeEnter, LOGIN_MENU.join("\n"))).toBe(false);
 });
+
+// agy's first-run login picker (signed out). While it is on screen the run loop
+// lets user keystrokes through before the first ready match, so it must match
+// needsInput — and auto-yes must never pick a sign-in method by itself.
+test("agy login picker is needs_input and is never auto-answered", () => {
+  const screen =
+    " Welcome to the Antigravity CLI. You are currently not signed in.\n\n Select login method:\n > 1. Google OAuth\n   2. Use a Google Cloud project\n\n ↑/↓ Navigate · enter Select";
+  const agy = defaults.agy!;
+  expect((agy.needsInput ?? []).some((rx: RegExp) => rx.test(screen))).toBe(true);
+  expect((agy.enter ?? []).some((rx: RegExp) => rx.test(screen))).toBe(false);
+});
