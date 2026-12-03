@@ -412,6 +412,10 @@ pub struct ShareConfig {
     /// Host `url`'s room as one more member next to its other hosts, which
     /// takes the room's join secret (see room_member.rs).
     pub join: bool,
+    /// The serve token, loaded once by the caller for every transport
+    /// (`api::load_or_create_token`), so the room host and the HTTP server
+    /// never hold different tokens.
+    pub api_token: String,
 }
 
 /// Path of the advisory lock recording which pid is hosting a given room.
@@ -1007,7 +1011,7 @@ pub async fn run_share(mut cfg: ShareConfig) -> Result<()> {
     // the room is already being served correctly by the incumbent, and we take
     // over the moment it dies.
     claim_room_blocking(&room.room).await?;
-    let api_token = api::load_or_create_token().context("serve token")?;
+    let api_token = std::mem::take(&mut cfg.api_token);
 
     let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
     // Outlives connect_once so a peer keeps its serialized task across the
