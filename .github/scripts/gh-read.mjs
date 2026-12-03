@@ -10,27 +10,30 @@ export function transientReadError(message) {
     (status !== "403" || /rate[ -]?limit exceeded|secondary rate[ -]?limit/i.test(message))
   );
 }
-export function readGh(args, { timeoutMs = 15_000 } = {}) {
+export function readGh(args, { timeoutMs = 15_000, run = spawnSync } = {}) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15_000)
     throw new Error("Invalid read deadline");
   for (let attempt = 1; attempt <= 5; attempt++) {
-    const result = spawnSync("gh", args, {
+    const result = run("gh", args, {
       encoding: "utf8",
       timeout: timeoutMs,
       killSignal: "SIGKILL",
       maxBuffer: 16 * 1024 * 1024,
     });
-    if (result.error)
-      throw new Error(
-        result.error.code === "ETIMEDOUT"
-          ? "GitHub read timed out"
-          : "GitHub read could not complete",
-      );
-    if (result.status === 0) return result.stdout;
-    const message = result.stderr || result.stdout || "GitHub read failed";
-    if (!transientReadError(message) || attempt === 5) throw new Error(message);
+    if (result.error?.code === "ENOBUFS") {
+      const error = new Error("GitHub read exceeded the response limit");
+      error.code = "ENOBUFS";
+      throw error;
+    }
+    const timedOut = result.error?.code === "ETIMEDOUT";
+    if (result.error && !timedOut) throw new Error("GitHub read could not complete");
+    if (!result.error && result.status === 0) return result.stdout;
+    const message = timedOut
+      ? "GitHub read timed out"
+      : result.stderr || result.stdout || "GitHub read failed";
+    if ((!timedOut && !transientReadError(message)) || attempt === 5) throw new Error(message);
     console.error(`Transient GitHub read error; retry ${attempt}/5 in 30s`);
-    if (spawnSync("sleep", ["30"]).status !== 0) throw new Error("Read retry delay failed");
+    if (run("sleep", ["30"]).status !== 0) throw new Error("Read retry delay failed");
   }
   throw new Error("GitHub read retry limit reached");
 }

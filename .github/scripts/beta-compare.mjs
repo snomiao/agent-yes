@@ -89,7 +89,13 @@ function guard(repository, source) {
     fail("Repository, source SHA and output file are required");
   const head = readGh(["api", `repos/${repository}/commits/main`, "--jq", ".sha"]).trim();
   if (!shaPattern.test(head)) fail("Invalid pinned main SHA");
-  const raw = readGh(["api", `repos/${repository}/compare/${source}...${head}`, "--include"]);
+  let raw;
+  try {
+    raw = readGh(["api", `repos/${repository}/compare/${source}...${head}`, "--include"]);
+  } catch (error) {
+    if (error.code === "ENOBUFS") return skip("comparison exceeds the response limit", true);
+    throw error;
+  }
   const separator = /\r?\n\r?\n/.exec(raw);
   if (!separator || !/^HTTP\/\S+\s+200(?:\s|$)/.test(raw)) fail("Malformed compare headers");
   const headers = raw.slice(0, separator.index),
@@ -132,14 +138,6 @@ function guard(repository, source) {
     files.length >= 300
   )
     return skip("comparison completeness cannot be established", true);
-  // GitHub compare has no head_commit field. For a complete ahead response,
-  // the final listed commit proves the immutable URL's pinned head.
-  if (
-    commits.length > 0 &&
-    (commits.at(-1).sha !== head ||
-      new Set(commits.map((entry) => entry.sha)).size !== commits.length)
-  )
-    fail("Listed commits do not prove the pinned head");
   if (total === 0) {
     appendFileSync(process.env.GITHUB_OUTPUT, "proceed=true\n");
     return;
@@ -148,6 +146,15 @@ function guard(repository, source) {
     !commits.every((entry) => /^chore\(release\):\s+\S+\s+\[skip ci\]/.test(entry.commit.message))
   )
     return skip("main contains a newer non-release commit");
+  if (total !== 1) return skip("main contains more than one release commit");
+  // GitHub compare has no head_commit field. For a complete ahead response,
+  // the final listed commit proves the immutable URL's pinned head.
+  if (
+    commits.length > 0 &&
+    (commits.at(-1).sha !== head ||
+      new Set(commits.map((entry) => entry.sha)).size !== commits.length)
+  )
+    fail("Listed commits do not prove the pinned head");
   if (
     !files.every((entry) =>
       [entry.filename, entry.previous_filename].every(

@@ -80,7 +80,7 @@ async function control(scenario: Scenario = {}, runCreate = false, readOnly = fa
   const mock = path.join(dir, "mock.cjs");
   await writeFile(
     mock,
-    `const fs=require('node:fs');const file=process.env.GH_MOCK_STATE;const s=JSON.parse(fs.readFileSync(file,'utf8'));const a=process.argv.slice(2);if(a[0]==='sleep'){s.sleeps.push(a[1]);fs.writeFileSync(file,JSON.stringify(s));process.exit(0)}s.calls.push(a);const kind=a[0]!=='api'?'release':a[1].includes('/contents/')?'content':a[1].includes('/compare/')?'compare':'pin';const r=s[kind].shift();fs.writeFileSync(file,JSON.stringify(s));if(!r){process.stderr.write('unexpected fake call');process.exit(9)}if(r.hang){setTimeout(()=>{},60000)}else{process.stdout.write(r.out||'');process.stderr.write(r.err||'');process.exit(r.code||0)}`,
+    `const fs=require('node:fs');const file=process.env.GH_MOCK_STATE;const s=JSON.parse(fs.readFileSync(file,'utf8'));const a=process.argv.slice(2);if(a[0]==='sleep'){s.sleeps.push(a[1]);fs.writeFileSync(file,JSON.stringify(s));process.exit(0)}s.calls.push(a);const kind=a[0]!=='api'?'release':a[1].includes('/contents/')?'content':a[1].includes('/compare/')?'compare':'pin';const r=s[kind].shift();fs.writeFileSync(file,JSON.stringify(s));if(!r){process.stderr.write('unexpected fake call');process.exit(9)}if(r.hang){setTimeout(()=>{},60000)}else{process.stderr.write(r.err||'');process.stdout.write(r.out||'',()=>process.exit(r.code||0))}`,
   );
   for (const command of ["gh", "sleep"])
     await writeFile(
@@ -216,6 +216,58 @@ describe.skipIf(process.platform === "win32")("beta release-only comparison guar
     expect(result.status).toBe(0);
     expect(output).toBe("proceed=false\n");
     expect(state.calls).toHaveLength(2);
+  });
+  it.each(["release-pair", "date-skewed-feature"])(
+    "skips %s without requiring last-head order",
+    async (kind) => {
+      const raw = JSON.parse(
+        comparison(
+          kind === "release-pair"
+            ? [releaseMessage, releaseMessage]
+            : ["Merge newer feature", "feat: newer change"],
+        ).split("\r\n\r\n")[1]!,
+      );
+      raw.commits[0].sha = head;
+      raw.commits[raw.commits.length - 1].sha = "d".repeat(40);
+      const { result, output, state } = await control(
+        {
+          pin: [{ out: head }],
+          compare: [{ out: "HTTP/2.0 200 OK\r\n\r\n" + JSON.stringify(raw) }],
+        },
+        true,
+      );
+      expect(result.status).toBe(0);
+      expect(output).toBe("proceed=false\n");
+      expect(state.calls).toHaveLength(2);
+    },
+  );
+  it("oversized comparison reports UNKNOWN without publishing", async () => {
+    const { result, output, state } = await control(
+      { pin: [{ out: head }], compare: [{ out: "x".repeat(17 * 1024 * 1024) }] },
+      true,
+    );
+    expect(result.status).toBe(0);
+    expect(output).toBe("proceed=false\n");
+    expect(result.stdout).toContain("UNKNOWN:");
+    expect(state.calls).toHaveLength(2);
+  });
+  it.each([false, true])("bounded timeout recovery/exhaustion (exhaust=%s)", (exhaust) => {
+    const script = `import {readGh} from ${JSON.stringify(pathToFileURL(reader).href)};
+      let reads=0,sleeps=0,published=false;
+      const run=(command)=>{if(command==='sleep'){sleeps++;return {status:0}};reads++;return reads===1||${exhaust}?{error:{code:'ETIMEDOUT'}}:{status:0,stdout:'success'}};
+      try{const conclusion=readGh(['run','view','synthetic','--json','conclusion'],{run});if(conclusion==='success')published=true}catch(e){if(e.message!=='GitHub read timed out')throw e}
+      console.log(JSON.stringify({reads,sleeps,published}));`;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      env: {},
+      encoding: "utf8",
+      timeout: 3000,
+    });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(
+      exhaust
+        ? { reads: 5, sleeps: 4, published: false }
+        : { reads: 2, sleeps: 1, published: true },
+    );
   });
   it.each(["behind", "diverged"])("fails unsafe ancestry: %s", async (status) => {
     const { result, output } = await control({
@@ -384,7 +436,7 @@ describe.skipIf(process.platform === "win32")("beta release-only comparison guar
     expect(result.stderr).toContain("GitHub read timed out");
     expect(state.calls).toHaveLength(1);
     expect(output).toBe("");
-  });
+  }, 10000);
   it.each(["", "null", "not-json"])("fails malformed compare data: %j", async (out) => {
     const { result, output } = await control({ compare: [{ out }] });
     expect(result.status).not.toBe(0);
