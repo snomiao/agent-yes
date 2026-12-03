@@ -639,9 +639,46 @@ async fn claim_room_blocking(room: &str) -> Result<()> {
     claim_room_blocking_at(&room_lock_path(room), room, CLAIM_RETRY_INTERVAL).await
 }
 
+/// Err unless the serve token file still holds `loaded`, the token this
+/// process's HTTP server already serves. Read-only: it never mints. Checked
+/// after the claim, which can wait indefinitely behind the room's current
+/// host while the token is rotated: hosting with the old token while the file
+/// holds a new one would answer every client with 401.
+fn ensure_token_unchanged(loaded: &str, path: &std::path::Path) -> Result<()> {
+    let on_disk = std::fs::read_to_string(path)
+        .ok()
+        .map(|token| token.trim().to_owned());
+    if on_disk.as_deref() == Some(loaded) {
+        return Ok(());
+    }
+    bail!(
+        "the serve token in {} changed while waiting to host the room; exiting so that a \
+         restart loads the current token into both the HTTP server and the room host",
+        path.display()
+    )
+}
+
 #[cfg(test)]
 mod claim_tests {
     use super::*;
+
+    #[test]
+    fn a_token_rotated_while_waiting_for_the_room_stops_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".serve-token");
+        std::fs::write(&path, "synthetic-token-a\n").unwrap();
+        ensure_token_unchanged("synthetic-token-a", &path).unwrap();
+        std::fs::write(&path, "synthetic-token-b").unwrap();
+        let error = ensure_token_unchanged("synthetic-token-a", &path).unwrap_err();
+        assert!(
+            error.to_string().contains("changed while waiting"),
+            "{error}"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert!(ensure_token_unchanged("synthetic-token-a", &path).is_err());
+        // Read-only: a missing file is not minted.
+        assert!(!path.exists());
+    }
 
     fn held_pid(p: &std::path::Path) -> i32 {
         LockHolder::parse(&std::fs::read_to_string(p).unwrap())
@@ -1012,6 +1049,7 @@ pub async fn run_share(mut cfg: ShareConfig) -> Result<()> {
     // over the moment it dies.
     claim_room_blocking(&room.room).await?;
     let api_token = std::mem::take(&mut cfg.api_token);
+    ensure_token_unchanged(&api_token, &api::token_path())?;
 
     let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
     // Outlives connect_once so a peer keeps its serialized task across the

@@ -199,15 +199,17 @@ fn write_temporary(
     Ok(Some(temporary))
 }
 
-/// The fallback where `link` fails (no hard links on FAT/exFAT and many SMB
-/// and FUSE mounts): create the final name exclusively and write the token
-/// into it. Like `link` it is create-if-absent, so mixed link and fallback
-/// publishers converge on whichever created the file first.
+/// The fallback for ANY `link` error other than AlreadyExists: mainly no hard
+/// links (FAT/exFAT, many SMB and FUSE mounts), but also EIO, EDQUOT or a
+/// Windows sharing violation from an antivirus scan. Create the final name
+/// exclusively and write the token into it. Like `link` it is
+/// create-if-absent, so mixed link and fallback publishers converge on
+/// whichever created the file first.
 ///
-/// Known, accepted limit: during the write of this short credential, a reader on
-/// such a filesystem could see a partial token (an empty file is waited for).
-/// That is only on filesystems without hard links, and it is no worse than
-/// before atomic publication. Once the token is visible it may have been
+/// Known, accepted limit: during the write of this short credential, a reader
+/// could see a partial token (an empty file is waited for). That can happen
+/// whenever this fallback runs, and is no worse than before atomic publication.
+/// Once the token is visible it may have been
 /// read, so a failed sync keeps it (durability, not correctness); only a
 /// failed write removes the file, which would otherwise hold a broken token.
 fn create_final(path: &Path, token: &str, ops: &Ops) -> io::Result<bool> {
@@ -273,7 +275,7 @@ pub fn load_or_create(path: &Path) -> io::Result<String> {
 
 /// Reuse the existing publication policy for another private credential format.
 /// Hard links publish complete contents; the exclusive-create fallback retains
-/// the documented partial-read window on filesystems without hard links.
+/// its documented partial-read window whenever linking fails.
 pub fn load_or_create_generated(path: &Path, generate: impl Fn() -> String) -> io::Result<String> {
     let ops = Ops {
         generate: &generate,
@@ -291,30 +293,32 @@ fn load_or_create_with(path: &Path, wait: Duration, ops: &Ops) -> io::Result<Str
     // missing yet cannot be created (a dangling symlink) must not spin.
     let deadline = Instant::now() + wait;
     loop {
-        match read_trimmed(path)? {
-            Some(token) if !token.is_empty() => return Ok(token),
-            Some(_) => {} // exists but empty: its writer has not written yet
-            None => {
-                if let Some(token) = publish(parent, path, ops)? {
-                    return Ok(token);
-                }
-                // A rival published first.
-                if let Some(token) = read_trimmed(path)?.filter(|t| !t.is_empty()) {
-                    return Ok(token);
-                }
+        let mut on_disk = read_trimmed(path)?;
+        if on_disk.is_none() {
+            if let Some(token) = publish(parent, path, ops)? {
+                return Ok(token);
             }
+            on_disk = read_trimmed(path)?; // a rival published first
         }
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "Serve token file {} is empty; delete it and restart `ay serve`",
-                    path.display()
-                ),
-            ));
+        // Empty: its writer has not written yet. Missing again: a path that
+        // cannot be created, such as a dangling symlink.
+        match on_disk {
+            Some(token) if !token.is_empty() => return Ok(token),
+            _ if Instant::now() < deadline => std::thread::sleep(POLL),
+            Some(_) => return Err(unusable(path, "is empty")),
+            None => return Err(unusable(path, "reads as missing but cannot be created")),
         }
-        std::thread::sleep(POLL);
     }
+}
+
+fn unusable(path: &Path, why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "Serve token file {} {why}; delete it and restart `ay serve`",
+            path.display()
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -346,17 +350,24 @@ mod tests {
         names
     }
 
-    /// A pid that certainly belonged to a process that has exited.
-    fn dead_pid() -> u32 {
+    /// A child that has exited and been waited on. Keep it until its pid has
+    /// been checked: on Windows its open handle stops the pid from being
+    /// reused meanwhile.
+    struct Exited(Child);
+    impl Exited {
+        fn id(&self) -> u32 {
+            self.0.id()
+        }
+    }
+    fn exited_child() -> Exited {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .arg("--list")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let pid = child.id();
         child.wait().unwrap();
-        pid
+        Exited(child)
     }
 
     fn set_age(path: &Path, age: Duration) {
@@ -587,7 +598,8 @@ mod tests {
     fn sweeps_only_old_temporaries_of_dead_publishers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".serve-token");
-        let (dead, live) = (dead_pid(), std::process::id());
+        let exited = exited_child();
+        let (dead, live) = (exited.id(), std::process::id());
         let old_dead = format!(".serve-token.{dead}.aaaa.tmp");
         let old_live = format!(".serve-token.{live}.bbbb.tmp"); // a paused publisher
         let new_dead = format!(".serve-token.{dead}.cccc.tmp");
@@ -609,7 +621,8 @@ mod tests {
     fn keeps_temporaries_of_a_publisher_it_cannot_inspect() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".serve-token");
-        let old = format!(".serve-token.{}.aaaa.tmp", dead_pid());
+        let exited = exited_child();
+        let old = format!(".serve-token.{}.aaaa.tmp", exited.id());
         fs::write(dir.path().join(&old), "synthetic").unwrap();
         set_age(&dir.path().join(&old), Duration::from_secs(120));
         // What an access-denied probe (Windows OpenProcess) yields.
@@ -626,7 +639,8 @@ mod tests {
     fn only_a_confirmed_exit_counts_as_dead() {
         // Real probes on this OS.
         assert_eq!(probe_pid(std::process::id()), PidState::Alive);
-        assert_eq!(probe_pid(dead_pid()), PidState::Gone);
+        let exited = exited_child();
+        assert_eq!(probe_pid(exited.id()), PidState::Gone);
         assert_eq!(probe_pid(0), PidState::Unknown);
         // The Windows mapping, checked on every OS.
         const ERROR_ACCESS_DENIED: u32 = 5;
@@ -653,6 +667,15 @@ mod tests {
         let started = Instant::now();
         let error = load_or_create_with(&path, SHORT_WAIT, &REAL).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let message = error.to_string();
+        assert!(
+            message.contains("reads as missing but cannot be created"),
+            "{message}"
+        );
+        assert!(
+            message.contains("delete it and restart `ay serve`"),
+            "{message}"
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(leftovers(dir.path())
             .iter()

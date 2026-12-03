@@ -102,7 +102,7 @@ pub fn join_secret(room: &str) -> Option<String> {
 /// The room's join secret, minted and saved when there is none yet. The room
 /// starts requiring it the next time this host says hello. Concurrent publishers
 /// reuse the stored credential instead of overwriting it. Publication uses the
-/// serve-token policy, including its partial-read limit without hard links.
+/// serve-token policy, including its partial-read limit when linking fails.
 pub fn join_secret_or_mint(room: &str) -> Result<String> {
     if let Some(j) = join_secret(room) {
         return Ok(j);
