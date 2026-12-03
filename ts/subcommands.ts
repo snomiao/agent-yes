@@ -28,6 +28,7 @@ import {
 import { execFileSync, spawn as spawnChild } from "node:child_process";
 import { appendFile, mkdir, open, readFile, rm, stat, writeFile } from "fs/promises";
 import ms from "ms";
+import { getInstalledPackage } from "./versionChecker.ts";
 import { homedir } from "os";
 import path from "path";
 import {
@@ -740,6 +741,7 @@ const SUBCOMMANDS = new Set([
 // Kept one name per line so both runtimes' copies stay easy to keep in sync.
 const MANAGER_SUBCOMMANDS = new Set([
   // manage this host
+  "fleet",
   "setup",
   "ws",
   "schedules",
@@ -904,8 +906,12 @@ export function envelopeAttribution(via: SenderVia): string {
   }
 }
 
-export async function envelopeCostFor(body: string, raw: boolean): Promise<number> {
-  if (raw || isSlashCommand(body)) return 0;
+export async function envelopeCostFor(
+  body: string,
+  raw: boolean,
+  remote?: ResolvedRemote,
+): Promise<number> {
+  if (raw || isSlashCommand(body) || (remote && body === "-")) return 0;
   const sender = await senderContext();
   if (!sender.agent) return 0;
   const nonce = "00000000"; // 4 random bytes as hex — fixed width, so any value sizes alike
@@ -917,6 +923,7 @@ export async function envelopeCostFor(body: string, raw: boolean): Promise<numbe
     identity,
     replyTarget,
     via: sender.via,
+    remote: remote && (await remoteEnvelopeRoute(remote)),
   });
   return prefix.length + suffix.length;
 }
@@ -1135,6 +1142,18 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await (await import("./cmdKill.ts")).cmdKill(rest);
       case "note":
         return await cmdNote(rest);
+      case "fleet": {
+        const { runFleet } = await import("./fleet.ts");
+        return await runFleet(rest, {
+          remotePost,
+          envelopeCost: (msg, remote) =>
+            envelopeCostFor(msg, !remote && process.env.AGENT_YES_SEND_RAW === "1", remote),
+          remoteSend: (remote, msg) => runRemoteSend(remote, msg, "enter", false, true),
+          gracefulExit: async (cli) =>
+            GRACEFUL_EXIT_COMMANDS[cli] ?? (await cliDefaults())[cli]?.exitCommands?.[0],
+          maxBody: SEND_BODY_MAX_CHARS,
+        });
+      }
       case "ask":
       case "answer": {
         // `ay ask` needs `ay send`'s delivery path and this file's agent
@@ -1367,7 +1386,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
     : ``;
   // `ws` is manager-only for the same reason as `setup`.
   const wsLines = managerCommands
-    ? `  ay ws ls [--status]                 list <owner>/<repo>/tree/<branch> workspaces\n` +
+    ? `  ay fleet <command>                 manage a YAML fleet (ay fleet help for commands)\n` +
+      `  ay ws ls [--status]                 list <owner>/<repo>/tree/<branch> workspaces\n` +
       `  ay ws new <owner>/<repo>[@branch]   clone/refresh a workspace (ay ws help for more)\n` +
       `  ay cron "<cron>" <target> <msg>     recurring reminder sent to an agent (ay cron help)\n` +
       `  ay schedules ls|daemon              all schedules on this machine + the scheduler daemon\n`
@@ -1398,6 +1418,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `Management:\n` +
       `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
       `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
+      `  ay ls --hosts [--json]              list machines instead: local, each remote, each room\n` +
+      `                                        member — online/offline, agents, version, OS\n` +
       `  ay ps [keyword]                     per-agent CPU/RSS, rolled up over each\n` +
       `                                        agent's whole process tree, + box vitals\n` +
       `  ay tail [-f] [-n N] <keyword>       last N lines (96), -f to follow\n` +
@@ -2139,11 +2161,16 @@ async function runRemoteRead(
   return 0;
 }
 
+async function remoteEnvelopeRoute(remote: ResolvedRemote) {
+  return { senderHost: localHost(), room: await hostedRoomMember(remote.room) };
+}
+
 async function runRemoteSend(
   remote: ResolvedRemote,
   msg: string,
   code: string,
   raw = false,
+  fleetDelivery = false,
 ): Promise<number> {
   const keyword = remote.keyword ?? "";
   if (!keyword) {
@@ -2183,13 +2210,25 @@ async function runRemoteSend(
       replyTarget: sender.agent.agent_id || sender.agent.pid,
       via: sender.via,
       // The receiver needs a route back to OUR host, not our label for theirs.
-      remote: { senderHost: localHost(), room: await hostedRoomMember(remote.room) },
+      remote: await remoteEnvelopeRoute(remote),
     });
     wire = prefix + msg + suffix;
   }
-  const res = await remotePost(remote, "/api/send", { keyword, msg: wire, code, from });
+  if (fleetDelivery) {
+    const error = sendPayloadCapError(msg.length, wire.length - msg.length);
+    if (error) throw new Error(error);
+  }
+  const res = await remotePost(remote, "/api/send", {
+    keyword,
+    msg: wire,
+    code,
+    from,
+    ...(fleetDelivery ? { force: true } : {}),
+  });
   if (!res.ok) {
-    process.stderr.write(`remote error ${res.status}: ${await res.text()}\n`);
+    const detail = (await res.text()).trim();
+    if (fleetDelivery) throw new Error(`/api/send returned HTTP ${res.status}: ${detail}`);
+    process.stderr.write(`remote error ${res.status}: ${detail}\n`);
     return 1;
   }
   const data = (await res.json()) as {
@@ -2198,7 +2237,8 @@ async function runRemoteSend(
     cwd?: string;
     agentId?: string;
   };
-  process.stdout.write(`sent to remote pid ${data.pid} (${remote.label}  ${keyword})\n`);
+  if (!fleetDelivery)
+    process.stdout.write(`sent to remote pid ${data.pid} (${remote.label}  ${keyword})\n`);
   // Record the sender's half of the exchange locally (the recipient's inbox is
   // recorded on the remote host by its /api/send handler). Only real bodies.
   if (msg && msg !== "-") {
@@ -2836,6 +2876,54 @@ async function runAllRemotesLs(opts: {
   return failed ? 1 : 0;
 }
 
+/**
+ * `ay ls --hosts [alias|local]`: one row per machine (ts/lsHosts.ts), probed
+ * live, each remote within its budget.
+ */
+async function runLsHosts(opts: {
+  only: string | undefined;
+  json: boolean;
+  timeoutMs: number;
+  graceMs: number;
+}): Promise<number> {
+  const { collectHostRows, formatHostsJson, formatHostsTable } = await import("./lsHosts.ts");
+  const remotes = await readRemotes();
+  if (opts.only !== undefined && opts.only !== "local" && !remotes.has(opts.only)) {
+    process.stderr.write(
+      `ay ls --hosts: no saved remote "${opts.only}" ` +
+        `(saved: ${[...remotes.keys()].join(", ") || "none"}; or \`local\`)\n`,
+    );
+    return 2;
+  }
+  const rows = await collectHostRows(
+    { only: opts.only, timeoutMs: opts.timeoutMs, graceMs: opts.graceMs },
+    {
+      readRemotes: async () => remotes,
+      localAgents: async () =>
+        (
+          await listRecords(undefined, {
+            all: false,
+            active: false,
+            json: false,
+            latest: false,
+            cwdScope: null,
+          })
+        ).length,
+      localVersion: getInstalledPackage().version,
+      probeRoom: async (link, o) => (await import("./webrtcRemote.ts")).probeWebrtcRoom(link, o),
+    },
+  );
+  if (opts.json) await writeStdoutFlushed(formatHostsJson(rows));
+  else
+    process.stdout.write(
+      formatHostsTable(
+        rows,
+        process.stdout.isTTY ? ((process.stdout as any).columns ?? 120) : null,
+      ),
+    );
+  return 0;
+}
+
 // ---------------------------------------------------------------------------
 // ay ls
 // ---------------------------------------------------------------------------
@@ -3256,12 +3344,30 @@ async function cmdLs(rest: string[]): Promise<number> {
     .option("timeout", {
       type: "number",
       default: 30,
-      description: "Seconds to wait per remote with --waitFor",
+      description:
+        "Seconds to wait per remote with --waitFor (with --hosts: for a remote's first answer)",
+    })
+    .option("hosts", {
+      type: "boolean",
+      default: false,
+      description:
+        "List the machines instead of their agents: local, each saved remote, and each member " +
+        "of a WebRTC room (<alias>:<member>), with online/offline, agent count, version and OS. " +
+        "Probes live; a positional alias (or `local`) narrows it to that one",
+    })
+    .option("grace", {
+      type: "number",
+      default: 3,
+      description:
+        "With --hosts: once one member of a room has answered, seconds the others get " +
+        "before they are reported as no answer (offline or asleep)",
     })
     .option("help", { alias: "h", type: "boolean", default: false, description: "Show this help" })
     .example("ay ls", "local live + remotes from their last snapshot (refreshed in the background)")
     .example("ay ls --waitFor=all", "block until every machine answered (or timed out)")
     .example("ay ls --json --all-remotes", "{local, remotes:{alias:{fetchedAt, stale, records…}}}")
+    .example("ay ls --hosts", "every machine this one can see, and whether each is online")
+    .example("ay ls --hosts --json", "the same as a flat JSON array of host rows")
     .example("ay ls --local", "only this machine's agents")
     .example("ay ls --all", "include exited agents")
     .example("ay ls --json", "machine-readable output")
@@ -3278,11 +3384,21 @@ async function cmdLs(rest: string[]): Promise<number> {
     return 0;
   }
 
+  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
+  // `--hosts` lists machines, not agents. Decided before anything below dials
+  // a remote (a keyword naming one, the fleet view), so plain `ay ls` is untouched.
+  if (argv.hosts)
+    return runLsHosts({
+      only: keyword,
+      json: argv.json,
+      timeoutMs: Math.max(1, Number(argv.timeout) || 30) * 1000,
+      graceMs: Math.max(0, Number.isFinite(argv.grace) ? Number(argv.grace) : 3) * 1000,
+    });
+
   // one-shot `ay ls` only: reuse renders of logs that did not change since the last run (not --watch, which
   // polls changing logs for as long as it runs and would keep every version)
   if (!argv.watch) enableRenderDiskCache();
 
-  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   // A keyword naming a specific remote (alias or token@host:port) → just that
   // remote, regardless of the local/all-remotes default below.
   if (keyword) {
@@ -4896,6 +5012,21 @@ function isTaskCounts(v: unknown): v is TaskCounts {
 // Shared CLI defaults (ready/working/needsInput patterns), loaded once per
 // process from default.config.yaml. Type-only import of AgentCliConfig keeps the
 // heavy ts/index.ts module out of the `ay ls`/`ay status` startup path.
+/** Interactive shells agent-yes can host (`ay bash …`) — not AI agents. */
+const NON_AGENT_CLIS = new Set(["bash", "sh", "zsh", "fish", "cmd", "powershell", "pwsh"]);
+
+/**
+ * Whether `ay send` may type a prompt into a target running `cli`. Shells are
+ * never agents; any other CLI must be a known agent from the shared defaults.
+ * An empty map (defaults failed to load — already warned on stderr) falls back
+ * to the shell check alone rather than refusing every send.
+ */
+export function isAgentSendTarget(cli: string, known: Record<string, unknown>): boolean {
+  if (NON_AGENT_CLIS.has(cli)) return false;
+  if (Object.keys(known).length === 0) return true;
+  return Object.hasOwn(known, cli);
+}
+
 let _cliDefaults: Promise<Record<string, AgentCliConfig>> | null = null;
 export function cliDefaults(): Promise<Record<string, AgentCliConfig>> {
   return (_cliDefaults ??= loadSharedCliDefaults().catch((err) => {
@@ -6223,6 +6354,12 @@ async function cmdSend(rest: string[]): Promise<number> {
       description:
         "Fire-and-forget: skip the paste-settle wait and submit confirmation, don't retry a swallowed Enter (also: AGENT_YES_SEND_NO_WAIT=1)",
     })
+    .option("raw-keys", {
+      type: "boolean",
+      default: false,
+      description:
+        "Allow sending to a target that is not an AI agent (a bare shell such as bash/cmd/powershell, or an unknown CLI): the text is typed into it as keystrokes",
+    })
     .option("raw", {
       type: "boolean",
       default: false,
@@ -6299,10 +6436,22 @@ async function cmdSend(rest: string[]): Promise<number> {
   // unintended session in another tree (resolveOne returns a lone fuzzy match
   // with no prompt). Echo exactly where it resolved to stderr BEFORE injecting,
   // so the sender can catch a wrong target instead of only finding out when the
-  // reply never comes. Numeric identity sends stay quiet.
-  if (!/^\d+$/.test(keyword)) {
-    process.stderr.write(
-      `ay send → pid ${record.pid} ${record.cli} @ ${shortenPath(record.cwd)}\n`,
+  // reply never comes.
+  //
+  // Always printed now, numeric pids included: a pid is an exact identity but
+  // says nothing about WHAT it is, and the CLI is the one fact that tells a
+  // sender it is about to type into a shell or a TUI rather than an agent.
+  process.stderr.write(`ay send → pid ${record.pid} ${record.cli} @ ${shortenPath(record.cwd)}\n`);
+
+  // Non-agent guard: `ay send` TYPES the body into the target. An agent reads
+  // that as a prompt; a bare shell or any other TUI running under agent-yes
+  // reads it as keystrokes — each letter can be a hotkey (a menu toggle, a
+  // confirm, a live/dry-run switch). Refuse unless the caller says so.
+  if (!argv["raw-keys"] && !isAgentSendTarget(record.cli, await cliDefaults())) {
+    throw new Error(
+      `ay send: refusing — pid ${record.pid} runs ${record.cli}, which is not an AI agent, so the message ` +
+        `would be typed into it as raw keystrokes (each letter can trigger a hotkey). ` +
+        `If you really mean to type into it, pass --raw-keys.`,
     );
   }
 

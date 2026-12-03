@@ -163,6 +163,20 @@ jobs:
         working-directory: rs
         run: cargo build --release --target ${{ matrix.target }}
 
+      # Agents spawned through the serve daemon must outlive it on Windows: they
+      # leave the daemon's Job Objects and its parent-pid tree via
+      # `ay-spawn-hidden --detach`. Nothing else runs these Windows-only tests:
+      # matrix-test builds no Rust on Windows. Reuses the release build above.
+      # PRs only: a release build shouldn't hinge on a process-timing test.
+      - name: Test detached agent spawns (Windows)
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        working-directory: rs
+        shell: bash
+        run: |
+          cargo test --release --target ${{ matrix.target }} --test spawn_hidden_detach
+          cargo test --release --target ${{ matrix.target }} --bin ay-spawn-hidden
+          cargo test --release --target ${{ matrix.target }} --bin ayrs spawn_detached
+
       - name: Prepare artifact
         shell: bash
         run: |

@@ -1,6 +1,6 @@
 [package]
 name = "agent-yes"
-version = "1.308.4"
+version = "1.311.1"
 edition = "2021"
 description = "Automated interaction wrapper for AI coding assistants"
 authors = ["snomiao"]
@@ -26,6 +26,7 @@ name = "ay-spawn-hidden"
 path = "src/bin/ay-spawn-hidden.rs"
 
 [dependencies]
+form_urlencoded = "1"
 # Async runtime
 tokio = { version = "1", features = ["full", "signal"] }
 futures = "0.3"
@@ -127,6 +128,11 @@ windows-sys = { version = "0.59", features = [
   # serve::host_stats: GlobalMemoryStatusEx/MEMORYSTATUSEX (host memory) and
   # GetTickCount64 (host uptime) for GET /api/host.
   "Win32_System_SystemInformation",
+  # Parent pids (ToolHelp snapshots) in the Windows tests of detached agent
+  # spawns. A normal feature rather than a dev-dependency one, so `cargo test
+  # --release` reuses the release build instead of rebuilding the dependency
+  # graph with a different windows-sys feature set.
+  "Win32_System_Diagnostics_ToolHelp",
 ] }
 
 [features]
@@ -134,6 +140,7 @@ default = []
 swarm = ["libp2p", "urlencoding"]
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 assert_cmd = "2"
 predicates = "3"

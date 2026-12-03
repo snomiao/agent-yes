@@ -6,6 +6,9 @@ import {
   reduceSignal,
   socketError,
   timeoutError,
+  memberFailure,
+  NO_ANSWER,
+  waitForMembers,
   type SignalState,
 } from "./webrtcSignal.ts";
 
@@ -116,5 +119,129 @@ describe("describeConnectFailure", () => {
     expect(
       await describeConnectFailure(new ConnectError("ice-timeout", "c"), host, sandbox),
     ).toContain("not a sandbox");
+  });
+});
+
+// `ay ls --hosts`: one sleeping member must not hold the whole listing.
+describe("waitForMembers", () => {
+  // Timers that fire only when the test says so, so no case depends on real time.
+  const clock = () => {
+    const pending: { ms: number; fire: () => void }[] = [];
+    const after = <T>(ms: number, v: T) =>
+      new Promise<T>((res) => pending.push({ ms, fire: () => res(v) }));
+    const fire = async (ms: number) => {
+      for (const t of pending.filter((p) => p.ms === ms)) t.fire();
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    return { after, fire, pending };
+  };
+  const never = new Promise<never>(() => {});
+
+  it("returns as soon as every member has settled", async () => {
+    const c = clock();
+    const out = waitForMembers({
+      settled: Promise.resolve([]),
+      first: never,
+      timeoutMs: 30_000,
+      graceMs: 3000,
+      after: c.after,
+    });
+    expect(await out).toBe("settled");
+  });
+
+  it("a room that settles by failing is settled too", async () => {
+    const c = clock();
+    const failed = Promise.reject(new Error("no host"));
+    expect(
+      await waitForMembers({
+        settled: failed,
+        first: never,
+        timeoutMs: 1,
+        graceMs: 1,
+        after: c.after,
+      }),
+    ).toBe("settled");
+  });
+
+  it("without any answer, waits out the timeout and no longer", async () => {
+    const c = clock();
+    const out = waitForMembers({
+      settled: never,
+      first: never,
+      timeoutMs: 30_000,
+      graceMs: 3000,
+      after: c.after,
+    });
+    await c.fire(30_000);
+    expect(await out).toBe("deadline");
+  });
+
+  it("after the first answer, the rest get only the grace", async () => {
+    const c = clock();
+    let answer!: () => void;
+    const first = new Promise<void>((r) => (answer = r));
+    const out = waitForMembers({
+      settled: never,
+      first,
+      timeoutMs: 30_000,
+      graceMs: 3000,
+      after: c.after,
+    });
+    answer();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(c.pending.map((p) => p.ms).sort()).toEqual([30_000, 3000].sort());
+    await c.fire(3000);
+    expect(await out).toBe("grace");
+  });
+
+  it("a room that settles inside the grace is settled, not grace", async () => {
+    const c = clock();
+    let done!: () => void;
+    const settled = new Promise<void>((r) => (done = r));
+    const out = waitForMembers({
+      settled,
+      first: Promise.resolve(),
+      timeoutMs: 30_000,
+      graceMs: 3000,
+      after: c.after,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    done();
+    expect(await out).toBe("settled");
+  });
+});
+
+describe("memberFailure", () => {
+  const base = {
+    dialed: true,
+    pending: true,
+    outcome: "grace" as const,
+    connError: null,
+    roomError: null,
+    waitedMs: 25_000,
+  };
+
+  it("this machine's own member, never dialed, has no failure", () => {
+    expect(memberFailure({ ...base, dialed: false })).toBeNull();
+  });
+
+  it("a member still silent when the grace ran out is no answer", () => {
+    expect(memberFailure(base)).toBe(NO_ANSWER);
+    expect(NO_ANSWER).toBe("no answer (offline or asleep)");
+  });
+
+  it("otherwise its own failure, then the room's, first line only", () => {
+    const conn = new Error("no WebRTC data channel came up within 25s\nmore");
+    const room = new Error("signaling closed");
+    expect(memberFailure({ ...base, pending: false, connError: conn, roomError: room })).toBe(
+      "no WebRTC data channel came up within 25s",
+    );
+    expect(memberFailure({ ...base, outcome: "settled", roomError: room })).toBe(
+      "signaling closed",
+    );
+  });
+
+  it("and at the deadline with nothing to say, the deadline", () => {
+    expect(memberFailure({ ...base, outcome: "deadline" })).toBe("no answer within 25s");
   });
 });

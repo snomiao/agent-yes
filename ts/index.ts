@@ -1,5 +1,7 @@
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
 import { randomBytes } from "node:crypto";
+import { QueuedImmediate } from "./queuedImmediate.ts";
+import { SubagentApproval } from "./subagentApproval.ts";
 import { execaCommandSync, parseCommandString } from "execa";
 import { fromWritable } from "from-node-stream";
 import { mkdir, open, readFile, stat, unlink, writeFile } from "fs/promises";
@@ -16,6 +18,7 @@ import {
 } from "./resume/codexSessionManager.ts";
 import pty, { ptyPackage } from "./pty.ts";
 import { removeControlCharacters } from "./removeControlCharacters.ts";
+import { isTerminalQueryOnly } from "./terminalReply.ts";
 import { stripClaudeSessionPin } from "./sessionEnv.ts";
 import { acquireLock, releaseLock, shouldUseLock } from "./runningLock.ts";
 import { logger } from "./logger.ts";
@@ -953,6 +956,20 @@ export default async function agentYes({
 
   // Heartbeat for auto-response on rendered terminal output
   // This catches patterns that appear via CSI positioning instead of newlines
+  const queuedImmediate = new QueuedImmediate();
+  const subagentApproval = new SubagentApproval();
+  const sendQueuedImmediately = (screen: string) => {
+    const blocked = conf.needsInput?.some((rx: RegExp) => rx.test(screen)) ?? false;
+    const enabled = cli === "agy" && ctx.autoYesEnabled;
+    const approval = subagentApproval.next(screen, enabled, blocked);
+    const queued = queuedImmediate.next(screen, enabled, blocked || subagentApproval.visible);
+    const shortcut = approval ?? queued;
+    if (!shortcut) return;
+    // Raw shortcut only: sendMessage would append an unrelated Enter.
+    ctx.nextStdout.unready();
+    shell.write(shortcut);
+    ctx.idleWaiter.ping();
+  };
   let lastHeartbeatRendered = "";
   // Auto-retry backoff state (mirrors rs/src/context.rs). `streak` doubles the
   // backoff each consecutive failed retry; `startedAt` anchors the 8h give-up
@@ -969,6 +986,10 @@ export default async function agentYes({
   const heartbeatInterval = setInterval(async () => {
     try {
       const rendered = removeControlCharacters(xtermProxy.tail(12));
+      // EOL CLIs can have an empty heartbeat render; only real screens can
+      // clear the queued-hint suppression maintained by the stdout path.
+      const queueScreen = removeControlCharacters(xtermProxy.tail(24));
+      if (queueScreen.trim()) sendQueuedImmediately(queueScreen);
 
       // Auto-retry backoff timer — fires the scheduled "retry" using the latest
       // rendered screen captured by the stdout pipeline (consoleResponder). Runs
@@ -1358,6 +1379,11 @@ export default async function agentYes({
             .catch(() => 0);
           return f
             .forEach(async (chars) => {
+              // A chunk of pure terminal queries (an idle Claude polls ESC[?6n
+              // ~5x/s) draws nothing, and the xterm proxy still answers it, but
+              // appending it bumps the log mtime that serve and `ay ls` read as
+              // "last active". See isTerminalQueryOnly.
+              if (isTerminalQueryOnly(chars)) return;
               // Detect alt-screen enter (DECSET 1049/1047/47) so we know whether
               // the rendered log can safely stand in for this raw log on exit.
               if (!usedAltScreen && /\[\?(?:1049|1047|47)h/.test(chars)) {
@@ -1387,6 +1413,7 @@ export default async function agentYes({
           .forEach(async (line, lineIndex) => {
             // ============ respond on rendered screen
             const rendered = xtermProxy.tail(24);
+            sendQueuedImmediately(rendered);
             // Skip processing if output hasn't changed
             if (rendered === lastRendered) return;
             lastRendered = rendered;

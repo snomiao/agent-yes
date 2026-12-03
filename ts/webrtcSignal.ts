@@ -197,3 +197,62 @@ export function mergeMemberLs(parts: { member: RoomMember; rows: unknown }[]): a
         if (r && typeof r === "object") out.push({ ...r, member: member.name || member.peer });
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// `ay ls --hosts`: how long to wait for a room's members
+// ---------------------------------------------------------------------------
+
+/** Why a room probe stopped waiting (see waitForMembers). */
+export type WaitOutcome = "settled" | "deadline" | "grace";
+
+/**
+ * Wait for a room's members the way `ay ls --hosts` does: until every member
+ * has connected or failed (`settled`), but at most `timeoutMs` for the FIRST
+ * one to answer (`first`), and then only `graceMs` more for the rest. The
+ * signaling roster can list a sleeping macOS host as present (the OS keeps its
+ * TCP connection alive through sleep); its ICE would take the full connect
+ * timeout to fail, so without the grace one sleeper held every listing.
+ * `after(ms, v)` is a timer that resolves to `v` (injected for tests).
+ */
+export async function waitForMembers(o: {
+  settled: Promise<unknown>;
+  first: Promise<unknown>;
+  timeoutMs: number;
+  graceMs: number;
+  after: <T>(ms: number, v: T) => Promise<T>;
+}): Promise<WaitOutcome> {
+  const settled = o.settled.then(
+    () => "settled" as const,
+    () => "settled" as const,
+  );
+  const deadline = o.after(o.timeoutMs, "deadline" as const);
+  const first = o.first.then(() => "first" as const);
+  const why = await Promise.race([settled, first, deadline]);
+  if (why !== "first") return why;
+  return Promise.race([settled, o.after(o.graceMs, "grace" as const), deadline]);
+}
+
+/** A member that had not answered when the grace after the first answer ran out. */
+export const NO_ANSWER = "no answer (offline or asleep)";
+
+/**
+ * Why a room member is not connected, for its `ay ls --hosts` row: null for
+ * this machine's own member (never dialed), NO_ANSWER for one still silent
+ * when the grace ran out, else its own failure, the room's, or the deadline.
+ */
+export function memberFailure(o: {
+  dialed: boolean;
+  /** No connection attempt has finished (none started, or still pending). */
+  pending: boolean;
+  outcome: WaitOutcome;
+  connError: Error | null;
+  roomError: Error | null;
+  /** How long the probe actually waited. */
+  waitedMs: number;
+}): string | null {
+  if (!o.dialed) return null;
+  if (o.pending && o.outcome === "grace") return NO_ANSWER;
+  const e = o.connError ?? o.roomError;
+  if (e) return e.message.split("\n")[0]!;
+  return `no answer within ${Math.round(o.waitedMs / 1000)}s`;
+}

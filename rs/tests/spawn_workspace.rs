@@ -27,7 +27,11 @@ fn spawn_uses_host_workspace_when_cwd_is_blank() {
     let bin = tmp.path().join("ayrs");
     std::fs::copy(env!("CARGO_BIN_EXE_ayrs"), &bin).unwrap();
     let stub = tmp.path().join("agent-yes");
-    std::fs::write(&stub, "#!/bin/sh\npwd -P > .spawn-cwd\n").unwrap();
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > .spawn-args\npwd -P > .spawn-cwd\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut daemon = Daemon(
         Command::new(&bin)
@@ -66,6 +70,7 @@ fn spawn_uses_host_workspace_when_cwd_is_blank() {
         let response = post(body);
         assert_eq!(response["cwd"], expected.to_string_lossy().as_ref());
         assert_eq!(response["ok"], true);
+        assert_eq!(response["agentId"].as_str().unwrap().len(), 12);
         let physical_cwd = expected.canonicalize().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while std::fs::read_to_string(&record).unwrap_or_default().trim()
@@ -97,5 +102,12 @@ fn spawn_uses_host_workspace_when_cwd_is_blank() {
     }
     check(json!({"cli": "bash"}), &workspace);
     let explicit = home.join("explicit");
-    check(json!({"cli": "bash", "cwd": explicit}), &explicit);
+    check(
+        json!({"cli": "claude", "cwd": explicit, "model": "vendor/model:v1", "advisor": "model@v2", "effort": "high", "prompt": "Review."}),
+        &explicit,
+    );
+    assert_eq!(
+        std::fs::read_to_string(explicit.join(".spawn-args")).unwrap(),
+        "claude\n--model\nvendor/model:v1\n--advisor\nmodel@v2\n--effort\nhigh\n--\nReview.\n"
+    );
 }
