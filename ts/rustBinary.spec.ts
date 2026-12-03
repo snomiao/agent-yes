@@ -4,6 +4,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -11,11 +13,21 @@ import {
 import os from "node:os";
 import path from "node:path";
 import {
+  _setPlatformPackageFromForTesting,
+  _setRunFromCopyForTesting,
+  cachedCopy,
   chmodExtractedBinaries,
   devBuildInfo,
   ensureExecutable,
+  findInPlatformPackage,
+  findRustBinary,
   gcOldBinaryDirs,
+  getBinaryName,
+  getBinDir,
+  getPlatformPackageBinDir,
   hasValidMacSignature,
+  NATIVE_RUNNER,
+  platformKey,
 } from "./rustBinary.ts";
 import { _setInstalledPackageForTesting } from "./versionChecker.ts";
 
@@ -184,5 +196,188 @@ describe("ensureExecutable", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// A release can ship this version's binaries as npm platform packages
+// (agent-yes@<version>-<platform>, installed as the optional dependency
+// agent-yes-<platform>). The launcher must take them from there before it
+// considers the download cache, and only when the version matches exactly.
+describe("npm platform package", () => {
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const key = platformKey();
+  const pkgName = `agent-yes-${key}`;
+  const devBuildPresent = ["release", "debug"].some((p) =>
+    existsSync(path.resolve(import.meta.dirname, `../rs/target/${p}/agent-yes${ext}`)),
+  );
+  // getBinDir() is the checkout's own bin/ when that exists (it holds real
+  // downloaded binaries there); the test below writes a stand-in into
+  // getBinDir(), so it only runs when that is the temp cache set up above.
+  const repoBinDirPresent = existsSync(path.resolve(import.meta.dirname, "../bin"));
+  const supported = (() => {
+    try {
+      getBinaryName();
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  let base: string;
+  // An installed agent-yes's dist/ dir, with the platform package at `layout`.
+  function install(layout: "nested" | "hoisted", version: string, bins: string[]): string {
+    const prefix = path.join(base, layout, "node_modules");
+    const main = path.join(prefix, "agent-yes");
+    mkdirSync(path.join(main, "dist"), { recursive: true });
+    const platformDir =
+      layout === "nested" ? path.join(main, "node_modules", pkgName) : path.join(prefix, pkgName);
+    mkdirSync(path.join(platformDir, "bin"), { recursive: true });
+    writeFileSync(
+      path.join(platformDir, "package.json"),
+      JSON.stringify({ name: "agent-yes", version }),
+    );
+    for (const b of bins)
+      writeFileSync(path.join(platformDir, "bin", b + ext), "bin", { mode: 0o755 });
+    return path.join(main, "dist");
+  }
+
+  beforeAll(() => {
+    base = mkdtempSync(path.join(os.tmpdir(), "ay-platform-"));
+    // These cases are about where the package is found; the Windows copy is
+    // covered below, on every OS.
+    _setRunFromCopyForTesting(false);
+  });
+  afterAll(() => {
+    _setPlatformPackageFromForTesting(null);
+    _setRunFromCopyForTesting(null);
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it("names the platform the way the packages do", () => {
+    expect(key).toMatch(/^(linux|darwin|win32|freebsd|openbsd|sunos|aix)-[a-z0-9]+$/);
+  });
+
+  it("finds a nested platform package of this version", () => {
+    const dist = install("nested", `1.272.0-${key}`, [NATIVE_RUNNER, "ayrs"]);
+    _setPlatformPackageFromForTesting(dist);
+    expect(getPlatformPackageBinDir()).toBe(
+      path.join(path.dirname(dist), "node_modules", pkgName, "bin"),
+    );
+    expect(findInPlatformPackage("ayrs")).toBe(
+      path.join(path.dirname(dist), "node_modules", pkgName, "bin", "ayrs" + ext),
+    );
+    expect(findInPlatformPackage("ay-spawn-hidden")).toBeUndefined();
+  });
+
+  it("finds a hoisted platform package of this version", () => {
+    const dist = install("hoisted", `1.272.0-${key}`, [NATIVE_RUNNER]);
+    _setPlatformPackageFromForTesting(dist);
+    expect(getPlatformPackageBinDir()).toBe(
+      path.join(path.dirname(path.dirname(dist)), pkgName, "bin"),
+    );
+  });
+
+  it("ignores a platform package of another version", () => {
+    const dist = install("nested", `1.271.0-${key}`, [NATIVE_RUNNER, "ayrs"]);
+    _setPlatformPackageFromForTesting(dist);
+    expect(getPlatformPackageBinDir()).toBeUndefined();
+    expect(findInPlatformPackage("ayrs")).toBeUndefined();
+  });
+
+  it("finds nothing when no platform package is installed", () => {
+    const dist = path.join(base, "bare", "node_modules", "agent-yes", "dist");
+    mkdirSync(dist, { recursive: true });
+    _setPlatformPackageFromForTesting(dist);
+    expect(getPlatformPackageBinDir()).toBeUndefined();
+  });
+
+  it.skipIf(!supported || devBuildPresent || repoBinDirPresent)(
+    "findRustBinary takes the runner from the platform package before the download cache",
+    () => {
+      const dist = install("nested", `1.272.0-${key}`, [NATIVE_RUNNER]);
+      _setPlatformPackageFromForTesting(dist);
+      const cached = path.join(getBinDir(), getBinaryName());
+      expect(cached.startsWith(root)).toBe(true);
+      mkdirSync(path.dirname(cached), { recursive: true });
+      writeFileSync(cached, "bin");
+      try {
+        expect(findRustBinary()).toBe(
+          path.join(path.dirname(dist), "node_modules", pkgName, "bin", NATIVE_RUNNER + ext),
+        );
+        // Without the platform package, the lookup is what it was before.
+        _setPlatformPackageFromForTesting(
+          path.join(base, "bare", "node_modules", "agent-yes", "dist"),
+        );
+        expect(findRustBinary()).toBe(cached);
+      } finally {
+        rmSync(cached, { force: true });
+      }
+    },
+  );
+
+  // Windows: a package-manager upgrade cannot finish while one of the
+  // package's own files is running (bun spins until it exits), so there the
+  // binaries run from a copy in this version's cache dir. Forced on here so
+  // every OS checks it.
+  describe("run from a copy (the Windows default)", () => {
+    const versionDir = () => path.join(root, "agent-yes", "bin", "1.272.0");
+    beforeAll(() => _setRunFromCopyForTesting(true));
+    afterAll(() => {
+      _setRunFromCopyForTesting(false);
+      rmSync(versionDir(), { recursive: true, force: true });
+    });
+
+    it("copies a binary into this version's cache dir and returns the copy", () => {
+      const dist = install("nested", `1.272.0-${key}`, [NATIVE_RUNNER, "ayrs"]);
+      _setPlatformPackageFromForTesting(dist);
+      const packaged = path.join(path.dirname(dist), "node_modules", pkgName, "bin", "ayrs" + ext);
+      const copy = path.join(versionDir(), "ayrs" + ext);
+      rmSync(copy, { force: true });
+      expect(findInPlatformPackage("ayrs")).toBe(copy);
+      expect(readFileSync(copy, "utf8")).toBe("bin");
+      expect(existsSync(packaged)).toBe(true);
+      // No temp file is left next to it.
+      expect(readdirSync(versionDir()).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    });
+
+    it("reuses a copy of the same size and replaces one of another size", () => {
+      const dist = install("nested", `1.272.0-${key}`, ["ayrs"]);
+      const packaged = path.join(path.dirname(dist), "node_modules", pkgName, "bin", "ayrs" + ext);
+      const copy = path.join(versionDir(), "ayrs" + ext);
+      mkdirSync(versionDir(), { recursive: true });
+      writeFileSync(copy, "BIN"); // same size: left as it is
+      expect(cachedCopy(packaged, "ayrs" + ext)).toBe(copy);
+      expect(readFileSync(copy, "utf8")).toBe("BIN");
+      writeFileSync(copy, "a partial download"); // another size: replaced
+      expect(cachedCopy(packaged, "ayrs" + ext)).toBe(copy);
+      expect(readFileSync(copy, "utf8")).toBe("bin");
+    });
+
+    it("runs from the package when no copy can be made", () => {
+      const dist = install("nested", `1.272.0-${key}`, ["ayrs"]);
+      const packaged = path.join(path.dirname(dist), "node_modules", pkgName, "bin", "ayrs" + ext);
+      const prev = process.env.AGENT_YES_CACHE_DIR;
+      const blocker = path.join(base, "a-file");
+      writeFileSync(blocker, "");
+      process.env.AGENT_YES_CACHE_DIR = path.join(blocker, "cache"); // a dir under a file
+      try {
+        expect(cachedCopy(packaged, "ayrs" + ext)).toBe(packaged);
+      } finally {
+        process.env.AGENT_YES_CACHE_DIR = prev;
+      }
+    });
+
+    it.skipIf(!supported || devBuildPresent || repoBinDirPresent)(
+      "findRustBinary runs the runner's copy, named the way a download names it",
+      () => {
+        const dist = install("nested", `1.272.0-${key}`, [NATIVE_RUNNER]);
+        _setPlatformPackageFromForTesting(dist);
+        const copy = path.join(versionDir(), getBinaryName());
+        rmSync(copy, { force: true });
+        expect(findRustBinary()).toBe(copy);
+        expect(copy).toBe(path.join(getBinDir(), getBinaryName()));
+        expect(readFileSync(copy, "utf8")).toBe("bin");
+      },
+    );
   });
 });
