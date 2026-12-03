@@ -77,22 +77,7 @@ pub fn token_path() -> PathBuf {
 }
 
 pub fn load_or_create_token() -> std::io::Result<String> {
-    let path = token_path();
-    if let Ok(t) = std::fs::read_to_string(&path) {
-        let t = t.trim().to_string();
-        if !t.is_empty() {
-            return Ok(t);
-        }
-    }
-    let token = crate::serve::e2e::random_hex(24);
-    std::fs::create_dir_all(global_dir())?;
-    std::fs::write(&path, &token)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(token)
+    super::token::load_or_create(&token_path())
 }
 
 // ---- pids.jsonl -------------------------------------------------------------

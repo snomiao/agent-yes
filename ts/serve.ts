@@ -1,4 +1,5 @@
 import { spawnOptionArgs, spawnOptionNames } from "./spawnOptions.ts";
+import { loadOrCreateServeToken, readServeToken } from "./serveToken.ts";
 import {
   appendFile,
   mkdir,
@@ -242,21 +243,14 @@ const HEARTBEAT_STALE_MS = 15_000; // event loop is wedged if no stamp this long
 
 async function loadOrCreateToken(tokenFlag?: string): Promise<string> {
   if (tokenFlag) return tokenFlag;
-  try {
-    return (await readFile(tokenPath(), "utf-8")).trim();
-  } catch {
-    const token = randomBytes(20).toString("hex");
-    await mkdir(agentYesHome(), { recursive: true });
-    await writeFile(tokenPath(), token, { mode: 0o600 });
-    return token;
-  }
+  return loadOrCreateServeToken(tokenPath());
 }
 
 // Read the serve token WITHOUT creating one — `ay serve status` must be a pure
 // read (creating a token as a side effect of asking "is it running?" is wrong).
 export async function loadTokenReadOnly(): Promise<string | null> {
   try {
-    return (await readFile(tokenPath(), "utf-8")).trim();
+    return await readServeToken(tokenPath());
   } catch {
     return null;
   }
@@ -1382,10 +1376,11 @@ export async function inspectServeDaemon(): Promise<{
 }> {
   const mgr = await resolveActiveManager();
   const args = mgr ? await readDaemonLogicalArgs(mgr) : null;
-  const token = await loadOrCreateToken(undefined);
+  const token = (await loadTokenReadOnly()) ?? "";
   const portless = args !== null && argsUsePortless(args);
   const port = args === null ? null : portless ? await portlessAppPort() : portFromArgs(args);
-  const httpUp = args !== null && (await fetchDaemonVersion(port, token)) !== null;
+  const httpUp =
+    Boolean(token) && args !== null && (await fetchDaemonVersion(port, token)) !== null;
   const consoleUrl = portless ? await resolvedPortlessConsoleUrl(token) : null;
   return { args, port, httpUp, token, consoleUrl };
 }
