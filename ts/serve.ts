@@ -67,6 +67,12 @@ import { withIpcLock } from "./ipcLock.ts";
 import { removeControlCharacters } from "./removeControlCharacters.ts";
 import { parseStatusText } from "./statusText.ts";
 import { daemonEnv, ensureNodeRuntime, liveEnv, resolveOxmgrBin } from "./nodeRuntime.ts";
+import {
+  cleanupPm2Migration,
+  finishPm2Migration,
+  stopPm2ForMigration,
+  type Pm2Migration,
+} from "./pm2Migration.ts";
 import { acquireWebrtcHostLock, type ServeLockOwner } from "./serveLock.ts";
 import { type MailParty, recordInbox } from "./messageLog.ts";
 import { updateGlobalPidStatus } from "./globalPidIndex.ts";
@@ -1577,6 +1583,7 @@ async function readLegacyPm2Daemon(): Promise<{
   bin: string;
   args: string[];
   env: Record<string, string>;
+  online: boolean;
 } | null> {
   const bin = Bun.which("pm2");
   if (!bin) return null;
@@ -1585,7 +1592,7 @@ async function readLegacyPm2Daemon(): Promise<{
   const r = await runManagerCmd([bin, "jlist"], { capture: true });
   if (r.code !== 0) return null;
   const d = parsePm2Daemon(r.stdout);
-  return d ? { bin, args: d.args, env: d.env } : null;
+  return d ? { bin, args: d.args, env: d.env, online: d.online } : null;
 }
 
 async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
@@ -1688,7 +1695,68 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
     // ~/.agent-yes, so the share link stays valid. The pm2 entry is stopped
     // before the oxmgr start (both would fight for the WebRTC room) and only
     // deleted once oxmgr has it; if the oxmgr start fails it is restarted.
-    const legacyPm2 = mgr.id === "oxmgr" && priorArgs === null ? await readLegacyPm2Daemon() : null;
+    const legacyPm2 = mgr.id === "oxmgr" ? await readLegacyPm2Daemon() : null;
+    const cleanupMarker = path.join(agentYesHome(), ".pm2-migration-pending");
+    const pendingCleanup = mgr.id === "oxmgr" && existsSync(cleanupMarker);
+    const pm2Bin = legacyPm2?.bin ?? (pendingCleanup ? Bun.which("pm2") : null);
+    if (pendingCleanup && !pm2Bin) {
+      process.stderr.write(
+        "ay serve install: PM2 cleanup is pending, but pm2 is unavailable; restore it and re-run install.\n",
+      );
+      return 1;
+    }
+    const migration: Pm2Migration | null = pm2Bin
+      ? {
+          pm2: pm2Bin,
+          online: legacyPm2?.online ?? false,
+          replacement: mgr.bin,
+          run: async (argv) => (await runManagerCmd(argv, { stdio: "inherit" })).code,
+          verify: async () => {
+            // A successful `start` only registers the command. Require two running
+            // observations so an immediately exiting replacement is not accepted.
+            for (let i = 0; i < 10; i++) {
+              if (await readDaemonRunning(mgr)) {
+                await new Promise((resolve) => setTimeout(resolve, 300));
+                if (await readDaemonRunning(mgr)) return true;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 300));
+            }
+            return false;
+          },
+          replacementExists: async () => {
+            const inventory = await runManagerCmd([mgr.bin, "list", "--json"], { capture: true });
+            if (inventory.code !== 0) return null;
+            try {
+              const parsed: unknown = JSON.parse(inventory.stdout);
+              const entries = Array.isArray(parsed)
+                ? parsed
+                : parsed && typeof parsed === "object" && "processes" in parsed
+                  ? parsed.processes
+                  : null;
+              if (
+                !Array.isArray(entries) ||
+                entries.some((entry) => !entry || typeof entry.name !== "string")
+              )
+                return null;
+              return entries.some((entry) => entry.name === DAEMON_NAME);
+            } catch {
+              return null;
+            }
+          },
+          verifyOriginal: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            return readDaemonRunning({ id: "pm2", bin: pm2Bin });
+          },
+          pending: async (value) => {
+            if (value) await writeFile(cleanupMarker, "cleanup\n", { mode: 0o600 });
+            else
+              await unlink(cleanupMarker).catch((error) => {
+                if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+              });
+          },
+          report: (message) => process.stderr.write(`ay serve install: ${message}\n`),
+        }
+      : null;
     // oxmgr does not hand this shell's env to the process it runs, so forward
     // ay's own settings explicitly (see daemonEnv) and treat a changed set as a
     // config change. pm2 already captures the starting shell's env itself.
@@ -1775,6 +1843,20 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
       const daemonPort = argsUsePortless(effArgs) ? await portlessAppPort() : portFromArgs(effArgs);
       const runningVer = await fetchDaemonVersion(daemonPort, token);
       if (runningVer === current && sameConfig) {
+        if (migration && (legacyPm2 || pendingCleanup)) {
+          if (!(await migration.verify())) {
+            process.stderr.write(
+              "ay serve install: replacement is not running; PM2 cleanup was not attempted.\n",
+            );
+            return 1;
+          }
+          if (legacyPm2) {
+            const stopped = await stopPm2ForMigration(migration);
+            if (stopped !== 0) return stopped;
+          }
+          const cleaned = await cleanupPm2Migration(migration, legacyPm2 !== null);
+          if (cleaned !== 0) return cleaned;
+        }
         await ensureBootAutostart(mgr);
         process.stdout.write(`'${DAEMON_NAME}' already running v${current} (up to date)\n`);
         await emitShareLink();
@@ -1796,7 +1878,8 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
     await stopLegacyAyrsTask();
     if (legacyPm2) {
       process.stdout.write(`migrating '${DAEMON_NAME}' from pm2 to oxmgr (same args)…\n`);
-      await spawnExit([legacyPm2.bin, "stop", DAEMON_NAME]);
+      const stopped = await stopPm2ForMigration(migration!);
+      if (stopped !== 0) return stopped;
     }
     await warnStrayServeProcesses();
 
@@ -1878,28 +1961,20 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
             ...managedArgv.slice(1),
           ];
     const started = await runManagerCmd(startArgv, { stdio: "inherit" });
-    const code = started.code;
+    let code = started.code;
     if (started.timedOut) {
       process.stderr.write(
         `ay serve install: '${mgr.id} start' did not finish within ` +
           `${Math.round(MANAGER_TIMEOUT_MS / 1000)}s — the ${mgr.id} daemon may be wedged\n`,
       );
     }
-    if (legacyPm2) {
-      if (code === 0) {
-        // Drop it from pm2 and its dump (--force: see uninstall) so neither
-        // `pm2 resurrect` nor pm2's boot hook revives a second daemon.
-        await spawnExit([legacyPm2.bin, "delete", DAEMON_NAME]);
-        await spawnExit([legacyPm2.bin, "save", "--force"]);
-        if (process.platform === "win32")
-          await spawnExit(["reg", "delete", WIN_RUN_KEY, "/v", WIN_RUN_VALUE, "/f"]);
+    if (legacyPm2 && migration) {
+      code = await finishPm2Migration(migration, code);
+      if (code === 0)
         process.stdout.write(`removed '${DAEMON_NAME}' from pm2 (now managed by oxmgr)\n`);
-      } else {
-        process.stderr.write(
-          `ay serve install: oxmgr start failed — restarting the pm2 '${DAEMON_NAME}' daemon\n`,
-        );
-        await spawnExit([legacyPm2.bin, "restart", DAEMON_NAME]);
-      }
+    } else if (code === 0 && pendingCleanup && migration) {
+      if (!(await migration.verify())) return 1;
+      code = await cleanupPm2Migration(migration, false);
     }
     if (code === 0) {
       const onBoot = await ensureBootAutostart(mgr);
