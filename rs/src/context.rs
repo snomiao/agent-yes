@@ -107,6 +107,15 @@ fn decide_stall_action(
 /// total PTY silence means the CLI is wedged. 0 disables — the default,
 /// enabled per-CLI in default.config.yaml only where the ready markers are
 /// trustworthy enough to tell "parked at prompt" from "frozen".
+/// Whether a user keystroke is forwarded to the CLI. Before the first `ready`
+/// match the stdin gate is closed so stray keys don't land in a half-drawn
+/// TUI — but a `needsInput` menu on screen (a login/onboarding picker shown
+/// before any prompt) is the CLI explicitly waiting for the user, so keys must
+/// reach it instead of being dropped until the force-ready timeout.
+fn should_forward_stdin(stdin_ready: bool, auto_yes: bool, menu_on_screen: bool) -> bool {
+    stdin_ready || !auto_yes || menu_on_screen
+}
+
 fn is_wedged(
     wedge_timeout_secs: u64,
     working: bool,
@@ -261,6 +270,8 @@ pub struct AgentContext {
     // State managers
     pub stdin_ready: ReadyManager,
     pub stdin_first_ready: ReadyManager,
+    /// A `needsInput` menu is on the rendered screen (see `should_forward_stdin`).
+    menu_on_screen: bool,
     pub next_stdout: ReadyManager,
     pub idle_waiter: IdleWaiter,
 
@@ -427,6 +438,7 @@ impl AgentContext {
             should_restart_without_continue: false,
             stdin_ready: ReadyManager::new(),
             stdin_first_ready: ReadyManager::new(),
+            menu_on_screen: false,
             next_stdout: ReadyManager::new(),
             idle_waiter: IdleWaiter::new(),
             output_buffer: String::new(),
@@ -974,7 +986,11 @@ impl AgentContext {
                         }
 
                         // Forward to PTY if ready
-                        if self.stdin_ready.is_ready().await || !self.auto_yes_enabled {
+                        if should_forward_stdin(
+                            self.stdin_ready.is_ready().await,
+                            self.auto_yes_enabled,
+                            self.menu_on_screen,
+                        ) {
                             {
                                 let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
                                 w.write_all(&data)?;
@@ -1844,6 +1860,7 @@ impl AgentContext {
             .needs_input
             .iter()
             .any(|rx| rx.is_match(&buffer));
+        self.menu_on_screen = blocked;
         let enabled = self.cli == "agy" && self.auto_yes_enabled;
         let approval = self.subagent_approval.next(&buffer, enabled, blocked);
         let queued =
@@ -2442,6 +2459,27 @@ mod tests {
             downs += h.out.take().matches(DOWN).count();
         }
         assert_eq!(downs, 1 + TYPING_RESPOND_MAX_RESENDS as usize);
+    }
+
+    #[test]
+    fn test_stdin_reaches_a_menu_shown_before_first_ready() {
+        // Startup, auto-yes on, no ready prompt yet: keys are held back...
+        assert!(!should_forward_stdin(false, true, false));
+        // ...unless a needs-input menu (e.g. a login picker) is waiting for them.
+        assert!(should_forward_stdin(false, true, true));
+        // Unchanged paths: ready gate open, or auto-yes off.
+        assert!(should_forward_stdin(true, true, false));
+        assert!(should_forward_stdin(false, false, false));
+    }
+
+    #[test]
+    fn test_agy_login_menu_is_needs_input_not_enter() {
+        // agy's first-run login picker (signed out): keys must get through, and
+        // auto-yes must never pick a sign-in method by itself.
+        let cfg = crate::config::get_cli_config("agy").unwrap();
+        let screen = " Welcome to the Antigravity CLI. You are currently not signed in.\n\n Select login method:\n > 1. Google OAuth\n   2. Use a Google Cloud project\n\n ↑/↓ Navigate · enter Select";
+        assert!(cfg.needs_input.iter().any(|rx| rx.is_match(screen)));
+        assert!(!cfg.enter.iter().any(|rx| rx.is_match(screen)));
     }
 
     #[test]

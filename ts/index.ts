@@ -161,7 +161,7 @@ export type AgentCliConfig = {
   enterExclude?: RegExp[]; // array of regex to exclude from auto-enter (even if enter matches)
   typingRespond?: { [message: string]: RegExp[] }; // type specified message to a specified pattern
   autoRetry?: RegExp[]; // recoverable API errors (overload/rate-limit/usage-limit): type "retry" with exponential backoff (up to 8h) instead of exiting
-  needsInput?: RegExp[]; // agent is blocked on an interactive selection menu it did NOT auto-resolve; surfaced as the `needs_input` state by `ay ls`/`ay status` (query-time only — not consumed by the run loop)
+  needsInput?: RegExp[]; // agent is blocked on an interactive selection menu it did NOT auto-resolve; surfaced as the `needs_input` state by `ay ls`/`ay status`; while one is on screen the run loop also lets user keystrokes through before the first ready match
 
   // crash/resuming-session behaviour
   restoreArgs?: string[]; // arguments to continue the session when crashed
@@ -990,6 +990,8 @@ export default async function agentYes({
       // clear the queued-hint suppression maintained by the stdout path.
       const queueScreen = removeControlCharacters(xtermProxy.tail(24));
       if (queueScreen.trim()) sendQueuedImmediately(queueScreen);
+      if (conf.needsInput?.some((rx: RegExp) => rx.test(queueScreen))) ctx.menuOnScreen.ready();
+      else ctx.menuOnScreen.unready();
 
       // Auto-retry backoff timer — fires the scheduled "retry" using the latest
       // rendered screen captured by the stdout pipeline (consoleResponder). Runs
@@ -1343,7 +1345,10 @@ export default async function agentYes({
     .by({
       writable: new WritableStream<string>({
         write: async (data) => {
-          await ctx.stdinReady.wait();
+          // A needs-input menu shown before the first ready prompt (login
+          // picker) must receive keys, not hold them until force-ready.
+          if (!ctx.menuOnScreen.isReady)
+            await Promise.race([ctx.stdinReady.wait(), ctx.menuOnScreen.wait()]);
           shell.write(data);
           // Forwarded user input counts as activity too (mirrors the Rust
           // runtime's ping on stdin forward) — the auto-retry idle gate below
