@@ -3,7 +3,7 @@
  * Postbuild script: Create Node.js wrapper files in dist/
  * These wrappers execute dist/cli.js with the appropriate CLI name
  */
-import { writeFile, chmod } from "fs/promises";
+import { writeFile, chmod, mkdir, readFile, rm } from "fs/promises";
 import { CLIS_CONFIG } from "./index.ts";
 import sflow from "sflow";
 import pkg from "../package.json";
@@ -61,3 +61,24 @@ for (const [alias] of Object.entries(shortAliases)) {
     console.log(`${wrapperPath} created`);
   }
 }
+
+// Native command launchers: `ay` and `ayrs`, whose `bin` entries are
+// dist/bin/<command>, get a copy of ts/nativeLauncher.cjs there. It runs the
+// command's JavaScript (dist/agent-yes.js, dist/ayrs.js) and, where this
+// version's npm platform package is installed, makes the command the native
+// binary from its next run on (see the top of that file). Every other command
+// (agent-yes, cy, *-yes) is the TypeScript wrapper and points at dist/*.js.
+const bins = pkg.bin as Record<string, string>;
+const launcherSource = await readFile("./ts/nativeLauncher.cjs", "utf8");
+await mkdir("./dist/bin", { recursive: true });
+// Extensionless launchers stay CommonJS although the package is "type": "module".
+await writeFile("./dist/bin/package.json", JSON.stringify({ type: "commonjs" }) + "\n");
+for (const command of Object.keys(bins)) {
+  const file = `./dist/bin/${command}`;
+  if (bins[command] !== file) continue;
+  // Never write through an existing file: it may be a hard link to a binary.
+  await rm(file, { force: true });
+  await writeFile(file, launcherSource);
+  await chmod(file, 0o755);
+}
+console.log(`dist/bin/ launchers regenerated`);

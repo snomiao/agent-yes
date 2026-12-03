@@ -1,3 +1,4 @@
+import { ayScriptOnPath } from "./ayScript.ts";
 import { eventFile, readStreamSnapshot } from "./stream/state.ts";
 import { sendStream } from "./stream/send.ts";
 /**
@@ -2549,7 +2550,7 @@ async function refreshRemoteSnapshot(
 
 /** Run `ay <args…>` detached from this process (same launcher as the send drainer). */
 function spawnDetachedAy(args: string[]): number | null {
-  const launcher = drainerLauncher(process.execPath, process.argv[1], Bun.which("ay"));
+  const launcher = drainerLauncher(process.execPath, process.argv[1], ayScriptOnPath());
   if (!launcher) return null;
   const [cmd, ...pre] = launcher;
   try {
@@ -6184,7 +6185,7 @@ async function ensureSendDrainer(pid: number): Promise<number | null> {
   const existing = await liveDrainer(pid);
   if (existing) return existing;
   const { spawn } = await import("node:child_process");
-  const launcher = drainerLauncher(process.execPath, process.argv[1], Bun.which("ay"));
+  const launcher = drainerLauncher(process.execPath, process.argv[1], ayScriptOnPath());
   if (!launcher) return null;
   const [cmd, ...pre] = launcher;
   const child = spawn(cmd!, [...pre, "send-drain", String(pid)], {

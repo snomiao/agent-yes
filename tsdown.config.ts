@@ -5,6 +5,8 @@ export default defineConfig({
   // `agent-yes/channels` subpath target), not dist/browser.js.
   entry: {
     cli: "./ts/cli.ts",
+    // The `ayrs` command until it is the native binary (ts/nativeLauncher.cjs).
+    ayrs: "./ts/ayrs.ts",
     index: "./ts/index.ts",
     channels: "./ts/channels/browser.ts",
     terminal: "./ts/terminal/browser.ts",

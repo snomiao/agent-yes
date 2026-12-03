@@ -1,3 +1,4 @@
+import { ayScriptOnPath } from "./ayScript.ts";
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
@@ -181,7 +182,7 @@ export async function cmdSchedule(rest: string[]): Promise<number> {
   // Absolute interpreter + bin: oxmgr's daemon PATH may lack ~/.bun/bin. Quote
   // every piece — oxmgr shell-parses the command, so a space in the interpreter
   // path, the ay path, or the prompt would otherwise split into bogus args.
-  const ayBin = Bun.which("ay");
+  const ayBin = ayScriptOnPath();
   const ayInvoke = ayBin ? `${shellQuote(process.execPath)} ${shellQuote(ayBin)}` : "ay";
   const agentCmd = `${ayInvoke} ${cli}${prompt ? ` -- ${shellQuote(prompt)}` : ""}`;
   const name = schedName(nameFlag, cli, cron + "\0" + prompt + "\0" + cwd);

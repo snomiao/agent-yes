@@ -9,6 +9,7 @@ mod context;
 #[cfg(unix)]
 mod cursor_query;
 mod fifo;
+mod front_door;
 mod identity;
 mod idle_waiter;
 mod init_msg;
@@ -162,8 +163,19 @@ fn warn_cwd_passthrough() {
     }
 }
 
+fn main() -> Result<()> {
+    // Run as one of the npm package's commands (`ay`, `cy`, …, hard-linked into
+    // <package>/dist/bin by ts/nativeLauncher.cjs): answer what is ported and hand
+    // the rest back to the JavaScript. Before the tokio runtime starts, so a
+    // command that is handed back pays for no thread pool. See front_door.rs.
+    if let Some(code) = front_door::maybe_run() {
+        std::process::exit(code);
+    }
+    runner_main()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn runner_main() -> Result<()> {
     // Delegate management subcommands (ls/send/restart/stop/serve/…) to the JS
     // launcher. This binary is only the agent runner; without this, a leading
     // subcommand word would be parsed by clap as prompt text and spawn an agent.

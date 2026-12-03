@@ -1,3 +1,4 @@
+import { ayScript, ayScriptOnPath } from "./ayScript.ts";
 import { spawnOptionArgs, spawnOptionNames } from "./spawnOptions.ts";
 import { loadOrCreateServeToken, readServeToken } from "./serveToken.ts";
 import {
@@ -1097,8 +1098,10 @@ export function serveLauncher(opts: {
       return p;
     }
   };
-  const entry = opts.which ? resolve(opts.which) : opts.script ? resolve(opts.script) : null;
-  if (!entry) return ["ay"];
+  const resolved = opts.which ? resolve(opts.which) : opts.script ? resolve(opts.script) : null;
+  if (!resolved) return ["ay"];
+  // A command in <package>/dist/bin may be the native binary: run its JavaScript.
+  const entry = ayScript(resolved, opts.realpath);
   if (opts.platform === "win32")
     return /\.(exe|cmd|bat)$/i.test(entry) ? [entry] : [opts.execPath, entry];
   return [opts.execPath, entry];
@@ -4766,7 +4769,7 @@ export async function cmdServe(rest: string[]): Promise<number> {
         // "Executable not found in $PATH" — the exact error the console surfaced on
         // restart. Prefer PATH; fall back to re-running THIS process's own ay entry
         // (process.argv[1]) — always present, since the daemon is itself an `ay serve`.
-        const ayBin = Bun.which("ay") ?? process.argv[1];
+        const ayBin = ayScriptOnPath(process.argv[1])!;
         const ayCmd =
           process.platform === "win32" && ayBin.toLowerCase().endsWith(".exe")
             ? [ayBin]
@@ -5349,7 +5352,7 @@ export async function cmdServe(rest: string[]): Promise<number> {
       // "Executable not found in $PATH: ay". Prefer PATH; fall back to re-running
       // THIS process's own ay entry (process.argv[1]) — always present, since the
       // daemon is itself an `ay serve`.
-      const ayBin = Bun.which("ay") ?? process.argv[1];
+      const ayBin = ayScriptOnPath(process.argv[1])!;
       const ayCmd =
         process.platform === "win32" && ayBin.toLowerCase().endsWith(".exe")
           ? [ayBin]

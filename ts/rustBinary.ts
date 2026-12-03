@@ -12,6 +12,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -483,7 +484,8 @@ export function findAyrsBinary(): string | undefined {
   for (const p of searchPaths) {
     if (p && existsSync(p)) return ensureExecutable(p);
   }
-  const onPath = whichOnPath("ayrs");
+  const found = whichOnPath("ayrs");
+  const onPath = found && !isPackageCommand(found) ? found : undefined;
   if (onPath && existsSync(onPath)) {
     ensureExecutable(onPath);
     if (isDevCheckout()) return onPath;
@@ -499,6 +501,28 @@ export function findAyrsBinary(): string | undefined {
 
 /** The ayrs on PATH that findAyrsBinary last passed over, with its version. */
 let skippedAyrsOnPath: { path: string; version: string | null } | undefined;
+
+/**
+ * Whether `file`, found on PATH, is a command of an npm install of this
+ * package rather than a binary of its own: the npm `ayrs` command (see
+ * ts/nativeLauncher.cjs) is either this lookup's own JavaScript (dist/ayrs.js
+ * runs findAyrsBinary, so taking it would run the lookup again, forever) or
+ * the platform package's binary, which the lookup has already checked.
+ *
+ * Linux/macOS: the command resolves into `<package>/dist/bin/`. Windows: it is
+ * a package manager's shim, bun's `<name>.exe` beside a `<name>.bunx`, or a
+ * `.cmd` / `.ps1` script, which no real binary is.
+ */
+export function isPackageCommand(file: string): boolean {
+  if (/\.(cmd|bat|ps1)$/i.test(file)) return true;
+  if (existsSync(file.replace(/(\.exe)?$/i, ".bunx"))) return true;
+  try {
+    const bin = path.dirname(realpathSync(file));
+    return path.basename(bin) === "bin" && path.basename(path.dirname(bin)) === "dist";
+  } catch {
+    return false;
+  }
+}
 
 let devCheckoutOverride: boolean | null = null;
 
