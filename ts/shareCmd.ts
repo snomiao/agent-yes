@@ -1,5 +1,6 @@
 import { networkInterfaces } from "node:os";
 import { createInterface } from "node:readline/promises";
+import { isDaemonEnvName } from "./nodeRuntime.ts";
 import {
   DEFAULT_SHARE_PORT,
   DEFAULT_TS_PATH,
@@ -23,7 +24,9 @@ import {
   MEMBERS_VIEWERS_NOTE,
   NO_WEBRTC_ROOM,
   type ShareEdits,
-  UNINSTALL_WHY,
+  keepRoomRuntime,
+  otherTailscaleRoutes,
+  uninstallWhy,
   membersAlias,
   planEdit,
   planRemove,
@@ -463,8 +466,11 @@ async function cmdShareMembers(
   );
   // This machine's member goes by the daemon's AY_NAME, not this shell's: the
   // probe must recognize it as itself instead of dialing its own daemon.
+  // A daemon with no AY_NAME goes by its hostname, whatever this shell sets;
+  // a name that can't be read (null) leaves this shell's guess.
   const name = await readDaemonName().catch(() => null);
   if (name) process.env.AY_NAME = name;
+  else if (name === "") delete process.env.AY_NAME;
   const rows = await collectHostRows(
     { only: alias, timeoutMs: sub.timeoutMs, graceMs: sub.graceMs },
     {
@@ -504,38 +510,70 @@ async function cmdShareEdit(edits: ShareEdits, opts: ShareOptions): Promise<numb
   const { yes, show, reveal, mount } = opts;
   const { inspectServeDaemon, cmdServe } = await import("./serve.ts");
   const d = await inspectServeDaemon();
-  const plan = planEdit(d.args, await shareRuntimeOf(d.args), edits);
+  const runtime = await shareRuntimeOf(d.args);
+  const plan = planEdit(d.args, runtime, edits);
   if (plan.kind === "error") {
     process.stderr.write(`ay share edit: ${plan.message}\n`);
     return 1;
   }
-  // A tailscale route to the old port follows the port, in the same prompt.
+  const kept = keepRoomRuntime(plan.args, runtime, await shareRuntimeOf(plan.args));
+  if ("error" in kept) {
+    process.stderr.write(`ay share edit: ${kept.error}\n`);
+    return 1;
+  }
+  // The tailscale route to the old port follows the port, in the same prompt.
+  // `tailscale serve --set-path` replaces the route in place: no `off` first,
+  // so a failure never leaves the mount without a route.
   const ts = plan.portMoved ? await detectTailscale() : null;
+  const moved = plan.portMoved;
   const reroute =
-    ts && plan.portMoved
-      ? findTailscaleRoute(ts.serveStatus, ts.dns, mount, plan.portMoved.from).status === "ok"
-      : false;
+    !!ts &&
+    !!moved &&
+    findTailscaleRoute(ts.serveStatus, ts.dns, mount, moved.from).status === "ok";
+  const others = ts && moved ? otherTailscaleRoutes(ts.serveStatus, ts.dns, mount, moved.from) : [];
+  const routeTo = moved ? tailscaleServeArgv(mount, moved.to) : [];
   const envPrefix = Object.entries(plan.env).map(([k, v]) => `${k}=${v}`);
   const cmds = [
-    [...envPrefix, "ay", "serve", "install", ...plan.args],
-    ...(reroute && plan.portMoved
-      ? [tailscaleServeOffArgv(mount), tailscaleServeArgv(mount, plan.portMoved.to)]
-      : []),
+    [...envPrefix, "ay", "serve", "install", ...kept.args],
+    ...(reroute ? [routeTo] : []),
   ];
   const why =
     `the serve daemon runs \`ay serve ${displayServeArgs(d.args!, show).join(" ") || "(defaults)"}\`;\n` +
     `to change it and restart it` +
-    (reroute ? `, and move the tailscale ${mount} route to the new port` : ``) +
-    `:`;
+    (reroute ? `, and point the tailscale ${mount} route at the new port` : ``) +
+    `:` +
+    (kept.args !== plan.args
+      ? `\n(--no-rust keeps the TypeScript server, and with it the room)`
+      : ``) +
+    (others.length
+      ? `\n(also proxying to port ${moved!.from}, left as they are: ${others.join(", ")})`
+      : ``) +
+    shellEnvNote(plan.env);
   if (!(await confirmRun(why, cmds, yes, show))) {
     process.stderr.write(`not changed\n`);
     return 1;
   }
   for (const [k, v] of Object.entries(plan.env)) process.env[k] = v;
-  const code = await cmdServe(["install", ...plan.args], { maskSecrets: !reveal, reinstall: true });
+  const code = await cmdServe(["install", ...kept.args], { maskSecrets: !reveal, reinstall: true });
   if (code !== 0) return code;
-  if (reroute) for (const c of cmds.slice(1)) if ((await runInherit(c)) !== 0) return 1;
+  if (reroute && (await runInherit(routeTo)) !== 0) {
+    process.stderr.write(
+      `ay share edit: the daemon now serves port ${moved!.to}, but the tailscale ${mount} route ` +
+        `still points at ${moved!.from}. Point it at the new port with:\n  ${shellQuote(routeTo)}\n`,
+    );
+    return 1;
+  }
   return 0;
+}
+
+// The ay settings this shell has: they go to the daemon too, over its own.
+function shellEnvNote(setByCommand: Record<string, string>): string {
+  const names = Object.keys(process.env)
+    .filter((k) => isDaemonEnvName(k) && !(k in setByCommand))
+    .sort();
+  return names.length
+    ? `\n(this shell's ${names.join(", ")} also go${names.length === 1 ? "es" : ""} to the daemon, over its own)`
+    : ``;
 }
 
 // ay share rm <mode> — stop sharing that way: new daemon args, the daemon's
@@ -545,7 +583,8 @@ async function cmdShareRm(mode: ShareMode, opts: ShareOptions): Promise<number> 
   const { yes, show, reveal, mount } = opts;
   const { inspectServeDaemon, cmdServe } = await import("./serve.ts");
   const d = await inspectServeDaemon();
-  const plan = planRemove(d.args, await shareRuntimeOf(d.args), mode);
+  const runtime = await shareRuntimeOf(d.args);
+  const plan = planRemove(d.args, runtime, mode);
   if (plan.kind === "noop") {
     process.stderr.write(`ay share rm: ${plan.message}\n`);
     return 0;
@@ -577,18 +616,29 @@ async function cmdShareRm(mode: ShareMode, opts: ShareOptions): Promise<number> 
     }
     return (await runInherit(routeOff)) === 0 ? 0 : 1;
   }
+  let args: string[] = [];
+  if (plan.kind === "args") {
+    const kept = keepRoomRuntime(plan.args, runtime, await shareRuntimeOf(plan.args));
+    if ("error" in kept) {
+      process.stderr.write(`ay share rm: ${kept.error}\n`);
+      return 1;
+    }
+    args = kept.args;
+  }
   const alsoRoute = routeOk && (plan.kind === "uninstall" || plan.endsHttp);
   const daemonCmd =
-    plan.kind === "uninstall"
-      ? ["ay", "serve", "uninstall"]
-      : ["ay", "serve", "install", ...plan.args];
+    plan.kind === "uninstall" ? ["ay", "serve", "uninstall"] : ["ay", "serve", "install", ...args];
   const why =
     plan.kind === "uninstall"
-      ? UNINSTALL_WHY
+      ? uninstallWhy({ runtime, member: webrtcRole(d.args) === "member" })
       : `the serve daemon runs \`ay serve ${displayServeArgs(d.args!, show).join(" ") || "(defaults)"}\`;\n` +
         `to stop sharing over ${mode}` +
         (alsoRoute ? ` (and drop the tailscale ${mount} route that points at it)` : ``) +
-        `:`;
+        `:` +
+        (plan.kind === "args" && args !== plan.args
+          ? `\n(--no-rust keeps the TypeScript server, and with it the room)`
+          : ``) +
+        shellEnvNote({});
   if (!(await confirmRun(why, [daemonCmd, ...(alsoRoute ? [routeOff] : [])], yes, show))) {
     process.stderr.write(`not changed\n`);
     return 1;
@@ -596,9 +646,15 @@ async function cmdShareRm(mode: ShareMode, opts: ShareOptions): Promise<number> 
   const code =
     plan.kind === "uninstall"
       ? await cmdServe(["uninstall"])
-      : await cmdServe(["install", ...plan.args], { maskSecrets: !reveal });
+      : await cmdServe(["install", ...args], { maskSecrets: !reveal });
   if (code !== 0) return code;
-  if (alsoRoute && (await runInherit(routeOff)) !== 0) return 1;
+  if (alsoRoute && (await runInherit(routeOff)) !== 0) {
+    process.stderr.write(
+      `ay share rm: stopped sharing over ${mode}, but the tailscale ${mount} route is still ` +
+        `there. Remove it with:\n  ${shellQuote(routeOff)}\n`,
+    );
+    return 1;
+  }
   return 0;
 }
 

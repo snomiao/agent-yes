@@ -5,7 +5,10 @@ import { hasJoinSecret, parseWebrtcLink } from "./webrtcLink.ts";
 import {
   type ShareFacts,
   MEMBERS_VIEWERS_NOTE,
-  UNINSTALL_WHY,
+  keepRoomRuntime,
+  otherTailscaleRoutes,
+  showFlag,
+  uninstallWhy,
   buildShareReport,
   isMemberName,
   looksLikePath,
@@ -1533,10 +1536,16 @@ describe("planRemove", () => {
     });
   });
 
-  it("the uninstall prompt says what happens to agents and secrets", () => {
-    expect(UNINSTALL_WHY).toContain("that leaves nothing shared");
-    expect(UNINSTALL_WHY).toContain("Agents it\nstarted keep running");
-    expect(UNINSTALL_WHY).toContain("join secret and\ntoken stay");
+  it("the uninstall prompt says what happens to agents and secrets, by runtime and role", () => {
+    const rust = uninstallWhy({ runtime: "rust", member: false });
+    expect(rust).toContain("that leaves nothing shared");
+    expect(rust).toContain("Agents it started keep running (they run detached from it)");
+    expect(rust).toContain("`ay share new <mode>` brings the\nsame links back");
+    const ts = uninstallWhy({ runtime: "ts", member: false });
+    expect(ts).toContain("Agents the TypeScript server started may stop with it");
+    const member = uninstallWhy({ runtime: "rust", member: true });
+    expect(member).toContain("to host in the room again, run `ay share join <invite>`");
+    expect(member).not.toContain("ay share new");
   });
 });
 
@@ -1549,5 +1558,93 @@ describe("membersAlias", () => {
     expect(membersAlias(saved, ROOM)).toBe("fleet");
     expect(membersAlias(saved, "r111111111111")).toBe("r111111111111");
     expect(MEMBERS_VIEWERS_NOTE).toMatch(/^member hosts only/);
+  });
+});
+
+describe("#637 review", () => {
+  const msg = (...rest: string[]) => (parseShareArgs(rest).sub as { message?: string }).message;
+
+  it("an IP must parse: `:::` and `1:2` are refused", () => {
+    expect(msg("edit", "--ice-public-ip", ":::")).toMatch(/^--ice-public-ip takes/);
+    expect(msg("edit", "--ice-public-ip", "1:2")).toMatch(/^--ice-public-ip takes/);
+    expect(parseShareArgs(["edit", "--ice-public-ip", "2001:db8::1,::1,auto"]).sub).toEqual({
+      kind: "edit",
+      edits: { icePublicIps: ["2001:db8::1", "::1", "auto"] },
+    });
+  });
+
+  it("--show, --show=<yes>; --show=false/0/no/off is not --show", () => {
+    expect(showFlag(["--show"])).toBe(true);
+    expect(showFlag(["--show=1"])).toBe(true);
+    expect(showFlag(["--show=true"])).toBe(true);
+    for (const no of ["false", "0", "no", "OFF"]) expect(showFlag([`--show=${no}`])).toBe(false);
+    expect(showFlag(["--shower"])).toBe(false);
+    expect(parseShareArgs(["ls", "--show=0"]).opts.show).toBe(false);
+  });
+
+  it("a flag outside the subcommand that takes it is refused, not ignored", () => {
+    expect(msg("ls", "--ice-udp-port", "1")).toBe("--ice-udp-port does not apply to `ay share ls`");
+    expect(msg("new", "local", "--timeout", "5")).toBe(
+      "--timeout does not apply to `ay share new`",
+    );
+    expect(msg("members", "--port", "1")).toBe("--port does not apply to `ay share members`");
+    expect(msg("rm", "lan", "--out", "x")).toBe("--out does not apply to `ay share rm`");
+    expect(msg("join", hostLink, "--grace=1")).toBe("--grace does not apply to `ay share join`");
+    expect(parseShareArgs(["new", "local", "--port", "9000"]).sub).toEqual({
+      kind: "new",
+      mode: "local",
+    });
+    expect(parseShareArgs(["lan", "--path", "/x"]).sub).toEqual({ kind: "new", mode: "lan" });
+  });
+
+  it("--json only where there is a JSON document", () => {
+    for (const sub of [["edit", "--port", "9000"], ["rm", "lan"], ["invite"], ["join", hostLink]])
+      expect(msg(...sub, "--json")).toBe(`--json does not apply to \`ay share ${sub[0]}\``);
+    expect(msg("--json")).toBe("--json goes with `ay share ls --json`");
+    expect(parseShareArgs(["members", "--json"]).sub.kind).toBe("members");
+  });
+
+  it("--out refuses a secret-shaped path too", () => {
+    for (const out of [`e1.${VIEW}`, `inv#k=${TOK}`, `./j1.${JOIN}.json`])
+      expect(msg("invite", "--out", out)).toBe("--out takes a file path, not a link");
+  });
+
+  it("keepRoomRuntime: a file room keeps its runtime", () => {
+    expect(keepRoomRuntime(["--http", "--webrtc", "--port", "1"], "ts", "rust")).toEqual({
+      args: ["--http", "--webrtc", "--port", "1", "--no-rust"],
+    });
+    expect(keepRoomRuntime(["--webrtc"], "rust", "ts")).toMatchObject({
+      error: expect.stringMatching(/different room file/),
+    });
+    const same = ["--webrtc", "--port", "1"];
+    expect(keepRoomRuntime(same, "rust", "rust")).toEqual({ args: same });
+    // a room named on the args, or no room at all: nothing to keep
+    expect(keepRoomRuntime(["--webrtc", viewLink], "ts", "rust")).toEqual({
+      args: ["--webrtc", viewLink],
+    });
+    expect(keepRoomRuntime(["--port", "1"], "ts", "rust")).toEqual({ args: ["--port", "1"] });
+  });
+
+  it("otherTailscaleRoutes: other paths proxying to the same port", () => {
+    const status = {
+      Web: {
+        "alpha.example.ts.net:443": {
+          Handlers: {
+            "/ay": { Proxy: "http://127.0.0.1:7432" },
+            "/console/": { Proxy: "http://localhost:7432/" },
+            "/other": { Proxy: "http://127.0.0.1:8000" },
+            "/static": { Path: "/srv" }, // a file handler: no proxy
+          },
+        },
+      },
+    };
+    expect(otherTailscaleRoutes(status, "alpha.example.ts.net", "/ay", 7432)).toEqual([
+      "/console/",
+    ]);
+    expect(otherTailscaleRoutes(null, "x", "/ay", 7432)).toEqual([]);
+    // inviteMessage's platform defaults to the running one
+    expect(inviteMessage("viewer", ROOM, "/h/v.txt", false)).toBe(
+      inviteMessage("viewer", ROOM, "/h/v.txt", false, process.platform),
+    );
   });
 });

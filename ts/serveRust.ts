@@ -45,6 +45,7 @@
  */
 
 /** Subcommands `ay serve` dispatches before flag parsing — never delegated. */
+import { isIP } from "node:net";
 import { splitRoomLink, toWebrtcUrl } from "./webrtcLink.ts";
 
 export const SERVE_SUBCOMMANDS = new Set([
@@ -69,12 +70,12 @@ export type RustServePlan =
   /** Only ayrs can do this; there is no TypeScript fallback. */
   | { kind: "rust-only"; argv: string[]; feature: string; ice?: IceFlags };
 
-const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-/** An IPv4 or IPv6 literal, as `--ice-public-ip` accepts (anything else falls back to TS). */
-export const isIp = (s: string) =>
-  IPV4.test(s)
-    ? s.split(".").every((n) => Number(n) <= 255)
-    : /^[0-9a-fA-F:]+:[0-9a-fA-F:.]*$/.test(s);
+/**
+ * An IPv4 or IPv6 literal, as `--ice-public-ip` accepts (anything else falls
+ * back to TS). node:net's parser, so `:::` or `1:2` are refused here rather
+ * than failing ayrs's own parse at startup.
+ */
+export const isIp = (s: string) => isIP(s) !== 0;
 
 /**
  * The env ayrs reads its ICE settings from (rs/src/serve/ice_net.rs).

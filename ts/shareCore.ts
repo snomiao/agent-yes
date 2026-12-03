@@ -357,11 +357,57 @@ export function revealSecrets(show: boolean, stdoutIsTTY: boolean): boolean {
   return show || stdoutIsTTY;
 }
 
+/**
+ * `--show`, or `--show=<v>` unless v says no (false/0/no/off): print secrets
+ * in full. Any spelling is a display flag, never a daemon arg.
+ */
+export function showFlag(args: string[]): boolean {
+  return args.some((a) => {
+    const m = /^--show(?:=(.*))?$/.exec(a);
+    return !!m && !/^(false|0|no|off)$/i.test(m[1] ?? "");
+  });
+}
+
+/** Which subcommands take each value flag; given elsewhere it would be silently ignored. */
+const FLAG_SCOPES: Record<string, ShareSub["kind"][]> = {
+  "--port": ["new", "join", "edit"],
+  "--path": ["overview", "ls", "new", "edit", "rm"],
+  "--out": ["invite"],
+  "--name": ["invite", "join", "edit"],
+  "--alias": ["join"],
+  "--ice-public-ip": ["edit"],
+  "--ice-udp-port": ["edit"],
+  "--timeout": ["members"],
+  "--grace": ["members"],
+  "--json": ["ls", "new", "members"],
+};
+
+/** A flag the subcommand doesn't take, or null. */
+function flagScopeProblem(rest: string[], sub: ShareSub): string | null {
+  if (sub.kind === "help" || sub.kind === "error") return null;
+  const name = sub.kind === "overview" ? "ay share" : `ay share ${sub.kind}`;
+  for (const [flag, kinds] of Object.entries(FLAG_SCOPES))
+    if (!kinds.includes(sub.kind) && rest.some((a) => a === flag || a.startsWith(`${flag}=`)))
+      return flag === "--json" && sub.kind === "overview"
+        ? "--json goes with `ay share ls --json`"
+        : `${flag} does not apply to \`${name}\``;
+  return null;
+}
+
 export function parseShareArgs(
   rest: string[],
   stdoutIsTTY = false,
 ): { sub: ShareSub; opts: ShareOptions } {
-  const show = rest.some((a) => /^--show(=.*)?$/.test(a));
+  const parsed = parseShareArgsOnce(rest, stdoutIsTTY);
+  const problem = flagScopeProblem(rest, parsed.sub);
+  return problem ? { sub: { kind: "error", message: problem }, opts: parsed.opts } : parsed;
+}
+
+function parseShareArgsOnce(
+  rest: string[],
+  stdoutIsTTY: boolean,
+): { sub: ShareSub; opts: ShareOptions } {
+  const show = showFlag(rest);
   const opts: ShareOptions = {
     json: rest.includes("--json"),
     yes: rest.includes("-y") || rest.includes("--yes"),
@@ -398,7 +444,10 @@ export function parseShareArgs(
     const out = flagValue(rest, "--out");
     // A link pasted where the path goes: never a directory named after it,
     // and never echoed.
-    if (out !== undefined && (isWebrtcSpec(out) || /^[a-z][a-z0-9+.-]*:\/\//i.test(out)))
+    if (
+      out !== undefined &&
+      (isWebrtcSpec(out) || /^[a-z][a-z0-9+.-]*:\/\//i.test(out) || maskSecretText(out) !== out) // an e1./j1. secret or a k= token
+    )
       return {
         sub: { kind: "error", message: "--out takes a file path, not a link" },
         opts,
@@ -1241,11 +1290,61 @@ export function planRemove(
  * run detached from it (their own session; out of its process tree on
  * Windows), so they keep running; they just stop being reachable from here.
  */
-export const UNINSTALL_WHY =
-  `that leaves nothing shared, so ay will remove the serve daemon. Agents it\n` +
-  `started keep running (they run detached from it); they are just no longer\n` +
-  `reachable from other machines or the web console. The room, join secret and\n` +
-  `token stay, so \`ay share new <mode>\` brings the same links back:`;
+export function uninstallWhy(o: { runtime: "ts" | "rust"; member: boolean }): string {
+  return (
+    `that leaves nothing shared, so ay will remove the serve daemon.\n` +
+    (o.runtime === "rust"
+      ? `Agents it started keep running (they run detached from it); they are just\n` +
+        `no longer reachable from other machines or the web console.\n`
+      : `Agents the TypeScript server started may stop with it; any that keep running\n` +
+        `are no longer reachable from other machines or the web console.\n`) +
+    (o.member
+      ? `The token stays; to host in the room again, run \`ay share join <invite>\`:`
+      : `The room, join secret and token stay, so \`ay share new <mode>\` brings the\n` +
+        `same links back:`)
+  );
+}
+
+/**
+ * A daemon whose room comes from its runtime's room file (TS and Rust keep
+ * different ones) must not change runtime when its args change, or it hosts
+ * another room and every link to the old one stops working. TS stays TS with
+ * --no-rust; Rust can't be kept by a flag, so that change is refused.
+ */
+export function keepRoomRuntime(
+  newArgs: string[],
+  from: "ts" | "rust",
+  to: "ts" | "rust",
+): { args: string[] } | { error: string } {
+  if (from === to || webrtcRole(newArgs) === null || daemonRoomSource(newArgs) !== "file")
+    return { args: newArgs };
+  if (from === "ts") return { args: [...newArgs, "--no-rust"] };
+  return {
+    error:
+      "that would move the room from the Rust daemon to the TypeScript server, which keeps a " +
+      "different room file, so every link to it would stop working — nothing changed",
+  };
+}
+
+/** Other tailscale routes proxying to the same loopback port (`edit --port` leaves them stale). */
+export function otherTailscaleRoutes(
+  serveStatus: any,
+  dns: string,
+  mount: string,
+  port: number,
+): string[] {
+  const handlers = serveStatus?.Web?.[`${dns}:443`]?.Handlers ?? {};
+  const want = mount.replace(/\/+$/, "");
+  return Object.entries<any>(handlers)
+    .filter(([p, h]) => {
+      if (p.replace(/\/+$/, "") === want) return false;
+      const m = /^(?:https?:\/\/)?(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)(\/.*)?$/.exec(
+        String(h?.Proxy ?? ""),
+      );
+      return !!m && Number(m[1]) === port;
+    })
+    .map(([p]) => p);
+}
 
 /** What `ay share members` says it cannot show. */
 export const MEMBERS_VIEWERS_NOTE =

@@ -143,8 +143,10 @@ describe("manager spawns pass a live env snapshot", () => {
     for (const call of calls!) {
       // Require a real liveEnv() env option, not just the substring "env:"
       // (which a comment inside the options object could satisfy).
+      // runManagerCmd also takes a caller's env (`opts.env ?? liveEnv()`);
+      // its one caller, the pm2 start, builds it on liveEnv() (pm2StartEnv).
       expect(call, `missing explicit env in: ${call.slice(0, 80)}`).toMatch(
-        /env: (?:\{\s*(?:\.\.\.)?)?liveEnv\(\)/,
+        /env: (?:opts\.env \?\? )?(?:\{\s*(?:\.\.\.)?)?liveEnv\(\)/,
       );
     }
   });

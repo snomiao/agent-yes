@@ -69,7 +69,13 @@ import * as serveSampler from "./serveSampler.ts";
 import { withIpcLock } from "./ipcLock.ts";
 import { removeControlCharacters } from "./removeControlCharacters.ts";
 import { parseStatusText } from "./statusText.ts";
-import { daemonEnv, ensureNodeRuntime, liveEnv, resolveOxmgrBin } from "./nodeRuntime.ts";
+import {
+  daemonEnv,
+  ensureNodeRuntime,
+  isDaemonEnvName,
+  liveEnv,
+  resolveOxmgrBin,
+} from "./nodeRuntime.ts";
 import {
   cleanupPm2Migration,
   finishPm2Migration,
@@ -1239,7 +1245,13 @@ export const MANAGER_TIMED_OUT = 124;
  */
 export async function runManagerCmd(
   cmd: string[],
-  opts: { capture?: boolean; timeoutMs?: number; stdio?: "ignore" | "inherit" | "stderr" } = {},
+  opts: {
+    capture?: boolean;
+    timeoutMs?: number;
+    stdio?: "ignore" | "inherit" | "stderr";
+    /** The child's env; liveEnv() when not given. */
+    env?: Record<string, string | undefined>;
+  } = {},
 ): Promise<{ code: number; stdout: string; timedOut: boolean }> {
   const timeoutMs = opts.timeoutMs ?? MANAGER_TIMEOUT_MS;
   let p: ReturnType<typeof Bun.spawn>;
@@ -1250,7 +1262,7 @@ export async function runManagerCmd(
       stdin: "ignore",
       stdout: out,
       stderr: opts.stdio === "inherit" || opts.stdio === "stderr" ? "inherit" : "ignore",
-      env: liveEnv(),
+      env: opts.env ?? liveEnv(),
     });
   } catch {
     return { code: 1, stdout: "", timedOut: false };
@@ -1394,19 +1406,58 @@ export function daemonRegistration(o: {
 }
 
 /**
- * The AY_NAME the installed daemon runs with (its room member name), or null:
- * oxmgr keeps the forwarded env in its state file, pm2 in `jlist`. Read-only.
+ * The AY_NAME the installed daemon runs with (its room member name): the
+ * name, "" when the daemon has none (it goes by its hostname), or null when
+ * it can't be read. oxmgr keeps the forwarded env in its state file, pm2 in
+ * `jlist`. Read-only.
  */
 export async function readDaemonName(): Promise<string | null> {
   const mgr = await resolveActiveManager({ bootstrap: false });
   if (!mgr) return null;
-  let env: Record<string, string> = {};
-  if (mgr.id === "oxmgr") env = await readOxmgrDaemonEnv();
-  else {
+  let env: Record<string, unknown> | undefined;
+  if (mgr.id === "oxmgr") {
+    try {
+      const state = JSON.parse(await readFile(oxmgrStatePath(), "utf-8")) as {
+        processes?: Array<{ name?: string; env?: Record<string, unknown> }>;
+      };
+      const proc = state.processes?.find((x) => x.name === DAEMON_NAME);
+      env = proc ? (proc.env ?? {}) : undefined;
+    } catch {
+      env = undefined;
+    }
+  } else {
     const r = await runManagerCmd([mgr.bin, "jlist"], { capture: true });
-    env = (r.code === 0 && parsePm2Daemon(r.stdout)?.env) || {};
+    env = (r.code === 0 && parsePm2Daemon(r.stdout)?.env) || undefined;
   }
-  return env.AY_NAME?.trim() || null;
+  if (env === undefined) return null;
+  return typeof env.AY_NAME === "string" ? env.AY_NAME.trim() : "";
+}
+
+/** The room settings a member reading its room from its own env needs (never forwarded by daemonEnv). */
+const ENV_ROOM_NAMES = ["AY_ROOM_URL", "AY_ROOM", "AY_JOIN_SECRET"];
+
+/**
+ * The env for `pm2 start` when it replaces a pm2 daemon. pm2 runs the new
+ * process with the env of the `pm2 start` command, so a reconfigure from a
+ * shell without the daemon's settings (AY_NAME, AGENT_YES_ICE_*, CF_TURN_*;
+ * for a `--webrtc --join` member with no link, its AY_ROOM_URL / AY_ROOM /
+ * AY_JOIN_SECRET) would drop them. Carry the old entry's over; this shell's
+ * own values win, and "" removes a name, as daemonEnv does for oxmgr.
+ */
+export function pm2StartEnv(
+  live: Record<string, string | undefined>,
+  prior: Record<string, string>,
+  args: string[],
+): Record<string, string | undefined> {
+  const envRoom =
+    args.includes("--join") &&
+    args.some((a) => a === "--webrtc" || a === "--share") &&
+    explicitWebrtcUrl(args) === undefined;
+  const carried = (k: string) => isDaemonEnvName(k) || (envRoom && ENV_ROOM_NAMES.includes(k));
+  const out: Record<string, string | undefined> = { ...live };
+  for (const [k, v] of Object.entries(prior)) if (carried(k) && out[k] === undefined) out[k] = v;
+  for (const [k, v] of Object.entries(out)) if (v === "" && carried(k)) delete out[k];
+  return out;
 }
 
 // The daemon's serve args with its room link in place. Under oxmgr the link
@@ -1907,6 +1958,14 @@ async function cmdServeDaemon(
       mgr.id === "oxmgr" && priorArgs !== null
         ? await readOxmgrDaemonEnv()
         : (legacyPm2?.env ?? {});
+    // pm2 keeps the env the old entry was started with; `pm2 start` below
+    // would otherwise give the new one only this shell's (see pm2StartEnv).
+    const pm2PriorEnv =
+      mgr.id === "pm2" && priorArgs !== null
+        ? await runManagerCmd([mgr.bin, "jlist"], { capture: true }).then(
+            (r) => (r.code === 0 && parsePm2Daemon(r.stdout)?.env) || {},
+          )
+        : {};
     const {
       logical: logicalArgs,
       args: effArgs,
@@ -2122,6 +2181,7 @@ async function cmdServeDaemon(
           ];
     const started = await runManagerCmd(startArgv, {
       stdio: opts.stdoutToStderr ? "stderr" : "inherit",
+      ...(mgr.id === "pm2" ? { env: pm2StartEnv(liveEnv(), pm2PriorEnv, effArgs) } : {}),
     });
     let code = started.code;
     if (started.timedOut) {
