@@ -26,8 +26,24 @@ const noHardLinks = async () => {
   throw Object.assign(new Error("operation not supported"), { code: "ENOTSUP" });
 };
 
-/** A pid that certainly belonged to a process that has exited. */
-const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid;
+/**
+ * A pid the probe reports as exited (ESRCH), on every OS. A real exited pid
+ * could be reused on Windows before the check, since Node cannot keep an
+ * exited child's handle open; the real ESRCH path has its own Unix test.
+ */
+const DEAD = 2_147_483_646;
+async function withDeadPid<T>(run: () => Promise<T>): Promise<T> {
+  const realKill = process.kill.bind(process);
+  const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid === DEAD) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    return realKill(pid, signal);
+  });
+  try {
+    return await run();
+  } finally {
+    kill.mockRestore();
+  }
+}
 
 /** Everything next to the token but the token itself. */
 const leftovers = async (dir: string) =>
@@ -90,13 +106,20 @@ it("separate processes converge on the file token without exposing a partial val
       timeout: 15000,
     }),
   );
-  const deadline = Date.now() + 10000;
-  while ((await readdir(dir)).filter((name) => name.startsWith("ready-")).length !== 8) {
-    if (Date.now() > deadline) throw new Error("Token workers did not reach the barrier");
-    await new Promise((resolve) => setTimeout(resolve, 10));
+  try {
+    const deadline = Date.now() + 10000;
+    while ((await readdir(dir)).filter((name) => name.startsWith("ready-")).length !== 8) {
+      if (Date.now() > deadline) throw new Error("Token workers did not reach the barrier");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await writeFile(gate, "go");
+    await Promise.all(children);
+  } finally {
+    // Settle every worker even when the barrier failed: each gives up on the
+    // gate after 10 s (and execFile kills it at 15 s), so nothing rejects
+    // unhandled after the test.
+    await Promise.allSettled(children);
   }
-  await writeFile(gate, "go");
-  await Promise.all(children);
   const token = await readServeToken(file);
   expect(Boolean(token && token.length >= 40)).toBe(true);
   const receipts = await Promise.all(
@@ -229,11 +252,10 @@ it("removes a fallback file whose write failed", async () => {
 
 it("sweeps only old temp files of dead publishers", async () => {
   const { dir, file } = await fresh();
-  const dead = deadPid();
   const names = {
-    oldDead: `.serve-token.${dead}.aaaa.tmp`,
+    oldDead: `.serve-token.${DEAD}.aaaa.tmp`,
     oldLive: `.serve-token.${process.pid}.bbbb.tmp`, // a paused publisher
-    newDead: `.serve-token.${dead}.cccc.tmp`,
+    newDead: `.serve-token.${DEAD}.cccc.tmp`,
     noPid: ".serve-token.x.dddd.tmp",
     unrelated: "other.1111.tmp",
   };
@@ -241,16 +263,29 @@ it("sweeps only old temp files of dead publishers", async () => {
   const old = new Date(Date.now() - 120_000);
   for (const name of [names.oldDead, names.oldLive, names.noPid, names.unrelated])
     await utimes(path.join(dir, name), old, old);
-  await loadOrCreateServeToken(file);
+  await withDeadPid(() => loadOrCreateServeToken(file));
   expect(await leftovers(dir)).toEqual(
     [names.oldLive, names.newDead, names.noPid, names.unrelated].sort(),
   );
 });
 
+it.skipIf(process.platform === "win32")(
+  "sweeps the old temp file of a process that really exited",
+  async () => {
+    const { dir, file } = await fresh();
+    const name = `.serve-token.${spawnSync(process.execPath, ["-e", ""]).pid}.aaaa.tmp`;
+    await writeFile(path.join(dir, name), "synthetic");
+    const old = new Date(Date.now() - 120_000);
+    await utimes(path.join(dir, name), old, old);
+    await loadOrCreateServeToken(file);
+    expect(await leftovers(dir)).toEqual([]);
+  },
+);
+
 it("keeps temp files of a publisher it cannot inspect", async () => {
   const { dir, file } = await fresh();
   const old = new Date(Date.now() - 120_000);
-  const name = `.serve-token.${deadPid()}.aaaa.tmp`;
+  const name = `.serve-token.${DEAD}.aaaa.tmp`;
   await writeFile(path.join(dir, name), "synthetic");
   await utimes(path.join(dir, name), old, old);
   // An access-denied probe: EPERM from signal 0 (on Windows, OpenProcess).
@@ -271,7 +306,9 @@ it.skipIf(process.platform === "win32")(
     const { dir, file } = await fresh();
     // Reads as missing, yet both link and "wx" see it as existing.
     await symlink(path.join(dir, "missing-target"), file);
-    await expect(loadOrCreateServeToken(file, { waitMs: 60 })).rejects.toThrow("is empty");
+    await expect(loadOrCreateServeToken(file, { waitMs: 60 })).rejects.toThrow(
+      "reads as missing but cannot be created; delete it and restart `ay serve`",
+    );
     expect((await readdir(dir)).some((name) => name.endsWith(".tmp"))).toBe(false);
   },
 );

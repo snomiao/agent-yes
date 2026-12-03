@@ -112,15 +112,16 @@ async function writeTemporary(file: string, token: string, ops: Ops): Promise<st
 }
 
 /**
- * The fallback where `link` fails (no hard links on FAT/exFAT and many SMB and
- * FUSE mounts): create the final name exclusively and write the token into it.
- * Like `link` it is create-if-absent, so mixed link and fallback publishers
- * converge on whichever created the file first.
+ * The fallback for ANY `link` error other than EEXIST: mainly no hard links
+ * (FAT/exFAT, many SMB and FUSE mounts), but also EIO, EDQUOT or a Windows
+ * sharing violation from an antivirus scan. Create the final name exclusively
+ * and write the token into it. Like `link` it is create-if-absent, so mixed
+ * link and fallback publishers converge on whichever created the file first.
  *
- * Known, accepted limit: during the write of these ~40 bytes, a reader on such
- * a filesystem could see a partial token (an empty file is waited for). That is
- * only on filesystems without hard links, and it is no worse than before atomic
- * publication. Once the token is visible it may have been read, so a failed
+ * Known, accepted limit: during the write of these ~40 bytes, a reader could
+ * see a partial token (an empty file is waited for). That can happen only when
+ * this fallback runs, so mostly on filesystems without hard links, and it is no
+ * worse than before atomic publication. Once the token is visible it may have been read, so a failed
  * sync keeps it (durability, not correctness); only a failed write removes the
  * file, which would otherwise hold a broken token.
  */
@@ -133,8 +134,11 @@ async function createFinal(file: string, token: string, ops: Ops): Promise<boole
     written = true;
     await ops.sync(handle).catch(() => {});
   } finally {
-    await handle.close();
-    if (!written) await unlink(file).catch(() => {});
+    try {
+      await handle.close();
+    } finally {
+      if (!written) await unlink(file).catch(() => {});
+    }
   }
   return true;
 }
@@ -205,18 +209,19 @@ export async function loadOrCreateServeToken(
   // yet cannot be created (a dangling symlink) must not spin.
   const deadline = Date.now() + waitMs;
   for (;;) {
-    const onDisk = await readTrimmed(file);
-    if (onDisk) return onDisk;
+    let onDisk = await readTrimmed(file);
     if (onDisk === null) {
       const published = await publish(file, ops);
       if (published) return published;
-      // A rival published first.
-      const winner = await readTrimmed(file);
-      if (winner) return winner;
+      onDisk = await readTrimmed(file); // a rival published first
     }
-    // Exists but empty: its writer has not written the token yet.
-    if (Date.now() >= deadline)
-      throw new Error(`Serve token file ${file} is empty; delete it and restart \`ay serve\``);
+    if (onDisk) return onDisk;
+    // Empty: its writer has not written yet. Missing again: a path that
+    // cannot be created, such as a dangling symlink.
+    if (Date.now() >= deadline) {
+      const why = onDisk === null ? "reads as missing but cannot be created" : "is empty";
+      throw new Error(`Serve token file ${file} ${why}; delete it and restart \`ay serve\``);
+    }
     await sleep(POLL_MS);
   }
 }
