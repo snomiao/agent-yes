@@ -90,6 +90,17 @@ it("known remote agents are allowed and the printed target matches the pinned PI
   expect(stderr).toContain("1111 codex");
 });
 
+it("unavailable CLI defaults cannot authorize a remote prompt", async () => {
+  const defaults = await import("./configShared.ts");
+  vi.spyOn(defaults, "loadSharedCliDefaults").mockRejectedValueOnce(
+    new Error("synthetic loader failure"),
+  );
+  cli = "codex";
+  expect(await send()).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("--raw-keys");
+});
+
 it("legacy hosts use their inventory to enforce the same shell guard", async () => {
   statusCode = 404;
   rows = [{ pid: 1111, cli: "bash", cwd: "/repo/alpha", status: "active" }];

@@ -2228,11 +2228,16 @@ async function runRemoteSend(
   process.stderr.write(
     `ay send → remote pid ${target.pid} ${target.cli} @ ${shortenPath(target.cwd ?? "")}\n`,
   );
-  if (!rawKeys && !isAgentSendTarget(target.cli, await cliDefaults()))
-    throw new Error(
-      `ay send: refusing — remote pid ${target.pid} runs ${target.cli}, which is not an AI agent; ` +
-        "the message would be typed as raw keystrokes. Pass --raw-keys if intentional.",
-    );
+  if (!rawKeys) {
+    const known = await cliDefaults();
+    // A remote classification must be verifiable. Keep the local empty-map
+    // compatibility fallback out of this cross-host prompt-sending path.
+    if (Object.keys(known).length === 0 || !isAgentSendTarget(target.cli, known))
+      throw new Error(
+        `ay send: refusing — remote pid ${target.pid} runs ${target.cli}, which is not a verified AI agent; ` +
+          "the message would be typed as raw keystrokes. Pass --raw-keys if intentional.",
+      );
+  }
   // Attribute the send so the remote can record its recipient's inbox with a real
   // sender (not an anonymous cross-wire write). Human shell → no `from`.
   const sender = await senderContext();
