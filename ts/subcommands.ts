@@ -1469,6 +1469,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `                                        (local|portless|lan|tailscale|webrtc)\n` +
       `  ay share invite [--member]          write this machine's room link to a 0600 file\n` +
       `  ay share join <file|link> --name N  host in another machine's room as a member\n` +
+      `  ay share rotate [--room|--join]     new serve token (or room), restart, verify\n` +
       `  ay connect <share-url> [alias]      save another machine's share URL as a remote\n` +
       shareAliasNote +
       `  ay schedule <when> <cli> -- <msg>   run an agent on a schedule (HH:MM or cron)\n` +

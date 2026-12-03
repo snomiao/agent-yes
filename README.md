@@ -319,6 +319,20 @@ registered, then in oxmgr's private state file. `ay share invite` (no flag)
 writes the plain view link instead, for someone who only watches. Either prints
 the file's path; `--show` prints the link itself.
 
+To replace a secret, `ay share rotate` deletes it, mints a new one, restarts the
+serve daemon and checks the result (for the token: the new one answers, the old
+one gets HTTP 401). It shows the plan and asks `[y/N]` first (`-y` approves),
+and never prints the new secret, only the file it is in:
+
+```bash
+ay share rotate           # the serve token (default): every URL and `ay remote` alias made from it breaks
+ay share rotate --room    # a new room: every viewer link breaks (and member invites, if it had a join secret)
+ay share rotate --join    # a new join secret, so a new room too: every viewer link and member invite breaks
+```
+
+Only a room's owner can rotate its room; a member host can still rotate its own
+serve token.
+
 ### Recurring reminders (`ay cron`)
 
 Send a message to an agent on a 5-field cron (timezone `$AY_CRON_TZ`, default Asia/Tokyo):

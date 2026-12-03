@@ -189,6 +189,7 @@ export type ShareSub =
   | { kind: "invite"; role: InviteRole; out?: string; name?: string }
   // `ay share join <link|FILE> [--name N] [--alias A]`: become a member of that room
   | { kind: "join"; link: string; name?: string; alias: string }
+  | { kind: "rotate"; target: RotateTarget }
   | { kind: "error"; message: string };
 
 /** member = the HOST link (hosts in the room); viewer = the view link (watches it). */
@@ -196,6 +197,15 @@ export type InviteRole = "member" | "viewer";
 
 /** The remote alias `ay share join` saves the room under, as in `ay ls --hosts`. */
 export const DEFAULT_JOIN_ALIAS = "fleet";
+
+/** What `ay share rotate` replaces: the serve token, the room, or the room's join secret. */
+export type RotateTarget = "token" | "room" | "join";
+const ROTATE_FLAGS: Record<string, RotateTarget> = {
+  "--token": "token",
+  "--room": "room",
+  "--join": "join",
+};
+const ROTATE_ALLOWED = new Set([...Object.keys(ROTATE_FLAGS), "-y", "--yes", "--show", "--json"]);
 
 export interface ShareOptions {
   json: boolean;
@@ -413,6 +423,21 @@ export function parseShareArgs(
       };
     return { sub: extra.length ? unexpected(extra[0]!, 3) : { kind: "new", mode: second }, opts };
   }
+  if (first === "rotate") {
+    if (second !== undefined) return { sub: unexpected(second, 2), opts };
+    // A mistyped target must not fall back to rotating the token.
+    const stray = rest.findIndex((a) => a.startsWith("-") && !ROTATE_ALLOWED.has(a));
+    if (stray >= 0) return { sub: unexpected(rest[stray]!, stray + 1), opts };
+    if (opts.json) return { sub: { kind: "error", message: `rotate has no --json output` }, opts };
+    const targets = [...new Set(rest.filter((a) => a in ROTATE_FLAGS))];
+    if (targets.length > 1)
+      return {
+        sub: { kind: "error", message: `rotate takes one of --token, --room, --join` },
+        opts,
+      };
+    // No flag: the serve token, the secret every share of this machine uses.
+    return { sub: { kind: "rotate", target: ROTATE_FLAGS[targets[0] ?? "--token"]! }, opts };
+  }
   if (isMode(first))
     return {
       sub: second === undefined ? { kind: "new", mode: first } : unexpected(second, 2),
@@ -421,7 +446,7 @@ export function parseShareArgs(
   return {
     sub: {
       kind: "error",
-      message: `unknown subcommand ${which(first, 1)} — one of ls, new <${SHARE_MODES.join("|")}>, invite, join`,
+      message: `unknown subcommand ${which(first, 1)} — one of ls, new <${SHARE_MODES.join("|")}>, invite, join, rotate`,
     },
     opts,
   };

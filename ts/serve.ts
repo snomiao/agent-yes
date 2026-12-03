@@ -1320,6 +1320,19 @@ export function oxmgrStatePath(
   return path.join(data, "oxmgr", "state.json");
 }
 
+/**
+ * The env the process manager hands our daemon: oxmgr's per-process map, or
+ * the env pm2 captured from the shell that registered it. {} when there is no
+ * manager or it can't be read.
+ */
+export async function readServeDaemonEnv(): Promise<Record<string, string>> {
+  const mgr = await resolveActiveManager();
+  if (!mgr) return {};
+  if (mgr.id === "oxmgr") return readOxmgrDaemonEnv();
+  const r = await runManagerCmd([mgr.bin, "jlist"], { capture: true }).catch(() => null);
+  return (r?.code === 0 && parsePm2Daemon(r.stdout)?.env) || {};
+}
+
 async function readOxmgrDaemonEnv(): Promise<Record<string, string>> {
   try {
     const state = JSON.parse(await readFile(oxmgrStatePath(), "utf-8")) as {

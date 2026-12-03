@@ -5,6 +5,7 @@ import {
   DEFAULT_TS_PATH,
   DEFAULT_JOIN_ALIAS,
   SHARE_MODES,
+  type RotateTarget,
   type ShareFacts,
   type ShareMode,
   type ShareOptions,
@@ -53,6 +54,7 @@ import {
 //   ay share                 help + a one-screen status (read-only: no prompts, no minting)
 //   ay share ls [--json]     every share: daemon, HTTP, local/lan/portless/tailscale/webrtc
 //   ay share new <mode>      guided "make this machine reachable" (alias: `ay share <mode>`)
+//   ay share rotate          replace the serve token, room or join secret; restart; verify
 // `new` makes sure the serve daemon runs with the args that mode needs
 // (delegating to `ay serve install`), and prints ONE URL that both opens the web
 // console in a browser and is what another machine passes to `ay connect`. The
@@ -207,7 +209,9 @@ const HELP =
   `       ay share invite [--member [--name N]|--viewer] [--out FILE] [--show]\n` +
   `                                      write this machine's room link to a 0600 file\n` +
   `       ay share join <link|FILE> [--name NAME] [--port N] [--alias A]\n` +
-  `                                      host in another machine's room as a member\n\n` +
+  `                                      host in another machine's room as a member\n` +
+  `       ay share rotate [--token|--room|--join] [-y]\n` +
+  `                                      replace a share secret, restart, verify\n\n` +
   `Make this machine's agents reachable with ONE share URL: open it in a browser\n` +
   `for the web console, or pass it to \`ay connect\` on another machine.\n` +
   `\`ay share <mode>\` and \`ay share status\` still work (= new <mode>, = ls).\n\n` +
@@ -249,8 +253,16 @@ const HELP =
   `                and the daemon args / commands shown, which carry a member's\n` +
   `                join secret and are masked even on a terminal\n\n` +
   `A full URL carries this host's serve token or room secret: whoever holds it\n` +
-  `can read and steer every agent here. Rotate the token:\n` +
-  `  rm ~/.agent-yes/.serve-token && ay serve install\n`;
+  `can read and steer every agent here. \`ay share rotate\` replaces one, restarts\n` +
+  `the daemon and checks that the old value no longer works:\n` +
+  `  --token  the serve token (the default): breaks every URL and \`ay remote\` alias\n` +
+  `           made from the old token\n` +
+  `  --room   a new room: breaks every viewer link (and member invite, when the\n` +
+  `           room had a join secret; ay then mints one for the new room too)\n` +
+  `  --join   a new join secret, which also means a new room: breaks every viewer\n` +
+  `           link and member invite; every member must re-join\n` +
+  `It shows the plan and asks [y/N] first, and never prints the new secret,\n` +
+  `only the file it is in. Only a room's owner can rotate its room.\n`;
 
 // Which runtime hosts the room for a daemon registered with `args` — the Rust
 // daemon (ayrs) whenever the args delegate and the binary exists, else TS.
@@ -383,6 +395,8 @@ export async function cmdShare(rest: string[]): Promise<number> {
       return cmdShareInvite(sub, opts);
     case "join":
       return cmdShareJoin(sub, opts);
+    case "rotate":
+      return cmdShareRotate(sub.target, opts);
   }
 }
 
@@ -641,6 +655,36 @@ async function cmdShareJoin(
     );
   const { cmdConnect } = await import("./remotes.ts");
   return cmdConnect([plan.viewLink, plan.alias]);
+}
+
+// ay share rotate — the flow lives in shareRotate.ts; this wires in the real
+// daemon, process manager and network.
+async function cmdShareRotate(target: RotateTarget, { yes, show }: ShareOptions): Promise<number> {
+  const { rotateShare } = await import("./shareRotate.ts");
+  const { inspectServeDaemon, cmdServe, readServeDaemonEnv } = await import("./serve.ts");
+  const { isPidAlive } = await import("./subcommands.ts");
+  return rotateShare(target, {
+    inspect: inspectServeDaemon,
+    runtime: shareRuntimeOf,
+    daemonEnv: readServeDaemonEnv,
+    confirm: (why, cmds) => confirmRun(why, cmds, yes, show),
+    restart: () => cmdServe(["restart"]),
+    async status(port, token) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/api/version`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(8000),
+        });
+        return r.status;
+      } catch {
+        return null; // no answer is not a refusal
+      }
+    },
+    pidAlive: isPidAlive,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    out: (text) => process.stdout.write(text),
+    err: (text) => process.stderr.write(text),
+  });
 }
 
 // ay share new <mode> (alias: ay share <mode>) — set up one way to share and
