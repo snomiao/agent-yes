@@ -1,6 +1,10 @@
+import { existsSync } from "fs";
 import { readFile } from "fs/promises";
+import path from "path";
 import { describe, expect, it } from "vitest";
 import {
+  ayrsServeEnv,
+  daemonRegistration,
   installerArgv,
   LEGACY_AYRS_TASK,
   legacyAyrsTaskArgv,
@@ -8,9 +12,11 @@ import {
   probeDaemon,
   isNoNodeExecError,
   oxmgrCmd,
+  oxmgrStatePath,
   oxmgrVersionHasWindowsFix,
   parseGitUrl,
   portlessConsoleUrl,
+  serveBanner,
   shareLinkStatus,
   vendorAssetType,
 } from "./serve.ts";
@@ -19,6 +25,40 @@ describe("portlessConsoleUrl", () => {
   it("uses the stable local HTTPS hostname and keeps auth in the fragment", () => {
     expect(portlessConsoleUrl()).toBe("https://agent-yes.localhost/");
     expect(portlessConsoleUrl("a b")).toBe("https://agent-yes.localhost/#k=a%20b");
+  });
+});
+
+describe("serveBanner", () => {
+  const base = {
+    scheme: "http",
+    host: "0.0.0.0",
+    uiHost: "127.0.0.1",
+    port: 7432,
+    token: "tok-1111",
+    tokenFile: "/x/state/.serve-token",
+    portless: false,
+    https: false,
+  };
+  it("shows the token to a terminal", () => {
+    const b = serveBanner({ ...base, tty: true });
+    expect(b).toContain("token:    tok-1111\n");
+    expect(b).toContain("  http://127.0.0.1:7432/#k=tok-1111\n");
+    expect(b).toContain("  ay remote add <alias> http://tok-1111@<host>:7432\n");
+  });
+  it("keeps the token out of a log and says where it is", () => {
+    for (const portless of [false, true]) {
+      const b = serveBanner({ ...base, portless, tty: false });
+      expect(b).not.toContain("tok-1111");
+      expect(b).not.toContain("#k=");
+      expect(b).toContain("token:    not logged; it is in /x/state/.serve-token (mode 0600)\n");
+      expect(b).toContain("  ay ls   <token>@<host>:7432\n");
+    }
+    expect(serveBanner({ ...base, tty: false })).toContain("  http://127.0.0.1:7432/\n");
+  });
+  it("names --token as the source when the token did not come from the file", () => {
+    const b = serveBanner({ ...base, tokenFile: null, tty: false });
+    expect(b).not.toContain("tok-1111");
+    expect(b).toContain("token:    not logged; it is the --token value\n");
   });
 });
 
@@ -96,9 +136,10 @@ describe("manager spawns pass a live env snapshot", () => {
     // Grab each Bun.spawn(...) call whose argv mentions a manager binary.
     // Capture from the call opening through the options object's closing `})`.
     const calls = src.match(
-      /Bun\.spawn\((?:\[[^\]]*\bm(?:gr)?\.bin[^\]]*\]|startArgv|installer),[\s\S]*?\}\)/g,
+      /Bun\.spawn\((?:\[[^\]]*\bm(?:gr)?\.bin[^\]]*\]|startArgv|installer|cmd),[\s\S]*?\}\)/g,
     );
-    expect(calls?.length).toBeGreaterThanOrEqual(7);
+    // Most manager commands go through runManagerCmd's single `Bun.spawn(cmd, …)`.
+    expect(calls?.length).toBeGreaterThanOrEqual(4);
     for (const call of calls!) {
       // Require a real liveEnv() env option, not just the substring "env:"
       // (which a comment inside the options object could satisfy).
@@ -385,5 +426,99 @@ describe("legacyAyrsTaskArgv", () => {
       LEGACY_AYRS_TASK,
       "/f",
     ]);
+  });
+});
+
+// ayrs runs from a version cache with no lab/ui beside it, so the launcher must
+// hand it the package's console assets or the HTTP console 404s.
+describe("ayrsServeEnv", () => {
+  it("points ayrs at the package's lab/ui by default", () => {
+    const env = ayrsServeEnv({ PATH: "/usr/bin" });
+    expect(env.PATH).toBe("/usr/bin");
+    expect(path.basename(env.AGENT_YES_UI_DIR!)).toBe("ui");
+    expect(existsSync(path.join(env.AGENT_YES_UI_DIR!, "index.html"))).toBe(true);
+  });
+
+  it("keeps a caller-supplied AGENT_YES_UI_DIR", () => {
+    expect(ayrsServeEnv({ AGENT_YES_UI_DIR: "/custom/ui" }, "/pkg/lab/ui").AGENT_YES_UI_DIR).toBe(
+      "/custom/ui",
+    );
+    expect(ayrsServeEnv({}, "/pkg/lab/ui").AGENT_YES_UI_DIR).toBe("/pkg/lab/ui");
+  });
+});
+
+describe("oxmgrStatePath", () => {
+  it("honors OXMGR_HOME", () => {
+    expect(oxmgrStatePath({ OXMGR_HOME: "/x/ox" }, "linux", "/home/alice")).toBe(
+      path.join("/x/ox", "state.json"),
+    );
+  });
+  it("uses the platform data dir otherwise", () => {
+    expect(oxmgrStatePath({}, "linux", "/home/alice")).toBe(
+      path.join("/home/alice", ".local", "share", "oxmgr", "state.json"),
+    );
+    expect(oxmgrStatePath({ XDG_DATA_HOME: "/d" }, "linux", "/home/alice")).toBe(
+      path.join("/d", "oxmgr", "state.json"),
+    );
+    expect(oxmgrStatePath({}, "darwin", "/Users/alice")).toBe(
+      path.join("/Users/alice", "Library", "Application Support", "oxmgr", "state.json"),
+    );
+  });
+});
+
+describe("daemonRegistration", () => {
+  const link = `https://agent-yes.com/w/#r1:e1.${"ab".repeat(32)}:j1.${"cd".repeat(32)}`;
+  const base = { priorArgs: null, priorEnv: {}, env: {} };
+
+  it("registers a bare --webrtc and moves the link into the oxmgr env", () => {
+    const r = daemonRegistration({
+      ...base,
+      manager: "oxmgr",
+      args: ["--webrtc", link, "--join", "--port", "7432"],
+    });
+    expect(r.args).toEqual(["--webrtc", "--join", "--port", "7432"]);
+    expect(r.args.join(" ")).not.toContain("e1.");
+    expect(r.env.AY_WEBRTC_URL).toBe(link);
+    expect(r.logical).toEqual(["--webrtc", link, "--join", "--port", "7432"]);
+  });
+
+  it("keeps a re-install of the same registration unchanged", () => {
+    const prior = { priorArgs: ["--webrtc", "--port", "7432"], priorEnv: { AY_WEBRTC_URL: link } };
+    const r = daemonRegistration({ ...base, ...prior, manager: "oxmgr", args: [] });
+    expect(r.args).toEqual(prior.priorArgs);
+    expect(r.env).toEqual(prior.priorEnv);
+    expect(r.logical).toEqual(["--webrtc", link, "--port", "7432"]);
+  });
+
+  it("moves the link out of an older registration's args", () => {
+    const r = daemonRegistration({
+      ...base,
+      manager: "oxmgr",
+      args: [],
+      priorArgs: ["--webrtc", link, "--port", "7432"],
+    });
+    expect(r.args).toEqual(["--webrtc", "--port", "7432"]);
+    expect(r.env.AY_WEBRTC_URL).toBe(link);
+  });
+
+  it("drops the registered link when new args name none", () => {
+    const r = daemonRegistration({
+      ...base,
+      manager: "oxmgr",
+      args: ["--webrtc"],
+      priorArgs: ["--webrtc"],
+      priorEnv: { AY_WEBRTC_URL: link, AY_NAME: "alpha" },
+    });
+    expect(r.args).toEqual(["--webrtc"]);
+    expect(r.env).toEqual({ AY_NAME: "alpha" });
+  });
+
+  it("leaves pm2 registrations as they were", () => {
+    const args = ["--webrtc", link];
+    expect(daemonRegistration({ ...base, manager: "pm2", args })).toEqual({
+      logical: args,
+      args,
+      env: {},
+    });
   });
 });

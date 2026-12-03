@@ -7,6 +7,7 @@ import {
   claimPending,
   classifyComposer,
   composerBoxed,
+  ownEnvelopeNonce,
   DUPLICATE_WINDOW_MS,
   enqueuePending,
   findRecentDuplicate,
@@ -23,13 +24,56 @@ import {
 const RULE = "─".repeat(40);
 const FOOTER = "\x1b[38;2;153;153;153m  ⏵⏵ auto mode on (shift+tab to cycle)\x1b[39m";
 
-async function classify(frame: string, cols = 60) {
+async function classify(frame: string, cols = 60, cli?: string) {
   const term = new Terminal({ cols, rows: 12, allowProposedApi: true });
   await new Promise<void>((r) => term.write(frame, r));
-  return classifyComposer(rowsFromXterm(term as never, 40));
+  return classifyComposer(rowsFromXterm(term as never, 40), cli);
 }
 
 const box = (inner: string) => `history\r\n${RULE}\r\n❯ ${inner}\x1b[0m\r\n${RULE}\r\n${FOOTER}`;
+
+describe("ownEnvelopeNonce", () => {
+  const head =
+    '› <ay-msg 1a2b3c4d from claude alice@box:/repo/alpha:main#1111 — reply: ay send 1111 "...">';
+  const lines = Array.from({ length: 20 }, (_, i) => `  - note ${i}`);
+  const footer = ["", "  gpt-x default · ~/repo", "  ? for shortcuts"];
+  it("finds an ay envelope left whole in the box, however tall", () => {
+    expect(ownEnvelopeNonce([head, ...lines, "  </ay-msg 1a2b3c4d>", ...footer], "codex")).toBe(
+      "1a2b3c4d",
+    );
+  });
+  it("is null for a typed draft, a half-pasted envelope, or a foreign closer", () => {
+    expect(ownEnvelopeNonce(["› btw how", ...footer], "codex")).toBeNull();
+    expect(ownEnvelopeNonce([head, ...lines, ...footer], "codex")).toBeNull();
+    expect(
+      ownEnvelopeNonce([head, ...lines, "  </ay-msg 99999999>", ...footer], "codex"),
+    ).toBeNull();
+  });
+  it("is null when the closer is followed by more than a footer", () => {
+    const after = Array.from({ length: 12 }, (_, i) => `  typed ${i}`);
+    expect(
+      ownEnvelopeNonce([head, "  </ay-msg 1a2b3c4d>", ...after, ...footer], "codex"),
+    ).toBeNull();
+  });
+});
+
+describe("composerBoxed without a rule (Codex)", () => {
+  const live = ["› hello", "", "  gpt-x default · ~/repo", "  ? for shortcuts"];
+  it("accepts a prompt row followed by Codex's footer", () => {
+    expect(composerBoxed(live, "codex", false)).toBe(true);
+  });
+  it("rejects an echoed › message with only transcript under it", () => {
+    const stale = [
+      "› start the app",
+      "",
+      "• queued a request",
+      "  Worked for 18s",
+      "  ↳ Recap: done",
+    ];
+    expect(composerBoxed(stale, "codex", false)).toBe(false);
+    expect(composerBoxed(stale)).toBe(false);
+  });
+});
 
 describe("classifyComposer", () => {
   it("reads an empty prompt as empty", async () => {
@@ -167,6 +211,52 @@ describe("classifyComposer", () => {
       const frame = `❯ first\r\n  a · b\r\n\r\n${GRAY(footers[0]!)}`;
       expect(await classify(frame, 80)).toEqual({ kind: "draft", chars: 8 });
     });
+  });
+});
+
+// agy (Antigravity CLI 1.5.6) draws a claude-shaped box with a plain `>` prompt,
+// as read off a live lane's PTY log.
+const agyBox = (inner: string) =>
+  `history\r\n${RULE}\r\n>${inner}\r\n${RULE}\r\n? for shortcuts      Gemini 3.8 Flash · low`;
+
+describe("agy's ASCII `>` prompt", () => {
+  it("reads agy's empty box as empty, not as a one-char draft", async () => {
+    expect(await classify(agyBox(""), 60, "agy")).toEqual({ kind: "empty", ghost: false });
+  });
+
+  it("reads agy's gray mode notice in an empty box as ghost text, not a draft", async () => {
+    const notice = " \x1b[90mAuto mode: edits & safe commands auto-approved\x1b[0m";
+    expect(await classify(agyBox(notice), 60, "agy")).toEqual({ kind: "empty", ghost: true });
+  });
+  it("reads typed text in agy's box as a draft", async () => {
+    expect(await classify(agyBox(" hi"), 60, "agy")).toEqual({ kind: "draft", chars: 2 });
+  });
+
+  it("keeps `>` a markdown quote, not a prompt, for other CLIs", async () => {
+    expect((await classify(agyBox(""), 60)).kind).toBe("unknown");
+    expect(composerBoxed(["history", RULE, "> quoted", RULE, "? for shortcuts"])).toBe(false);
+    expect(composerBoxed(["history", RULE, ">", RULE, "? for shortcuts"], "agy")).toBe(true);
+  });
+
+  // agy draws each past user turn as a rule over a `> …` row, the same shape as
+  // its input row, and puts a task list and a second rule under its box.
+  const TASKS = [
+    "  ● [10:00:00] build",
+    "  ● [10:01:00] test",
+    "  ↓ 3 more",
+    RULE,
+    "? for shortcuts",
+  ];
+  const turn = [RULE, "> old question", "", "  old answer"];
+
+  it("finds agy's live box under a transcript of past turns", () => {
+    expect(composerBoxed([...turn, "", RULE, ">", RULE, ...TASKS], "agy")).toBe(true);
+    expect(composerBoxed([...turn, "", RULE, "> btw how", RULE, ...TASKS], "agy")).toBe(true);
+  });
+
+  it("does not take a past agy turn for the box when the box is off screen", () => {
+    // A partial redraw left only the transcript, the task list and the footer.
+    expect(composerBoxed([...turn, "", ...TASKS.filter((t) => t !== RULE)], "agy")).toBe(false);
   });
 });
 

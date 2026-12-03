@@ -17,7 +17,13 @@
 // HONEST server fails a cross-generation join closed; that pin is a UX/migration
 // aid only — the real confidentiality/integrity guarantees are client-enforced.
 
-export interface Env {
+import { AUTH_PATH, authFetch, type AuthEnv } from "./auth";
+
+import { signal } from "./device-signal";
+export { DeviceSignal } from "./device-signal";
+
+export interface Env extends AuthEnv {
+  DEVICE_SIGNAL: DurableObjectNamespace;
   ROOMS: DurableObjectNamespace;
   EXPOSURES: DurableObjectNamespace;
   ASSETS: Fetcher;
@@ -171,6 +177,15 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
 
+    // Accounts use host-only cookies and trust only the canonical origin.
+    // Redirect the www alias before serving a console that cannot use auth.
+    if (url.hostname === "www.agent-yes.com") {
+      url.protocol = "https:";
+      url.hostname = "agent-yes.com";
+      url.port = "";
+      return Response.redirect(url.toString(), 308);
+    }
+
     // Route on the Host header (not url.hostname) so `wrangler dev` — where the
     // URL is always localhost — still resolves via a spoofed Host; in
     // production the two are identical.
@@ -188,6 +203,11 @@ export default {
 
     // The lab subdomain is served entirely out of the /lab asset directory.
     if (host === LAB_HOST) return labFetch(url, req, env);
+
+    if (url.pathname === "/api/device-pair") return signal(req, env);
+    if (url.pathname === AUTH_PATH || url.pathname.startsWith(`${AUTH_PATH}/`)) {
+      return authFetch(req, env);
+    }
 
     if (url.pathname === "/health") return new Response("ok\n");
 

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { isTerminalReply, isUnpromptedTerminalReply } from "./terminalReply.ts";
+import {
+  isTerminalQueryOnly,
+  isTerminalReply,
+  isUnpromptedTerminalReply,
+} from "./terminalReply.ts";
 
 describe("isTerminalReply", () => {
   it("matches single auto-replies (CPR, DECXCPR, DA1, DA2, DSR)", () => {
@@ -103,5 +107,57 @@ describe("isUnpromptedTerminalReply", () => {
     expect(isUnpromptedTerminalReply("\x1b[?59;3R done")).toBe(false);
     expect(isUnpromptedTerminalReply("done \x1b[?59;3R")).toBe(false);
     expect(isUnpromptedTerminalReply("")).toBe(false);
+  });
+});
+
+describe("isTerminalQueryOnly", () => {
+  it("matches an idle Claude's DECXCPR polling, single and coalesced", () => {
+    expect(isTerminalQueryOnly("\x1b[?6n")).toBe(true);
+    expect(isTerminalQueryOnly("\x1b[?6n\x1b[?6n\x1b[?6n")).toBe(true);
+    expect(isTerminalQueryOnly("\x1b[6n\x1b[5n")).toBe(true);
+  });
+
+  it("matches the other query families", () => {
+    for (const q of [
+      "\x1b[c",
+      "\x1b[0c",
+      "\x1b[>c",
+      "\x1b[>0c",
+      "\x1b[=c",
+      "\x1b[>q",
+      "\x1b[>0q",
+      "\x1b[?u",
+      "\x1b[?2026$p",
+      "\x1b[4$p",
+      "\x1b]11;?\x07",
+      "\x1b]10;?\x1b\\",
+      "\x1b]4;1;?\x07",
+      "\x1b[>0q\x1b[?u\x1b[c",
+    ])
+      expect(isTerminalQueryOnly(q)).toBe(true);
+  });
+
+  it("rejects anything that draws, sets state, or is incomplete", () => {
+    for (const out of [
+      "",
+      "hello",
+      "\x1b[?6nhi", // a query plus text is real output
+      "hi\x1b[?6n",
+      "\x1b[?25h", // cursor visibility
+      "\x1b[2J", // clear screen
+      "\x1b[38;2;1;2;3m", // SGR
+      "\x1b[5;10H", // cursor move
+      "\x1b]0;title\x07", // title set
+      "\x1b[>4;2n", // XTMODKEYS reset sets state
+      "\x1b[>1u", // kitty keyboard push sets state
+      "\x1b[2 q", // cursor style
+      "\x1b[1c", // not a DA request
+      "\x1b[?6", // split mid-sequence
+      "\x1b",
+      "\x1b]11;?", // unterminated OSC
+      "\x1b]4;?\x07", // OSC 4 without an index
+      "\x1b[$p", // DECRQM without a mode
+    ])
+      expect(isTerminalQueryOnly(out)).toBe(false);
   });
 });

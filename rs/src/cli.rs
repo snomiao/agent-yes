@@ -36,6 +36,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "history",
     "send",
     "send-drain",
+    "submit",
     "key",
     "select",
     "msgs",
@@ -73,8 +74,17 @@ pub const SUBCOMMANDS: &[&str] = &[
 /// on the manager entry). Mirrors `MANAGER_SUBCOMMANDS` in ts/subcommands.ts.
 pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     // manage this host
-    "setup", "ws", // prompt-word verbs
-    "read", "share", "connect", "kill",
+    "fleet",
+    "setup",
+    "ws",
+    "schedules",
+    "sched",
+    "cron",
+    // prompt-word verbs
+    "read",
+    "share",
+    "connect",
+    "kill",
 ];
 
 /// Whether `name` is a management subcommand. `manager_commands` (true for the
