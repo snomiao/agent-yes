@@ -2406,6 +2406,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         `  ay serve join-secret [--webrtc URL]\n` +
         `                      print AY_ROOM + AY_JOIN_SECRET for members of this\n` +
         `                      host's room (mints the secret; the room then requires it)\n` +
+        `                      (\`ay share invite --member\` writes it to a 0600 file instead)\n` +
         `  ay serve join-secret --new [--sighost H]\n` +
         `                      mint a fresh fleet token with no creator: prints\n` +
         `                      AY_ROOM_URL=… and AY_JOIN_SECRET=… (env-file lines only);\n` +

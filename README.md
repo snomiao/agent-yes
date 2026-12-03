@@ -287,6 +287,33 @@ A share URL carries this host's serve token or room secret, so whoever holds it
 can read and steer every agent here. On a terminal `ay share` prints it in full;
 when stdout is not a terminal (a pipe, a log, an agent's shell), the secrets
 are masked as `***`, `--json` included. Add `--show` to print them anyway.
+The daemon args and the commands shown at a `[y/N]` prompt can carry a room's
+join secret, so they are masked unless `--show`, even on a terminal.
+
+**One room, several machines.** A WebRTC room can have several member hosts,
+and every viewer sees all of their agents (`ay ls --hosts` lists them):
+
+```bash
+# on the machine that owns the room
+ay share new webrtc
+ay share invite --member --name beta   # writes ~/.agent-yes/share-invite-member.json (0600)
+
+# copy that file to the other machine privately, then there:
+ay share join ./share-invite-member.json
+```
+
+The member invite is a small JSON file, `{"version":1,"roomUrl":"<member link>","memberName":"beta"}`.
+The first `ay share invite --member` mints the room's join secret. That changes
+the room for every host: from then on it requires the secret, and member hosts
+already hosting without it are rejected until they re-join with a new invite, so
+it asks `[y/N]` first (`-y` to skip). Later invites reuse the secret.
+
+`ay share join` runs `AY_NAME=beta ay serve install --webrtc <link> --join --port <port>`
+(the daemon's port, else 7432) and then `ay connect <view link> fleet`, after
+showing both and asking `[y/N]`. It takes the invite file or a link; the file
+keeps the secret out of your shell history. `ay share invite` (no flag) writes
+the plain view link instead, for someone who only watches. Either prints the
+file's path; `--show` prints the link itself.
 
 ### Recurring reminders (`ay cron`)
 

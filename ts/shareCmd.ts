@@ -3,12 +3,27 @@ import { createInterface } from "node:readline/promises";
 import {
   DEFAULT_SHARE_PORT,
   DEFAULT_TS_PATH,
+  DEFAULT_JOIN_ALIAS,
   SHARE_MODES,
   type ShareFacts,
   type ShareMode,
   type ShareOptions,
   type TailscaleFacts,
+  type InviteRole,
   buildShareReport,
+  defaultInvitePath,
+  joinCommands,
+  joinLinkProblem,
+  joinSecretFile,
+  NO_WEBRTC_ROOM,
+  webrtcRole,
+  inviteFromText,
+  firstMintWhy,
+  memberInviteJson,
+  linkFromJoinSecretOutput,
+  inviteMessage,
+  memberLinkSource,
+  planJoin,
   daemonRoomSource,
   displayServeArgs,
   dropFlagWithValue,
@@ -186,7 +201,11 @@ async function probe(base: string, token: string): Promise<string | null> {
 const HELP =
   `Usage: ay share                       this help + how this machine is shared\n` +
   `       ay share ls [--json] [--show]  every way this machine is shared\n` +
-  `       ay share new <mode> [options]  share this machine over <mode>\n\n` +
+  `       ay share new <mode> [options]  share this machine over <mode>\n` +
+  `       ay share invite [--member [--name N]|--viewer] [--out FILE] [--show]\n` +
+  `                                      write this machine's room link to a 0600 file\n` +
+  `       ay share join <link|FILE> [--name NAME] [--port N] [--alias A]\n` +
+  `                                      host in another machine's room as a member\n\n` +
   `Make this machine's agents reachable with ONE share URL: open it in a browser\n` +
   `for the web console, or pass it to \`ay connect\` on another machine.\n` +
   `\`ay share <mode>\` and \`ay share status\` still work (= new <mode>, = ls).\n\n` +
@@ -201,15 +220,31 @@ const HELP =
   `ls shows the daemon, its HTTP port, and each mode's state and URL; for webrtc\n` +
   `also the room id and whether this machine owns the room or is a member.\n` +
   `Bare \`ay share\` and \`ls\` only read: they never prompt, install or mint.\n\n` +
-  `Every command \`new\` would run for you (daemon install, tailscale, portless) is\n` +
-  `shown first and needs a y at a [y/N] prompt.\n\n` +
+  `Every command \`new\`, \`invite\` or \`join\` would run for you (daemon install,\n` +
+  `tailscale, portless, minting a join secret, ay connect) is shown first and\n` +
+  `needs a y at a [y/N] prompt; with no terminal, only -y runs it.\n\n` +
+  `Inviting another machine into this machine's WebRTC room:\n` +
+  `  ay share invite            the VIEW link (default): watch and steer the agents;\n` +
+  `                             ~/.agent-yes/share-invite-viewer.txt\n` +
+  `  ay share invite --member   the MEMBER invite: host in the room too, as JSON\n` +
+  `                             {"version":1,"roomUrl":…,"memberName":…} (--name sets\n` +
+  `                             it) in ~/.agent-yes/share-invite-member.json. The\n` +
+  `                             first one mints the room's join secret, which changes\n` +
+  `                             the room for every member host, so it asks first.\n` +
+  `  Files are mode 0600 (--out FILE picks another) and stdout prints the path;\n` +
+  `  --show prints the link instead.\n` +
+  `  On the other machine:  ay share join <that file or link> [--name <name>]\n` +
+  `  = AY_NAME=<name> ay serve install --webrtc <link> --join --port <the daemon's,\n` +
+  `    else ${DEFAULT_SHARE_PORT}>, then ay connect <view link> ${DEFAULT_JOIN_ALIAS} (--alias renames it)\n\n` +
   `Options:\n` +
   `  --port N      HTTP port (default: ${DEFAULT_SHARE_PORT}, or the daemon's)\n` +
   `  --path /ay    tailscale mount path (default: ${DEFAULT_TS_PATH})\n` +
   `  -y, --yes     approve the shown commands without prompting\n` +
   `  --json        ls: the report as JSON; new: {mode, url, masked}\n` +
   `  --show        print links and tokens in full even when stdout is not a\n` +
-  `                terminal (pipes, logs, an agent's shell mask them as ***)\n\n` +
+  `                terminal (pipes, logs, an agent's shell mask them as ***),\n` +
+  `                and the daemon args / commands shown, which carry a member's\n` +
+  `                join secret and are masked even on a terminal\n\n` +
   `A full URL carries this host's serve token or room secret: whoever holds it\n` +
   `can read and steer every agent here. Rotate the token:\n` +
   `  rm ~/.agent-yes/.serve-token && ay serve install\n`;
@@ -341,7 +376,230 @@ export async function cmdShare(rest: string[]): Promise<number> {
       return cmdShareLs(opts);
     case "new":
       return cmdShareNew(sub.mode, opts);
+    case "invite":
+      return cmdShareInvite(sub, opts);
+    case "join":
+      return cmdShareJoin(sub, opts);
   }
+}
+
+// Run `ayrs serve join-secret` for this machine's room and return the member
+// (host) link it prints, without letting it reach the terminal: its stdout is
+// that link, its stderr the view link. A deadline guards a wedged child; on
+// timeout the readers are abandoned, never awaited (see CLAUDE.md).
+async function mintMemberLink(
+  roomLink: string | undefined,
+): Promise<{ link: string } | { error: string }> {
+  const { planRustServe, ayrsLaunch } = await import("./serveRust.ts");
+  const { ensureAyrsBinary } = await import("./rustBinary.ts");
+  const { ayrsServeEnv } = await import("./serve.ts");
+  const { ROOM_LINK_ENV } = await import("./webrtcLink.ts");
+  const ayrs = await ensureAyrsBinary();
+  if (!ayrs) return { error: "member links need the Rust daemon (ayrs), which was not found" };
+  const plan = planRustServe(["join-secret", ...(roomLink ? ["--webrtc", roomLink] : [])]);
+  if (plan.kind !== "rust-only")
+    return {
+      error: `cannot mint a join secret (${"reason" in plan ? plan.reason : "unexpected plan"})`,
+    };
+  const { args, link } = ayrsLaunch(plan.argv);
+  try {
+    const p = Bun.spawn([ayrs, ...args], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...ayrsServeEnv(), ...(link ? { [ROOM_LINK_ENV]: link } : {}) },
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    const r = await Promise.race([
+      done,
+      new Promise<null>((res) => (timer = setTimeout(() => res(null), 15_000))),
+    ]);
+    clearTimeout(timer);
+    if (r === null) {
+      p.kill();
+      return { error: "`ayrs serve join-secret` did not finish within 15s" };
+    }
+    const [out, err, code] = r;
+    const member = code === 0 ? linkFromJoinSecretOutput(out) : null;
+    return member
+      ? { link: member }
+      : {
+          error: `\`ayrs serve join-secret\` failed: ${maskSecretText(err.trim()) || `exit ${code}`}`,
+        };
+  } catch (e) {
+    return { error: `failed to run ayrs: ${(e as Error).message}` };
+  }
+}
+
+// ay share invite [--member [--name N]|--viewer] [--out FILE] [--show] — write
+// this machine's room link to a 0600 file (a member gets the JSON invite the
+// native --room-file also loads); print the link only with --show.
+async function cmdShareInvite(
+  sub: { role: InviteRole; out?: string; name?: string },
+  { show, yes }: ShareOptions,
+): Promise<number> {
+  const { inspectServeDaemon } = await import("./serve.ts");
+  const { agentYesHome } = await import("./agentYesHome.ts");
+  const { parseWebrtcLink } = await import("./webrtcLink.ts");
+  const { existsSync } = await import("node:fs");
+  const { chmod, mkdir, rename, rm, writeFile } = await import("node:fs/promises");
+  const path = await import("node:path");
+  const fail = (msg: string) => (process.stderr.write(`ay share invite: ${msg}\n`), 1);
+
+  // The output's directory first: a bad --out must fail before a mint changes the room.
+  const file = path.resolve(sub.out ?? defaultInvitePath(agentYesHome(), sub.role));
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+  } catch (e) {
+    return fail(`cannot write ${file}: ${(e as Error).message}`);
+  }
+
+  const d = await inspectServeDaemon();
+  // A foreground `ayrs serve --webrtc` (no daemon) hosts the persisted room.
+  const foreground = d.args === null ? await foregroundAyrsShareLink() : null;
+  const args = d.args ?? (foreground ? ["--webrtc"] : null);
+  let link: string | null;
+  let minted = false;
+  if (sub.role === "viewer") {
+    link = d.args !== null ? await daemonShareLink(d.args) : foreground;
+    if (!link) {
+      if (webrtcRole(args) === null) return fail(NO_WEBRTC_ROOM);
+      return fail(
+        daemonRoomSource(args!) === "env"
+          ? "this member's room is in its own env (AY_ROOM_URL), which ay cannot read — ask the room's owner for an invite"
+          : "the room is not minted yet — `ay share new webrtc` mints it",
+      );
+    }
+  } else {
+    const src = memberLinkSource(args);
+    if (src.kind === "error") return fail(src.message);
+    if (src.kind === "args") link = src.link;
+    else {
+      // Only ayrs hosts with a join secret: one minted for a --no-rust daemon
+      // would never be presented.
+      if ((await shareRuntimeOf(args)) !== "rust")
+        return fail("member invites need the Rust daemon (ayrs); this daemon runs --no-rust");
+      if (!src.roomLink) {
+        const { readShareRoom } = await import("./share.ts");
+        if (!(await readShareRoom("rust")))
+          return fail("the room is not minted yet — `ay share new webrtc` mints it");
+      }
+      const room = parseWebrtcLink(src.roomLink ?? (await daemonShareLink(args)) ?? "")?.room;
+      // ayrs reuses AY_JOIN_SECRET, else its .share-join-<room> file; only
+      // without either does it mint, which changes what the room accepts. A
+      // room that can't be read counts as not minted, so the gate asks.
+      const had =
+        !!process.env.AY_JOIN_SECRET?.trim() ||
+        (!!room && existsSync(joinSecretFile(agentYesHome(), room)));
+      if (!had) {
+        const cmd = [
+          "ayrs",
+          "serve",
+          ...(src.roomLink ? ["--webrtc", src.roomLink] : []),
+          "join-secret",
+        ];
+        if (!(await confirmRun(firstMintWhy(room ?? null), [cmd], yes, show))) {
+          process.stderr.write(`not minted — the room is unchanged; -y mints it\n`);
+          return 1;
+        }
+      }
+      const r = await mintMemberLink(src.roomLink);
+      if ("error" in r) return fail(r.error);
+      link = r.link;
+      minted = !had;
+    }
+  }
+
+  const body = sub.role === "member" ? memberInviteJson(link, sub.name) : link + "\n";
+  // A NEW 0600 file renamed over the target, as remotes.ts does: the secret
+  // never sits in an existing, wider file, and a crash leaves no half invite.
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    await writeFile(tmp, body, { mode: 0o600, flag: "wx" });
+    await chmod(tmp, 0o600); // in case the umask narrowed the mode further
+    await rename(tmp, file);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => {});
+    return fail(`cannot write ${file}: ${(e as Error).message}`);
+  }
+  process.stderr.write(inviteMessage(sub.role, parseWebrtcLink(link)?.room ?? null, file, minted));
+  process.stdout.write((show ? link : file) + "\n");
+  return 0;
+}
+
+// ay share join <link|FILE> [--name N] [--port N] [--alias A] — become a
+// member of that room: install the daemon as one of its hosts, then save the
+// view link as a remote. The two commands are shown first (secrets masked
+// unless --show) and run on a y.
+async function cmdShareJoin(
+  sub: { link: string; name?: string; alias: string },
+  { yes, show, reveal, port }: ShareOptions,
+): Promise<number> {
+  const { existsSync } = await import("node:fs");
+  const { readFile } = await import("node:fs/promises");
+  const fail = (msg: string) => (process.stderr.write(`ay share join: ${msg}\n`), 1);
+
+  // A file (the invite `ay share invite --member` wrote: its JSON, or a plain
+  // link) keeps the secret out of the shell history and `ps`; a link argument
+  // works too. Errors name the file, never echo what it holds.
+  let link = sub.link;
+  let from: string | undefined;
+  let fileName: string | undefined;
+  if (existsSync(sub.link)) {
+    from = sub.link;
+    let text: string;
+    try {
+      text = await readFile(sub.link, "utf-8");
+    } catch (e) {
+      return fail(`cannot read ${sub.link}: ${(e as Error).message}`);
+    }
+    const invite = inviteFromText(text);
+    if (!invite) return fail(`${sub.link} holds no room link or member invite`);
+    link = invite.link;
+    fileName = invite.name;
+  }
+  const problem = joinLinkProblem(link, from, show);
+  if (problem) return fail(problem);
+
+  const { inspectServeDaemon, cmdServe } = await import("./serve.ts");
+  const d = await inspectServeDaemon();
+  // Keep the daemon's port unless --port says otherwise.
+  const daemonPort = d.args ? flagValue(d.args, "--port") : undefined;
+  const plan = planJoin(
+    link,
+    Number(port ?? daemonPort ?? DEFAULT_SHARE_PORT),
+    sub.alias,
+    sub.name ?? fileName,
+  );
+  const { readRemotes } = await import("./remotes.ts");
+  const replacesRemote = (await readRemotes().catch(() => new Map())).has(plan.alias);
+  const why =
+    (d.args === null
+      ? `to host in this room as a member, ay will install the serve daemon`
+      : `the serve daemon runs \`ay serve ${displayServeArgs(d.args, show).join(" ") || "(defaults)"}\`;\n` +
+        `joining replaces it`) +
+    `, then save the room as remote '${plan.alias}'` +
+    (replacesRemote ? ` (replacing the remote of that name)` : ``) +
+    `:`;
+  if (!(await confirmRun(why, joinCommands(plan, show), yes, show))) {
+    process.stderr.write(
+      `not changed — run the commands above yourself` +
+        (show ? `` : ` (their secrets are masked here; \`--show\` prints them)`) +
+        `\n`,
+    );
+    return 1;
+  }
+  // The daemon gets AY_NAME through daemonEnv, which forwards ay's own settings.
+  if (plan.name) process.env.AY_NAME = plan.name;
+  const code = await cmdServe(["install", ...plan.install], { maskSecrets: !reveal });
+  if (code !== 0) return code;
+  const { cmdConnect } = await import("./remotes.ts");
+  return cmdConnect([plan.viewLink, plan.alias]);
 }
 
 // ay share new <mode> (alias: ay share <mode>) — set up one way to share and
