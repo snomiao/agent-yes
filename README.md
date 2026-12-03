@@ -1,5 +1,9 @@
 # Agent-Yes! for Claude/Codex/Cursor/Copilot/Qwen/Auggie
 
+![Scripted 10-second demo: ay claude automatically confirms a folder-trust prompt, then ay ls lists the running agent.](docs/readme-demo.gif)
+
+*Scripted with synthetic data; no live agent session is recorded.*
+
 A wrapper tool that automates interactions with various AI CLI tools by automatically handling common prompts and responses. Originally designed for Claude CLI, now supports multiple AI coding assistants. Rewritten in Rust for improved performance and reliability.
 
 ⚠️ **Important Security Warning**: Only run this on trusted repositories. This tool automatically responds to prompts and can execute commands without user confirmation. Be aware of potential prompt injection attacks where malicious code or instructions could be embedded in files or user inputs to manipulate the automated responses.
