@@ -1,6 +1,14 @@
 import type { networkInterfaces } from "node:os";
+import path from "node:path";
 import { MASK, maskRemoteUrl } from "./remotes.ts";
-import { explicitWebrtcUrl, parseWebrtcLink } from "./webrtcLink.ts";
+import {
+  explicitWebrtcUrl,
+  hasJoinSecret,
+  isWebrtcSpec,
+  parseWebrtcLink,
+  splitRoomLink,
+  toWebrtcUrl,
+} from "./webrtcLink.ts";
 
 // Pure helpers behind `ay share` (ts/shareCmd.ts, the interactive shell): which
 // daemon args a mode needs, LAN/tailscale detection parsing, the exact
@@ -177,7 +185,17 @@ export type ShareSub =
   | { kind: "overview" } // bare `ay share`: help + status, never prompts or mints
   | { kind: "ls" } // `ay share ls`, and its alias `ay share status`
   | { kind: "new"; mode?: ShareMode }
+  // `ay share invite [--member|--viewer] [--out FILE]`: write a room link to a 0600 file
+  | { kind: "invite"; role: InviteRole; out?: string; name?: string }
+  // `ay share join <link|FILE> [--name N] [--alias A]`: become a member of that room
+  | { kind: "join"; link: string; name?: string; alias: string }
   | { kind: "error"; message: string };
+
+/** member = the HOST link (hosts in the room); viewer = the view link (watches it). */
+export type InviteRole = "member" | "viewer";
+
+/** The remote alias `ay share join` saves the room under, as in `ay ls --hosts`. */
+export const DEFAULT_JOIN_ALIAS = "fleet";
 
 export interface ShareOptions {
   json: boolean;
@@ -190,7 +208,94 @@ export interface ShareOptions {
   mount: string;
 }
 
-const SHARE_VALUE_FLAGS = ["--port", "--path"];
+const SHARE_VALUE_FLAGS = ["--port", "--path", "--out", "--name", "--alias"];
+
+const isPort = (v: string) => /^\d{1,5}$/.test(v) && Number(v) >= 1 && Number(v) <= 65535;
+
+/** Value flags that may be given more than once (their values add up). */
+const SHARE_MULTI_FLAGS: string[] = [];
+
+/**
+ * A value flag given without its value (`--port` at the end, `--out --member`,
+ * `--alias -x`) or given twice: an error, so nothing guesses which one counts.
+ * An empty value (`--name ""`, `--name=`) is a value.
+ */
+export function valueFlagProblem(rest: string[]): string | null {
+  for (const flag of SHARE_VALUE_FLAGS) {
+    let seen = 0;
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]!;
+      if (a === flag) {
+        const v = rest[i + 1];
+        if (v === undefined || (v.startsWith("-") && v !== "-")) return `${flag} needs a value`;
+        seen++;
+        i++;
+      } else if (a.startsWith(`${flag}=`)) seen++;
+    }
+    if (seen > 1 && !SHARE_MULTI_FLAGS.includes(flag)) return `${flag} given more than once`;
+  }
+  return null;
+}
+
+/** A member name: what AY_NAME carries into a room's roster and the shown commands. */
+export function isMemberName(name: string): boolean {
+  return /^[A-Za-z0-9_.@ -]{1,64}$/.test(name);
+}
+
+const MEMBER_NAME_RULE = "letters, digits, space and _.@- (at most 64)";
+
+/**
+ * argv for a human to read or paste into a POSIX shell: anything not plainly
+ * safe is single-quoted, and a leading NAME=value keeps its name bare
+ * (`AY_NAME='a b' ay …`) so it is still an assignment.
+ */
+export function shellQuote(argv: string[]): string {
+  const q = (a: string) =>
+    /^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`;
+  return argv
+    .map((a) => {
+      const env = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(a);
+      return env ? `${env[1]}=${env[2] === "" ? "" : q(env[2]!)}` : q(a);
+    })
+    .join(" ");
+}
+
+/**
+ * Whether a `join` argument that is neither a file nor a link reads as a path
+ * (a separator or a file extension): it then gets "no such file" rather than
+ * "not a room link". Neither message echoes it without --show.
+ */
+export function looksLikePath(arg: string): boolean {
+  return /[/\\]/.test(arg) || /\.[A-Za-z]{2,5}$/.test(arg);
+}
+
+/** "(mode 0600)" where that is what the file has; Windows has no such mode bits. */
+export function privateFileNote(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? "(a private file)" : "(mode 0600)";
+}
+
+/** What is at the --out path, as `ay share invite` sees it before writing. */
+export type OutTarget =
+  | { kind: "missing" }
+  | { kind: "file"; content: string }
+  | { kind: "symlink" }
+  | { kind: "dir" }
+  | { kind: "other" };
+
+/**
+ * Why `ay share invite` must not write to `file`, or null. A directory or a
+ * special file is refused; an existing file is replaced only when it is an
+ * earlier invite, or with -y. Checked before anything is minted.
+ */
+export function outTargetProblem(file: string, t: OutTarget, yes: boolean): string | null {
+  if (t.kind === "dir") return `${file} is a directory`;
+  if (t.kind === "other") return `${file} is not a regular file`;
+  if (t.kind !== "file" || yes) return null;
+  const earlier = inviteFromText(t.content);
+  return earlier && isWebrtcSpec(earlier.link)
+    ? null
+    : `${file} exists and is not an \`ay share invite\` file — -y replaces it`;
+}
 
 /**
  * Whether `ay share` prints links and tokens in full. A terminal is a person
@@ -216,6 +321,8 @@ export function parseShareArgs(
     mount: "/" + (flagValue(rest, "--path") ?? DEFAULT_TS_PATH).replace(/^\/+|\/+$/g, ""),
   };
   if (rest.includes("-h") || rest.includes("--help")) return { sub: { kind: "help" }, opts };
+  const flagProblem = valueFlagProblem(rest);
+  if (flagProblem) return { sub: { kind: "error", message: flagProblem }, opts };
   const valueIdx = new Set(
     SHARE_VALUE_FLAGS.map((f) => rest.indexOf(f))
       .filter((i) => i >= 0)
@@ -236,6 +343,67 @@ export function parseShareArgs(
   if (first === "help") return { sub: { kind: "help" }, opts };
   if (first === "ls" || first === "status")
     return { sub: second === undefined ? { kind: "ls" } : unexpected(second, 2), opts };
+  if (first === "invite") {
+    if (second !== undefined) return { sub: unexpected(second, 2), opts };
+    if (rest.includes("--member") && rest.includes("--viewer"))
+      return { sub: { kind: "error", message: "pick one of --member, --viewer" }, opts };
+    const out = flagValue(rest, "--out");
+    if (out === "-")
+      return {
+        sub: {
+          kind: "error",
+          message: "--out needs a file; --show prints the link to stdout instead",
+        },
+        opts,
+      };
+    const name = flagValue(rest, "--name");
+    const role: InviteRole = rest.includes("--member") ? "member" : "viewer";
+    if (name !== undefined && role === "viewer")
+      return {
+        sub: { kind: "error", message: "--name names a member: use it with --member" },
+        opts,
+      };
+    if (name !== undefined && !isMemberName(name))
+      return { sub: { kind: "error", message: `--name takes ${MEMBER_NAME_RULE}` }, opts };
+    return {
+      sub: { kind: "invite", role, ...(out ? { out } : {}), ...(name ? { name } : {}) },
+      opts,
+    };
+  }
+  if (first === "join") {
+    if (second === undefined)
+      return {
+        sub: {
+          kind: "error",
+          message:
+            "join needs the room's member link, or the file `ay share invite --member` wrote",
+        },
+        opts,
+      };
+    if (extra.length) return { sub: unexpected(extra[0]!, 3), opts };
+    if (opts.port !== undefined && !isPort(opts.port))
+      return {
+        sub: {
+          kind: "error",
+          message: show
+            ? `--port needs a port number (1-65535), not '${opts.port}'`
+            : `--port needs a port number (1-65535)`,
+        },
+        opts,
+      };
+    const name = flagValue(rest, "--name");
+    if (name !== undefined && !isMemberName(name))
+      return { sub: { kind: "error", message: `--name takes ${MEMBER_NAME_RULE}` }, opts };
+    return {
+      sub: {
+        kind: "join",
+        link: second,
+        ...(name ? { name } : {}),
+        alias: flagValue(rest, "--alias") || DEFAULT_JOIN_ALIAS,
+      },
+      opts,
+    };
+  }
   if (first === "new") {
     if (second === undefined) return { sub: { kind: "new" }, opts };
     if (!isMode(second))
@@ -253,7 +421,7 @@ export function parseShareArgs(
   return {
     sub: {
       kind: "error",
-      message: `unknown subcommand ${which(first, 1)} — one of ls, new <${SHARE_MODES.join("|")}>`,
+      message: `unknown subcommand ${which(first, 1)} — one of ls, new <${SHARE_MODES.join("|")}>, invite, join`,
     },
     opts,
   };
@@ -569,4 +737,227 @@ export function formatShareNew(mode: ShareMode, url: string, reveal: boolean): s
 /** `ay share new <mode> --json`: the URL, masked (`masked: true`) unless `reveal`. */
 export function shareNewJson(mode: ShareMode, url: string, reveal: boolean): string {
   return JSON.stringify({ mode, url: displayShareUrl(url, reveal), masked: !reveal }) + "\n";
+}
+
+// ---------------------------------------------------------------------------
+// `ay share invite` / `ay share join`
+// ---------------------------------------------------------------------------
+
+/**
+ * Where `ay share invite` writes when no --out is given: the member invite is
+ * the JSON MemberInvite, the viewer invite a plain view link.
+ */
+export function defaultInvitePath(home: string, role: InviteRole): string {
+  return path.join(
+    home,
+    role === "member" ? "share-invite-member.json" : "share-invite-viewer.txt",
+  );
+}
+
+/**
+ * The member invite file (`ay share invite --member`). The same schema is what
+ * the native `--room-file` loads, so one file works for both.
+ */
+export interface MemberInvite {
+  version: 1;
+  roomUrl: string; // the member (host) link
+  memberName?: string;
+}
+
+export function memberInviteJson(roomUrl: string, memberName?: string): string {
+  const invite: MemberInvite = { version: 1, roomUrl, ...(memberName ? { memberName } : {}) };
+  return JSON.stringify(invite, null, 2) + "\n";
+}
+
+/** The file ayrs keeps a room's join secret in (rs/src/serve/room_member.rs). */
+export function joinSecretFile(home: string, room: string): string {
+  return path.join(home, `.share-join-${room}`);
+}
+
+/**
+ * The view link of a member (host) link: the same link without its
+ * `:j1.<join>` part (`&j=` in the key=value spelling). A viewer never needs
+ * the join secret, and it is what lets a machine host in the room.
+ */
+export function viewLinkOf(link: string): string {
+  const hash = link.indexOf("#");
+  if (hash < 0) return link.replace(/:j1\.[^@]*/, ""); // webrtc://room:e1.…:j1.…@host
+  const base = link.slice(0, hash + 1);
+  const frag = link.slice(hash + 1);
+  if (/^\??[A-Za-z_]+=/.test(frag)) {
+    const lead = frag.startsWith("?") ? "?" : "";
+    const kept = frag
+      .slice(lead.length)
+      .split("&")
+      .filter((kv) => kv.split("=")[0] !== "j");
+    return base + lead + kept.join("&");
+  }
+  return base + frag.replace(/:j1\.[^@]*/, "");
+}
+
+/**
+ * What an invite file holds: a MemberInvite JSON document, or a plain link on
+ * its first non-empty line — also in the `AY_ROOM=<link>` form `ay serve
+ * join-secret` prints, quoted or not. null when it holds neither.
+ */
+export function inviteFromText(text: string): { link: string; name?: string } | null {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const j = JSON.parse(trimmed) as Partial<MemberInvite>;
+      if (j.version !== 1 || typeof j.roomUrl !== "string" || !j.roomUrl) return null;
+      // The name comes from a file: it goes into a shown command and AY_NAME,
+      // so control characters make the whole invite invalid.
+      if (j.memberName !== undefined && typeof j.memberName !== "string") return null;
+      if (j.memberName && !isMemberName(j.memberName)) return null;
+      const name = j.memberName || undefined;
+      return { link: j.roomUrl, ...(name ? { name } : {}) };
+    } catch {
+      return null;
+    }
+  }
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw
+      .trim()
+      .replace(/^export\s+/, "")
+      .replace(/^AY_ROOM=/, "")
+      .replace(/^(["'])(.*)\1$/, "$2");
+    if (line) return { link: line };
+  }
+  return null;
+}
+
+/** The host link `ayrs serve join-secret` prints on stdout (`AY_ROOM=<link>`). */
+export function linkFromJoinSecretOutput(stdout: string): string | null {
+  const m = /^AY_ROOM=(\S+)\s*$/m.exec(stdout);
+  return m ? m[1]! : null;
+}
+
+/**
+ * How `ay share invite --member` gets the host link for this machine's room:
+ *  - a daemon whose args already hold a host link (a member's `--webrtc <host
+ *    link> --join`, or an owner given one) reuses it: the host presents that
+ *    secret, and `ayrs serve join-secret` reads only AY_JOIN_SECRET and its
+ *    file, so it would mint a different one;
+ *  - otherwise an owner mints (or reuses) the room's join secret with `ayrs
+ *    serve join-secret`, for the room its args name, else its persisted room.
+ */
+export type MemberLinkSource =
+  | { kind: "args"; link: string }
+  | { kind: "mint"; roomLink?: string }
+  | { kind: "error"; message: string };
+
+export const NO_WEBRTC_ROOM =
+  "this machine shares no WebRTC room — start one with `ay share new webrtc`";
+
+export function memberLinkSource(args: string[] | null): MemberLinkSource {
+  const role = webrtcRole(args);
+  if (role === null) return { kind: "error", message: NO_WEBRTC_ROOM };
+  const given = splitRoomLink(args!).link;
+  if (given && hasJoinSecret(given)) return { kind: "args", link: given };
+  if (role === "member") {
+    return {
+      kind: "error",
+      message:
+        "this machine is a member whose join secret is in its own env (AY_JOIN_SECRET / " +
+        "AY_ROOM_URL), which ay cannot read — ask the room's owner for `ay share invite --member`",
+    };
+  }
+  return given ? { kind: "mint", roomLink: given } : { kind: "mint" };
+}
+
+/** What `ay share join` runs: the daemon install, then `ay connect` for the view link. */
+export interface JoinPlan {
+  name?: string;
+  install: string[]; // args after `ay serve install`
+  viewLink: string;
+  alias: string;
+}
+
+export function planJoin(link: string, port: number, alias: string, name?: string): JoinPlan {
+  return {
+    ...(name ? { name } : {}),
+    install: ["--webrtc", link, "--join", "--port", String(port)],
+    viewLink: viewLinkOf(link),
+    alias,
+  };
+}
+
+/**
+ * Why a link can't be joined as a member, or null when it can. Never echoes
+ * the input unless `show`: it came from a file or an argument and may be any
+ * secret. `from` names the file it was read from.
+ */
+export function joinLinkProblem(link: string, from?: string, show = false): string | null {
+  if (!isWebrtcSpec(link))
+    return (
+      (from
+        ? `${from} holds no room link`
+        : show
+          ? `not a room link: '${link}'`
+          : `not a room link (--show prints what was given)`) +
+      ` — want https://agent-yes.com/w/#<room>:e1.<…>:j1.<…>`
+    );
+  if (!hasJoinSecret(link))
+    return (
+      `${from ? `${from} holds` : "that is"} a view link: it can watch the room but not host\n` +
+      `  in it. Ask the room's owner for \`ay share invite --member\`, or just watch it:\n` +
+      `  ay connect '<link>' <alias>`
+    );
+  // An encrypted room (e1.) and a well-formed join secret, or the daemon would
+  // be installed only to fail at its first hello.
+  const raw = toWebrtcUrl(link, { join: true })!; // isWebrtcSpec held: it parses
+  if (!/^webrtc:\/\/[^:@/]+:e1\.[0-9a-f]{64}:j1\.[0-9a-f]{64}@./i.test(raw))
+    return `${from ? `${from} holds` : "that is"} a malformed member link (want e1.<64 hex> and j1.<64 hex>)`;
+  return null;
+}
+
+/** The commands `ay share join` shows at its [y/N] prompt; secrets masked unless `show`. */
+export function joinCommands(plan: JoinPlan, show: boolean): string[][] {
+  return [
+    [
+      ...(plan.name ? [`AY_NAME=${plan.name}`] : []),
+      "ay",
+      "serve",
+      "install",
+      ...displayServeArgs(plan.install, show),
+    ],
+    ["ay", "connect", displayShareUrl(plan.viewLink, show), plan.alias],
+  ];
+}
+
+/**
+ * Why the first `ay share invite --member` asks before it mints: the room
+ * changes for everyone, not only for the machine being invited.
+ */
+export function firstMintWhy(room: string | null): string {
+  return (
+    `room${room ? ` ${room}` : ""} has no join secret yet, and minting one changes the room:\n` +
+    `from now on it requires the join secret, and member hosts already hosting without\n` +
+    `it are rejected until they re-join with the new invite. To mint it, ay will run:`
+  );
+}
+
+/** What `ay share invite` tells the user (stderr) after writing the file. */
+export function inviteMessage(
+  role: InviteRole,
+  room: string | null,
+  file: string,
+  minted: boolean,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const of = room ? ` for room ${room}` : "";
+  const priv = privateFileNote(platform);
+  if (role === "viewer")
+    return (
+      `wrote the view link${of} to ${file} ${priv}.\n` +
+      `Whoever holds it can watch and steer every agent in the room. Open it in a\n` +
+      `browser, or on another machine:  ay connect "$(cat ${file})" <alias>\n`
+    );
+  return (
+    (minted ? `minted the room's join secret: from now on every member host needs it.\n` : ``) +
+    `wrote the member invite${of} to ${file} ${priv}.\n` +
+    `It lets a machine HOST in this room, so hand it over privately. On that machine:\n` +
+    `  ay share join ${file} --name <name>\n`
+  );
 }

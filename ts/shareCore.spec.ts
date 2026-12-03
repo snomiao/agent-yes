@@ -1,9 +1,29 @@
 import { describe, expect, it, vi } from "vitest";
 import { cmdConnect, defaultConnectAlias, parseShareUrl } from "./remotes.ts";
+import path from "node:path";
+import { hasJoinSecret, parseWebrtcLink } from "./webrtcLink.ts";
 import {
   type ShareFacts,
   buildShareReport,
+  isMemberName,
+  looksLikePath,
+  outTargetProblem,
+  privateFileNote,
+  shellQuote,
+  valueFlagProblem,
   maskSecretText,
+  defaultInvitePath,
+  inviteMessage,
+  joinCommands,
+  joinLinkProblem,
+  joinSecretFile,
+  inviteFromText,
+  firstMintWhy,
+  memberInviteJson,
+  linkFromJoinSecretOutput,
+  memberLinkSource,
+  planJoin,
+  viewLinkOf,
   daemonRoomSource,
   displayServeArgs,
   displayShareUrl,
@@ -329,7 +349,7 @@ describe("parseShareArgs", () => {
     expect(sub("frobnicate")).toEqual({
       kind: "error",
       message:
-        "unknown subcommand in argument 1 (--show prints it) — one of ls, new <local|portless|lan|tailscale|webrtc>",
+        "unknown subcommand in argument 1 (--show prints it) — one of ls, new <local|portless|lan|tailscale|webrtc>, invite, join",
     });
   });
 
@@ -901,5 +921,325 @@ describe("maskSecretText", () => {
       (s) => s.protocol === "tailscale",
     )!.note;
     expect(note).toBe(`fetch http://${TOK}@x failed`);
+  });
+});
+
+describe("parseShareArgs: invite and join", () => {
+  const sub = (...rest: string[]) => parseShareArgs(rest).sub;
+
+  it("invite writes the view link unless --member", () => {
+    expect(sub("invite")).toEqual({ kind: "invite", role: "viewer" });
+    expect(sub("invite", "--viewer")).toEqual({ kind: "invite", role: "viewer" });
+    expect(sub("invite", "--member", "--out", "/tmp/x.txt")).toEqual({
+      kind: "invite",
+      role: "member",
+      out: "/tmp/x.txt",
+    });
+    expect(sub("invite", "--member", "--viewer")).toEqual({
+      kind: "error",
+      message: "pick one of --member, --viewer",
+    });
+    expect(sub("invite", "bob")).toEqual({
+      kind: "error",
+      message: "unexpected argument 2 (--show prints it)",
+    });
+    expect(sub("invite", "--member", "--name", "beta")).toEqual({
+      kind: "invite",
+      role: "member",
+      name: "beta",
+    });
+    expect(sub("invite", "--name", "beta")).toEqual({
+      kind: "error",
+      message: "--name names a member: use it with --member",
+    });
+  });
+
+  it("join takes a link or file, a name, a port and an alias (default fleet)", () => {
+    expect(sub("join", hostLink)).toEqual({ kind: "join", link: hostLink, alias: "fleet" });
+    expect(sub("join", "./inv.txt", "--name", "beta", "--alias", "lab", "--port", "9000")).toEqual({
+      kind: "join",
+      link: "./inv.txt",
+      name: "beta",
+      alias: "lab",
+    });
+    expect(sub("join")).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining("member link"),
+    });
+    expect(sub("join", "a", "b")).toEqual({
+      kind: "error",
+      message: "unexpected argument 3 (--show prints it)",
+    });
+    expect(sub("join", "a", "--port", "x")).toEqual({
+      kind: "error",
+      message: "--port needs a port number (1-65535)",
+    });
+    expect(sub("join", "a", "--port", "x", "--show")).toEqual({
+      kind: "error",
+      message: "--port needs a port number (1-65535), not 'x'",
+    });
+    expect((sub("join", "a", "--port", "70000") as { message: string }).message).toMatch(
+      /^--port needs a port number/,
+    );
+  });
+});
+
+describe("invite / join helpers", () => {
+  it("the view link is the member link without its join part, in every spelling", () => {
+    const cases: [string, string][] = [
+      [hostLink, viewLink],
+      [`${hostLink}@s.example.com`, `${viewLink}@s.example.com`],
+      [
+        `https://agent-yes.com/room/#room=${ROOM}&s=e1.${VIEW}&j=j1.${JOIN}&sig=s.example.com`,
+        `https://agent-yes.com/room/#room=${ROOM}&s=e1.${VIEW}&sig=s.example.com`,
+      ],
+      [
+        `https://agent-yes.com/room/#?j=j1.${JOIN}&room=${ROOM}&s=e1.${VIEW}`,
+        `https://agent-yes.com/room/#?room=${ROOM}&s=e1.${VIEW}`,
+      ],
+      [
+        `webrtc://${ROOM}:e1.${VIEW}:j1.${JOIN}@s.example.com`,
+        `webrtc://${ROOM}:e1.${VIEW}@s.example.com`,
+      ],
+      [viewLink, viewLink],
+    ];
+    for (const [member, view] of cases) {
+      expect(viewLinkOf(member)).toBe(view);
+      expect(hasJoinSecret(viewLinkOf(member))).toBe(false);
+      expect(parseWebrtcLink(viewLinkOf(member))).toEqual(parseWebrtcLink(member));
+    }
+  });
+
+  it("reads an invite file: the member JSON, or a plain link", () => {
+    expect(inviteFromText(memberInviteJson(hostLink, "beta"))).toEqual({
+      link: hostLink,
+      name: "beta",
+    });
+    expect(inviteFromText(memberInviteJson(hostLink))).toEqual({ link: hostLink });
+    expect(inviteFromText(`{"version":1,"roomUrl":"${hostLink}","memberName":""}`)).toEqual({
+      link: hostLink,
+    });
+    expect(inviteFromText(`{"version":2,"roomUrl":"${hostLink}"}`)).toBeNull();
+    // the name goes into a shown command and AY_NAME: no control characters
+    expect(inviteFromText(memberInviteJson(hostLink, "be\nta"))).toBeNull();
+    expect(inviteFromText(memberInviteJson(hostLink, "be\u001b[2Jta"))).toBeNull();
+    expect(inviteFromText(`{"version":1,"roomUrl":"${hostLink}","memberName":7}`)).toBeNull();
+    expect(inviteFromText(`{"version":1}`)).toBeNull();
+    expect(inviteFromText(`{not json`)).toBeNull();
+    expect(inviteFromText(`${hostLink}\n`)).toEqual({ link: hostLink });
+    expect(inviteFromText(`\n  AY_ROOM=${hostLink}\n`)).toEqual({ link: hostLink });
+    expect(inviteFromText(`export AY_ROOM="${hostLink}"`)).toEqual({ link: hostLink });
+    expect(inviteFromText(`AY_ROOM='${hostLink}'\r\nAY_JOIN_SECRET=x`)).toEqual({ link: hostLink });
+    // `join-secret --new`'s AY_ROOM_URL carries no join secret: not a member link
+    expect(inviteFromText(`AY_ROOM_URL=${hostLink}`)?.link).not.toBe(hostLink);
+    expect(inviteFromText("\n \n")).toBeNull();
+  });
+
+  it("writes the member invite as the room-file JSON", () => {
+    expect(JSON.parse(memberInviteJson(hostLink, "beta"))).toEqual({
+      version: 1,
+      roomUrl: hostLink,
+      memberName: "beta",
+    });
+    expect(JSON.parse(memberInviteJson(hostLink))).toEqual({ version: 1, roomUrl: hostLink });
+  });
+
+  it("finds the host link in `ayrs serve join-secret` output", () => {
+    expect(linkFromJoinSecretOutput(`AY_ROOM=${hostLink}\n`)).toBe(hostLink);
+    expect(linkFromJoinSecretOutput("nothing here\n")).toBeNull();
+  });
+
+  it("masks every link inside free text (an error from ayrs)", () => {
+    const text = maskSecretText(`bad room ${hostLink} and webrtc://${ROOM}:e1.${VIEW}@h end`);
+    expect(leaks(text)).toEqual([]);
+    expect(text).toBe(
+      `bad room https://agent-yes.com/w/#${ROOM}:*** and webrtc://${ROOM}:***@h end`,
+    );
+  });
+
+  it("where a member link comes from, by role", () => {
+    expect(memberLinkSource(null)).toMatchObject({ kind: "error" });
+    expect(memberLinkSource(["--port", "7432"])).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining("ay share new webrtc"),
+    });
+    // a member reuses the host link it joined with — never mints for a room it doesn't own
+    expect(memberLinkSource(["--webrtc", hostLink, "--join"])).toEqual({
+      kind: "args",
+      link: hostLink,
+    });
+    expect(memberLinkSource([`--webrtc=${hostLink}`, "--join"])).toEqual({
+      kind: "args",
+      link: hostLink,
+    });
+    expect(memberLinkSource(["--webrtc", viewLink, "--join"])).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining("AY_JOIN_SECRET"),
+    });
+    expect(memberLinkSource(["--webrtc", "--join"])).toMatchObject({ kind: "error" });
+    expect(memberLinkSource(["--webrtc"])).toEqual({ kind: "mint" });
+    // an owner given a host link presents that secret: reuse it, never mint another
+    expect(memberLinkSource(["--webrtc", hostLink])).toEqual({ kind: "args", link: hostLink });
+    expect(memberLinkSource(["--share", viewLink])).toEqual({ kind: "mint", roomLink: viewLink });
+  });
+
+  it("refuses to join with anything but a member link, never echoing the input", () => {
+    expect(joinLinkProblem(hostLink)).toBeNull();
+    expect(joinLinkProblem(viewLink)).toContain("that is a view link");
+    expect(joinLinkProblem(viewLink, "/h/inv.txt")).toContain("/h/inv.txt holds a view link");
+    // a file holding a bare token: name the file, not its content
+    const fromFile = joinLinkProblem(TOK, "/h/token.txt")!;
+    expect(fromFile).toMatch(/^\/h\/token\.txt holds no room link — /);
+    expect(leaks(fromFile)).toEqual([]);
+    const arg = joinLinkProblem(`http://127.0.0.1:7432/#k=${TOK}`)!;
+    expect(arg).toMatch(/^not a room link \(--show prints what was given\)/);
+    expect(leaks(arg)).toEqual([]);
+    expect(joinLinkProblem(TOK, undefined, true)).toContain(`'${TOK}'`);
+  });
+
+  it("plans the install and the connect, and shows them masked unless --show", () => {
+    const plan = planJoin(hostLink, 7432, "fleet", "beta");
+    expect(plan).toEqual({
+      name: "beta",
+      install: ["--webrtc", hostLink, "--join", "--port", "7432"],
+      viewLink,
+      alias: "fleet",
+    });
+    const masked = joinCommands(plan, false);
+    expect(masked).toEqual([
+      [
+        "AY_NAME=beta",
+        "ay",
+        "serve",
+        "install",
+        "--webrtc",
+        `https://agent-yes.com/w/#${ROOM}:***`,
+        "--join",
+        "--port",
+        "7432",
+      ],
+      ["ay", "connect", `https://agent-yes.com/w/#${ROOM}:***`, "fleet"],
+    ]);
+    expect(leaks(JSON.stringify(masked))).toEqual([]);
+    const shown = joinCommands(planJoin(hostLink, 9000, "lab"), true);
+    expect(shown[0]).toEqual([
+      "ay",
+      "serve",
+      "install",
+      "--webrtc",
+      hostLink,
+      "--join",
+      "--port",
+      "9000",
+    ]);
+    expect(shown[1]).toEqual(["ay", "connect", viewLink, "lab"]);
+  });
+
+  it("invite paths and messages", () => {
+    expect(defaultInvitePath("/h", "member")).toBe(path.join("/h", "share-invite-member.json"));
+    expect(defaultInvitePath("/h", "viewer")).toBe(path.join("/h", "share-invite-viewer.txt"));
+    expect(firstMintWhy(ROOM)).toContain(`room ${ROOM} has no join secret yet`);
+    expect(firstMintWhy(ROOM)).toContain("rejected until they re-join with the new invite");
+    expect(firstMintWhy(null)).toMatch(/^room has no join secret yet/);
+    expect(joinSecretFile("/h", ROOM)).toBe(path.join("/h", `.share-join-${ROOM}`));
+    // POSIX wording ("mode 0600"); Windows says "a private file", tested below.
+    const v = inviteMessage("viewer", ROOM, "/h/v.txt", false, "linux");
+    expect(v).toContain(`wrote the view link for room ${ROOM} to /h/v.txt (mode 0600)`);
+    expect(v).toContain(`ay connect "$(cat /h/v.txt)" <alias>`);
+    const m = inviteMessage("member", ROOM, "/h/m.txt", true, "linux");
+    expect(m).toContain("minted the room's join secret");
+    expect(m).toContain("ay share join /h/m.txt --name <name>");
+    expect(inviteMessage("member", null, "/h/m.txt", false, "linux")).toBe(
+      `wrote the member invite to /h/m.txt (mode 0600).\n` +
+        `It lets a machine HOST in this room, so hand it over privately. On that machine:\n` +
+        `  ay share join /h/m.txt --name <name>\n`,
+    );
+  });
+});
+
+describe("review hardening (#632)", () => {
+  it("a value flag needs its value, once", () => {
+    expect(valueFlagProblem(["join", "x", "--port"])).toBe("--port needs a value");
+    expect(valueFlagProblem(["invite", "--out", "--member"])).toBe("--out needs a value");
+    expect(valueFlagProblem(["join", "x", "--alias", "-x"])).toBe("--alias needs a value");
+    expect(valueFlagProblem(["join", "x", "--port", "1", "--port=2"])).toBe(
+      "--port given more than once",
+    );
+    expect(valueFlagProblem(["join", "x", "--name", "", "--port", "1"])).toBeNull();
+    expect(valueFlagProblem(["invite", "--out", "-"])).toBeNull(); // "-" is a value...
+    expect(parseShareArgs(["invite", "--out", "-"]).sub).toEqual({
+      kind: "error",
+      message: "--out needs a file; --show prints the link to stdout instead",
+    }); // ...but not a file to write
+    expect(parseShareArgs(["join", "x", "--port"]).sub).toEqual({
+      kind: "error",
+      message: "--port needs a value",
+    });
+  });
+
+  it("member names: plain characters only", () => {
+    for (const ok of ["beta", "build-01", "a.b@c_d", "two words"])
+      expect(isMemberName(ok)).toBe(true);
+    for (const bad of ["", "a;id|sh", "x".repeat(65), "tab\there", "$(id)", "é"])
+      expect(isMemberName(bad)).toBe(false);
+    expect(
+      (parseShareArgs(["invite", "--member", "--name", "a;id|sh"]).sub as any).message,
+    ).toMatch(/^--name takes letters/);
+    expect((parseShareArgs(["join", "x", "--name", "$(id)"]).sub as any).message).toMatch(
+      /^--name takes letters/,
+    );
+    expect(inviteFromText(memberInviteJson(hostLink, "a;id|sh"))).toBeNull();
+  });
+
+  it("shellQuote: anything not plainly safe is single-quoted; NAME= stays an assignment", () => {
+    expect(shellQuote(["ay", "serve", "install", "--port", "7432"])).toBe(
+      "ay serve install --port 7432",
+    );
+    expect(shellQuote(["AY_NAME=two words", "ay", `--webrtc`, `https://h/w/#${ROOM}:***`])).toBe(
+      `AY_NAME='two words' ay --webrtc 'https://h/w/#${ROOM}:***'`,
+    );
+    expect(shellQuote(["a;id|sh", "it's", "AY_X="])).toBe(`'a;id|sh' 'it'\\''s' AY_X=`);
+  });
+
+  it("a private file is described for the platform", () => {
+    expect(privateFileNote("linux")).toBe("(mode 0600)");
+    expect(privateFileNote("win32")).toBe("(a private file)");
+    expect(privateFileNote()).toBe(privateFileNote(process.platform));
+    expect(inviteMessage("viewer", ROOM, "C:\\x\\v.txt", false, "win32")).toContain(
+      "(a private file)",
+    );
+  });
+
+  it("--out: refuse a directory, a special file, or someone else's file (unless -y)", () => {
+    expect(outTargetProblem("/h/x", { kind: "missing" }, false)).toBeNull();
+    expect(outTargetProblem("/h/x", { kind: "symlink" }, false)).toBeNull();
+    expect(outTargetProblem("/h/x", { kind: "dir" }, true)).toBe("/h/x is a directory");
+    expect(outTargetProblem("/h/x", { kind: "other" }, true)).toBe("/h/x is not a regular file");
+    expect(outTargetProblem("/h/x", { kind: "file", content: "notes\n" }, false)).toMatch(
+      /exists and is not an `ay share invite` file — -y replaces it/,
+    );
+    expect(outTargetProblem("/h/x", { kind: "file", content: "notes\n" }, true)).toBeNull();
+    expect(outTargetProblem("/h/x", { kind: "file", content: viewLink }, false)).toBeNull();
+    expect(
+      outTargetProblem("/h/x", { kind: "file", content: memberInviteJson(hostLink) }, false),
+    ).toBeNull();
+  });
+
+  it("a join argument that reads as a path may be named; a token may not", () => {
+    expect(looksLikePath("./inv.json")).toBe(true);
+    expect(looksLikePath("inv.json")).toBe(true);
+    expect(looksLikePath("C:\\x\\inv")).toBe(true);
+    expect(looksLikePath(TOK)).toBe(false);
+  });
+
+  it("a member link must be encrypted, with a well-formed join secret", () => {
+    expect(joinLinkProblem(hostLink)).toBeNull();
+    const short = `https://agent-yes.com/w/#${ROOM}:e1.${VIEW}:j1.abc`;
+    expect(joinLinkProblem(short)).toMatch(/malformed member link/);
+    expect(joinLinkProblem(`https://agent-yes.com/w/#${ROOM}:${VIEW}:j1.${JOIN}`)).toMatch(
+      /malformed member link/,
+    );
+    expect(joinLinkProblem(short, "/h/inv.json")).toMatch(/^\/h\/inv\.json holds a malformed/);
+    expect(leaks(joinLinkProblem(short)!)).toEqual([]);
   });
 });

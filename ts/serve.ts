@@ -1446,6 +1446,7 @@ export async function inspectServeDaemon(): Promise<{
   running: boolean; // the manager reports the daemon process online
   token: string;
   consoleUrl: string | null;
+  manager: DaemonManager["id"] | null;
 }> {
   const mgr = await resolveActiveManager({ bootstrap: false });
   const args = mgr ? await readDaemonLogicalArgs(mgr) : null;
@@ -1456,7 +1457,7 @@ export async function inspectServeDaemon(): Promise<{
     Boolean(token) && args !== null && (await fetchDaemonVersion(port, token)) !== null;
   const running = args !== null && (await readDaemonRunning(mgr!));
   const consoleUrl = portless ? await resolvedPortlessConsoleUrl(token || undefined) : null;
-  return { args, port, httpUp, running, token, consoleUrl };
+  return { args, port, httpUp, running, token, consoleUrl, manager: mgr?.id ?? null };
 }
 
 /**
@@ -2406,6 +2407,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         `  ay serve join-secret [--webrtc URL]\n` +
         `                      print AY_ROOM + AY_JOIN_SECRET for members of this\n` +
         `                      host's room (mints the secret; the room then requires it)\n` +
+        `                      (\`ay share invite --member\` writes it to a 0600 file instead)\n` +
         `  ay serve join-secret --new [--sighost H]\n` +
         `                      mint a fresh fleet token with no creator: prints\n` +
         `                      AY_ROOM_URL=… and AY_JOIN_SECRET=… (env-file lines only);\n` +
