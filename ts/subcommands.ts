@@ -2165,18 +2165,74 @@ async function remoteEnvelopeRoute(remote: ResolvedRemote) {
   return { senderHost: localHost(), room: await hostedRoomMember(remote.room) };
 }
 
+/** Inspect before writing; pin a fuzzy match to the inspected remote PID. */
+async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys: boolean) {
+  const res = await remoteGet(remote, `/api/status/${encodeURIComponent(keyword)}`);
+  let target: any;
+  if (res.ok) {
+    target = await res.json();
+  } else {
+    const detail = (await res.text()).trim();
+    if (!isMissingRoute(res.status, detail))
+      throw new Error(
+        `remote send: could not inspect target (HTTP ${res.status}: ${detail}); nothing sent`,
+      );
+    // Older hosts have inventory but no status endpoint. Preserve ambiguity
+    // instead of choosing the first fuzzy match and changing send semantics.
+    const params = new URLSearchParams({ keyword, all: "1" });
+    const inventory = await remoteGet(remote, `/api/ls?${params}`);
+    if (!inventory.ok)
+      throw new Error("remote send: could not inspect target inventory; nothing sent");
+    const rows = await inventory.json();
+    if (!Array.isArray(rows))
+      throw new Error("remote send: invalid target inventory; nothing sent");
+    target =
+      rows.find((r) => String(r?.pid) === keyword) ??
+      rows.find(
+        (r) =>
+          typeof r?.agent_id === "string" && r.agent_id.toLowerCase() === keyword.toLowerCase(),
+      );
+    if (!target) {
+      const live = rows.filter((r) => r?.status !== "exited");
+      if (live.length !== 1)
+        throw new Error("remote send: target is missing or ambiguous; nothing sent");
+      target = live[0];
+    }
+  }
+  if (!Number.isSafeInteger(target?.pid) || target.pid <= 0)
+    throw new Error("remote send: target PID or CLI is missing; nothing sent");
+  if (typeof target.cli !== "string" || !target.cli.trim()) {
+    if (!rawKeys)
+      throw new Error(
+        "remote send: target CLI is missing; nothing sent (use --raw-keys only for intentional keystrokes)",
+      );
+    target.cli = "unknown";
+  }
+  return target as { pid: number; cli: string; cwd?: string };
+}
+
 async function runRemoteSend(
   remote: ResolvedRemote,
   msg: string,
   code: string,
   raw = false,
   fleetDelivery = false,
+  rawKeys = false,
 ): Promise<number> {
   const keyword = remote.keyword ?? "";
   if (!keyword) {
     process.stderr.write("remote send requires a keyword (e.g. token@host:port:keyword)\n");
     return 1;
   }
+  const target = await remoteSendTarget(remote, keyword, rawKeys);
+  process.stderr.write(
+    `ay send → remote pid ${target.pid} ${target.cli} @ ${shortenPath(target.cwd ?? "")}\n`,
+  );
+  if (!rawKeys && !isAgentSendTarget(target.cli, await cliDefaults()))
+    throw new Error(
+      `ay send: refusing — remote pid ${target.pid} runs ${target.cli}, which is not an AI agent; ` +
+        "the message would be typed as raw keystrokes. Pass --raw-keys if intentional.",
+    );
   // Attribute the send so the remote can record its recipient's inbox with a real
   // sender (not an anonymous cross-wire write). Human shell → no `from`.
   const sender = await senderContext();
@@ -2219,7 +2275,7 @@ async function runRemoteSend(
     if (error) throw new Error(error);
   }
   const res = await remotePost(remote, "/api/send", {
-    keyword,
+    keyword: String(target.pid),
     msg: wire,
     code,
     from,
@@ -6425,6 +6481,8 @@ async function cmdSend(rest: string[]): Promise<number> {
         rawMessage,
         codeName,
         Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1",
+        false,
+        Boolean(argv["raw-keys"]),
       );
   }
   const trailing = controlCodeFromName(codeName);
