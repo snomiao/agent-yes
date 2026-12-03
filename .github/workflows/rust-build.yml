@@ -236,6 +236,7 @@ jobs:
         run: |
           cargo test --release --target ${{ matrix.target }} --bin ayrs serve::service
           cargo test --release --target ${{ matrix.target }} --bin ayrs private_invite_output_tests
+          cargo test --release --target ${{ matrix.target }} --test serve_room_file_actions
 
       - name: Prepare artifact
         shell: bash

@@ -123,6 +123,18 @@ fn main() -> anyhow::Result<()> {
     // runs when `ay serve` hands off to ayrs.
     std::env::remove_var("AGENT_YES_PID");
     let cli = Cli::parse();
+    // Reject before starting threads, minting credentials, inspecting a unit,
+    // or invoking a supervisor. Actions do not consume private invite files yet.
+    if matches!(
+        &cli.command,
+        Command::Serve {
+            room_file: Some(_),
+            action: Some(_),
+            ..
+        }
+    ) {
+        anyhow::bail!("--room-file is unsupported with service actions or join-secret");
+    }
     let private_room = match &cli.command {
         Command::Serve {
             room_file: Some(path),
