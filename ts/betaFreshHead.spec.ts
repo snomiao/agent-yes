@@ -63,8 +63,10 @@ async function control(scenario: Scenario = {}, runCreate = false, readOnly = fa
   const dir = await mkdtemp(path.join(tmpdir(), "ay-beta-head-"));
   homes.push(dir);
   const stateFile = path.join(dir, "state.json"),
-    output = path.join(dir, "output");
+    output = path.join(dir, "output"),
+    trace = path.join(dir, "read-trace");
   await writeFile(output, "");
+  await writeFile(trace, "");
   await writeFile(
     stateFile,
     JSON.stringify({
@@ -91,10 +93,9 @@ async function control(scenario: Scenario = {}, runCreate = false, readOnly = fa
   if (readOnly) {
     // Avoid counting a second Node startup against the 1s read deadline.
     // This fake request also self-terminates if the timeout implementation regresses.
-    const entered = JSON.stringify({ calls: [["api", "synthetic-read"]], sleeps: [] });
     await writeFile(
       path.join(dir, "gh"),
-      `#!/bin/bash\nprintf '%s' ${quote(entered)} > "$GH_MOCK_STATE"\nwhile ((SECONDS < 4)); do :; done\nexit 9\n`,
+      `#!/bin/bash\nprintf '%s\\n' 'synthetic-read' >> "$GH_MOCK_TRACE"\nwhile ((SECONDS < 4)); do :; done\nexit 9\n`,
       { mode: 0o755 },
     );
   }
@@ -111,6 +112,7 @@ async function control(scenario: Scenario = {}, runCreate = false, readOnly = fa
     PATH: dir,
     TMPDIR: dir,
     GH_MOCK_STATE: stateFile,
+    GH_MOCK_TRACE: trace,
     GITHUB_OUTPUT: output,
     GITHUB_SHA: source,
     TAG: "v0.0.0-beta.1.1",
@@ -125,9 +127,14 @@ async function control(scenario: Scenario = {}, runCreate = false, readOnly = fa
   const result = spawnSync("/bin/bash", ["-c", "set -euo pipefail\n" + script], {
     env,
     encoding: "utf8",
-    timeout: 10000,
+    timeout: readOnly ? 25000 : 10000,
   });
   const state = JSON.parse(await readFile(stateFile, "utf8"));
+  if (readOnly)
+    state.calls = (await readFile(trace, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((entry) => ["api", entry]);
   expect(state.calls.length).toBeGreaterThan(0);
   return { result, state, output: await readFile(output, "utf8") };
 }
@@ -434,9 +441,10 @@ describe.skipIf(process.platform === "win32")("beta release-only comparison guar
     const { result, output, state } = await control({ pin: [{ hang: true }] }, false, true);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("GitHub read timed out");
-    expect(state.calls).toHaveLength(1);
+    expect(state.calls).toEqual(Array.from({ length: 5 }, () => ["api", "synthetic-read"]));
+    expect(state.sleeps).toEqual(["30", "30", "30", "30"]);
     expect(output).toBe("");
-  }, 10000);
+  }, 30000);
   it.each(["", "null", "not-json"])("fails malformed compare data: %j", async (out) => {
     const { result, output } = await control({ compare: [{ out }] });
     expect(result.status).not.toBe(0);
