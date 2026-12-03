@@ -155,3 +155,76 @@ test("parseMenu: a boxed 'N.M' version still isn't mistaken for an option", () =
   const menu = parseMenu(screen, claude);
   expect(menu!.options).toEqual([1, 2]);
 });
+
+test("detects claude parked on the folder-trust dialog (current un-numbered layout)", () => {
+  // The auto Down+Enter normally answers this; when it loses the race the lane
+  // sits here, and before this pattern `ay ls` reported it as plain idle.
+  const screen = [
+    "Do you trust the files in this folder?",
+    "",
+    "/repo/alpha/tree/feat-x",
+    "",
+    "❯ No, exit",
+    "  Yes, I trust this folder",
+    "",
+    "Enter to confirm · Esc to cancel",
+  ];
+  const r = classifyNeedsInput(screen, claude);
+  expect(r).not.toBeNull();
+  expect(r!.question).toContain("trust");
+});
+
+test("detects the legacy numbered folder-trust dialog", () => {
+  const screen = [
+    "Do you trust the files in this folder?",
+    " > 1. Yes, I trust this folder",
+    "   2. No, exit",
+  ];
+  expect(classifyNeedsInput(screen, claude)).not.toBeNull();
+});
+
+test("prose mentioning the trust dialog is not a trust prompt", () => {
+  const screen = [
+    "⏺ The trust dialog says Yes, I trust this folder when accepted.",
+    "",
+    "? for shortcuts",
+  ];
+  expect(classifyNeedsInput(screen, claude)).toBeNull();
+});
+
+// First-run onboarding: a fresh HOME (no hasCompletedOnboarding) shows the
+// theme picker before the prompt; a HOME with no credentials then shows the
+// login-method menu. Captured screen text (claude 2.1.x).
+const THEME_PICKER =
+  "Let's get started.\n Choose the text style that looks best with your terminal\n To change this later, run /theme\n   Auto (match terminal)\n ❯ ✔ Dark mode\n   Light mode\n   Dark mode (colorblind-friendly)";
+const LOGIN_MENU = [
+  "Select login method:",
+  "",
+  " ❯ 1. Claude account with subscription · Individual, Team, or Enterprise",
+  "   2. Anthropic Console account · API usage billing",
+  "   3. 3rd-party platform · Bedrock, Microsoft Foundry, Google Vertex AI",
+];
+const claudeEnter = (defaults.claude?.enter ?? []) as RegExp[];
+const matchesAny = (res: RegExp[], text: string) =>
+  text
+    .split("\n")
+    .some((line) => res.some((re) => new RegExp(re.source, re.flags.replace("g", "")).test(line)));
+
+test("claude first-run theme picker is auto-answered with Enter (default theme)", () => {
+  expect(matchesAny(claudeEnter, THEME_PICKER)).toBe(true);
+  // The default-cursor variant on a fresh HOME.
+  expect(matchesAny(claudeEnter, " ❯ ✔ Auto (match terminal)")).toBe(true);
+});
+
+test("claude theme picker left on screen is needs_input, not idle", () => {
+  const r = classifyNeedsInput(THEME_PICKER.split("\n"), claude);
+  expect(r).not.toBeNull();
+  expect(r!.question).toContain("text style");
+});
+
+test("claude login-method menu is needs_input and is never auto-answered", () => {
+  const r = classifyNeedsInput(LOGIN_MENU, claude);
+  expect(r).not.toBeNull();
+  expect(r!.question).toContain("Select login method");
+  expect(matchesAny(claudeEnter, LOGIN_MENU.join("\n"))).toBe(false);
+});

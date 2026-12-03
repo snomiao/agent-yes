@@ -3,7 +3,17 @@
  */
 
 import { execFileSync } from "child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, unlinkSync } from "fs";
+import {
+  accessSync,
+  chmodSync,
+  constants as fsConstants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+} from "fs";
 import { chmod, copyFile } from "fs/promises";
 import path from "path";
 import { compareVersions, getInstalledPackage } from "./versionChecker.ts";
@@ -251,9 +261,55 @@ export function findAyrsBinary(): string | undefined {
     Bun.which("ayrs") ?? "",
   ];
   for (const p of searchPaths) {
-    if (p && existsSync(p)) return p;
+    if (p && existsSync(p)) return ensureExecutable(p);
   }
   return undefined;
+}
+
+/**
+ * Repair a binary that is present but not executable (POSIX only; Windows has
+ * no exec bit). A release bundle that lost its modes in transit, or a cache
+ * written by an older fetcher that only chmod'ed the main binary, leaves
+ * `ayrs` as a plain file: the daemon then dies with EACCES on every restart
+ * and the supervisor loops forever. Best effort — a read-only cache keeps
+ * failing, and the caller's spawn reports that.
+ */
+export function ensureExecutable(p: string): string {
+  if (process.platform === "win32") return p;
+  try {
+    accessSync(p, fsConstants.X_OK);
+  } catch {
+    try {
+      chmodSync(p, 0o755);
+    } catch {
+      /* read-only cache — leave the spawn to report it */
+    }
+  }
+  return p;
+}
+
+/**
+ * Mark every regular file a release bundle extracted into `dir` executable.
+ * The tarball carries ayrs (and friends) next to the main binary; the modes
+ * they arrive with are whatever the packaging pipeline preserved, which has
+ * been "none" (CI artifacts drop Unix permissions). Chmod'ing the main binary
+ * alone (the old behaviour) left ayrs non-executable — see ensureExecutable.
+ */
+export async function chmodExtractedBinaries(dir: string): Promise<string[]> {
+  const fixed: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const p = path.join(dir, name);
+    let isFile = false;
+    try {
+      isFile = statSync(p).isFile();
+    } catch {
+      continue;
+    }
+    if (!isFile || /\.(tar\.gz|zip|json|txt|md)$/i.test(name)) continue;
+    await chmod(p, 0o755);
+    fixed.push(name);
+  }
+  return fixed;
 }
 
 /**
@@ -269,6 +325,61 @@ export function getDownloadUrl(version = "latest"): string {
   }
 
   return `https://github.com/snomiao/agent-yes/releases/download/v${version}/${binaryName}${ext}`;
+}
+
+/**
+ * Extract a release .zip on Windows.
+ *
+ * Prefers the bsdtar that ships in System32 (Windows 10 1803+), which reads
+ * zips natively. Falls back to Windows PowerShell's Expand-Archive with
+ * PSModulePath cleared: when `ay` runs from a PowerShell 7 session the
+ * inherited PSModulePath makes powershell.exe 5.1 load PS7's Archive module,
+ * whose Expand-Archive throws "ExtractToDirectory ... argument count 3" and
+ * extracts nothing (while still exiting 0).
+ */
+export async function extractZipWindows(
+  zipPath: string,
+  destDir: string,
+  // Overridable so tests can exercise the Expand-Archive fallback.
+  tarExe = path.join(
+    process.env.SystemRoot || process.env.windir || "C:\\Windows",
+    "System32",
+    "tar.exe",
+  ),
+): Promise<void> {
+  const run = async (cmd: string[], env?: Record<string, string | undefined>) => {
+    const proc = Bun.spawn(cmd, { cwd: destDir, env, stdio: ["ignore", "pipe", "pipe"] });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    return { code, stderr: stderr.trim() };
+  };
+  const errors: string[] = [];
+
+  if (existsSync(tarExe)) {
+    try {
+      const r = await run([tarExe, "-xf", zipPath, "-C", destDir]);
+      if (r.code === 0) return;
+      errors.push(`tar exited ${r.code}: ${r.stderr}`);
+    } catch (err) {
+      errors.push(`tar: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const env: Record<string, string | undefined> = { ...process.env };
+  for (const k of Object.keys(env)) if (k.toLowerCase() === "psmodulepath") delete env[k];
+  const quote = (p: string) => `'${p.replace(/'/g, "''")}'`;
+  const r = await run(
+    [
+      "powershell",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath ${quote(zipPath)} -DestinationPath ${quote(destDir)} -Force`,
+    ],
+    env,
+  );
+  if (r.code === 0) return;
+  errors.push(`Expand-Archive exited ${r.code}: ${r.stderr}`);
+  throw new Error(`Failed to extract ${zipPath}:\n${errors.join("\n")}`);
 }
 
 /**
@@ -304,16 +415,7 @@ export async function downloadBinary(verbose = false): Promise<string> {
     const tempZipPath = path.join(binDir, "temp.zip");
     await Bun.write(tempZipPath, await response.arrayBuffer());
 
-    // Use PowerShell to extract zip
-    const proc = Bun.spawn(
-      [
-        "powershell",
-        "-Command",
-        `Expand-Archive -Path '${tempZipPath}' -DestinationPath '${binDir}' -Force`,
-      ],
-      { cwd: binDir, stdio: ["ignore", "pipe", "pipe"] },
-    );
-    await proc.exited;
+    await extractZipWindows(tempZipPath, binDir);
 
     // Clean up
     try {
@@ -351,8 +453,17 @@ export async function downloadBinary(verbose = false): Promise<string> {
       unlinkSync(tarPath);
     } catch {}
 
-    // Make executable
+    // Make everything the bundle shipped executable — ayrs and the other
+    // helpers alongside the main binary, not just binaryPath.
+    await chmodExtractedBinaries(binDir);
     await chmod(binaryPath, 0o755);
+  }
+
+  // Every extractor above can fail quietly (non-zero exit, error only on
+  // stderr). Never hand back a path that isn't there — the caller would spawn
+  // it and die with a misleading "Rust binary not found".
+  if (!existsSync(binaryPath)) {
+    throw new Error(`Downloaded ${url} but ${binaryPath} is missing after extraction`);
   }
 
   if (verbose) {
@@ -393,6 +504,25 @@ export function devBuildInfo(
   const m = binaryPath.match(/^(.*)[\\/]target[\\/](release|debug)[\\/]agent-yes(?:\.exe)?$/);
   if (!m) return undefined;
   return { rsDir: m[1]!, isRelease: m[2] === "release" };
+}
+
+/**
+ * findAyrsBinary, downloading this version's release bundle (which carries
+ * ayrs) when it is missing. The bundle used to arrive only with the first
+ * `ay <cli>` run, so on a fresh install `ay serve` either fell back to the
+ * TypeScript server without saying why it had no ayrs, or — for what only
+ * ayrs can do (`--join`, `join-secret`) — failed outright.
+ */
+export async function ensureAyrsBinary(verbose = false): Promise<string | undefined> {
+  const found = findAyrsBinary();
+  if (found) return found;
+  try {
+    process.stderr.write(`ay serve: fetching the Rust daemon (ayrs) for this version…\n`);
+    await getRustBinary({ verbose, forceDownload: !!findRustBinary() });
+  } catch (err) {
+    if (verbose) console.error(`[rust] ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return findAyrsBinary();
 }
 
 /**

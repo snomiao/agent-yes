@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SIGHOST, isWebrtcSpec, parseWebrtcLink, toWebrtcUrl } from "./webrtcLink.ts";
+import {
+  DEFAULT_SIGHOST,
+  explicitWebrtcUrl,
+  hasJoinSecret,
+  isWebrtcSpec,
+  parseWebrtcLink,
+  splitRoomLink,
+  toWebrtcUrl,
+  withRoomLink,
+} from "./webrtcLink.ts";
 
 // A representative v2 share secret (e1.<64 hex>); parseSecret keeps the hex `s`.
 const SECRET = "e1.982610a3034f065bfe9700037b306a6afeb7dc48567064058e6c4bbc09e502c2";
@@ -85,5 +94,94 @@ describe("toWebrtcUrl", () => {
 
   it("returns null for a non-link", () => {
     expect(toWebrtcUrl("just-an-alias")).toBeNull();
+  });
+});
+
+describe("host links (view link + join secret)", () => {
+  const v = `e1.${"ab".repeat(32)}`;
+  const j = `j1.${"cd".repeat(32)}`;
+
+  it("keeps the join secret apart from the view secret, in every spelling", () => {
+    for (const link of [
+      `https://agent-yes.com/w/#r1:${v}:${j}`,
+      `https://agent-yes.com/room/#room=r1&s=${v}&j=${j}`,
+      `webrtc://r1:${v}:${j}@s.agent-yes.com`,
+    ]) {
+      expect(hasJoinSecret(link)).toBe(true);
+      expect(parseWebrtcLink(link)).toMatchObject({ room: "r1", s: "ab".repeat(32) });
+      expect(toWebrtcUrl(link)).toBe(`webrtc://r1:${v}@s.agent-yes.com`);
+      expect(toWebrtcUrl(link, { join: true })).toBe(`webrtc://r1:${v}:${j}@s.agent-yes.com`);
+    }
+    expect(hasJoinSecret(`https://agent-yes.com/w/#r1:${v}`)).toBe(false);
+  });
+});
+
+// The room a daemon's registered serve args name. `ay serve status` reports the
+// room from this, not from the runtime's room file: a member installed with
+// `--webrtc <link>` is in that room, while the file still holds whatever room
+// this runtime minted earlier.
+describe("explicitWebrtcUrl", () => {
+  const v = `e1.${"ab".repeat(32)}`;
+  const j = `j1.${"cd".repeat(32)}`;
+  const want = `webrtc://r1:${v}@s.agent-yes.com`;
+
+  it("finds the link in both spellings, for --webrtc and --share", () => {
+    expect(
+      explicitWebrtcUrl(["--webrtc", `https://agent-yes.com/w/#r1:${v}`, "--port", "7432"]),
+    ).toBe(want);
+    expect(explicitWebrtcUrl([`--webrtc=https://agent-yes.com/w/#r1:${v}`])).toBe(want);
+    expect(explicitWebrtcUrl(["--share", want])).toBe(want);
+  });
+
+  it("drops a host link's join secret", () => {
+    expect(explicitWebrtcUrl(["--webrtc", `https://agent-yes.com/w/#r1:${v}:${j}`, "--join"])).toBe(
+      want,
+    );
+  });
+
+  it("is undefined for a bare flag or no flag", () => {
+    expect(explicitWebrtcUrl(["--webrtc", "--port", "7432"])).toBeUndefined();
+    expect(explicitWebrtcUrl(["--webrtc"])).toBeUndefined();
+    expect(explicitWebrtcUrl(["--port", "7432"])).toBeUndefined();
+  });
+});
+
+describe("splitRoomLink / withRoomLink", () => {
+  const v = `e1.${"ab".repeat(32)}`;
+  const link = `https://agent-yes.com/w/#r1:${v}:j1.${"cd".repeat(32)}`;
+
+  it("leaves the bare flag in the args and returns the link as given", () => {
+    expect(splitRoomLink(["--webrtc", link, "--join", "--port", "7432"])).toEqual({
+      args: ["--webrtc", "--join", "--port", "7432"],
+      link,
+    });
+    expect(splitRoomLink([`--share=${link}`])).toEqual({ args: ["--share"], link });
+  });
+
+  it("keeps args without a link as they are", () => {
+    expect(splitRoomLink(["--webrtc", "--port", "7432"])).toEqual({
+      args: ["--webrtc", "--port", "7432"],
+    });
+    // Not a room link: left for the parsers, which reject it loudly.
+    expect(splitRoomLink(["--webrtc", "nope"])).toEqual({ args: ["--webrtc", "nope"] });
+  });
+
+  it("puts the link back on the bare flag, and round-trips", () => {
+    const args = ["--webrtc", link, "--join", "--port", "7432"];
+    const { args: bare, link: l } = splitRoomLink(args);
+    expect(withRoomLink(bare, l)).toEqual(args);
+    expect(withRoomLink(["--port", "7432", "--webrtc"], link)).toEqual([
+      "--port",
+      "7432",
+      "--webrtc",
+      link,
+    ]);
+  });
+
+  it("never overrides a link the args already name, nor adds a flag", () => {
+    const own = `webrtc://r2:${v}@s.agent-yes.com`;
+    expect(withRoomLink(["--webrtc", own], link)).toEqual(["--webrtc", own]);
+    expect(withRoomLink(["--port", "7432"], link)).toEqual(["--port", "7432"]);
+    expect(withRoomLink(["--webrtc"], undefined)).toEqual(["--webrtc"]);
   });
 });

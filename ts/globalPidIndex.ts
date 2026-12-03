@@ -28,6 +28,7 @@ import { logger } from "./logger.ts";
  */
 
 export interface GlobalPidRecord {
+  mode?: "pty" | "stream";
   pid: number;
   cli: string;
   prompt: string | null;
@@ -72,6 +73,13 @@ export interface GlobalPidRecord {
   // "what is this agent doing" without reading its screen. Mirrors Rust's
   // `title`.
   title?: string | null;
+  // Derived at read time by listRecords (ts/workDir.ts), never persisted: the
+  // repo this agent's shells actually run in, sampled from the kernel by the
+  // Rust wrapper — differs from `cwd` when a lane spawned in one dir works in
+  // another.
+  workdir?: string;
+  workdir_source?: "observed" | "spawn";
+  workdir_at?: number | null;
 }
 
 /**
@@ -100,8 +108,12 @@ async function withLock<R>(file: string, fn: () => Promise<R>): Promise<R> {
   await mkdir(dir, { recursive: true });
   let release: (() => Promise<void>) | undefined;
   try {
-    release = await lock(dir, {
-      lockfilePath: file + ".lock",
+    // The registry is keyed by the first argument, so key it by the lockfile's
+    // own path: a shared directory made unrelated locks collide (#516).
+    const lockfilePath = file + ".lock";
+    release = await lock(lockfilePath, {
+      realpath: false,
+      lockfilePath,
       retries: { retries: 5, minTimeout: 50, maxTimeout: 500 },
     });
     return await fn();
@@ -126,7 +138,7 @@ export async function appendGlobalPid(record: GlobalPidRecord): Promise<void> {
 export async function updateGlobalPidStatus(
   pid: number,
   patch: Partial<
-    Pick<GlobalPidRecord, "status" | "exit_code" | "exit_reason" | "log_file" | "title">
+    Pick<GlobalPidRecord, "status" | "exit_code" | "exit_reason" | "log_file" | "title" | "mode">
   >,
 ): Promise<void> {
   const file = resolveGlobalFile(); // capture at call time (see withLock)
@@ -179,7 +191,23 @@ export async function readGlobalPids(
     liveOnly?: boolean;
   } = {},
 ): Promise<GlobalPidRecord[]> {
-  const records = await readGlobalPidsRaw();
+  const records = await Promise.all(
+    (await readGlobalPidsRaw()).map(async (record) => {
+      if (
+        record.mode != null ||
+        typeof record.cwd !== "string" ||
+        typeof record.started_at !== "number"
+      )
+        return record;
+      // Older Rust wrappers rewrite the shared index and drop unknown fields.
+      // The session's event file survives that rewrite and identifies its transport.
+      const events = path.join(record.cwd, ".agent-yes", `${record.pid}.events.jsonl`);
+      const info = await stat(events).catch(() => null);
+      if (info?.isFile() && info.mtimeMs >= record.started_at - 1000)
+        return { ...record, mode: "stream" as const };
+      return record;
+    }),
+  );
   if (!opts.liveOnly) return records;
   return records.filter((r) => r.status !== "exited" && isProcessAlive(r.pid));
 }

@@ -1,7 +1,13 @@
 import { readFile } from "fs/promises";
+import path from "path";
 import { describe, expect, it } from "bun:test";
 import {
+  cmdServe,
   installerArgv,
+  managerRunStateArgv,
+  MANAGER_TIMED_OUT,
+  runManagerCmd,
+  probeDaemon,
   isNoNodeExecError,
   oxmgrVersionHasWindowsFix,
   parseGitUrl,
@@ -89,9 +95,10 @@ describe("manager spawns pass a live env snapshot", () => {
     // Grab each Bun.spawn(...) call whose argv mentions a manager binary.
     // Capture from the call opening through the options object's closing `})`.
     const calls = src.match(
-      /Bun\.spawn\((?:\[[^\]]*\bm(?:gr)?\.bin[^\]]*\]|startArgv|installer),[\s\S]*?\}\)/g,
+      /Bun\.spawn\((?:\[[^\]]*\bm(?:gr)?\.bin[^\]]*\]|startArgv|installer|cmd),[\s\S]*?\}\)/g,
     );
-    expect(calls?.length).toBeGreaterThanOrEqual(7);
+    // Most manager commands go through runManagerCmd's single `Bun.spawn(cmd, …)`.
+    expect(calls?.length).toBeGreaterThanOrEqual(4);
     for (const call of calls!) {
       // Require a real liveEnv() env option, not just the substring "env:"
       // (which a comment inside the options object could satisfy).
@@ -162,5 +169,150 @@ describe("parseGitUrl", () => {
     expect(parseGitUrl("https://gitlab.com/tools")).toBeNull();
     expect(parseGitUrl("https://gitlab.com/../evil")).toBeNull();
     expect(parseGitUrl("file:///etc/passwd")).toBeNull();
+  });
+});
+
+// `ay serve status` reported a LISTENING, answering daemon as "not running"
+// because the probe's 3s budget expired on an overloaded host — a no-op
+// /api/version measured 1.1s there. A timeout is not an absence, and the two
+// want opposite responses (wait vs reinstall), so they must not collapse.
+// node:net / node:http here, not Bun.*: this suite runs under BOTH runtimes.
+describe("probeDaemon", () => {
+  const listen = async (srv: { listen: (p: number, h: string, cb: () => void) => void }) => {
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    return (srv as unknown as { address(): { port: number } }).address().port;
+  };
+
+  it("reports down when nothing is listening on the port", async () => {
+    const { createServer } = await import("node:net");
+    const srv = createServer();
+    const port = await listen(srv);
+    await new Promise<void>((r) => srv.close(() => r())); // free it, so the port refuses
+    expect((await probeDaemon(port, "tok", 2000)).kind).toBe("down");
+  });
+
+  it("reports SLOW, not down, for a port that accepts but never answers", async () => {
+    const { createServer } = await import("node:net");
+    const srv = createServer(() => {}); // accept, then hold — an overloaded daemon
+    const port = await listen(srv);
+    try {
+      expect((await probeDaemon(port, "tok", 250)).kind).toBe("slow");
+    } finally {
+      srv.close();
+    }
+  });
+
+  it("reports the version when the daemon answers", async () => {
+    const { createServer } = await import("node:http");
+    const srv = createServer((_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ version: "9.9.9" }));
+    });
+    const port = await listen(srv);
+    try {
+      expect(await probeDaemon(port, "tok", 5000)).toEqual({ kind: "ok", version: "9.9.9" });
+    } finally {
+      srv.close();
+    }
+  });
+
+  it("treats a null port as down without dialling", async () => {
+    expect((await probeDaemon(null, "tok", 1)).kind).toBe("down");
+  });
+});
+
+describe("serve without portless installed", () => {
+  it("warns once and keeps serving plain HTTP instead of exiting", async () => {
+    const home = await (
+      await import("fs/promises")
+    ).mkdtemp(path.join((await import("os")).tmpdir(), "ay-noportless-"));
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `const { cmdServe } = await import(${JSON.stringify(path.join(import.meta.dir, "serve.ts"))}); process.exit(await cmdServe(["--no-rust"]));`,
+      ],
+      {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          HOME: home,
+          USERPROFILE: home,
+          PATH: path.dirname(process.execPath),
+          AGENT_YES_PORTLESS_CHILD: "",
+          PORTLESS: "",
+        },
+      },
+    );
+    const exited = proc.exited.then(() => "exited");
+    const outcome = await Promise.race([exited, Bun.sleep(35000).then(() => "alive")]);
+    proc.kill();
+    const err = await new Response(proc.stderr).text();
+    expect(err).not.toContain("Portless is required");
+    expect(err.match(/Portless not found/g)?.length).toBe(1);
+    expect(outcome).toBe("alive");
+  }, 60000);
+});
+
+describe("managerRunStateArgv", () => {
+  const oxmgr = { id: "oxmgr" as const, bin: "/bin/oxmgr" };
+  const pm2 = { id: "pm2" as const, bin: "/bin/pm2" };
+  it("restarts the registered daemon by name under both managers", () => {
+    expect(managerRunStateArgv(oxmgr, "restart")).toEqual(["/bin/oxmgr", "restart", "agent-yes"]);
+    expect(managerRunStateArgv(pm2, "restart")).toEqual(["/bin/pm2", "restart", "agent-yes"]);
+  });
+  it("starts an existing oxmgr app via restart (oxmgr's start takes a command)", () => {
+    expect(managerRunStateArgv(oxmgr, "start")).toEqual(["/bin/oxmgr", "restart", "agent-yes"]);
+    expect(managerRunStateArgv(pm2, "start")).toEqual(["/bin/pm2", "start", "agent-yes"]);
+    expect(managerRunStateArgv(oxmgr, "stop")).toEqual(["/bin/oxmgr", "stop", "agent-yes"]);
+  });
+});
+
+describe("runManagerCmd", () => {
+  it("returns the exit code and captured stdout", async () => {
+    const r = await runManagerCmd(["sh", "-c", "echo hi; exit 3"], { capture: true });
+    expect(r).toEqual({ code: 3, stdout: "hi\n", timedOut: false });
+  });
+
+  it("kills a command that overruns its deadline instead of hanging", async () => {
+    const t0 = Date.now();
+    const r = await runManagerCmd(["sh", "-c", "sleep 30"], { timeoutMs: 200 });
+    expect(r.timedOut).toBe(true);
+    expect(r.code).toBe(MANAGER_TIMED_OUT);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
+  it("does not wait on a pipe a grandchild still holds after the timeout", async () => {
+    const t0 = Date.now();
+    // The grandchild `sleep` inherits stdout and outlives the killed shell.
+    const r = await runManagerCmd(["sh", "-c", "sleep 30 & wait"], {
+      capture: true,
+      timeoutMs: 200,
+    });
+    expect(r.timedOut).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
+  it("reports a spawn failure as exit 1", async () => {
+    const r = await runManagerCmd(["/nonexistent/oxmgr-binary", "status"]);
+    expect(r).toEqual({ code: 1, stdout: "", timedOut: false });
+  });
+});
+
+describe("cmdServe unknown subcommand", () => {
+  it("fails fast instead of starting a foreground server", async () => {
+    const writes: string[] = [];
+    const orig = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((c: string | Uint8Array) => {
+      writes.push(String(c));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      expect(await cmdServe(["bogus-subcommand"])).toBe(2);
+    } finally {
+      process.stderr.write = orig;
+    }
+    expect(writes.join("")).toContain("unknown subcommand 'bogus-subcommand'");
+    expect(writes.join("")).toContain("restart");
   });
 });

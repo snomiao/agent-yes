@@ -2,14 +2,14 @@
 //!
 //! ```text
 //! <username>@<hostname>:<path>:<branch>#<pid>
-//! e.g.  sno@Mac:~/ws/example-project-3/example-project-3/tree/crm:main#30402
+//! Example: alice@host:~/work/org/repo:main#1111
 //! ```
 //!
 //! Rust mirror of `ts/identity.ts`. One line answers "who is this agent" across
 //! every surface that names one — the `ay send` envelope header, `ay whoami`,
 //! logs, and (since this module landed) the `<ay-init-msg>` header the wrapper
 //! puts on a sub-agent's initial prompt. The branch segment usually carries the
-//! lane name for free (worktree checkouts like `crm-sample-network` or
+//! lane name for free (worktree checkouts like `feature/example` or
 //! `fix/t173-tone-core` name their purpose), which is why there is no separate
 //! role concept.
 //!
@@ -112,7 +112,7 @@ pub fn local_host() -> String {
 }
 
 #[cfg(unix)]
-fn raw_hostname() -> String {
+pub(crate) fn raw_hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most buf.len() bytes into buf.
     let ok = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) == 0 };
@@ -124,7 +124,7 @@ fn raw_hostname() -> String {
 }
 
 #[cfg(not(unix))]
-fn raw_hostname() -> String {
+pub(crate) fn raw_hostname() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()
 }
 

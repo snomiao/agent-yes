@@ -1,3 +1,4 @@
+import { spawnOptionArgs, spawnOptionNames } from "./spawnOptions.ts";
 import {
   appendFile,
   mkdir,
@@ -10,10 +11,10 @@ import {
   unlink,
   writeFile,
 } from "fs/promises";
-import { existsSync, renameSync, watch, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, renameSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { createHash, randomBytes, timingSafeEqual } from "crypto";
+import { randomBytes, timingSafeEqual } from "crypto";
 import {
   arch,
   cpus,
@@ -59,25 +60,32 @@ import { isTermToken, mintTermToken, verifyTermToken, type TermScope } from "./t
 import { isCallbackRevoked, loadCallbackSecretReadOnly } from "./callback.ts";
 import { CLAUDE_SESSION_PIN_ENV } from "./sessionEnv.ts";
 import { MAX_CALLBACK_MSG_BYTES, frameVisitorMessage, verifyCapability } from "./callbackCore.ts";
-import { isTerminalReply } from "./terminalReply.ts";
+import { isRedundantViewerReply, isTerminalReply } from "./terminalReply.ts";
 import { framePaste, shouldFramePaste } from "./bracketedPaste.ts";
 import * as serveSampler from "./serveSampler.ts";
 import { withIpcLock } from "./ipcLock.ts";
 import { removeControlCharacters } from "./removeControlCharacters.ts";
 import { parseStatusText } from "./statusText.ts";
-import { ensureNodeRuntime, liveEnv } from "./nodeRuntime.ts";
+import { daemonEnv, ensureNodeRuntime, liveEnv, resolveOxmgrBin } from "./nodeRuntime.ts";
 import { acquireWebrtcHostLock, type ServeLockOwner } from "./serveLock.ts";
 import { type MailParty, recordInbox } from "./messageLog.ts";
 import { updateGlobalPidStatus } from "./globalPidIndex.ts";
 import { spawnRejectionReason } from "./spawnGate.ts";
 import { findSpawnHiddenLauncher } from "./rustBinary.ts";
+import { spawnHiddenDetached } from "./spawnHiddenDetached.ts";
 import { launchTray } from "./trayApp.ts";
-import { pgidForWrapper } from "./reaper.ts";
 import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
 import { getInstalledPackage } from "./versionChecker.ts";
 import { negotiateSize, sanitizeCap, type SizeCap } from "./sizeNego.ts";
 import { listStrayServeProcesses } from "./strayServe.ts";
-import { isWebrtcSpec, toWebrtcUrl } from "./webrtcLink.ts";
+import {
+  explicitWebrtcUrl,
+  isWebrtcSpec,
+  ROOM_LINK_ENV,
+  splitRoomLink,
+  toWebrtcUrl,
+  withRoomLink,
+} from "./webrtcLink.ts";
 import {
   getProvisionHook,
   getProvisionRoot,
@@ -88,6 +96,7 @@ import {
   resolveSpawnCwd,
   allowsSkipPermissions,
 } from "./workspaceConfig.ts";
+import { resolveWorkDir } from "./workDir.ts";
 
 const DEFAULT_PORT = 0;
 const PORTLESS_APP_NAME = "agent-yes";
@@ -122,14 +131,12 @@ async function resolvedPortlessConsoleUrl(token?: string): Promise<string> {
   return portlessConsoleUrl(token);
 }
 
-async function runWithPortless(rest: string[]): Promise<number> {
-  const portless = Bun.which("portless");
-  if (!portless) {
-    process.stderr.write(
-      "ay serve: Portless is required for local HTTPS. Install it with: npm install -g portless\n",
-    );
-    return 1;
-  }
+/** Path of the `portless` binary, or null when it is not installed. */
+export function findPortless(): string | null {
+  return Bun.which("portless") ?? null;
+}
+
+async function runWithPortless(rest: string[], portless: string): Promise<number> {
   const script = process.argv[1];
   const self =
     script && /\.[cm]?[jt]s$/.test(script) ? [process.execPath, script] : [process.execPath];
@@ -169,6 +176,47 @@ function agentYesHome(): string {
 
 function tokenPath(): string {
   return path.join(agentYesHome(), ".serve-token");
+}
+
+/**
+ * The foreground `ay serve` connection banner. Only a terminal gets the
+ * token: under a daemon stdout is a log file, and the banner is written again
+ * at every restart, so there it gets `<token>` and the path to the token file.
+ */
+export function serveBanner(o: {
+  scheme: string;
+  host: string;
+  uiHost: string;
+  port: number | undefined; // Bun's server.port type
+  token: string;
+  /** null when the token came from --token rather than the token file */
+  tokenFile: string | null;
+  portless: boolean;
+  https: boolean;
+  tty: boolean;
+}): string {
+  const t = o.tty ? o.token : "<token>";
+  const consoleUrl = o.portless
+    ? portlessConsoleUrl(o.tty ? o.token : undefined)
+    : `${o.scheme}://${o.uiHost}:${o.port}/${o.tty ? `#k=${o.token}` : ""}`;
+  return (
+    `ay serve  ${o.scheme}://${o.host}:${o.port}\n` +
+    (o.tty
+      ? `token:    ${o.token}\n\n`
+      : `token:    not logged; ${o.tokenFile ? `it is in ${o.tokenFile} (mode 0600)` : "it is the --token value"}\n\n`) +
+    `web console (token in the # is eaten on open):\n` +
+    `  ${consoleUrl}\n\n` +
+    `connect from another machine:\n` +
+    `  ay ls   ${t}@<host>:${o.port}\n` +
+    `  ay tail ${t}@<host>:${o.port}:<keyword>\n` +
+    `  ay send ${t}@<host>:${o.port}:<keyword> "message"\n\n` +
+    `save as alias:\n` +
+    `  ay remote add <alias> ${o.scheme}://${t}@<host>:${o.port}\n\n` +
+    (o.https
+      ? ""
+      : `for HTTPS: ay serve --tls-cert cert.pem --tls-key key.pem\n` +
+        `  openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 365 -nodes -subj '/CN=localhost'\n\n`)
+  );
 }
 
 // Liveness heartbeat for the WebRTC daemon. The native WebRTC stack
@@ -754,7 +802,7 @@ function oxmgrHasWindowsFix(bin: string): boolean {
 // never had that failure mode) and keep oxmgr only as a last resort if pm2 is
 // absent. AGENT_YES_DAEMON_MANAGER=pm2|oxmgr forces a choice (bypasses the probe).
 function resolveDaemonManager(): DaemonManager | null {
-  const oxmgrBin = Bun.which("oxmgr");
+  const oxmgrBin = resolveOxmgrBin();
   const pm2Bin = Bun.which("pm2");
   const override = process.env.AGENT_YES_DAEMON_MANAGER?.toLowerCase();
   if (override === "pm2") return pm2Bin ? { id: "pm2", bin: pm2Bin } : null;
@@ -799,11 +847,26 @@ export function isNoNodeExecError(stderr: string): boolean {
 async function managerProbe(mgr: DaemonManager): Promise<{ ok: boolean; stderr: string }> {
   try {
     const p = Bun.spawn([mgr.bin, "--version"], {
+      stdin: "ignore",
       stdout: "ignore",
       stderr: "pipe",
       env: { ...liveEnv(), LC_ALL: "C" },
     });
-    const [code, stderr] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+    // Bounded: a launcher that never execs must not hang every `ay serve …`.
+    // On timeout the stderr read is abandoned, not awaited (see CLAUDE.md).
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const code = await Promise.race([
+      p.exited,
+      new Promise<"timeout">((r) => {
+        timer = setTimeout(() => r("timeout"), 10_000);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (code === "timeout") {
+      p.kill("SIGKILL");
+      return { ok: false, stderr: `${mgr.bin} --version timed out` };
+    }
+    const stderr = await new Response(p.stderr).text();
     return { ok: (code ?? 1) === 0, stderr };
   } catch (e) {
     return { ok: false, stderr: String(e) };
@@ -830,7 +893,7 @@ async function managerRunnable(mgr: DaemonManager): Promise<boolean> {
 // runnable AND has our daemon registered; fall back to the first runnable one,
 // else whatever resolveDaemonManager returns.
 async function resolveActiveManager(): Promise<DaemonManager | null> {
-  const oxmgr = Bun.which("oxmgr");
+  const oxmgr = resolveOxmgrBin();
   const pm2 = Bun.which("pm2");
   const present: DaemonManager[] = [];
   if (oxmgr) present.push({ id: "oxmgr", bin: oxmgr });
@@ -889,7 +952,7 @@ async function installAndVerify(pkg: "oxmgr" | "pm2"): Promise<DaemonManager | n
   // prepend it before resolving so Bun.which can see the fresh binary.
   const binDir = await globalBinDir(installer);
   if (binDir) process.env.PATH = `${binDir}${path.delimiter}${process.env.PATH ?? ""}`;
-  const bin = Bun.which(pkg);
+  const bin = pkg === "oxmgr" ? resolveOxmgrBin() : Bun.which(pkg);
   if (!bin) return null;
   const mgr: DaemonManager = { id: pkg, bin };
   await ensureNodeRuntime();
@@ -949,14 +1012,70 @@ export function oxmgrCmd(argv: string[]): string {
   return argv.map((a) => (/[\\\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)).join(" ");
 }
 
+/**
+ * The argv a daemon manager runs for `ay serve …`. Pure so the contract is
+ * testable: `which` is the `ay` on PATH (or null), `script` is THIS process's
+ * own entry (`process.argv[1]`, always present), `realpath` resolves symlinks.
+ *
+ * Never bake in the `~/.bun/bin/ay` symlink: `bun add -g` removes and recreates
+ * it on every upgrade, and some images ship without it until the first update
+ * — a manager that stored it then restarts into ENOENT thousands of times.
+ * Resolve to the real file instead, and when nothing is on PATH fall back to
+ * the script running this very install (never a bare `ay`, which a manager's
+ * minimal PATH cannot resolve). On POSIX the entry is a `#!/usr/bin/env bun`
+ * script run via bun; on Windows it is a self-contained exe.
+ */
+export function serveLauncher(opts: {
+  which: string | null;
+  script: string | undefined;
+  execPath: string;
+  platform: NodeJS.Platform;
+  realpath: (p: string) => string;
+}): string[] {
+  const resolve = (p: string) => {
+    try {
+      return opts.realpath(p);
+    } catch {
+      return p;
+    }
+  };
+  const entry = opts.which ? resolve(opts.which) : opts.script ? resolve(opts.script) : null;
+  if (!entry) return ["ay"];
+  if (opts.platform === "win32")
+    return /\.(exe|cmd|bat)$/i.test(entry) ? [entry] : [opts.execPath, entry];
+  return [opts.execPath, entry];
+}
+
 function ayServeArgv(args: string[]): string[] {
-  const ayBin = Bun.which("ay");
-  const launcher = ayBin
-    ? process.platform === "win32"
-      ? [ayBin]
-      : [process.execPath, ayBin]
-    : ["ay"];
+  const launcher = serveLauncher({
+    which: Bun.which("ay"),
+    script: process.argv[1],
+    execPath: process.execPath,
+    platform: process.platform,
+    realpath: realpathSync,
+  });
   return [...launcher, "serve", ...args];
+}
+
+// The Task Scheduler entry `ayrs serve install` registered before the daemon
+// moved under oxmgr. A leftover one keeps hosting the WebRTC room, and the new
+// daemon then waits forever on "another ayrs host is already serving room …".
+// Mirrors rs/src/serve/service.rs LABEL / uninstall_quiet.
+export const LEGACY_AYRS_TASK = "com.snomiao.ayrs-serve";
+
+export function legacyAyrsTaskArgv(step: "query" | "end" | "delete"): string[] {
+  const base = ["schtasks", `/${step}`, "/tn", LEGACY_AYRS_TASK];
+  return step === "query" ? [...base, "/fo", "LIST"] : step === "delete" ? [...base, "/f"] : base;
+}
+
+async function stopLegacyAyrsTask(): Promise<void> {
+  if (process.platform !== "win32") return;
+  if ((await spawnExit(legacyAyrsTaskArgv("query"))) !== 0) return; // not registered
+  process.stdout.write(
+    `stopping legacy scheduled task '${LEGACY_AYRS_TASK}' (it would keep hosting the WebRTC room)\n`,
+  );
+  await spawnExit(legacyAyrsTaskArgv("end"));
+  await spawnExit(legacyAyrsTaskArgv("delete"));
 }
 
 // Per-user login auto-start entry on Windows. pm2 core has no Windows startup
@@ -1032,14 +1151,60 @@ async function ensureBootAutostart(mgr: DaemonManager): Promise<boolean> {
   }
 }
 
-async function spawnExit(cmd: string[]): Promise<number> {
+// How long one process-manager command may take before we give up on it. A
+// manager talks to its long-lived daemon over a socket; a wedged daemon (or a
+// launcher that never execs) must not leave `ay serve …` hanging with no output.
+export const MANAGER_TIMEOUT_MS = Number(process.env.AGENT_YES_MANAGER_TIMEOUT_MS) || 60_000;
+
+/** Exit code reported for a manager command killed by MANAGER_TIMEOUT_MS. */
+export const MANAGER_TIMED_OUT = 124;
+
+/**
+ * Run a process-manager command with a deadline: kill it and resolve
+ * MANAGER_TIMED_OUT when it overruns, so no caller can hang forever. With
+ * `capture`, stdout is collected — but on the timeout path the read is
+ * abandoned, never awaited: a grandchild that inherited the pipe can keep it
+ * open long after the kill (see CLAUDE.md).
+ */
+export async function runManagerCmd(
+  cmd: string[],
+  opts: { capture?: boolean; timeoutMs?: number; stdio?: "ignore" | "inherit" } = {},
+): Promise<{ code: number; stdout: string; timedOut: boolean }> {
+  const timeoutMs = opts.timeoutMs ?? MANAGER_TIMEOUT_MS;
+  let p: ReturnType<typeof Bun.spawn>;
   try {
-    return (
-      (await Bun.spawn(cmd, { stdio: ["ignore", "ignore", "ignore"], env: liveEnv() }).exited) ?? 1
-    );
+    const out = opts.capture ? "pipe" : (opts.stdio ?? "ignore");
+    p = Bun.spawn(cmd, {
+      stdin: "ignore",
+      stdout: out,
+      stderr: opts.stdio === "inherit" ? "inherit" : "ignore",
+      env: liveEnv(),
+    });
   } catch {
-    return 1;
+    return { code: 1, stdout: "", timedOut: false };
   }
+  const text = opts.capture
+    ? new Response(p.stdout as ReadableStream).text().catch(() => "")
+    : Promise.resolve("");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<"timeout">((r) => {
+    timer = setTimeout(() => r("timeout"), timeoutMs);
+  });
+  const res = await Promise.race([p.exited, timedOut]);
+  clearTimeout(timer);
+  if (res === "timeout") {
+    try {
+      p.kill("SIGKILL");
+    } catch {
+      /* already gone */
+    }
+    return { code: MANAGER_TIMED_OUT, stdout: "", timedOut: true };
+  }
+  return { code: res ?? 1, stdout: await text, timedOut: false };
+}
+
+async function spawnExit(cmd: string[]): Promise<number> {
+  return (await runManagerCmd(cmd)).code;
 }
 
 // The `serve` args the running daemon was started with, so a bare
@@ -1049,21 +1214,17 @@ async function spawnExit(cmd: string[]): Promise<number> {
 async function readDaemonServeArgs(mgr: DaemonManager): Promise<string[] | null> {
   try {
     if (mgr.id === "oxmgr") {
-      const p = Bun.spawn([mgr.bin, "status", DAEMON_NAME], {
-        stdout: "pipe",
-        stderr: "ignore",
-        env: liveEnv(),
-      });
-      const out = await new Response(p.stdout).text();
-      if ((await p.exited) !== 0) return null;
+      const r = await runManagerCmd([mgr.bin, "status", DAEMON_NAME], { capture: true });
+      if (r.code !== 0) return null;
+      const out = r.stdout;
       const m = /Command:\s*(.+)/.exec(out);
       if (!m) return null;
       const after = /\bserve\b\s*(.*)$/.exec(m[1]!.trim());
       return after ? after[1]!.split(/\s+/).filter(Boolean) : [];
     }
-    const p = Bun.spawn([mgr.bin, "jlist"], { stdout: "pipe", stderr: "ignore", env: liveEnv() });
-    const out = await new Response(p.stdout).text();
-    if ((await p.exited) !== 0) return null;
+    const r = await runManagerCmd([mgr.bin, "jlist"], { capture: true });
+    if (r.code !== 0) return null;
+    const out = r.stdout;
     const list = JSON.parse(out) as Array<{ name?: string; pm2_env?: { args?: string[] } }>;
     const proc = list.find((x) => x.name === DAEMON_NAME);
     if (!proc) return null;
@@ -1074,6 +1235,78 @@ async function readDaemonServeArgs(mgr: DaemonManager): Promise<string[] | null>
   }
 }
 
+// The env map oxmgr holds for our daemon, so a re-install keeps the settings
+// forwarded last time. `oxmgr list --json` redacts env, so read oxmgr's own
+// state file: $OXMGR_HOME/state.json, else its platform data dir. Best-effort:
+// {} when absent or unreadable (then only the current env is forwarded).
+export function oxmgrStatePath(
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): string {
+  if (env.OXMGR_HOME) return path.join(env.OXMGR_HOME, "state.json");
+  const data =
+    platform === "darwin"
+      ? path.join(home, "Library", "Application Support")
+      : platform === "win32"
+        ? (env.APPDATA ?? path.join(home, "AppData", "Roaming"))
+        : (env.XDG_DATA_HOME ?? path.join(home, ".local", "share"));
+  return path.join(data, "oxmgr", "state.json");
+}
+
+async function readOxmgrDaemonEnv(): Promise<Record<string, string>> {
+  try {
+    const state = JSON.parse(await readFile(oxmgrStatePath(), "utf-8")) as {
+      processes?: Array<{ name?: string; env?: Record<string, unknown> }>;
+    };
+    const env = state.processes?.find((x) => x.name === DAEMON_NAME)?.env ?? {};
+    return Object.fromEntries(
+      Object.entries(env).filter((e): e is [string, string] => typeof e[1] === "string"),
+    );
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * What `ay serve install` registers with the daemon manager:
+ * - `logical`: the args as the user means them, room link included: the
+ *   given args, else the previous registration's;
+ * - `args`: the args the manager runs;
+ * - `env`: the env oxmgr hands the daemon (pm2 captures the shell's own).
+ *
+ * Under oxmgr the room link goes into `env` (ROOM_LINK_ENV) next to a bare
+ * --webrtc, because a command line shows it to every local user. An older
+ * registration with the link in its args then differs, so a re-install
+ * moves the link over. New args replace a registered link; without one, a
+ * bare --webrtc hosts the runtime's persisted room.
+ */
+export function daemonRegistration(o: {
+  manager: DaemonManager["id"];
+  args: string[];
+  priorArgs: string[] | null;
+  priorEnv: Record<string, string>;
+  env: Record<string, string | undefined>;
+}): { logical: string[]; args: string[]; env: Record<string, string> } {
+  const logical = o.args.length
+    ? o.args
+    : withRoomLink(o.priorArgs ?? [], o.priorEnv[ROOM_LINK_ENV]);
+  if (o.manager !== "oxmgr") return { logical, args: logical, env: {} };
+  const split = splitRoomLink(logical);
+  // "" removes the name in daemonEnv, so a dropped link does not linger.
+  const link = o.args.length || split.link ? { [ROOM_LINK_ENV]: split.link ?? "" } : {};
+  return { logical, args: split.args, env: daemonEnv({ ...o.env, ...link }, o.priorEnv) };
+}
+
+// The daemon's serve args with its room link in place. Under oxmgr the link
+// is registered in the daemon's env (ROOM_LINK_ENV) next to a bare --webrtc,
+// not in its command line; put it back so callers read the room as before.
+async function readDaemonLogicalArgs(mgr: DaemonManager): Promise<string[] | null> {
+  const args = await readDaemonServeArgs(mgr);
+  if (args === null || mgr.id !== "oxmgr") return args;
+  return withRoomLink(args, (await readOxmgrDaemonEnv())[ROOM_LINK_ENV]);
+}
+
 // Whether the daemon PROCESS is currently online per the manager. Distinct from
 // `readDaemonServeArgs` (registered?) and from the HTTP probe (reachable?) — a
 // webrtc-only daemon opens no port, so the manager's own view is the only way to
@@ -1081,18 +1314,14 @@ async function readDaemonServeArgs(mgr: DaemonManager): Promise<string[] | null>
 async function readDaemonRunning(mgr: DaemonManager): Promise<boolean> {
   try {
     if (mgr.id === "oxmgr") {
-      const p = Bun.spawn([mgr.bin, "status", DAEMON_NAME], {
-        stdout: "pipe",
-        stderr: "ignore",
-        env: liveEnv(),
-      });
-      const out = await new Response(p.stdout).text();
-      if ((await p.exited) !== 0) return false;
+      const r = await runManagerCmd([mgr.bin, "status", DAEMON_NAME], { capture: true });
+      if (r.code !== 0) return false;
+      const out = r.stdout;
       return /^\s*Status:\s*running\b/im.test(out);
     }
-    const p = Bun.spawn([mgr.bin, "jlist"], { stdout: "pipe", stderr: "ignore", env: liveEnv() });
-    const out = await new Response(p.stdout).text();
-    if ((await p.exited) !== 0) return false;
+    const r = await runManagerCmd([mgr.bin, "jlist"], { capture: true });
+    if (r.code !== 0) return false;
+    const out = r.stdout;
     const list = JSON.parse(out) as Array<{ name?: string; pm2_env?: { status?: string } }>;
     return list.find((x) => x.name === DAEMON_NAME)?.pm2_env?.status === "online";
   } catch {
@@ -1152,7 +1381,7 @@ export async function inspectServeDaemon(): Promise<{
   consoleUrl: string | null;
 }> {
   const mgr = await resolveActiveManager();
-  const args = mgr ? await readDaemonServeArgs(mgr) : null;
+  const args = mgr ? await readDaemonLogicalArgs(mgr) : null;
   const token = await loadOrCreateToken(undefined);
   const portless = args !== null && argsUsePortless(args);
   const port = args === null ? null : portless ? await portlessAppPort() : portFromArgs(args);
@@ -1192,44 +1421,79 @@ async function warnStrayServeProcesses(): Promise<void> {
   );
 }
 
-// An explicit room URL passed to --webrtc/--share in the daemon's serve args,
-// normalized to the internal webrtc:// form — or undefined for a bare flag (which
-// mints a persisted room instead). Mirrors how cmdServe resolves argv.webrtc/argv.share,
-// but over the raw arg list install holds (oxmgr splits the command on whitespace →
-// `--webrtc url`; pm2/`=` → `--webrtc=url`).
-function explicitWebrtcUrl(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    for (const flag of ["--webrtc", "--share"]) {
-      const v = a === flag ? args[i + 1] : a.startsWith(`${flag}=`) ? a.slice(flag.length + 1) : "";
-      if (v && isWebrtcSpec(v)) return toWebrtcUrl(v) ?? undefined;
-    }
-  }
-  return undefined;
+// Which runtime a daemon registered with `args` hosts its room under — see
+// serveRust.ts daemonShareRuntime; the binary check is the live one cmdServe makes.
+// Fetches ayrs first when the daemon would (see ensureDaemonShareRuntime), so
+// the room minted and printed here is the one the daemon then hosts.
+async function daemonShareRuntime(args: string[]): Promise<"ts" | "rust"> {
+  const { ensureDaemonShareRuntime } = await import("./serveRust.ts");
+  const { ensureAyrsBinary } = await import("./rustBinary.ts");
+  return ensureDaemonShareRuntime(args, () => ensureAyrsBinary());
 }
 
 // Ask the live daemon its version over the local HTTP API. null if it's not
 // listening (webrtc-only) or too old to expose /api/version — both of which we
 // treat as "outdated" so a re-install rolls it forward.
-async function fetchDaemonVersion(port: number | null, token: string): Promise<string | null> {
-  if (port === null) return null;
+/** Why a version probe came back empty. "slow" is NOT "down" — see probeDaemon. */
+export type DaemonProbe =
+  | { kind: "ok"; version: string | null }
+  | { kind: "slow" }
+  | { kind: "down" };
+
+// A loaded box answers /api/version in seconds, not milliseconds: the endpoint
+// does almost nothing, but the process still has to be scheduled and paged in.
+// Measured on this host under memory pressure: 1.1s for a no-op call. The old 3s
+// budget turned that into `ay serve status` reporting "not reachable … (not
+// running)" for a daemon that lsof showed LISTENING and answering — the most
+// misleading moment possible, since a slow box is exactly when someone runs
+// status. A refused connection fails instantly regardless, so a longer deadline
+// only costs time in the case where waiting is the right answer.
+const DAEMON_PROBE_TIMEOUT_MS = 15_000;
+
+export async function probeDaemon(
+  port: number | null,
+  token: string,
+  timeoutMs: number = DAEMON_PROBE_TIMEOUT_MS,
+): Promise<DaemonProbe> {
+  if (port === null) return { kind: "down" };
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/version`, {
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!r.ok) return null;
-    return ((await r.json()) as { version?: string }).version ?? null;
-  } catch {
-    return null;
+    if (!r.ok) return { kind: "down" };
+    return { kind: "ok", version: ((await r.json()) as { version?: string }).version ?? null };
+  } catch (e) {
+    // AbortSignal.timeout aborts with a TimeoutError; anything else (ECONNREFUSED,
+    // EHOSTUNREACH, a socket hangup) means nothing is listening there.
+    const name = (e as { name?: string } | null)?.name;
+    return name === "TimeoutError" || name === "AbortError" ? { kind: "slow" } : { kind: "down" };
   }
 }
 
-// ay serve start | stop — control the ALREADY-INSTALLED daemon's run state via
-// the manager. Used by the tray's toggle and available on the CLI. Starting an
-// unregistered daemon is a no-op with a hint to `install`.
-async function cmdServeStartStop(sub: "start" | "stop"): Promise<number> {
-  const mgr = resolveDaemonManager();
+async function fetchDaemonVersion(port: number | null, token: string): Promise<string | null> {
+  const p = await probeDaemon(port, token);
+  return p.kind === "ok" ? p.version : null;
+}
+
+// ay serve start | stop | restart — control the ALREADY-INSTALLED daemon's run
+// state via the manager. Used by the tray's toggle and available on the CLI.
+// Starting an unregistered daemon is a no-op with a hint to `install`.
+// `restart` re-launches the registered command, so after an upgrade
+// (`bun add -g agent-yes@…`) the daemon comes back on the new version.
+export function managerRunStateArgv(
+  mgr: DaemonManager,
+  sub: "start" | "stop" | "restart",
+): string[] {
+  if (sub === "stop") return [mgr.bin, "stop", DAEMON_NAME];
+  if (sub === "restart") return [mgr.bin, "restart", DAEMON_NAME];
+  // pm2 restarts a stopped named proc with `start <name>`; oxmgr's `start` takes
+  // a command, so an existing app is (re)started via `restart <name>`.
+  return mgr.id === "oxmgr" ? [mgr.bin, "restart", DAEMON_NAME] : [mgr.bin, "start", DAEMON_NAME];
+}
+
+async function cmdServeStartStop(sub: "start" | "stop" | "restart"): Promise<number> {
+  const mgr = await resolveActiveManager();
   if (!mgr) {
     process.stderr.write("ay serve " + sub + ": no process manager found (need pm2 or oxmgr)\n");
     return 1;
@@ -1240,21 +1504,20 @@ async function cmdServeStartStop(sub: "start" | "stop"): Promise<number> {
     );
     return 1;
   }
-  // pm2 restarts a stopped named proc with `start <name>`; oxmgr's `start` takes a
-  // command, so an existing app is (re)started via `restart <name>`.
-  const argv =
-    sub === "stop"
-      ? [mgr.bin, "stop", DAEMON_NAME]
-      : mgr.id === "oxmgr"
-        ? [mgr.bin, "restart", DAEMON_NAME]
-        : [mgr.bin, "start", DAEMON_NAME];
-  const code = await spawnExit(argv);
-  process.stdout.write(
-    code === 0
-      ? `${sub === "stop" ? "stopped" : "started"} '${DAEMON_NAME}' (via ${mgr.id})\n`
-      : `ay serve ${sub}: manager command failed (exit ${code})\n`,
-  );
-  return code;
+  const argv = managerRunStateArgv(mgr, sub);
+  const r = await runManagerCmd(argv);
+  if (r.timedOut) {
+    process.stderr.write(
+      `ay serve ${sub}: '${argv.join(" ")}' did not finish within ` +
+        `${Math.round(MANAGER_TIMEOUT_MS / 1000)}s — the ${mgr.id} daemon may be wedged ` +
+        `(set AGENT_YES_MANAGER_TIMEOUT_MS to wait longer)\n`,
+    );
+    return r.code;
+  }
+  const done = sub === "stop" ? "stopped" : sub === "restart" ? "restarted" : "started";
+  if (r.code === 0) process.stdout.write(`${done} '${DAEMON_NAME}' (via ${mgr.id})\n`);
+  else process.stderr.write(`ay serve ${sub}: manager command failed (exit ${r.code})\n`);
+  return r.code;
 }
 
 async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
@@ -1266,7 +1529,7 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
   // It also must never bootstrap-install a manager just to uninstall.
   if (sub === "uninstall") {
     const present: DaemonManager[] = [];
-    const oxmgrBin = Bun.which("oxmgr");
+    const oxmgrBin = resolveOxmgrBin();
     const pm2Bin = Bun.which("pm2");
     if (oxmgrBin) present.push({ id: "oxmgr", bin: oxmgrBin });
     if (pm2Bin) present.push({ id: "pm2", bin: pm2Bin });
@@ -1275,14 +1538,13 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
     for (const m of present) {
       if (!(await managerRunnable(m))) continue;
       if ((await readDaemonServeArgs(m)) === null) continue; // not registered here
-      const code =
-        (await Bun.spawn([m.bin, "delete", DAEMON_NAME], {
-          stdio: ["ignore", "inherit", "inherit"],
-          env: liveEnv(),
-        }).exited) ?? 1;
+      const del = await runManagerCmd([m.bin, "delete", DAEMON_NAME], { stdio: "inherit" });
+      const code = del.code;
       if (code !== 0) {
         failed++;
-        process.stderr.write(`ay serve uninstall: ${m.id} delete failed (exit ${code})\n`);
+        process.stderr.write(
+          `ay serve uninstall: ${m.id} delete ${del.timedOut ? "timed out" : `failed (exit ${code})`}\n`,
+        );
         continue;
       }
       removed++;
@@ -1301,6 +1563,7 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
     }
     if (removed === 0 && failed === 0)
       process.stdout.write(`no '${DAEMON_NAME}' daemon registered with any manager\n`);
+    await stopLegacyAyrsTask();
     await warnStrayServeProcesses();
     return failed ? 1 : 0;
   }
@@ -1337,7 +1600,15 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
     // new args are given. The persisted room + token mean the share link is
     // unchanged across the restart.
     const priorArgs = await readDaemonServeArgs(mgr);
-    const effArgs = args.length ? args : (priorArgs ?? []);
+    // oxmgr does not hand this shell's env to the process it runs, so forward
+    // ay's own settings explicitly (see daemonEnv) and treat a changed set as a
+    // config change. pm2 already captures the starting shell's env itself.
+    const priorEnv = mgr.id === "oxmgr" && priorArgs !== null ? await readOxmgrDaemonEnv() : {};
+    const {
+      logical: logicalArgs,
+      args: effArgs,
+      env: effEnv,
+    } = daemonRegistration({ manager: mgr.id, args, priorArgs, priorEnv, env: process.env });
     const current = getInstalledPackage().version;
 
     // WebRTC daemon: resolve the share link up front so we can print it on every
@@ -1352,11 +1623,20 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
     const webrtcDaemon = effArgs.some((a) => a.startsWith("--webrtc") || a.startsWith("--share"));
     let shareLink: string | null = null;
     let shareLinkMinted = false; // auto-minted (persisted/rotatable) vs explicit URL
+    // The daemon's `ay serve …` delegates to ayrs whenever it can (serveRust.ts),
+    // and ayrs persists its room in a DIFFERENT file (.share-room-ayrs) — mint
+    // and print from the file of the runtime that will actually host.
+    let roomFile = ".share-room";
     if (webrtcDaemon) {
       try {
-        const { loadOrCreateShareRoom, shareLinkFromRoomUrl } = await import("./share.ts");
-        const explicit = explicitWebrtcUrl(effArgs);
-        shareLink = shareLinkFromRoomUrl(explicit ?? (await loadOrCreateShareRoom()));
+        const { loadOrCreateShareRoom, shareLinkFromRoomUrl, shareRoomFileName } =
+          await import("./share.ts");
+        const runtime = await daemonShareRuntime(logicalArgs);
+        roomFile = shareRoomFileName(runtime);
+        const explicit = explicitWebrtcUrl(logicalArgs);
+        shareLink = shareLinkFromRoomUrl(
+          explicit ?? (await loadOrCreateShareRoom(undefined, runtime)),
+        );
         shareLinkMinted = !explicit;
       } catch {
         /* best effort — fall back to the .share-link file hint in emitShareLink */
@@ -1369,7 +1649,7 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
           `\nshared over WebRTC — open this link (the token is eaten from the URL on open):\n` +
             `  ${shareLink}\n` +
             (shareLinkMinted
-              ? `  (persistent room — same link across restarts; delete ~/.agent-yes/.share-room to rotate)\n`
+              ? `  (persistent room — same link across restarts; delete ~/.agent-yes/${roomFile} to rotate)\n`
               : ``),
         );
         // Offer to jump straight into the console (default yes); no-ops on a
@@ -1379,8 +1659,8 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
       } else
         process.stdout.write(
           `\nthe WebRTC share link carries a secret, so the daemon does NOT log it —\n` +
-            `read it from ~/.agent-yes/.share-link (mode 0600). The room persists in\n` +
-            `~/.agent-yes/.share-room, so the link survives restarts.\n`,
+            `read it with \`ay share status\`. The room persists in\n` +
+            `~/.agent-yes/${roomFile}, so the link survives restarts.\n`,
         );
     };
 
@@ -1391,7 +1671,9 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
       // reaches on the default port) would be silently ignored, and we'd print a
       // share link for a WebRTC bridge that isn't actually running. A bare re-run
       // passes no args, so effArgs === priorArgs and this stays a no-op as before.
-      const sameConfig = JSON.stringify(effArgs) === JSON.stringify(priorArgs);
+      const sameConfig =
+        JSON.stringify(effArgs) === JSON.stringify(priorArgs) &&
+        JSON.stringify(effEnv) === JSON.stringify(daemonEnv({}, priorEnv));
       const daemonPort = argsUsePortless(effArgs) ? await portlessAppPort() : portFromArgs(effArgs);
       const runningVer = await fetchDaemonVersion(daemonPort, token);
       if (runningVer === current && sameConfig) {
@@ -1405,17 +1687,26 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
       // reconnect fast), then we re-create with the new binary/args.
       process.stdout.write(
         runningVer === current
-          ? `reconfiguring '${DAEMON_NAME}' (serve args changed)…\n`
+          ? `reconfiguring '${DAEMON_NAME}' (serve args or forwarded env changed)…\n`
           : `rolling '${DAEMON_NAME}' ${runningVer ? `v${runningVer}` : "(unknown)"} → v${current}…\n`,
       );
       await spawnExit([mgr.bin, "stop", DAEMON_NAME]);
       await spawnExit([mgr.bin, "delete", DAEMON_NAME]);
     }
+    // A pre-oxmgr scheduled-task host left behind would keep the WebRTC room
+    // and the new daemon would wait on it forever.
+    await stopLegacyAyrsTask();
     await warnStrayServeProcesses();
 
     // oxmgr takes the command as one string; pm2 takes the binary plus its
     // args after `--`. Both auto-restart on crash by default (pm2) / via the
     // explicit flag (oxmgr).
+    // Start the new daemon from a clean liveness slate. The watchdog registered
+    // below (`ay serve healthcheck`) treats a MISSING .serve-heartbeat as healthy
+    // and a stale one as wedged; a stamp left by a daemon that died — or by a
+    // TypeScript daemon replaced by ayrs before ayrs wrote its own — would trip
+    // the very first checks and put the fresh daemon into a restart loop.
+    await unlink(heartbeatPath()).catch(() => {});
     const serveArgv = ayServeArgv(effArgs);
     // On Windows, interpose the window-less launcher so the manager (pm2/oxmgr)
     // doesn't flash a console window on each (re)start. `ay-spawn-hidden` is a
@@ -1463,6 +1754,7 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
             // crash-restart-limit still guards against a tight crash loop.
             "--max-restarts",
             "1000000",
+            ...Object.entries(effEnv).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
             ...oxmgrHealth,
           ]
         : [
@@ -1483,8 +1775,14 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
             "--",
             ...managedArgv.slice(1),
           ];
-    const proc = Bun.spawn(startArgv, { stdio: ["ignore", "inherit", "inherit"], env: liveEnv() });
-    const code = await proc.exited;
+    const started = await runManagerCmd(startArgv, { stdio: "inherit" });
+    const code = started.code;
+    if (started.timedOut) {
+      process.stderr.write(
+        `ay serve install: '${mgr.id} start' did not finish within ` +
+          `${Math.round(MANAGER_TIMEOUT_MS / 1000)}s — the ${mgr.id} daemon may be wedged\n`,
+      );
+    }
     if (code === 0) {
       const onBoot = await ensureBootAutostart(mgr);
       // Desktop companion: bring up the tray icon (best-effort; no-op on headless
@@ -1501,6 +1799,10 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
         `\n${priorArgs !== null ? `rolled '${DAEMON_NAME}' forward to` : `installed '${DAEMON_NAME}' as a daemon via ${mgr.id} —`} v${current}\n`,
       );
       if (trayShown) process.stdout.write(`tray:         shown (hide it with \`ay tray hide\`)\n`);
+      // Names only: values may be secrets (oxmgr keeps them in its state file).
+      const envNames = Object.keys(effEnv);
+      if (envNames.length)
+        process.stdout.write(`env:          ${envNames.join(", ")} (forwarded to the daemon)\n`);
       if (mgr.id === "oxmgr" && process.platform === "win32")
         process.stdout.write(
           onBoot
@@ -1599,11 +1901,19 @@ async function cmdServeStatus(args: string[]): Promise<number> {
   const json = args.includes("--json");
   const mgr = await resolveActiveManager();
   const token = await loadTokenReadOnly();
-  const shareLink = await readShareLink();
 
   // A non-null arg list means the daemon is registered with the manager.
-  const daemonArgs = mgr ? await readDaemonServeArgs(mgr) : null;
+  const daemonArgs = mgr ? await readDaemonLogicalArgs(mgr) : null;
   const installed = daemonArgs !== null;
+  // The link of the room the registered daemon HOSTS: derived read-only from
+  // the room file of its runtime (ayrs by default — a different file from the
+  // TS host's). `.share-link` is only ever written by the TS host, so for a
+  // Rust daemon it is stale or absent; keep it as the fallback for TS daemons
+  // and for the uninstalled-but-left-over case shareLinkStatus flags.
+  const { daemonShareLink, foregroundAyrsShareLink } = await import("./shareCmd.ts");
+  const shareLink =
+    (installed ? await daemonShareLink(daemonArgs) : await foregroundAyrsShareLink()) ??
+    (await readShareLink());
   // Manager-reported process state — the only up/down signal for webrtc daemons.
   const running = installed ? await readDaemonRunning(mgr!) : false;
   const a = daemonArgs ?? [];
@@ -1620,7 +1930,9 @@ async function cmdServeStatus(args: string[]): Promise<number> {
 
   // Probe the local HTTP API — catches both a daemon and a foreground `ay serve`.
   // Webrtc-only servers open no port, so a null probe there is expected, not down.
-  const runningVersion = httpish && token ? await fetchDaemonVersion(port, token) : null;
+  const probe: DaemonProbe =
+    httpish && token ? await probeDaemon(port, token) : { kind: "down" as const };
+  const runningVersion = probe.kind === "ok" ? probe.version : null;
   const current = getInstalledPackage().version;
   const share = shareLinkStatus(shareLink, installed, webrtcish);
 
@@ -1635,7 +1947,12 @@ async function cmdServeStatus(args: string[]): Promise<number> {
           port: httpish ? port : null,
           localUrl: httpish ? localUrl : null,
           reachable: runningVersion !== null,
+          // Additive: `reachable:false` alone cannot tell a caller whether the
+          // daemon is gone or merely slow, and those want opposite responses
+          // (reinstall vs wait). Existing consumers of `reachable` are unaffected.
+          probe: probe.kind,
           runningVersion,
+
           currentVersion: current,
           upToDate: runningVersion !== null && runningVersion === current,
           args: a,
@@ -1671,8 +1988,14 @@ async function cmdServeStatus(args: string[]): Promise<number> {
   } else if (mode === "webrtc") {
     w(`http api:     none (webrtc-only)`);
   } else {
+    const where = local ? `via ${localUrl}` : `on 127.0.0.1:${port}`;
+    // A timeout is not an absence. Saying "not running" for a daemon that is
+    // listening but slow sends the reader off to reinstall something that was
+    // never broken; name the machine instead.
     w(
-      `http api:     not reachable ${local ? `via ${localUrl}` : `on 127.0.0.1:${port}`} (not running)`,
+      probe.kind === "slow"
+        ? `http api:     listening ${where} but did not answer within ${DAEMON_PROBE_TIMEOUT_MS / 1000}s — the daemon is up and the host is overloaded, not down`
+        : `http api:     not reachable ${where} (not running)`,
     );
   }
   w(`token:        ${token ?? "(none yet — created on first serve)"}`);
@@ -1703,10 +2026,57 @@ async function cmdServeStatus(args: string[]): Promise<number> {
 // Run `ayrs serve …` in the foreground with our stdio, forwarding the signals a
 // terminal sends us so Ctrl-C reaches the daemon (which closes its room peers)
 // and the manager's SIGTERM on `stop` isn't swallowed by the launcher.
-async function runAyrsServe(ayrs: string, argv: string[]): Promise<number> {
-  const child = Bun.spawn([ayrs, ...argv], {
+/**
+ * The package's console assets (`lab/ui`). Resolved from this module, so it is
+ * `<pkg>/dist/../lab/ui` in an install and `<repo>/ts/../lab/ui` in dev.
+ */
+function packageUiDir(): string {
+  return path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "lab", "ui");
+}
+
+/**
+ * Env for the `ayrs serve` child. ayrs usually runs from a version cache
+ * (`~/.cache/agent-yes/bin/<ver>/ayrs`) with no `lab/ui` next to it, so tell it
+ * where the package's console assets are (rs/src/serve/http.rs UI_DIR_ENV).
+ * An explicit AGENT_YES_UI_DIR from the caller wins.
+ */
+export function ayrsServeEnv(
+  env: Record<string, string | undefined> = process.env,
+  uiDir: string = packageUiDir(),
+): Record<string, string | undefined> {
+  if (env.AGENT_YES_UI_DIR) return env;
+  return { ...env, AGENT_YES_UI_DIR: uiDir };
+}
+
+// `tailscale ip -4`, first address; undefined without tailscale. Bounded so a
+// wedged tailscaled cannot hold up the daemon's start.
+function tailscaleIp4(): string | undefined {
+  try {
+    const r = Bun.spawnSync(["tailscale", "ip", "-4"], {
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: 3000,
+    });
+    if (r.exitCode !== 0) return undefined;
+    return new TextDecoder().decode(r.stdout).split(/\s+/).find(Boolean);
+  } catch {
+    return undefined; // not installed
+  }
+}
+
+async function runAyrsServe(
+  ayrs: string,
+  argv: string[],
+  ice?: import("./serveRust.ts").IceFlags,
+): Promise<number> {
+  const { ayrsLaunch, iceEnv } = await import("./serveRust.ts");
+  const extra = iceEnv(ice, tailscaleIp4);
+  // The room link goes to ayrs in its env, not its argv, where `ps` would
+  // show it to every local user. ayrs removes it from its own env on start.
+  const { args, link } = ayrsLaunch(argv);
+  const child = Bun.spawn([ayrs, ...args], {
     stdio: ["inherit", "inherit", "inherit"],
-    env: process.env,
+    env: { ...ayrsServeEnv(), ...extra, ...(link ? { [ROOM_LINK_ENV]: link } : {}) },
     cwd: process.cwd(),
   });
   const forward = (sig: NodeJS.Signals) => () => {
@@ -1740,11 +2110,25 @@ export async function cmdServe(rest: string[]): Promise<number> {
         `                    agent-yes.com, or pass a room link to join that room:\n` +
         `                    https://agent-yes.com/room/#room=<id>&s=e1.<secret>).\n` +
         `                    Alone it needs NO port — combine with --http for both.\n` +
-        `                    The minted room persists in ~/.agent-yes/.share-room\n` +
-        `                    (stable link across restarts; delete the file to rotate).\n` +
-        `  --share [URL]     Legacy alias for --http --webrtc\n\n` +
+        `                    The minted room persists in ~/.agent-yes/.share-room-ayrs\n` +
+        `                    (.share-room under --no-rust); stable link across restarts,\n` +
+        `                    delete the file to rotate.\n` +
+        `  --share [URL]     Legacy alias for --http --webrtc\n` +
+        `  --webrtc URL --join\n` +
+        `                    Host URL's room as one more member next to its other\n` +
+        `                    hosts (all members' agents show up for every viewer).\n` +
+        `                    Needs AY_JOIN_SECRET; AY_NAME names this member.\n` +
+        `  --ice-public-ip IP|auto\n` +
+        `                    (with --webrtc) Address(es) viewers reach this host at,\n` +
+        `                    for a host behind NAT (e.g. a Docker container). Repeat\n` +
+        `                    or comma-separate. auto = the STUN-seen public IP plus\n` +
+        `                    \`tailscale ip -4\` when tailscale is installed.\n` +
+        `  --ice-udp-port N  (with --webrtc) Use one UDP port for every viewer, so a\n` +
+        `                    single published port (-p N:N/udp) covers them all.\n` +
+        `                    Both persist with \`ay serve install --webrtc …\`.\n\n` +
         `Runtime: like \`ay <cli>\`, the Rust daemon (ayrs serve) runs by default for\n` +
-        `  the flags it supports — --webrtc [webrtc://url], --port N, --sighost H.\n` +
+        `  the flags it supports — --webrtc [webrtc://url], --port N, --sighost H,\n` +
+        `  --ice-public-ip, --ice-udp-port.\n` +
         `  Everything else (bare \`ay serve\`, --share/--http/--host/--tls-*, the\n` +
         `  subcommands) runs the TypeScript server. --no-rust forces TypeScript.\n\n` +
         `Options:\n` +
@@ -1761,8 +2145,14 @@ export async function cmdServe(rest: string[]): Promise<number> {
         `Subcommands:\n` +
         `  ay serve install    install as background daemon (oxmgr; pm2 fallback on Windows without the winfix build)\n` +
         `  ay serve status     show daemon/server status (add --json for scripts)\n` +
+        `  ay serve start      start the installed daemon\n` +
+        `  ay serve stop       stop the installed daemon\n` +
+        `  ay serve restart    restart the installed daemon (e.g. after an upgrade)\n` +
         `  ay serve uninstall  remove daemon\n` +
-        `  ay serve logs       view daemon logs\n\n` +
+        `  ay serve logs       view daemon logs\n` +
+        `  ay serve join-secret [--webrtc URL]\n` +
+        `                      print AY_ROOM + AY_JOIN_SECRET for members of this\n` +
+        `                      host's room (mints the secret; the room then requires it)\n\n` +
         `Once running, connect from another machine:\n` +
         `  ay ls   <token>@<host>:<port>\n` +
         `  ay remote add <alias> http://<token>@<host>:<port>\n`,
@@ -1770,29 +2160,91 @@ export async function cmdServe(rest: string[]): Promise<number> {
     return 0;
   }
 
+  // A bare first word is a subcommand. An unknown one (a typo, or a subcommand
+  // this version lacks) must fail fast: falling through would start a
+  // foreground server with the word ignored — which is how `ay serve restart`
+  // used to "hang" forever while the old daemon kept running.
+  {
+    const first = rest[0];
+    const { SERVE_SUBCOMMANDS } = await import("./serveRust.ts");
+    if (
+      first !== undefined &&
+      !first.startsWith("-") &&
+      first !== "join-secret" &&
+      !SERVE_SUBCOMMANDS.has(first)
+    ) {
+      const hint = first === "share" ? " (did you mean --share?)" : "";
+      process.stderr.write(
+        `ay serve: unknown subcommand '${first}'${hint}\n` +
+          `  subcommands: ${[...SERVE_SUBCOMMANDS].filter((x) => x !== "healthcheck").join(", ")}, join-secret\n` +
+          `  run 'ay serve --help' for flags\n`,
+      );
+      return 2;
+    }
+  }
+
+  // An installed daemon gets its room link from ROOM_LINK_ENV next to a bare
+  // --webrtc, not from its command line (see install). Take it out of
+  // process.env, so no agent this server spawns inherits it, and put it
+  // back on the flag for the parsers below. Subcommands leave it alone:
+  // `install` forwards ay's settings from this env (daemonEnv).
+  {
+    const { SERVE_SUBCOMMANDS } = await import("./serveRust.ts");
+    const envLink = process.env[ROOM_LINK_ENV];
+    if (envLink !== undefined && !SERVE_SUBCOMMANDS.has(rest[0] ?? "")) {
+      delete process.env[ROOM_LINK_ENV];
+      rest = withRoomLink(rest, envLink);
+    }
+  }
+
   // Rust first, like `ay <cli>`: an invocation `ayrs serve` can express runs
   // the Rust daemon; the rest stays here. See ts/serveRust.ts for the split.
   // `--no-rust` is stripped for the parsers below either way.
   {
-    const { planRustServe } = await import("./serveRust.ts");
+    const { planRustServe, joinRefusal, SERVE_SUBCOMMANDS } = await import("./serveRust.ts");
     const plan = planRustServe(rest);
+    if (plan.kind === "rust-only") {
+      const { ensureAyrsBinary } = await import("./rustBinary.ts");
+      const ayrs = await ensureAyrsBinary();
+      if (ayrs) return runAyrsServe(ayrs, plan.argv, plan.ice);
+      process.stderr.write(
+        `ay serve: ${plan.feature} needs the Rust daemon (ayrs), which was not found ` +
+          `(bun run build:rs, or reinstall)\n`,
+      );
+      return 1;
+    }
     if (plan.kind === "rust") {
-      const { findAyrsBinary } = await import("./rustBinary.ts");
-      const ayrs = findAyrsBinary();
-      if (ayrs) return runAyrsServe(ayrs, plan.argv);
+      const { ensureAyrsBinary } = await import("./rustBinary.ts");
+      const ayrs = await ensureAyrsBinary();
+      if (ayrs) return runAyrsServe(ayrs, plan.argv, plan.ice);
       process.stderr.write(
         `ay serve: ayrs binary not found — running the TypeScript server ` +
           `(bun run build:rs, or reinstall, to get the Rust daemon)\n`,
       );
     } else {
+      // Never let the TypeScript server quietly host its own room instead. A
+      // daemon install is judged by the flags its daemon will run. (Judge the
+      // argv as given: plan.rest has --no-rust stripped.)
+      const refusal = joinRefusal(rest);
       rest = plan.rest;
+      if (refusal !== null) {
+        process.stderr.write(`ay serve: ${refusal}: joining rooms needs the Rust daemon\n`);
+        return 1;
+      }
+      // Say which server runs and why, so a daemon log (and `ay share`'s
+      // choice of room file) never leaves the operator guessing. Subcommands
+      // and the explicit opt-outs are not "fallbacks", so stay quiet there.
+      const optedOut = plan.reason === "--no-rust" || plan.reason === "AGENT_YES_NO_RUST=1";
+      if (!optedOut && !SERVE_SUBCOMMANDS.has(rest[0] ?? "")) {
+        process.stderr.write(`ay serve: running the TypeScript server (${plan.reason})\n`);
+      }
     }
   }
 
   // Daemon subcommands
   const sub = rest[0];
   if (sub === "status") return cmdServeStatus(rest.slice(1));
-  if (sub === "start" || sub === "stop") return cmdServeStartStop(sub);
+  if (sub === "start" || sub === "stop" || sub === "restart") return cmdServeStartStop(sub);
   if (sub === "healthcheck") {
     // oxmgr --health-cmd liveness probe. Exit non-zero only when the heartbeat is
     // demonstrably stale (event loop wedged), so the manager restarts us. A
@@ -1893,7 +2345,8 @@ export async function cmdServe(rest: string[]): Promise<number> {
     explicitRoomUrl = (isWebrtcSpec(webrtcArg) && toWebrtcUrl(webrtcArg)) || undefined;
     if (!explicitRoomUrl) {
       process.stderr.write(
-        `ay serve: --webrtc: not a room link: ${webrtcArg}\n` +
+        // Up to the fragment only: a malformed link still carries its secret.
+        `ay serve: --webrtc: not a room link: ${webrtcArg.replace(/#.*/, "#…")}\n` +
           `  want  https://agent-yes.com/room/#room=<id>&s=e1.<secret>\n` +
           `  or a bare --webrtc to mint a room of your own\n`,
       );
@@ -1901,13 +2354,21 @@ export async function cmdServe(rest: string[]): Promise<number> {
     }
   }
   const fixedPort = typeof argv.port === "number";
-  const usePortless = wantHttp && !fixedPort;
+  let usePortless = wantHttp && !fixedPort;
   if (argv.local === true && fixedPort) {
     process.stderr.write("ay serve: --local and --port cannot be used together\n");
     return 1;
   }
   if (usePortless && process.env[PORTLESS_CHILD_ENV] !== "1" && process.env.PORTLESS !== "0") {
-    return runWithPortless(rest);
+    const portless = findPortless();
+    if (portless) return runWithPortless(rest, portless);
+    // Portless is optional: warn once and serve plain HTTP on loopback instead of
+    // exiting (which would crash-loop under a process manager).
+    process.stderr.write(
+      "ay serve: Portless not found; serving plain HTTP on localhost instead of local HTTPS. " +
+        "Install it with `npm install -g portless` to get https://agent-yes.localhost.\n",
+    );
+    usePortless = false;
   }
 
   // `ay serve` takes only flags (plus the install/uninstall/logs subcommands
@@ -2005,7 +2466,7 @@ export async function cmdServe(rest: string[]): Promise<number> {
         // eslint-disable-next-line no-control-regex
         const oscTitleRe = /\x1b\][02];([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
         let title: string | null = null;
-        for (let m; (m = oscTitleRe.exec(text)); ) if (m[1]!.trim()) title = m[1]!.trim();
+        for (let m; (m = oscTitleRe.exec(text));) if (m[1]!.trim()) title = m[1]!.trim();
         // Defense-in-depth: this title is remote-controlled text (an agent sets its
         // own terminal title) that the web console renders. The console escapes it,
         // but strip C0/C1 control bytes and cap the length at the SOURCE too, so a
@@ -2377,8 +2838,12 @@ export async function cmdServe(rest: string[]): Promise<number> {
     // collaborator sees input land even when they weren't the one sending it) and can
     // sort by it. See resolveLastStdinAt / noteStdinWrite. Null for exited agents.
     const lastStdinAt = status !== "exited" ? await resolveLastStdinAt(r) : null;
+    // Where the agent works now (its shells' cwd, sampled by the Rust wrapper),
+    // not just where it was spawned: the console labels and groups agents by it.
+    const where = await resolveWorkDir(r);
     return {
       ...r,
+      ...where,
       last_active_at: lastActiveAt,
       last_stdin_at: lastStdinAt,
       // Precedence: exited stays exited; the Rust supervisor's unresponsive flag is
@@ -2392,7 +2857,7 @@ export async function cmdServe(rest: string[]): Promise<number> {
       question,
       title: await logTitle(r.log_file),
       status_text: status === "exited" ? null : await logStatusText(r.log_file),
-      git: status === "exited" ? null : await gitStatus(r.cwd),
+      git: status === "exited" ? null : await gitStatus(where.workdir),
       // Task progress from the rendered todo block (null when none detected → no
       // badge). Skipped for exited agents — their screen is no longer live.
       tasks: status === "exited" ? null : await logTasks(r.log_file),
@@ -2460,12 +2925,16 @@ export async function cmdServe(rest: string[]): Promise<number> {
     await unlink(capFile(pid, `${daemonTag}:${viewer}`)).catch(() => {});
   };
   // Read every live cap for a pid across ALL daemons; prune expired files.
-  const readSharedCaps = async (pid: number): Promise<SizeCap[]> => {
+  // `local` = the operator terminal's cap (role "local"), which bounds the nego floor.
+  const readSharedCaps = async (
+    pid: number,
+  ): Promise<{ caps: SizeCap[]; local: SizeCap | null }> => {
+    let local: SizeCap | null = null;
     let files: string[];
     try {
       files = await readdir(capsDir(pid));
     } catch {
-      return [];
+      return { caps: [], local };
     }
     const now = Date.now();
     const caps: SizeCap[] = [];
@@ -2480,11 +2949,12 @@ export async function cmdServe(rest: string[]): Promise<number> {
         }
         const cap = sanitizeCap({ cols: Number(parts[0]), rows: Number(parts[1]) });
         if (cap) caps.push(cap);
+        if (cap && parts[3] === "local") local = cap;
       } catch {
         /* unreadable/racing — skip */
       }
     }
-    return caps;
+    return { caps, local };
   };
 
   // ── PTY size negotiation — tmux's "smallest client wins" ──────────────────
@@ -2536,8 +3006,8 @@ export async function cmdServe(rest: string[]): Promise<number> {
     negoTimers.delete(pid);
     // Negotiate over the SHARED cap store — every daemon's viewers (+ the local
     // tty cap, 3b) — so all daemons compute the same min and converge.
-    const caps = await readSharedCaps(pid);
-    const eff = negotiateSize(caps);
+    const { caps, local } = await readSharedCaps(pid);
+    const eff = negotiateSize(caps, local);
     const file = winsizePathFor(pid);
     const prev = negoApplied.get(pid);
     try {
@@ -3237,7 +3707,17 @@ export async function cmdServe(rest: string[]): Promise<number> {
         // the CLIs /api/spawn accepts, so the console can render a picker
         // instead of a free-text field (unknown values 400 anyway)
         clis: SUPPORTED_CLIS,
+        spawnOptions: spawnOptionNames,
       });
+    }
+
+    if (req.method === "GET" && p === "/api/schedule-summary") {
+      try {
+        const { scheduleSummary } = await import("./schedule.ts");
+        return Response.json(await scheduleSummary(), { headers: { "Cache-Control": "no-store" } });
+      } catch {
+        return new Response("Schedule unavailable", { status: 503 });
+      }
     }
 
     // GET /api/host — this machine as an ENVIRONMENT: identity + live health
@@ -3902,7 +4382,15 @@ export async function cmdServe(rest: string[]): Promise<number> {
       } catch {
         return new Response("invalid JSON body", { status: 400 });
       }
-      const { keyword, msg = "", code = "enter", from = null, raw = false } = body;
+      const { keyword, code = "enter", from = null, raw = false } = body;
+      let msg = body.msg ?? "";
+      // A message from a shared room names the room, not our alias for it, in
+      // its reply hint; fill ours in (ts/roomReplyAlias.ts).
+      if (!raw && msg.startsWith("<ay-msg ") && msg.includes("<alias-for-room-")) {
+        const { fillRoomAlias, roomAliases } = await import("./roomReplyAlias.ts");
+        const aliases = await roomAliases();
+        msg = fillRoomAlias(msg, (room) => aliases.get(room));
+      }
       if (!keyword || typeof keyword !== "string") {
         return new Response("missing keyword", { status: 400 });
       }
@@ -3915,6 +4403,9 @@ export async function cmdServe(rest: string[]): Promise<number> {
         const record = await resolveOne(keyword, defaultOpts());
         if (!record.fifo_file)
           return new Response(`pid ${record.pid}: no fifo_file`, { status: 409 });
+        // A viewer's xterm answering the TUI's cursor/DA query: the wrapper
+        // already answered, so a second reply is only a stray-byte risk.
+        if (isRedundantViewerReply(raw, msg)) return Response.json({ ok: true, dropped: "reply" });
         const trailing = controlCodeFromName(code.toLowerCase());
         const fifo = record.fifo_file;
         // Same one-paste delivery `ay send` uses locally (ts/bracketedPaste.ts):
@@ -4028,30 +4519,8 @@ export async function cmdServe(rest: string[]): Promise<number> {
         return new Response("force-kill unsupported on a Windows serve", { status: 501 });
       try {
         const record = await resolveOne(keyword, defaultOpts({ all: true }));
-        const killed: string[] = [];
-        const sig = (target: number, label: string) => {
-          if (!target || target <= 1) return;
-          try {
-            process.kill(target, "SIGKILL");
-            killed.push(label);
-          } catch {
-            /* ESRCH: already gone */
-          }
-        };
-        // Whole process group first (kills children too), then the pids directly in
-        // case they aren't group leaders.
-        const pgid = await pgidForWrapper(record.wrapper_pid ?? 0);
-        if (pgid && pgid > 1) {
-          try {
-            process.kill(-pgid, "SIGKILL");
-            killed.push(`group ${pgid}`);
-          } catch {
-            /* group already gone */
-          }
-        }
-        sig(record.pid, `pid ${record.pid}`);
-        if (record.wrapper_pid && record.wrapper_pid !== record.pid)
-          sig(record.wrapper_pid, `wrapper ${record.wrapper_pid}`);
+        const { forceKill, forceKillTargets } = await import("./forceKill.ts");
+        const { killed } = forceKill(await forceKillTargets(record));
         await updateGlobalPidStatus(record.pid, {
           status: "exited",
           exit_reason: "force-killed via console",
@@ -4094,16 +4563,19 @@ export async function cmdServe(rest: string[]): Promise<number> {
           process.platform === "win32" && ayBin.toLowerCase().endsWith(".exe")
             ? [ayBin]
             : [process.execPath, ayBin];
-        // On Windows, interpose the window-less launcher so this detached spawn
-        // doesn't flash a console window that steals focus. Same shim the daemon
-        // install uses; undefined off Windows / when not installed → raw command.
+        // On Windows, run it through the window-less launcher's agent mode: no
+        // console window that steals focus, and the restart (and the agent it
+        // relaunches) outlives this daemon — see spawnHiddenDetached.ts.
+        // undefined off Windows / when not installed → raw command.
         const spawnHidden = findSpawnHiddenLauncher();
         const restartArgv = [...ayCmd, ...args];
-        const child = Bun.spawn(spawnHidden ? [spawnHidden, ...restartArgv] : restartArgv, {
-          cwd: record.cwd,
-          detached: true,
-          stdio: ["ignore", "ignore", "ignore"],
-        });
+        const child = spawnHidden
+          ? await spawnHiddenDetached(spawnHidden, restartArgv, { cwd: record.cwd })
+          : Bun.spawn(restartArgv, {
+              cwd: record.cwd,
+              detached: true,
+              stdio: ["ignore", "ignore", "ignore"],
+            });
         child.unref();
         return Response.json({ ok: true, pid: record.pid });
       } catch (e) {
@@ -4290,6 +4762,10 @@ export async function cmdServe(rest: string[]): Promise<number> {
     if (req.method === "POST" && p === "/api/spawn") {
       let body: {
         cli?: string;
+        model?: unknown;
+        advisor?: unknown;
+        effort?: unknown;
+        args?: unknown;
         cwd?: string;
         from?: string;
         prompt?: string;
@@ -4303,9 +4779,17 @@ export async function cmdServe(rest: string[]): Promise<number> {
       } catch {
         return new Response("invalid JSON body", { status: 400 });
       }
+      if (!body || typeof body !== "object" || Array.isArray(body))
+        return new Response("Expected a spawn object", { status: 400 });
       const cli = String(body.cli ?? "claude");
       if (!SUPPORTED_CLIS.includes(cli as never))
         return new Response(`unsupported cli: ${cli}`, { status: 400 });
+      let vendorArgs: string[];
+      try {
+        vendorArgs = spawnOptionArgs(cli, body);
+      } catch (e) {
+        return new Response((e as Error).message, { status: 400 });
+      }
       const prompt = String(body.prompt ?? "");
 
       // Capability enforcement, BEFORE admission control and any provisioning: a
@@ -4669,6 +5153,7 @@ export async function cmdServe(rest: string[]): Promise<number> {
         ...ayCmd,
         ...(wantsSkipPermissions ? ["-y"] : []),
         cli,
+        ...vendorArgs,
         ...(prompt ? ["--", prompt] : []),
       ];
       // don't leak our Claude Code session into the agent
@@ -4681,13 +5166,15 @@ export async function cmdServe(rest: string[]): Promise<number> {
       // subagents don't inherit and collide. The caller can then address the agent
       // immediately: `ay <verb> <remote>:<agentId>`.
       const agentId = randomBytes(6).toString("hex");
-      // On Windows, interpose the window-less launcher (GUI-subsystem shim) so the
-      // detached agent spawn below doesn't flash a console window that grabs focus
-      // — the exact annoyance when spawning an agent from the web console. Mirrors
-      // the daemon-install path; undefined off Windows / when the launcher isn't
-      // installed → fall back to the raw argv. NOTE: when interposed, `child.pid`
-      // is the launcher's pid (a faithful shim that lives exactly as long as the
-      // agent); `agentId` remains the stable handle the console addresses by.
+      // On Windows, start the agent through the window-less launcher's agent mode
+      // (`ay-spawn-hidden --detach`): no console window that grabs focus — the
+      // exact annoyance when spawning an agent from the web console — and the
+      // agent leaves this daemon's Job Objects and process tree, so a daemon
+      // restart or `oxmgr stop` doesn't kill it (see spawnHiddenDetached.ts).
+      // undefined off Windows / when the launcher isn't installed → fall back to
+      // the raw argv. `child.pid` is the agent's pid, or the launcher's pid when an
+      // old launcher forced the fallback; `agentId` remains the stable handle the
+      // console addresses by.
       const spawnHidden = findSpawnHiddenLauncher();
       // Detach the agent into its OWN session (setsid). When `ay serve` runs WITH a
       // controlling terminal (started in a shell rather than as a headless daemon),
@@ -4716,26 +5203,44 @@ export async function cmdServe(rest: string[]): Promise<number> {
           // File-backed stderr never blocks the child (a pipe we stop draining
           // after exec would), and bounds our read to the first few KB.
           const hookArgv = [shell, "-c", script, "ay-spawn", ...agentArgv];
-          const child = Bun.spawn(spawnHidden ? [spawnHidden, ...hookArgv] : hookArgv, {
-            cwd,
-            detached: true,
-            env: {
-              ...agentEnv,
-              AGENT_YES_CWD: cwd,
-              AGENT_YES_CLI: cli,
-              AGENT_YES_AGENT_ID: agentId,
-            },
-            stdin: "ignore",
-            stdout: "ignore",
-            stderr: Bun.file(errPath),
-          });
-          // Handshake: surface an EARLY hook/provision failure synchronously. If
-          // the child exits non-zero within the window, the hook failed before the
+          const hookEnv = {
+            ...agentEnv,
+            AGENT_YES_CWD: cwd,
+            AGENT_YES_CLI: cli,
+            AGENT_YES_AGENT_ID: agentId,
+          };
+          // Handshake window: surface an EARLY hook/provision failure synchronously.
+          // If the child exits non-zero within the window, the hook failed before the
           // agent settled — return the captured stderr. If it's still alive after
           // the window, `exec` succeeded (or the agent is running) → detach and
           // report success. We can't always attribute a failure to the hook vs the
           // agent, so we just surface the captured output.
           const windowMs = Number(process.env.AGENT_YES_SPAWN_HOOK_TIMEOUT_MS) || 5000;
+          // Through the launcher, `--wait-ms` keeps it up for the same window so an
+          // early exit code still reaches `child.exited`. Bun writes a file target
+          // without truncating it, so clear what a fallback attempt left behind.
+          const child = spawnHidden
+            ? await spawnHiddenDetached(spawnHidden, hookArgv, {
+                cwd,
+                env: hookEnv,
+                waitMs: windowMs,
+                stderr: () => {
+                  try {
+                    unlinkSync(errPath);
+                  } catch {
+                    /* nothing to clear */
+                  }
+                  return Bun.file(errPath);
+                },
+              })
+            : Bun.spawn(hookArgv, {
+                cwd,
+                detached: true,
+                env: hookEnv,
+                stdin: "ignore",
+                stdout: "ignore",
+                stderr: Bun.file(errPath),
+              });
           const exitCode = await Promise.race([
             child.exited,
             new Promise<null>((r) => setTimeout(() => r(null), windowMs)),
@@ -4768,14 +5273,17 @@ export async function cmdServe(rest: string[]): Promise<number> {
             ...(provisioned ? { provisioned } : {}),
           });
         }
-        const child = Bun.spawn(spawnHidden ? [spawnHidden, ...agentArgv] : agentArgv, {
-          cwd,
-          detached: true,
-          env: { ...agentEnv, AGENT_YES_AGENT_ID: agentId },
-          stdin: "ignore",
-          stdout: "ignore",
-          stderr: "ignore",
-        });
+        const env = { ...agentEnv, AGENT_YES_AGENT_ID: agentId };
+        const child = spawnHidden
+          ? await spawnHiddenDetached(spawnHidden, agentArgv, { cwd, env })
+          : Bun.spawn(agentArgv, {
+              cwd,
+              detached: true,
+              env,
+              stdin: "ignore",
+              stdout: "ignore",
+              stderr: "ignore",
+            });
         child.unref();
         return Response.json({
           ok: true,
@@ -4891,7 +5399,7 @@ export async function cmdServe(rest: string[]): Promise<number> {
   // no separate proxy and no agent-yes.com. Static routes are unauthenticated
   // (the page holds no secrets); the page carries the token via the #k= link
   // and sends it on every /api call.
-  const uiDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "lab", "ui");
+  const uiDir = packageUiDir();
   // Defense-in-depth CSP for the console document served by --http (mirrors the
   // one in lab/ui/cf/worker.ts — keep them in sync). The console renders remote
   // host-supplied agent metadata, so we constrain where an injection could send
@@ -5040,6 +5548,8 @@ export async function cmdServe(rest: string[]): Promise<number> {
       return serveUiFile("rgui/dist/main.js", "text/javascript; charset=utf-8");
     if (req.method === "GET" && p === "/r/main.js.map")
       return serveUiFile("rgui/dist/main.js.map", "application/json");
+    if (req.method === "GET" && (p === "/device-sync.js" || p === "/device-transfer.js"))
+      return serveUiFile(p.slice(1), "text/javascript; charset=utf-8");
     if (req.method === "GET" && p === "/room-client.js")
       return serveUiFile("room-client.js", "text/javascript; charset=utf-8");
     if (req.method === "GET" && p === "/console-logic.js")
@@ -5195,26 +5705,19 @@ export async function cmdServe(rest: string[]): Promise<number> {
     // server is null only when we degraded to WebRTC-only above (port wedged);
     // skip the HTTP connection banner since nothing is listening on the port.
     if (server) {
-      const listenPort = server.port;
-      const uiHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
-      process.stdout.write(`ay serve  ${scheme}://${host}:${listenPort}\n`);
-      process.stdout.write(`token:    ${token}\n\n`);
-      process.stdout.write(`web console (token in the # is eaten on open):\n`);
       process.stdout.write(
-        `  ${usePortless ? portlessConsoleUrl(token) : `${scheme}://${uiHost}:${listenPort}/#k=${token}`}\n\n`,
+        serveBanner({
+          scheme,
+          host,
+          uiHost: host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host,
+          port: server.port,
+          token,
+          tokenFile: tokenFlag ? null : tokenPath(),
+          portless: usePortless,
+          https: useHttps,
+          tty: !!process.stdout.isTTY,
+        }),
       );
-      process.stdout.write(`connect from another machine:\n`);
-      process.stdout.write(`  ay ls   ${token}@<host>:${listenPort}\n`);
-      process.stdout.write(`  ay tail ${token}@<host>:${listenPort}:<keyword>\n`);
-      process.stdout.write(`  ay send ${token}@<host>:${listenPort}:<keyword> "message"\n\n`);
-      process.stdout.write(`save as alias:\n`);
-      process.stdout.write(`  ay remote add <alias> ${scheme}://${token}@<host>:${listenPort}\n\n`);
-      if (!useHttps) {
-        process.stdout.write(
-          `for HTTPS: ay serve --tls-cert cert.pem --tls-key key.pem\n` +
-            `  openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 365 -nodes -subj '/CN=localhost'\n\n`,
-        );
-      }
     }
   }
 

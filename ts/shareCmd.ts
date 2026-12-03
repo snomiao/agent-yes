@@ -17,6 +17,8 @@ import {
   tailscaleDnsName,
   tailscaleServeArgv,
   tailscaleServeOffArgv,
+  tailscaleUserspace,
+  tailscaleUserspaceNote,
 } from "./shareCore.ts";
 
 // `ay share [local|portless|lan|tailscale|webrtc]` — guided "make this machine reachable".
@@ -52,11 +54,20 @@ async function runJson(cmd: string[], timeoutMs = 4000): Promise<any | null> {
   }
 }
 
-async function detectTailscale(): Promise<{ dns: string; serveStatus: any } | null> {
+async function detectTailscale(): Promise<{
+  dns: string;
+  serveStatus: any;
+  userspace: boolean;
+} | null> {
   if (!Bun.which("tailscale")) return null;
-  const dns = tailscaleDnsName(await runJson(["tailscale", "status", "--json"]));
+  const status = await runJson(["tailscale", "status", "--json"]);
+  const dns = tailscaleDnsName(status);
   if (!dns) return null;
-  return { dns, serveStatus: await runJson(["tailscale", "serve", "status", "--json"]) };
+  return {
+    dns,
+    serveStatus: await runJson(["tailscale", "serve", "status", "--json"]),
+    userspace: tailscaleUserspace(status),
+  };
 }
 
 async function ask(q: string): Promise<string> {
@@ -96,6 +107,38 @@ async function runInherit(argv: string[]): Promise<number> {
 }
 
 /** GET <base>/api/version with the token — the end-to-end health check. */
+// Health of the tailscale route. The end-to-end probe goes through the host's
+// own ts.net name, which a tailscaled in userspace-networking mode (a container
+// without /dev/net/tun) cannot reach: there is no tun device routing 100.x back
+// into tailscaled, so it times out even though every OTHER tailnet device gets
+// through fine. In that mode a failed self-probe is not evidence of a broken
+// route, so check the local backend tailscale proxies to instead and report the
+// ts.net leg as unverified (a warning) rather than failed.
+async function tailscaleHealth(
+  base: string,
+  token: string,
+  ts: { userspace: boolean },
+  port: number,
+): Promise<{ ok: boolean; text: string }> {
+  const err = await probe(base, token);
+  if (!err) return { ok: true, text: `${base}/ ok` };
+  if (!ts.userspace)
+    return {
+      ok: false,
+      text:
+        `route ok, but ${base}/ FAILS: ${err}` +
+        // The first HTTPS request to a ts.net name makes tailscale fetch its TLS
+        // certificate, which can outlast the probe's deadline.
+        (/timed? ?out/i.test(err)
+          ? ` (a first request can time out while tailscale issues the HTTPS certificate — retry in a minute)`
+          : ``),
+    };
+  const localErr = await probe(`http://127.0.0.1:${port}`, token);
+  return localErr
+    ? { ok: false, text: `route ok, but the local backend 127.0.0.1:${port} FAILS: ${localErr}` }
+    : { ok: true, text: tailscaleUserspaceNote(base, port) };
+}
+
 async function probe(base: string, token: string): Promise<string | null> {
   try {
     const r = await fetch(`${base}/api/version`, {
@@ -132,6 +175,65 @@ const HELP =
   `The URL carries this host's serve token: whoever holds it can read and steer\n` +
   `every agent here. Rotate: rm ~/.agent-yes/.serve-token && ay serve install\n`;
 
+// Which runtime hosts the room for a daemon registered with `args` — the Rust
+// daemon (ayrs) whenever the args delegate and the binary exists, else TS.
+async function shareRuntimeOf(args: string[] | null): Promise<"ts" | "rust"> {
+  const { daemonShareRuntime } = await import("./serveRust.ts");
+  const { findAyrsBinary } = await import("./rustBinary.ts");
+  return daemonShareRuntime(args ?? [], () => !!findAyrsBinary());
+}
+
+// shareRuntimeOf for a caller about to mint the room: fetches ayrs first, as
+// the daemon itself will, so a fresh box does not mint the TS room and print
+// its link while the daemon hosts the Rust one.
+async function mintingShareRuntimeOf(args: string[] | null): Promise<"ts" | "rust"> {
+  const { ensureDaemonShareRuntime } = await import("./serveRust.ts");
+  const { ensureAyrsBinary } = await import("./rustBinary.ts");
+  return ensureDaemonShareRuntime(args ?? [], () => ensureAyrsBinary());
+}
+
+// The console link for the room a `--webrtc` daemon hosts, derived read-only:
+// the room its args name (`--webrtc <link>`, as a room member does), else the
+// persisted room file of its runtime; null when nothing is minted yet. The
+// room file alone is wrong for a member: it still holds whatever room this
+// runtime minted earlier, which the daemon is not in.
+export async function daemonShareLink(args: string[] | null): Promise<string | null> {
+  const { readShareRoom, shareLinkFromRoomUrl } = await import("./share.ts");
+  const { explicitWebrtcUrl } = await import("./webrtcLink.ts");
+  const room = explicitWebrtcUrl(args ?? []) ?? (await readShareRoom(await shareRuntimeOf(args)));
+  if (!room) return null;
+  try {
+    return shareLinkFromRoomUrl(room);
+  } catch {
+    return null; // legacy unencrypted room — the host itself rotates it on start
+  }
+}
+
+// The console link of the room a FOREGROUND `ayrs serve --webrtc` is hosting
+// right now (no daemon manager: a container's CMD, a terminal), or null. ayrs
+// records its pid in ~/.agent-yes/.share-host-<room>.pid while it holds the
+// room (rs/src/serve/share.rs room_lock_path); a dead pid means nobody does.
+// Without this, status fell back to .share-link, which only the TypeScript
+// host writes, and printed an old room the running host had never served.
+export async function foregroundAyrsShareLink(): Promise<string | null> {
+  const { readShareRoom, shareLinkFromRoomUrl } = await import("./share.ts");
+  const { parseWebrtcLink } = await import("./webrtcLink.ts");
+  const { isPidAlive } = await import("./subcommands.ts");
+  const { agentYesHome } = await import("./agentYesHome.ts");
+  const { readFile } = await import("fs/promises");
+  const path = await import("path");
+  const url = await readShareRoom("rust");
+  const room = url && parseWebrtcLink(url)?.room;
+  if (!room) return null;
+  try {
+    const lock = path.join(agentYesHome(), `.share-host-${room}.pid`);
+    const pid = parseInt(await readFile(lock, "utf-8"), 10);
+    return pid > 0 && isPidAlive(pid) ? shareLinkFromRoomUrl(url) : null;
+  } catch {
+    return null; // no lock file, or a legacy unencrypted room
+  }
+}
+
 // ay share status — end-to-end health of each way this machine is shared.
 async function cmdShareStatus(mount: string): Promise<number> {
   const { inspectServeDaemon } = await import("./serve.ts");
@@ -148,7 +250,12 @@ async function cmdShareStatus(mount: string): Promise<number> {
     d.port ? (d.httpUp ? `up on 127.0.0.1:${d.port}` : `DOWN (127.0.0.1:${d.port})`) : "off",
   );
   if (d.consoleUrl) line("portless:", d.httpUp ? d.consoleUrl.replace(/#.*/, "") : "DOWN");
-  line("webrtc:", webrtc ? "on (agent-yes.com room)" : "off");
+  if (webrtc) {
+    // Print the link the RUNNING host serves — from the room file of the
+    // runtime that hosts it (Rust by default), read-only: status never mints.
+    const link = await daemonShareLink(d.args);
+    line("webrtc:", link ? `on — ${link}` : "on (room not minted yet — run `ay share webrtc`)");
+  } else line("webrtc:", "off");
   if (!ts) {
     line("tailscale:", Bun.which("tailscale") ? "not running" : "not installed");
     return d.httpUp || webrtc ? 0 : 1;
@@ -164,9 +271,9 @@ async function cmdShareStatus(mount: string): Promise<number> {
     return d.httpUp || webrtc ? 0 : 1;
   }
   const base = `https://${ts.dns}${mount}`;
-  const err = await probe(base, d.token);
-  line("tailscale:", err ? `route ok, but ${base}/ FAILS: ${err}` : `${base}/ ok`);
-  return err ? 1 : 0;
+  const health = await tailscaleHealth(base, d.token, ts, d.port!);
+  line("tailscale:", health.text);
+  return health.ok ? 0 : 1;
 }
 
 export async function cmdShare(rest: string[]): Promise<number> {
@@ -306,8 +413,13 @@ export async function cmdShare(rest: string[]): Promise<number> {
   let url: string;
   const port = state.port ?? (portArg ? Number(portArg) : DEFAULT_SHARE_PORT);
   if (mode === "webrtc") {
+    // The daemon just (re)installed runs `ay serve --webrtc`, which is the Rust
+    // host whenever ayrs exists — read ITS room file, not the TS one, or the
+    // link points at a room nobody hosts.
     const { loadOrCreateShareRoom, shareLinkFromRoomUrl } = await import("./share.ts");
-    url = shareLinkFromRoomUrl(await loadOrCreateShareRoom());
+    url = shareLinkFromRoomUrl(
+      await loadOrCreateShareRoom(undefined, await mintingShareRuntimeOf(state.args)),
+    );
   } else if (mode === "portless") {
     url = state.consoleUrl ?? httpShareUrl("https://agent-yes.localhost", state.token);
   } else if (mode === "local") {
@@ -345,11 +457,11 @@ export async function cmdShare(rest: string[]): Promise<number> {
       }
     }
     // Health: the route actually reaches THIS daemon with THIS token, end to end.
-    const err = await probe(base, state.token);
+    const health = await tailscaleHealth(base, state.token, ts!, port);
     say(
-      err
-        ? `\nhealth: ${base}/ not reachable yet (${err}) — check \`ay share status\`\n`
-        : `\nhealth: ${base}/ ok\n`,
+      health.ok
+        ? `\nhealth: ${health.text}\n`
+        : `\nhealth: not reachable yet (${health.text}) — check \`ay share status\`\n`,
     );
   }
 

@@ -6,7 +6,9 @@ use crate::idle_waiter::IdleWaiter;
 use crate::log_files::LogWriter;
 use crate::messaging::{send_ctrl_c, send_esc, send_text, MessageContext};
 use crate::pty_spawner::{get_terminal_size, PtyContext};
+use crate::queued_immediate::QueuedImmediate;
 use crate::ready_manager::ReadyManager;
+use crate::subagent_approval::SubagentApproval;
 use crate::utils::sleep_ms;
 use crate::vterm::VTermProxy;
 use anyhow::Result;
@@ -27,6 +29,11 @@ const ENTER_IDLE_WAIT_MS: u64 = 50; // Wait for 50ms idle before sending Enter (
 const ENTER_RETRY_1_MS: u64 = 500; // Retry after 500ms if no response
 const ENTER_RETRY_2_MS: u64 = 1500; // Retry after 1500ms if no response
 const IDLE_SCAN_INTERVAL_MS: u64 = 60000; // Re-scan rendered screen every 60s of idle
+                                          // A typingRespond key whose screen hasn't changed after this long was lost
+                                          // (e.g. sent before the dialog listened for input) — send it again, at most
+                                          // TYPING_RESPOND_MAX_RESENDS times per prompt.
+const TYPING_RESPOND_RETRY_MS: u64 = 1000;
+const TYPING_RESPOND_MAX_RESENDS: u8 = 3;
 
 // Auto-retry on recoverable API errors (overload / rate-limit / usage-limit):
 // type "retry" with exponential backoff instead of giving up.
@@ -259,6 +266,8 @@ pub struct AgentContext {
 
     // Buffer for pattern matching
     output_buffer: String,
+    queued_immediate: QueuedImmediate,
+    subagent_approval: SubagentApproval,
     vterm: VTermProxy,
     start_time: Instant,
 
@@ -273,11 +282,24 @@ pub struct AgentContext {
     // CLIs, so re-running all regexes on an unchanged screen is wasteful.
     last_checked_screen_hash: Option<u64>,
 
-    // Enter key scheduling
+    // typingRespond resend: when the key was sent, on which screen, and how
+    // many times it has been resent for that screen (see heartbeat_check).
+    typing_sent_at: Option<Instant>,
+    typing_screen_hash: Option<u64>,
+    typing_resends: u8,
+
+    // Enter key scheduling. `pending_enter_pattern` is the index (in
+    // cli_config.enter) of the pattern that scheduled it — re-checked before
+    // every Enter of the cycle.
     pending_enter: bool,
+    pending_enter_pattern: Option<usize>,
     pending_enter_detected_at: Option<Instant>,
     enter_sent_at: Option<Instant>,
     enter_retry_count: u8,
+    // Rendered-screen hash when the last Enter of the cycle was sent. The CLI
+    // "responded" only if the screen differs from it — bytes alone don't count:
+    // claude's title spinner (OSC 0) streams while a dialog sits unanswered.
+    enter_sent_screen_hash: Option<u64>,
 
     // Auto-retry on recoverable API errors (overload / rate-limit / usage-limit).
     // `streak` doubles the backoff on each consecutive failed retry; `started_at`
@@ -401,12 +423,19 @@ impl AgentContext {
             next_stdout: ReadyManager::new(),
             idle_waiter: IdleWaiter::new(),
             output_buffer: String::new(),
+            queued_immediate: QueuedImmediate::default(),
+            subagent_approval: SubagentApproval::default(),
             vterm: VTermProxy::new(term_rows, term_cols),
             start_time: Instant::now(),
+            typing_sent_at: None,
+            typing_screen_hash: None,
+            typing_resends: 0,
             pending_enter: false,
+            pending_enter_pattern: None,
             pending_enter_detected_at: None,
             enter_sent_at: None,
             enter_retry_count: 0,
+            enter_sent_screen_hash: None,
             auto_retry_streak: 0,
             auto_retry_started_at: None,
             auto_retry_next_at: None,
@@ -633,13 +662,15 @@ impl AgentContext {
         let mut force_ready_sent = false;
         let exit_code: i32;
 
-        // Set terminal to raw mode for proper signal handling
-        let _raw_mode = terminal::enable_raw_mode();
-        // Windows: also enable VT input so keys arrive as VT bytes (Backspace =
+        // Save the original Windows mode BEFORE crossterm changes it. Saving
+        // after enable_raw_mode would restore LINE/ECHO/PROCESSED as disabled.
+        // Windows: enable VT input so keys arrive as VT bytes (Backspace =
         // 0x7f, not 0x08 — which ConPTY would hand to the child as
         // Ctrl+Backspace = delete-word, #349). See enable_vt_input.
         #[cfg(windows)]
         let saved_console_in_mode = crate::pty_spawner::enable_vt_input();
+        // Set terminal to raw mode for proper signal handling.
+        let _raw_mode = terminal::enable_raw_mode();
 
         // Watch channel for terminal resize events (SIGWINCH → child PTY).
         // watch semantics: sender never blocks, receiver always sees the latest value.
@@ -1067,9 +1098,14 @@ impl AgentContext {
             }
         }
 
-        // Write to raw log file
-        if let Some(end_offset) = self.log_writer.write(output) {
-            crate::live_output::publish(std::process::id(), end_offset, output.as_bytes());
+        // Write to raw log file — except a chunk that is only terminal queries
+        // (an idle Claude polls ESC[?6n ~5x/s). It draws nothing, and the vterm
+        // below still answers it, but logging it bumps the log mtime that serve
+        // and `ay ls` read as "last active". See vterm::is_query_only.
+        if !crate::vterm::is_query_only(output.as_bytes()) {
+            if let Some(end_offset) = self.log_writer.write(output) {
+                crate::live_output::publish(std::process::id(), end_offset, output.as_bytes());
+            }
         }
 
         // Update buffers
@@ -1298,6 +1334,28 @@ impl AgentContext {
             }
         }
 
+        // A typingRespond key that changed nothing on screen was lost — e.g. the
+        // trust dialog's Down sent before the dialog listened for input. The
+        // one-shot suppression would otherwise park the session on that screen
+        // forever (the idle rescan only covers `enter`). Re-arm it, bounded.
+        if let Some(sent_at) = self.typing_sent_at {
+            let now_hash = hash_str(&self.vterm.contents());
+            if Some(now_hash) != self.typing_screen_hash {
+                self.typing_sent_at = None; // the key took effect
+            } else if sent_at.elapsed().as_millis() as u64 >= TYPING_RESPOND_RETRY_MS
+                && self.typing_resends < TYPING_RESPOND_MAX_RESENDS
+            {
+                self.typing_resends += 1;
+                debug!(
+                    "typingRespond had no visible effect, resending ({}/{})",
+                    self.typing_resends, TYPING_RESPOND_MAX_RESENDS
+                );
+                self.typing_sent_at = None;
+                self.last_action_screen_hash = None;
+                self.last_checked_screen_hash = None;
+            }
+        }
+
         // Check patterns on heartbeat: always for no-EOL CLIs, and once after a
         // pending-Enter cycle ended (end_pending_enter cleared the checked-hash),
         // since a static dialog may emit no output to trigger the usual path.
@@ -1323,10 +1381,11 @@ impl AgentContext {
                     // prompts can be re-handled after intervening output.
                     if self.last_action_screen_hash != Some(buffer_hash) {
                         self.last_action_screen_hash = None;
-                        for pattern in &self.cli_config.enter {
+                        for (idx, pattern) in self.cli_config.enter.iter().enumerate() {
                             if pattern.is_match(&buffer) {
                                 debug!("Idle scan: enter pattern matched after {}ms idle", idle_ms);
                                 self.pending_enter = true;
+                                self.pending_enter_pattern = Some(idx);
                                 self.pending_enter_detected_at = Some(Instant::now());
                                 self.enter_sent_at = None;
                                 self.enter_retry_count = 0;
@@ -1349,6 +1408,26 @@ impl AgentContext {
                 self.enter_sent_at.is_some()
             );
 
+            // Never press Enter on a screen that no longer shows what we
+            // scheduled it for. Claude's trust dialog re-mounts with the cursor
+            // on "No, exit": an Enter there quits the CLI. Drop the cycle and
+            // let check_patterns handle the screen as it is now.
+            let due = match self.enter_sent_at {
+                None => idle_time >= ENTER_IDLE_WAIT_MS,
+                // A retry fires only while the last Enter got no response.
+                Some(sent) => {
+                    let since = now.duration_since(sent).as_millis() as u64;
+                    !self.screen_changed_since_enter()
+                        && ((self.enter_retry_count == 0 && since >= ENTER_RETRY_1_MS)
+                            || (self.enter_retry_count == 1 && since >= ENTER_RETRY_2_MS))
+                }
+            };
+            if due && !self.enter_target_on_screen() {
+                debug!("Enter target left the screen before Enter was sent; dropping it");
+                self.end_pending_enter();
+                return Ok(());
+            }
+
             // Check if we should send Enter (first time - wait for idle)
             if self.enter_sent_at.is_none() {
                 if idle_time >= ENTER_IDLE_WAIT_MS {
@@ -1358,8 +1437,9 @@ impl AgentContext {
                     self.next_stdout.unready().await;
                 }
             } else if let Some(sent_at) = self.enter_sent_at {
-                // Check if we received output after sending Enter
-                if self.next_stdout.is_ready().await {
+                // Did the Enter land? Judged by the rendered screen, not by
+                // bytes arriving: a title-only OSC tick is not an answer.
+                if self.screen_changed_since_enter() {
                     // Got response, clear pending state
                     debug!("Got response after Enter, clearing pending state");
                     self.end_pending_enter();
@@ -1384,6 +1464,12 @@ impl AgentContext {
                         self.do_send_enter(msg_ctx)?;
                         // After second retry, just keep waiting
                         self.end_pending_enter();
+                        // Still unanswered on an unchanged screen: keep the
+                        // per-heartbeat check quiet (no Enter spam), but lift the
+                        // one-shot suppression so the 60s idle scan presses again.
+                        // Without this the prompt is never retried at all.
+                        self.last_checked_screen_hash = Some(hash_str(&self.vterm.contents()));
+                        self.last_action_screen_hash = None;
                     }
                 }
             }
@@ -1406,10 +1492,32 @@ impl AgentContext {
     /// leaving "❯ Yes, I trust this folder" on screen, unchecked, for a minute.
     fn end_pending_enter(&mut self) {
         self.pending_enter = false;
+        self.pending_enter_pattern = None;
         self.pending_enter_detected_at = None;
         self.enter_sent_at = None;
         self.enter_retry_count = 0;
+        self.enter_sent_screen_hash = None;
         self.last_checked_screen_hash = None;
+    }
+
+    /// Whether the rendered screen differs from the one the last Enter was sent on.
+    fn screen_changed_since_enter(&self) -> bool {
+        self.enter_sent_screen_hash != Some(hash_str(&self.vterm.contents()))
+    }
+
+    /// Whether the current screen still shows the prompt that scheduled the
+    /// pending Enter (the same `enter` pattern, and nothing in `enterExclude`).
+    fn enter_target_on_screen(&self) -> bool {
+        let screen = self.vterm.contents();
+        let target = self
+            .pending_enter_pattern
+            .and_then(|i| self.cli_config.enter.get(i));
+        !self
+            .cli_config
+            .enter_exclude
+            .iter()
+            .any(|p| p.is_match(&screen))
+            && target.is_some_and(|p| p.is_match(&screen))
     }
 
     /// Actually send the Enter key
@@ -1422,6 +1530,7 @@ impl AgentContext {
             writer.write_all(b"\r")?;
             writer.flush()?;
         }
+        self.enter_sent_screen_hash = Some(hash_str(&self.vterm.contents()));
         self.idle_waiter.ping();
         self.mark_stdin_sent();
         Ok(())
@@ -1569,6 +1678,28 @@ impl AgentContext {
     async fn check_patterns(&mut self, msg_ctx: &mut MessageContext) -> Result<()> {
         // Use vterm rendered screen for pattern matching (correctly handles cursor movement, clearing, etc.)
         let buffer = self.vterm.contents();
+        let blocked = self
+            .cli_config
+            .needs_input
+            .iter()
+            .any(|rx| rx.is_match(&buffer));
+        let enabled = self.cli == "agy" && self.auto_yes_enabled;
+        let approval = self.subagent_approval.next(&buffer, enabled, blocked);
+        let queued =
+            self.queued_immediate
+                .next(&buffer, enabled, blocked || self.subagent_approval.visible);
+        if let Some(shortcut) = approval.or(queued) {
+            {
+                let mut writer = msg_ctx
+                    .writer
+                    .lock()
+                    .map_err(|e| anyhow::anyhow!("Lock: {e}"))?;
+                writer.write_all(shortcut)?;
+                writer.flush()?;
+            }
+            self.idle_waiter.ping();
+            self.mark_stdin_sent();
+        }
 
         // Short-circuit if screen contents are byte-identical to the last
         // check. Sticky state (is_fatal, ready, pending_enter) cannot transition
@@ -1677,6 +1808,13 @@ impl AgentContext {
             for pattern in patterns {
                 if pattern.is_match(&buffer) {
                     debug!("Typing response pattern matched, sending: {:?}", response);
+                    // A new screen starts a fresh resend budget; the same screen
+                    // again is a resend (heartbeat_check re-armed it).
+                    if self.typing_screen_hash != Some(buffer_hash) {
+                        self.typing_resends = 0;
+                    }
+                    self.typing_screen_hash = Some(buffer_hash);
+                    self.typing_sent_at = Some(Instant::now());
                     send_text(msg_ctx, response).await?;
                     self.mark_stdin_sent();
                     self.output_buffer.clear();
@@ -1692,7 +1830,7 @@ impl AgentContext {
             .enter_exclude
             .iter()
             .any(|pattern| pattern.is_match(&buffer));
-        for pattern in &self.cli_config.enter {
+        for (idx, pattern) in self.cli_config.enter.iter().enumerate() {
             if pattern.is_match(&buffer) {
                 if enter_excluded {
                     debug!("Enter pattern matched but excluded");
@@ -1701,6 +1839,7 @@ impl AgentContext {
                 if !self.pending_enter {
                     debug!("Enter pattern matched, scheduling Enter after idle");
                     self.pending_enter = true;
+                    self.pending_enter_pattern = Some(idx);
                     self.pending_enter_detected_at = Some(Instant::now());
                     self.enter_sent_at = None;
                     self.enter_retry_count = 0;
@@ -1762,6 +1901,333 @@ fn find_char_boundary(s: &str, at: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- trust-dialog auto-accept race -----------------------------------
+    // Claude's folder-trust dialog first draws with the cursor on "Yes", then
+    // re-mounts with it on "No, exit" (seen in real raw logs). The auto-answer
+    // is a typingRespond Down on "❯ No, exit" + an enter on "❯ Yes, I trust".
+    // These drive the real claude config through handle_output/heartbeat_check
+    // with a capture writer standing in for the PTY.
+
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Capture {
+        fn take(&self) -> String {
+            String::from_utf8_lossy(&std::mem::take(&mut *self.0.lock().unwrap())).into_owned()
+        }
+    }
+
+    const DOWN: &str = "\u{1b}[B";
+
+    fn trust_frame(cursor_on_yes: bool) -> String {
+        let (no, yes) = if cursor_on_yes {
+            (" ", "❯")
+        } else {
+            ("❯", " ")
+        };
+        format!(
+            "\u{1b}[2J\u{1b}[H Do you trust the files in this folder?\r\n\r\n /repo/alpha/tree/feat-x\r\n\r\n {no} No, exit\r\n {yes} Yes, I trust this folder\r\n\r\n Enter to confirm · Esc to cancel"
+        )
+    }
+
+    struct Harness {
+        ctx: AgentContext,
+        msg: MessageContext,
+        out: Capture,
+        tx: mpsc::Sender<String>,
+        _rx: mpsc::Receiver<String>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = AgentContext::new(
+                "claude".into(),
+                crate::config::get_cli_config("claude").unwrap(),
+                false,
+                false,
+                true,
+                dir.path().to_string_lossy().into_owned(),
+                1111,
+                24,
+                80,
+                true,
+                None,
+            );
+            let out = Capture::default();
+            let writer: std::sync::Arc<std::sync::Mutex<Box<dyn Write + Send>>> =
+                std::sync::Arc::new(std::sync::Mutex::new(Box::new(out.clone())));
+            let msg = MessageContext::new(
+                writer,
+                ctx.idle_waiter.clone(),
+                ctx.stdin_ready.clone(),
+                ctx.next_stdout.clone(),
+            );
+            let (tx, rx) = mpsc::channel(64);
+            Self {
+                ctx,
+                msg,
+                out,
+                tx,
+                _rx: rx,
+                _dir: dir,
+            }
+        }
+        async fn screen(&mut self, frame: &str) {
+            self.ctx
+                .handle_output(frame, &mut self.msg, &self.tx)
+                .await
+                .unwrap();
+        }
+        /// Let `ms` pass, then run one heartbeat (what the main loop does).
+        async fn tick(&mut self, ms: u64) {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            self.ctx.heartbeat_check(&mut self.msg).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn subagent_approval_writes_only_ctrl_k_once_per_card() {
+        let mut h = Harness::new();
+        h.ctx.cli = "agy".into();
+        h.ctx.cli_config = crate::config::get_cli_config("agy").unwrap();
+        let card = "\x1b[2J\x1b[HRunning\r\n┃ worker needs approval for Bash\r\n┃ Bash(echo sample)\r\n┃ ctrl+k approve · alt+j manage\r\n> ";
+        h.screen(card).await;
+        assert_eq!(h.out.take(), "\x0b");
+        h.screen("\x1b[HRunning 2s").await;
+        h.tick(1200).await;
+        assert_eq!(h.out.take(), "", "no Enter or repeated approval");
+        h.screen("\x1b[2J\x1b[H> ").await;
+        h.screen(card).await;
+        assert_eq!(h.out.take(), "\x0b");
+    }
+
+    #[tokio::test]
+    async fn subagent_approval_respects_manual_mode_and_competing_menu() {
+        let mut h = Harness::new();
+        h.ctx.cli = "agy".into();
+        h.ctx.cli_config = crate::config::get_cli_config("agy").unwrap();
+        h.ctx.auto_yes_enabled = false;
+        let card = "\x1b[2J\x1b[H┃ worker needs approval for Bash\r\n┃ Bash(echo sample)\r\n┃ ctrl+k approve";
+        h.screen(card).await;
+        assert_eq!(h.out.take(), "");
+        h.ctx.auto_yes_enabled = true;
+        h.screen(&format!("{card}\r\n> 2. No")).await;
+        assert_eq!(h.out.take(), "");
+    }
+
+    #[tokio::test]
+    async fn subagent_approval_ignores_standalone_footer() {
+        let mut h = Harness::new();
+        h.ctx.cli = "agy".into();
+        h.ctx.cli_config = crate::config::get_cli_config("agy").unwrap();
+        h.screen("\x1b[2J\x1b[H┃ ctrl+k approve").await;
+        assert_eq!(h.out.take(), "");
+    }
+
+    #[tokio::test]
+    async fn queued_immediate_writes_only_alt_m_despite_spinner_redraws() {
+        let mut h = Harness::new();
+        h.ctx.cli = "agy".into();
+        h.ctx.cli_config = crate::config::get_cli_config("agy").unwrap();
+        let frame = "\u{1b}[2J\u{1b}[HRunning command...\r\n▸ synthetic message (alt+m to send immediately)\r\n> ";
+        h.screen(frame).await;
+        assert_eq!(h.out.take(), "\u{1b}m");
+        h.screen("\u{1b}[HRunning command... 2s").await;
+        h.tick(1200).await;
+        assert_eq!(h.out.take(), "", "neither Enter nor repeated Alt+M is sent");
+        h.screen("\u{1b}[2J\u{1b}[H> ").await;
+        h.screen(frame).await;
+        assert_eq!(h.out.take(), "\u{1b}m");
+    }
+
+    #[tokio::test]
+    async fn queued_immediate_respects_manual_mode_and_permission_menu() {
+        let mut h = Harness::new();
+        h.ctx.cli = "agy".into();
+        h.ctx.cli_config = crate::config::get_cli_config("agy").unwrap();
+        h.ctx.auto_yes_enabled = false;
+        h.screen("\u{1b}[2J\u{1b}[H▸ synthetic message (alt+m to send immediately)")
+            .await;
+        assert_eq!(h.out.take(), "");
+        h.ctx.auto_yes_enabled = true;
+        h.screen("\u{1b}[2J\u{1b}[H> 2. No\r\n▸ synthetic message (alt+m to send immediately)")
+            .await;
+        assert_eq!(h.out.take(), "");
+    }
+
+    #[tokio::test]
+    async fn trust_dialog_enter_never_lands_on_no_exit() {
+        let mut h = Harness::new();
+        h.screen(&trust_frame(true)).await; // first mount: cursor on Yes → Enter scheduled
+        h.screen(&trust_frame(false)).await; // re-mount: cursor back on "No, exit"
+        assert_eq!(h.out.take(), DOWN, "Down is sent for the re-mounted dialog");
+        // The Down hasn't been rendered yet (or was lost): the screen still says
+        // "❯ No, exit". Pressing Enter now would pick "No, exit" and quit claude.
+        for _ in 0..4 {
+            h.tick(600).await;
+            let sent = h.out.take();
+            assert!(
+                !sent.contains('\r'),
+                "Enter sent while cursor on No: {sent:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn trust_dialog_observed_sequence_is_accepted_once() {
+        // The sequence real raw logs show: mount on Yes, re-mount on No, our
+        // Down renders, cursor back on Yes → exactly one Enter.
+        let mut h = Harness::new();
+        h.screen(&trust_frame(true)).await;
+        h.screen(&trust_frame(false)).await;
+        assert_eq!(h.out.take(), DOWN);
+        h.screen(&trust_frame(true)).await;
+        h.tick(100).await;
+        assert_eq!(h.out.take(), "\r");
+        // the dialog closes; nothing else is typed
+        h.screen("\u{1b}[2J\u{1b}[H> \r\n? for shortcuts").await;
+        h.tick(2000).await;
+        assert_eq!(h.out.take(), "");
+    }
+
+    #[tokio::test]
+    async fn trust_dialog_lost_down_is_resent_then_accepted() {
+        let mut h = Harness::new();
+        // Mounted straight onto "No, exit"; the Down arrives before the dialog
+        // listens and is lost — the screen never changes.
+        h.screen(&trust_frame(false)).await;
+        assert_eq!(h.out.take(), DOWN);
+        h.tick(1200).await;
+        assert_eq!(
+            h.out.take(),
+            DOWN,
+            "a Down with no visible effect is resent"
+        );
+        // This one lands: cursor on Yes → Enter after the idle wait.
+        h.screen(&trust_frame(true)).await;
+        h.tick(100).await;
+        assert_eq!(h.out.take(), "\r");
+    }
+
+    fn permission_frame() -> String {
+        "\u{1b}[2J\u{1b}[H Bash command\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No"
+            .to_string()
+    }
+
+    /// Claude's window-title spinner (OSC 0): output bytes that change nothing
+    /// on the rendered screen.
+    const TITLE_TICK: &str = "\u{1b}]0;◐ form\u{7}";
+
+    #[tokio::test]
+    async fn swallowed_enter_is_retried_despite_title_only_output() {
+        // The first Enter arrives before the permission dialog listens for
+        // input, and the only output afterwards is the title spinner. Judged by
+        // bytes alone that counts as "the CLI responded": the cycle ends and the
+        // one-shot suppression keeps the unchanged prompt from being pressed
+        // again, parking the session on "❯ 1. Yes".
+        let mut h = Harness::new();
+        h.screen(&permission_frame()).await;
+        h.tick(100).await;
+        assert_eq!(h.out.take(), "\r", "first Enter after the idle wait");
+        h.screen(TITLE_TICK).await; // swallowed: screen unchanged
+        let mut enters = 0;
+        for _ in 0..4 {
+            h.tick(600).await;
+            enters += h.out.take().matches('\r').count();
+        }
+        assert!(enters >= 1, "a swallowed Enter must be retried");
+    }
+
+    #[tokio::test]
+    async fn answered_prompt_is_not_pressed_again() {
+        let mut h = Harness::new();
+        h.screen(&permission_frame()).await;
+        h.tick(100).await;
+        assert_eq!(h.out.take(), "\r");
+        // The dialog closes: the screen really changes.
+        h.screen("\u{1b}[2J\u{1b}[H● Running…").await;
+        for _ in 0..4 {
+            h.tick(600).await;
+            assert_eq!(h.out.take(), "", "no Enter once the prompt is answered");
+        }
+    }
+
+    /// Drive a permission prompt through the first Enter and both retries on
+    /// an unchanged screen. Returns once the cycle has ended.
+    async fn exhaust_enter_retries(h: &mut Harness) {
+        h.screen(&permission_frame()).await;
+        h.tick(100).await;
+        assert_eq!(h.out.take(), "\r", "first Enter after the idle wait");
+        h.screen(TITLE_TICK).await; // swallowed: screen unchanged
+        h.tick(ENTER_RETRY_1_MS + 100).await;
+        h.tick(ENTER_RETRY_2_MS + 100).await;
+        assert_eq!(
+            h.out.take(),
+            "\r\r",
+            "both retries fire, then the cycle ends"
+        );
+        assert!(!h.ctx.pending_enter);
+    }
+
+    #[tokio::test]
+    async fn exhausted_retries_rearm_the_idle_scan() {
+        let mut h = Harness::new();
+        exhaust_enter_retries(&mut h).await;
+        // Between retries and the idle scan the heartbeat stays quiet: the
+        // unchanged prompt is not hammered every 50ms.
+        for _ in 0..3 {
+            h.tick(100).await;
+            assert_eq!(h.out.take(), "", "no Enter spam after the retries");
+        }
+        // The idle scan is due. The screen still shows the prompt, and the
+        // exhausted cycle lifted the one-shot suppression, so it is pressed
+        // again instead of being parked for good.
+        h.ctx.idle_waiter.advance(IDLE_SCAN_INTERVAL_MS);
+        h.tick(10).await;
+        assert_eq!(
+            h.out.take(),
+            "\r",
+            "idle scan presses the unanswered prompt again"
+        );
+        // A new retry cycle runs from here on.
+        assert!(h.ctx.pending_enter);
+    }
+
+    #[tokio::test]
+    async fn idle_scan_stays_suppressed_without_the_rearm() {
+        // Control for the test above: with the suppression still pointing at
+        // the current screen (as before the re-arm), the idle scan skips it.
+        let mut h = Harness::new();
+        exhaust_enter_retries(&mut h).await;
+        h.ctx.last_action_screen_hash = Some(hash_str(&h.ctx.vterm.contents()));
+        h.ctx.idle_waiter.advance(IDLE_SCAN_INTERVAL_MS);
+        h.tick(10).await;
+        assert_eq!(h.out.take(), "", "suppressed screen is not pressed");
+        assert!(!h.ctx.pending_enter);
+    }
+
+    #[tokio::test]
+    async fn typing_respond_resend_is_bounded() {
+        let mut h = Harness::new();
+        h.screen(&trust_frame(false)).await;
+        let mut downs = h.out.take().matches(DOWN).count();
+        for _ in 0..8 {
+            h.tick(1200).await;
+            downs += h.out.take().matches(DOWN).count();
+        }
+        assert_eq!(downs, 1 + TYPING_RESPOND_MAX_RESENDS as usize);
+    }
 
     #[test]
     fn test_is_wedged_trips_only_in_the_no_marker_state() {

@@ -116,11 +116,38 @@ describe("subcommands.readLogForRender", () => {
   });
 });
 
+describe("subcommands.isAgentSendTarget (ay send non-agent guard)", () => {
+  const known = { claude: {}, codex: {}, bash: {}, cmd: {} };
+  it("allows known agent CLIs", async () => {
+    const { isAgentSendTarget } = await loadModule();
+    expect(isAgentSendTarget("claude", known)).toBe(true);
+    expect(isAgentSendTarget("codex", known)).toBe(true);
+  });
+  it("refuses shells even though they are configured CLIs", async () => {
+    const { isAgentSendTarget } = await loadModule();
+    for (const cli of ["bash", "cmd", "powershell", "zsh"])
+      expect(isAgentSendTarget(cli, known)).toBe(false);
+  });
+  it("refuses unknown CLIs, but falls back to the shell check when defaults failed to load", async () => {
+    const { isAgentSendTarget } = await loadModule();
+    expect(isAgentSendTarget("some-tui", known)).toBe(false);
+    expect(isAgentSendTarget("some-tui", {})).toBe(true);
+    expect(isAgentSendTarget("bash", {})).toBe(false);
+  });
+});
+
 describe("subcommands.controlCodeFromName", () => {
+  it("confirms submit codes while excluding cancellation and navigation", async () => {
+    const { isSubmitCode } = await loadModule();
+    for (const code of ["\r", "\x1bm"]) expect(isSubmitCode(code)).toBe(true);
+    for (const code of ["\x1b", "\x03", "\t", ""]) expect(isSubmitCode(code)).toBe(false);
+  });
   it("maps named codes to the right control bytes", async () => {
     const { controlCodeFromName } = await loadModule();
     expect(controlCodeFromName("enter")).toBe("\r");
     expect(controlCodeFromName("cr")).toBe("\r");
+    expect(controlCodeFromName("alt-m")).toBe("\x1bm");
+    expect(controlCodeFromName("alt+m")).toBe("\x1bm");
     expect(controlCodeFromName("esc")).toBe("\x1b");
     expect(controlCodeFromName("ctrl-c")).toBe("\x03");
     expect(controlCodeFromName("ctrl-y")).toBe("\x19");
@@ -205,7 +232,10 @@ describe("subcommands.isSubcommand", () => {
     // `read` / `share` / `connect` are ordinary English verbs: `cy read ts/cli.ts
     // and explain it` and `cy connect the frontend to the API` must reach claude.
     // The commands live on the manager entry (`ay read`, `ay share`, `ay connect`).
-    for (const sub of ["read", "share", "connect"]) {
+    // `kill` likewise: `cy kill the stale dev server on :3000` is a prompt.
+    // `cron` / `schedules` / `sched` manage the host (`ay cron …`), so
+    // `cy cron job is broken, fix it` must also stay a prompt.
+    for (const sub of ["read", "share", "connect", "kill", "cron", "schedules", "sched"]) {
       expect(isSubcommand(sub, true)).toBe(true);
       expect(isSubcommand(sub, false)).toBe(false);
     }
@@ -541,6 +571,18 @@ describe("subcommands.matchKeyword", () => {
     expect(matchKeyword(baseRecord, "different-project")).toBe(false);
   });
 
+  it("matches the effective work dir too (lane spawned in one dir, working in another)", async () => {
+    const { matchKeyword } = await loadModule();
+    const r = {
+      ...baseRecord,
+      workdir: "/repo/alpha/tree/feat-x",
+      workdir_source: "observed" as const,
+    };
+    expect(matchKeyword(r, "feat-x")).toBe(true);
+    expect(matchKeyword(r, "agent-yes")).toBe(true); // spawn dir still matches
+    expect(matchKeyword(baseRecord, "feat-x")).toBe(false);
+  });
+
   it("matches by exact cli name", async () => {
     const { matchKeyword } = await loadModule();
     expect(matchKeyword(baseRecord, "claude")).toBe(true);
@@ -584,6 +626,23 @@ describe("subcommands.matchKeyword", () => {
     expect(matchKeyword(r, "A1B2C3")).toBe(true); // case-insensitive
     expect(matchKeyword(r, "b2c3")).toBe(false); // not a prefix (mid-string)
     expect(matchKeyword({ ...baseRecord, agent_id: null }, "a1b2")).toBe(false);
+  });
+
+  // A vanished agent's id still sits in its sublanes' prompts ("reply: ay send
+  // <id>"); an id-shaped keyword must never fall through to that prompt match.
+  it("treats an id-shaped keyword as an identity selector (no cwd/prompt match)", async () => {
+    const { matchKeyword } = await loadModule();
+    const quoting = {
+      ...baseRecord,
+      agent_id: "0123456789ab",
+      prompt: "you were spawned by d3e4f5a6b7c8 — reply: ay send d3e4f5a6b7c8",
+      cwd: "/repo/alpha/tree/d3e4f5a6b7c8",
+    };
+    expect(matchKeyword(quoting, "d3e4f5a6b7c8")).toBe(false);
+    expect(matchKeyword(quoting, "0123456789ab")).toBe(true); // its own id
+    expect(matchKeyword(quoting, "0123456789AB")).toBe(true);
+    // a short hex word is still an ordinary keyword
+    expect(matchKeyword(quoting, "d3e4f5")).toBe(true);
   });
 });
 
@@ -663,6 +722,41 @@ describe("subcommands.resolveOne exact-identity precedence", () => {
 
     const record = await resolveOne("a1b2c3d4e5f6", opts);
     expect(record.pid).toBe(111);
+  });
+  // 2026-10-09: a parent's wrapper restarted under a new id; sends to the old
+  // id keyword-matched every sublane whose prompt quoted it. With exactly one
+  // such lane left, the send would have gone to that lane.
+  it("refuses a stale id instead of resolving it to a lane that quotes it", async () => {
+    const { resolveOne } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const base = {
+      cwd: process.cwd(),
+      log_file: null,
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now() - 1_000,
+    };
+    await appendGlobalPid({
+      ...base,
+      pid: 3333,
+      cli: "claude",
+      status: "active" as const,
+      agent_id: "0123456789ab",
+      prompt: "<ay-msg from parent — reply: ay send d3e4f5a6b7c8>",
+    });
+    await expect(resolveOne("d3e4f5a6b7c8", opts)).rejects.toThrow(/no live agent has id/);
+    // the exited parent is named when its record is still in the index
+    await appendGlobalPid({
+      ...base,
+      pid: 4444,
+      cli: "claude",
+      status: "exited" as const,
+      agent_id: "d3e4f5a6b7c8",
+      prompt: "cto",
+    });
+    await expect(resolveOne("d3e4f5a6b7c8", opts)).rejects.toThrow(/pid 4444 exited/);
+    // the quoting lane is still reachable by its own id
+    expect((await resolveOne("0123456789ab", opts)).pid).toBe(3333);
   });
 });
 
@@ -823,7 +917,9 @@ describe("subcommands.cmdLs human table", () => {
       pid: process.pid,
       cli: "claude",
       prompt: "table format test",
-      cwd: process.cwd(),
+      // A non-repo cwd: in a repo the NOTE column leads with the branch, and a
+      // long branch name truncates the prompt this test looks for.
+      cwd: testHome,
       log_file: null,
       status: "active",
       exit_code: null,
@@ -833,12 +929,12 @@ describe("subcommands.cmdLs human table", () => {
 
     const cap = captureStdout();
     try {
-      const code = await runSubcommand(["bun", "cli.js", "ls"]);
+      const code = await runSubcommand(["bun", "cli.js", "ls", "--cwd", testHome]);
       expect(code).toBe(0);
     } finally {
       cap.restore();
     }
-    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+CWD\s+NOTE\/PROMPT/);
+    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+COST\s+CWD\s+NOTE\/PROMPT/);
     expect(cap.text).toMatch(new RegExp(`${process.pid}\\s`));
     expect(cap.text).toMatch(/claude/);
     expect(cap.text).toMatch(/table format test/);
@@ -930,7 +1026,7 @@ describe("subcommands.cmdLs human table", () => {
     }
     // The local table has an AGE column under NOTE/PROMPT; the aggregated remote
     // table has a HOST column and no AGE. --local must pick the former.
-    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+CWD\s+NOTE\/PROMPT/);
+    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+COST\s+CWD\s+NOTE\/PROMPT/);
     expect(cap.text).not.toMatch(/^HOST\s/m);
     expect(cap.text).toMatch(new RegExp(`${process.pid}\\s`));
   });
@@ -1108,8 +1204,8 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
           "hello-fifo",
           "--force",
         ]);
-        expect(code).toBe(0);
-        expect(stdout.join("")).toMatch(/sent to pid/);
+        expect(code).toBe(1); // Bytes written, but no destination log proves submission.
+        expect(stdout.join("")).toMatch(/NOT SUBMITTED/);
       } finally {
         process.stdout.write = orig;
         if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
@@ -1161,7 +1257,15 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
     const savedAyPid = process.env.AGENT_YES_PID;
     delete process.env.AGENT_YES_PID;
     try {
-      await runSubcommand(["bun", "cli.js", "send", String(process.pid), body, "--force"]);
+      await runSubcommand([
+        "bun",
+        "cli.js",
+        "send",
+        String(process.pid),
+        body,
+        "--force",
+        "--raw-keys",
+      ]);
     } finally {
       process.stdout.write = orig;
       if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
@@ -1368,7 +1472,10 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
    * false-positive guard below deliberately treats as NOT confirmed).
    */
   async function withFifo(
-    fn: (fifo: string, onKeystroke: () => Promise<boolean>) => Promise<void>,
+    fn: (
+      fifo: string,
+      onKeystroke: (timeoutMs?: number, observe?: (bytes: string) => void) => Promise<boolean>,
+    ) => Promise<void>,
   ) {
     const { spawnSync } = await import("child_process");
     const dir = await mkdtemp(path.join(tmpdir(), "ay-confirm-"));
@@ -1382,12 +1489,19 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
       // keystroke is still here to be observed. O_NONBLOCK is load-bearing —
       // a blocking readSync on an empty fifo wedges the whole vitest worker.
       const readFd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-      const onKeystroke = async (timeoutMs = 5_000): Promise<boolean> => {
+      const onKeystroke = async (
+        timeoutMs = 5_000,
+        observe?: (bytes: string) => void,
+      ): Promise<boolean> => {
         const buf = Buffer.alloc(64);
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
           try {
-            if (fs.readSync(readFd, buf, 0, buf.length, null) > 0) return true;
+            const count = fs.readSync(readFd, buf, 0, buf.length, null);
+            if (count > 0) {
+              observe?.(buf.subarray(0, count).toString());
+              return true;
+            }
           } catch (err: any) {
             if (err?.code !== "EAGAIN") throw err; // EAGAIN = nothing yet
           }
@@ -1406,6 +1520,66 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
     }
   }
 
+  it.skipIf(!itUnix).each([
+    ["agy", "\r"],
+    ["claude", "\r"],
+    ["codex", "\r"],
+    ["agy", "\x1bm"],
+  ])("delivers %s submit %j without substituting a cancellation key", async (cli, code) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-immediate-"));
+    try {
+      const log = path.join(dir, "agent.log");
+      const marker = "<ay-msg abc12345";
+      const prompt = cli === "agy" ? ">" : "❯";
+      const busy = cli === "agy" ? "Running command..." : "Working (esc to interrupt)";
+      await writeFile(log, `${busy}\r\n${prompt} ${marker}\r\nAlt+M to send immediately\r\n`);
+      const { submitAndConfirm } = await loadModule();
+      await withFifo(async (fifo, onKeystroke) => {
+        let bytes = "";
+        const reaction = onKeystroke(5000, (value) => {
+          bytes = value;
+        }).then(async (got) => {
+          if (got) await writeFile(log, `${prompt} ${marker}\r\nAccepted\r\n${prompt}\r\n`);
+          return got;
+        });
+        const result = await submitAndConfirm(rec({ cli, log_file: log }), fifo, code, marker);
+        expect(await reaction).toBe(true);
+        expect(bytes).toBe(code);
+        expect(result.submission).toBe("submitted");
+        expect(result.confirmed).toBe(true);
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!itUnix)(
+    "never retries an explicit immediate shortcut even when input stays in the composer",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-immediate-once-"));
+      try {
+        const log = path.join(dir, "agent.log");
+        const marker = "<ay-msg abc12345";
+        await writeFile(log, `> ${marker}\r\nAlt+M to send immediately\r\n`);
+        const { submitAndConfirm } = await loadModule();
+        await withFifo(async (fifo, onKeystroke) => {
+          const received = onKeystroke();
+          const result = await submitAndConfirm(
+            rec({ cli: "agy", log_file: log }),
+            fifo,
+            "\x1bm",
+            marker,
+          );
+          expect(await received).toBe(true);
+          expect(result.confirmed).toBe(false);
+          expect(await onKeystroke(100)).toBe(false);
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.skipIf(!itUnix)(
     "confirms on the first attempt when the busy marker newly appears after sending",
     async () => {
@@ -1419,10 +1593,15 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
           // has actually landed — a genuine idle→busy transition, and one that
           // provably happens AFTER submitAndConfirm's pre-write snapshot.
           const reacted = onKeystroke().then((got) => {
-            if (got) appendFileSync(log, BUSY);
+            if (got) appendFileSync(log, "some leftover unsent text\r\n" + BUSY + "❯ \r\n");
             return got;
           });
-          const { confirmed, screen } = await submitAndConfirm(rec({ log_file: log }), fifo, "\r");
+          const { confirmed, screen } = await submitAndConfirm(
+            rec({ log_file: log }),
+            fifo,
+            "\r",
+            "some leftover unsent text",
+          );
           expect(await reacted).toBe(true); // the fifo really carried the Enter
           expect(confirmed).toBe(true);
           expect(screen.join("\n")).toContain("esc to interrupt");
@@ -1446,7 +1625,12 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
         await writeFile(log, BUSY);
         const { submitAndConfirm } = await loadModule();
         await withFifo(async (fifo) => {
-          const { confirmed } = await submitAndConfirm(rec({ log_file: log }), fifo, "\r");
+          const { confirmed } = await submitAndConfirm(
+            rec({ log_file: log }),
+            fifo,
+            "\r",
+            "some leftover unsent text",
+          );
           expect(confirmed).toBe(false);
         });
       } finally {
@@ -1456,25 +1640,502 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
     10_000,
   );
 
-  it.skipIf(!itUnix)("confirms via log growth even without a recognized busy marker", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "ay-confirm-log-"));
+  // Codex review (2ecc427): counting copies in a 40-row window cannot confirm a
+  // repeated raw message: the old "continue" scrolls out as the new one lands,
+  // and the count stays 1. Leaving the visible composer is the evidence.
+  it.skipIf(!itUnix)(
+    "confirms a repeated raw message whose earlier copy scrolls out of the window",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-confirm-log-"));
+      try {
+        const log = path.join(dir, "a.log");
+        const RULE = "─".repeat(20);
+        await writeFile(log, `❯ continue\r\nok\r\n${RULE}\r\n❯ continue\r\n${RULE}\r\n`);
+        const { submitAndConfirm } = await loadModule();
+        await withFifo(async (fifo, onKeystroke) => {
+          const reacted = onKeystroke().then((got) => {
+            if (got) {
+              const output = Array.from({ length: 50 }, (_, i) => `output line ${i}`).join("\r\n");
+              appendFileSync(
+                log,
+                `\x1b[2J\x1b[H❯ continue\r\n${output}\r\n${RULE}\r\n❯ \r\n${RULE}\r\n`,
+              );
+            }
+            return got;
+          });
+          const { confirmed, submission } = await submitAndConfirm(
+            rec({ log_file: log }),
+            fifo,
+            "\r",
+            "continue",
+          );
+          expect(await reacted).toBe(true);
+          expect(submission).toBe("submitted");
+          expect(confirmed).toBe(true);
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+    10_000,
+  );
+
+  it.skipIf(!itUnix)(
+    "does not take a vanished composer (a menu took the screen) for delivery",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-confirm-log-"));
+      try {
+        const log = path.join(dir, "a.log");
+        const RULE = "─".repeat(20);
+        await writeFile(log, `${RULE}\r\n❯ continue\r\n${RULE}\r\n`);
+        const { submitAndConfirm } = await loadModule();
+        await withFifo(async (fifo, onKeystroke) => {
+          const reacted = onKeystroke().then((got) => {
+            if (got)
+              appendFileSync(
+                log,
+                `\x1b[2J\x1b[HDo you trust this folder?\r\n  1. Yes\r\n  2. No\r\n`,
+              );
+            return got;
+          });
+          const { confirmed } = await submitAndConfirm(
+            rec({ log_file: log }),
+            fifo,
+            "\r",
+            "continue",
+          );
+          expect(await reacted).toBe(true);
+          expect(confirmed).toBe(false);
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+    10_000,
+  );
+
+  it.skipIf(!itUnix)(
+    "confirms a cleared composer after a response without a busy marker",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-confirm-log-"));
+      try {
+        const log = path.join(dir, "a.log");
+        await writeFile(log, "❯ \r\n");
+        const { submitAndConfirm } = await loadModule();
+        await withFifo(async (fifo, onKeystroke) => {
+          // The CLI starts responding once the Enter lands. Keyed off the actual
+          // keystroke so the growth cannot be folded into `sizeBefore`.
+          const reacted = onKeystroke().then((got) => {
+            if (got)
+              appendFileSync(
+                log,
+                "some leftover unsent text\r\nsome real response text appears here\r\n❯ \r\n",
+              );
+            return got;
+          });
+          const { confirmed } = await submitAndConfirm(
+            rec({ log_file: log }),
+            fifo,
+            "\r",
+            "some leftover unsent text",
+          );
+          expect(await reacted).toBe(true);
+          expect(confirmed).toBe(true);
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
+  it.skipIf(!itUnix)(
+    "rejects growing logs while the message remains in the composer",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-redraw-"));
+      try {
+        const log = path.join(dir, "a.log");
+        await writeFile(log, IDLE);
+        const { submitAndConfirm } = await loadModule();
+        await withFifo(async (fifo, onKeystroke) => {
+          const reaction = onKeystroke().then((got) => {
+            if (got) appendFileSync(log, BUSY + IDLE);
+            return got;
+          });
+          const result = await submitAndConfirm(
+            rec({ log_file: log }),
+            fifo,
+            "\r",
+            "some leftover unsent text",
+          );
+          expect(await reaction).toBe(true);
+          expect(result.confirmed).toBe(false);
+          expect(result.submission).toBe("not-submitted");
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    10_000,
+  );
+
+  it.skipIf(!itUnix)("distinguishes a queued receipt from submission", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-queued-"));
     try {
       const log = path.join(dir, "a.log");
-      await writeFile(log, "❯ \r\n");
+      await writeFile(log, IDLE);
       const { submitAndConfirm } = await loadModule();
       await withFifo(async (fifo, onKeystroke) => {
-        // The CLI starts responding once the Enter lands. Keyed off the actual
-        // keystroke so the growth cannot be folded into `sizeBefore`.
-        const reacted = onKeystroke().then((got) => {
-          if (got) appendFileSync(log, "some real response text appears here\r\n");
+        const reaction = onKeystroke().then((got) => {
+          if (got) appendFileSync(log, "❯ Press up to edit queued messages\r\n");
           return got;
         });
-        const { confirmed } = await submitAndConfirm(rec({ log_file: log }), fifo, "\r");
-        expect(await reacted).toBe(true);
-        expect(confirmed).toBe(true);
+        const result = await submitAndConfirm(
+          rec({ log_file: log }),
+          fifo,
+          "\r",
+          "some leftover unsent text",
+        );
+        expect(await reaction).toBe(true);
+        expect(result.confirmed).toBe(false);
+        expect(result.submission).toBe("queued");
       });
     } finally {
-      await rm(dir, { recursive: true, force: true }).catch(() => null);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("confirms a send to agy, whose prompt row is a plain `>`", async () => {
+    // Regression: agy received every message, but with no `❯` row on screen
+    // `ay send` reported NOT SUBMITTED (rc 1) each time.
+    const { submissionState } = await loadModule();
+    const marker = "<ay-msg abc12345";
+    const rule = "─".repeat(40);
+    const sent = [rule, `> ${marker} from claude`, "  …", "", "  Done.", rule, ">", rule];
+    expect(submissionState([...sent, "? for shortcuts"], marker, "agy")).toBe("submitted");
+    expect(submissionState([rule, `> ${marker}`, rule], marker, "agy")).toBe("not-submitted");
+  });
+
+  it("requires our identity to move out of the composer into the transcript", async () => {
+    const { submissionState, inspectSubmission } = await loadModule();
+    const marker = "<ay-msg abc12345";
+    expect(submissionState([`❯ ${marker}`, "────────"], marker)).toBe("not-submitted");
+    expect(inspectSubmission(["❯", `  ${marker}`, "────────"], marker).retry).toBe(true);
+    expect(submissionState([marker, "❯", "────────"], marker)).toBe("submitted");
+    expect(
+      submissionState([marker, "❯ Press up to edit queued messages", "────────"], marker),
+    ).toBe("queued");
+    expect(submissionState(["❯", "────────"], marker)).toBe("not-submitted");
+    expect(submissionState([], marker)).toBe("not-submitted");
+    expect(inspectSubmission(["❯ unrelated draft"], marker).retry).toBe(false);
+    expect(inspectSubmission(["Codex", "› Ask Codex to do anything"], "x")).toMatchObject({
+      submission: "not-submitted",
+      retry: false,
+    });
+  });
+
+  // A long message queued behind a busy Claude is echoed in full above the
+  // composer; its `<ay-msg NONCE` header scrolls out of the rendered window and
+  // only the closing `</ay-msg NONCE>` tag is left to attribute it.
+  it("counts the closing tag as our identity when the header has scrolled away", async () => {
+    const { submissionState, inspectSubmission } = await loadModule();
+    const marker = "<ay-msg abc12345";
+    const queued = [
+      "  line 18: body",
+      "  </ay-msg abc12345>",
+      "  ctrl+x ctrl+s to send now",
+      "✻ Working… (20s)",
+      "────────",
+      "❯ Press up to edit queued messages",
+      "────────",
+      "  paste again to expand",
+    ];
+    expect(submissionState(queued, marker)).toBe("queued");
+    expect(
+      submissionState(["  </ay-msg abc12345>", "❯", "────────", "  ? for shortcuts"], marker),
+    ).toBe("submitted");
+    // Still in the composer: the closing tag below the prompt row is not evidence.
+    expect(
+      inspectSubmission(
+        ["────────", "❯ line 18: body", "  </ay-msg abc12345>", "────────"],
+        marker,
+      ),
+    ).toMatchObject({ submission: "not-submitted", inComposer: true, transcriptMatches: 0 });
+    // Another message's closing tag is not ours.
+    expect(submissionState(["  </ay-msg ffff0000>", "❯", "────────"], marker)).toBe(
+      "not-submitted",
+    );
+  });
+
+  it.skipIf(!itUnix)(
+    "reports a long collapsed paste queued behind a busy Claude as queued, not unsubmitted",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-queued-long-"));
+      try {
+        const log = path.join(dir, "a.log");
+        const marker = "<ay-msg abc12345";
+        const paste = "[Pasted text #1 +60 lines]";
+        await writeFile(log, `✻ Working… (5s)\r\n────────\r\n❯ ${paste}\r\n────────\r\n`);
+        const { submitAndConfirm } = await loadModule();
+        await withFifo(async (fifo, onKeystroke) => {
+          const reaction = onKeystroke().then((got) => {
+            if (got) {
+              const body = Array.from({ length: 60 }, (_, i) => `  line ${i}: body`);
+              appendFileSync(
+                log,
+                "\x1b[2J\x1b[H" +
+                  [
+                    `  ${marker} from alice>`,
+                    ...body,
+                    "  </ay-msg abc12345>",
+                    "  ctrl+x ctrl+s to send now",
+                    "✻ Working… (6s)",
+                    "────────",
+                    "❯ Press up to edit queued messages",
+                    "────────",
+                    "  paste again to expand",
+                  ].join("\r\n") +
+                  "\r\n",
+              );
+            }
+            return got;
+          });
+          const result = await submitAndConfirm(rec({ log_file: log }), fifo, "\r", marker, [
+            "✻ Working… (5s)",
+            "────────",
+            "❯",
+            "────────",
+          ]);
+          expect(await reaction).toBe(true);
+          expect(result.submission).toBe("queued");
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    10_000,
+  );
+
+  // While Claude is busy it redraws only the spinner row, so the last 32 KB of
+  // the log can hold neither the composer box nor the message queued above it;
+  // a tail render then shows "Press up to edit queued messages" with no prompt
+  // row, which cannot be attributed. The confirm must render from further back.
+  it.skipIf(!itUnix)(
+    "renders past spinner-only redraws to see the box when confirming a queued send",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-queued-redraw-"));
+      try {
+        const log = path.join(dir, "a.log");
+        const marker = "<ay-msg abc12345";
+        // history / spinner / rule / prompt / rule / footer, cursor parked below.
+        let raw = "history\r\n✻ Working… 0\r\n────────\r\n❯ \r\n────────\r\n  ? for shortcuts\r\n";
+        for (let i = 1; raw.length < 64 * 1024; i++)
+          raw += `\x1b[5A\r\x1b[2K✻ Working… ${i}\x1b[5B\r`;
+        await writeFile(log, raw);
+        const { submitAndConfirm } = await loadModule();
+        await withFifo(async (fifo, onKeystroke) => {
+          const reaction = onKeystroke().then((got) => {
+            // Only the changed cells: the echoed message's last row over the
+            // spinner, and the hint after the (unchanged) `❯ ` of the prompt row.
+            if (got)
+              appendFileSync(
+                log,
+                "\x1b[5A\r\x1b[2K  </ay-msg abc12345>\x1b[2B\r\x1b[2CPress up to edit queued messages\x1b[3B\r",
+              );
+            return got;
+          });
+          const result = await submitAndConfirm(rec({ log_file: log }), fifo, "\r", marker);
+          expect(await reaction).toBe(true);
+          expect(result.submission).toBe("queued");
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    10_000,
+  );
+
+  // Codex review (2ecc427): the last prompt-looking row was taken for the prompt,
+  // so a quoted `› line` inside our unsent message put its nonce in "transcript".
+  it("does not take a quoted prompt glyph inside our unsent message for the prompt", async () => {
+    const { inspectSubmission } = await loadModule();
+    const marker = "<ay-msg abc12345";
+    const screen = ["older history", "────────", `❯ ${marker}`, "  › quoted line", "────────"];
+    expect(inspectSubmission(screen, marker)).toMatchObject({
+      transcriptMatches: 0,
+      retry: true,
+      inComposer: true,
+      composerVisible: true,
+    });
+  });
+
+  it("recognizes captured Codex idle/working and Claude suggestion layouts only with our transcript identity", async () => {
+    const { submissionState, inspectSubmission } = await loadModule();
+    const marker = "<ay-msg abc12345";
+    // Layouts from the reviewer's captured fleet screens, with synthetic message identity.
+    const screens = [
+      [
+        "• Ran tests",
+        "",
+        "› Ask Codex to do anything",
+        "  GPT-6-Astra low · ~/ws/x · Read brief",
+        "  ? for shortcuts                ⚠ 2 warnings · f2 to view",
+      ],
+      [
+        "• Working (10m 54s • esc to interrupt)",
+        "  └ Tip: Start a fresh idea with /new",
+        "› Ask Codex to do anything",
+        "  GPT-6-Astra low · ~/ws/x · Read brief",
+        "  ? for shortcuts",
+      ],
+      [
+        "✻ Churned for 15s",
+        "────────────",
+        "❯ push it and open the PR",
+        "────────────",
+        "  ⏵⏵ auto mode on",
+      ],
+    ];
+    for (const screen of screens) {
+      expect(submissionState([marker, ...screen], marker)).toBe("submitted");
+      expect(submissionState(screen, marker)).toBe("not-submitted");
+      expect(inspectSubmission(screen, marker).retry).toBe(false);
+    }
+  });
+
+  it.skipIf(!itUnix)(
+    "sends zero extra Enters for unrelated composer text, placeholders and dialogs",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-no-retry-"));
+      try {
+        const log = path.join(dir, "a.log");
+        const { submitAndConfirm } = await loadModule();
+        for (const screen of [
+          "❯ push it and open the PR",
+          "› Ask Codex to do anything",
+          "Allow this command?\r\n❯ 1. Yes",
+        ]) {
+          await writeFile(log, screen + "\r\n");
+          await withFifo(async (fifo) => {
+            const result = await submitAndConfirm(
+              rec({ log_file: log }),
+              fifo,
+              "\r",
+              "<ay-msg abc12345",
+            );
+            expect(result.confirmed).toBe(false);
+            const fs = await import("fs");
+            const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+            try {
+              const bytes = Buffer.alloc(16);
+              const count = fs.readSync(fd, bytes, 0, bytes.length, null);
+              expect(bytes.subarray(0, count).toString()).toBe("\r");
+            } finally {
+              fs.closeSync(fd);
+            }
+          });
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!itUnix)(
+    "retries a swallowed Enter only for our composer and confirms its transcript",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-own-retry-"));
+      try {
+        const log = path.join(dir, "a.log");
+        const marker = "<ay-msg abc12345";
+        await writeFile(log, `❯ ${marker} hello\r\n`);
+        const { submitAndConfirm } = await loadModule();
+        await withFifo(async (fifo, onKeystroke) => {
+          const reaction = (async () => {
+            expect(await onKeystroke()).toBe(true); // first Enter is swallowed
+            expect(await onKeystroke()).toBe(true); // only our message gets retried
+            appendFileSync(
+              log,
+              `\r\n${marker} hello\r\n❯ push it and open the PR\r\n────────────\r\n`,
+            );
+          })();
+          const result = await submitAndConfirm(rec({ log_file: log }), fifo, "\r", marker);
+          await reaction;
+          expect(result.confirmed).toBe(true);
+          expect(result.submission).toBe("submitted");
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    10_000,
+  );
+
+  it("owns only a newly appeared Claude collapsed paste, never an existing or unreadable baseline", async () => {
+    const { ownedCollapsedPaste } = await loadModule();
+    const token = "[Pasted text #2 +12 lines]";
+    const after = [`❯ ${token}`];
+    expect(ownedCollapsedPaste("claude", ["❯"], after)).toBe(token);
+    expect(ownedCollapsedPaste("claude", after, after)).toBeNull();
+    expect(ownedCollapsedPaste("claude", [token, "❯"], after)).toBeNull();
+    expect(ownedCollapsedPaste("claude", null, after)).toBeNull();
+    expect(ownedCollapsedPaste("codex", ["❯"], after)).toBeNull();
+    expect(ownedCollapsedPaste("claude", ["❯"], ["❯ unrelated draft"])).toBeNull();
+  });
+
+  it.skipIf(!itUnix)(
+    "retries our newly collapsed paste until its nonce appears in the transcript",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-collapsed-"));
+      try {
+        const log = path.join(dir, "a.log");
+        const marker = "<ay-msg abc12345";
+        await writeFile(log, "❯ [Pasted text #2 +12 lines]\r\n");
+        const { submitAndConfirm } = await loadModule();
+        await withFifo(async (fifo, onKeystroke) => {
+          const reaction = (async () => {
+            expect(await onKeystroke()).toBe(true);
+            expect(await onKeystroke()).toBe(true);
+            appendFileSync(log, `\r\n${marker} hello\r\n❯\r\n────────────\r\n`);
+          })();
+          const result = await submitAndConfirm(rec({ log_file: log }), fifo, "\r", marker, ["❯"]);
+          await reaction;
+          expect(result.confirmed).toBe(true);
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    10_000,
+  );
+
+  it.skipIf(!itUnix)("does not retry a collapsed paste that existed before our write", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-existing-paste-"));
+    try {
+      const log = path.join(dir, "a.log");
+      const screen = ["❯ [Pasted text #2 +12 lines]"];
+      await writeFile(log, screen.join("\r\n"));
+      const { submitAndConfirm } = await loadModule();
+      await withFifo(async (fifo) => {
+        const result = await submitAndConfirm(
+          rec({ log_file: log }),
+          fifo,
+          "\r",
+          "<ay-msg abc12345",
+          screen,
+        );
+        expect(result.confirmed).toBe(false);
+        const fs = await import("fs");
+        const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+        try {
+          const bytes = Buffer.alloc(16);
+          const count = fs.readSync(fd, bytes, 0, bytes.length, null);
+          expect(bytes.subarray(0, count).toString()).toBe("\r");
+        } finally {
+          fs.closeSync(fd);
+        }
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
@@ -1487,7 +2148,12 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
         await writeFile(log, IDLE); // never touched again — nothing to confirm
         const { submitAndConfirm } = await loadModule();
         await withFifo(async (fifo) => {
-          const { confirmed, screen } = await submitAndConfirm(rec({ log_file: log }), fifo, "\r");
+          const { confirmed, screen } = await submitAndConfirm(
+            rec({ log_file: log }),
+            fifo,
+            "\r",
+            "some leftover unsent text",
+          );
           expect(confirmed).toBe(false);
           expect(screen.join("\n")).toContain("leftover unsent text");
         });
@@ -1505,7 +2171,10 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
 
   // A background drain so cmdSend's writes to the FIFO never block, mirroring
   // the "delivers a message to a real FIFO" setup above.
-  async function withDrainedFifo(fn: (fifo: string) => Promise<void>) {
+  async function withDrainedFifo(
+    fn: (fifo: string) => Promise<void>,
+    onBytes?: (bytes: string) => void,
+  ) {
     const { spawnSync } = await import("child_process");
     const dir = await mkdtemp(path.join(tmpdir(), "ay-send-e2e-"));
     const fifo = path.join(dir, "test.fifo");
@@ -1523,7 +2192,9 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
       const rdwrFd = fs.openSync(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
       const drain = setInterval(() => {
         try {
-          fs.readSync(rdwrFd, Buffer.alloc(4096), 0, 4096, null);
+          const bytes = Buffer.alloc(4096);
+          const count = fs.readSync(rdwrFd, bytes, 0, bytes.length, null);
+          if (count) onBytes?.(bytes.subarray(0, count).toString());
         } catch {
           /* EAGAIN or similar — nothing pending, ignore */
         }
@@ -1583,37 +2254,171 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
     }
   }
 
+  it.skipIf(!itUnix).each(["--interrupt", "-i"])(
+    "%s cancels before pasting and waits for idle even with --no-wait",
+    async (flag) => {
+      const log = path.join(testHome, "interrupt.log");
+      const box = "────────\r\n❯ \r\n────────\r\n";
+      await writeFile(log, BUSY + box);
+      const chunks: string[] = [];
+      let idleDrawn = false;
+      let pastedBeforeIdle = false;
+      let transition: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await withDrainedFifo(
+          async (fifo) => {
+            const result = await send(fifo, log, "replacement-task", [flag, "--no-wait"]);
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            expect(result.code).toBe(0);
+          },
+          (bytes) => {
+            chunks.push(bytes);
+            if (bytes === "\x1b")
+              transition = setTimeout(() => {
+                appendFileSync(log, "\x1b[2J\x1b[H" + box);
+                idleDrawn = true;
+              }, 150);
+            if (bytes.includes("replacement-task") && !idleDrawn) pastedBeforeIdle = true;
+          },
+        );
+        expect(chunks[0]).toBe("\x1b");
+        expect(chunks.join("")).toContain("replacement-task");
+        expect(chunks.join("").endsWith("\r")).toBe(true);
+        expect(pastedBeforeIdle).toBe(false);
+        expect(idleDrawn).toBe(true);
+      } finally {
+        if (transition) clearTimeout(transition);
+      }
+    },
+  );
+
+  it("send --help documents interrupt and its short alias without needing a target", async () => {
+    const { runSubcommand } = await loadModule();
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "send", "--help"])).toBe(0);
+      const help = out.mock.calls.map(([value]) => String(value)).join("");
+      expect(help).toContain("--interrupt");
+      expect(help).toContain("-i");
+      expect(help).toContain("permission/confirmation");
+    } finally {
+      out.mockRestore();
+    }
+  });
+
+  it("reports a permission prompt without writing a cancellation key", async () => {
+    const log = path.join(testHome, "permission.log");
+    await writeFile(
+      log,
+      BUSY + "Do you want to allow this command?\r\n❯ 1. Allow\r\n  2. Deny\r\n",
+    );
+    const { interruptSendTarget } = await loadModule();
+    const notice = await interruptSendTarget(
+      {
+        pid: 1111,
+        cli: "claude",
+        cwd: "/repo/alpha",
+        prompt: null,
+        log_file: log,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: 0,
+      },
+      path.join(testHome, "nonexistent.fifo"),
+    );
+    expect(notice).toContain("permission/confirmation prompt");
+    expect(notice).toContain("sending as usual");
+  });
+
   it.skipIf(!itUnix)(
     "exits 0 and reports 'sent' when a working marker appears after the Enter (genuine confirm)",
     async () => {
       const dir = await mkdtemp(path.join(tmpdir(), "ay-send-e2e-log-"));
-      // A STATIC pre-existing busy marker cannot confirm — that's the #157
-      // wasAlreadyWorking guard (see the "already on screen before sending" test).
-      // Confirmation needs a real idle→working transition (or >=8 bytes of growth)
-      // AFTER the submit. Model that: the log is idle until we send, then a steady
-      // trickle of the working marker lands within submitAndConfirm's window, so it
-      // confirms deterministically without fragile single-shot timing.
       const log = path.join(dir, "a.log");
-      await writeFile(log, "❯ \r\n"); // idle until the submitted Enter lands
-      let working = false;
-      const respond = setInterval(() => {
-        if (working) appendFileSync(log, BUSY);
-      }, 40);
-      respond.unref();
+      await writeFile(log, "❯ hello\r\n");
       try {
-        await withDrainedFifo(async (fifo) => {
-          working = true; // the submitted Enter kicks the agent into working
-          const { code, stdout } = await send(fifo, log, "hello");
-          expect(code).toBe(0);
-          expect(stdout).toMatch(/^sent to pid/);
-          expect(stdout).not.toMatch(/NOT confirmed/);
-        });
+        await withDrainedFifo(
+          async (fifo) => {
+            const { code, stdout } = await send(fifo, log, "hello");
+            expect(code).toBe(0);
+            expect(stdout).toMatch(/^sent to pid/);
+            expect(stdout).not.toMatch(/NOT confirmed/);
+          },
+          (bytes) => {
+            if (bytes.includes("\r")) appendFileSync(log, "\r\nhello\r\n" + BUSY + "❯ \r\n");
+          },
+        );
       } finally {
-        clearInterval(respond);
         await rm(dir, { recursive: true, force: true }).catch(() => null);
       }
     },
   );
+
+  it.skipIf(!itUnix)("captures collapsed-paste ownership before writing the body", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-collapse-wiring-"));
+    const log = path.join(dir, "a.log");
+    await writeFile(log, "❯\r\n");
+    let enters = 0;
+    try {
+      await withDrainedFifo(
+        async (fifo) => {
+          const { code } = await send(fifo, log, "collapsed-message");
+          expect(code).toBe(0);
+          expect(enters).toBe(2);
+        },
+        (bytes) => {
+          if (bytes.includes("collapsed-message"))
+            appendFileSync(log, "\x1b[2J\x1b[H❯ [Pasted text #3 +20 lines]\r\n");
+          if (bytes.includes("\r") && ++enters === 2)
+            appendFileSync(log, "collapsed-message\r\n❯\r\n");
+        },
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!itUnix)("reports QUEUED with its distinct exit 4", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-queue-e2e-"));
+    const log = path.join(dir, "a.log");
+    await writeFile(log, "❯ waiting\r\n");
+    try {
+      await withDrainedFifo(
+        async (fifo) => {
+          const errs: string[] = [];
+          const origErr = process.stderr.write.bind(process.stderr);
+          process.stderr.write = ((c: string | Uint8Array) => (
+            errs.push(String(c)),
+            true
+          )) as typeof process.stderr.write;
+          let res: { code: number | null; stdout: string };
+          try {
+            res = await send(fifo, log, "queued-receipt-test");
+          } finally {
+            process.stderr.write = origErr;
+          }
+          const { code, stdout } = res;
+          expect(code).toBe(4);
+          expect(stdout).toMatch(/^QUEUED to pid/);
+          // The receipt says so, so a lane does not read rc=4 as a failure and resend.
+          expect(errs.join("")).toContain("Queued, do not resend.");
+          const { readMailbox } = await import("./messageLog.ts");
+          const receipt = (await readMailbox(process.cwd(), "outbox")).findLast(
+            (r) => r.body === "queued-receipt-test",
+          );
+          expect(receipt?.confirmed).toBe(false);
+          expect(receipt?.submission).toBe("queued");
+        },
+        (bytes) => {
+          if (bytes.includes("\r"))
+            appendFileSync(log, "queued-receipt-test\r\n❯ Press up to edit queued messages\r\n");
+        },
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 
   it.skipIf(!itUnix)(
     "exits non-zero and reports the leftover screen when submission can't be confirmed",
@@ -3246,7 +4051,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
             '<ay-msg deadbeef from claude #900001 @ /repo/beta — reply: ay send 900001 "...">hi</ay-msg deadbeef>',
             "--force",
           ]);
-          expect(code).toBe(0);
+          expect(code).toBe(1); // This FIFO fixture has no destination log.
           expect(stderr.join("")).toMatch(/DOUBLE wrapper/);
         } finally {
           process.stderr.write = origErr;
@@ -3329,7 +4134,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
           "plain body, quoting <ay-msg deadbeef …> mid-text is fine",
           "--force",
         ]);
-        expect(code).toBe(0);
+        expect(code).toBe(1); // This FIFO fixture has no destination log.
         expect(stderr.join("")).not.toMatch(/DOUBLE wrapper/);
       } finally {
         process.stderr.write = origErr;
@@ -3403,7 +4208,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
           "hello from crm",
           "--force",
         ]);
-        expect(code).toBe(0);
+        expect(code).toBe(1); // This FIFO fixture has no destination log.
       } finally {
         process.stdout.write = origOut;
         if (savedAyPid === undefined) delete process.env.AGENT_YES_PID;
@@ -4181,4 +4986,315 @@ describe("subcommands.cmdSend unreachable exit status", () => {
       }
     },
   );
+});
+
+// The drainer is spawned detached from `ay send`; a launcher that cannot start
+// is silent (spawn's ENOENT is swallowed), so the parked message simply never
+// moves. Pin the argv shape per runtime so the Windows regression (spawning the
+// .js script bare) cannot come back.
+describe("drainerLauncher", () => {
+  it("re-runs the current script under bun, on every platform", async () => {
+    const { drainerLauncher } = await loadModule();
+    expect(
+      drainerLauncher("/usr/local/bin/bun", "/repo/alpha/dist/cli.js", "/usr/local/bin/ay"),
+    ).toEqual(["/usr/local/bin/bun", "/repo/alpha/dist/cli.js"]);
+    expect(
+      drainerLauncher(
+        "C:\\Users\\alice\\.bun\\bin\\bun.exe",
+        "C:\\repo\\alpha\\dist\\cli.js",
+        null,
+      ),
+    ).toEqual(["C:\\Users\\alice\\.bun\\bin\\bun.exe", "C:\\repo\\alpha\\dist\\cli.js"]);
+  });
+
+  it("falls back to the ay on PATH only when there is no script, and to nothing when there is neither", async () => {
+    const { drainerLauncher } = await loadModule();
+    expect(drainerLauncher("/usr/local/bin/bun", undefined, "/usr/local/bin/ay")).toEqual([
+      "/usr/local/bin/bun",
+      "/usr/local/bin/ay",
+    ]);
+    expect(drainerLauncher("/usr/local/bin/bun", undefined, null)).toBeNull();
+  });
+
+  it("re-runs a compiled single-file binary as itself", async () => {
+    const { drainerLauncher } = await loadModule();
+    expect(drainerLauncher("/opt/ay/ay", "/$bunfs/root/cli", "/usr/local/bin/ay")).toEqual([
+      "/opt/ay/ay",
+    ]);
+    expect(drainerLauncher("C:\\tools\\ay.exe", undefined, null)).toEqual(["C:\\tools\\ay.exe"]);
+  });
+});
+
+describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () => {
+  // A renderer that addresses rows absolutely and re-emits only the rows that
+  // changed: the full frame (both rules, the empty prompt) is drawn once, then
+  // >32 KB of redraws touch only transcript rows, an old "❯" turn among them.
+  const COLS = 200;
+  const GRAY = "\x1b[38;2;153;153;153m";
+  const at = (row: number, text: string) => `\x1b[${row};1H\x1b[2K${text}`;
+  function idleLog(composer: string, staleBox?: string, bytes = 200 * 1024): string {
+    const screen: string[] = [];
+    for (let i = 0; i < 38; i++) screen.push(`● step ${i}: lorem ipsum dolor sit amet`);
+    screen.push("❯ please summarise the plan");
+    for (let i = 0; i < 7; i++) screen.push(`  answer line ${i}: sed do eiusmod tempor`);
+    screen.push(
+      `${GRAY}${"─".repeat(COLS)}\x1b[0m`,
+      `❯ ${composer}`,
+      `${GRAY}${"─".repeat(COLS)}\x1b[0m`,
+    );
+    screen.push(`${GRAY}  ? for shortcuts\x1b[0m`);
+    let log = "\x1b[2J" + screen.map((t, i) => at(i + 1, t)).join("") + "\x1b[48;3H";
+    for (let k = 0; log.length < bytes; k++) {
+      for (let r = 39; r <= 46; r++) log += at(r, screen[r - 1]! + (r === 46 ? ` ${k % 10}` : ""));
+      // A fragment of an older frame's box, still holding what was typed then.
+      if (staleBox !== undefined)
+        log +=
+          at(30, `${GRAY}${"─".repeat(COLS)}\x1b[0m`) +
+          at(31, `❯ ${staleBox}`) +
+          at(32, `${GRAY}${"─".repeat(COLS)}\x1b[0m`);
+      log += "\x1b[48;3H";
+    }
+    return log;
+  }
+  let logs = 0;
+  async function stateOf(log: string, cli = "claude", windows?: number[]) {
+    const { readComposerState } = await loadModule();
+    const file = path.join(testHome, `${1111 + logs++}.raw.log`);
+    await writeFile(file, log);
+    return readComposerState({ pid: 1111, cli, log_file: file } as never, windows);
+  }
+
+  // A codex screen whose input box holds a whole `ay send` envelope, taller than
+  // a draft may be for the box to count as on screen.
+  function codexEnvelopeLog(withDraft: boolean | "plain" = true): string {
+    const rows = ["• done: committed, not pushed", ""];
+    if (withDraft === "plain") {
+      rows.push("› a long pasted note");
+      for (let i = 0; i < 12; i++) rows.push(`  - note ${i}`);
+    } else if (withDraft) {
+      rows.push(
+        '› <ay-msg 1a2b3c4d from claude alice@box:/repo/alpha:main#1111 — reply: ay send 1111 "...">',
+      );
+      for (let i = 0; i < 12; i++) rows.push(`  - note ${i}`);
+      rows.push("  </ay-msg 1a2b3c4d>");
+    } else rows.push("› ");
+    rows.push("", "  gpt-x default · ~/repo", "  ? for shortcuts");
+    return "\x1b[2J" + rows.map((t, i) => at(50 - rows.length + i + 1, t)).join("");
+  }
+
+  it("reads ay's own tall envelope in a codex box as a draft it owns, not hidden", async () => {
+    expect(await stateOf(codexEnvelopeLog(), "codex")).toEqual({
+      kind: "draft",
+      chars: expect.any(Number),
+      own: "1a2b3c4d",
+    });
+  });
+
+  describe("submitStableDraft", () => {
+    async function setup(draft: string) {
+      const { submitStableDraft } = await loadModule();
+      const n = 2000 + logs++;
+      const log_file = path.join(testHome, `${n}.raw.log`);
+      const fifo_file = path.join(testHome, `${n}.fifo`);
+      await writeFile(log_file, idleLog(draft));
+      await writeFile(fifo_file, "");
+      const record = { pid: n, cli: "claude", log_file, fifo_file } as never;
+      return { submitStableDraft, record, log_file, fifo_file };
+    }
+
+    // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
+    it.skipIf(process.platform === "win32")(
+      "submits a draft that is unchanged at every check, then sees the box clear",
+      async () => {
+        const { submitStableDraft, record, log_file, fifo_file } = await setup("btw how");
+        const waits: number[] = [];
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async (ms) => {
+          waits.push(ms);
+          // Once Enter has been written, the CLI redraws an empty box.
+          if ((await readFile(fifo_file, "utf-8")).includes("\r"))
+            await writeFile(log_file, idleLog(""));
+        });
+        expect(sent).toBe(true);
+        expect(waits.slice(0, 4)).toEqual([1, 2, 4, 8]);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      },
+    );
+
+    it("leaves a draft alone when it changes between checks (someone is typing)", async () => {
+      const { submitStableDraft, record, log_file, fifo_file } = await setup("btw how");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) await writeFile(log_file, idleLog("btw how are you"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
+    it.skipIf(process.platform === "win32")(
+      "submits ay's own envelope left in a codex box at once, without the stability waits",
+      async () => {
+        const { submitStableDraft } = await loadModule();
+        const n = 2000 + logs++;
+        const log_file = path.join(testHome, `${n}.raw.log`);
+        const fifo_file = path.join(testHome, `${n}.fifo`);
+        await writeFile(log_file, codexEnvelopeLog());
+        await writeFile(fifo_file, "");
+        const record = { pid: n, cli: "codex", log_file, fifo_file } as never;
+        const waits: number[] = [];
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async (ms) => {
+          waits.push(ms);
+          if ((await readFile(fifo_file, "utf-8")).includes("\r"))
+            await writeFile(log_file, codexEnvelopeLog(false));
+        });
+        expect(sent).toBe(true);
+        expect(waits.slice(0, 4)).not.toEqual([1, 2, 4, 8]);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      },
+    );
+
+    it.skipIf(process.platform === "win32")(
+      "submits a tall draft that reads hidden only after twice the wait",
+      async () => {
+        const { submitStableDraft } = await loadModule();
+        const n = 2000 + logs++;
+        const log_file = path.join(testHome, `${n}.raw.log`);
+        const fifo_file = path.join(testHome, `${n}.fifo`);
+        await writeFile(log_file, codexEnvelopeLog("plain"));
+        await writeFile(fifo_file, "");
+        const record = { pid: n, cli: "codex", log_file, fifo_file } as never;
+        const waits: number[] = [];
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async (ms) => {
+          waits.push(ms);
+          if ((await readFile(fifo_file, "utf-8")).includes("\r"))
+            await writeFile(log_file, codexEnvelopeLog(false));
+        });
+        expect(sent).toBe(true);
+        expect(waits.slice(0, 5)).toEqual([1, 2, 4, 8, 15]);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      },
+    );
+
+    it("does nothing for an empty box", async () => {
+      const { submitStableDraft, record, fifo_file } = await setup("");
+      expect(await submitStableDraft(record, [1], async () => {})).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+  });
+
+  it("reads the empty composer drawn before the last 32 KB, not the transcript", async () => {
+    // The 32 KB tail alone renders the old turn as the prompt and its answer as a draft.
+    expect(await stateOf(idleLog(""))).toEqual({ kind: "empty", ghost: false });
+  });
+
+  it("searches as far back as `ay read` renders before giving up on the box", async () => {
+    const { COMPOSER_WINDOWS, MAX_RENDER_BYTES } = await loadModule();
+    expect(COMPOSER_WINDOWS.at(-1)).toBe(MAX_RENDER_BYTES);
+    // Scaled down: windows that stop short of the box report it hidden, one more
+    // that reaches it reads the empty composer.
+    const log = idleLog("", undefined, 300 * 1024);
+    expect((await stateOf(log, "claude", [32 * 1024, 64 * 1024])).kind).toBe("hidden");
+    expect(await stateOf(log, "claude", [32 * 1024, 64 * 1024, 512 * 1024])).toEqual({
+      kind: "empty",
+      ghost: false,
+    });
+  });
+
+  it("does not stop at an older box that history was drawn under", async () => {
+    expect(await stateOf(idleLog("", "old draft"))).toEqual({ kind: "empty", ghost: false });
+  });
+
+  it("still reads a typed draft in that composer", async () => {
+    expect(await stateOf(idleLog("btw how"))).toEqual({ kind: "draft", chars: 6 });
+  });
+
+  it("reads a Claude screen that never shows its box as hidden, not as a draft", async () => {
+    const turn = "❯ please summarise the plan\r\n  answer: sed do eiusmod tempor\r\n";
+    expect(await stateOf(turn.repeat(3000))).toEqual({
+      kind: "hidden",
+      reason: "its input box is not on screen",
+    });
+    // Codex has no rule, but a prompt row with no footer under it is history too.
+    expect((await stateOf(turn.repeat(3000), "codex")).kind).toBe("hidden");
+  });
+
+  // agy: past turns are a rule over a `> …` row, like its input row; the box is
+  // followed by a task list, a rule and the footer. The full frame is drawn once,
+  // then >32 KB of redraws touch only the last past turn, the tasks and the footer.
+  function agyIdleLog(composer: string, bytes = 200 * 1024): string {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const screen: string[] = [];
+    for (let i = 0; i < 30; i++) screen.push(`  step ${i}: lorem ipsum dolor sit amet`);
+    screen.push(rule, "> please summarise the plan", "  answer 1", "  answer 2", "  answer 3");
+    screen.push("", rule, `> ${composer}`, rule);
+    screen.push("  ● [10:00:00] build", "  ● [10:01:00] test", "  ↓ 3 more", rule);
+    screen.push(`${GRAY}? for shortcuts\x1b[0m`);
+    const redrawn = new Set([31, 32, 33, 34, 35, 40, 41, 42, 44]);
+    let log = "\x1b[2J" + screen.map((t, i) => at(i + 1, t)).join("") + "\x1b[38;3H";
+    for (let k = 0; log.length < bytes; k++) {
+      for (const r of redrawn) log += at(r, screen[r - 1]! + (r === 42 ? ` ${k % 10}` : ""));
+      log += "\x1b[38;3H";
+    }
+    return log;
+  }
+
+  it("reads agy's empty box drawn before the last 32 KB, not a past `>` turn", async () => {
+    // The 32 KB tail alone shows the past turn as the prompt and its answer as a draft.
+    expect(await stateOf(agyIdleLog(""), "agy")).toEqual({ kind: "empty", ghost: false });
+  });
+
+  it("still reads a typed draft in agy's box", async () => {
+    expect(await stateOf(agyIdleLog("btw how"), "agy")).toEqual({ kind: "draft", chars: 6 });
+  });
+
+  it("follows what is appended after the first reading, and a truncated log", async () => {
+    const { readComposerState } = await loadModule();
+    const file = path.join(testHome, "2222.raw.log");
+    const record = { pid: 2222, cli: "claude", log_file: file } as never;
+    await writeFile(file, idleLog(""));
+    expect(await readComposerState(record)).toEqual({ kind: "empty", ghost: false });
+    appendFileSync(file, at(48, "❯ btw how"));
+    expect(await readComposerState(record)).toEqual({ kind: "draft", chars: 6 });
+    appendFileSync(file, at(48, "❯ "));
+    expect(await readComposerState(record)).toEqual({ kind: "empty", ghost: false });
+    const box = `${GRAY}${"─".repeat(COLS)}\x1b[0m\r\n❯ hi\r\n${GRAY}${"─".repeat(COLS)}\x1b[0m\r\n`;
+    await writeFile(file, "x\r\n".repeat(100) + box);
+    expect(await readComposerState(record)).toEqual({ kind: "draft", chars: 2 });
+  });
+
+  it("keeps a typed draft on screen in the 32 KB tail", async () => {
+    const box = `${GRAY}${"─".repeat(COLS)}\x1b[0m\r\n❯ btw how\r\n${GRAY}${"─".repeat(COLS)}\x1b[0m\r\n`;
+    expect(await stateOf("x\r\n".repeat(20000) + box)).toEqual({ kind: "draft", chars: 6 });
+  });
+});
+
+// A plain shell (cmd, bash, an ssh session) has no composer row. Its evidence
+// of a submitted raw send is the echoed command line followed by a NEW prompt;
+// the same text on the final line is the command typed but not yet entered.
+// Without this every `ay send --raw` to a shell reported NOT SUBMITTED (exit 1)
+// after the command had visibly run.
+describe("inspectSubmission: shells without a composer", () => {
+  it("counts an echoed command above a fresh prompt as submitted", async () => {
+    const { inspectSubmission } = await loadModule();
+    const ran = ["alice@box:~/repo$ echo PIPE_OK_1", "PIPE_OK_1", "", "alice@box:~/repo$ "];
+    expect(inspectSubmission(ran, "echo PIPE_OK_1")).toMatchObject({
+      submission: "submitted",
+      retry: false,
+      transcriptMatches: 1,
+      composerVisible: false,
+      inComposer: false,
+    });
+  });
+
+  it("does not count the command while it is still on the last line, nor a wrapped message", async () => {
+    const { inspectSubmission } = await loadModule();
+    const typed = ["alice@box:~/repo$ ls", "a  b", "alice@box:~/repo$ echo PIPE_OK_1"];
+    expect(inspectSubmission(typed, "echo PIPE_OK_1").submission).toBe("not-submitted");
+    expect(inspectSubmission(typed, "echo PIPE_OK_1").retry).toBe(false);
+    const wrapped = ["alice@box:~/repo$ <ay-msg abc12345 from x>", "hi", "alice@box:~/repo$ "];
+    expect(inspectSubmission(wrapped, "<ay-msg abc12345 from x>").submission).toBe("not-submitted");
+    expect(inspectSubmission(["alice@box:~/repo$ "], "echo PIPE_OK_1").submission).toBe(
+      "not-submitted",
+    );
+  });
 });
