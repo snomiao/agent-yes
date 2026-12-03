@@ -10,10 +10,13 @@ import { loadCascadingConfig, ensureSchemaInConfigFiles } from "./ts/configLoade
 logger.debug("loading cli-yes.config.ts from " + import.meta.url);
 
 // Auto-inject schema reference into config files for IDE support
-// This runs in the background and doesn't block startup
-ensureSchemaInConfigFiles().catch(() => {
-  // Silently ignore errors - this is a nice-to-have feature
-});
+// Fleet loads this module to validate CLI names. Its read-only commands
+// must not rewrite project configuration or mix setup notices into JSON.
+if (process.argv[2] !== "fleet") {
+  ensureSchemaInConfigFiles().catch(() => {
+    // Silently ignore errors - this is a nice-to-have feature
+  });
+}
 
 // Config loading priority (highest to lowest):
 // 1. [project-dir]/.agent-yes.config.[json/yml/yaml]

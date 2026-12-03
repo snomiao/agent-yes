@@ -59,25 +59,18 @@ fn ay_on_path(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
 /// is NEVER its parent. No zombie can accrue here when the agent later exits.
 /// The grandchild reports its pid back over a pipe (the intermediate's pid is
 /// useless — it is gone by the time we return), and the intermediate itself is
-/// `wait()`ed synchronously. Windows has no such zombie problem: plain spawn.
-fn spawn_detached(bin: &std::path::Path, args: &[String], cwd: &str) -> std::io::Result<u32> {
-    let mut cmd = std::process::Command::new(bin);
-    cmd.args(args)
-        .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // A launchd/systemd daemon carries the bare service env (PATH without
-    // ~/.bun/bin, ~/.cargo/bin, Homebrew, …) and would pass it verbatim to
-    // every agent — inside which bun/user CLIs are then "command not found".
-    // Overlay the recovered login-shell env instead: recovered values win,
-    // daemon-only vars pass through, and on recovery failure the daemon env is
-    // inherited unchanged. Mirrors freshAgentEnv in ts/serve.ts.
-    if let Some(env) = super::shell_env::login_shell_env() {
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-    }
+/// `wait()`ed synchronously.
+///
+/// Windows has its own version below.
+#[cfg(not(windows))]
+fn spawn_detached(
+    bin: &std::path::Path,
+    args: &[String],
+    cwd: &str,
+    agent_id: Option<&str>,
+) -> std::io::Result<u32> {
+    let mut cmd = agent_command(bin, cwd, agent_id);
+    cmd.args(args);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -164,6 +157,179 @@ fn spawn_detached(bin: &std::path::Path, args: &[String], cwd: &str) -> std::io:
     }
 }
 
+/// Launch a detached agent that outlives this daemon: through
+/// `ay-spawn-hidden --detach` when it ships beside this binary, see
+/// `spawn_detached_windows`.
+#[cfg(windows)]
+fn spawn_detached(
+    bin: &std::path::Path,
+    args: &[String],
+    cwd: &str,
+    agent_id: Option<&str>,
+) -> std::io::Result<u32> {
+    spawn_detached_windows(
+        super::service::spawn_hidden().as_deref(),
+        bin,
+        args,
+        cwd,
+        agent_id,
+    )
+}
+
+/// A `Command` for one detached agent: its cwd, no stdio, the user's env, and
+/// the agent id the spawn response returns (AGENT_YES_AGENT_ID), so the caller
+/// can match the agent when it registers.
+fn agent_command(
+    program: &std::path::Path,
+    cwd: &str,
+    agent_id: Option<&str>,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    cmd.current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // A launchd/systemd daemon carries the bare service env (PATH without
+    // ~/.bun/bin, ~/.cargo/bin, Homebrew, …) and would pass it verbatim to
+    // every agent — inside which bun/user CLIs are then "command not found".
+    // Overlay the recovered login-shell env instead: recovered values win,
+    // daemon-only vars pass through, and on recovery failure the daemon env is
+    // inherited unchanged. Mirrors freshAgentEnv in ts/serve.ts.
+    if let Some(env) = super::shell_env::login_shell_env() {
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+    }
+    if let Some(id) = agent_id {
+        cmd.env("AGENT_YES_AGENT_ID", id);
+    }
+    cmd
+}
+
+/// The Windows counterpart of the double fork.
+///
+/// The daemon would otherwise take its agents down in two ways: the launcher
+/// that runs the daemon closes its kill-on-close Job Object when the daemon
+/// exits, and oxmgr stops the daemon with `taskkill /T`, which walks the
+/// parent-pid tree. `ay-spawn-hidden --detach` leaves both (see that binary's
+/// docs): it starts the agent with `CREATE_BREAKAWAY_FROM_JOB`, prints its pid
+/// and exits, so the agent's parent is gone.
+///
+/// Without a launcher (an install that predates it, or one that doesn't
+/// understand `--detach`), start the agent directly with the same breakaway
+/// flag. That leaves the jobs, but the agent stays this daemon's child, so a
+/// `taskkill /T` of the daemon still reaches it. If the job forbids
+/// breakaway too, start it inside the job, as before. A spawn never fails over
+/// any of this.
+#[cfg(windows)]
+fn spawn_detached_windows(
+    launcher: Option<&std::path::Path>,
+    bin: &std::path::Path,
+    args: &[String],
+    cwd: &str,
+    agent_id: Option<&str>,
+) -> std::io::Result<u32> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
+
+    if let Some(launcher) = launcher {
+        let mut cmd = agent_command(launcher, cwd, agent_id);
+        cmd.arg("--detach").arg(bin).args(args);
+        match detach_via_launcher(cmd) {
+            Ok(pid) => return Ok(pid),
+            Err(e) => {
+                // eprintln, not tracing: ayrs installs no tracing subscriber,
+                // and its stderr is the daemon log.
+                eprintln!("[ayrs serve] ay-spawn-hidden --detach failed ({e}); starting the agent directly")
+            }
+        }
+    }
+    let mut cmd = agent_command(bin, cwd, agent_id);
+    cmd.args(args)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+    match cmd.spawn() {
+        Ok(child) => Ok(child.id()),
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let pid = cmd.spawn()?.id();
+            warn_in_job();
+            Ok(pid)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Run `ay-spawn-hidden --detach …` and return the agent pid it prints.
+///
+/// The launcher prints the pid and exits right after starting the agent. A
+/// launcher that predates `--detach` exits 3 without printing one, which is
+/// an error here so the caller can fall back. A launcher that exits 0 did
+/// start the agent even if its pid line is missing, so that is not an error:
+/// falling back would start a second agent. `<pid> in-job` means the
+/// daemon's job refused breakaway, which is worth a warning. The pid is read on a helper
+/// thread with a deadline. On timeout the reader is abandoned, never joined:
+/// it ends by itself once the pipe's last writer is gone.
+#[cfg(windows)]
+fn detach_via_launcher(mut cmd: std::process::Command) -> std::io::Result<u32> {
+    use std::io::{BufRead, Error, ErrorKind};
+    cmd.stdout(std::process::Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let res = std::io::BufReader::new(stdout)
+            .read_line(&mut line)
+            .map(|_| line);
+        let _ = tx.send(res);
+    });
+    let line = match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(res) => res,
+        Err(_) => Err(Error::new(
+            ErrorKind::TimedOut,
+            "ay-spawn-hidden did not report a pid",
+        )),
+    };
+    let line = match line {
+        Ok(line) => line,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+    };
+    let status = child.wait()?;
+    let mut words = line.split_whitespace();
+    match words.next().map(str::parse::<u32>) {
+        Some(Ok(pid)) if pid > 0 => {
+            if words.next() == Some("in-job") {
+                warn_in_job();
+            }
+            Ok(pid)
+        }
+        _ if status.success() => {
+            eprintln!("[ayrs serve] ay-spawn-hidden started the agent but reported no pid");
+            Ok(child.id())
+        }
+        _ => Err(Error::new(
+            ErrorKind::Other,
+            format!("ay-spawn-hidden printed no pid ({status})"),
+        )),
+    }
+}
+
+/// The daemon's job forbids breakaway, so the agent just started will die
+/// with the daemon after all.
+#[cfg(windows)]
+fn warn_in_job() {
+    eprintln!(
+        "[ayrs serve] this daemon's Job Object forbids breakaway: the agent will die with the \
+         daemon. The ay-spawn-hidden that runs the daemon predates agent \
+         breakaway; replace it (or re-run `ay serve install`) and restart the daemon"
+    );
+}
+
 #[cfg(all(test, unix))]
 mod spawn_detached_tests {
     use super::*;
@@ -201,8 +367,14 @@ mod spawn_detached_tests {
         // report it (no portable shell or perl equivalent exists).
         let pid = spawn_detached(
             &sh,
-            &["-c".into(), format!("touch {} && sleep 5", ready.display())],
+            &[
+                "-c".into(),
+                r#"test "$AGENT_YES_AGENT_ID" = aaaa1111aaaa && touch "$1" && sleep 5"#.into(),
+                "sh".into(),
+                ready.to_string_lossy().into_owned(),
+            ],
             dir.path().to_str().unwrap(),
+            Some("aaaa1111aaaa"),
         )
         .expect("spawn_detached succeeds");
         assert!(pid > 0, "spawn_detached returned a pid");
@@ -233,6 +405,132 @@ mod spawn_detached_tests {
     }
 }
 
+#[cfg(all(test, windows))]
+mod spawn_detached_windows_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    fn ping() -> PathBuf {
+        PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32\\PING.EXE")
+    }
+
+    fn ping_args() -> Vec<String> {
+        ["-n", "30", "127.0.0.1"].map(String::from).to_vec()
+    }
+
+    /// The launcher cargo built into this profile's output dir, which is an
+    /// ancestor of this test binary (`<profile>/deps/…`, or
+    /// `<profile>/build/<pkg>/<hash>/out/…` with newer cargo layouts).
+    fn built_launcher() -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        exe.ancestors()
+            .skip(1)
+            .map(|d| d.join("ay-spawn-hidden.exe"))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| exe.with_file_name("ay-spawn-hidden.exe"))
+    }
+
+    /// Kills the agent on drop, so a failed assertion doesn't leave it running.
+    struct Agent(u32);
+    impl Drop for Agent {
+        fn drop(&mut self) {
+            unsafe {
+                let h = OpenProcess(PROCESS_TERMINATE, 0, self.0);
+                if !h.is_null() {
+                    TerminateProcess(h, 1);
+                    CloseHandle(h);
+                }
+            }
+        }
+    }
+
+    fn parent_pid(pid: u32) -> Option<u32> {
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap as isize == -1 {
+                return None;
+            }
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut found = None;
+            let mut ok = Process32FirstW(snap, &mut e);
+            while ok != 0 {
+                if e.th32ProcessID == pid {
+                    found = Some(e.th32ParentProcessID);
+                    break;
+                }
+                ok = Process32NextW(snap, &mut e);
+            }
+            CloseHandle(snap);
+            found
+        }
+    }
+
+    fn spawn(launcher: Option<&std::path::Path>) -> Agent {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = spawn_detached_windows(
+            launcher,
+            &ping(),
+            &ping_args(),
+            dir.path().to_str().unwrap(),
+            None,
+        )
+        .expect("spawn_detached_windows succeeds");
+        let agent = Agent(pid);
+        assert!(
+            crate::pid_store::is_process_alive(pid),
+            "agent {pid} is not running"
+        );
+        agent
+    }
+
+    /// The unix test above checks the agent leaves our session; here the
+    /// counterpart is that the daemon is not the agent's parent, so a
+    /// `taskkill /T` of the daemon can't reach it. (Leaving the daemon's Job
+    /// Objects is covered by rs/tests/spawn_hidden_detach.rs.)
+    #[test]
+    fn through_the_launcher_the_agent_is_not_our_child() {
+        let launcher = built_launcher();
+        assert!(
+            launcher.is_file(),
+            "{} is missing: build the binaries first (cargo build)",
+            launcher.display()
+        );
+        let agent = spawn(Some(&launcher));
+        let ppid = parent_pid(agent.0).expect("agent is listed");
+        assert_ne!(ppid, std::process::id(), "the daemon is the agent's parent");
+        let t0 = Instant::now();
+        while crate::pid_store::is_process_alive(ppid) {
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "the launcher {ppid} did not exit"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// PING.EXE stands in for a launcher that predates `--detach`: it rejects
+    /// the flag and prints no pid. The agent is then started directly.
+    #[test]
+    fn a_launcher_without_detach_falls_back_to_a_direct_spawn() {
+        let agent = spawn(Some(&ping()));
+        assert_eq!(parent_pid(agent.0), Some(std::process::id()));
+    }
+
+    #[test]
+    fn without_a_launcher_the_agent_is_spawned_directly() {
+        let agent = spawn(None);
+        assert_eq!(parent_pid(agent.0), Some(std::process::id()));
+    }
+}
+
 fn bad(status: u16, msg: impl Into<String>) -> super::api::ApiResponse {
     super::api::ApiResponse {
         status,
@@ -256,6 +554,7 @@ pub fn spawn_config() -> super::api::ApiResponse {
         "hasSpawnHook": false,
         "hasProvisionHook": crate::serve::ws::has_provision_hook(),
         "clis": SUPPORTED_CLIS,
+        "spawnOptions": ["model", "advisor", "effort"],
     }))
 }
 
@@ -340,10 +639,41 @@ pub fn restart(body: &str) -> super::api::ApiResponse {
     if b.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false) {
         args.push("--fresh".into());
     }
-    match spawn_detached(&bin, &args, &rec.cwd) {
+    match spawn_detached(&bin, &args, &rec.cwd, None) {
         Ok(_) => ok_json(json!({ "ok": true, "pid": rec.pid })),
         Err(e) => bad(500, format!("failed to launch restart: {e}")),
     }
+}
+
+fn spawn_option_args(cli: &str, body: &Value) -> Result<Vec<String>, String> {
+    if body.get("args").is_some() {
+        return Err("Remote spawn does not accept args".into());
+    }
+    let mut argv = Vec::new();
+    for key in ["model", "advisor", "effort"] {
+        let Some(value) = body.get(key) else { continue };
+        let value = value
+            .as_str()
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 80
+                    && !s.starts_with('-')
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._:@/-".contains(&b))
+            })
+            .ok_or_else(|| format!("Invalid {key} for spawn"))?;
+        if key == "advisor" && cli != "claude" {
+            return Err("advisor requires claude".into());
+        }
+        if key == "effort"
+            && (!matches!(value, "low" | "medium" | "high" | "xhigh")
+                || !matches!(cli, "claude" | "agy"))
+        {
+            return Err("Invalid effort for this CLI".into());
+        }
+        argv.extend([format!("--{key}"), value.to_owned()]);
+    }
+    Ok(argv)
 }
 
 /// POST /api/spawn {cli, cwd?, prompt?, yes?, from?, branch?, create?, fork?} —
@@ -357,6 +687,9 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
     let Ok(b) = serde_json::from_str::<Value>(body) else {
         return bad(400, "invalid JSON body");
     };
+    if !b.is_object() {
+        return bad(400, "Expected a spawn object");
+    }
     let cli = b
         .get("cli")
         .and_then(|v| v.as_str())
@@ -365,6 +698,10 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
     if !SUPPORTED_CLIS.contains(&cli.as_str()) {
         return bad(400, format!("unsupported cli: {cli}"));
     }
+    let vendor_args = match spawn_option_args(&cli, &b) {
+        Ok(args) => args,
+        Err(e) => return bad(400, e),
+    };
     let prompt = b
         .get("prompt")
         .and_then(|v| v.as_str())
@@ -504,12 +841,10 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
             Err((code, msg)) => return bad(code, msg),
         }
     } else {
-        let requested = b.get("cwd").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let plain = if requested.is_empty() {
-            super::ws::spawn_workspace().to_string_lossy().into_owned()
-        } else {
-            requested.to_string()
-        };
+        let requested = b.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+        let plain = super::ws::resolve_spawn_cwd(requested)
+            .to_string_lossy()
+            .into_owned();
         // mkdir -p so a not-yet-created workspace folder doesn't ENOENT the spawn.
         if let Err(e) = std::fs::create_dir_all(&plain) {
             return bad(400, format!("cannot create cwd {plain}: {e}"));
@@ -522,18 +857,22 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
             "cannot locate the agent-yes executable to spawn an agent",
         );
     };
-    let mut args = vec![format!("--cli={cli}")];
+    let mut args = Vec::new();
     if b.get("yes").and_then(|v| v.as_bool()).unwrap_or(false) {
         args.push("--yes".into());
     }
+    args.push(cli.clone());
+    args.extend(vendor_args);
     if !prompt.is_empty() {
         // `--` so a prompt starting with a dash isn't parsed as a flag.
         args.push("--".into());
         args.push(prompt);
     }
-    match spawn_detached(&bin, &args, &cwd) {
+    let agent_id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+    match spawn_detached(&bin, &args, &cwd, Some(&agent_id)) {
         Ok(pid) => {
-            let mut res = json!({ "ok": true, "pid": pid, "cli": cli, "cwd": cwd });
+            let mut res =
+                json!({ "ok": true, "pid": pid, "agentId": agent_id, "cli": cli, "cwd": cwd });
             if let Some(p) = provisioned {
                 res["provisioned"] =
                     json!({ "action": p.action, "folder": p.folder.to_string_lossy() });
@@ -585,11 +924,40 @@ mod tests {
     }
 
     #[test]
+    fn spawn_options_produce_only_typed_vendor_arguments() {
+        let options = json!({"model":"vendor/model:v1", "advisor":"model@v2", "effort":"xhigh"});
+        assert_eq!(
+            spawn_option_args("claude", &options).unwrap(),
+            [
+                "--model",
+                "vendor/model:v1",
+                "--advisor",
+                "model@v2",
+                "--effort",
+                "xhigh"
+            ]
+        );
+        for body in [
+            json!({"cli":"codex","advisor":"v1"}),
+            json!({"cli":"codex","effort":"low"}),
+            json!({"effort":"urgent"}),
+            json!({"model":"--yes"}),
+            json!({"model":"a".repeat(81)}),
+            json!({"advisor":"a\nb"}),
+            json!({"model":null}),
+            json!({"args":["--yes"]}),
+        ] {
+            assert_eq!(spawn(&body.to_string()).status, 400);
+        }
+    }
+
+    #[test]
     fn spawn_config_lists_the_supported_clis() {
         let super::super::api::Body::Full(b) = spawn_config().body else {
             panic!("not full")
         };
         let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["spawnOptions"], json!(["model", "advisor", "effort"]));
         assert!(v["clis"].as_array().unwrap().iter().any(|c| c == "claude"));
     }
 }

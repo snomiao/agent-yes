@@ -59,3 +59,26 @@ export const isUnpromptedTerminalReply = (s: string): boolean =>
  */
 export const isRedundantViewerReply = (raw: boolean, s: string): boolean =>
   raw && isTerminalReply(s) && isUnpromptedTerminalReply(s);
+
+/**
+ * Is this PTY OUTPUT chunk nothing but terminal QUERIES — requests the agent's
+ * TUI makes of its terminal (cursor position incl. DECXCPR `ESC[?6n`, device
+ * status, device attributes, XTVERSION, the kitty keyboard query, DECRQM, OSC
+ * colour queries) — with nothing that draws?
+ *
+ * The runtime skips such chunks when appending to the raw log. They change
+ * nothing on screen, so the replay is identical, and the wrapper still answers
+ * them (ts/xterm-proxy.ts). Logging them broke the fleet's activity clock: the
+ * log's mtime is what serve's `last_active_at` / active-idle status and `ay ls`
+ * read, and an idle Claude Code polls `ESC[?6n` about five times a second, so
+ * every idle Claude read as "active, 0s ago".
+ *
+ * Strict by design, mirroring rs/src/vterm.rs `is_query_only`: look-alikes that
+ * SET state (`ESC[>4;2n` XTMODKEYS, `ESC[>1u` kitty push, `ESC[2 q` cursor
+ * style) don't match, and any text, SGR, cursor move or split sequence makes
+ * the chunk real output.
+ */
+export const isTerminalQueryOnly = (s: string): boolean =>
+  /^(?:\x1b\[(?:\??\d*n|[>=]?0?c|>0?q|\?u|\??\d+\$p)|\x1b\](?:1\d|4;\d+);\?(?:\x07|\x1b\\))+$/.test(
+    s,
+  );

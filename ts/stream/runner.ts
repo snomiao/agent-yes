@@ -46,13 +46,17 @@ export async function runStream(options: StreamRunOptions): Promise<number> {
   const args = [...options.cliArgs];
   if (!jsonInput && options.prompt) args.push(options.prompt);
   const adapter = new ClaudeAdapter();
+  const { AGENT_YES_AGENT_ID: injectedId, ...childEnv } = { ...process.env, ...options.env };
+  const agentId =
+    injectedId && /^[a-f0-9]{6,32}$/i.test(injectedId)
+      ? injectedId.toLowerCase()
+      : randomUUID().replaceAll("-", "").slice(0, 12);
   const child = adapter.spawn({
     cwd: options.cwd,
     args,
     binary: options.binary,
     env: stripClaudeSessionPin({
-      ...process.env,
-      ...options.env,
+      ...childEnv,
       AGENT_YES_PID: String(process.pid),
     }),
   });
@@ -186,7 +190,7 @@ export async function runStream(options: StreamRunOptions): Promise<number> {
       started_at: Date.now(),
       wrapper_pid: process.pid,
       parent_pid: Number(process.env.AGENT_YES_PID) || null,
-      agent_id: randomUUID().replaceAll("-", "").slice(0, 12),
+      agent_id: agentId,
     });
     registered = true;
     mirrorStatus();
