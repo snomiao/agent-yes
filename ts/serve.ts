@@ -54,6 +54,7 @@ import {
   type CommonOpts,
 } from "./subcommands.ts";
 import { answerAsk, listAsks } from "./askApi.ts";
+import { MASK, maskRemoteUrl } from "./remotes.ts";
 import { importProvisionModule } from "./ws.ts";
 import { permissionBadge } from "./agentPermissions.ts";
 import { TYPING_BADGE } from "./badges.ts";
@@ -1423,11 +1424,14 @@ export async function resolveLocalServeUrl(): Promise<string | null> {
  * What `ay share` needs to know about this host's daemon: the args it was
  * installed with (null = none installed), whether its HTTP API answers, and the token.
  * `port` is the loopback HTTP port (fixed --port, else the portless backend).
+ * Read-only: the token is "" when this host has none yet, and the HTTP probe
+ * is skipped then.
  */
 export async function inspectServeDaemon(): Promise<{
   args: string[] | null;
   port: number | null;
   httpUp: boolean; // answers /api/version on `port` (a webrtc-only daemon never does)
+  running: boolean; // the manager reports the daemon process online
   token: string;
   consoleUrl: string | null;
 }> {
@@ -1438,8 +1442,9 @@ export async function inspectServeDaemon(): Promise<{
   const port = args === null ? null : portless ? await portlessAppPort() : portFromArgs(args);
   const httpUp =
     Boolean(token) && args !== null && (await fetchDaemonVersion(port, token)) !== null;
-  const consoleUrl = portless ? await resolvedPortlessConsoleUrl(token) : null;
-  return { args, port, httpUp, token, consoleUrl };
+  const running = args !== null && (await readDaemonRunning(mgr!));
+  const consoleUrl = portless ? await resolvedPortlessConsoleUrl(token || undefined) : null;
+  return { args, port, httpUp, running, token, consoleUrl };
 }
 
 /**
@@ -1590,7 +1595,13 @@ async function readLegacyPm2Daemon(): Promise<{
   return d ? { bin, args: d.args, env: d.env, online: d.online } : null;
 }
 
-async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
+// `maskSecrets`: `ay share new` reached this install without --show, so the
+// receipt must not print the token or the room link (see ts/shareCmd.ts).
+async function cmdServeDaemon(
+  sub: string,
+  args: string[],
+  opts: ServeCmdOptions = {},
+): Promise<number> {
   // Uninstall first, before any manager resolution/bootstrap: it must sweep
   // EVERY present manager, not just the currently-preferred one. After a
   // manager switch (pm2 → oxmgr via the --trust fix) the old manager still
@@ -1820,8 +1831,11 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
       }
       if (shareLink) {
         process.stdout.write(
-          `\nshared over WebRTC — open this link (the token is eaten from the URL on open):\n` +
-            `  ${shareLink}\n` +
+          (opts.maskSecrets
+            ? `\nshared over WebRTC (secret masked — \`ay share ls --show\` prints the link):\n` +
+              `  ${maskRemoteUrl(shareLink)}\n`
+            : `\nshared over WebRTC — open this link (the token is eaten from the URL on open):\n` +
+              `  ${shareLink}\n`) +
             (shareLinkMinted
               ? `  (persistent room — same link across restarts; delete ~/.agent-yes/${roomFile} to rotate)\n`
               : ``),
@@ -1833,7 +1847,7 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
       } else
         process.stdout.write(
           `\nthe WebRTC share link carries a secret, so the daemon does NOT log it —\n` +
-            `read it with \`ay share status\`. The room persists in\n` +
+            `read it with \`ay share ls\`. The room persists in\n` +
             `~/.agent-yes/${roomFile}, so the link survives restarts.\n`,
         );
     };
@@ -2032,11 +2046,19 @@ async function cmdServeDaemon(sub: string, args: string[]): Promise<number> {
             ? `start-on-boot: enabled (pm2 startup registered with the system init)\n`
             : `start-on-boot: not registered — run \`pm2 startup\` (may need sudo) to enable\n`,
         );
-      process.stdout.write(`token: ${token}\n\n`);
+      // Reached via `ay share new` without --show: say where the token is
+      // instead of printing it (`ay share` then prints its URL, masked).
+      process.stdout.write(
+        opts.maskSecrets
+          ? `token: ${MASK} (masked — \`ay serve status\` prints it)\n\n`
+          : `token: ${token}\n\n`,
+      );
       if (httpish) {
         if (argsUsePortless(effArgs)) {
-          process.stdout.write(`  web console: ${localUrl}\n`);
-        } else if (port !== null) {
+          process.stdout.write(
+            `  web console: ${opts.maskSecrets && localUrl ? maskRemoteUrl(localUrl) : localUrl}\n`,
+          );
+        } else if (port !== null && !opts.maskSecrets) {
           process.stdout.write(`  ay ls   ${token}@<host>:${port}\n`);
           process.stdout.write(`  ay remote add <alias> http://${token}@<host>:${port}\n`);
         }
@@ -2299,7 +2321,12 @@ async function runAyrsServe(
   }
 }
 
-export async function cmdServe(rest: string[]): Promise<number> {
+export interface ServeCmdOptions {
+  /** Mask the token and share link in the install receipt (`ay share new` without --show). */
+  maskSecrets?: boolean;
+}
+
+export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Promise<number> {
   if (rest.includes("-h") || rest.includes("--help")) {
     process.stdout.write(
       `Usage: ay serve [options]\n\n` +
@@ -2476,7 +2503,7 @@ export async function cmdServe(rest: string[]): Promise<number> {
     return 0;
   }
   if (sub === "install" || sub === "uninstall" || sub === "logs") {
-    return cmdServeDaemon(sub, rest.slice(1));
+    return cmdServeDaemon(sub, rest.slice(1), opts);
   }
 
   const y = yargs(rest)

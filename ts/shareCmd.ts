@@ -5,15 +5,24 @@ import {
   DEFAULT_SHARE_PORT,
   DEFAULT_TS_PATH,
   SHARE_MODES,
+  type ShareFacts,
   type ShareMode,
+  type ShareOptions,
+  type TailscaleFacts,
+  buildShareReport,
+  daemonRoomSource,
+  displayServeArgs,
   dropFlagWithValue,
   findTailscaleRoute,
   flagValue,
-  hasFlag,
+  formatShareNew,
+  formatShareReport,
   httpShareUrl,
+  parseShareArgs,
   pickLanIp,
   planDaemonArgs,
   portlessInstallArgv,
+  shareNewJson,
   tailscaleDnsName,
   tailscaleServeArgv,
   tailscaleServeOffArgv,
@@ -21,12 +30,16 @@ import {
   tailscaleUserspaceNote,
 } from "./shareCore.ts";
 
-// `ay share [local|portless|lan|tailscale|webrtc]` — guided "make this machine reachable".
-// Picks HOW (a TTY picker when no mode is given), makes sure the serve daemon runs
-// with the args that mode needs (delegating to `ay serve install`), and prints ONE
-// URL that both opens the web console in a browser and is what another machine
-// passes to `ay connect`. The HTTP modes carry the host's serve token in the
-// fragment (#k=), the webrtc mode the room link — same secret for UI and CLI.
+// `ay share` — manage every way this machine is shared.
+//   ay share                 help + a one-screen status (read-only: no prompts, no minting)
+//   ay share ls [--json]     every share: daemon, HTTP, local/lan/portless/tailscale/webrtc
+//   ay share new <mode>      guided "make this machine reachable" (alias: `ay share <mode>`)
+// `new` makes sure the serve daemon runs with the args that mode needs
+// (delegating to `ay serve install`), and prints ONE URL that both opens the web
+// console in a browser and is what another machine passes to `ay connect`. The
+// HTTP modes carry the host's serve token in the fragment (#k=), the webrtc mode
+// the room link — same secret for UI and CLI. Every secret is masked in what we
+// print (links, daemon args, --json) unless the user passes --show.
 //
 // Every command we'd run on the user's behalf — our own daemon install and,
 // above all, third-party tools (tailscale, portless) — is printed verbatim and
@@ -86,8 +99,18 @@ const showCmd = (argv: string[]) => argv.map((a) => (/[\s'"$]/.test(a) ? `'${a}'
  * without a TTY and without --yes it's a no, and the caller prints the manual
  * steps. Returns whether the user approved.
  */
-async function confirmRun(why: string, cmds: string[][], yes: boolean): Promise<boolean> {
-  process.stderr.write(`\n${why}\n${cmds.map((c) => `  $ ${showCmd(c)}\n`).join("")}`);
+async function confirmRun(
+  why: string,
+  cmds: string[][],
+  yes: boolean,
+  show = false,
+): Promise<boolean> {
+  // The daemon's args can carry its room link (a member's holds the join
+  // secret): show the command with its secrets masked unless --show, on a
+  // terminal too — this goes to stderr, and a join secret outranks a view link.
+  process.stderr.write(
+    `\n${why}\n${cmds.map((c) => `  $ ${showCmd(displayServeArgs(c, show))}\n`).join("")}`,
+  );
   if (yes) {
     process.stderr.write(`(--yes: running it)\n`);
     return true;
@@ -152,12 +175,13 @@ async function probe(base: string, token: string): Promise<string | null> {
 }
 
 const HELP =
-  `Usage: ay share [local|portless|lan|tailscale|webrtc] [options]\n` +
-  `       ay share status\n\n` +
-  `Make this machine's agents reachable and print ONE share URL: open it in a\n` +
-  `browser for the web console, or pass it to \`ay connect\` on another machine.\n` +
-  `With no mode (in a terminal) it asks which way to share.\n\n` +
-  `Modes:\n` +
+  `Usage: ay share                       this help + how this machine is shared\n` +
+  `       ay share ls [--json] [--show]  every way this machine is shared\n` +
+  `       ay share new <mode> [options]  share this machine over <mode>\n\n` +
+  `Make this machine's agents reachable with ONE share URL: open it in a browser\n` +
+  `for the web console, or pass it to \`ay connect\` on another machine.\n` +
+  `\`ay share <mode>\` and \`ay share status\` still work (= new <mode>, = ls).\n\n` +
+  `Modes (ay share new <mode>; with no mode in a terminal it asks):\n` +
   `  local       http://127.0.0.1:<port> — this machine only\n` +
   `  portless    https://agent-yes.localhost — this machine, via portless (3rd-party)\n` +
   `  lan         http://<lan-ip>:<port> — anyone on your network (plain HTTP)\n` +
@@ -165,15 +189,21 @@ const HELP =
   `              via \`tailscale serve\` (3rd-party)\n` +
   `  webrtc      https://agent-yes.com/w/#… — anywhere, end-to-end encrypted\n` +
   `              through the agent-yes.com signaling server\n\n` +
-  `Every command ay would run for you (daemon install, tailscale, portless) is\n` +
+  `ls shows the daemon, its HTTP port, and each mode's state and URL; for webrtc\n` +
+  `also the room id and whether this machine owns the room or is a member.\n` +
+  `Bare \`ay share\` and \`ls\` only read: they never prompt, install or mint.\n\n` +
+  `Every command \`new\` would run for you (daemon install, tailscale, portless) is\n` +
   `shown first and needs a y at a [y/N] prompt.\n\n` +
   `Options:\n` +
   `  --port N      HTTP port (default: ${DEFAULT_SHARE_PORT}, or the daemon's)\n` +
   `  --path /ay    tailscale mount path (default: ${DEFAULT_TS_PATH})\n` +
   `  -y, --yes     approve the shown commands without prompting\n` +
-  `  --json        print {mode, url} as JSON\n\n` +
-  `The URL carries this host's serve token: whoever holds it can read and steer\n` +
-  `every agent here. Rotate: rm ~/.agent-yes/.serve-token && ay serve install\n`;
+  `  --json        ls: the report as JSON; new: {mode, url, masked}\n` +
+  `  --show        print links and tokens in full even when stdout is not a\n` +
+  `                terminal (pipes, logs, an agent's shell mask them as ***)\n\n` +
+  `A full URL carries this host's serve token or room secret: whoever holds it\n` +
+  `can read and steer every agent here. Rotate the token:\n` +
+  `  rm ~/.agent-yes/.serve-token && ay serve install\n`;
 
 // Which runtime hosts the room for a daemon registered with `args` — the Rust
 // daemon (ayrs) whenever the args delegate and the binary exists, else TS.
@@ -197,9 +227,14 @@ async function mintingShareRuntimeOf(args: string[] | null): Promise<"ts" | "rus
 // persisted room file of its runtime; null when nothing is minted yet. The
 // room file alone is wrong for a member: it still holds whatever room this
 // runtime minted earlier, which the daemon is not in.
+//
+// A member installed with `--webrtc --join` and no link reads its room from its
+// own AY_ROOM_URL / AY_ROOM env, which ay never sees: there is no link to
+// derive, and the room file (this machine's own minted room) would be wrong.
 export async function daemonShareLink(args: string[] | null): Promise<string | null> {
   const { readShareRoom, shareLinkFromRoomUrl } = await import("./share.ts");
   const { explicitWebrtcUrl } = await import("./webrtcLink.ts");
+  if (daemonRoomSource(args ?? []) === "env") return null;
   const room = explicitWebrtcUrl(args ?? []) ?? (await readShareRoom(await shareRuntimeOf(args)));
   if (!room) return null;
   try {
@@ -234,79 +269,87 @@ export async function foregroundAyrsShareLink(): Promise<string | null> {
   }
 }
 
-// ay share status — end-to-end health of each way this machine is shared.
-async function cmdShareStatus(mount: string): Promise<number> {
+// Everything `ay share ls` reports, read-only: never creates the serve token
+// or a room (inspectServeDaemon, daemonShareLink), never installs.
+async function gatherShareFacts(mount: string): Promise<ShareFacts> {
   const { inspectServeDaemon } = await import("./serve.ts");
   const [d, ts] = await Promise.all([inspectServeDaemon(), detectTailscale()]);
-  const line = (k: string, v: string) => process.stdout.write(`${k.padEnd(11)}${v}\n`);
-  if (d.args === null) {
-    line("daemon:", "not installed — run `ay share`");
-    return 1;
+  const webrtcLink =
+    d.args !== null ? await daemonShareLink(d.args) : await foregroundAyrsShareLink();
+  let tailscale: TailscaleFacts;
+  if (!ts) tailscale = { kind: Bun.which("tailscale") ? "not-running" : "not-installed" };
+  else {
+    const route = d.port
+      ? findTailscaleRoute(ts.serveStatus, ts.dns, mount, d.port)
+      : { status: "missing" as const };
+    // The end-to-end probe needs the token; without one there's nothing to check.
+    const health =
+      route.status === "ok" && d.token
+        ? await tailscaleHealth(`https://${ts.dns}${mount}`, d.token, ts, d.port!)
+        : null;
+    tailscale = { kind: "up", dns: ts.dns, route, health };
   }
-  line("daemon:", `ay serve ${d.args.join(" ") || "(defaults: portless)"}`);
-  const webrtc = hasFlag(d.args, "--webrtc") || hasFlag(d.args, "--share");
-  line(
-    "http:",
-    d.port ? (d.httpUp ? `up on 127.0.0.1:${d.port}` : `DOWN (127.0.0.1:${d.port})`) : "off",
-  );
-  if (d.consoleUrl) line("portless:", d.httpUp ? d.consoleUrl.replace(/#.*/, "") : "DOWN");
-  if (webrtc) {
-    // Print the link the RUNNING host serves — from the room file of the
-    // runtime that hosts it (Rust by default), read-only: status never mints.
-    const link = await daemonShareLink(d.args);
-    line("webrtc:", link ? `on — ${link}` : "on (room not minted yet — run `ay share webrtc`)");
-  } else line("webrtc:", "off");
-  if (!ts) {
-    line("tailscale:", Bun.which("tailscale") ? "not running" : "not installed");
-    return d.httpUp || webrtc ? 0 : 1;
-  }
-  const route = d.port
-    ? findTailscaleRoute(ts.serveStatus, ts.dns, mount, d.port)
-    : { status: "missing" as const };
-  if (route.status !== "ok") {
-    line(
-      "tailscale:",
-      route.status === "conflict" ? `${mount} → ${route.proxy} (not ay)` : `no ${mount} route`,
-    );
-    return d.httpUp || webrtc ? 0 : 1;
-  }
-  const base = `https://${ts.dns}${mount}`;
-  const health = await tailscaleHealth(base, d.token, ts, d.port!);
-  line("tailscale:", health.text);
-  return health.ok ? 0 : 1;
+  return {
+    daemon: d,
+    runtime: d.args === null ? "ts" : await shareRuntimeOf(d.args),
+    lanIp: pickLanIp(networkInterfaces()),
+    webrtcLink,
+    foregroundWebrtc: d.args === null && webrtcLink !== null,
+    tailscale,
+    mount,
+  };
+}
+
+// ay share ls (alias: status) — every way this machine is shared. Secrets are
+// printed on a terminal and masked when stdout is not one (pipes, agents'
+// shells, CI logs) unless --show. Exit 1 when nothing answers or a checked
+// route fails.
+async function cmdShareLs({ mount, json, reveal, show }: ShareOptions): Promise<number> {
+  const report = buildShareReport(await gatherShareFacts(mount), reveal, show);
+  process.stdout.write(json ? JSON.stringify(report, null, 2) + "\n" : formatShareReport(report));
+  return report.ok ? 0 : 1;
+}
+
+// Bare `ay share`: the help, then the status. Informational, so it exits 0.
+async function cmdShareOverview({ mount, reveal, show }: ShareOptions): Promise<number> {
+  const report = buildShareReport(await gatherShareFacts(mount), reveal, show);
+  process.stdout.write(HELP + `\nThis machine:\n` + formatShareReport(report));
+  return 0;
 }
 
 export async function cmdShare(rest: string[]): Promise<number> {
-  if (rest.includes("-h") || rest.includes("--help")) {
-    process.stdout.write(HELP);
-    return 0;
+  const { sub, opts } = parseShareArgs(rest, !!stdout.isTTY);
+  switch (sub.kind) {
+    case "help":
+      process.stdout.write(HELP);
+      return 0;
+    case "error":
+      process.stderr.write(`ay share: ${sub.message}\n  run 'ay share --help' for usage\n`);
+      return 1;
+    case "overview":
+      return cmdShareOverview(opts);
+    case "ls":
+      return cmdShareLs(opts);
+    case "new":
+      return cmdShareNew(sub.mode, opts);
   }
-  const json = rest.includes("--json");
-  const yes = rest.includes("-y") || rest.includes("--yes");
-  const portArg = flagValue(rest, "--port");
-  const mount = "/" + (flagValue(rest, "--path") ?? DEFAULT_TS_PATH).replace(/^\/+|\/+$/g, "");
-  const valueIdx = new Set(
-    ["--port", "--path"]
-      .map((f) => rest.indexOf(f))
-      .filter((i) => i >= 0)
-      .map((i) => i + 1),
-  );
-  const positional = rest.filter((a, i) => !a.startsWith("-") && !valueIdx.has(i));
+}
+
+// ay share new <mode> (alias: ay share <mode>) — set up one way to share and
+// print its URL (masked when stdout is not a terminal, unless --show). With no
+// mode, a TTY picker asks.
+async function cmdShareNew(
+  modeArg: ShareMode | undefined,
+  { json, yes, reveal, show, port: portArg, mount }: ShareOptions,
+): Promise<number> {
+  let mode = modeArg;
   const say = (s: string) => (json ? process.stderr : process.stdout).write(s);
-
-  if (positional[0] === "status") return cmdShareStatus(mount);
-  let mode = positional[0] as ShareMode | undefined;
-  if (mode && !SHARE_MODES.includes(mode)) {
-    process.stderr.write(`ay share: unknown mode '${mode}' — one of ${SHARE_MODES.join(", ")}\n`);
-    return 1;
-  }
-
   const { inspectServeDaemon, cmdServe } = await import("./serve.ts");
   const [daemon, ts] = await Promise.all([inspectServeDaemon(), detectTailscale()]);
   const lanIp = pickLanIp(networkInterfaces());
 
   if (!mode) {
-    const opts: { mode: ShareMode; desc: string; ok: boolean }[] = [
+    const choices: { mode: ShareMode; desc: string; ok: boolean }[] = [
       { mode: "local", desc: "http://127.0.0.1 — this machine only", ok: true },
       {
         mode: "portless",
@@ -327,16 +370,16 @@ export async function cmdShare(rest: string[]): Promise<number> {
     ];
     const def = ts ? 4 : 1;
     if (!(stdin.isTTY && stdout.isTTY)) {
-      process.stderr.write(`ay share: pick a mode — ${SHARE_MODES.join(" | ")}\n\n` + HELP);
+      process.stderr.write(`ay share new: pick a mode — ${SHARE_MODES.join(" | ")}\n\n` + HELP);
       return 1;
     }
     say(`How should this machine be shared?\n`);
-    opts.forEach((o, i) =>
+    choices.forEach((o, i) =>
       say(`  ${i + 1}) ${o.mode.padEnd(10)} ${o.desc}${o.ok ? "" : "  (unavailable)"}\n`),
     );
     const ans = await ask(`choose [${def}]: `);
     const n = ans ? Number(ans) : def;
-    const picked = opts[n - 1] ?? opts.find((o) => o.mode === ans);
+    const picked = choices[n - 1] ?? choices.find((o) => o.mode === ans);
     if (!picked || !picked.ok) {
       process.stderr.write(`ay share: '${ans}' is not an available choice\n`);
       return 1;
@@ -367,7 +410,7 @@ export async function cmdShare(rest: string[]): Promise<number> {
     if (
       !(await confirmRun("portless (third-party) isn't installed. To install it:", [argv], yes))
     ) {
-      process.stderr.write(`not installed — run it yourself, then \`ay share portless\`\n`);
+      process.stderr.write(`not installed — run it yourself, then \`ay share new portless\`\n`);
       return 1;
     }
     if ((await runInherit(argv)) !== 0 || !Bun.which("portless")) {
@@ -394,17 +437,22 @@ export async function cmdShare(rest: string[]): Promise<number> {
       daemon.args === null
         ? `no serve daemon yet — sharing needs one:`
         : changed
-          ? `the serve daemon runs \`ay serve ${daemon.args.join(" ") || "(defaults)"}\`; ${mode} needs:`
+          ? `the serve daemon runs \`ay serve ${displayServeArgs(daemon.args, show).join(" ") || "(defaults)"}\`; ${mode} needs:`
           : `the serve daemon isn't answering — restart it:`;
     const note =
       mode === "portless"
         ? `\n(the daemon then runs under third-party portless: \`portless agent-yes ay serve …\`)`
         : "";
-    if (!(await confirmRun(why + note, [["ay", "serve", "install", ...want]], yes))) {
-      process.stderr.write(`not changed — run the command above, then \`ay share ${mode}\`\n`);
+    if (!(await confirmRun(why + note, [["ay", "serve", "install", ...want]], yes, show))) {
+      const masked = displayServeArgs(want, show).some((a, i) => a !== want[i]);
+      process.stderr.write(
+        `not changed — run the command above, then \`ay share new ${mode}\`` +
+          (masked ? ` (its secrets are masked here; \`--show\` prints them)` : ``) +
+          `\n`,
+      );
       return 1;
     }
-    const code = await cmdServe(["install", ...want]);
+    const code = await cmdServe(["install", ...want], { maskSecrets: !reveal });
     if (code !== 0) return code;
     state = await inspectServeDaemon();
   }
@@ -452,7 +500,7 @@ export async function cmdShare(rest: string[]): Promise<number> {
         }
       } else {
         process.stderr.write(
-          `not changed — run the command(s) above yourself, then \`ay share status\`\n`,
+          `not changed — run the command(s) above yourself, then \`ay share ls\`\n`,
         );
       }
     }
@@ -461,21 +509,14 @@ export async function cmdShare(rest: string[]): Promise<number> {
     say(
       health.ok
         ? `\nhealth: ${health.text}\n`
-        : `\nhealth: not reachable yet (${health.text}) — check \`ay share status\`\n`,
+        : `\nhealth: not reachable yet (${health.text}) — check \`ay share ls\`\n`,
     );
   }
 
   if (json) {
-    process.stdout.write(JSON.stringify({ mode, url }) + "\n");
+    process.stdout.write(shareNewJson(mode, url, reveal));
     return 0;
   }
-  say(
-    `\nshare URL (web console + CLI, same token):\n  ${url}\n\n` +
-      `open it in a browser, or from another machine:\n  ay connect '${url}'\n` +
-      (mode === "lan"
-        ? `\nnote: plain HTTP — the token is visible to anyone sniffing this network.\n`
-        : ``) +
-      `anyone with this URL can read and steer every agent here.\n`,
-  );
+  say(formatShareNew(mode, url, reveal));
   return 0;
 }
