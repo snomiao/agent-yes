@@ -22,8 +22,13 @@ const shortAliases: Record<string, string> = { cy: "claude" };
 // Under Node (published install or CI), use the compiled dist/cli.js.
 // Detect Bun at runtime: the shebang prefers bun but Node may still invoke us
 // directly (e.g. `node dist/claude-yes.js` in CI), and Node cannot import .ts.
+// sh/JS polyglot shebang: `#!/usr/bin/env bun` fails with "env: bun: No such
+// file or directory" in shells whose PATH lacks ~/.bun/bin (non-interactive
+// agent shells). sh picks bun from PATH, then ~/.bun/bin/bun, then node; to JS
+// the second line is a no-op string expression followed by a comment.
 const wrapperContent = `\
-#!/usr/bin/env bun
+#!/bin/sh
+':' //; b="$(command -v bun || { [ -x "$HOME/.bun/bin/bun" ] && echo "$HOME/.bun/bin/bun"; } || command -v node)"; exec "$b" "$0" "$@"
 import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
