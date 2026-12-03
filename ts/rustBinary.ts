@@ -16,16 +16,11 @@ import {
 } from "fs";
 import { chmod, copyFile } from "fs/promises";
 import path from "path";
+import { RUST_PLATFORM_BINARIES } from "./nativeLs.ts";
 import { compareVersions, getInstalledPackage } from "./versionChecker.ts";
 
-// Platform/arch to binary name mapping
-const PLATFORM_MAP: Record<string, string> = {
-  "linux-x64": "agent-yes-linux-x64-musl", // Use musl for better compatibility
-  "linux-arm64": "agent-yes-linux-arm64-musl",
-  "darwin-x64": "agent-yes-darwin-x64",
-  "darwin-arm64": "agent-yes-darwin-arm64",
-  "win32-x64": "agent-yes-win32-x64",
-};
+// Platform/arch to binary name mapping (shared with the `ay ls` fast path).
+const PLATFORM_MAP: Record<string, string> = RUST_PLATFORM_BINARIES;
 
 /**
  * Get the binary name for the current platform

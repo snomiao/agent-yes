@@ -14,7 +14,9 @@ mod installer;
 mod live_output;
 mod log_files;
 mod logger;
+mod ls_native;
 mod messaging;
+mod needs_input;
 mod non_tty_renderer;
 mod pid_store;
 mod pty_spawner;
@@ -159,16 +161,21 @@ fn warn_cwd_passthrough() {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     // Delegate management subcommands (ls/send/restart/stop/serve/…) to the JS
     // launcher. This binary is only the agent runner; without this, a leading
     // subcommand word would be parsed by clap as prompt text and spawn an agent.
     // Must run before parse_args(). See cli::maybe_delegate_subcommand.
+    // Runs before the tokio runtime starts: `ay ls --json` is answered natively
+    // in there and is polled often enough that a runtime start-up would show.
     if let Some(code) = cli::maybe_delegate_subcommand() {
         std::process::exit(code);
     }
+    async_main()
+}
 
+#[tokio::main]
+async fn async_main() -> Result<()> {
     // `--cwd` reads like an agent-yes flag but isn't one — it is forwarded to the
     // target CLI, so the agent runs wherever `ay` was invoked. Point at `cd` before
     // that surprises anyone. Runs AFTER the subcommand delegation above, so the

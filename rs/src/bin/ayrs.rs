@@ -22,6 +22,8 @@ mod fifo;
 mod live_output;
 #[path = "../log_files.rs"]
 mod log_files;
+#[path = "../needs_input.rs"]
+mod needs_input;
 #[path = "../reaper.rs"]
 mod reaper;
 #[path = "../serve/mod.rs"]

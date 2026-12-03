@@ -28,7 +28,15 @@ import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-if (typeof Bun !== "undefined" && existsSync(join(root, ".git"))) {
+const dev = typeof Bun !== "undefined" && existsSync(join(root, ".git"));
+// \`ay ls --json\` is polled by scripts: let the Rust binary answer it before
+// the CLI bundle loads (ts/nativeLs.ts). null = not handled, continue below.
+if (process.argv[2] === "ls" || process.argv[2] === "list") {
+  const { runNativeLs } = await import(dev ? "../ts/nativeLs.ts" : "./native-ls.js");
+  const code = runNativeLs(process.argv.slice(2), root);
+  if (code !== null) process.exit(code);
+}
+if (dev) {
   await import("../ts/cli.ts");
 } else {
   await import("./cli.js");
