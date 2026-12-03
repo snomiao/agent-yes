@@ -126,7 +126,7 @@ jobs:
         if: steps.get_tag.outputs.tag != ''
         run: |
           echo "Watching rust-build.yml run ${{ steps.trigger_rust.outputs.run_id }}..."
-          gh run watch "${{ steps.trigger_rust.outputs.run_id }}" --exit-status
+          bash .github/scripts/wait-native-run.sh "${{ steps.trigger_rust.outputs.run_id }}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -180,6 +180,27 @@ jobs:
           registry-url: https://registry.npmjs.org
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rs
+      - name: Build Rust binary before tests
+        working-directory: rs
+        run: cargo build --release
+      - name: Verify exact-version native runner before tests
+        run: |
+          bun -e '
+            import { resolve } from "node:path";
+            import { findRustBinary } from "./ts/rustBinary.ts";
+            const expected = resolve("rs/target/release/agent-yes");
+            if (findRustBinary() !== expected) throw new Error("Tests require the local native runner");
+            const result = Bun.spawnSync([expected, "--version"]);
+            const version = new TextDecoder().decode(result.stdout).match(/\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/)[0];
+            const current = (await Bun.file("package.json").json()).version;
+            if (result.exitCode !== 0 || version !== current) throw new Error("Native runner version mismatch");
+          '
       # Validate the checked-in stable version first. Several version-contract
       # tests intentionally reject prerelease semver; the stamp below exists
       # only for the publish artifact and its matching native binaries.
@@ -240,7 +261,7 @@ jobs:
       - name: Wait for native binaries
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run watch "${{ steps.rust.outputs.run_id }}" --exit-status
+        run: bash .github/scripts/wait-native-run.sh "${{ steps.rust.outputs.run_id }}"
 
       - name: Verify prerelease assets
         env:
