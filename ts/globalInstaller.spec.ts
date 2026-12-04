@@ -10,7 +10,13 @@ import {
 import { tmpdir } from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { canUpdate, findGlobalInstall, installCommand, versionOf } from "./globalInstaller.ts";
+import {
+  canUpdate,
+  findGlobalInstall,
+  installCommand,
+  installLabel,
+  versionOf,
+} from "./globalInstaller.ts";
 
 // Real directories shaped like the installs measured with bun 1.4, npm 9 and
 // pnpm 10.34 / 11.7 (see the comment at the top of globalInstaller.ts).
@@ -42,6 +48,25 @@ function pkg(dir: string, name = "agent-yes", version = "1.0.0"): string {
 }
 
 const unix = process.platform === "win32" ? it.skip : it;
+
+/** pnpm 11's global install: the store, the global/v11 link to it, the shim. */
+function pnpm11Global(): string {
+  const root = pkg("pnpm/store/v11/links/@/agent-yes/1.0.0/0123abcd/node_modules/agent-yes");
+  mkdirSync(path.join(tmp, "pnpm/global/v11/12b53d-1a2b/node_modules"), { recursive: true });
+  symlinkSync(root, path.join(tmp, "pnpm/global/v11/12b53d-1a2b/node_modules/agent-yes"));
+  mkdirSync(path.join(tmp, "pnpm/bin"));
+  const target = path.join(
+    tmp,
+    "pnpm/global/v11/12b53d-1a2b/node_modules/agent-yes/dist/agent-yes.js",
+  );
+  writeFileSync(
+    path.join(tmp, "pnpm/bin/ay"),
+    '#!/bin/sh\nbasedir=$(dirname "$(echo "$0" | sed -e \'s,\\\\,/,g\')")\n' +
+      'exec bun  "$basedir/../global/v11/12b53d-1a2b/node_modules/agent-yes/dist/agent-yes.js" "$@"\n' +
+      `# cmd-shim-target=${target}\n`,
+  );
+  return root;
+}
 
 describe("findGlobalInstall", () => {
   it("bun: <BUN_INSTALL>/install/global/node_modules, with or without BUN_INSTALL set", () => {
@@ -110,14 +135,20 @@ describe("findGlobalInstall", () => {
     expect(findGlobalInstall(root, {}, "win32")?.manager).toBe("npm");
   });
 
-  it("pnpm 11: the package in PNPM_HOME's store", () => {
-    const root = pkg("pnpm/store/v11/links/@/agent-yes/1.0.0/0123abcd/node_modules/agent-yes");
+  unix("pnpm 11: the package in PNPM_HOME's store that a shim in PNPM_HOME/bin names", () => {
+    const root = pnpm11Global();
     expect(findGlobalInstall(root, { PNPM_HOME: path.join(tmp, "pnpm") }, "linux")).toEqual({
       manager: "pnpm",
       root,
     });
     // Without PNPM_HOME the store cannot be told from a project's: leave it.
     expect(findGlobalInstall(root, {}, "linux")).toBeNull();
+  });
+
+  it("pnpm 11: not a package of the same store that no shim names (pnpm dlx)", () => {
+    // `pnpm dlx` in pnpm 11 keeps its packages in the global store too.
+    const root = pkg("pnpm/store/v11/links/@/agent-yes/1.0.0/0123abcd/node_modules/agent-yes");
+    expect(findGlobalInstall(root, { PNPM_HOME: path.join(tmp, "pnpm") }, "linux")).toBeNull();
   });
 
   it("pnpm 10: global/<n>/.pnpm, recognisable without PNPM_HOME", () => {
@@ -136,6 +167,41 @@ describe("findGlobalInstall", () => {
     expect(findGlobalInstall(pkg("project/node_modules/agent-yes"), env, "linux")).toBeNull();
     expect(findGlobalInstall(pkg("agent-yes-checkout"), env, "linux")).toBeNull();
     expect(findGlobalInstall(null, env, "linux")).toBeNull();
+  });
+});
+
+describe("installLabel", () => {
+  it("names a global install by its package manager", () => {
+    expect(installLabel(pkg(".bun/install/global/node_modules/agent-yes"), {}, "linux")).toBe(
+      "bun",
+    );
+  });
+
+  unix("npm and pnpm global installs, whatever runs them", () => {
+    const npm = pkg("prefix/lib/node_modules/agent-yes");
+    mkdirSync(path.join(tmp, "prefix/bin"));
+    symlinkSync("../lib/node_modules/agent-yes/dist/agent-yes.js", path.join(tmp, "prefix/bin/ay"));
+    const env = { BUN_INSTALL: path.join(tmp, ".bun"), npm_config_user_agent: "bun/1.4.0" };
+    expect(installLabel(npm, env, "linux")).toBe("npm");
+    expect(
+      installLabel(pnpm11Global(), { ...env, PNPM_HOME: path.join(tmp, "pnpm") }, "linux"),
+    ).toBe("pnpm");
+  });
+
+  it("names the caches and the other layouts", () => {
+    const env = { BUN_INSTALL: path.join(tmp, ".bun") };
+    const label = (dir: string) => installLabel(pkg(dir), env, "linux");
+    expect(label("cache/_npx/b0f5ac753491b129/node_modules/agent-yes")).toBe("npx");
+    expect(label("tmp/bunx-0-agent-yes@1.0.0/node_modules/agent-yes")).toBe("bunx");
+    expect(
+      label(".cache/pnpm/dlx/abc/123/node_modules/.pnpm/agent-yes@1.0.0/node_modules/agent-yes"),
+    ).toBe("pnpm dlx");
+    expect(label("other/store/v11/links/@/agent-yes/1.0.0/0123/node_modules/agent-yes")).toBe(
+      "pnpm",
+    );
+    expect(label(".config/yarn/global/node_modules/agent-yes")).toBe("yarn");
+    expect(label("project/node_modules/agent-yes")).toBe("project");
+    expect(installLabel(null, env, "linux")).toBe("unknown");
   });
 });
 
