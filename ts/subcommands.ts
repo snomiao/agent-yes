@@ -1463,6 +1463,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       killAliasNote +
       `  ay status <keyword>                 agent status snapshot\n` +
       `  ay notify watch --unread            get notified when sub-agents finish/stuck/crash (writes to inbox)\n` +
+      `  ay my login|logout|auth              manage this machine's account token (ay my help)\n` +
       `  ay my webhooks <command>             manage account webhooks and durable agent routes\n` +
       `  ay whoami [--json]                  (inside an agent) your own registry identity + reply address\n` +
       `  ay result <keyword> [--wait]        pull an agent's structured result envelope\n` +

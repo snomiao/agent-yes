@@ -65,6 +65,11 @@ async function managementRequest(req: Request, env: WebhooksEnv, url: URL): Prom
   if (!(await validMutationOrigin(req, env, account)))
     return jsonResponse({ error: "invalid request origin" }, 403);
 
+  if (parts[0] === "account") {
+    if (parts.length !== 1) return jsonResponse({ error: "not found" }, 404);
+    return accountRequest(req, env.AUTH_DB, account.id);
+  }
+
   if (!parts.length) {
     if (req.method === "GET") return listEndpoints(env.AUTH_DB, account.id, url.origin, env);
     if (req.method === "POST") return createEndpoint(req, env, account.id, url.origin);
@@ -92,6 +97,16 @@ async function managementRequest(req: Request, env: WebhooksEnv, url: URL): Prom
 
 async function tokenRequest(req: Request, env: WebhooksEnv): Promise<Response> {
   if (!env.AUTH_DB) return unavailable();
+  if (req.method === "DELETE") {
+    const account = await accountFromRequest(req, env);
+    if (!account) return unauthorized(new URL(req.url).origin);
+    if (!(await validMutationOrigin(req, env, account)))
+      return jsonResponse({ error: "invalid request origin" }, 403);
+    await env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE user_id = ?")
+      .bind(account.id)
+      .all();
+    return new Response(null, { status: 204 });
+  }
   const account = await sessionAccount(req, env);
   if (!account) return unauthorized(new URL(req.url).origin);
   if (!(await validMutationOrigin(req, env, account)))
@@ -104,12 +119,6 @@ async function tokenRequest(req: Request, env: WebhooksEnv): Promise<Response> {
       account.id,
     );
     return jsonResponse({ configured: Boolean(row), ...row });
-  }
-  if (req.method === "DELETE") {
-    await env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE user_id = ?")
-      .bind(account.id)
-      .all();
-    return new Response(null, { status: 204 });
   }
   if (req.method !== "POST") return methodNotAllowed("GET, POST, DELETE");
   const token = `ayt_${randomToken()}`;
@@ -125,6 +134,16 @@ async function tokenRequest(req: Request, env: WebhooksEnv): Promise<Response> {
     .bind(`tok_${randomToken(18)}`, account.id, tokenHash, now)
     .all();
   return jsonResponse({ token, createdAt: now }, 201);
+}
+
+async function accountRequest(req: Request, db: D1Database, userId: string): Promise<Response> {
+  if (req.method !== "GET") return methodNotAllowed("GET");
+  const account = await dbFirst<{ id: string; name: string; email: string }>(
+    db,
+    "SELECT id, name, email FROM auth_user WHERE id = ?",
+    userId,
+  );
+  return account ? jsonResponse({ account }) : jsonResponse({ error: "unauthorized" }, 401);
 }
 
 async function listEndpoints(

@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { storeAccountToken } from "./myAccount.ts";
 import {
   cmdMy,
   streamOnce,
@@ -22,24 +26,28 @@ const endpoint: Endpoint = {
   updatedAt: 1,
 };
 
-const envKeys = ["AGENT_YES_TOKEN", "AGENT_YES_API_URL"] as const;
+const envKeys = ["AGENT_YES_HOME", "AGENT_YES_TOKEN", "AGENT_YES_API_URL"] as const;
 let savedEnv: Partial<Record<(typeof envKeys)[number], string>>;
+let testHome: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   savedEnv = Object.fromEntries(
     envKeys.flatMap((key) => (process.env[key] === undefined ? [] : [[key, process.env[key]!]])),
   );
+  testHome = await mkdtemp(path.join(tmpdir(), "ay-my-webhooks-"));
+  process.env.AGENT_YES_HOME = testHome;
   process.env.AGENT_YES_TOKEN = "ayt_synthetic_cli_token";
   process.env.AGENT_YES_API_URL = "https://example.test";
 });
 
-afterEach(() => {
+afterEach(async () => {
   for (const key of envKeys) {
     const value = savedEnv[key];
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
   vi.restoreAllMocks();
+  await rm(testHome, { recursive: true, force: true });
 });
 
 function deps(overrides: Partial<MyWebhooksDeps> = {}): MyWebhooksDeps {
@@ -74,8 +82,31 @@ describe("ay my webhooks", () => {
           }) as unknown as typeof fetch,
         }),
       ),
-    ).rejects.toThrow(/sign in required.*AGENT_YES_TOKEN/i);
+    ).rejects.toThrow(/sign in required.*ay my login/i);
     expect(fetched).toBe(false);
+  });
+
+  it("uses the securely stored account token when the environment override is absent", async () => {
+    delete process.env.AGENT_YES_TOKEN;
+    await storeAccountToken("ayt_synthetic_stored_webhook_token");
+    captureStdout();
+    let request: Request | undefined;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      request = new Request(input, init);
+      return Response.json({
+        endpoints: [],
+        usage: {
+          endpoints: 0,
+          eventsToday: 0,
+          limits: { maxEndpoints: 5, maxEventsPerDay: 1_000, retentionDays: 7 },
+        },
+        experimental: true,
+        billing: false,
+      });
+    }) as typeof fetch;
+
+    expect(await cmdMy(["webhooks"], deps({ fetch: fetchImpl }))).toBe(0);
+    expect(request?.headers.get("authorization")).toBe("Bearer ayt_synthetic_stored_webhook_token");
   });
 
   it("supports the singular alias and prints the exact custom HMAC format", async () => {

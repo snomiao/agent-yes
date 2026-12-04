@@ -223,7 +223,7 @@ document.getElementById("token-create").addEventListener("click", async (event) 
   revealSecret(
     "Copy the account token",
     result.token,
-    "Set it as AGENT_YES_TOKEN. It is shown once.",
+    "Pipe it to ay my login (preferred), or set AGENT_YES_TOKEN. It is shown once.",
   );
   await refreshTokenStatus();
 });

@@ -257,6 +257,24 @@ const pingPayload = (repo = "synthetic/repo", sender = "octo-synthetic") => ({
 });
 
 describe("account webhook backend", () => {
+  it("identifies a bearer-token account and revokes that token on logout", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "cli-auth");
+
+    const account = await apiRequest(f, token, "/account");
+    expect(account.status).toBe(200);
+    expect(await account.json()).toEqual({
+      account: {
+        id: "cli-auth",
+        name: "Synthetic cli-auth",
+        email: "cli-auth@example.test",
+      },
+    });
+
+    expect((await apiRequest(f, token, "/token", "DELETE")).status).toBe(204);
+    expect((await apiRequest(f, token, "/account")).status).toBe(401);
+  });
+
   it("degrades to a clear 503 when its secret or schema is missing", async () => {
     const f = await fixture();
     const token = await addAccount(f, "not-configured");
