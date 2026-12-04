@@ -1,0 +1,298 @@
+import { randomUUID } from "node:crypto";
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import yargs from "yargs";
+import { agentYesHome } from "./agentYesHome.ts";
+
+export type AccountTokenSource = "environment" | "file";
+
+export type ResolvedAccountToken = {
+  token: string;
+  source: AccountTokenSource;
+  path?: string;
+};
+
+export type AccountIdentity = {
+  id: string;
+  name: string;
+  email: string;
+};
+
+export interface MyAccountDeps {
+  fetch?: typeof fetch;
+  readStdin?: () => Promise<string>;
+}
+
+const API_DEFAULT = "https://agent-yes.com";
+const TOKEN_RE = /^ayt_[A-Za-z0-9_-]{8,500}$/u;
+
+class AccountApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+export function accountTokenPath(): string {
+  return path.join(agentYesHome(), "account-token");
+}
+
+function cleanToken(raw: string, label = "account token"): string {
+  const token = raw.trim();
+  if (!TOKEN_RE.test(token))
+    throw new Error(`${label} must start with ayt_ and contain no whitespace`);
+  return token;
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return Boolean(error && typeof error === "object" && "code" in error && error.code === code);
+}
+
+export async function readStoredAccountToken(): Promise<string | null> {
+  const file = accountTokenPath();
+  let raw: string;
+  try {
+    raw = await readFile(file, "utf8");
+  } catch (error) {
+    if (isErrno(error, "ENOENT")) return null;
+    throw error;
+  }
+  return cleanToken(raw, `stored account token in ${file}`);
+}
+
+export async function resolveAccountToken(): Promise<ResolvedAccountToken | null> {
+  const fromEnvironment = process.env.AGENT_YES_TOKEN?.trim();
+  if (fromEnvironment)
+    return {
+      token: cleanToken(fromEnvironment, "AGENT_YES_TOKEN"),
+      source: "environment",
+    };
+  const token = await readStoredAccountToken();
+  return token ? { token, source: "file", path: accountTokenPath() } : null;
+}
+
+export async function requireAccountToken(command: string): Promise<ResolvedAccountToken> {
+  const resolved = await resolveAccountToken();
+  if (resolved) return resolved;
+  throw new Error(
+    `${command}: sign in required. Run \`ay my login\` after creating a CLI token at ` +
+      "https://agent-yes.com/webhooks/. No anonymous account access is available.",
+  );
+}
+
+export async function storeAccountToken(raw: string): Promise<string> {
+  const token = cleanToken(raw);
+  const file = accountTokenPath();
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, token + "\n", { flag: "wx", mode: 0o600 });
+    await rename(temporary, file);
+    if (process.platform !== "win32") await chmod(file, 0o600);
+  } finally {
+    await unlink(temporary).catch((error) => {
+      if (!isErrno(error, "ENOENT")) throw error;
+    });
+  }
+  return file;
+}
+
+export async function removeStoredAccountToken(): Promise<boolean> {
+  try {
+    await unlink(accountTokenPath());
+    return true;
+  } catch (error) {
+    if (isErrno(error, "ENOENT")) return false;
+    throw error;
+  }
+}
+
+function origin(): string {
+  return (process.env.AGENT_YES_API_URL || API_DEFAULT).replace(/\/+$/u, "");
+}
+
+async function apiRequest<T>(
+  token: string,
+  pathSuffix: string,
+  init: RequestInit,
+  fetchImpl: typeof fetch,
+): Promise<T> {
+  const response = await fetchImpl(`${origin()}/api/webhooks${pathSuffix}`, {
+    ...init,
+    headers: { Authorization: `Bearer ${token}`, ...init.headers },
+  });
+  const body = response.status === 204 ? null : await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail =
+      body && typeof body === "object" && "error" in body
+        ? String((body as { error: unknown }).error)
+        : `request failed (${response.status})`;
+    throw new AccountApiError(detail, response.status);
+  }
+  return body as T;
+}
+
+async function identify(token: string, deps: MyAccountDeps): Promise<AccountIdentity> {
+  const body = await apiRequest<{ account: AccountIdentity }>(
+    token,
+    "/account",
+    { method: "GET" },
+    deps.fetch ?? fetch,
+  );
+  return body.account;
+}
+
+async function revoke(token: string, deps: MyAccountDeps): Promise<void> {
+  await apiRequest(token, "/token", { method: "DELETE" }, deps.fetch ?? fetch);
+}
+
+async function stdinText(): Promise<string> {
+  let body = "";
+  for await (const chunk of process.stdin) body += String(chunk);
+  return body;
+}
+
+function parser(rest: string[], usage: string) {
+  return yargs(rest)
+    .scriptName("ay my")
+    .usage(usage)
+    .strictOptions()
+    .help(false)
+    .version(false)
+    .exitProcess(false);
+}
+
+function wantsHelp(rest: string[]): boolean {
+  return rest.includes("--help") || rest.includes("-h") || rest[0] === "help";
+}
+
+function printHelp(): void {
+  process.stdout.write(
+    "Account commands:\n\n" +
+      "  ay my login [--token TOKEN]   validate and securely store a CLI token\n" +
+      "  ay my logout                  revoke the token and remove the stored copy\n" +
+      "  ay my auth [status]           show the account and effective token source\n" +
+      "  ay my auth token              print the effective token for scripts\n" +
+      "  ay my webhooks <command>      manage account webhooks and durable routes\n\n" +
+      "Create a token at https://agent-yes.com/webhooks/, then prefer:\n" +
+      "  printf '%s\\n' \"$TOKEN\" | ay my login\n\n" +
+      "AGENT_YES_TOKEN overrides the stored token.\n",
+  );
+}
+
+export async function cmdMyAccount(
+  command: "login" | "logout" | "auth",
+  rest: string[],
+  deps: MyAccountDeps = {},
+): Promise<number> {
+  if (command === "login") return login(rest, deps);
+  if (command === "logout") return logout(rest, deps);
+  return auth(rest, deps);
+}
+
+export function printMyHelp(): void {
+  printHelp();
+}
+
+async function login(rest: string[], deps: MyAccountDeps): Promise<number> {
+  if (wantsHelp(rest)) {
+    printHelp();
+    return 0;
+  }
+  const argv = await parser(rest, "Usage: ay my login [--token TOKEN]")
+    .option("token", { type: "string" })
+    .parseAsync();
+  if (argv._.length) throw new Error("ay my login: unexpected positional argument");
+  let raw = argv.token;
+  if (raw === undefined) {
+    if (!deps.readStdin && process.stdin.isTTY)
+      throw new Error(
+        "ay my login: pass --token TOKEN or pipe the token on stdin after creating it at " +
+          "https://agent-yes.com/webhooks/",
+      );
+    raw = await (deps.readStdin ?? stdinText)();
+  }
+  const token = cleanToken(raw);
+  const account = await identify(token, deps);
+  const file = await storeAccountToken(token);
+  process.stdout.write(
+    `Signed in as ${account.name} <${account.email}>.\nToken stored in ${file}.\n`,
+  );
+  if (process.env.AGENT_YES_TOKEN?.trim())
+    process.stdout.write(
+      "AGENT_YES_TOKEN is set and continues to override the stored token; unset it to use the file.\n",
+    );
+  return 0;
+}
+
+async function logout(rest: string[], deps: MyAccountDeps): Promise<number> {
+  if (wantsHelp(rest)) {
+    printHelp();
+    return 0;
+  }
+  const argv = await parser(rest, "Usage: ay my logout").parseAsync();
+  if (argv._.length) throw new Error("ay my logout: unexpected positional argument");
+  const resolved = await resolveAccountToken();
+  if (!resolved) {
+    await removeStoredAccountToken();
+    process.stdout.write("Already signed out.\n");
+    return 0;
+  }
+
+  let revokeError: unknown;
+  try {
+    await revoke(resolved.token, deps);
+  } catch (error) {
+    if (!(error instanceof AccountApiError) || error.status !== 401) revokeError = error;
+  }
+  await removeStoredAccountToken();
+  process.stdout.write("Account token removed from this machine.\n");
+  if (resolved.source === "environment")
+    process.stdout.write(
+      "AGENT_YES_TOKEN is still set; unset it in the parent shell (the server token is revoked).\n",
+    );
+  if (revokeError)
+    throw new Error(
+      `local token removed, but server revocation failed: ${revokeError instanceof Error ? revokeError.message : String(revokeError)}`,
+    );
+  return 0;
+}
+
+async function auth(rest: string[], deps: MyAccountDeps): Promise<number> {
+  if (wantsHelp(rest)) {
+    printHelp();
+    return 0;
+  }
+  const argv = await parser(rest, "Usage: ay my auth [status|token] [--json]")
+    .option("json", { type: "boolean", default: false })
+    .parseAsync();
+  const action = String(argv._[0] ?? "status");
+  if (argv._.length > 1 || (action !== "status" && action !== "token"))
+    throw new Error(`ay my auth: unknown command "${action}"`);
+  const resolved = await resolveAccountToken();
+  if (!resolved) {
+    process.stdout.write("Not signed in. Run `ay my login`.\n");
+    return 1;
+  }
+  if (action === "token") {
+    if (argv.json) throw new Error("ay my auth token: --json is not supported");
+    process.stdout.write(resolved.token + "\n");
+    return 0;
+  }
+  const account = await identify(resolved.token, deps);
+  const status = {
+    signedIn: true,
+    account,
+    tokenSource: resolved.source,
+    ...(resolved.path ? { tokenFile: resolved.path } : {}),
+  };
+  if (argv.json) process.stdout.write(JSON.stringify(status, null, 2) + "\n");
+  else
+    process.stdout.write(
+      `Signed in as ${account.name} <${account.email}> (${account.id}).\n` +
+        `Token source: ${resolved.source === "environment" ? "AGENT_YES_TOKEN" : resolved.path}.\n`,
+    );
+  return 0;
+}
