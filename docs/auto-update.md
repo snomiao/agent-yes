@@ -37,7 +37,7 @@ agent-yes start
   │
   └─ [after run] if newer version found:
         - print "Updating agent-yes x.y.z → x.y.z+1 …"
-        - run `npm install -g agent-yes@latest` (or bun/yarn/pnpm if detected)
+        - install it with the package manager that installed this copy (see below)
         - print "Updated. Next run will use x.y.z+1."
 ```
 
@@ -51,11 +51,31 @@ Stored at `~/.cache/agent-yes/update-check.json`:
 
 TTL: 1 hour (`3_600_000` ms). Cleared automatically when a new version is installed.
 
-### Package manager detection order
+### Which package manager installs the update
 
-1. `bun` — if `BUN_INSTALL` env or `bun` binary found → `bun add -g agent-yes`
-2. `pnpm` — if installed globally → `pnpm add -g agent-yes`
-3. `npm` — fallback → `npm install -g agent-yes`
+The one whose global install this copy is, decided by where the package sits
+(`ts/globalInstaller.ts`), never by what runs it: every command is
+`#!/usr/bin/env bun`, so bun runs an npm install too, and bun's installer
+exports `BUN_INSTALL` for anyone who has bun at all.
+
+| Package is in                                                                                                                       | Update runs                       |
+| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `<BUN_INSTALL>/install/global/node_modules/` (or `BUN_INSTALL_GLOBAL_DIR`)                                                          | `bun add -g <name>@<version>`     |
+| `<prefix>/lib/node_modules/`, with its command in `<prefix>/bin` (Windows: `<prefix>\node_modules\`, `<command>.cmd` in `<prefix>`) | `npm install -g <name>@<version>` |
+| `PNPM_HOME` (pnpm 11: its store; pnpm 10: `global/<n>/.pnpm/`)                                                                      | `pnpm add -g <name>@<version>`    |
+| anywhere else: npx/bunx cache, a project's `node_modules`, yarn                                                                     | nothing                           |
+
+`<name>` is the package installed (`agent-yes` or `claude-yes`, which ship the
+same commands); the latest version is always read from `agent-yes`.
+
+An install the user cannot write to (an npm prefix owned by root, run by
+someone else) is not attempted. Once per registry check, stderr says which
+command updates it.
+
+After the install, npm and bun have replaced the package in place, so the
+running command restarts on the new version. pnpm puts the new version beside
+the old one, so the run continues on the old version and the next one starts
+the new.
 
 ### Opt-out
 

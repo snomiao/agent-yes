@@ -30,6 +30,18 @@ vi.mock("fs", async (importOriginal) => {
     readlinkSync: actual.readlinkSync,
   };
 });
+// Where this copy is installed decides the package manager (globalInstaller.ts
+// has its own spec on real directory layouts). Here it is a global bun install
+// by default; tests below change it.
+vi.mock("./globalInstaller.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./globalInstaller.ts")>();
+  return {
+    ...actual,
+    findGlobalInstall: vi.fn(),
+    canUpdate: vi.fn(),
+    versionOf: vi.fn(),
+  };
+});
 vi.mock("child_process", () => ({
   execFileSync: vi.fn(() => {
     // Simulate successful re-exec by throwing an exit-like error
@@ -154,8 +166,15 @@ describe("versionChecker", () => {
   });
 
   describe("checkAndAutoUpdate", () => {
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.clearAllMocks();
+      const gi = await import("./globalInstaller.ts");
+      vi.mocked(gi.findGlobalInstall).mockReturnValue({
+        manager: "bun",
+        root: "/home/user/.bun/install/global/node_modules/agent-yes",
+      });
+      vi.mocked(gi.canUpdate).mockReturnValue(true);
+      vi.mocked(gi.versionOf).mockReturnValue(null);
       _setInstalledPackageForTesting(null);
       vi.stubGlobal("fetch", vi.fn());
       vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -299,17 +318,120 @@ describe("versionChecker", () => {
       await expect(checkAndAutoUpdate()).resolves.toBeUndefined();
     });
 
-    it("should use bun when BUN_INSTALL is set", async () => {
-      process.env.BUN_INSTALL = "/home/user/.bun";
+    /** The registry says 999.0.0, freshly fetched (the cache is empty). */
+    async function behindFresh() {
       const { readFile } = await import("fs/promises");
-      const { execaCommand } = await import("execa");
       vi.mocked(readFile).mockRejectedValueOnce(new Error("no cache"));
       vi.mocked(fetch).mockResolvedValue({
         ok: true,
         json: async () => ({ version: "999.0.0" }),
       } as Response);
+    }
+
+    it("installs with npm what npm installed, though bun runs it and BUN_INSTALL is set", async () => {
+      // The bug: every command is `#!/usr/bin/env bun` and bun's installer
+      // exports BUN_INSTALL, so an npm install's update went to `bun add -g`
+      // (a second copy under ~/.bun; the npm copy stayed old).
+      process.env.BUN_INSTALL = "/home/user/.bun";
+      const gi = await import("./globalInstaller.ts");
+      vi.mocked(gi.findGlobalInstall).mockReturnValue({
+        manager: "npm",
+        root: "/usr/local/lib/node_modules/agent-yes",
+      });
+      const { execaCommand } = await import("execa");
+      await behindFresh();
       await checkAndAutoUpdate();
-      expect(vi.mocked(execaCommand).mock.calls[0]?.[0]).toContain("bun");
+      expect(vi.mocked(execaCommand).mock.calls[0]?.[0]).toBe("npm install -g agent-yes@999.0.0");
+    });
+
+    it("installs with bun what bun installed, and with pnpm what pnpm installed", async () => {
+      const gi = await import("./globalInstaller.ts");
+      const { execaCommand } = await import("execa");
+      await behindFresh();
+      await checkAndAutoUpdate();
+      expect(vi.mocked(execaCommand).mock.calls[0]?.[0]).toBe("bun add -g agent-yes@999.0.0");
+
+      vi.mocked(execaCommand).mockClear();
+      vi.mocked(gi.findGlobalInstall).mockReturnValue({
+        manager: "pnpm",
+        root: "/home/user/.local/share/pnpm/store/v11/links/@/agent-yes/1.0.0/x/node_modules/agent-yes",
+      });
+      await behindFresh();
+      await checkAndAutoUpdate();
+      expect(vi.mocked(execaCommand).mock.calls[0]?.[0]).toBe("pnpm add -g agent-yes@999.0.0");
+    });
+
+    it("updates claude-yes as claude-yes, so it does not collide with its own commands", async () => {
+      _setInstalledPackageForTesting({ name: "claude-yes", version: "1.0.0" });
+      const gi = await import("./globalInstaller.ts");
+      vi.mocked(gi.findGlobalInstall).mockReturnValue({
+        manager: "npm",
+        root: "/usr/local/lib/node_modules/claude-yes",
+      });
+      const { execaCommand } = await import("execa");
+      await behindFresh();
+      await checkAndAutoUpdate();
+      expect(vi.mocked(execaCommand).mock.calls[0]?.[0]).toBe("npm install -g claude-yes@999.0.0");
+      // The latest version is still read from the canonical package.
+      expect(vi.mocked(fetch).mock.calls[0]?.[0]).toContain("/agent-yes/latest");
+    });
+
+    it("leaves alone a copy that is not a global install (npx/bunx cache, a project's dependency)", async () => {
+      const gi = await import("./globalInstaller.ts");
+      vi.mocked(gi.findGlobalInstall).mockReturnValue(null);
+      const { execaCommand } = await import("execa");
+      await behindFresh();
+      await checkAndAutoUpdate();
+      expect(execaCommand).not.toHaveBeenCalled();
+      expect(process.stderr.write).not.toHaveBeenCalled();
+    });
+
+    it("does not try an install the user cannot write to; says so once per registry check", async () => {
+      const gi = await import("./globalInstaller.ts");
+      vi.mocked(gi.findGlobalInstall).mockReturnValue({
+        manager: "npm",
+        root: "/usr/lib/node_modules/agent-yes",
+      });
+      vi.mocked(gi.canUpdate).mockReturnValue(false);
+      const { execaCommand } = await import("execa");
+      await behindFresh();
+      await checkAndAutoUpdate();
+      expect(execaCommand).not.toHaveBeenCalled();
+      expect(process.stderr.write).toHaveBeenCalledWith(
+        expect.stringContaining("npm install -g agent-yes@999.0.0"),
+      );
+
+      // From the cache, within the hour: nothing is said.
+      vi.mocked(process.stderr.write).mockClear();
+      const { readFile } = await import("fs/promises");
+      vi.mocked(readFile).mockResolvedValueOnce(
+        JSON.stringify({ checkedAt: Date.now(), latestVersion: "999.0.0" }) as any,
+      );
+      await checkAndAutoUpdate();
+      expect(execaCommand).not.toHaveBeenCalled();
+      expect(process.stderr.write).not.toHaveBeenCalled();
+    });
+
+    it("does not restart onto the old version when the install put the new one elsewhere (pnpm)", async () => {
+      const gi = await import("./globalInstaller.ts");
+      _setInstalledPackageForTesting({ name: "agent-yes", version: "1.0.0" });
+      vi.mocked(gi.versionOf).mockReturnValue("1.0.0");
+      const { execaCommand } = await import("execa");
+      const { execFileSync } = await import("child_process");
+      await behindFresh();
+      await checkAndAutoUpdate();
+      expect(execaCommand).toHaveBeenCalled();
+      expect(execFileSync).not.toHaveBeenCalled();
+      expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining("next start"));
+    });
+
+    it("restarts when the script it runs is the new version now (npm, bun)", async () => {
+      const gi = await import("./globalInstaller.ts");
+      vi.mocked(gi.versionOf).mockReturnValue("999.0.0");
+      const { execFileSync } = await import("child_process");
+      await behindFresh();
+      await checkAndAutoUpdate();
+      expect(execFileSync).toHaveBeenCalled();
     });
 
     it("should print error and not throw when install fails", async () => {
