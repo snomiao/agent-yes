@@ -1,4 +1,5 @@
 mod agent_permissions;
+mod build_info;
 mod cli;
 mod codex_sessions;
 mod config;
@@ -189,7 +190,7 @@ async fn main() -> Result<()> {
         "agent-yes v{} ({}) rust ({})",
         env!("CARGO_PKG_VERSION"),
         install_method,
-        cli::BUILD
+        build_info::BUILD
     );
 
     // The agent always runs where the wrapper runs. There is no flag that moves it

@@ -14,7 +14,7 @@ import { agentRuntime, getRustBinary } from "./rustBinary.ts";
 import { buildRustArgs } from "./buildRustArgs.ts";
 
 // What `--version` says runs: this TypeScript CLI, and what runs its agents
-// (the native binary's own `--version` says `rust (debug|release)`).
+// (the Rust binaries' own `--version`, `ayrs --version` for one, says `rust (debug|release)`).
 const runtimeNote = () => `ts; agents run in ${agentRuntime(process.argv.slice(2))}`;
 
 // Ultra-fast path: skip heavy init for --version/-v
