@@ -31,15 +31,7 @@ beforeEach(async () => {
 afterEach(async () => {
   if (savedHome === undefined) delete process.env.AGENT_YES_HOME;
   else process.env.AGENT_YES_HOME = savedHome;
-  // Windows can briefly report ENOTEMPTY while a just-released lock directory
-  // or atomically replaced JSONL file is still settling. This removes only the
-  // test fixture; production never deletes a route directory.
-  await rm(root, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 50,
-  });
+  await rm(root, { recursive: true, force: true });
 });
 
 async function open() {
@@ -179,6 +171,25 @@ describe("durable webhook route spool", () => {
     );
     expect(next.row.seq).toBe(2);
     expect(store.pending().map((row) => row.seq)).toEqual([2]);
+  });
+
+  it("releases compaction handles so a pruned route directory can be removed", async () => {
+    const store = await open();
+    await store.spool(
+      "wh_endpoint",
+      1,
+      { kind: "custom", action: "received", body: "remove after delivery" },
+      1,
+    );
+    const { batch } = await store.prepareDelivery("test-lane");
+    await writeWebhookRouteReceipt(store.receiptRef(batch!));
+    await store.commitReceipt(batch);
+    expect(await store.pruneDelivered(1, 3 * 86_400_000)).toBe(1);
+
+    // Keep `store` alive while removing its directory. JsonlStore owns no
+    // persistent handle, so this must work on Windows as well as POSIX.
+    await rm(store.dir, { recursive: true, force: true });
+    expect(store.events()).toEqual([]);
   });
 
   it("uses a stable route id independent of filter ordering", () => {
