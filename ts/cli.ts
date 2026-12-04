@@ -34,9 +34,9 @@ if (process.argv.slice(2).some((a) => a === "--worktree" || a.startsWith("--work
       }
       const { prepareManagedWorktree, takeWorktreeOption } = await import("./managedWorktree.ts");
       const launch = takeWorktreeOption(process.argv.slice(2), parsed.worktree);
-      const { SUPPORTED_CLIS } = await import("./SUPPORTED_CLIS.ts");
-      if (!SUPPORTED_CLIS.includes(parsed.cli as never))
-        throw new Error("--worktree requires a supported agent CLI");
+      // Do not import SUPPORTED_CLIS here: it eagerly loads cwd-specific config.
+      // Normal CLI validation runs after entering the requested worktree.
+      if (!parsed.cli) throw new Error("--worktree requires an agent CLI");
       const dir = await prepareManagedWorktree(process.cwd(), launch.name);
       process.chdir(dir);
       process.argv.splice(2, process.argv.length - 2, ...launch.args);
