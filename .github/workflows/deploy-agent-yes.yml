@@ -11,8 +11,8 @@ name: Deploy agent-yes.com (prod)
 # or push release back to a known-good commit (promote-release.yml only ever
 # fast-forwards, so a manual reset holds until main moves past it again).
 #
-# Requires repo secret CLOUDFLARE_API_TOKEN — a token with Workers Scripts:Edit
-# (+ Workers Routes:Edit for the custom domains) on the SNOLAB account.
+# Requires repo secret CLOUDFLARE_API_TOKEN — a token with Workers Scripts:Edit,
+# D1:Edit (+ Workers Routes:Edit for the custom domains) on the SNOLAB account.
 
 on:
   push:
@@ -66,12 +66,33 @@ jobs:
           echo "  $(git log -1 --format='%s')"
       # bun runs scripts/build-rgui.ts inside wrangler's build step.
       - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       # worker.ts imports `codehost/tunnel` (a root-package npm dep) — without
       # this install wrangler's bundler fails with "Could not resolve
       # 'codehost/tunnel'" (the failure mode that kept this workflow red and
       # forced manual deploys for weeks).
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Apply production D1 migrations
+        working-directory: lab/ui/cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4 d1 migrations apply agent-yes-accounts --remote
+      - name: Ensure the production webhook signing secret exists
+        working-directory: lab/ui/cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          secrets=$(npx --yes wrangler@4 secret list --format json)
+          if ! jq -e 'any(.[]; .name == "WEBHOOK_SECRET_KEY")' >/dev/null <<<"$secrets"; then
+            secret=$(openssl rand -base64 48 | tr -d '\n')
+            printf '%s' "$secret" | npx --yes wrangler@4 secret put WEBHOOK_SECRET_KEY
+            unset secret
+          fi
       - name: Deploy worker + synced UI to Cloudflare
         working-directory: lab/ui/cf
         env:

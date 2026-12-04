@@ -18,11 +18,12 @@
 // aid only — the real confidentiality/integrity guarantees are client-enforced.
 
 import { AUTH_PATH, authFetch, type AuthEnv } from "./auth";
+import { handleWebhookRoutes, type WebhooksEnv } from "./webhooks";
 
 import { signal } from "./device-signal";
 export { DeviceSignal } from "./device-signal";
 
-export interface Env extends AuthEnv {
+export interface Env extends AuthEnv, WebhooksEnv {
   DEVICE_SIGNAL: DurableObjectNamespace;
   ROOMS: DurableObjectNamespace;
   EXPOSURES: DurableObjectNamespace;
@@ -30,6 +31,7 @@ export interface Env extends AuthEnv {
 }
 
 export { Exposure } from "./exposure";
+export { WebhookHub } from "./webhook-hub";
 import {
   onClose,
   onFrame,
@@ -208,6 +210,9 @@ export default {
     if (url.pathname === AUTH_PATH || url.pathname.startsWith(`${AUTH_PATH}/`)) {
       return authFetch(req, env);
     }
+
+    const webhookResponse = await handleWebhookRoutes(req, env);
+    if (webhookResponse) return webhookResponse;
 
     if (url.pathname === "/health") return new Response("ok\n");
 

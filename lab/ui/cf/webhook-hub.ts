@@ -1,0 +1,321 @@
+import type { D1Database } from "@better-auth/core";
+import { activeEndpoint, dbFirst, dbRows } from "./webhook-db";
+import {
+  cleanFilter,
+  jsonResponse,
+  sha256,
+  streamEventVisible,
+  utcDay,
+  webhookQuotas,
+  type StreamFilter,
+  type WebhookConfigEnv,
+  type WebhookEvent,
+} from "./webhook-shared";
+
+export interface WebhookHubEnv extends WebhookConfigEnv {
+  AUTH_DB?: D1Database;
+}
+
+type SocketAttachment = {
+  endpointId: string;
+  authed: boolean;
+  at: number;
+  all?: boolean;
+  filter?: StreamFilter;
+};
+
+type StoredEvent = { seq: number; delivery: string; at: number; body: string };
+
+type AttachedSocket = {
+  deserializeAttachment(): unknown;
+};
+
+/** Keep unauthenticated handshakes from consuming the authenticated quota. */
+export function webhookSocketAdmission(
+  env: WebhookConfigEnv,
+  sockets: AttachedSocket[],
+): "authenticated" | "pending" | null {
+  let authenticated = 0;
+  let pending = 0;
+  for (const socket of sockets) {
+    const attachment = socket.deserializeAttachment() as Partial<SocketAttachment> | null;
+    if (attachment?.authed) authenticated++;
+    else pending++;
+  }
+  const quota = webhookQuotas(env);
+  if (authenticated >= quota.maxSocketsPerEndpoint) return "authenticated";
+  if (pending >= quota.maxPendingSocketsPerEndpoint) return "pending";
+  return null;
+}
+
+export type ReplayResult = {
+  events: Array<{ seq: number; event: WebhookEvent }>;
+  hello: { type: "hello"; last: number; first: number; more: boolean };
+};
+
+const text = (value: unknown, max = 200) => (typeof value === "string" ? value.slice(0, max) : "");
+
+export class WebhookHub {
+  constructor(
+    private state: DurableObjectState,
+    private env: WebhookHubEnv,
+  ) {
+    this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    this.state.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS events (
+         seq INTEGER PRIMARY KEY AUTOINCREMENT,
+         delivery TEXT NOT NULL UNIQUE,
+         at INTEGER NOT NULL,
+         body TEXT NOT NULL
+       )`,
+    );
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const endpointId = req.headers.get("x-agent-yes-webhook-id") ?? "";
+    if (url.pathname === "/_record" && req.method === "POST") {
+      return this.recordRequest(endpointId, req);
+    }
+    if (url.pathname === "/_events" && req.method === "GET") {
+      return this.eventsRequest(endpointId, url);
+    }
+    if (url.pathname === "/_close" && req.method === "POST") {
+      for (const socket of this.state.getWebSockets()) socket.close(1008, "endpoint deleted");
+      return new Response(null, { status: 204 });
+    }
+    if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("expected websocket", { status: 426 });
+    }
+    if (!endpointId || !this.env.AUTH_DB || !(await activeEndpoint(this.env.AUTH_DB, endpointId))) {
+      return new Response("not found", { status: 404 });
+    }
+    const admission = webhookSocketAdmission(this.env, this.state.getWebSockets());
+    if (admission)
+      return new Response(
+        admission === "authenticated"
+          ? "too many authenticated subscribers"
+          : "too many pending handshakes",
+        { status: 503 },
+      );
+    const pair = new WebSocketPair();
+    this.state.acceptWebSocket(pair[1]);
+    pair[1].serializeAttachment({ endpointId, authed: false, at: Date.now() });
+    await this.state.storage.setAlarm(Date.now() + 5_000);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  async webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer): Promise<void> {
+    const attachment = socket.deserializeAttachment() as SocketAttachment;
+    if (attachment.authed) return;
+    let hello: Record<string, unknown> = {};
+    try {
+      hello = JSON.parse(String(raw)) ?? {};
+    } catch {
+      socket.close(4001, "unauthorized");
+      return;
+    }
+    const token = text(hello.auth, 500);
+    if (
+      !token ||
+      !this.env.AUTH_DB ||
+      !(await this.tokenOwnsEndpoint(token, attachment.endpointId))
+    ) {
+      socket.close(4001, "unauthorized");
+      return;
+    }
+    // Several handshakes can be admitted while they are still pending. Check
+    // the authenticated quota again at the transition so those sockets cannot
+    // all authenticate concurrently and oversubscribe the endpoint.
+    if (webhookSocketAdmission(this.env, this.state.getWebSockets()) === "authenticated") {
+      socket.close(1013, "too many authenticated subscribers");
+      return;
+    }
+    const all = hello.all === true;
+    const filter = cleanFilter(hello);
+    const authed: SocketAttachment = { ...attachment, authed: true, all, filter };
+    socket.serializeAttachment(authed);
+    const since =
+      typeof hello.since === "number" && Number.isSafeInteger(hello.since) && hello.since >= 0
+        ? hello.since
+        : 0;
+    const replay = this.replay(since, all, filter);
+    for (const row of replay.events) socket.send(eventFrame(row.seq, row.event));
+    socket.send(JSON.stringify(replay.hello));
+  }
+
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    for (const socket of this.state.getWebSockets()) {
+      const attachment = socket.deserializeAttachment() as SocketAttachment;
+      if (!attachment.authed && now - attachment.at >= 5_000) socket.close(4001, "auth timeout");
+    }
+  }
+
+  /** Replay visible rows after `since`; used by the WebSocket path and protocol tests. */
+  replay(
+    since: number,
+    all: boolean,
+    filter: StreamFilter = {},
+    limit = webhookQuotas(this.env).replayLimit,
+  ): ReplayResult {
+    const events: ReplayResult["events"] = [];
+    let more = false;
+    for (const row of this.state.storage.sql.exec<StoredEvent>(
+      "SELECT seq, delivery, at, body FROM events WHERE seq > ? ORDER BY seq",
+      since,
+    )) {
+      const event = JSON.parse(row.body) as WebhookEvent;
+      if (!streamEventVisible(all, filter, event)) continue;
+      if (events.length === limit) {
+        more = true;
+        break;
+      }
+      events.push({ seq: row.seq, event });
+    }
+    return {
+      events,
+      hello: { type: "hello", last: this.last(), first: this.first(), more },
+    };
+  }
+
+  last(): number {
+    return this.state.storage.sql
+      .exec<{ seq: number }>("SELECT COALESCE(MAX(seq), 0) AS seq FROM events")
+      .one().seq;
+  }
+
+  first(): number {
+    return this.state.storage.sql
+      .exec<{ seq: number }>("SELECT COALESCE(MIN(seq), 0) AS seq FROM events")
+      .one().seq;
+  }
+
+  private async tokenOwnsEndpoint(token: string, endpointId: string): Promise<boolean> {
+    const hash = await sha256(token);
+    const row = await dbFirst<{ user_id: string }>(
+      this.env.AUTH_DB!,
+      `SELECT t.user_id
+         FROM webhook_api_token t
+         JOIN webhook_endpoint e ON e.user_id = t.user_id
+        WHERE t.token_hash = ? AND e.id = ? AND e.deleted_at IS NULL`,
+      hash,
+      endpointId,
+    );
+    if (!row) return false;
+    void this.env
+      .AUTH_DB!.prepare("UPDATE webhook_api_token SET last_used_at = ? WHERE token_hash = ?")
+      .bind(Date.now(), hash)
+      .all();
+    return true;
+  }
+
+  private async recordRequest(endpointId: string, req: Request): Promise<Response> {
+    if (!this.env.AUTH_DB || !endpointId) return jsonResponse({ error: "not found" }, 404);
+    const endpoint = await activeEndpoint(this.env.AUTH_DB, endpointId);
+    if (!endpoint) return jsonResponse({ error: "not found" }, 404);
+    let input: { delivery?: unknown; event?: unknown };
+    try {
+      input = await req.json();
+    } catch {
+      return jsonResponse({ error: "invalid record" }, 400);
+    }
+    const delivery = text(input.delivery, 300);
+    const event = input.event as WebhookEvent | undefined;
+    if (!delivery || !event || typeof event !== "object")
+      return jsonResponse({ error: "invalid record" }, 400);
+
+    const duplicate = this.state.storage.sql
+      .exec<{ seq: number }>("SELECT seq FROM events WHERE delivery = ?", delivery)
+      .toArray()[0];
+    if (duplicate) return jsonResponse({ duplicate: true, seq: duplicate.seq }, 202);
+
+    const quota = webhookQuotas(this.env);
+    const day = utcDay();
+    const usage = await dbRows<{ events: number }>(
+      this.env.AUTH_DB,
+      `INSERT INTO webhook_daily_usage (user_id, day, events)
+       VALUES (?, ?, 1)
+       ON CONFLICT(user_id, day) DO UPDATE SET events = events + 1
+       WHERE events < ?
+       RETURNING events`,
+      endpoint.user_id,
+      day,
+      quota.maxEventsPerDay,
+    );
+    if (!usage.length)
+      return jsonResponse(
+        { error: "daily event quota exceeded", limit: quota.maxEventsPerDay },
+        429,
+        { "Retry-After": secondsUntilTomorrow() },
+      );
+
+    const now = Date.now();
+    this.state.storage.sql.exec(
+      "DELETE FROM events WHERE at < ?",
+      now - quota.retentionDays * 86_400_000,
+    );
+    const inserted = this.state.storage.sql
+      .exec<{ seq: number }>(
+        "INSERT INTO events (delivery, at, body) VALUES (?, ?, ?) RETURNING seq",
+        delivery,
+        now,
+        JSON.stringify(event),
+      )
+      .one();
+    await this.env.AUTH_DB.prepare(
+      `INSERT INTO webhook_endpoint_daily_usage (endpoint_id, day, events)
+       VALUES (?, ?, 1)
+       ON CONFLICT(endpoint_id, day) DO UPDATE SET events = events + 1`,
+    )
+      .bind(endpointId, day)
+      .all();
+
+    for (const socket of this.state.getWebSockets()) {
+      const attachment = socket.deserializeAttachment() as SocketAttachment;
+      if (
+        attachment.authed &&
+        streamEventVisible(attachment.all === true, attachment.filter ?? {}, event)
+      ) {
+        try {
+          socket.send(eventFrame(inserted.seq, event));
+        } catch {
+          // A closing socket is removed by the runtime.
+        }
+      }
+    }
+    return jsonResponse({ stored: true, seq: inserted.seq }, 202);
+  }
+
+  private eventsRequest(endpointId: string, url: URL): Response {
+    if (!endpointId) return jsonResponse({ error: "not found" }, 404);
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 50));
+    const since = Math.max(0, Number(url.searchParams.get("since")) || 0);
+    const rows = this.state.storage.sql
+      .exec<StoredEvent>(
+        `SELECT seq, delivery, at, body FROM events
+          WHERE seq > ? ORDER BY seq DESC LIMIT ?`,
+        since,
+        limit,
+      )
+      .toArray()
+      .reverse()
+      .map((row) => ({
+        seq: row.seq,
+        delivery: row.delivery,
+        receivedAt: row.at,
+        event: JSON.parse(row.body),
+      }));
+    return jsonResponse({ events: rows, last: this.last(), first: this.first() });
+  }
+}
+
+function eventFrame(seq: number, event: WebhookEvent): string {
+  return `{"type":"event","seq":${seq},"event":${JSON.stringify(event)}}`;
+}
+
+function secondsUntilTomorrow(): string {
+  const now = new Date();
+  const tomorrow = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  return String(Math.max(1, Math.ceil((tomorrow - now.getTime()) / 1_000)));
+}
