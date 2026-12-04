@@ -3822,6 +3822,93 @@ describe("subcommands.launchFlagsFromArgv", () => {
   });
 });
 
+describe("subcommands.withoutResumeFlags", () => {
+  it("drops --continue and --resume with its value, keeps everything else", async () => {
+    const { withoutResumeFlags } = await loadModule();
+    expect(
+      withoutResumeFlags(
+        ["--model", "m", "--continue", "--resume", "old-id", "--resume=other", "-y"],
+        ["--continue"],
+      ),
+    ).toEqual(["--model", "m", "-y"]);
+  });
+  it("drops a short resume flag only when this CLI uses it", async () => {
+    const { withoutResumeFlags } = await loadModule();
+    // `-c key=value` is a config override for some CLIs: keep it by default.
+    expect(withoutResumeFlags(["-c", "model=x"], ["--continue"])).toEqual(["-c", "model=x"]);
+    expect(withoutResumeFlags(["-c", "--model", "m"], ["-c"], ["-c"])).toEqual(["--model", "m"]);
+  });
+});
+
+describe("subcommands.buildRestartArgv", () => {
+  it("restores the model flag and drops the prompt", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "alpha",
+        ["/x/agent-yes", "--cli=alpha", "--model", "m-low", "--", "do the thing"],
+        "do the thing",
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--cli=alpha", "--model", "m-low", "--continue"]);
+  });
+  it("does not repeat --continue for an agent that was itself restarted", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "alpha",
+        ["/x/agent-yes", "--cli=alpha", "--model", "m", "--continue"],
+        undefined,
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--cli=alpha", "--model", "m", "--continue"]);
+  });
+  it("keeps args after -- and replaces an old printed resume id", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "alpha",
+        ["/x/agent-yes", "--cli=alpha", "--", "--settings", "{}", "--resume", "old"],
+        undefined,
+        ["--resume", "new"],
+      ),
+    ).toEqual(["--cli=alpha", "--resume", "new", "--", "--settings", "{}"]);
+  });
+  it("falls back to the bare resume when the live argv is unreadable", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(buildRestartArgv("alpha", null, "p", ["--continue"])).toEqual([
+      "--cli=alpha",
+      "--continue",
+    ]);
+  });
+});
+
+describe("subcommands.restartEnv", () => {
+  it("relaunches with the agent's own environment, not the caller's", async () => {
+    const { restartEnv } = await loadModule();
+    const env = restartEnv(
+      { PATH: "/shim:/usr/bin", MODEL_BASE_URL: "http://127.0.0.1:1111" },
+      { PATH: "/usr/bin", CALLER_SESSION_ID: "s-1" },
+      "id-1",
+    );
+    expect(env).toEqual({
+      PATH: "/shim:/usr/bin",
+      MODEL_BASE_URL: "http://127.0.0.1:1111",
+      AGENT_YES_AGENT_ID: "id-1",
+    });
+  });
+  it("falls back to the caller's environment when the agent's is unreadable", async () => {
+    const { restartEnv } = await loadModule();
+    expect(restartEnv(null, { PATH: "/usr/bin" }, undefined)).toEqual({ PATH: "/usr/bin" });
+  });
+  it("parses a NUL-separated environ blob", async () => {
+    const { parseEnviron } = await loadModule();
+    expect(parseEnviron("A=1\0B=x=y\0\0NOEQ\0")).toEqual({ A: "1", B: "x=y" });
+  });
+});
+
 describe("subcommands.resolveResumeArgs", () => {
   it("replays the original prompt when --fresh", async () => {
     const { resolveResumeArgs } = await loadModule();
