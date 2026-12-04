@@ -272,9 +272,23 @@ pub struct CliArgs {
     pub swarm_bootstrap: Vec<String>,
 }
 
+/// The build profile, `debug` or `release`, so a debug build is never taken for
+/// a release one.
+#[cfg(debug_assertions)]
+pub const BUILD: &str = "debug";
+#[cfg(not(debug_assertions))]
+pub const BUILD: &str = "release";
+
+/// `--version` prints `agent-yes <version> rust (<build>)`. The TypeScript
+/// `ay --version` says `ts` instead, and what runs the agents it starts.
+#[cfg(debug_assertions)]
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " rust (debug)");
+#[cfg(not(debug_assertions))]
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " rust (release)");
+
 #[derive(Parser, Debug)]
 #[command(name = "agent-yes")]
-#[command(version = env!("CARGO_PKG_VERSION"))]
+#[command(version = VERSION)]
 #[command(about = "Automated interaction wrapper for AI coding assistants")]
 struct Args {
     /// CLI tool to use (claude, codex, copilot, cursor, grok, qwen, auggie)

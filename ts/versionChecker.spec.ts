@@ -529,6 +529,12 @@ describe("versionChecker", () => {
       expect(str).toContain("agent-yes v");
       expect(str).toMatch(/agent-yes v\d+\.\d+\.\d+ \(.+\)/);
     });
+
+    it("ends with what runs, when given", () => {
+      expect(versionString("ts; agents run in rust (release)")).toMatch(
+        /^agent-yes v\d+\.\d+\.\d+ \(.+\) ts; agents run in rust \(release\)$/,
+      );
+    });
   });
 
   // Regression test for https://github.com/snomiao/agent-yes/issues/39:
