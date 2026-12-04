@@ -744,6 +744,7 @@ const MANAGER_SUBCOMMANDS = new Set([
   // manage this host
   "fleet",
   "setup",
+  "worktree",
   "ws",
   "schedules",
   "sched",
@@ -1209,6 +1210,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         const { cmdTray } = await import("./trayApp.ts");
         return cmdTray(rest);
       }
+      case "worktree":
+        return (await import("./managedWorktree.ts")).cmdWorktree(rest);
       case "setup": {
         const { cmdSetup } = await import("./setup.ts");
         return cmdSetup(rest);
@@ -1383,7 +1386,9 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
   // `setup` is manager-only — hide it when invoked through a cli-bound alias
   // (cy/claude-yes/…), where `cy setup` runs the agent instead of managing the host.
   const setupLine = managerCommands
-    ? `  ay setup                            guided setup: pick a workspace, share to agent-yes.com\n`
+    ? `  ay --worktree=<name> <cli> -- <prompt>  launch in an isolated git worktree\n` +
+      `  ay worktree rm <name>               remove a clean, merged, idle worktree\n` +
+      `  ay setup                            guided setup: pick a workspace, share to agent-yes.com\n`
     : ``;
   // `ws` is manager-only for the same reason as `setup`.
   const wsLines = managerCommands

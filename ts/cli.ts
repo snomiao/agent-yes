@@ -22,6 +22,31 @@ import { buildRustArgs } from "./buildRustArgs.ts";
   }
 }
 
+// Enter the worktree before config/subcommand modules inspect the cwd. The
+// shared parser owns option boundaries: flags after a CLI name or `--` stay
+// with that CLI/prompt. The option is stripped before any Rust dispatch.
+if (process.argv.slice(2).some((a) => a === "--worktree" || a.startsWith("--worktree="))) {
+  try {
+    const parsed = parseCliArgs(process.argv);
+    if (parsed.worktree !== undefined) {
+      if (parsed.appendPrompt || parsed.tray || parsed.install || process.argv.includes("--help")) {
+        throw new Error("--worktree is only supported for agent launches");
+      }
+      const { prepareManagedWorktree, takeWorktreeOption } = await import("./managedWorktree.ts");
+      const launch = takeWorktreeOption(process.argv.slice(2), parsed.worktree);
+      const { SUPPORTED_CLIS } = await import("./SUPPORTED_CLIS.ts");
+      if (!SUPPORTED_CLIS.includes(parsed.cli as never))
+        throw new Error("--worktree requires a supported agent CLI");
+      const dir = await prepareManagedWorktree(process.cwd(), launch.name);
+      process.chdir(dir);
+      process.argv.splice(2, process.argv.length - 2, ...launch.args);
+    }
+  } catch (e) {
+    console.error(`ay --worktree: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+}
+
 // Subcommand fast path: `cy ls / read / cat / tail / head / send` bypass the
 // agent-spawn machinery (and the --rust dispatch) and operate on the global
 // pid index instead. Must run before checkAndAutoUpdate / yargs / Rust spawn.
