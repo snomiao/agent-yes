@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile, rename, writeFile } from "fs/promises";
+import { appendFile, mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
 import { existsSync } from "fs";
 import { fsyncSync, openSync, closeSync } from "fs";
 import path from "path";
@@ -177,15 +177,24 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
         // Write to temp file
         await writeFile(this.tempPath, content);
         // fsync temp file
-        const fd = openSync(this.tempPath, "r");
-        fsyncSync(fd);
-        closeSync(fd);
+        // Windows requires a writable handle for FlushFileBuffers. More
+        // importantly, close in finally: Node can throw from fsyncSync there,
+        // and leaking this descriptor pins the route directory forever.
+        const fd = openSync(this.tempPath, "r+");
+        try {
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
         // Atomic rename
         await rename(this.tempPath, this.filePath);
       });
     } catch {
       // Fallback: direct overwrite (e.g. rename fails on Windows, or lock unavailable)
       await writeFile(this.filePath, content);
+      await unlink(this.tempPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
     }
   }
 
