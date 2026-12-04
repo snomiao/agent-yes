@@ -31,6 +31,28 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Diagnose Cloudflare token scope
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 0beef4cd2d2da6befa47d8d149d6e157
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify=$(curl --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/user/tokens/verify")
+          jq -c '{token_id: .result.id, token_status: .result.status, success: .success}' <<<"$verify"
+
+          d1_body=$(mktemp)
+          trap 'rm -f "$d1_body"' EXIT
+          d1_status=$(curl --silent --show-error \
+            --output "$d1_body" \
+            --write-out "%{http_code}" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database?per_page=1")
+          d1_error_codes=$(jq -c '[.errors[]?.code]' "$d1_body")
+          printf 'd1_http_status=%s d1_error_codes=%s\n' "$d1_status" "$d1_error_codes"
+
       - name: Resolve isolated staging resources
         id: staging
         working-directory: lab/ui/cf
