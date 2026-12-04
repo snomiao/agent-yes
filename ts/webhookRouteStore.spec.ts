@@ -31,7 +31,15 @@ beforeEach(async () => {
 afterEach(async () => {
   if (savedHome === undefined) delete process.env.AGENT_YES_HOME;
   else process.env.AGENT_YES_HOME = savedHome;
-  await rm(root, { recursive: true, force: true });
+  // Windows can briefly report ENOTEMPTY while a just-released lock directory
+  // or atomically replaced JSONL file is still settling. This removes only the
+  // test fixture; production never deletes a route directory.
+  await rm(root, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 50,
+  });
 });
 
 async function open() {
