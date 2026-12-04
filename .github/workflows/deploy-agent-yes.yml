@@ -84,15 +84,7 @@ jobs:
         working-directory: lab/ui/cf
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          secrets=$(npx --yes wrangler@4 secret list --format json)
-          if ! jq -e 'any(.[]; .name == "WEBHOOK_SECRET_KEY")' >/dev/null <<<"$secrets"; then
-            secret=$(openssl rand -base64 48 | tr -d '\n')
-            printf '%s' "$secret" | npx --yes wrangler@4 secret put WEBHOOK_SECRET_KEY
-            unset secret
-          fi
+        run: bash ./ensure-webhook-secret.sh
       - name: Deploy worker + synced UI to Cloudflare
         working-directory: lab/ui/cf
         env:
