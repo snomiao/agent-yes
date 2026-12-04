@@ -126,9 +126,11 @@ export async function mountProfile(host) {
     );
     const profile = element("a", "ay-account-item", "Your profile");
     profile.href = "/auth/";
+    const webhooks = element("a", "ay-account-item", "Webhooks · Experimental");
+    webhooks.href = "/webhooks/";
     const logout = element("button", "ay-account-item", "Sign out");
     logout.type = "button";
-    panel.append(identity, profile, logout);
+    panel.append(identity, profile, webhooks, logout);
     content.replaceChildren(trigger, panel);
     close = () => {
       panel.hidden = true;
@@ -149,7 +151,10 @@ export async function mountProfile(host) {
     panel.addEventListener("keydown", (event) => {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
-        (document.activeElement === profile ? logout : profile).focus();
+        const items = [profile, webhooks, logout];
+        const at = Math.max(0, items.indexOf(document.activeElement));
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        items[(at + delta + items.length) % items.length].focus();
       }
     });
     logout.addEventListener("click", async () => {

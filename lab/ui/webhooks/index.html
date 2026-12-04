@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="description" content="Account-owned webhook relays for agents." />
+    <title>Webhooks — agent-yes</title>
+    <link rel="stylesheet" href="/auth/profile.css" />
+    <link rel="stylesheet" href="/webhooks/page.css" />
+    <script type="module" src="/auth/profile.js"></script>
+    <script type="module" src="/webhooks/page.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/"><span>✓</span> agent-yes</a>
+      <div data-ay-account></div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div>
+          <div class="eyebrow">Account tools <span class="badge">Experimental</span></div>
+          <h1>Webhooks for agents.</h1>
+          <p>
+            Give GitHub or any JSON sender a signed endpoint, then let an agent wait for events
+            without opening a port. It is free during the experiment; account abuse limits apply.
+          </p>
+        </div>
+        <div class="steps" aria-label="Quick start">
+          <div><b>1</b><span>Create an endpoint below.</span></div>
+          <div>
+            <b>2</b><span>Paste its URL and one-time secret into GitHub or your sender.</span>
+          </div>
+          <div>
+            <b>3</b><span>Run <code>ay my webhooks subscribe &lt;id&gt; --once</code>.</span>
+          </div>
+        </div>
+      </section>
+
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <section id="signin" class="panel" hidden>
+        <h2>Sign in required</h2>
+        <p>Every endpoint and event belongs to an account. There is no anonymous stream.</p>
+        <a class="primary button" href="/auth/?returnTo=%2Fwebhooks%2F">Sign in with Google</a>
+      </section>
+
+      <div id="app" hidden>
+        <section class="panel token-panel">
+          <div>
+            <div class="eyebrow">CLI access</div>
+            <h2>Account token</h2>
+            <p>
+              The token stays out of URLs and command arguments. Put it in
+              <code>AGENT_YES_TOKEN</code>; replacing it revokes the previous token.
+            </p>
+          </div>
+          <div class="actions">
+            <button id="token-create" class="button">Create or replace token</button>
+            <button id="token-revoke" class="button subtle" hidden>Revoke token</button>
+          </div>
+        </section>
+
+        <section id="secret-panel" class="secret-panel" hidden aria-live="polite">
+          <strong id="secret-title">Copy this secret now</strong>
+          <p id="secret-help">It is shown once and cannot be recovered.</p>
+          <div class="copy-row">
+            <code id="secret-value"></code><button id="secret-copy">Copy</button>
+          </div>
+        </section>
+
+        <section class="panel create-panel">
+          <div>
+            <div class="eyebrow">New relay</div>
+            <h2>Create an endpoint</h2>
+          </div>
+          <form id="create-form">
+            <label>
+              Kind
+              <select name="kind">
+                <option value="github">GitHub</option>
+                <option value="custom">Custom JSON</option>
+              </select>
+            </label>
+            <label>Name <input name="name" maxlength="100" placeholder="CI watcher" /></label>
+            <label>
+              Repository (optional)
+              <input name="repo" placeholder="owner/repository" autocomplete="off" />
+            </label>
+            <button class="primary button" type="submit">Create endpoint</button>
+          </form>
+          <p>
+            Repository and event filters run before storage. A filtered-out delivery is not retained
+            and cannot be replayed after you edit the filter.
+          </p>
+        </section>
+
+        <section class="list-heading">
+          <div>
+            <div class="eyebrow">Your account</div>
+            <h2>Endpoints</h2>
+          </div>
+          <span id="usage"></span>
+        </section>
+        <div id="endpoint-list" class="endpoint-list"></div>
+      </div>
+    </main>
+
+    <template id="endpoint-template">
+      <article class="endpoint panel">
+        <div class="endpoint-head">
+          <div>
+            <span class="kind"></span>
+            <h3></h3>
+            <p class="meta"></p>
+          </div>
+          <button class="menu-edit button subtle">Edit</button>
+        </div>
+        <label class="url-label">Delivery URL</label>
+        <div class="copy-row"><code class="url"></code><button class="copy-url">Copy</button></div>
+        <p class="signature-hint"></p>
+        <div class="endpoint-actions">
+          <button class="test button">Send test</button>
+          <button class="log button subtle">Recent deliveries</button>
+          <button class="rotate button subtle">Rotate secret</button>
+          <button class="remove button danger">Delete</button>
+        </div>
+        <pre class="log-output" hidden></pre>
+      </article>
+    </template>
+  </body>
+</html>
