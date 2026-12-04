@@ -5,6 +5,7 @@ import { homedir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import bundledPkg from "../package.json" with { type: "json" };
+import { canUpdate, findGlobalInstall, installCommand, versionOf } from "./globalInstaller.ts";
 
 const CACHE_DIR = path.join(homedir(), ".cache", "agent-yes");
 const CACHE_FILE = path.join(CACHE_DIR, "update-check.json");
@@ -13,13 +14,15 @@ const TTL_MS = 60 * 60 * 1000; // 1 hour
 // The release pipeline publishes both `agent-yes` and `claude-yes` from the
 // same source by flipping `package.json#name` and re-running `npm publish`
 // (which now triggers `bun run build`, rebuilding dist with whichever name is
-// set). The auto-updater's registry lookup, install command, and shared
-// cache file must all stay pinned to the canonical package — otherwise a
-// `claude-yes` install would query `claude-yes/latest` while `runInstall`
-// still hard-codes `agent-yes`.
+// set), at the same version. The registry lookup and the shared cache file
+// stay pinned to the canonical package. The install names the package that is
+// installed: the two ship the same 21 commands, so installing `agent-yes` over
+// a `claude-yes` install fails with EEXIST under npm (on every run, as the
+// update is retried) and silently takes all 21 commands away from it under bun.
 const CANONICAL_PKG_NAME = "agent-yes";
 
 let cachedInstalledPkg: { name: string; version: string } | null = null;
+let cachedInstalledRoot: string | null = null;
 
 /**
  * Read the live `package.json` from disk for the running module.
@@ -53,6 +56,7 @@ export function getInstalledPackage(): { name: string; version: string } {
           };
           if (json.name === bundledPkg.name && typeof json.version === "string") {
             cachedInstalledPkg = { name: json.name, version: json.version };
+            cachedInstalledRoot = dir;
             return cachedInstalledPkg;
           }
         }
@@ -65,14 +69,26 @@ export function getInstalledPackage(): { name: string; version: string } {
     }
   }
   cachedInstalledPkg = { name: bundledPkg.name, version: bundledPkg.version };
+  cachedInstalledRoot = null;
   return cachedInstalledPkg;
+}
+
+/**
+ * The directory of the installed package (where getInstalledPackage found its
+ * package.json), or null when only the bundled manifest was found.
+ */
+export function getInstalledPackageRoot(): string | null {
+  getInstalledPackage();
+  return cachedInstalledRoot;
 }
 
 /** Test-only: clear or seed the memoized lookup. */
 export function _setInstalledPackageForTesting(
   value: { name: string; version: string } | null,
+  root: string | null = null,
 ): void {
   cachedInstalledPkg = value;
+  cachedInstalledRoot = value ? root : null;
 }
 
 type UpdateCache = { checkedAt: number; latestVersion: string };
@@ -91,16 +107,6 @@ async function writeUpdateCache(data: UpdateCache): Promise<void> {
   await writeFile(CACHE_FILE, JSON.stringify(data));
 }
 
-function detectPackageManager(): string {
-  if (
-    process.env.BUN_INSTALL ||
-    process.execPath?.includes("bun") ||
-    process.env.npm_execpath?.includes("bun")
-  )
-    return "bun";
-  return "npm";
-}
-
 /**
  * Check for updates, auto-install if newer version is available, and re-exec
  * so the current invocation always runs the latest code.
@@ -108,6 +114,12 @@ function detectPackageManager(): string {
  * Uses a 1-hour TTL cache to avoid hitting the registry on every run.
  * All errors are swallowed — network issues must never break the tool.
  * Set AGENT_YES_NO_UPDATE=1 to opt out.
+ *
+ * The update is installed by the package manager that installed this copy
+ * globally (see findGlobalInstall), under the name it is installed as. A copy
+ * that is not such a global install (npx/bunx cache, a project's dependency,
+ * yarn) is left alone, and so is one the user cannot write to: it is said
+ * once per registry check instead of failing on every run.
  *
  * The AGENT_YES_UPDATED env var prevents infinite re-exec loops:
  * after updating we re-exec with AGENT_YES_UPDATED=<version> so the
@@ -132,6 +144,7 @@ export async function checkAndAutoUpdate(): Promise<void> {
 
   try {
     let latestVersion: string | undefined;
+    let checkedNow = false;
 
     // Check cache TTL
     const cache = await readUpdateCache();
@@ -142,27 +155,45 @@ export async function checkAndAutoUpdate(): Promise<void> {
       const fetched = await fetchLatestVersion();
       if (!fetched) return;
       latestVersion = fetched;
+      checkedNow = true;
       await writeUpdateCache({ checkedAt: Date.now(), latestVersion });
     }
 
-    if (compareVersions(getInstalledPackage().version, latestVersion) < 0) {
-      const installed = await runInstall(latestVersion);
-      if (installed) {
-        reExec(latestVersion);
+    const current = getInstalledPackage();
+    if (compareVersions(current.version, latestVersion) < 0) {
+      const install = findGlobalInstall(getInstalledPackageRoot());
+      if (!install) return;
+      const installCmd = installCommand(install.manager, `${current.name}@${latestVersion}`);
+      if (!canUpdate(install)) {
+        if (checkedNow) {
+          process.stderr.write(
+            `\x1b[33m[agent-yes] ${latestVersion} is available; this install is not writable by you. Update it with: ${installCmd}\x1b[0m\n`,
+          );
+        }
+        return;
       }
+      const installed = await runInstall(installCmd, latestVersion);
+      if (!installed) return;
+      // npm and bun replace the package where it is, so the script this
+      // process runs is the new version now and can simply be started again.
+      // pnpm puts a new version beside the old one, which stays in its store:
+      // starting this script again would run the old version, so it is left
+      // for the next run.
+      const now = versionOf(process.argv[1], current.name);
+      if (now !== null && now !== latestVersion) {
+        process.stderr.write(
+          `\x1b[36m[agent-yes] v${latestVersion} runs from the next start; this run continues on v${current.version}.\x1b[0m\n`,
+        );
+        return;
+      }
+      reExec(latestVersion);
     }
   } catch {
     // Silently ignore all errors
   }
 }
 
-async function runInstall(latestVersion: string): Promise<boolean> {
-  const pm = detectPackageManager();
-  const installCmd =
-    pm === "bun"
-      ? `bun add -g ${CANONICAL_PKG_NAME}@${latestVersion}`
-      : `npm install -g ${CANONICAL_PKG_NAME}@${latestVersion}`;
-
+async function runInstall(installCmd: string, latestVersion: string): Promise<boolean> {
   process.stderr.write(
     `\x1b[33m[agent-yes] Updating ${getInstalledPackage().version} → ${latestVersion}…\x1b[0m\n`,
   );
