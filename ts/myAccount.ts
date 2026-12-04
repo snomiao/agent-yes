@@ -18,6 +18,19 @@ export type AccountIdentity = {
   email: string;
 };
 
+export type AccountTokenSummary = {
+  id: string;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+  current: boolean;
+};
+
+type AccountTokenList = {
+  tokens: AccountTokenSummary[];
+  limit: number;
+};
+
 export interface MyAccountDeps {
   fetch?: typeof fetch;
   readStdin?: () => Promise<string>;
@@ -148,6 +161,23 @@ async function revoke(token: string, deps: MyAccountDeps): Promise<void> {
   await apiRequest(token, "/token", { method: "DELETE" }, deps.fetch ?? fetch);
 }
 
+async function listTokens(token: string, deps: MyAccountDeps): Promise<AccountTokenList> {
+  return apiRequest(token, "/token", { method: "GET" }, deps.fetch ?? fetch);
+}
+
+async function revokeToken(
+  token: string,
+  tokenId: string,
+  deps: MyAccountDeps,
+): Promise<{ revoked: true; current: boolean }> {
+  return apiRequest(
+    token,
+    `/token/${encodeURIComponent(tokenId)}`,
+    { method: "DELETE" },
+    deps.fetch ?? fetch,
+  );
+}
+
 async function stdinText(): Promise<string> {
   let body = "";
   for await (const chunk of process.stdin) body += String(chunk);
@@ -175,6 +205,8 @@ function printHelp(): void {
       "  ay my logout                  revoke the token and remove the stored copy\n" +
       "  ay my auth [status]           show the account and effective token source\n" +
       "  ay my auth token              print the effective token for scripts\n" +
+      "  ay my auth tokens [--json]    list account tokens without their secrets\n" +
+      "  ay my auth revoke <id>        revoke one named account token\n" +
       "  ay my webhooks <command>      manage account webhooks and durable routes\n\n" +
       "Create a token at https://agent-yes.com/webhooks/, then prefer:\n" +
       "  printf '%s\\n' \"$TOKEN\" | ay my login\n\n" +
@@ -265,12 +297,18 @@ async function auth(rest: string[], deps: MyAccountDeps): Promise<number> {
     printHelp();
     return 0;
   }
-  const argv = await parser(rest, "Usage: ay my auth [status|token] [--json]")
+  const argv = await parser(rest, "Usage: ay my auth [status|token|tokens|revoke <id>] [--json]")
     .option("json", { type: "boolean", default: false })
     .parseAsync();
   const action = String(argv._[0] ?? "status");
-  if (argv._.length > 1 || (action !== "status" && action !== "token"))
+  if (!["status", "token", "tokens", "revoke"].includes(action))
     throw new Error(`ay my auth: unknown command "${action}"`);
+  if (action === "revoke" ? argv._.length !== 2 : argv._.length > 1)
+    throw new Error(
+      action === "revoke"
+        ? "usage: ay my auth revoke <token-id>"
+        : `ay my auth ${action}: unexpected positional argument`,
+    );
   const resolved = await resolveAccountToken();
   if (!resolved) {
     process.stdout.write("Not signed in. Run `ay my login`.\n");
@@ -279,6 +317,38 @@ async function auth(rest: string[], deps: MyAccountDeps): Promise<number> {
   if (action === "token") {
     if (argv.json) throw new Error("ay my auth token: --json is not supported");
     process.stdout.write(resolved.token + "\n");
+    return 0;
+  }
+  if (action === "tokens") {
+    const result = await listTokens(resolved.token, deps);
+    if (argv.json) process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+    else {
+      process.stdout.write(`Account tokens (${result.tokens.length}/${result.limit}):\n`);
+      for (const token of result.tokens) {
+        const lastUsed = token.lastUsedAt ? new Date(token.lastUsedAt).toISOString() : "never";
+        process.stdout.write(
+          `${token.current ? "*" : " "} ${token.id}  ${token.name}\n` +
+            `    created ${new Date(token.createdAt).toISOString()} · last used ${lastUsed}\n`,
+        );
+      }
+    }
+    return 0;
+  }
+  if (action === "revoke") {
+    const tokenId = String(argv._[1]);
+    const result = await revokeToken(resolved.token, tokenId, deps);
+    if (result.current && resolved.source === "file") await removeStoredAccountToken();
+    const output = { tokenId, ...result };
+    if (argv.json) process.stdout.write(JSON.stringify(output, null, 2) + "\n");
+    else {
+      process.stdout.write(`Revoked account token ${tokenId}.\n`);
+      if (result.current && resolved.source === "environment")
+        process.stdout.write(
+          "That was AGENT_YES_TOKEN; unset it in the parent shell before the next account command.\n",
+        );
+      if (result.current && resolved.source === "file")
+        process.stdout.write("The stored copy was removed from this machine.\n");
+    }
     return 0;
   }
   const account = await identify(resolved.token, deps);

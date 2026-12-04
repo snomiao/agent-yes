@@ -125,6 +125,40 @@ describe("ay my account authentication", () => {
     expect(stdout.text()).toContain(`Token source: ${accountTokenPath()}`);
   });
 
+  it("lists named tokens without secrets and revokes one selected token", async () => {
+    await storeAccountToken(fileToken);
+    const stdout = captureStdout();
+    const requests: Request[] = [];
+    const tokenId = "tok_synthetic_ci_runner_123";
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      requests.push(request);
+      if (request.method === "DELETE") return Response.json({ revoked: true, current: false });
+      return Response.json({
+        tokens: [
+          {
+            id: tokenId,
+            name: "Synthetic CI runner",
+            createdAt: 1_700_000_000_000,
+            lastUsedAt: null,
+            current: false,
+          },
+        ],
+        limit: 20,
+      });
+    }) as typeof fetch;
+
+    expect(await cmdMyAccount("auth", ["tokens"], { fetch: fetchImpl })).toBe(0);
+    expect(stdout.text()).toContain(`${tokenId}  Synthetic CI runner`);
+    expect(stdout.text()).not.toContain(fileToken);
+    expect(await cmdMyAccount("auth", ["revoke", tokenId], { fetch: fetchImpl })).toBe(0);
+    expect(await readFile(accountTokenPath(), "utf8")).toBe(fileToken + "\n");
+    expect(requests.map((request) => [request.method, request.url])).toEqual([
+      ["GET", "https://account.example.test/api/webhooks/token"],
+      ["DELETE", `https://account.example.test/api/webhooks/token/${tokenId}`],
+    ]);
+  });
+
   it("returns non-zero status without an account token", async () => {
     const stdout = captureStdout();
     expect(await cmdMyAccount("auth", [])).toBe(1);
