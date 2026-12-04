@@ -399,17 +399,19 @@ export function detectInstallMethod(): string {
 }
 
 /**
- * Format version string with install method
+ * Format version string with install method, then `runtime` when given: what
+ * runs (cli.ts passes `ts; agents run in <agentRuntime()>`).
  */
-export function versionString(): string {
-  return `agent-yes v${getInstalledPackage().version} (${detectInstallMethod()})`;
+export function versionString(runtime?: string): string {
+  const line = `agent-yes v${getInstalledPackage().version} (${detectInstallMethod()})`;
+  return runtime ? `${line} ${runtime}` : line;
 }
 
 /**
  * Display version information with async latest version check
  */
-export async function displayVersion(): Promise<void> {
-  console.log(versionString());
+export async function displayVersion(runtime?: string): Promise<void> {
+  console.log(versionString(runtime));
 
   const latestVersion = await fetchLatestVersion();
 

@@ -348,9 +348,14 @@ export function gcOldBinaryDirs(): BinaryGcResult {
 }
 
 /**
- * Find the Rust binary, checking multiple locations
+ * Find the Rust binary, checking multiple locations. With `lookOnly`, nothing
+ * is copied or made executable: the platform package's binary is returned as
+ * it is (for `--version`, which only names it).
  */
-export function findRustBinary(verbose = false): string | undefined {
+export function findRustBinary(
+  verbose = false,
+  { lookOnly = false }: { lookOnly?: boolean } = {},
+): string | undefined {
   const binaryName = getBinaryName();
 
   const ext = process.platform === "win32" ? ".exe" : "";
@@ -360,7 +365,7 @@ export function findRustBinary(verbose = false): string | undefined {
   // download names it (see runFromCopy).
   const platformRunner =
     packaged && existsSync(packaged)
-      ? runFromCopy()
+      ? runFromCopy() && !lookOnly
         ? cachedCopy(packaged, binaryName)
         : packaged
       : undefined;
@@ -392,7 +397,7 @@ export function findRustBinary(verbose = false): string | undefined {
       console.log(`[rust]   - ${p}: ${existsSync(p) ? "FOUND" : "not found"}`);
     }
     if (existsSync(p)) {
-      return p === platformRunner ? ensureExecutable(p) : p;
+      return p === platformRunner && !lookOnly ? ensureExecutable(p) : p;
     }
   }
 
@@ -807,6 +812,21 @@ export function devBuildInfo(
   const m = binaryPath.match(/^(.*)[\\/]target[\\/](release|debug)[\\/]agent-yes(?:\.exe)?$/);
   if (!m) return undefined;
   return { rsDir: m[1]!, isRelease: m[2] === "release" };
+}
+
+/**
+ * What runs the agents `ay <cli>` starts, for `--version` (`args` are the
+ * command's arguments): `ts` with --no-rust, else the Rust binary
+ * getRustBinary would use. A dev build is debug or release by its target dir;
+ * the platform package's and the downloaded ones are release builds. With no
+ * binary yet, the first agent run downloads this version's. Only looks:
+ * nothing is copied, downloaded or rebuilt.
+ */
+export function agentRuntime(args: string[]): string {
+  if (args.includes("--no-rust") || args.includes("--rust=false")) return "ts";
+  const found = findRustBinary(false, { lookOnly: true });
+  if (!found) return "rust (release, downloaded on first run)";
+  return devBuildInfo(found)?.isRelease === false ? "rust (debug)" : "rust (release)";
 }
 
 /**

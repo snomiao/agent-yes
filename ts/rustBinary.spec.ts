@@ -15,6 +15,7 @@ import path from "node:path";
 import {
   _setPlatformPackageFromForTesting,
   _setRunFromCopyForTesting,
+  agentRuntime,
   cachedCopy,
   chmodExtractedBinaries,
   devBuildInfo,
@@ -379,5 +380,54 @@ describe("npm platform package", () => {
         expect(readFileSync(copy, "utf8")).toBe("bin");
       },
     );
+
+    it.skipIf(!supported || devBuildPresent || repoBinDirPresent)(
+      "--version only looks: findRustBinary with lookOnly names the packaged runner and copies nothing",
+      () => {
+        const dist = install("nested", `1.272.0-${key}`, [NATIVE_RUNNER]);
+        _setPlatformPackageFromForTesting(dist);
+        const copy = path.join(versionDir(), getBinaryName());
+        rmSync(copy, { force: true });
+        expect(findRustBinary(false, { lookOnly: true })).toBe(
+          path.join(path.dirname(dist), "node_modules", pkgName, "bin", NATIVE_RUNNER + ext),
+        );
+        expect(agentRuntime([])).toBe("rust (release)");
+        expect(existsSync(copy)).toBe(false);
+      },
+    );
+  });
+
+  // `ay --version` says what runs the agents.
+  describe("agentRuntime", () => {
+    it("is ts with --no-rust", () => {
+      expect(agentRuntime(["--no-rust", "--version"])).toBe("ts");
+      expect(agentRuntime(["--rust=false", "--version"])).toBe("ts");
+    });
+
+    it.skipIf(!supported || devBuildPresent || repoBinDirPresent)(
+      "is a release build from the platform package",
+      () => {
+        _setPlatformPackageFromForTesting(install("nested", `1.272.0-${key}`, [NATIVE_RUNNER]));
+        expect(agentRuntime(["--version"])).toBe("rust (release)");
+      },
+    );
+
+    it.skipIf(!supported || devBuildPresent || repoBinDirPresent)(
+      "says the first agent run downloads it when there is none yet",
+      () => {
+        const dist = path.join(base, "bare", "node_modules", "agent-yes", "dist");
+        mkdirSync(dist, { recursive: true });
+        _setPlatformPackageFromForTesting(dist);
+        expect(agentRuntime(["--version"])).toBe("rust (release, downloaded on first run)");
+      },
+    );
+
+    // A checkout's own build comes first; its target dir names its profile.
+    it.runIf(devBuildPresent)("names a dev build's profile by its target dir", () => {
+      const release = existsSync(
+        path.resolve(import.meta.dirname, `../rs/target/release/agent-yes${ext}`),
+      );
+      expect(agentRuntime([])).toBe(release ? "rust (release)" : "rust (debug)");
+    });
   });
 });

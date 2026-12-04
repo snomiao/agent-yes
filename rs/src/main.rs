@@ -186,9 +186,10 @@ async fn main() -> Result<()> {
 
     let install_method = detect_install_method();
     info!(
-        "agent-yes v{} ({})",
+        "agent-yes v{} ({}) rust ({})",
         env!("CARGO_PKG_VERSION"),
-        install_method
+        install_method,
+        cli::BUILD
     );
 
     // The agent always runs where the wrapper runs. There is no flag that moves it

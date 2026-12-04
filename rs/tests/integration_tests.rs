@@ -360,10 +360,20 @@ fi
 #[test]
 fn test_version() {
     let mut cmd = cargo_bin_cmd!("agent-yes");
+    // The binary under test is built with this test's profile.
+    let build = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     cmd.arg("--version")
         .assert()
         .success()
-        .stdout(predicates::str::contains("agent-yes"));
+        .stdout(predicates::str::contains("agent-yes"))
+        .stdout(predicates::str::contains(format!(
+            "{} rust ({build})",
+            env!("CARGO_PKG_VERSION")
+        )));
 }
 
 #[test]

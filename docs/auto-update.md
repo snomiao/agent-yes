@@ -84,6 +84,20 @@ dlx, or a project on the global virtual store), `yarn` (yarn classic's global
 directory; named, never updated), `project`, or `unknown`; `git` or `source`
 for a checkout.
 
+After the install it says what runs: `ay --version` is the TypeScript CLI, so
+`ts`, then what runs the agents it starts (`agentRuntime`):
+
+```
+agent-yes v1.319.3 (npm) ts; agents run in rust (release)
+```
+
+`rust (release)` is the binary from the platform package or a download (always
+release builds), `rust (debug)` or `rust (release)` a checkout's own
+`rs/target/<profile>` build, `rust (release, downloaded on first run)` when there
+is none yet, and `ts` with `--no-rust`. The Rust binary's own `--version`
+(`ayrs --version`) names its build: `agent-yes 1.319.3 rust (release)`, or
+`rust (debug)`.
+
 ### Opt-out
 
 Set `AGENT_YES_NO_UPDATE=1` to skip the auto-update check entirely.
