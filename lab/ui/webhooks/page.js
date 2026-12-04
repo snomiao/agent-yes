@@ -7,6 +7,8 @@ const secretPanel = document.getElementById("secret-panel");
 const secretTitle = document.getElementById("secret-title");
 const secretHelp = document.getElementById("secret-help");
 const secretValue = document.getElementById("secret-value");
+const tokenList = document.getElementById("token-list");
+const tokenUsage = document.getElementById("token-usage");
 
 function setStatus(message, error = false) {
   status.textContent = message || "";
@@ -209,14 +211,47 @@ document.getElementById("create-form").addEventListener("submit", async (event) 
 
 async function refreshTokenStatus() {
   const result = await request("/token");
-  document.getElementById("token-revoke").hidden = !result.configured;
+  tokenUsage.textContent = `${result.tokens.length}/${result.limit} tokens`;
+  document.getElementById("token-revoke-all").hidden = !result.tokens.length;
+  tokenList.replaceChildren();
+  if (!result.tokens.length) {
+    const empty = document.createElement("div");
+    empty.className = "panel token-empty";
+    empty.textContent = "No CLI tokens yet. Create one for each machine that runs account routes.";
+    tokenList.append(empty);
+    return;
+  }
+  for (const token of result.tokens) tokenList.append(tokenCard(token));
 }
 
-document.getElementById("token-create").addEventListener("click", async (event) => {
-  if (!confirm("Create a CLI token? This revokes any previous account token.")) return;
+function tokenCard(token) {
+  const node = document.getElementById("token-template").content.firstElementChild.cloneNode(true);
+  node.querySelector(".token-name").textContent = token.name;
+  const created = new Date(token.createdAt).toLocaleString();
+  const lastUsed = token.lastUsedAt ? new Date(token.lastUsedAt).toLocaleString() : "never";
+  node.querySelector(".token-meta").textContent =
+    `${token.id} · created ${created} · last used ${lastUsed}` +
+    (token.current ? " · current" : "");
+  node.querySelector(".token-revoke").addEventListener("click", async (event) => {
+    if (!confirm(`Revoke “${token.name}”? That machine's subscribers will fail on reconnect.`))
+      return;
+    const result = await act(
+      event.currentTarget,
+      () => request(`/token/${encodeURIComponent(token.id)}`, { method: "DELETE" }),
+      "CLI token revoked.",
+    );
+    if (result) await refreshTokenStatus();
+  });
+  return node;
+}
+
+document.getElementById("token-create-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const name = new FormData(form).get("name");
   const result = await act(
-    event.currentTarget,
-    () => request("/token", { method: "POST", body: "{}" }),
+    document.getElementById("token-create"),
+    () => request("/token", { method: "POST", body: JSON.stringify({ name }) }),
     "CLI token created.",
   );
   if (!result) return;
@@ -225,17 +260,19 @@ document.getElementById("token-create").addEventListener("click", async (event) 
     result.token,
     "Pipe it to ay my login (preferred), or set AGENT_YES_TOKEN. It is shown once.",
   );
+  form.reset();
   await refreshTokenStatus();
 });
 
-document.getElementById("token-revoke").addEventListener("click", async (event) => {
-  if (!confirm("Revoke the CLI token? Existing subscribers will fail when they reconnect.")) return;
-  await act(
+document.getElementById("token-revoke-all").addEventListener("click", async (event) => {
+  if (!confirm("Revoke every CLI token? All machines will fail when their subscribers reconnect."))
+    return;
+  const result = await act(
     event.currentTarget,
     () => request("/token", { method: "DELETE" }),
-    "CLI token revoked.",
+    "All CLI tokens revoked.",
   );
-  await refreshTokenStatus();
+  if (result) await refreshTokenStatus();
 });
 
 window.addEventListener("ay-auth-changed", refresh);
