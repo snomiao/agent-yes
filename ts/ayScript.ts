@@ -117,3 +117,17 @@ export function ayScriptOnPath(fallback?: string, which: Which = whichCommand): 
   const file = which("ay") ?? fallback;
   return file === undefined ? undefined : ayScript(file);
 }
+
+/**
+ * How to start `file`, a path that `ayScript` or `ayScriptOnPath` gave: a
+ * Windows program (`.exe`, `.cmd`, `.bat`) by itself, anything else (the
+ * JavaScript entry, a `#!/usr/bin/env bun` script) through the runtime that
+ * runs this process. The same choice as `serveLauncher` in ts/serve.ts.
+ */
+export function ayLauncher(
+  file: string,
+  platform: NodeJS.Platform = process.platform,
+  execPath: string = process.execPath,
+): string[] {
+  return platform === "win32" && /\.(exe|cmd|bat)$/i.test(file) ? [file] : [execPath, file];
+}

@@ -11,7 +11,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { ayScript, ayScriptOnPath, isCommandPlace, whichCommand } from "./ayScript.ts";
+import { ayLauncher, ayScript, ayScriptOnPath, isCommandPlace, whichCommand } from "./ayScript.ts";
 
 // In the packed native package the command `ay` is the Rust binary, at one of
 // two places that rustify's launcher makes. The JavaScript must never hand
@@ -223,6 +223,42 @@ describe("ayScriptOnPath", () => {
     // Without a lookup of its own it asks this runtime: a string or nothing.
     const found = ayScriptOnPath();
     expect(found === undefined || typeof found === "string").toBe(true);
+  });
+});
+
+describe("ayLauncher", () => {
+  const bun = "/opt/bun/bin/bun";
+
+  it("starts the JavaScript entry behind a native command through the runtime, on Windows too", () => {
+    // What ensureDaemon in ts/notifyDaemon.ts gets for a native `ay`: the entry, not a program.
+    const root = dir("node_modules", "agent-yes");
+    const entry = installed(root);
+    const commands = dir("cache", "commands-0123456789ab");
+    file(commands, "package-root", root);
+    const command = file(commands, "ay.exe", "MZ");
+    expect(ayScriptOnPath(undefined, () => command)).toBe(entry);
+    expect(
+      ayLauncher(
+        ayScriptOnPath(undefined, () => command),
+        "win32",
+        bun,
+      ),
+    ).toEqual([bun, entry]);
+    expect(ayLauncher(entry, "linux", bun)).toEqual([bun, entry]);
+  });
+
+  it("starts a Windows program by itself", () => {
+    expect(ayLauncher("C:\\Users\\u\\.bun\\bin\\ay.exe", "win32", bun)).toEqual([
+      "C:\\Users\\u\\.bun\\bin\\ay.exe",
+    ]);
+    expect(ayLauncher("C:\\npm\\ay.CMD", "win32", bun)).toEqual(["C:\\npm\\ay.CMD"]);
+    expect(ayLauncher("C:\\npm\\ay.bat", "win32", bun)).toEqual(["C:\\npm\\ay.bat"]);
+  });
+
+  it("starts anything else through the runtime, and defaults to this process", () => {
+    expect(ayLauncher("/usr/local/bin/ay", "darwin", bun)).toEqual([bun, "/usr/local/bin/ay"]);
+    expect(ayLauncher("/x/ay.exe", "linux", bun)).toEqual([bun, "/x/ay.exe"]);
+    expect(ayLauncher("/x/dist/agent-yes.js")).toEqual([process.execPath, "/x/dist/agent-yes.js"]);
   });
 });
 

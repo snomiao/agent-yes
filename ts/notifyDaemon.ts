@@ -33,7 +33,7 @@ import { deriveLiveState, isPidAlive, listRecords, renderLogTailLines } from "./
 import { osProcessStartToken, osStartTokenMismatch } from "./procStartTime.ts";
 import { startOwnerHeartbeat } from "./ownerHeartbeat.ts";
 import { logger } from "./logger.ts";
-import { ayScriptOnPath } from "./ayScript.ts";
+import { ayLauncher, ayScriptOnPath } from "./ayScript.ts";
 
 const POLL_MS = 2000;
 const GC_EVERY_TICKS = 30; // ~every 60s
@@ -746,7 +746,9 @@ export async function ensureDaemon(): Promise<number | null> {
   // JavaScript entry behind it, never the native file.
   const ayBin = ayScriptOnPath(process.argv[1]);
   if (!ayBin) return null;
-  const launcher = process.platform === "win32" ? [ayBin] : [process.execPath, ayBin];
+  // A Windows program by itself; the JavaScript entry (which ayScriptOnPath
+  // gives for a native command) through this runtime.
+  const launcher = ayLauncher(ayBin);
   const [cmd, ...pre] = launcher;
   const child = spawn(cmd!, [...pre, "notifyd", "run"], {
     detached: true,
