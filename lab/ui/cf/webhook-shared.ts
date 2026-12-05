@@ -1,4 +1,4 @@
-import { isClassic, matches, type Filter, type HookEvent } from "./vendor/ghwh-events";
+import { isClassic, matches, type Filter, type HookEvent } from "ghwh/events";
 
 export type WebhookKind = "github" | "custom";
 
