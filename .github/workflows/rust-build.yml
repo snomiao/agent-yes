@@ -188,6 +188,11 @@ jobs:
       # above, ../default.config.yaml absent inside the rs-only mount). Output
       # lands in rs/target/<target>/release/agent-yes, same path the native
       # build uses, so "Prepare artifact" below is unchanged.
+      #
+      # The x86_64 link reserves header room (-headerpad_max_install_names) so
+      # the ad-hoc signing step below can add its load command; zig leaves
+      # none, and rcodesign fails with "insufficient room to write code
+      # signature load command". The variable only affects that target.
       - name: Build darwin with cargo-zigbuild (Docker)
         if: matrix.zig
         run: |
@@ -195,6 +200,7 @@ jobs:
             -v "${{ github.workspace }}/rs":/io \
             -w /io \
             -e CARGO_TERM_COLOR=always \
+            -e "CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=-C link-arg=-Wl,-headerpad_max_install_names" \
             ghcr.io/rust-cross/cargo-zigbuild:latest \
             bash -c "rustup target add ${{ matrix.target }} && cargo zigbuild --release --target ${{ matrix.target }} --bin agent-yes --bin ayrs"
 

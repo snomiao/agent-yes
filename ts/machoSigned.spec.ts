@@ -110,6 +110,10 @@ describe("rust-build.yml signs every macOS binary", () => {
       // zig signs aarch64 links itself; everything else needs rcodesign.
       if (!leg.target.startsWith("aarch64-")) expect(leg["adhoc-sign"], leg.target).toBe(true);
     }
+    // rcodesign needs header room for the signature load command.
+    expect(step("Build darwin with cargo-zigbuild (Docker)").run).toContain(
+      "CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=-C link-arg=-Wl,-headerpad_max_install_names",
+    );
     const sign = step("Ad-hoc sign darwin binaries (rcodesign)");
     expect(sign.if).toBe("matrix.adhoc-sign");
     expect(sign.run).toContain('rcodesign" sign');
