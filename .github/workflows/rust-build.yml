@@ -491,8 +491,11 @@ jobs:
       # The packed version <x>-ci.<n> is older than `latest`: without this the
       # JavaScript would replace the install under test from the real registry,
       # and no agent start would be native (rule S8).
+      # TERM: the runners have none, and rule SB2 hands an agent start back
+      # where the colour of the banner line was not measured.
       smoke-env: |
         AGENT_YES_NO_UPDATE=1
+        TERM=xterm-256color
       smoke-extra: |
         [native:linux,darwin,win32-x64] ay --version => rust (release) !> ts; agents run in
         [native:linux,darwin,win32-x64] ay -v => agent-yes v

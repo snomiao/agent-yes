@@ -434,11 +434,16 @@ function tagger(layout: Layout, leg: Leg, r: RunResult) {
 
 /** The transcript as compared: both streams, plain text, tags, the banner line left out. */
 function transcript(r: RunResult, tag: (s: string) => string): string[] {
-  return plain(`${r.stdout}\n--- stderr ---\n${r.stderr}`)
-    .split("\n")
-    .map((l) => l.trimEnd())
-    .filter((l) => l && !BANNER.test(l))
-    .map(tag);
+  return (
+    plain(`${r.stdout}\n--- stderr ---\n${r.stderr}`)
+      .split("\n")
+      .map((l) => l.trimEnd())
+      .filter((l) => l && !BANNER.test(l))
+      // The trace lines of a hand-back (written under RUSTIFY_HANDBACK_TRACE on
+      // the native leg only): item 6 reads them, the transcript leaves them out.
+      .filter((l) => !/^agent-yes: hand-back: \S+$/.test(l) && l !== HELPER_LINE)
+      .map(tag)
+  );
 }
 
 /** The probe as compared: everything but the walk up the ancestors (item 5 reads that). */
@@ -940,7 +945,7 @@ export interface NativeReport {
   /** Item 9: per value, items 1 to 6. */
   nodeEnv: Record<string, string[]>;
   /** Item 10 (macOS). */
-  dyld: { reason: string | null; probesHoldIt: boolean[] } | null;
+  dyld: { reason: string | null; probesHoldIt: boolean[]; sip: string } | null;
   /** Item 11. */
   rawVariable: { reason: string | null; jsValue: string | null };
   /** Item 8. */
@@ -952,14 +957,15 @@ export interface NativeReport {
 /** What is wrong with a native run that was meant to start natively (item 6). */
 function nativeProblems(r: RunResult, expected: string | null): string[] {
   const out: string[] = [];
-  const said = HAND_BACK.exec(r.stderr)?.[1] ?? null;
+  // With a terminal stderr is the terminal too, and the line is in stdout.
+  const said = HAND_BACK.exec(plain(`${r.stderr}\n${r.stdout}`))?.[1] ?? null;
   if (said !== expected)
     out.push(
       expected === null
         ? `handed back (${said}) where it should have started natively`
         : `expected the hand-back ${expected}, got ${said ?? "a native start"}`,
     );
-  if (expected === null && r.stderr.includes(HELPER_LINE))
+  if (expected === null && `${r.stderr}${r.stdout}`.includes(HELPER_LINE))
     out.push("the helper's hand-back line is on stderr");
   const env = (r.probe?.env ?? {}) as Record<string, string>;
   for (const name of ["RUSTIFY_HANDBACK_TRACE", "AGENT_YES_PACKAGE_ROOT"])
@@ -1093,7 +1099,9 @@ export async function compareNative(
           probesHoldIt: [js, native].map(
             (x) => "DYLD_FALLBACK_LIBRARY_PATH" in (x.r.probe?.env ?? {}),
           ),
+          sip: spawnSync("csrutil", ["status"], { encoding: "utf8" }).stdout?.trim() ?? "",
         };
+        log(`DYLD_FALLBACK_LIBRARY_PATH reaches the agents: ${JSON.stringify(report.dyld)}`);
       }
 
       // Item 11: a variable whose value is not UTF-8.
@@ -1250,7 +1258,12 @@ function matrixRows(): MatrixRow[] {
     { state: "ay claude help", code: "trailing-help", args: ["claude", "help"] },
     { state: "ay --verbose claude", code: "grammar-no-cli", args: ["--verbose", "claude"] },
     { state: "ay claude --detach", code: "grammar-known-flag", args: ["claude", "--detach"] },
-    { state: "ay claude -h", code: "runner-usage", args: ["claude", "-h"] },
+    // The clap check comes after decide: where SB1 hands every start back, that code wins.
+    {
+      state: "ay claude -h",
+      code: expectedStartReason() ?? "runner-usage",
+      args: ["claude", "-h"],
+    },
     { state: "AGENT_YES_NO_EXEC=1", code: "no-exec", env: { AGENT_YES_NO_EXEC: "1" } },
     { state: "VERBOSE=1", code: "verbose-env", env: { VERBOSE: "1" } },
     { state: "DEBUG=1", code: "debug-env", env: { DEBUG: "1" } },
@@ -1518,9 +1531,12 @@ export function nativeFailuresOf(report: NativeReport): string[] {
     if (report.dyld) {
       if (report.dyld.reason !== "dyld-env")
         out.push(`item 10: the native leg said ${report.dyld.reason}, not dyld-env`);
-      if (report.dyld.probesHoldIt[0])
+      // macOS strips DYLD_* at a protected program (/usr/bin/env) only while
+      // System Integrity Protection is on; GitHub's macOS runners run without
+      // it, so there the measurement says nothing about rule S4a.
+      if (report.dyld.probesHoldIt[0] && /enabled/.test(report.dyld.sip))
         out.push(
-          "item 10: the JavaScript leg's agent holds DYLD_FALLBACK_LIBRARY_PATH: rule S4a is to be dropped",
+          "item 10: the JavaScript leg's agent holds DYLD_FALLBACK_LIBRARY_PATH with SIP on: rule S4a is to be dropped",
         );
     }
     if (report.rawVariable.reason !== "env-not-utf8")
