@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ayScriptOnPath } from "./ayScript.ts";
-import { scheduleEntry, shellQuote, toCron } from "./schedule.ts";
+import { staleScheduleLines } from "./nativeMigration.ts";
+import { scheduleEntry, shellQuote, storedSchedules, toCron } from "./schedule.ts";
 
 describe("toCron", () => {
   it("expands HH:MM to a daily cron", () => {
@@ -41,19 +42,19 @@ describe("scheduleEntry", () => {
   const realpath = (file: string) => (file === "/home/alice/.bun/bin/ay" ? entry : file);
 
   it("is the real path of the entry, not the link in a bin directory", () => {
-    expect(scheduleEntry("/home/alice/.bun/bin/ay", realpath)).toBe(entry);
-    expect(scheduleEntry(entry, realpath)).toBe(entry);
+    expect(scheduleEntry(() => "/home/alice/.bun/bin/ay", realpath)).toBe(entry);
+    expect(scheduleEntry(() => entry, realpath)).toBe(entry);
   });
 
   it("keeps the path it was given when that does not resolve", () => {
     const gone = () => {
       throw new Error("ENOENT");
     };
-    expect(scheduleEntry("/opt/ay", gone)).toBe("/opt/ay");
+    expect(scheduleEntry(() => "/opt/ay", gone)).toBe("/opt/ay");
   });
 
   it("is undefined when no `ay` is on PATH, and the schedule then stores a bare `ay`", () => {
-    expect(scheduleEntry(undefined, realpath)).toBeUndefined();
+    expect(scheduleEntry(() => undefined, realpath)).toBeUndefined();
   });
 
   // The whole lookup on real files, as cmdSchedule runs it. (No such link on
@@ -74,7 +75,7 @@ describe("scheduleEntry", () => {
       const plain = install("plain");
       const plainLink = path.join(base, "plain", "bin", "ay");
       symlinkSync(plain.script, plainLink);
-      expect(scheduleEntry(ayScriptOnPath(undefined, () => plainLink))).toBe(plain.script);
+      expect(scheduleEntry(() => ayScriptOnPath(undefined, () => plainLink))).toBe(plain.script);
 
       // The packed native package: the command is a link to the native file.
       const native = install("native");
@@ -83,9 +84,55 @@ describe("scheduleEntry", () => {
       writeFileSync(path.join(native.root, "rustify", "ay"), "\x7fELF");
       const nativeLink = path.join(base, "native", "bin", "ay");
       symlinkSync(path.join(native.root, "rustify", "ay"), nativeLink);
-      expect(scheduleEntry(ayScriptOnPath(undefined, () => nativeLink))).toBe(native.script);
+      expect(scheduleEntry(() => ayScriptOnPath(undefined, () => nativeLink))).toBe(native.script);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+});
+
+// `ay schedule list` and `ay schedule <when> <cli>` say which schedules still
+// start `ay` through bun although it is a native file now. They read what
+// oxmgr keeps from its state file: asking oxmgr itself can start its daemon,
+// and with it every schedule.
+describe("storedSchedules", () => {
+  it("gives the entries `ay schedule` made, and the notice names the stale one by its short name", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "ay-stored-schedules-")));
+    try {
+      // The `ay` an old schedule stored: a command's place now.
+      mkdirSync(path.join(dir, "node_modules", "agent-yes", "rustify"), { recursive: true });
+      writeFileSync(path.join(dir, "node_modules", "agent-yes", "rustify", "package.json"), "{}");
+      const command = path.join(dir, "node_modules", "agent-yes", "rustify", "ay");
+      writeFileSync(command, "\x7fELF");
+      const script = path.join(dir, "node_modules", "agent-yes", "dist", "agent-yes.js");
+      const state = path.join(dir, "state.json");
+      writeFileSync(
+        state,
+        JSON.stringify({
+          processes: [
+            { name: "agent-yes", command: "/x/bun", args: [command, "serve"] },
+            { name: "agent-yes-cron-claude-1a2b3c", command: "/x/bun", args: [command, "claude"] },
+            { name: "agent-yes-cron-codex-4d5e6f", command: "/x/bun", args: [script, "codex"] },
+            { name: "other-job", command: "/x/backup.sh", args: [] },
+          ],
+        }),
+      );
+
+      const schedules = await storedSchedules(state);
+
+      expect(schedules).toEqual([
+        { name: "agent-yes-cron-claude-1a2b3c", words: ["/x/bun", command, "claude"] },
+        { name: "agent-yes-cron-codex-4d5e6f", words: ["/x/bun", script, "codex"] },
+      ]);
+      expect(staleScheduleLines(schedules)).toEqual([
+        '[agent-yes]   schedule agent-yes-cron-claude-1a2b3c still starts ay through bun and no longer runs: remove it with "ay schedule remove claude-1a2b3c" and make it again with "ay schedule" (that runs it once at once)',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("is empty when oxmgr keeps nothing", async () => {
+    expect(await storedSchedules(path.join(os.tmpdir(), "ay-no-such-state.json"))).toEqual([]);
   });
 });

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { readFile } from "fs/promises";
 import os from "os";
 import path from "path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ayrsServeEnv,
   daemonRegistration,
@@ -14,9 +14,11 @@ import {
   isNoNodeExecError,
   oxmgrCmd,
   oxmgrStatePath,
+  oxmgrStoredCommands,
   oxmgrVersionHasWindowsFix,
   parseGitUrl,
   portlessConsoleUrl,
+  runningDaemonVersion,
   serveBanner,
   shareLinkStatus,
   vendorAssetType,
@@ -265,6 +267,210 @@ describe("probeDaemon", () => {
 
   it("treats a null port as down without dialling", async () => {
     expect((await probeDaemon(null, "tok", 1)).kind).toBe("down");
+  });
+});
+
+// What oxmgr keeps for each entry, as its state file holds it (and as
+// `oxmgr list --json` prints it from 0.5.0 on): the program in `command`, its
+// arguments in `args`, split already, and many fields more. The shape below
+// is what oxmgr 0.4.0 and 0.7.0 wrote for an entry made the way `ay schedule`
+// makes one. Reading the file starts nothing; an oxmgr command can.
+describe("oxmgrStoredCommands", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "ay-oxmgr-state-"));
+  const state = (name: string, content: string) => {
+    const file = path.join(dir, name);
+    writeFileSync(file, content);
+    return file;
+  };
+
+  it("gives each entry's name and the words of its command", async () => {
+    const file = state(
+      "state.json",
+      JSON.stringify({
+        next_id: 3,
+        processes: [
+          {
+            id: 1,
+            name: "agent-yes",
+            command: "/home/alice/.bun/bin/bun",
+            args: ["/x/node_modules/agent-yes/dist/agent-yes.js", "serve", "--port", "7432"],
+            env: { AY_NAME: "alpha" },
+            desired_state: "running",
+          },
+          {
+            id: 2,
+            name: "agent-yes-cron-claude-1a2b3c",
+            // A path with a blank in it stays one word: oxmgr split the line.
+            command: "/home/alice/bin dir/bun",
+            args: ["/home/alice/.bun/bin/ay", "claude", "--", "say hello world"],
+            cron_restart: "0 3 * * *",
+            restart_policy: "never",
+            desired_state: "running",
+          },
+        ],
+      }),
+    );
+
+    expect(await oxmgrStoredCommands(file)).toEqual([
+      {
+        name: "agent-yes",
+        words: [
+          "/home/alice/.bun/bin/bun",
+          "/x/node_modules/agent-yes/dist/agent-yes.js",
+          "serve",
+          "--port",
+          "7432",
+        ],
+      },
+      {
+        name: "agent-yes-cron-claude-1a2b3c",
+        words: [
+          "/home/alice/bin dir/bun",
+          "/home/alice/.bun/bin/ay",
+          "claude",
+          "--",
+          "say hello world",
+        ],
+      },
+    ]);
+  });
+
+  it("is empty when the file is not there, is not JSON, or holds no list of entries", async () => {
+    expect(await oxmgrStoredCommands(path.join(dir, "no-such.json"))).toEqual([]);
+    expect(await oxmgrStoredCommands(state("torn.json", '{"processes": ['))).toEqual([]);
+    expect(await oxmgrStoredCommands(state("null.json", "null"))).toEqual([]);
+    expect(await oxmgrStoredCommands(state("other.json", '{"processes": {"a": 1}}'))).toEqual([]);
+    expect(await oxmgrStoredCommands(state("none.json", '{"next_id": 1}'))).toEqual([]);
+  });
+
+  it("passes over an entry without a name or a command, and words that are no text", async () => {
+    const file = state(
+      "odd.json",
+      JSON.stringify({
+        processes: [
+          null,
+          { name: "no-command" },
+          { command: "/bin/true" },
+          { name: "no-args", command: "/bin/true" },
+          { name: "odd-args", command: "/bin/echo", args: ["a", 1, null, "b"] },
+          { name: "args-no-list", command: "/bin/echo", args: "a b" },
+        ],
+      }),
+    );
+
+    expect(await oxmgrStoredCommands(file)).toEqual([
+      { name: "no-args", words: ["/bin/true"] },
+      { name: "odd-args", words: ["/bin/echo", "a", "b"] },
+      { name: "args-no-list", words: ["/bin/echo"] },
+    ]);
+  });
+});
+
+// For ts/nativeMigration.ts: is a serve daemon still on an older version?
+// Everything it reads is a file under a home of this test's own, and the
+// "daemon" is a server of this test. No process manager is involved: that is
+// the point of it.
+describe("runningDaemonVersion", () => {
+  // Both are read from the environment at each call. The home directory is
+  // not (bun keeps the one it started with), so it is passed in.
+  const names = ["AGENT_YES_HOME", "OXMGR_HOME"] as const;
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  let home: string;
+  let closers: (() => void)[] = [];
+
+  beforeEach(() => {
+    home = mkdtempSync(path.join(os.tmpdir(), "ay-daemon-version-"));
+    mkdirSync(path.join(home, ".agent-yes"));
+    mkdirSync(path.join(home, "oxmgr"));
+    process.env.AGENT_YES_HOME = path.join(home, ".agent-yes");
+    process.env.OXMGR_HOME = path.join(home, "oxmgr");
+  });
+  afterEach(() => {
+    for (const close of closers) close();
+    closers = [];
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  /** A server that answers /api/version to the bearer of `token`; returns its port. */
+  async function daemon(version: string, token: string): Promise<number> {
+    const { createServer } = await import("node:http");
+    const srv = createServer((req, res) => {
+      if (req.url !== "/api/version" || req.headers.authorization !== `Bearer ${token}`) {
+        res.statusCode = 401;
+        res.end();
+        return;
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ version }));
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    closers.push(() => srv.close());
+    return (srv.address() as { port: number }).port;
+  }
+  const token = (value: string) =>
+    writeFileSync(path.join(home, ".agent-yes", ".serve-token"), value + "\n");
+  const registered = (...serveArgs: string[]) =>
+    writeFileSync(
+      path.join(home, "oxmgr", "state.json"),
+      JSON.stringify({
+        processes: [
+          {
+            name: "agent-yes",
+            command: "/home/alice/.bun/bin/bun",
+            args: ["/x/node_modules/agent-yes/dist/agent-yes.js", "serve", ...serveArgs],
+          },
+        ],
+      }),
+    );
+  const portless = (port: number) => {
+    mkdirSync(path.join(home, ".portless"));
+    writeFileSync(
+      path.join(home, ".portless", "routes.json"),
+      JSON.stringify([{ hostname: "agent-yes.localhost", port }]),
+    );
+  };
+
+  it("asks the port in the registered daemon's arguments", async () => {
+    token("tok-1111");
+    const port = await daemon("1.320.2", "tok-1111");
+
+    registered("--port", String(port));
+    expect(await runningDaemonVersion(2000, home)).toBe("1.320.2");
+    registered(`--port=${port}`, "--share");
+    expect(await runningDaemonVersion(2000, home)).toBe("1.320.2");
+  });
+
+  it("asks the port that portless routes to the console when the daemon names none", async () => {
+    token("tok-1111");
+    portless(await daemon("1.319.0", "tok-1111"));
+
+    // Registered without a port, and not registered with oxmgr at all.
+    registered("--share");
+    expect(await runningDaemonVersion(2000, home)).toBe("1.319.0");
+    rmSync(path.join(home, "oxmgr", "state.json"));
+    expect(await runningDaemonVersion(2000, home)).toBe("1.319.0");
+  });
+
+  it("is null when no daemon can be asked", async () => {
+    const port = await daemon("1.320.2", "tok-1111");
+
+    // No token: nothing to ask with.
+    registered("--port", String(port));
+    expect(await runningDaemonVersion(2000, home)).toBeNull();
+    // A token the daemon does not take.
+    token("another");
+    expect(await runningDaemonVersion(2000, home)).toBeNull();
+    token("tok-1111");
+    // A webrtc-only daemon opens no port.
+    registered("--webrtc", "--port", String(port));
+    expect(await runningDaemonVersion(2000, home)).toBeNull();
+    // No port to be found anywhere.
+    registered();
+    expect(await runningDaemonVersion(2000, home)).toBeNull();
   });
 });
 

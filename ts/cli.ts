@@ -100,6 +100,19 @@ const runtimeNote = () => {
 // Fast path: cached result (no network), so this adds near-zero latency most of the time.
 await checkAndAutoUpdate();
 
+// In the packed native package, where `ay` is the Rust binary: after a
+// self-update, run the launcher once so that the command is the binary again;
+// and once per home directory, say what was set up while `ay` was a script and
+// no longer works. A package without a launcher does neither.
+{
+  const { nativeRoot, relinkAfterUpdate, migrateOnce } = await import("./nativeMigration.ts");
+  const root = nativeRoot();
+  if (root) {
+    if (process.env.AGENT_YES_UPDATED) relinkAfterUpdate(root);
+    await migrateOnce(root);
+  }
+}
+
 logger.info(versionString());
 
 // Parse CLI arguments (no choices validation — SUPPORTED_CLIS loaded lazily below)

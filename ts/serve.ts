@@ -1337,6 +1337,40 @@ export function oxmgrStatePath(
 }
 
 /**
+ * What oxmgr holds, read from its state file: the name of each entry and the
+ * words of its command. oxmgr keeps the program and its arguments apart and
+ * already split (`command`, `args`), in this file as in `oxmgr list --json`.
+ * [] when the file is not there or is not what oxmgr writes.
+ *
+ * For the callers that must not start anything (ts/nativeMigration.ts). Every
+ * oxmgr command that needs the daemon starts it when it is not running, and a
+ * daemon that did not stop cleanly then starts every entry whose desired
+ * state is running, each `ay schedule` agent among them (seen with oxmgr
+ * 0.4.0 and 0.7.0). `oxmgr list --json` came with 0.5.0, besides.
+ */
+export async function oxmgrStoredCommands(
+  statePath: string = oxmgrStatePath(),
+): Promise<{ name: string; words: string[] }[]> {
+  let processes: unknown;
+  try {
+    processes = (JSON.parse(await readFile(statePath, "utf-8")) as { processes?: unknown } | null)
+      ?.processes;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(processes)) return [];
+  return processes.flatMap(
+    (entry: { name?: unknown; command?: unknown; args?: unknown } | null) => {
+      if (typeof entry?.name !== "string" || typeof entry.command !== "string") return [];
+      const args = Array.isArray(entry.args)
+        ? entry.args.filter((arg): arg is string => typeof arg === "string")
+        : [];
+      return [{ name: entry.name, words: [entry.command, ...args] }];
+    },
+  );
+}
+
+/**
  * The env the process manager hands our daemon: oxmgr's per-process map, or
  * the env pm2 captured from the shell that registered it. null when it can't
  * be read: unknown, which a caller that relies on it must not treat as empty.
@@ -1509,10 +1543,10 @@ function argsUsePortless(args: string[]): boolean {
   return wantsHttp && portFromArgs(args) === null;
 }
 
-async function portlessAppPort(): Promise<number | null> {
+async function portlessAppPort(home: string = homedir()): Promise<number | null> {
   try {
     const routes = JSON.parse(
-      await readFile(path.join(homedir(), ".portless", "routes.json"), "utf-8"),
+      await readFile(path.join(home, ".portless", "routes.json"), "utf-8"),
     ) as { hostname?: string; port?: number }[];
     const route = routes.find((r) => r.hostname === `${PORTLESS_APP_NAME}.localhost`);
     return typeof route?.port === "number" ? route.port : null;
@@ -1648,6 +1682,37 @@ export async function probeDaemon(
 async function fetchDaemonVersion(port: number | null, token: string): Promise<string | null> {
   const p = await probeDaemon(port, token);
   return p.kind === "ok" ? p.version : null;
+}
+
+/**
+ * The version the serve daemon of this machine answers with on its local
+ * HTTP API, or null when none answers within `timeoutMs`.
+ *
+ * It asks where `ay serve status` asks (cmdServeStatus): the port in the
+ * registered daemon's arguments, else the one portless routes to the console.
+ * Unlike status it runs no process manager (see oxmgrStoredCommands for why):
+ * the arguments come from oxmgr's state file. So a daemon that pm2 runs on a
+ * fixed --port is not found here. (`home` is where portless keeps its routes,
+ * replaceable in tests.)
+ */
+export async function runningDaemonVersion(
+  timeoutMs: number,
+  home: string = homedir(),
+): Promise<string | null> {
+  const token = await loadTokenReadOnly();
+  if (!token) return null;
+  const words =
+    (await oxmgrStoredCommands()).find((entry) => entry.name === DAEMON_NAME)?.words ?? [];
+  const serve = words.indexOf("serve");
+  const args = serve < 0 ? [] : words.slice(serve + 1);
+  // As in cmdServe: a webrtc-only server opens no port.
+  const httpish =
+    args.some((x) => x.startsWith("--http") || x.startsWith("--share")) ||
+    !args.some((x) => x.startsWith("--webrtc"));
+  if (!httpish) return null;
+  const port = argsUsePortless(args) ? await portlessAppPort(home) : portFromArgs(args);
+  const probe = await probeDaemon(port, token, timeoutMs);
+  return probe.kind === "ok" ? probe.version : null;
 }
 
 // ay serve start | stop | restart — control the ALREADY-INSTALLED daemon's run

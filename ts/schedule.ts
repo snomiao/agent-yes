@@ -9,6 +9,7 @@ import { resolveSpawnCwd } from "./workspaceConfig.ts";
 import { ensureBootAutostart } from "./oxmgrService.ts";
 import { ensureNodeRuntime, liveEnv, resolveOxmgrBin } from "./nodeRuntime.ts";
 import { ayScriptOnPath } from "./ayScript.ts";
+import { staleScheduleLines, type StoredSchedule } from "./nativeMigration.ts";
 
 // `ay schedule` — run an agent on a recurring schedule via oxmgr's cron support.
 // A scheduled job runs once immediately AND on every cron tick (with
@@ -39,17 +40,42 @@ export function shellQuote(s: string): string {
  * the `ay` on PATH, by its real path. Not the link in a bin directory: where
  * `ay` is the native command, that link leads to a file bun cannot run, and
  * the stored command has to outlive the next update either way. undefined
- * when no `ay` is on PATH. (`found` and `realpath` are replaceable in tests.)
+ * when no `ay` is on PATH. (`lookup` and `realpath` are replaceable in tests.)
  */
 export function scheduleEntry(
-  found: string | undefined = ayScriptOnPath(),
+  lookup: () => string | undefined = ayScriptOnPath,
   realpath: (file: string) => string = realpathSync,
 ): string | undefined {
+  const found = lookup();
   if (found === undefined) return undefined;
   try {
     return realpath(found);
   } catch {
     return found;
+  }
+}
+
+/**
+ * The schedules `ay schedule` registered, as oxmgr keeps them: each one's
+ * name and the words of its command. Read from oxmgr's state file, so that
+ * asking starts nothing (see oxmgrStoredCommands in ts/serve.ts).
+ */
+export async function storedSchedules(statePath?: string): Promise<StoredSchedule[]> {
+  const { oxmgrStoredCommands } = await import("./serve.ts");
+  return (await oxmgrStoredCommands(statePath)).filter(({ name }) => name.startsWith(SCHED_PREFIX));
+}
+
+/**
+ * Say, on stderr, which schedules still start `ay` through bun although `ay`
+ * is a native file now (ts/nativeMigration.ts): they no longer run. Nothing is
+ * said where `ay` is a script, which is every package without a launcher.
+ */
+async function sayStaleSchedules(): Promise<void> {
+  try {
+    const lines = staleScheduleLines(await storedSchedules());
+    if (lines.length > 0) process.stderr.write(lines.join("\n") + "\n");
+  } catch {
+    // Saying it is extra: the command's own result stands.
   }
 }
 
@@ -156,6 +182,7 @@ export async function cmdSchedule(rest: string[]): Promise<number> {
     // the shared store's `ay cron` reminders (one listing for both: ay schedules ls)
     process.stdout.write(`\nay cron reminders (fired by the scheduler daemon):\n`);
     await (await import("./schedulesCli.ts")).cmdCron(["ls"]);
+    await sayStaleSchedules();
     return code;
   }
 
@@ -240,5 +267,6 @@ export async function cmdSchedule(rest: string[]): Promise<number> {
       `\n  ay schedule list                     # all scheduled agents\n` +
       `  ay schedule remove ${name.slice(SCHED_PREFIX.length)}\n`,
   );
+  await sayStaleSchedules();
   return 0;
 }
