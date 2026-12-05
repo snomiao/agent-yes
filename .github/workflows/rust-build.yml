@@ -115,11 +115,13 @@ jobs:
 
           # macOS x64 (Intel) — cross-compiled from Linux via cargo-zigbuild
           # (no macOS runner: the zigbuild Docker image bundles the macOS SDK).
+          # zig signs only arm64 links, so this one is signed after the build.
           - target: x86_64-apple-darwin
             os: ubuntu-latest
             artifact: agent-yes-darwin-x64
             ext: ""
             zig: true
+            adhoc-sign: true
             npm: darwin-x64
 
           # macOS ARM64 (Apple Silicon) — cross-compiled from Linux via zigbuild
@@ -221,6 +223,11 @@ jobs:
       # above, ../default.config.yaml absent inside the rs-only mount). Output
       # lands in rs/target/<target>/release/agent-yes, same path the native
       # build uses, so "Prepare artifact" below is unchanged.
+      #
+      # The x86_64 link reserves header room (-headerpad_max_install_names) so
+      # the ad-hoc signing step below can add its load command; zig leaves
+      # none, and rcodesign fails with "insufficient room to write code
+      # signature load command". The variable only affects that target.
       - name: Build darwin with cargo-zigbuild (Docker)
         if: matrix.zig
         run: |
@@ -228,8 +235,41 @@ jobs:
             -v "${{ github.workspace }}/rs":/io \
             -w /io \
             -e CARGO_TERM_COLOR=always \
+            -e "CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=-C link-arg=-Wl,-headerpad_max_install_names" \
             ghcr.io/rust-cross/cargo-zigbuild:latest \
             bash -c "rustup target add ${{ matrix.target }} && cargo zigbuild --release --target ${{ matrix.target }} --bin agent-yes --bin ayrs"
+
+      # zig's Mach-O linker ad-hoc signs arm64 output (macOS will not run an
+      # unsigned arm64 binary) but leaves x86_64 output unsigned. Intel Macs
+      # run unsigned binaries, yet the launcher (ts/rustBinary.ts
+      # hasValidMacSignature) checks `codesign --verify` and discarded the
+      # unsigned runner on every start, falling back to TypeScript. Sign it
+      # ad hoc, as the arm64 linker does, with rcodesign (Linux, no Apple
+      # account needed). Docker left rs/target owned by root.
+      # Not RCODESIGN_*: rcodesign reads those names as its own settings.
+      - name: Ad-hoc sign darwin binaries (rcodesign)
+        if: matrix.adhoc-sign
+        env:
+          SIGNER_VERSION: 0.29.0
+          SIGNER_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+        run: |
+          name="apple-codesign-${SIGNER_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSL -o "$RUNNER_TEMP/rcodesign.tar.gz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${SIGNER_VERSION}/${name}.tar.gz"
+          echo "${SIGNER_SHA256}  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
+          sudo chown -R "$(id -u):$(id -g)" rs/target
+          for bin in agent-yes ayrs; do
+            "$RUNNER_TEMP/$name/rcodesign" sign "rs/target/${{ matrix.target }}/release/$bin"
+          done
+
+      # Every macOS binary must leave this job signed, arm64 and x64 alike.
+      - name: Check darwin binaries are signed
+        if: matrix.zig
+        run: |
+          node .github/scripts/macho-signed.mjs \
+            rs/target/${{ matrix.target }}/release/agent-yes \
+            rs/target/${{ matrix.target }}/release/ayrs
 
       - name: Build with cargo
         if: "!matrix.cross && !matrix.zig"
