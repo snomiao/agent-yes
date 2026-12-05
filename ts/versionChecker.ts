@@ -5,7 +5,13 @@ import { homedir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import bundledPkg from "../package.json" with { type: "json" };
-import { canUpdate, findGlobalInstall, installCommand, versionOf } from "./globalInstaller.ts";
+import {
+  canUpdate,
+  findGlobalInstall,
+  installCommand,
+  installLabel,
+  versionOf,
+} from "./globalInstaller.ts";
 
 const CACHE_DIR = path.join(homedir(), ".cache", "agent-yes");
 const CACHE_FILE = path.join(CACHE_DIR, "update-check.json");
@@ -348,9 +354,15 @@ export function compareVersions(v1: string, v2: string): number {
 }
 
 /**
- * Detect how agent-yes was installed.
- * Returns a short label: "git", "bun", "npm", "npx", "source", or "unknown".
- * A bun-link of a git checkout reports "git" (it runs the working tree).
+ * Detect how agent-yes was installed, for `--version`.
+ * Returns a short label: "git" or "source" for a checkout (a bun-link of a git
+ * checkout reports "git": it runs the working tree); for a package, where it
+ * is installed decides (installLabel): "bun", "npm" or "pnpm" for a global
+ * install, "npx", "bunx", "pnpm dlx", "yarn", "project", or "unknown".
+ *
+ * Not the runtime or the npm_* variables: every command is
+ * `#!/usr/bin/env bun`, so bun runs an npm install too, and those variables
+ * describe whatever started the process.
  */
 export function detectInstallMethod(): string {
   try {
@@ -379,31 +391,27 @@ export function detectInstallMethod(): string {
       // not a symlink — fall through to package-manager detection
     }
 
-    // A real package install — figure out the manager.
-    if (norm.includes("/.bun/")) return "bun";
-    if (norm.includes("/.npm/")) return "npx";
-    if (process.env.npm_config_user_agent?.startsWith("bun")) return "bun";
-    if (process.env.npm_execpath?.includes("bun")) return "bun";
-    if (process.env.npm_config_user_agent?.startsWith("npm")) return "npm";
-
-    return "npm";
+    // A real package install: where it sits says who installed it.
+    return installLabel(getInstalledPackageRoot());
   } catch {
     return "unknown";
   }
 }
 
 /**
- * Format version string with install method
+ * Format version string with install method, then `runtime` when given: what
+ * runs (cli.ts passes `ts; agents run in <agentRuntime()>`).
  */
-export function versionString(): string {
-  return `agent-yes v${getInstalledPackage().version} (${detectInstallMethod()})`;
+export function versionString(runtime?: string): string {
+  const line = `agent-yes v${getInstalledPackage().version} (${detectInstallMethod()})`;
+  return runtime ? `${line} ${runtime}` : line;
 }
 
 /**
  * Display version information with async latest version check
  */
-export async function displayVersion(): Promise<void> {
-  console.log(versionString());
+export async function displayVersion(runtime?: string): Promise<void> {
+  console.log(versionString(runtime));
 
   const latestVersion = await fetchLatestVersion();
 

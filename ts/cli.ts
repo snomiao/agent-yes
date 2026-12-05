@@ -10,14 +10,18 @@ import { parseCliArgs } from "./parseCliArgs.ts";
 import { invokedCliName } from "./invokedCli.ts";
 import { logger } from "./logger.ts";
 import { checkAndAutoUpdate, displayVersion, versionString } from "./versionChecker.ts";
-import { getRustBinary } from "./rustBinary.ts";
+import { agentRuntime, getRustBinary } from "./rustBinary.ts";
 import { buildRustArgs } from "./buildRustArgs.ts";
+
+// What `--version` says runs: this TypeScript CLI, and what runs its agents
+// (the native binary's own `--version` says `rust (debug|release)`).
+const runtimeNote = () => `ts; agents run in ${agentRuntime(process.argv.slice(2))}`;
 
 // Ultra-fast path: skip heavy init for --version/-v
 {
   const rawArgs = process.argv.slice(2);
   if (rawArgs[0] === "-v" || rawArgs.includes("--version")) {
-    console.log(versionString());
+    console.log(versionString(runtimeNote()));
     process.exit(0);
   }
 }
@@ -367,7 +371,7 @@ if (config.useRust) {
 
 // Handle --version: display version and exit (also reached when --version comes after other flags)
 if (config.showVersion) {
-  await displayVersion();
+  await displayVersion(runtimeNote());
   process.exit(0);
 }
 

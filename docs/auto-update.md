@@ -58,12 +58,12 @@ The one whose global install this copy is, decided by where the package sits
 `#!/usr/bin/env bun`, so bun runs an npm install too, and bun's installer
 exports `BUN_INSTALL` for anyone who has bun at all.
 
-| Package is in                                                                                                                       | Update runs                       |
-| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| `<BUN_INSTALL>/install/global/node_modules/` (or `BUN_INSTALL_GLOBAL_DIR`)                                                          | `bun add -g <name>@<version>`     |
-| `<prefix>/lib/node_modules/`, with its command in `<prefix>/bin` (Windows: `<prefix>\node_modules\`, `<command>.cmd` in `<prefix>`) | `npm install -g <name>@<version>` |
-| `PNPM_HOME` (pnpm 11: its store; pnpm 10: `global/<n>/.pnpm/`)                                                                      | `pnpm add -g <name>@<version>`    |
-| anywhere else: npx/bunx cache, a project's `node_modules`, yarn                                                                     | nothing                           |
+| Package is in                                                                                                                                      | Update runs                       |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `<BUN_INSTALL>/install/global/node_modules/` (or `BUN_INSTALL_GLOBAL_DIR`)                                                                         | `bun add -g <name>@<version>`     |
+| `<prefix>/lib/node_modules/`, with its command in `<prefix>/bin` (Windows: `<prefix>\node_modules\`, `<command>.cmd` in `<prefix>`)                | `npm install -g <name>@<version>` |
+| pnpm's global install: named by a command shim in `<PNPM_HOME>/bin` (pnpm 11) or `<PNPM_HOME>` (pnpm 10), or under `global/<n>/.pnpm/`             | `pnpm add -g <name>@<version>`    |
+| anywhere else: npx/bunx cache, `pnpm dlx` (in pnpm 11, in the same store as global installs, but without a shim), a project's `node_modules`, yarn | nothing                           |
 
 `<name>` is the package installed (`agent-yes` or `claude-yes`, which ship the
 same commands); the latest version is always read from `agent-yes`.
@@ -76,6 +76,27 @@ After the install, npm and bun have replaced the package in place, so the
 running command restarts on the new version. pnpm puts the new version beside
 the old one, so the run continues on the old version and the next one starts
 the new.
+
+`agent-yes --version` names the install the same way (`installLabel`):
+`bun`, `npm` or `pnpm` for a global install; `npx`, `bunx`, `pnpm dlx`
+(pnpm 10's dlx cache), `pnpm` (pnpm 11's store without a global command: its
+dlx, or a project on the global virtual store), `yarn` (yarn classic's global
+directory; named, never updated), `project`, or `unknown`; `git` or `source`
+for a checkout.
+
+After the install it says what runs: `ay --version` is the TypeScript CLI, so
+`ts`, then what runs the agents it starts (`agentRuntime`):
+
+```
+agent-yes v1.319.3 (npm) ts; agents run in rust (release)
+```
+
+`rust (release)` is the binary from the platform package or a download (always
+release builds), `rust (debug)` or `rust (release)` a checkout's own
+`rs/target/<profile>` build, `rust (release, downloaded on first run)` when there
+is none yet, and `ts` with `--no-rust`. The Rust binary's own `--version`
+(`ayrs --version`) names its build: `agent-yes 1.319.3 rust (release)`, or
+`rust (debug)`.
 
 ### Opt-out
 
