@@ -639,9 +639,41 @@ pub fn render_spawn_envelope(
     reply_target: &str,
     body: &str,
 ) -> String {
-    format!(
-        "<ay-msg {nonce} from {cli} {identity} — reply: ay send {reply_target} \"...\">\n{body}\n</ay-msg {nonce}>"
-    )
+    let from = xml_attribute(&format!("{cli} {identity}"));
+    let reply = xml_attribute(&format!("ay send {reply_target} \"...\"")).replace("&quot;", "\"");
+    let body = xml_text(body);
+    assert!(
+        nonce.len() == 8 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid envelope id"
+    );
+    format!("<ay-msg-{nonce} from=\"{from}\" reply='{reply}'>\n{body}\n</ay-msg-{nonce}>")
+}
+
+pub(crate) fn xml_text(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if (c < '\u{20}' && !matches!(c, '\t' | '\n' | '\r'))
+                || matches!(c, '\u{fffe}' | '\u{ffff}')
+            {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+pub(crate) fn xml_attribute(value: &str) -> String {
+    xml_text(value)
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+        .replace('\r', "&#13;")
+        .replace('\n', "&#10;")
+        .replace('\t', "&#9;")
 }
 
 /// Wrap `body` in the nonce-tagged `<ay-msg …>` provenance envelope used for
@@ -1282,9 +1314,9 @@ mod tests {
         );
         assert_eq!(
             out,
-            "<ay-msg 0a1b2c3d from claude alice@box:~/repo/alpha:main#1111 — reply: ay send ab12cd34ef56 \"...\">\n\
+            "<ay-msg-0a1b2c3d from=\"claude alice@box:~/repo/alpha:main#1111\" reply='ay send ab12cd34ef56 \"...\"'>\n\
              build the thing\n\
-             </ay-msg 0a1b2c3d>"
+             </ay-msg-0a1b2c3d>"
         );
     }
 

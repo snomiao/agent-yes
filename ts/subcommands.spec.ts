@@ -3979,7 +3979,7 @@ describe("subcommands.cmdWhoami", () => {
     expect(text).toMatch(/agent {5}claude #\d+ {2}\(agent_id aaaa0000bbbb\)/);
     expect(text).toMatch(/reply {5}ay send aaaa0000bbbb/);
     expect(text).toMatch(
-      /<ay-msg from claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:\/repo\/alpha#\d+ — reply: ay send aaaa0000bbbb "\.\.\.">/,
+      /<ay-msg-00000000 from="claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:\/repo\/alpha#\d+" reply='ay send aaaa0000bbbb "\.\.\."'>/,
     );
   });
 });
@@ -4222,7 +4222,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
       // from start-of-payload to start-of-paste.
       expect(received.startsWith(PASTE_START)).toBe(true);
       expect(received).toMatch(
-        /<ay-msg [0-9a-f]{8} from claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:.+:crm-lane#900001 — reply: ay send cccc0000dddd "\.\.\.">/,
+        /<ay-msg-[0-9a-f]{8} from="claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:.+:crm-lane#900001" reply='ay send cccc0000dddd "\.\.\."'>/,
       );
       fs.closeSync(rdwrFd);
     } finally {

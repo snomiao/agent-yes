@@ -12,16 +12,17 @@ const base = {
 describe("buildEnvelope", () => {
   it("wraps a local send with a reply route that works locally", () => {
     const { prefix, suffix } = buildEnvelope(base);
-    expect(prefix).toContain("<ay-msg deadbeef from claude alice@box:/repo/alpha:main#1111");
-    expect(prefix).toContain(`reply: ay send 24db968a3ab1 "..."`);
-    expect(suffix).toBe("\n</ay-msg deadbeef>");
+    expect(prefix).toContain('<ay-msg-deadbeef from="claude alice@box:/repo/alpha:main#1111"');
+    expect(prefix).toContain(`reply='ay send 24db968a3ab1 "..."`);
+    expect(suffix).toBe("\n</ay-msg-deadbeef>");
+    expect(prefix + suffix).not.toContain("<!--");
   });
 
   it("marks a message that crossed a host boundary", () => {
     // The receiver has to know the sender is not on its own host, because that
     // changes how it can answer.
     const { prefix } = buildEnvelope({ ...base, remote: { senderHost: "box" } });
-    expect(prefix).toContain("via remote");
+    expect(prefix).toContain("<ay-remote-msg-deadbeef ");
   });
 
   it("does NOT hand a remote receiver a bare local reply command", () => {
@@ -29,7 +30,7 @@ describe("buildEnvelope", () => {
     // SENDER's host. A bare `ay send <id>` on the receiving side addresses
     // nothing there — or, worse, a local agent whose id shares the prefix.
     const { prefix } = buildEnvelope({ ...base, remote: { senderHost: "box" } });
-    expect(prefix).not.toMatch(/reply: ay send 24db968a3ab1 "/);
+    expect(prefix).not.toContain("reply='ay send 24db968a3ab1 ");
     expect(prefix).toContain("24db968a3ab1"); // the id is still there to route to
     expect(prefix).toContain("box"); // and the host to route through
   });
@@ -67,6 +68,8 @@ describe("buildEnvelope", () => {
       ...base,
       remote: { senderHost: "box", room: { id: "r1", member: "worker-d" } },
     });
-    expect(prefix).toContain(`reply: ay send <alias-for-room-r1>:worker-d:24db968a3ab1 "..."`);
+    expect(prefix).toContain(
+      `reply='ay send &lt;alias-for-room-r1&gt;:worker-d:24db968a3ab1 "..."`,
+    );
   });
 });

@@ -135,9 +135,20 @@ export function composerPromptRow(texts: string[], cli?: string): number {
 export function ownEnvelopeNonce(texts: string[], cli?: string): string | null {
   const prompt = composerPromptRow(texts, cli);
   if (prompt < 0) return null;
-  const nonce = /^<ay-msg ([0-9a-f]{8}) /.exec(stripPromptGlyph(texts[prompt]!, cli))?.[1];
+  const header = stripPromptGlyph(texts[prompt]!, cli);
+  const tagged = /^<(ay-(?:remote-)?msg-([0-9a-f]{8}))\s/.exec(header);
+  const xml = /^<(ay-(?:remote-)?msg) id="([0-9a-f]{8})"/.exec(header);
+  const nonce = tagged?.[2] ?? xml?.[2] ?? /^<ay-msg ([0-9a-f]{8}) /.exec(header)?.[1];
   if (!nonce) return null;
-  const close = texts.findLastIndex((t, i) => i > prompt && t.trim() === `</ay-msg ${nonce}>`);
+  const close = texts.findLastIndex(
+    (t, i) =>
+      i > prompt &&
+      (tagged
+        ? t.trim() === `</${tagged[1]}>`
+        : xml
+          ? t.trim() === `</${xml[1]}>` && texts[i - 1]?.trim() === `<!-- ay-end id="${nonce}" -->`
+          : t.trim() === `</ay-msg ${nonce}>`),
+  );
   if (close < 0) return null;
   const below = texts.slice(close + 1).filter((t) => t.trim());
   if (below.length > MAX_ROWS_BELOW_AGY_BOX || below.some((t) => promptRe(cli).test(t)))

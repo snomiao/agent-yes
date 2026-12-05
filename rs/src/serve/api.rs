@@ -1277,7 +1277,11 @@ async fn handle_send(body: &str) -> ApiResponse {
         .to_string();
     // A message from a shared room names the room, not our alias for it, in
     // its reply hint; fill ours in (serve/reply_alias.rs).
-    if msg.starts_with("<ay-msg ") && msg.contains("<alias-for-room-") {
+    if regex::Regex::new(r"^<ay-(?:remote-)?msg(?:-[0-9a-f]{8})? ")
+        .unwrap()
+        .is_match(&msg)
+        && (msg.contains("<alias-for-room-") || msg.contains("&lt;alias-for-room-"))
+    {
         let aliases = super::reply_alias::room_aliases();
         msg = super::reply_alias::fill_room_alias(&msg, |room| aliases.get(room).cloned());
     }

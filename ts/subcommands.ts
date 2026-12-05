@@ -1,4 +1,5 @@
 import { eventFile, readStreamSnapshot } from "./stream/state.ts";
+import { xmlAttribute, xmlText } from "./envelopeXml.ts";
 import { sendStream } from "./stream/send.ts";
 /**
  * `ay ls / read / cat / tail / head / send` subcommand implementations.
@@ -598,6 +599,13 @@ async function cmdWhoami(rest: string[]): Promise<number> {
     return 0;
   }
   const ageMin = Math.max(0, Math.round((Date.now() - self.started_at) / 60_000));
+  const envelope = buildEnvelope({
+    nonce: "00000000",
+    cli: self.cli,
+    identity: formatIdentity({ cwd: self.cwd, pid: self.pid }),
+    replyTarget: replyKw,
+    via: "env",
+  });
   const lines = [
     `agent     ${self.cli} #${self.pid}${self.agent_id ? `  (agent_id ${self.agent_id})` : ""}`,
     `identity  ${formatIdentity({ cwd: self.cwd, pid: self.pid })}`,
@@ -609,7 +617,7 @@ async function cmdWhoami(rest: string[]): Promise<number> {
     `log       ${self.log_file ?? "-"}`,
     `fifo      ${self.fifo_file ?? "-"}`,
     `reply     ${reply} "..."`,
-    `envelope  <ay-msg from ${self.cli} ${formatIdentity({ cwd: self.cwd, pid: self.pid })} — reply: ${reply} "...">…</ay-msg>`,
+    `envelope  ${envelope.prefix}…${envelope.suffix}`,
   ];
   process.stdout.write(lines.join("\n") + "\n");
   return 0;
@@ -873,16 +881,20 @@ export function buildEnvelope(opts: {
   remote?: { senderHost: string; room?: { id: string; member: string } } | null;
 }): { prefix: string; suffix: string } {
   const attrib = envelopeAttribution(opts.via);
-  const via = opts.remote ? " via remote" : "";
+  const tag = `${opts.remote ? "ay-remote-msg" : "ay-msg"}-${opts.nonce}`;
   const room = opts.remote?.room;
   const reply = room
-    ? `reply: ay send ${roomAliasPlaceholder(room.id)}:${room.member}:${opts.replyTarget} "..."`
+    ? `ay send ${roomAliasPlaceholder(room.id)}:${room.member}:${opts.replyTarget} "..."`
     : opts.remote
-      ? `reply: ay send <your-remote-alias-for-${opts.remote.senderHost}>:${opts.replyTarget} "..."`
-      : `reply: ay send ${opts.replyTarget} "..."`;
+      ? `ay send <your-remote-alias-for-${opts.remote.senderHost}>:${opts.replyTarget} "..."`
+      : `ay send ${opts.replyTarget} "..."`;
+  if (!/^[0-9a-f]{8}$/.test(opts.nonce)) throw new Error("Invalid envelope nonce");
+  const from = room
+    ? `https://agent-yes.com/w/#${encodeURIComponent(room.id)}:${encodeURIComponent(String(opts.replyTarget))}`
+    : `${opts.cli} ${opts.identity}`;
   return {
-    prefix: `<ay-msg ${opts.nonce} from ${opts.cli}${attrib}${via} ${opts.identity} — ${reply}>\n`,
-    suffix: `\n</ay-msg ${opts.nonce}>`,
+    prefix: `<${tag} from="${xmlAttribute(from)}" reply='${xmlAttribute(reply, "'")}'${attrib ? ` attribution="${xmlAttribute(attrib.trim())}"` : ""}>\n`,
+    suffix: `\n</${tag}>`,
   };
 }
 
@@ -926,7 +938,7 @@ export async function envelopeCostFor(
     via: sender.via,
     remote: remote && (await remoteEnvelopeRoute(remote)),
   });
-  return prefix.length + suffix.length;
+  return prefix.length + suffix.length + xmlText(body).length - body.length;
 }
 
 export function sendPayloadCapError(bodyLen: number, envelopeLen: number): string | null {
@@ -2220,7 +2232,7 @@ async function runRemoteSend(
       // The receiver needs a route back to OUR host, not our label for theirs.
       remote: await remoteEnvelopeRoute(remote),
     });
-    wire = prefix + msg + suffix;
+    wire = prefix + xmlText(msg) + suffix;
   }
   if (fleetDelivery) {
     const error = sendPayloadCapError(msg.length, wire.length - msg.length);
@@ -5852,12 +5864,20 @@ export function inspectSubmission(
   // Strip whitespace to tolerate terminal wrapping of the nonce/header or body.
   const compact = (text: string) => text.replace(/\s+/gu, "");
   const needle = compact(identity);
-  const wrapped = identity.startsWith("<ay-msg ");
+  const xmlTag = /^<(ay-(?:remote-)?msg-[0-9a-f]{8})(?:\s|$)/.exec(identity)?.[1];
+  const xmlNonce = /^<ay-(?:remote-)?msg id="([0-9a-f]{8})"/.exec(identity)?.[1];
+  const wrapped = Boolean(xmlTag || xmlNonce) || identity.startsWith("<ay-msg ");
   // A wrapped message also ends with `</ay-msg NONCE>`. A long body pushes its
   // header out of the rendered window (Claude echoes a queued message in full
   // above the composer), so the closing tag, which sits right above the
   // composer, is often the only copy of the nonce left on screen.
-  const closer = wrapped ? compact(`</ay-msg ${identity.slice("<ay-msg ".length)}>`) : null;
+  const closer = xmlTag
+    ? compact(`</${xmlTag}>`)
+    : xmlNonce
+      ? compact(`<!-- ay-end id="${xmlNonce}" -->`)
+      : wrapped
+        ? compact(`</ay-msg ${identity.slice("<ay-msg ".length)}>`)
+        : null;
   const occurrences = (text: string) =>
     Math.max(text.split(needle).length - 1, closer ? text.split(closer).length - 1 : 0);
   // The same boundary the draft check uses: a quoted `› line` inside our own
@@ -6634,7 +6654,7 @@ async function cmdSend(rest: string[]): Promise<number> {
     // Warn but still wrap: the transport stamp is the authoritative identity
     // (skipping it on a pre-wrapped body would let a sender forge attribution),
     // and a quoted envelope is legitimate when deliberately forwarding.
-    if (/^\s*<ay-msg\s/.test(body)) {
+    if (/^\s*<ay-(?:remote-)?msg(?:-[0-9a-f]{8})?\s/.test(body)) {
       process.stderr.write(
         `warning: body already starts with an <ay-msg …> header — ay send adds the envelope automatically, so the recipient will see a DOUBLE wrapper. ` +
           `Send the bare body instead (or pass --raw if you really mean to deliver a pre-built envelope verbatim; forwarding a quoted message inside a plain body is fine).\n`,
@@ -6696,10 +6716,16 @@ async function cmdSend(rest: string[]): Promise<number> {
   // here and is over it once wrapped — which is exactly the case that used to
   // transmit silently. Framing markers are excluded: the terminal consumes them.
   {
-    const err = sendPayloadCapError(body.length, prefix.length + suffix.length);
+    const err = sendPayloadCapError(
+      prefix ? xmlText(body).length : body.length,
+      prefix.length + suffix.length,
+    );
     if (err) throw new Error(err);
   }
-  const fullBody = framePaste ? frameAsPaste(prefix + body + suffix) : prefix + body + suffix;
+  const wireBody = prefix ? xmlText(body) : body;
+  const fullBody = framePaste
+    ? frameAsPaste(prefix + wireBody + suffix)
+    : prefix + wireBody + suffix;
   const noWait = Boolean(argv.noWait) || process.env.AGENT_YES_SEND_NO_WAIT === "1";
   let interrupt = argv.interrupt;
 
@@ -6726,7 +6752,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   // double-interrupt. Checked against the resolved byte, not the code NAME, so
   // every submit alias is covered. Alt+M is never automatically retried.
   const canConfirm = isSubmitCode(trailing) && Boolean(fullBody) && !noWait;
-  const identity = nonce ? `<ay-msg ${nonce}` : body;
+  const identity = nonce ? `<ay-msg-${nonce}` : body;
   let confirmed = !canConfirm;
   const receipt: { submission: "submitted" | "queued" | "not-submitted" | "unchecked" } = {
     submission: canConfirm ? "not-submitted" : "unchecked",
