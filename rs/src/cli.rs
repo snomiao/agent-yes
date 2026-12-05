@@ -166,16 +166,14 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
 /// the exit code. Target is `ay` by default; `AGENT_YES_JS_CLI` overrides with a
 /// path or command name for non-standard installs.
 ///
-/// As the npm command `ay` (the front door's Command role) this hands the
-/// process's own arguments back to the package's `dist/agent-yes.js` and never
-/// starts `ay` from PATH (docs/front-door.md, 8.2). Otherwise the target is
-/// resolved to a full path first, and refused when it is this very binary, or
-/// when this binary is itself named as the launcher: with a native `ay` on
-/// PATH, starting `ay` by name could start this file again (8.3).
+/// Runs only in the Standalone role: as the npm command `ay` (the front
+/// door's Command role) `decide` hands every subcommand back to the package's
+/// JavaScript before the runner starts, and a native start skips this check
+/// (docs/front-door.md, 8.2). The target is resolved to a full path first,
+/// and refused when it is this very binary, or when this binary is itself
+/// named as the launcher: with a native `ay` on PATH, starting `ay` by name
+/// could start this file again (8.3).
 fn delegate_to_js(forward_args: &[String]) -> i32 {
-    if let Some(command) = crate::front_door_os::remembered() {
-        crate::front_door_os::hand_back(command, crate::front_door::Reason::Delegated)
-    }
     let js_cli = env::var("AGENT_YES_JS_CLI").ok().filter(|s| !s.is_empty());
     let launcher = js_cli.clone().unwrap_or_else(|| "ay".to_string());
     let sub = forward_args.first().map(String::as_str).unwrap_or("");

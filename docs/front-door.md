@@ -603,8 +603,10 @@ not in the TypeScript reference and not in the fixture; Rust unit tests cover it
 `ay claude -h`, `ay claude -V`, `ay claude -r`, `ay claude -t`, `ay claude -y -y`, and one smoke
 line pins it (section 9.3).
 
-Three reason codes exist in Rust only, outside `decide` and outside the fixture: `runner-usage`
-(this check), `front-door-panic` (8.1) and `delegated` (8.2).
+Two reason codes exist in Rust only, outside `decide` and outside the fixture: `runner-usage`
+(this check) and `front-door-panic` (8.1). Pull request A named a third, `delegated` (8.2), for
+`cli::delegate_to_js` in the Command role; pull request B found that call unreachable (L4) and has
+no such code.
 
 ### 3.8 The probes, exactly
 
@@ -852,8 +854,10 @@ and by a test:
   (`AY:ts/execReplace.ts:49`; `spawn` at `AY:ts/cli.ts:263,327`), whose stem is `agent-yes-native`
   or `agent-yes-<platform>…` and never a command name. So neither W1c nor W3 can make it a
   command, even with `AGENT_YES_PACKAGE_ROOT` in its environment.
-- **L4** In the Command role `cli::delegate_to_js` is the hand-back of L1 (8.2). The route through
-  `ay` on PATH cannot be reached.
+- **L4** In the Command role `cli::delegate_to_js` is never called (8.2): `decide` hands every
+  subcommand back (L1) before the runner starts, and a native start gives the runner the parsed
+  arguments, which skips the subcommand check that calls it (`rs/src/main.rs`, `runner_main`).
+  The route through `ay` on PATH cannot be reached.
 - **L5** A file at a command's place under a command's name is never the runner: it is a Command
   or an Orphan (W1, W1c), and an Orphan starts nothing.
 - **L6** In the Standalone role `cli::delegate_to_js` never starts a command that has this
@@ -1131,7 +1135,6 @@ door writes `agent-yes: hand-back: <code>` to stderr before it hands back.
 | `banner-stdout`, `banner-colour` | SB1, SB2 | stdout of a kind, or a colour setting, under which the banner line was not measured |
 | `runner-usage` | 3.7 (Rust only) | the runner's parser refuses the vector |
 | `front-door-panic` | 8.1 (Rust only) | the front door panicked |
-| `delegated` | 8.2 (Rust only) | a subcommand delegated in the Command role |
 
 ## What was measured (pull request A)
 

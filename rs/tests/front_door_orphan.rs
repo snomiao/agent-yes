@@ -194,33 +194,56 @@ fn an_orphan_exits_127_and_starts_nothing() {
         format!("{}\r\n", missing.display()),
     )
     .unwrap();
+    // npm's shim, started the way a user's shell starts it: through cmd.
     let bin = base.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    let shim = bin.join("ay.cmd");
     std::fs::write(
-        bin.join("ay.cmd"),
+        &shim,
         format!(
-            "@echo started >> \"{}\"\r\n@\"{}\" %*\r\n",
+            "@echo started >> \"{}\"\r\n@\"{}\" %*\r\n@exit /b %errorlevel%\r\n",
             base.join("count").display(),
             copy.display()
         ),
     )
     .unwrap();
+    let home = base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
     let path = format!(
         "{};{}",
         bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let mut command = Command::new(&copy);
-    command
-        .arg("ls")
-        .env("PATH", path)
-        .env("USERPROFILE", &base)
-        .env("AGENT_YES_NO_UPDATE", "1")
-        .env_remove("AGENT_YES_PACKAGE_ROOT")
-        .current_dir(&base);
-    let (code, stderr, elapsed) = run(command, Duration::from_secs(2));
-    assert_eq!(code, Some(127), "{stderr}");
-    assert!(stderr.starts_with("agent-yes: this "), "{stderr}");
-    assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
-    assert!(!base.join("count").exists(), "ay.cmd was started");
+    for args in [&["ls"][..], &[], &["claude"]] {
+        let before = lines(&base.join("count"));
+        let mut command = Command::new("cmd");
+        command
+            .arg("/d")
+            .arg("/c")
+            .arg(&shim)
+            .args(args)
+            .env("PATH", &path)
+            .env("USERPROFILE", &home)
+            .env("HOME", &home)
+            .env("AGENT_YES_HOME", home.join(".agent-yes"))
+            .env("AGENT_YES_NO_UPDATE", "1")
+            .env_remove("AGENT_YES_PACKAGE_ROOT")
+            .current_dir(&base);
+        let (code, stderr, elapsed) = run(command, Duration::from_secs(2));
+        assert_eq!(code, Some(127), "ay {args:?}: {stderr}");
+        assert!(
+            stderr.starts_with("agent-yes: this "),
+            "ay {args:?}: {stderr}"
+        );
+        assert!(stderr.contains("is not where it should be"), "{stderr}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "ay {args:?} took {elapsed:?}"
+        );
+        assert_eq!(
+            lines(&base.join("count")),
+            before + 1,
+            "ay {args:?}: ay.cmd started again"
+        );
+    }
 }

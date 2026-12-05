@@ -13,7 +13,6 @@
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use crate::front_door::{
     self as fd, BunStart, ConfigFile, ConfigPlace, ConfigVerdict, EnvFiles, Outcome, Pkg, Platform,
@@ -313,18 +312,6 @@ pub fn orphan_exit(orphan: &Orphan) -> ! {
         orphan.detail
     );
     std::process::exit(127)
-}
-
-static REMEMBERED: OnceLock<Command> = OnceLock::new();
-
-/// Keeps the Command role for `cli::delegate_to_js` (8.2).
-pub fn remember(command: &Command) {
-    let _ = REMEMBERED.set(command.clone());
-}
-
-/// The Command role, when this process has it.
-pub fn remembered() -> Option<&'static Command> {
-    REMEMBERED.get()
 }
 
 // ---------------------------------------------------------------------------

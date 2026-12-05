@@ -182,7 +182,6 @@ fn main() -> Result<()> {
         Role::Standalone => runner_main(None),
         Role::Orphan(orphan) => front_door_os::orphan_exit(&orphan),
         Role::Command(command) => {
-            front_door_os::remember(&command);
             // A panic in the front door is a decline: the JavaScript answers.
             let checked = js_fallback::attempt(|| {
                 Ok::<_, js_fallback::HandBack>(front_door_os::decide_and_check(&command))

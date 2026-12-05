@@ -371,8 +371,6 @@ pub enum Reason {
     RunnerUsage,
     /// Rust only (8.1): the front door panicked.
     FrontDoorPanic,
-    /// Rust only (8.2): a subcommand was delegated in the Command role.
-    Delegated,
 }
 
 impl Reason {
@@ -436,7 +434,6 @@ impl Reason {
             Reason::BannerColour => "banner-colour",
             Reason::RunnerUsage => "runner-usage",
             Reason::FrontDoorPanic => "front-door-panic",
-            Reason::Delegated => "delegated",
         }
     }
 }
@@ -2026,7 +2023,6 @@ mod tests {
             Reason::ArgsNotUtf8,
             Reason::RunnerUsage,
             Reason::FrontDoorPanic,
-            Reason::Delegated,
             Reason::BannerStdout,
             Reason::BannerColour,
         ];
