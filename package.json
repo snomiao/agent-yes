@@ -271,9 +271,11 @@
   },
   "rustify": {
     "mode": "hybrid",
-    "bins": {},
+    "bins": {
+      "ay": "agent-yes-native"
+    },
+    "rootEnv": "AGENT_YES_PACKAGE_ROOT",
     "extra": [
-      "agent-yes-native",
       "ayrs",
       "ay-spawn-hidden"
     ],

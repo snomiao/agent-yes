@@ -163,14 +163,21 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
 }
 
 /// Re-exec the JS launcher with `forward_args`, inheriting stdio and propagating
-/// the exit code. Target is `ay` by default (never this Rust binary — cargo
-/// installs only `agent-yes` — so delegation can't recurse); `AGENT_YES_JS_CLI`
-/// overrides with a path or command name for non-standard installs.
+/// the exit code. Target is `ay` by default; `AGENT_YES_JS_CLI` overrides with a
+/// path or command name for non-standard installs.
+///
+/// As the npm command `ay` (the front door's Command role) this hands the
+/// process's own arguments back to the package's `dist/agent-yes.js` and never
+/// starts `ay` from PATH (docs/front-door.md, 8.2). Otherwise the target is
+/// resolved to a full path first, and refused when it is this very binary, or
+/// when this binary is itself named as the launcher: with a native `ay` on
+/// PATH, starting `ay` by name could start this file again (8.3).
 fn delegate_to_js(forward_args: &[String]) -> i32 {
-    let launcher = env::var("AGENT_YES_JS_CLI")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "ay".to_string());
+    if let Some(command) = crate::front_door_os::remembered() {
+        crate::front_door_os::hand_back(command, crate::front_door::Reason::Delegated)
+    }
+    let js_cli = env::var("AGENT_YES_JS_CLI").ok().filter(|s| !s.is_empty());
+    let launcher = js_cli.clone().unwrap_or_else(|| "ay".to_string());
     let sub = forward_args.first().map(String::as_str).unwrap_or("");
 
     let not_found_msg = || {
@@ -181,12 +188,35 @@ fn delegate_to_js(forward_args: &[String]) -> i32 {
         );
     };
 
+    let exe = env::current_exe().ok();
+    let path = env::var_os("PATH");
+    let cwd = env::current_dir().ok();
+    let target = match crate::front_door_os::delegate_target(
+        sub,
+        &launcher,
+        js_cli.is_some(),
+        exe.as_deref(),
+        path.as_deref(),
+        cwd.as_deref(),
+    ) {
+        Ok(target) => target,
+        Err(crate::front_door_os::DelegateError::NotFound) => {
+            not_found_msg();
+            return 127;
+        }
+        Err(crate::front_door_os::DelegateError::Refused(message)) => {
+            eprintln!("{message}");
+            return 127;
+        }
+    };
+
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         // exec replaces this process, so signals/exit propagate perfectly; it
         // returns only if the launcher couldn't be started.
-        let err = std::process::Command::new(&launcher)
+        let err = std::process::Command::new(&target)
+            .arg0(&launcher)
             .args(forward_args)
             .exec();
         if err.kind() == std::io::ErrorKind::NotFound {
@@ -198,7 +228,7 @@ fn delegate_to_js(forward_args: &[String]) -> i32 {
     }
     #[cfg(not(unix))]
     {
-        match std::process::Command::new(&launcher)
+        match std::process::Command::new(&target)
             .args(forward_args)
             .status()
         {
@@ -276,7 +306,7 @@ pub struct CliArgs {
 #[command(name = "agent-yes")]
 #[command(version = crate::build_info::VERSION)]
 #[command(about = "Automated interaction wrapper for AI coding assistants")]
-struct Args {
+pub(crate) struct Args {
     /// CLI tool to use (claude, codex, copilot, cursor, grok, qwen, auggie)
     #[arg(long, default_value = "claude")]
     cli: String,
@@ -385,7 +415,7 @@ pub fn parse_args() -> Result<CliArgs> {
 }
 
 /// Resolve parsed clap Args into CliArgs (testable without process args)
-fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
+pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
     let cli_from_name = detect_cli_from_name(exe_name);
 
     // Parse trailing args - first arg might be CLI name

@@ -23,7 +23,9 @@ jobs:
     # Cap runaways: with no timeout, a hung test ran GitHub's 6h default and
     # burned ~2,176 macOS minutes ($134.91) in a single day (Jul 3), which
     # billing-locked the account. Fail fast instead of paying for 6h of a hang.
-    timeout-minutes: 20
+    # 30, not 20: the Linux legs also build and run the front door's Rust tests
+    # in release mode (the release build's dependencies are reused).
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -78,6 +80,20 @@ jobs:
         if: runner.os != 'Windows'
         working-directory: rs
         run: cargo build --release
+
+      # The native front door (docs/front-door.md): its decisions against
+      # tests/fixtures/front-door/decisions.jsonl, the probe vectors, the role
+      # on built layouts, the clap check, the self-check, and the built binary
+      # at a command's place without its package; with the hand-back helper's
+      # own tests. Its end-to-end comparison runs in the vitest suite below
+      # (ts/tests/front-door-e2e.spec.ts) with the release build above.
+      - name: Test the native front door (Rust)
+        if: runner.os != 'Windows'
+        working-directory: rs
+        run: |
+          cargo test --release --bin agent-yes front_door
+          cargo test --release --bin agent-yes js_fallback
+          cargo test --release --test front_door_orphan
 
       - name: Build (Node)
         if: matrix.runtime == 'node'

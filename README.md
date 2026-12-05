@@ -38,6 +38,8 @@ For the local web console, install [Portless](https://portless.sh/) once with `n
 
 Like `ay <cli>`, `ay serve` runs the Rust daemon (`ayrs serve`) by default for the flags it supports — `--webrtc [webrtc://url]`, `--port N`, `--sighost H`. The bare `ay serve` (Portless), `--share`, and the `install`/`status`/`logs` subcommands still run the TypeScript server; `--no-rust` (or `AGENT_YES_NO_RUST=1`) forces it for everything.
 
+Where an install of agent-yes carries its platform package, the command `ay` can be the native binary itself: it answers `ay --version` and starts a plain `ay <cli> …` without starting bun, and hands every other command line, unchanged, to the JavaScript (the rules are in [docs/front-door.md](docs/front-door.md)). `AGENT_YES_NO_NATIVE` set to any value, also an empty one, hands every `ay` to the JavaScript, the version line included. `RUSTIFY_HANDBACK_TRACE=1` makes `ay` say on stderr why a command line was handed back (`agent-yes: hand-back: <reason>`).
+
 ## Features
 
 When auto-yes is enabled for `agy`, a queued message row advertising `(alt+m to send immediately)`

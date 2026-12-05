@@ -1184,3 +1184,32 @@ own.
   `decisions.jsonl`, run through the built `dist/agent-yes.js` under bun with a
   stand-in runner: every native decision's vector is the one the runner got,
   nothing printed but the banner line; every version line starts as decided.
+
+## In Rust (pull request B)
+
+- `rs/src/front_door.rs`: the tables (the literal arrays `reference.spec.ts`
+  reads), `decide`, `build_rust_args`, and the predicates of sections 3.8 and
+  6 over injected inputs. Its tests reproduce every line of
+  `decisions.jsonl` and the pure sections of `probes.json`.
+  `BANNER_MEASURED` is the set of kinds of stdout per system that
+  `banner.json` measured; the binary does not read the file (the macOS
+  builds are made from `rs/` alone), and `front_door::tests::banner_cells`
+  fails when the two differ. A native start writes the banner line itself:
+  local time, the level as winston coloured it in every measured cell
+  (`\x1b[32minfo\x1b[39m`), `agent-yes v<version> (<label>)`.
+- `rs/src/front_door_os.rs`: the role (section 2), the real probes, the
+  hand-back with the lookup of bun (4.4), the native answer and start, and the
+  self-check of `delegate_to_js` in the Standalone role (8.3). Its tests build
+  the layouts of 2.3 and evaluate the real probes against the tree vectors of
+  `probes.json` in temporary directories.
+- `rs/src/js_fallback.rs`: rustify's hand-back helper v7, unchanged but for
+  `ROOT_ENV = "AGENT_YES_PACKAGE_ROOT"`, declared `#[rustfmt::skip]` (which
+  `cargo fmt --all --check` honours for the file).
+- `rs/tests/front_door_orphan.rs`: the built binary at a command's place
+  without its package exits 127 and starts nothing.
+- `tests/front-door/e2e.ts --native <binary> [--launcher <launcher.cjs>]`: the
+  native leg against the JavaScript leg, the hand-back matrix and the relink
+  leg. On macOS, which has no cell in `banner.json`, every agent start of the
+  native leg is expected to hand back with `banner-stdout` (and the
+  all-clear row of the matrix too), so the smoke lines of the two agent
+  starts are `[native:linux] [handback:darwin,win32-x64]`.

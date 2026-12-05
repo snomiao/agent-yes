@@ -27,8 +27,19 @@
  * decisions of tests/fixtures/front-door/decisions.jsonl, run through the
  * built entry under bun with a stand-in runner that records its arguments.
  *
- * `--native <binary>` (the native leg, the hand-back matrix and the relink
- * leg) is pull request B's; this script refuses it until then.
+ *   bun tests/front-door/e2e.ts --native <agent-yes binary> [--launcher <launcher.cjs>] [--only matrix|relink|compare]
+
+ * `--native <binary>` (pull request B): the binary is the platform package's
+ * file and, hard-linked, the command `T/pm/bin/ay`. The JavaScript leg
+ * (`T/bin-js/ay`) and the native leg run the same command lines and must
+ * agree; the native leg must have started natively (no hand-back line) where
+ * docs/front-door.md says so. Then the hand-back matrix: a root whose
+ * `dist/agent-yes.js` only prints its arguments, through which every state
+ * rule must hand back with its own reason code, and the all-clear state must
+ * not. With `--launcher` (rustify's templates/npm/launcher.cjs), the relink
+ * leg: the launcher's first run makes the command the binary, the
+ * JavaScript's step after an update makes it the binary again, and the
+ * binary then answers without bun on PATH.
  *
  * Nothing outside T is read for state or written. Linux and macOS only.
  */
@@ -208,6 +219,12 @@ export interface RunResult {
 export interface RunOptions {
   /** The program and its arguments. */
   argv: string[];
+  /**
+   * Bytes that are not UTF-8 in an argument: each `\u00ff` in an argument is
+   * written as the byte ff by a `sh -c` wrapper (the script's runtime takes
+   * strings only).
+   */
+  rawArgs?: boolean;
   env: Record<string, string>;
   cwd: string;
   home: string;
@@ -264,6 +281,12 @@ export async function runOnce(o: RunOptions): Promise<RunResult> {
   const updateCacheBefore = readText(path.join(o.home, ".cache", "agent-yes", "update-check.json"));
   const pidFile = path.join(path.dirname(o.cwd), `${path.basename(o.cwd)}.pid`);
   let argv = o.argv;
+  if (o.rawArgs) {
+    // Each U+00FF of an argument becomes the byte ff; the rest is quoted as it is.
+    const quote = (t: string) => `'${t.replace(/'/g, "'\\''")}'`;
+    const words = argv.map((a) => a.split("\u00ff").map(quote).join(`"$(printf '\\377')"`));
+    argv = ["/bin/sh", "-c", `exec ${words.join(" ")}`];
+  }
   if (o.rawVariable)
     argv = [
       "/bin/sh",
@@ -314,7 +337,8 @@ export async function runOnce(o: RunOptions): Promise<RunResult> {
   const probeFile = path.join(o.cwd, "probe.json");
   for (;;) {
     if (!started && existsSync(pidFile)) started = Number(readFileSync(pidFile, "utf8")) || 0;
-    if (started && !existsSync(path.join(o.cwd, "stop-pid")))
+    // (A run may remove its own working directory: the hand-back matrix's cwd-gone row.)
+    if (started && existsSync(o.cwd) && !existsSync(path.join(o.cwd, "stop-pid")))
       writeFileSync(path.join(o.cwd, "stop-pid"), String(started));
     if (done) break;
     if (
@@ -333,7 +357,8 @@ export async function runOnce(o: RunOptions): Promise<RunResult> {
   }
   code = await exited;
   // The stand-in may still be waiting when the runner went first.
-  if (!existsSync(path.join(o.cwd, "release"))) writeFileSync(path.join(o.cwd, "release"), "");
+  if (existsSync(o.cwd) && !existsSync(path.join(o.cwd, "release")))
+    writeFileSync(path.join(o.cwd, "release"), "");
   const pidsText = readText(path.join(o.home, ".agent-yes", "pids.jsonl"));
   const pids = (pidsText ?? "")
     .split("\n")
@@ -475,11 +500,14 @@ export function compareRuns(
 
 /**
  * File names as compared: tags for pids and paths, and bun's own transpiler
- * cache (`.bun/install/cache`, keyed by content and filled as bun goes) left out.
+ * cache (`.bun/install/cache`, keyed by content and filled as bun goes) left
+ * out, the directories that hold it included: bun makes them when it starts,
+ * and a native start runs no bun.
  */
+const BUN_CACHE = path.join(".bun", "install", "cache");
 function files(list: string[], tag: (s: string) => string): string {
   return list
-    .filter((f) => !f.startsWith(path.join(".bun", "install", "cache") + path.sep))
+    .filter((f) => !BUN_CACHE.startsWith(f) && !f.startsWith(BUN_CACHE + path.sep))
     .map(tag)
     .sort()
     .join(",");
@@ -876,6 +904,644 @@ export function failuresOf(report: Report): string[] {
 }
 
 // ---------------------------------------------------------------------------
+// The native leg (pull request B)
+// ---------------------------------------------------------------------------
+
+/** The trace line of the front door and of the hand-back helper. */
+const HAND_BACK = /^agent-yes: hand-back: (\S+)$/m;
+const HELPER_LINE = "rustify: handed back to the JavaScript";
+
+/**
+ * The reason a native agent start is handed back on this system although the
+ * state is all clear: none on Linux; on macOS rule SB1, until banner.json has
+ * darwin cells (docs/front-door.md, "What was measured").
+ */
+export function expectedStartReason(): string | null {
+  const banner = JSON.parse(
+    readFileSync(path.join(REPO, "tests/fixtures/front-door/banner.json"), "utf8"),
+  ) as { cells: { platform: string; stdout?: string }[] };
+  const system = process.platform;
+  return banner.cells.some((c) => c.stdout !== undefined && c.platform.startsWith(`${system}-`))
+    ? null
+    : "banner-stdout";
+}
+
+export interface NativeReport {
+  platform: string;
+  bun: string;
+  version: string;
+  /** Items 1 to 5 of each command line, JavaScript leg against native leg. */
+  differences: { run: string; differences: Difference[] }[];
+  /** Item 6: what is wrong with the native leg's own run. */
+  native: { run: string; problems: string[] }[];
+  control: { differences: Difference[] };
+  /** Item 7. */
+  dotEnv: { reason: string | null; probesHoldIt: boolean[] };
+  /** Item 9: per value, items 1 to 6. */
+  nodeEnv: Record<string, string[]>;
+  /** Item 10 (macOS). */
+  dyld: { reason: string | null; probesHoldIt: boolean[] } | null;
+  /** Item 11. */
+  rawVariable: { reason: string | null; jsValue: string | null };
+  /** Item 8. */
+  version_: { js: string[]; native: string[] };
+  matrix: { row: string; problem: string | null }[];
+  relink: { problems: string[] } | null;
+}
+
+/** What is wrong with a native run that was meant to start natively (item 6). */
+function nativeProblems(r: RunResult, expected: string | null): string[] {
+  const out: string[] = [];
+  const said = HAND_BACK.exec(r.stderr)?.[1] ?? null;
+  if (said !== expected)
+    out.push(
+      expected === null
+        ? `handed back (${said}) where it should have started natively`
+        : `expected the hand-back ${expected}, got ${said ?? "a native start"}`,
+    );
+  if (expected === null && r.stderr.includes(HELPER_LINE))
+    out.push("the helper's hand-back line is on stderr");
+  const env = (r.probe?.env ?? {}) as Record<string, string>;
+  for (const name of ["RUSTIFY_HANDBACK_TRACE", "AGENT_YES_PACKAGE_ROOT"])
+    if (name in env) out.push(`the agent's environment holds ${name}`);
+  if (!r.probe) out.push("no probe: the agent did not start");
+  return out;
+}
+
+/** The version line up to and including `(<label>)`. */
+function versionHead(line: string): string {
+  const m = /^agent-yes v\S+ \([^)]*\)/.exec(line.trim());
+  return m ? m[0] : `<no version line: ${JSON.stringify(line)}>`;
+}
+
+export async function compareNative(
+  binary: string,
+  launcher: string | undefined,
+  only: string | undefined,
+  log: (s: string) => void,
+  keep: boolean,
+): Promise<NativeReport> {
+  const version = runnerVersion(binary);
+  const layout = buildLayout(binary, version);
+  const pmBin = path.join(layout.T, "pm", "bin");
+  log(`layout in ${layout.T}, version ${version}`);
+  const startReason = expectedStartReason();
+  let counter = 0;
+  const leg = (name: string, bin: string): Leg => {
+    const n = counter++;
+    const home = path.join(layout.T, `home-${name}-${n}`);
+    prepareHome(home, version);
+    return { name, home, work: path.join(layout.T, `work-${name}-${n}`), bin };
+  };
+  const run = async (
+    name: string,
+    bin: string,
+    args: string[],
+    tty: boolean,
+    extra: Record<string, string> = {},
+    o: { raw?: boolean; prepare?: (l: Leg) => void; noAgent?: boolean } = {},
+  ) => {
+    const l = leg(name, bin);
+    o.prepare?.(l);
+    const env = { ...baseEnv(layout, l.bin, l.home), ...extra };
+    if (bin === pmBin) env.RUSTIFY_HANDBACK_TRACE = "1";
+    const r = await runOnce({
+      argv: [path.join(l.bin, "ay"), ...args],
+      env,
+      cwd: l.work,
+      home: l.home,
+      tty,
+      rawVariable: o.raw,
+      noAgent: o.noAgent,
+    });
+    if (r.timedOut)
+      throw new Error(`${name} ay ${args.join(" ")}: timed out\n${r.stdout}\n${r.stderr}`);
+    return { leg: l, r };
+  };
+  const both = async (
+    args: string[],
+    tty: boolean,
+    extra: Record<string, string> = {},
+    o: { raw?: boolean; prepare?: (l: Leg) => void } = {},
+  ) => ({
+    js: await run("js", layout.binJs, args, tty, extra, o),
+    native: await run("native", pmBin, args, tty, extra, o),
+  });
+  const report: NativeReport = {
+    platform: KEY,
+    bun: process.versions.bun ?? "none",
+    version,
+    differences: [],
+    native: [],
+    control: { differences: [] },
+    dotEnv: { reason: null, probesHoldIt: [] },
+    nodeEnv: {},
+    dyld: null,
+    rawVariable: { reason: null, jsValue: null },
+    version_: { js: [], native: [] },
+    matrix: [],
+    relink: null,
+  };
+  try {
+    if (!only || only === "compare") {
+      for (const args of LINES)
+        for (const tty of [true, false]) {
+          const { js, native } = await both(args, tty);
+          const name = `ay ${args.join(" ")} (${tty ? "terminal" : "pipes"})`;
+          report.differences.push({ run: name, differences: compareRuns(layout, js, native) });
+          report.native.push({ run: name, problems: nativeProblems(native.r, startReason) });
+          log(
+            `${name}: ${report.differences.at(-1)!.differences.length} differences, ${report.native.at(-1)!.problems.length} problems`,
+          );
+        }
+
+      // The control: the comparison must see bun above the agent.
+      const plainNative = await run("native", pmBin, ["claude", "--", "probe"], false);
+      const control = await run("js-noexec", layout.binJs, ["claude", "--", "probe"], false, {
+        AGENT_YES_NO_EXEC: "1",
+      });
+      report.control.differences = compareRuns(layout, plainNative, control, ["AGENT_YES_NO_EXEC"]);
+
+      // Item 7: a .env in the working directory.
+      {
+        const prepare = (l: Leg) => {
+          mkdirSync(l.work, { recursive: true });
+          writeFileSync(path.join(l.work, ".env"), "FRONT_DOOR_E2E=1\n");
+        };
+        const { js, native } = await both(["claude", "--", "probe"], false, {}, { prepare });
+        report.dotEnv.reason = HAND_BACK.exec(native.r.stderr)?.[1] ?? null;
+        report.dotEnv.probesHoldIt = [js, native].map(
+          (x) => x.r.probe?.env?.FRONT_DOOR_E2E === "1",
+        );
+      }
+
+      // Item 9: NODE_ENV, items 1 to 6 as without it.
+      for (const value of NODE_ENV_VALUES) {
+        const { js, native } = await both(["claude", "--", "probe"], false, { NODE_ENV: value });
+        report.nodeEnv[value] = [
+          ...compareRuns(layout, js, native).map((d) => `item ${d.item}: ${d.detail}`),
+          ...nativeProblems(native.r, startReason),
+        ];
+      }
+
+      // Item 10: macOS strips DYLD_* at /usr/bin/env.
+      if (process.platform === "darwin") {
+        const extra = { DYLD_FALLBACK_LIBRARY_PATH: "/nonexistent" };
+        const { js, native } = await both(["claude", "--", "probe"], false, extra);
+        report.dyld = {
+          reason: HAND_BACK.exec(native.r.stderr)?.[1] ?? null,
+          probesHoldIt: [js, native].map(
+            (x) => "DYLD_FALLBACK_LIBRARY_PATH" in (x.r.probe?.env ?? {}),
+          ),
+        };
+      }
+
+      // Item 11: a variable whose value is not UTF-8.
+      {
+        const { js, native } = await both(["claude", "--", "probe"], false, {}, { raw: true });
+        report.rawVariable = {
+          reason: HAND_BACK.exec(native.r.stderr)?.[1] ?? null,
+          jsValue: js.r.probe ? (js.r.probe.env.FRONT_DOOR_E2E_RAW ?? null) : null,
+        };
+      }
+
+      // Item 8: the version lines, directly and through a link to the layout.
+      symlinkSync(path.join(layout.T, "pm"), path.join(layout.T, "link"));
+      for (const [name, bin] of [
+        ["js", layout.binJs],
+        ["native", pmBin],
+        ["js-link", path.join(layout.T, "link", "bin")],
+        ["native-link", path.join(layout.T, "link", "bin")],
+      ] as const) {
+        const l = leg(name, bin);
+        const program =
+          name === "js-link"
+            ? path.join(
+                layout.T,
+                "link",
+                path.relative(
+                  path.join(layout.T, "pm"),
+                  path.join(layout.root, "dist", "agent-yes.js"),
+                ),
+              )
+            : path.join(bin, "ay");
+        const r = await runOnce({
+          argv: [program, "--version"],
+          env: baseEnv(layout, bin, l.home),
+          cwd: l.work,
+          home: l.home,
+          tty: false,
+          noAgent: true,
+        });
+        (name.startsWith("js") ? report.version_.js : report.version_.native).push(r.stdout.trim());
+      }
+      log(`version lines: ${JSON.stringify(report.version_)}`);
+    }
+
+    if (!only || only === "matrix") report.matrix = await handBackMatrix(layout, binary, log);
+    if (launcher && (!only || only === "relink"))
+      report.relink = { problems: await relinkLeg(layout, binary, launcher, log) };
+    return report;
+  } finally {
+    if (keep) log(`kept ${layout.T}`);
+    else rmSync(layout.T, { recursive: true, force: true });
+  }
+}
+
+/** A row of the hand-back matrix (docs/front-door.md, "The hand-back matrix"). */
+interface MatrixRow {
+  state: string;
+  code: string | null;
+  args?: string[];
+  env?: Record<string, string>;
+  /** Variables taken out of the environment. */
+  unset?: string[];
+  prepare?: (c: { root: string; home: string; work: string; T: string }) => void;
+  /** Undo what `prepare` did outside the row's own home and working directory. */
+  undo?: (c: { root: string; home: string; work: string; T: string }) => void;
+  /** The start, wrapped: the working directory removed after the shell entered it. */
+  removeCwd?: boolean;
+  raw?: "args" | "variable";
+  /** stdout is not asked. */
+  noStdout?: boolean;
+  platform?: NodeJS.Platform;
+}
+
+const STUB_JS =
+  '#!/usr/bin/env bun\nconsole.log("STUB " + JSON.stringify(process.argv.slice(2)));\n';
+
+function matrixRows(): MatrixRow[] {
+  const write = (file: string, text: string) => {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  const exeDirFiles = (root: string, T: string) => [
+    path.join(root, "rustify", ".agent-yes.config.json"),
+    path.join(T, "stub", "bin", ".agent-yes.config.json"),
+  ];
+  return [
+    {
+      state: "AGENT_YES_NO_NATIVE= (set, empty)",
+      code: "kill-switch",
+      env: { AGENT_YES_NO_NATIVE: "" },
+    },
+    {
+      state: "an argument that is not UTF-8",
+      code: "args-not-utf8",
+      args: ["claude", "--", "ÿ"],
+      raw: "args",
+      noStdout: true,
+    },
+    { state: "HOME not set", code: "home-unknown", unset: ["HOME"] },
+    {
+      state: "another version in the root's package.json",
+      code: "package-version",
+      prepare: ({ root }) => {
+        const file = path.join(root, "package.json");
+        const pkg = JSON.parse(readFileSync(file, "utf8"));
+        writeFileSync(`${file}.orig`, readFileSync(file));
+        pkg.version = "0.0.0-front-door";
+        writeFileSync(file, JSON.stringify(pkg));
+      },
+      undo: ({ root }) => {
+        const file = path.join(root, "package.json");
+        writeFileSync(file, readFileSync(`${file}.orig`));
+        rmSync(`${file}.orig`);
+      },
+    },
+    {
+      state: "a directory .git in the root",
+      code: "package-git",
+      prepare: ({ root }) => mkdirSync(path.join(root, ".git")),
+      undo: ({ root }) => rmSync(path.join(root, ".git"), { recursive: true }),
+    },
+    { state: "the working directory removed", code: "cwd-gone", removeCwd: true, noStdout: true },
+    {
+      state: "an empty bunfig.toml in the working directory",
+      code: "bun-bunfig",
+      prepare: ({ work }) => write(path.join(work, "bunfig.toml"), ""),
+    },
+    {
+      state: "an empty .bunfig.toml in the home",
+      code: "bun-global-bunfig",
+      prepare: ({ home }) => write(path.join(home, ".bunfig.toml"), ""),
+    },
+    { state: "BUN_FRONT_DOOR_E2E=1", code: "bun-env", env: { BUN_FRONT_DOOR_E2E: "1" } },
+    {
+      state: "a package.json holding { above the working directory",
+      code: "bun-config-file",
+      prepare: ({ work }) => write(path.join(path.dirname(work), "package.json"), "{"),
+      undo: ({ work }) => rmSync(path.join(path.dirname(work), "package.json"), { force: true }),
+      noStdout: true,
+    },
+    { state: "FRONT_DOOR_E2E_RAW = ff fe", code: "env-not-utf8", raw: "variable" },
+    {
+      state: "ay --version with .env holding PNPM_HOME=x",
+      code: "env-file-install-vars",
+      args: ["--version"],
+      prepare: ({ work }) => write(path.join(work, ".env"), "PNPM_HOME=x\n"),
+      noStdout: true,
+    },
+    { state: "ay --help", code: "help", args: ["--help"] },
+    { state: "ay", code: "bare", args: [] },
+    { state: "ay ls", code: "subcommand", args: ["ls"] },
+    { state: "ay claude -- --rust", code: "token-anywhere", args: ["claude", "--", "--rust"] },
+    { state: "ay --cwd /x claude", code: "cwd-flag", args: ["--cwd", "/x", "claude"] },
+    { state: "ay claude help", code: "trailing-help", args: ["claude", "help"] },
+    { state: "ay --verbose claude", code: "grammar-no-cli", args: ["--verbose", "claude"] },
+    { state: "ay claude --detach", code: "grammar-known-flag", args: ["claude", "--detach"] },
+    { state: "ay claude -h", code: "runner-usage", args: ["claude", "-h"] },
+    { state: "AGENT_YES_NO_EXEC=1", code: "no-exec", env: { AGENT_YES_NO_EXEC: "1" } },
+    { state: "VERBOSE=1", code: "verbose-env", env: { VERBOSE: "1" } },
+    { state: "DEBUG=1", code: "debug-env", env: { DEBUG: "1" } },
+    { state: "DIAGNOSTICS=1", code: "debug-env", env: { DIAGNOSTICS: "1" } },
+    {
+      state: "AGENT_YES_TRAY=1",
+      code: "tray-auto",
+      env: { AGENT_YES_TRAY: "1" },
+      platform: "darwin",
+    },
+    {
+      state: "DYLD_FALLBACK_LIBRARY_PATH=/nonexistent",
+      code: "dyld-env",
+      env: { DYLD_FALLBACK_LIBRARY_PATH: "/nonexistent" },
+      platform: "darwin",
+    },
+    {
+      state: ".env in the working directory",
+      code: "env-files",
+      prepare: ({ work }) => write(path.join(work, ".env"), "FRONT_DOOR_E2E=1\n"),
+    },
+    {
+      state: "AGENT_YES_PID=1, stdout a pipe",
+      code: "nested-background",
+      env: { AGENT_YES_PID: "1" },
+    },
+    { state: "AGENT_YES_MAX_AGENTS=1", code: "spawn-gate", env: { AGENT_YES_MAX_AGENTS: "1" } },
+    {
+      state: '{"maxAgents":1} as .agent-yes/config.json in the home',
+      code: "spawn-gate",
+      prepare: ({ home }) => write(path.join(home, ".agent-yes", "config.json"), '{"maxAgents":1}'),
+    },
+    { state: "AGENT_YES_HOME= (set, empty)", code: "ay-home-empty", env: { AGENT_YES_HOME: "" } },
+    { state: "AGENT_YES_UPDATED=1", code: "post-update", env: { AGENT_YES_UPDATED: "1" } },
+    {
+      state: "no update-check.json",
+      code: "update-check-due",
+      prepare: ({ home }) => rmSync(path.join(home, ".cache", "agent-yes", "update-check.json")),
+    },
+    {
+      state: "update-check.json two hours old",
+      code: "update-check-due",
+      prepare: ({ home }) =>
+        write(
+          path.join(home, ".cache", "agent-yes", "update-check.json"),
+          JSON.stringify({ checkedAt: Date.now() - 7_200_000, latestVersion: "0.0.1" }),
+        ),
+    },
+    {
+      state: "update-check.json fresh, latestVersion 9999.0.0",
+      code: "update-install-due",
+      prepare: ({ home }) =>
+        write(
+          path.join(home, ".cache", "agent-yes", "update-check.json"),
+          JSON.stringify({ checkedAt: Date.now(), latestVersion: "9999.0.0" }),
+        ),
+    },
+    {
+      state: "no .agent-yes in the home",
+      code: "home-dir-missing",
+      prepare: ({ home }) => rmSync(path.join(home, ".agent-yes"), { recursive: true }),
+    },
+    {
+      state: "no native-migration-1",
+      code: "migration-due",
+      prepare: ({ home }) => rmSync(path.join(home, ".agent-yes", "native-migration-1")),
+    },
+    {
+      state: ".agent-yes.config.json holding {} in the home",
+      code: "config-schema",
+      prepare: ({ home }) => write(path.join(home, ".agent-yes.config.json"), "{}"),
+    },
+    {
+      state: "a file .agent-yes/config.ts in the working directory",
+      code: "config-legacy-ts",
+      prepare: ({ work }) =>
+        write(path.join(work, ".agent-yes", "config.ts"), "export default {};\n"),
+    },
+    {
+      state: "a config file beside the executable",
+      code: "exe-dir-config",
+      prepare: ({ root, T }) => {
+        for (const f of exeDirFiles(root, T)) write(f, '{"$schema":"x"}');
+      },
+      undo: ({ root, T }) => {
+        for (const f of exeDirFiles(root, T)) rmSync(f, { force: true });
+      },
+    },
+    {
+      state: "a live agent registered in the working directory",
+      code: "cwd-occupied",
+      prepare: ({ home, work }) =>
+        write(
+          path.join(home, ".agent-yes", "pids.jsonl"),
+          `${JSON.stringify({ pid: process.pid, cwd: work, cli: "claude" })}\n`,
+        ),
+    },
+    { state: "all clear", code: null },
+  ];
+}
+
+/**
+ * Every state rule through the real binary: a root `T/stub`, laid out as
+ * `T/pm`, whose `dist/agent-yes.js` prints `STUB` and its arguments, so that
+ * nothing real starts when the binary hands back.
+ */
+export async function handBackMatrix(
+  layout: Layout,
+  binary: string,
+  log: (s: string) => void,
+): Promise<{ row: string; problem: string | null }[]> {
+  const T = layout.T;
+  const { root } = buildRoot(path.join(T, "stub"), layout.version, binary);
+  writeFileSync(path.join(root, "dist", "agent-yes.js"), STUB_JS);
+  chmodSync(path.join(root, "dist", "agent-yes.js"), 0o755);
+  const bin = path.join(T, "stub", "bin");
+  const startReason = expectedStartReason();
+  const out: { row: string; problem: string | null }[] = [];
+  let n = 0;
+  for (const row of matrixRows()) {
+    if (row.platform && row.platform !== process.platform) continue;
+    const dir = path.join(T, "matrix", String(n++));
+    const home = path.join(dir, "home");
+    const work = path.join(dir, "parent", "work");
+    prepareHome(home, layout.version);
+    mkdirSync(work, { recursive: true });
+    const c = { root, home, work, T };
+    row.prepare?.(c);
+    const args = row.args ?? ["claude", "--", "probe"];
+    const env: Record<string, string> = {
+      ...baseEnv(layout, bin, home),
+      RUSTIFY_HANDBACK_TRACE: "1",
+      ...row.env,
+    };
+    for (const name of row.unset ?? []) delete env[name];
+    let argv = [path.join(bin, "ay"), ...args];
+    if (row.removeCwd)
+      argv = ["/bin/sh", "-c", 'cd "$1" && rm -rf "$1" && shift && exec "$@"', "sh", work, ...argv];
+    const expected = row.code ?? startReason;
+    let r: RunResult;
+    try {
+      r = await runOnce({
+        argv,
+        env,
+        cwd: work,
+        home,
+        tty: false,
+        rawArgs: row.raw === "args",
+        rawVariable: row.raw === "variable",
+        noAgent: expected !== null,
+        timeoutMs: 60_000,
+      });
+    } finally {
+      row.undo?.(c);
+    }
+    const lines = r.stderr.split("\n");
+    let problem: string | null = null;
+    if (expected === null) {
+      if (/^(agent-yes: hand-back:|rustify:)/m.test(r.stderr) || r.stdout.includes("STUB"))
+        problem = `handed back: ${JSON.stringify(r.stderr.slice(0, 300))}`;
+      else if (!r.probe)
+        problem = `the agent did not start: ${JSON.stringify(r.stderr.slice(0, 300))}`;
+    } else if (lines[0] !== `agent-yes: hand-back: ${expected}`)
+      problem = `first stderr line ${JSON.stringify(lines[0])}, expected the code ${expected}`;
+    else if (lines[1] !== HELPER_LINE) problem = `second stderr line ${JSON.stringify(lines[1])}`;
+    else if (!row.noStdout && r.stdout.trim() !== `STUB ${JSON.stringify(args)}`)
+      problem = `stdout ${JSON.stringify(r.stdout.slice(0, 300))}`;
+    out.push({ row: row.state, problem });
+    log(`matrix: ${row.state}: ${problem ?? "ok"}`);
+  }
+  return out;
+}
+
+/**
+ * The relink leg: rustify's launcher at the command's place of a third root,
+ * `T/relink`. Its first run makes the command the binary; an update puts the
+ * launcher back, and the JavaScript's step after the update (7.9) makes the
+ * command the binary again; the binary then answers without bun on PATH.
+ */
+export async function relinkLeg(
+  layout: Layout,
+  binary: string,
+  launcher: string,
+  log: (s: string) => void,
+): Promise<string[]> {
+  const T = layout.T;
+  const { root } = buildRoot(path.join(T, "relink"), layout.version, binary);
+  const command = path.join(root, "rustify", "ay");
+  const putLauncher = () => {
+    rmSync(command, { force: true });
+    writeFileSync(command, readFileSync(launcher, "utf8").split("__RUNTIME__").join("bun"));
+    chmodSync(command, 0o755);
+  };
+  const isScript = () => readFileSync(command).subarray(0, 2).toString() === "#!";
+  const problems: string[] = [];
+  const home = path.join(T, "relink-home");
+  prepareHome(home, layout.version);
+  const bin = path.join(T, "relink", "bin");
+  const cache = path.join(T, "relink-cache");
+  const env = { ...baseEnv(layout, bin, home), RUSTIFY_CACHE_DIR: cache };
+
+  // 1. The launcher's first run.
+  putLauncher();
+  const first = await runOnce({
+    argv: [path.join(bin, "ay"), "--version"],
+    env,
+    cwd: path.join(T, "relink-work-1"),
+    home,
+    tty: false,
+    noAgent: true,
+  });
+  if (!/agent-yes v\S+ \(/.test(first.stdout))
+    problems.push(`1: no version line: ${JSON.stringify(first.stdout + first.stderr)}`);
+  if (isScript())
+    problems.push("1: after the launcher's first run the command is still the launcher");
+
+  // 2. An update puts the launcher back; the JavaScript's step after it relinks.
+  putLauncher();
+  const second = await runOnce({
+    argv: [path.join(root, "dist", "agent-yes.js"), "claude", "--", "probe"],
+    env: { ...env, AGENT_YES_UPDATED: "1" },
+    cwd: path.join(T, "relink-work-2"),
+    home,
+    tty: false,
+  });
+  if (!second.probe)
+    problems.push(`2: the agent did not start: ${JSON.stringify(second.stderr.slice(-400))}`);
+  if (isScript())
+    problems.push("2: after the start with AGENT_YES_UPDATED the command is still the launcher");
+
+  // 3. Without bun on PATH, the binary answers.
+  const third = await runOnce({
+    argv: [path.join(bin, "ay"), "--version"],
+    env: { ...env, PATH: "/usr/bin:/bin" },
+    cwd: path.join(T, "relink-work-3"),
+    home,
+    tty: false,
+    noAgent: true,
+  });
+  if (!/^agent-yes v\S+ \(\S+\) rust \((release|debug)\)$/.test(third.stdout.trim()))
+    problems.push(`3: not the native line: ${JSON.stringify(third.stdout + third.stderr)}`);
+  log(`relink: ${problems.length ? problems.join("; ") : "ok"}`);
+  return problems;
+}
+
+/** What must hold for the native run to pass. */
+export function nativeFailuresOf(report: NativeReport): string[] {
+  const out: string[] = [];
+  for (const { run, differences } of report.differences)
+    for (const d of differences) out.push(`${run}: item ${d.item}: ${d.detail}`);
+  for (const { run, problems } of report.native)
+    for (const p of problems) out.push(`${run}: item 6: ${p}`);
+  if (report.differences.length && !report.control.differences.some((d) => d.item.startsWith("5")))
+    out.push("the control (AGENT_YES_NO_EXEC=1) shows no difference in item 5");
+  if (report.differences.length) {
+    if (report.dotEnv.reason !== "env-files")
+      out.push(
+        `item 7: the native leg in a .env directory said ${report.dotEnv.reason}, not env-files`,
+      );
+    if (!report.dotEnv.probesHoldIt.every(Boolean))
+      out.push("item 7: a probe lacks FRONT_DOOR_E2E=1");
+    for (const value of NODE_ENV_VALUES)
+      for (const p of report.nodeEnv[value] ?? [`NODE_ENV=${value} was not compared`])
+        out.push(`NODE_ENV=${value}: ${p}`);
+    if (report.dyld) {
+      if (report.dyld.reason !== "dyld-env")
+        out.push(`item 10: the native leg said ${report.dyld.reason}, not dyld-env`);
+      if (report.dyld.probesHoldIt[0])
+        out.push(
+          "item 10: the JavaScript leg's agent holds DYLD_FALLBACK_LIBRARY_PATH: rule S4a is to be dropped",
+        );
+    }
+    if (report.rawVariable.reason !== "env-not-utf8")
+      out.push(`item 11: the native leg said ${report.rawVariable.reason}, not env-not-utf8`);
+    const [jsDirect, jsLink] = report.version_.js;
+    const [nativeDirect, nativeLink] = report.version_.native;
+    if (versionHead(jsDirect ?? "") !== versionHead(nativeDirect ?? ""))
+      out.push(`item 8: ${JSON.stringify(jsDirect)} != ${JSON.stringify(nativeDirect)}`);
+    if (versionHead(jsLink ?? "") !== versionHead(nativeLink ?? ""))
+      out.push(
+        `item 8, through a link: ${JSON.stringify(jsLink)} != ${JSON.stringify(nativeLink)}`,
+      );
+    if (!/ rust \((release|debug)\)$/.test(nativeDirect ?? ""))
+      out.push(`item 8: the native line ends ${JSON.stringify(nativeDirect)}`);
+  }
+  for (const { row, problem } of report.matrix) if (problem) out.push(`matrix: ${row}: ${problem}`);
+  for (const p of report.relink?.problems ?? []) out.push(`relink: ${p}`);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 
 function option(name: string): string | undefined {
   const i = process.argv.indexOf(name);
@@ -889,11 +1555,25 @@ async function main(): Promise<number> {
     return 2;
   }
   const native = option("--native");
-  if (native !== "none") {
-    log(
-      "--native <binary> is pull request B's (the native leg, the hand-back matrix, the relink leg); use --native none",
-    );
+  if (native === undefined) {
+    log("--native none (JavaScript against JavaScript) or --native <agent-yes binary>");
     return 2;
+  }
+  if (native !== "none") {
+    const launcher = option("--launcher");
+    const report = await compareNative(
+      path.resolve(native),
+      launcher ? path.resolve(launcher) : undefined,
+      option("--only"),
+      log,
+      process.argv.includes("--keep"),
+    );
+    const failures = nativeFailuresOf(report);
+    const out = option("--report");
+    if (out) writeFileSync(out, JSON.stringify(report, null, 2) + "\n");
+    for (const f of failures) log(`FAIL ${f}`);
+    log(failures.length ? `${failures.length} failures` : "ok");
+    return failures.length ? 1 : 0;
   }
   const only = option("--only");
   const runner = option("--runner");
