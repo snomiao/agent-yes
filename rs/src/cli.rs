@@ -159,8 +159,26 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
     if !should_delegate(first, &exe_base) {
         return None;
     }
+    if first == "ls" || first == "list" {
+        // The `--json` query path is answered natively (rs/src/ls_native.rs).
+        if let Some(code) = crate::ls_native::try_run(&raw[2..]) {
+            return Some(code);
+        }
+        // Run by the JS launcher's fast path (ts/nativeLs.ts): hand the call
+        // back to that launcher instead of starting a second one.
+        if env::var_os(NATIVE_LS_CHILD_ENV).is_some() {
+            return Some(NATIVE_LS_FALLBACK_EXIT);
+        }
+    }
     Some(delegate_to_js(&raw[1..]))
 }
+
+/// Set by the JS launcher when it runs this binary for `ay ls`. Mirrored in
+/// ts/nativeLs.ts.
+const NATIVE_LS_CHILD_ENV: &str = "AGENT_YES_NATIVE_LS_CHILD";
+/// "Not handled natively, nothing printed" — the launcher continues in TS.
+/// Mirrored in ts/nativeLs.ts.
+const NATIVE_LS_FALLBACK_EXIT: i32 = 199;
 
 /// Re-exec the JS launcher with `forward_args`, inheriting stdio and propagating
 /// the exit code. Target is `ay` by default (never this Rust binary — cargo

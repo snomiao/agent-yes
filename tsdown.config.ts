@@ -5,6 +5,9 @@ export default defineConfig({
   // `agent-yes/channels` subpath target), not dist/browser.js.
   entry: {
     cli: "./ts/cli.ts",
+    // Loaded by the bin wrappers before cli.js for the `ay ls --json` fast
+    // path; node builtins only, so it stays a tiny standalone file.
+    "native-ls": "./ts/nativeLs.ts",
     index: "./ts/index.ts",
     channels: "./ts/channels/browser.ts",
     terminal: "./ts/terminal/browser.ts",
