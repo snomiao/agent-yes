@@ -815,16 +815,34 @@ export function devBuildInfo(
 }
 
 /**
- * What runs the agents `ay <cli>` starts, for `--version` (`args` are the
- * command's arguments): `ts` with --no-rust, else the Rust binary
- * getRustBinary would use. A dev build is debug or release by its target dir;
- * the platform package's and the downloaded ones are release builds. With no
- * binary yet, the first agent run downloads this version's. Only looks:
- * nothing is copied, downloaded or rebuilt.
+ * What runs the agents `ay <cli>` starts, for `--version`. `launch` is what
+ * the command line itself decides (launchRuntime in ts/launchRuntime.ts): the
+ * TypeScript stream runner, the TypeScript loop (--no-rust), or the Rust
+ * runner. For the Rust runner this names the binary getRustBinary would use:
+ * a dev build is debug or release by its target dir; the platform package's
+ * and the downloaded ones are release builds; with no binary yet, the first
+ * agent run downloads this version's.
+ *
+ * A launch that cannot get a Rust runner falls back to the TypeScript loop
+ * (ts/cli.ts), and so does the answer here: on a platform no runner is built
+ * for (win32-arm64 for one), where the lookup throws, and when it fails for
+ * any other reason. It never throws itself, since `--version` is asked on
+ * exactly the machines where something is wrong. Only looks: nothing is
+ * copied, downloaded or rebuilt. (`lookup` is the look, replaceable in tests.)
  */
-export function agentRuntime(args: string[]): string {
-  if (args.includes("--no-rust") || args.includes("--rust=false")) return "ts";
-  const found = findRustBinary(false, { lookOnly: true });
+export function agentRuntime(
+  launch: "rust" | "ts" | "stream" = "rust",
+  lookup: () => string | undefined = () => findRustBinary(false, { lookOnly: true }),
+): string {
+  if (launch === "stream") return "ts (stream)";
+  if (launch === "ts") return "ts";
+  let found: string | undefined;
+  try {
+    found = lookup();
+  } catch {
+    const key = `${process.platform}-${process.arch}`;
+    return PLATFORM_MAP[key] ? "ts (rust lookup failed)" : `ts (no rust build for ${key})`;
+  }
   if (!found) return "rust (release, downloaded on first run)";
   return devBuildInfo(found)?.isRelease === false ? "rust (debug)" : "rust (release)";
 }

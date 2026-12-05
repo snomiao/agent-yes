@@ -12,10 +12,19 @@ import { logger } from "./logger.ts";
 import { checkAndAutoUpdate, displayVersion, versionString } from "./versionChecker.ts";
 import { agentRuntime, getRustBinary } from "./rustBinary.ts";
 import { buildRustArgs } from "./buildRustArgs.ts";
+import { launchRuntime } from "./launchRuntime.ts";
 
-// What `--version` says runs: this TypeScript CLI, and what runs its agents
-// (the Rust binaries' own `--version`, `ayrs --version` for one, says `rust (debug|release)`).
-const runtimeNote = () => `ts; agents run in ${agentRuntime(process.argv.slice(2))}`;
+// What `--version` says runs: this TypeScript CLI, and what would run the
+// agent this very command line starts (the Rust binaries' own `--version`,
+// `ayrs --version` for one, says `rust (debug|release)`).
+const runtimeNote = () => {
+  try {
+    return `ts; agents run in ${agentRuntime(launchRuntime(process.argv))}`;
+  } catch {
+    // Neither is meant to throw. Should one ever, the version line still comes.
+    return "ts";
+  }
+};
 
 // Ultra-fast path: skip heavy init for --version/-v
 {

@@ -391,7 +391,7 @@ describe("npm platform package", () => {
         expect(findRustBinary(false, { lookOnly: true })).toBe(
           path.join(path.dirname(dist), "node_modules", pkgName, "bin", NATIVE_RUNNER + ext),
         );
-        expect(agentRuntime([])).toBe("rust (release)");
+        expect(agentRuntime()).toBe("rust (release)");
         expect(existsSync(copy)).toBe(false);
       },
     );
@@ -399,16 +399,53 @@ describe("npm platform package", () => {
 
   // `ay --version` says what runs the agents.
   describe("agentRuntime", () => {
-    it("is ts with --no-rust", () => {
-      expect(agentRuntime(["--no-rust", "--version"])).toBe("ts");
-      expect(agentRuntime(["--rust=false", "--version"])).toBe("ts");
+    it("is ts for the TypeScript loop and for the stream runner, whatever is installed", () => {
+      const never = () => {
+        throw new Error("a launch that does not use Rust does not look for it");
+      };
+      expect(agentRuntime("ts", never)).toBe("ts");
+      expect(agentRuntime("stream", never)).toBe("ts (stream)");
+    });
+
+    // `ay --version` crashed on such a platform from 1.320.0 on: getBinaryName
+    // throws there, and the version fast path called it unguarded. A launch
+    // there runs the TypeScript loop, so that is the answer.
+    it("is ts, and does not throw, on a platform no runner is built for", () => {
+      const real = { platform: process.platform, arch: process.arch };
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
+      try {
+        expect(() => getBinaryName()).toThrow("Unsupported platform: win32-arm64");
+        expect(() => findRustBinary(false, { lookOnly: true })).toThrow("Unsupported platform");
+        expect(agentRuntime()).toBe("ts (no rust build for win32-arm64)");
+        expect(agentRuntime("rust")).toBe("ts (no rust build for win32-arm64)");
+      } finally {
+        Object.defineProperty(process, "platform", { value: real.platform, configurable: true });
+        Object.defineProperty(process, "arch", { value: real.arch, configurable: true });
+      }
+    });
+
+    it.skipIf(!supported)("is ts when the lookup fails on a platform that has a runner", () => {
+      const broken = () => {
+        throw new Error("EACCES: permission denied, scandir");
+      };
+      expect(agentRuntime("rust", broken)).toBe("ts (rust lookup failed)");
+    });
+
+    it("names what the lookup finds", () => {
+      expect(agentRuntime("rust", () => undefined)).toBe("rust (release, downloaded on first run)");
+      expect(agentRuntime("rust", () => "/x/rs/target/debug/agent-yes")).toBe("rust (debug)");
+      expect(agentRuntime("rust", () => "/x/rs/target/release/agent-yes")).toBe("rust (release)");
+      expect(
+        agentRuntime("rust", () => "/home/u/.cache/agent-yes/bin/1.2.3/agent-yes-linux-x64-musl"),
+      ).toBe("rust (release)");
     });
 
     it.skipIf(!supported || devBuildPresent || repoBinDirPresent)(
       "is a release build from the platform package",
       () => {
         _setPlatformPackageFromForTesting(install("nested", `1.272.0-${key}`, [NATIVE_RUNNER]));
-        expect(agentRuntime(["--version"])).toBe("rust (release)");
+        expect(agentRuntime()).toBe("rust (release)");
       },
     );
 
@@ -418,7 +455,7 @@ describe("npm platform package", () => {
         const dist = path.join(base, "bare", "node_modules", "agent-yes", "dist");
         mkdirSync(dist, { recursive: true });
         _setPlatformPackageFromForTesting(dist);
-        expect(agentRuntime(["--version"])).toBe("rust (release, downloaded on first run)");
+        expect(agentRuntime()).toBe("rust (release, downloaded on first run)");
       },
     );
 
@@ -427,7 +464,7 @@ describe("npm platform package", () => {
       const release = existsSync(
         path.resolve(import.meta.dirname, `../rs/target/release/agent-yes${ext}`),
       );
-      expect(agentRuntime([])).toBe(release ? "rust (release)" : "rust (debug)");
+      expect(agentRuntime()).toBe(release ? "rust (release)" : "rust (debug)");
     });
   });
 });

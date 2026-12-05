@@ -91,10 +91,25 @@ After the install it says what runs: `ay --version` is the TypeScript CLI, so
 agent-yes v1.319.3 (npm) ts; agents run in rust (release)
 ```
 
-`rust (release)` is the binary from the platform package or a download (always
-release builds), `rust (debug)` or `rust (release)` a checkout's own
-`rs/target/<profile>` build, `rust (release, downloaded on first run)` when there
-is none yet, and `ts` with `--no-rust`.
+The note is about the launch this very command line would be, read the way a
+launch reads it: `--no-rust --rust` runs Rust (the last one counts), and a flag
+after the CLI word (`ay claude --no-rust`) is the CLI's own.
+
+- `rust (release)` is the binary from the platform package or a download (always
+  release builds), `rust (debug)` or `rust (release)` a checkout's own
+  `rs/target/<profile>` build, and `rust (release, downloaded on first run)` when
+  there is none yet.
+- `ts` with `--no-rust`.
+- `ts (stream)` with `--stream`, and for claude asked for
+  `--output-format stream-json`: the TypeScript stream runner. A `defaultArgs` in
+  a config file that adds that flag is not looked at, since a version query
+  reads no config.
+- `ts (no rust build for <platform>)` where no runner is built (Windows on
+  arm64, for one), and `ts (rust lookup failed)` when looking for it fails: such
+  a launch runs the TypeScript loop.
+
+A version query prints this one line and nothing else, whatever else is on the
+command line, and never fails.
 
 The Rust binaries name their own build in `--version`: `ayrs 1.320.0 rust (release)`
 for the serve daemon and `agent-yes 1.320.0 rust (release)` for the agent runner
