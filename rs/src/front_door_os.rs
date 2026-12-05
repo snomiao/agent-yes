@@ -1553,7 +1553,12 @@ mod tests {
         let root = base.join("pkg/agent-yes");
         package(&root);
         write(&root.join("rustify/package.json"), "{}");
-        let exe = root.join("rustify/ay");
+        // The PATH search appends `.exe` on Windows, as the system does.
+        let exe = root.join(if cfg!(windows) {
+            "rustify/ay.exe"
+        } else {
+            "rustify/ay"
+        });
         write(&exe, "");
         // W2 by a path.
         assert_eq!(
