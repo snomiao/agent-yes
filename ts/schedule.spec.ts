@@ -1,5 +1,9 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { shellQuote, toCron } from "./schedule.ts";
+import { ayScriptOnPath } from "./ayScript.ts";
+import { scheduleEntry, shellQuote, toCron } from "./schedule.ts";
 
 describe("toCron", () => {
   it("expands HH:MM to a daily cron", () => {
@@ -26,5 +30,62 @@ describe("shellQuote", () => {
   });
   it("escapes embedded single quotes", () => {
     expect(shellQuote("it's a test")).toBe(`'it'\\''s a test'`);
+  });
+});
+
+// What a schedule stores is run by oxmgr long after `ay schedule` returned:
+// `<bun> <entry> <cli> …`. The entry must be a file bun can run, and one that
+// the next update does not take away.
+describe("scheduleEntry", () => {
+  const entry = "/home/alice/.bun/install/global/node_modules/agent-yes/dist/agent-yes.js";
+  const realpath = (file: string) => (file === "/home/alice/.bun/bin/ay" ? entry : file);
+
+  it("is the real path of the entry, not the link in a bin directory", () => {
+    expect(scheduleEntry("/home/alice/.bun/bin/ay", realpath)).toBe(entry);
+    expect(scheduleEntry(entry, realpath)).toBe(entry);
+  });
+
+  it("keeps the path it was given when that does not resolve", () => {
+    const gone = () => {
+      throw new Error("ENOENT");
+    };
+    expect(scheduleEntry("/opt/ay", gone)).toBe("/opt/ay");
+  });
+
+  it("is undefined when no `ay` is on PATH, and the schedule then stores a bare `ay`", () => {
+    expect(scheduleEntry(undefined, realpath)).toBeUndefined();
+  });
+
+  // The whole lookup on real files, as cmdSchedule runs it. (No such link on
+  // Windows: bun's shim there is a file of its own.)
+  it.skipIf(process.platform === "win32")("finds the entry behind the `ay` on PATH", () => {
+    const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "ay-schedule-")));
+    try {
+      const install = (name: string) => {
+        const root = path.join(base, name, "node_modules", "agent-yes");
+        mkdirSync(path.join(root, "dist"), { recursive: true });
+        writeFileSync(path.join(root, "package.json"), "{}");
+        writeFileSync(path.join(root, "dist", "agent-yes.js"), "#!/usr/bin/env bun\n");
+        mkdirSync(path.join(base, name, "bin"));
+        return { root, script: path.join(root, "dist", "agent-yes.js") };
+      };
+
+      // Today's package: the command is a link to the script.
+      const plain = install("plain");
+      const plainLink = path.join(base, "plain", "bin", "ay");
+      symlinkSync(plain.script, plainLink);
+      expect(scheduleEntry(ayScriptOnPath(undefined, () => plainLink))).toBe(plain.script);
+
+      // The packed native package: the command is a link to the native file.
+      const native = install("native");
+      mkdirSync(path.join(native.root, "rustify"));
+      writeFileSync(path.join(native.root, "rustify", "package.json"), "{}");
+      writeFileSync(path.join(native.root, "rustify", "ay"), "\x7fELF");
+      const nativeLink = path.join(base, "native", "bin", "ay");
+      symlinkSync(path.join(native.root, "rustify", "ay"), nativeLink);
+      expect(scheduleEntry(ayScriptOnPath(undefined, () => nativeLink))).toBe(native.script);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

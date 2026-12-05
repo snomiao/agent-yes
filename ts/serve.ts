@@ -87,6 +87,7 @@ import { type MailParty, recordInbox } from "./messageLog.ts";
 import { updateGlobalPidStatus } from "./globalPidIndex.ts";
 import { spawnRejectionReason } from "./spawnGate.ts";
 import { findSpawnHiddenLauncher } from "./rustBinary.ts";
+import { ayScript, ayScriptOnPath } from "./ayScript.ts";
 import { spawnHiddenDetached } from "./spawnHiddenDetached.ts";
 import { launchTray } from "./trayApp.ts";
 import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
@@ -1112,8 +1113,10 @@ export function serveLauncher(opts: {
       return p;
     }
   };
-  const entry = opts.which ? resolve(opts.which) : opts.script ? resolve(opts.script) : null;
-  if (!entry) return ["ay"];
+  const real = opts.which ? resolve(opts.which) : opts.script ? resolve(opts.script) : null;
+  if (!real) return ["ay"];
+  // The link is resolved here, so the native command behind it shows only now.
+  const entry = ayScript(real);
   if (opts.platform === "win32")
     return /\.(exe|cmd|bat)$/i.test(entry) ? [entry] : [opts.execPath, entry];
   return [opts.execPath, entry];
@@ -1121,7 +1124,7 @@ export function serveLauncher(opts: {
 
 function ayServeArgv(args: string[]): string[] {
   const launcher = serveLauncher({
-    which: Bun.which("ay"),
+    which: ayScriptOnPath() ?? null,
     script: process.argv[1],
     execPath: process.execPath,
     platform: process.platform,
@@ -5036,7 +5039,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         // "Executable not found in $PATH" — the exact error the console surfaced on
         // restart. Prefer PATH; fall back to re-running THIS process's own ay entry
         // (process.argv[1]) — always present, since the daemon is itself an `ay serve`.
-        const ayBin = Bun.which("ay") ?? process.argv[1];
+        // Where `ay` is the native command, bun gets the JavaScript entry behind it.
+        const ayBin = ayScriptOnPath(process.argv[1]);
         const ayCmd =
           process.platform === "win32" && ayBin.toLowerCase().endsWith(".exe")
             ? [ayBin]
@@ -5618,8 +5622,9 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       // pm2) usually has a PATH WITHOUT ~/.bun/bin, so a bare "ay" fails with
       // "Executable not found in $PATH: ay". Prefer PATH; fall back to re-running
       // THIS process's own ay entry (process.argv[1]) — always present, since the
-      // daemon is itself an `ay serve`.
-      const ayBin = Bun.which("ay") ?? process.argv[1];
+      // daemon is itself an `ay serve`. Where `ay` is the native command, bun
+      // gets the JavaScript entry behind it.
+      const ayBin = ayScriptOnPath(process.argv[1]);
       const ayCmd =
         process.platform === "win32" && ayBin.toLowerCase().endsWith(".exe")
           ? [ayBin]

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { parseStore, storeFile } from "./schedules.ts";
@@ -7,6 +8,7 @@ import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
 import { resolveSpawnCwd } from "./workspaceConfig.ts";
 import { ensureBootAutostart } from "./oxmgrService.ts";
 import { ensureNodeRuntime, liveEnv, resolveOxmgrBin } from "./nodeRuntime.ts";
+import { ayScriptOnPath } from "./ayScript.ts";
 
 // `ay schedule` — run an agent on a recurring schedule via oxmgr's cron support.
 // A scheduled job runs once immediately AND on every cron tick (with
@@ -30,6 +32,25 @@ export function toCron(spec: string): string | null {
 /** Single-quote for oxmgr's shell-style command parsing (verified: it respects quotes). */
 export function shellQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The `ay` a new schedule stores for bun to run: the JavaScript entry behind
+ * the `ay` on PATH, by its real path. Not the link in a bin directory: where
+ * `ay` is the native command, that link leads to a file bun cannot run, and
+ * the stored command has to outlive the next update either way. undefined
+ * when no `ay` is on PATH. (`found` and `realpath` are replaceable in tests.)
+ */
+export function scheduleEntry(
+  found: string | undefined = ayScriptOnPath(),
+  realpath: (file: string) => string = realpathSync,
+): string | undefined {
+  if (found === undefined) return undefined;
+  try {
+    return realpath(found);
+  } catch {
+    return found;
+  }
 }
 
 function schedName(explicit: string | undefined, cli: string, key: string): string {
@@ -181,7 +202,7 @@ export async function cmdSchedule(rest: string[]): Promise<number> {
   // Absolute interpreter + bin: oxmgr's daemon PATH may lack ~/.bun/bin. Quote
   // every piece — oxmgr shell-parses the command, so a space in the interpreter
   // path, the ay path, or the prompt would otherwise split into bogus args.
-  const ayBin = Bun.which("ay");
+  const ayBin = scheduleEntry();
   const ayInvoke = ayBin ? `${shellQuote(process.execPath)} ${shellQuote(ayBin)}` : "ay";
   const agentCmd = `${ayInvoke} ${cli}${prompt ? ` -- ${shellQuote(prompt)}` : ""}`;
   const name = schedName(nameFlag, cli, cron + "\0" + prompt + "\0" + cwd);

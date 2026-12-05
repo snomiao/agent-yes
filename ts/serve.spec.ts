@@ -1,5 +1,6 @@
-import { existsSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { readFile } from "fs/promises";
+import os from "os";
 import path from "path";
 import { describe, expect, it } from "vitest";
 import {
@@ -404,6 +405,52 @@ describe("serveLauncher", () => {
         realpath: id,
       }),
     ).toEqual(["C:/bun.exe", "C:/repo/alpha/dist/cli.js"]);
+  });
+
+  // In the packed native package the `ay` on PATH resolves to the Rust binary
+  // (rustify's launcher links it at <package>/rustify/ay). bun cannot run that
+  // file, so the daemon is registered with the package's JavaScript entry.
+  // Regular files only, so it runs on Windows too.
+  it("registers the package's JavaScript entry when `ay` resolves to the native command", () => {
+    const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "ay-serve-launcher-")));
+    try {
+      const root = path.join(base, "node_modules", "agent-yes");
+      mkdirSync(path.join(root, "dist"), { recursive: true });
+      mkdirSync(path.join(root, "rustify"));
+      writeFileSync(path.join(root, "package.json"), "{}");
+      writeFileSync(path.join(root, "rustify", "package.json"), "{}");
+      const entry = path.join(root, "dist", "agent-yes.js");
+      writeFileSync(entry, "#!/usr/bin/env bun\n");
+      const command = path.join(root, "rustify", "ay");
+      writeFileSync(command, "\x7fELF");
+      // The bin directory's link, as realpath resolves it.
+      const link = path.join(base, "bin", "ay");
+      const resolved = (p: string) => (p === link ? command : p);
+
+      for (const platform of ["linux", "darwin"] as const) {
+        expect(
+          serveLauncher({
+            which: link,
+            script: "/x/cli.js",
+            execPath: "/usr/bin/bun",
+            platform,
+            realpath: resolved,
+          }),
+        ).toEqual(["/usr/bin/bun", entry]);
+      }
+      // The same for this process's own entry, when nothing is on PATH.
+      expect(
+        serveLauncher({
+          which: null,
+          script: command,
+          execPath: "/usr/bin/bun",
+          platform: "linux",
+          realpath: resolved,
+        }),
+      ).toEqual(["/usr/bin/bun", entry]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 
