@@ -1,0 +1,25 @@
+{
+  "platform": "linux",
+  "observations": [
+    {
+      "backend": "oxmgr",
+      "name": "agent-yes",
+      "state": "present"
+    },
+    {
+      "backend": "pm2",
+      "name": "agent-yes",
+      "state": "absent"
+    },
+    {
+      "backend": "systemd-user",
+      "name": "com.snomiao.ayrs-serve",
+      "state": "present"
+    },
+    {
+      "backend": "oxmgr",
+      "name": "ayrs-serve",
+      "state": "absent"
+    }
+  ]
+}

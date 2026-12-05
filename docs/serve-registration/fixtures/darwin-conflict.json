@@ -1,0 +1,20 @@
+{
+  "platform": "darwin",
+  "observations": [
+    {
+      "backend": "oxmgr",
+      "name": "agent-yes",
+      "state": "present"
+    },
+    {
+      "backend": "pm2",
+      "name": "agent-yes",
+      "state": "absent"
+    },
+    {
+      "backend": "launchd",
+      "name": "com.snomiao.ayrs-serve",
+      "state": "present"
+    }
+  ]
+}
