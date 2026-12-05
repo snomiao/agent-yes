@@ -6,6 +6,9 @@
 
 #[path = "../agent_permissions.rs"]
 mod agent_permissions;
+// `--version` names the build (debug or release), as the agent-yes binary's does.
+#[path = "../build_info.rs"]
+mod build_info;
 // pid_store::wrap_spawn_prompt renders the parent's standardized identity.
 #[path = "../identity.rs"]
 mod identity;
@@ -39,7 +42,7 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "ayrs",
-    version,
+    version = build_info::VERSION,
     about = "agent-yes Rust serve daemon (experimental)"
 )]
 struct Cli {

@@ -357,22 +357,39 @@ fi
     );
 }
 
-#[test]
-fn test_version() {
-    let mut cmd = cargo_bin_cmd!("agent-yes");
-    // The binary under test is built with this test's profile.
+/// What `--version` prints after the command's name. The binaries under test
+/// are built with this test's profile.
+fn version_and_build() -> String {
     let build = if cfg!(debug_assertions) {
         "debug"
     } else {
         "release"
     };
+    format!("{} rust ({build})", env!("CARGO_PKG_VERSION"))
+}
+
+#[test]
+fn test_version() {
+    let mut cmd = cargo_bin_cmd!("agent-yes");
     cmd.arg("--version")
         .assert()
         .success()
-        .stdout(predicates::str::contains("agent-yes"))
         .stdout(predicates::str::contains(format!(
-            "{} rust ({build})",
-            env!("CARGO_PKG_VERSION")
+            "agent-yes {}",
+            version_and_build()
+        )));
+}
+
+// `ayrs` is its own binary with its own argument parser; it names its build too.
+#[test]
+fn test_ayrs_version() {
+    let mut cmd = cargo_bin_cmd!("ayrs");
+    cmd.arg("--version")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(format!(
+            "ayrs {}",
+            version_and_build()
         )));
 }
 

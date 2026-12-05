@@ -94,9 +94,12 @@ agent-yes v1.319.3 (npm) ts; agents run in rust (release)
 `rust (release)` is the binary from the platform package or a download (always
 release builds), `rust (debug)` or `rust (release)` a checkout's own
 `rs/target/<profile>` build, `rust (release, downloaded on first run)` when there
-is none yet, and `ts` with `--no-rust`. The Rust binary's own `--version`
-(`ayrs --version`) names its build: `agent-yes 1.319.3 rust (release)`, or
-`rust (debug)`.
+is none yet, and `ts` with `--no-rust`.
+
+The Rust binaries name their own build in `--version`: `ayrs 1.320.0 rust (release)`
+for the serve daemon and `agent-yes 1.320.0 rust (release)` for the agent runner
+(the binary itself, not the `agent-yes` command, which is the TypeScript CLI), or
+`rust (debug)` for a debug build.
 
 ### Opt-out
 
