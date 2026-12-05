@@ -205,16 +205,17 @@ jobs:
       # unsigned runner on every start, falling back to TypeScript. Sign it
       # ad hoc, as the arm64 linker does, with rcodesign (Linux, no Apple
       # account needed). Docker left rs/target owned by root.
+      # Not RCODESIGN_*: rcodesign reads those names as its own settings.
       - name: Ad-hoc sign darwin binaries (rcodesign)
         if: matrix.adhoc-sign
         env:
-          RCODESIGN_VERSION: 0.29.0
-          RCODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+          SIGNER_VERSION: 0.29.0
+          SIGNER_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
         run: |
-          name="apple-codesign-${RCODESIGN_VERSION}-x86_64-unknown-linux-musl"
+          name="apple-codesign-${SIGNER_VERSION}-x86_64-unknown-linux-musl"
           curl -fsSL -o "$RUNNER_TEMP/rcodesign.tar.gz" \
-            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${RCODESIGN_VERSION}/${name}.tar.gz"
-          echo "${RCODESIGN_SHA256}  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${SIGNER_VERSION}/${name}.tar.gz"
+          echo "${SIGNER_SHA256}  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
           sudo chown -R "$(id -u):$(id -g)" rs/target
           for bin in agent-yes ayrs; do
