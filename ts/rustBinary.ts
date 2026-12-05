@@ -13,12 +13,14 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
 } from "fs";
 import { chmod, copyFile } from "fs/promises";
 import path from "path";
+import { isCommandPlace } from "./ayScript.ts";
 import { compareVersions, getInstalledPackage } from "./versionChecker.ts";
 
 // Platform/arch to binary name mapping
@@ -285,10 +287,20 @@ export interface BinaryGcResult {
   freedBytes: number;
 }
 
-function dirSizeBytes(dir: string): number {
+/**
+ * How rustify's launcher names the commands directories it keeps in a version
+ * dir of this cache (`<version>/commands-<hash>/`, see ts/ayScript.ts). They
+ * hold the native file that a package manager's shim for `ay` starts. They
+ * are the launcher's to remove, when their install is gone: never ours.
+ */
+const COMMANDS_DIR_PREFIX = "commands-";
+
+/** The bytes under `dir`; with `ownOnly`, without the launcher's commands directories in it. */
+function dirSizeBytes(dir: string, ownOnly = false): number {
   let total = 0;
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (ownOnly && entry.name.startsWith(COMMANDS_DIR_PREFIX)) continue;
       const p = path.join(dir, entry.name);
       if (entry.isDirectory()) total += dirSizeBytes(p);
       else if (entry.isFile()) {
@@ -315,6 +327,12 @@ function dirSizeBytes(dir: string): number {
  * dirs named `x.y.z` that compare strictly less than it (never pre-release /
  * dev, never anything newer or malformed). Idempotent and best-effort: a dir
  * that cannot be removed simply survives until the next run.
+ *
+ * A version dir is emptied of everything but the launcher's commands
+ * directories (COMMANDS_DIR_PREFIX), and removed only when it is empty then.
+ * An older install can still be in use beside this one (bun's and npm's, say),
+ * and on Windows bun's shim for its `ay` points into such a directory: bun
+ * cannot repair a shim whose target was deleted under it.
  */
 export function gcOldBinaryDirs(): BinaryGcResult {
   const result: BinaryGcResult = { removed: [], freedBytes: 0 };
@@ -334,13 +352,22 @@ export function gcOldBinaryDirs(): BinaryGcResult {
       if (!STRICT_SEMVER.test(name)) continue;
       if (compareVersions(name, current) >= 0) continue;
       const dir = path.join(root, name);
-      const size = dirSizeBytes(dir);
+      const size = dirSizeBytes(dir, true);
       try {
-        rmSync(dir, { recursive: true, force: true });
-        result.removed.push(name);
+        for (const entry of readdirSync(dir)) {
+          if (entry.startsWith(COMMANDS_DIR_PREFIX)) continue;
+          rmSync(path.join(dir, entry), { recursive: true, force: true });
+        }
         result.freedBytes += size;
       } catch {
         // locked/in-use dir — leave it for the next run
+        continue;
+      }
+      try {
+        rmdirSync(dir);
+        result.removed.push(name);
+      } catch {
+        // not empty: a commands directory stays in it
       }
     }
   }
@@ -393,14 +420,36 @@ export function findRustBinary(
   }
 
   for (const p of searchPaths) {
+    const found = existsSync(p);
+    // A file at a command's place is the npm command `ay`, not the runner (see
+    // runnerOrNothing). None of the paths above is one.
+    const command = found && isCommandPlace(p);
     if (verbose) {
-      console.log(`[rust]   - ${p}: ${existsSync(p) ? "FOUND" : "not found"}`);
+      console.log(
+        `[rust]   - ${p}: ${command ? "skipped, it is a command's place" : found ? "FOUND" : "not found"}`,
+      );
     }
-    if (existsSync(p)) {
+    if (found && !command) {
       return p === platformRunner && !lookOnly ? ensureExecutable(p) : p;
     }
   }
 
+  return undefined;
+}
+
+/**
+ * `binary` when it may be started as the agent runner, else undefined.
+ *
+ * In the packed native package the npm command `ay` is this same Rust binary,
+ * at a command's place (ts/ayScript.ts). Started there it is the command: it
+ * hands an agent start back to the JavaScript, which would start it again. So
+ * the JavaScript starts the runner only by a path that is no command's place,
+ * and treats any other as no runner at all: the start then falls to the
+ * TypeScript loop, as it does when the binary is missing.
+ */
+export function runnerOrNothing(binary: string, verbose = false): string | undefined {
+  if (!isCommandPlace(binary)) return binary;
+  if (verbose) console.error(`[rust] refusing to start a command file as the runner: ${binary}`);
   return undefined;
 }
 

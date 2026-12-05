@@ -2,21 +2,16 @@ import ms from "ms";
 import yargs from "yargs";
 import { hideBin } from "yargs/helpers";
 import { invokedCliName } from "./invokedCli.ts";
+
 /**
- * Parse CLI arguments the same way cli.ts does
- * This is a test helper that mirrors the parsing logic in cli.ts
- *
- * `quiet` is for a caller that only asks what a command line decides and must
- * leave no trace (the `--version` runtime note, ts/launchRuntime.ts): yargs
- * then prints nothing and never exits, not for `--help` and not for a value it
- * rejects, and the two warnings below stay unsaid. What was parsed comes back
- * all the same.
+ * The yargs instance that reads an agent-yes command line: every option the
+ * launcher defines, and nothing parsed yet. `parseCliArgs` parses with it.
+ * Exported for what has to know the launcher's own options without running a
+ * command line: `agentYesFlagNames`, and the reference implementation of the
+ * native front door, which takes its table of known flags from the very
+ * instance the launcher parses with.
  */
-export function parseCliArgs(
-  argv: string[],
-  supportedClis?: readonly string[],
-  { quiet = false }: { quiet?: boolean } = {},
-) {
+export function buildParser(argv: string[], supportedClis?: readonly string[]) {
   // The agent CLI implied by the invoked binary name (cy/claude-yes → claude),
   // or undefined for the generic ay/agent-yes manager entry.
   const cliName = invokedCliName(argv);
@@ -211,6 +206,51 @@ export function parseCliArgs(
       "unknown-options-as-args": true,
       "halt-at-non-option": true,
     });
+  return yargsInstance;
+}
+
+/** Every option name of `parser`, canonical names and aliases, without the leading `--`. */
+function optionNames(parser: ReturnType<typeof buildParser>): string[] {
+  // getOptions is not in yargs' types.
+  const options = (
+    parser as unknown as {
+      getOptions(): { alias?: Record<string, string[]>; key?: Record<string, unknown> };
+    }
+  ).getOptions();
+  return Object.entries(options.alias ?? {})
+    .flatMap(([key, aliases]) => [key, ...aliases])
+    .concat(Object.keys(options.key ?? {}));
+}
+
+/**
+ * Every option name agent-yes defines, canonical names and aliases, without
+ * the leading `--`, each once: `timeout`, `t`, `idle-timeout`, …. They are the
+ * same for every command line.
+ */
+export function agentYesFlagNames(): string[] {
+  return [...new Set(optionNames(buildParser(["bun", "agent-yes"])))];
+}
+
+/**
+ * Parse CLI arguments the same way cli.ts does
+ * This is a test helper that mirrors the parsing logic in cli.ts
+ *
+ * `quiet` is for a caller that only asks what a command line decides and must
+ * leave no trace (the `--version` runtime note, ts/launchRuntime.ts): yargs
+ * then prints nothing and never exits, not for `--help` and not for a value it
+ * rejects, and the two warnings below stay unsaid. What was parsed comes back
+ * all the same.
+ */
+export function parseCliArgs(
+  argv: string[],
+  supportedClis?: readonly string[],
+  { quiet = false }: { quiet?: boolean } = {},
+) {
+  // The agent CLI implied by the invoked binary name (cy/claude-yes → claude),
+  // or undefined for the generic ay/agent-yes manager entry.
+  const cliName = invokedCliName(argv);
+
+  const yargsInstance = buildParser(argv, supportedClis);
   // A callback is what keeps yargs from printing and from exiting.
   const parsedArgv = quiet
     ? yargsInstance.parseSync(hideBin(argv), {}, () => {})
@@ -220,12 +260,7 @@ export function parseCliArgs(
   // strings — used only for the misplaced-flag warning below. Unlike
   // `yargsConsumed`, this includes no-default options (--timeout, --prompt…)
   // whether or not they were passed.
-  const knownAyFlags = new Set<string>(
-    Object.entries(yargsInstance.getOptions().alias ?? {})
-      .flatMap(([key, aliases]) => [key, ...(aliases as string[])])
-      .concat(Object.keys(yargsInstance.getOptions().key ?? {}))
-      .map((k) => `--${k}`),
-  );
+  const knownAyFlags = new Set<string>(optionNames(yargsInstance).map((k) => `--${k}`));
 
   // Extract cli args and dash prompt (same logic as cli.ts:76-91)
   const optionalIndex = (e: number) => (0 <= e ? e : undefined);

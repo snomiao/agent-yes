@@ -360,6 +360,13 @@ installed, else systemd --user, launchd, Windows Task Scheduler, or a detached p
 A tick missed while the daemon was down is skipped. Fires are logged as JSONL to
 `~/.local/share/agent-yes/schedules.log`; a target that isn't live is logged and skipped.
 
+A legacy job made with `ay schedule <when> <cli>` is registered with oxmgr as
+`<bun> <script> <cli> …`. The script is the real path of the package's
+`dist/agent-yes.js`, not the `ay` link in a bin directory, so the job keeps
+working once `ay` itself is a native program (docs/front-door.md). A job made
+by an older release stores the link; `ay schedule list` names such a job when
+that link has become native.
+
 ### Shared task list across agents (`ay todo`)
 
 A lifecycle-tracked task list that every agent working on a repo reads and

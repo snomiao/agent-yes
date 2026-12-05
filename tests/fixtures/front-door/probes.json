@@ -1,0 +1,3640 @@
+{
+ "format": 1,
+ "generator": "ts/frontDoor/corpus.ts",
+ "seed": 20261205,
+ "compareVersions": [
+  [
+   "1.0.0",
+   "1.0.0",
+   0
+  ],
+  [
+   "2.3.4",
+   "2.3.4",
+   0
+  ],
+  [
+   "2.0.0",
+   "1.0.0",
+   1
+  ],
+  [
+   "1.1.0",
+   "1.0.0",
+   1
+  ],
+  [
+   "1.0.1",
+   "1.0.0",
+   1
+  ],
+  [
+   "1.0.0",
+   "2.0.0",
+   -1
+  ],
+  [
+   "1.0",
+   "1.0.0",
+   0
+  ],
+  [
+   "1.0.1",
+   "1.0",
+   1
+  ],
+  [
+   "1.290.6-beta.719.1",
+   "1.290.5",
+   1
+  ],
+  [
+   "1.2.3-beta.1",
+   "1.2.3",
+   -1
+  ],
+  [
+   "1.2.3-beta.2",
+   "1.2.3-beta.10",
+   -1
+  ],
+  [
+   "1.0.0-alpha",
+   "1.0.0-beta",
+   -1
+  ],
+  [
+   "1.0.0-1",
+   "1.0.0-alpha",
+   -1
+  ],
+  [
+   "1.0.0-alpha",
+   "1.0.0-alpha.1",
+   -1
+  ],
+  [
+   "1.0.0-beta.1",
+   "1.0.0-beta.1",
+   0
+  ],
+  [
+   "",
+   "1.0.0",
+   0
+  ],
+  [
+   "latest",
+   "1.0.0",
+   0
+  ],
+  [
+   "1.0.0",
+   "^1.0.0",
+   0
+  ],
+  [
+   "1.2.3-9007199254740992",
+   "1.2.3-9007199254740993",
+   -1
+  ],
+  [
+   "1.2.9007199254740993",
+   "1.2.9007199254740992",
+   1
+  ],
+  [
+   "1.02.3",
+   "1.2.3",
+   0
+  ],
+  [
+   "1.0.0-01",
+   "1.0.0-1",
+   0
+  ],
+  [
+   "1.0.0-002",
+   "1.0.0-10",
+   -1
+  ],
+  [
+   "1.2.3+build.5",
+   "1.2.3",
+   0
+  ],
+  [
+   "v1.2.4",
+   "1.2.3",
+   1
+  ],
+  [
+   " 1.2.3 ",
+   "1.2.3",
+   0
+  ],
+  [
+   "1.2.3-",
+   "1.2.3",
+   0
+  ],
+  [
+   "1..2",
+   "1.2",
+   0
+  ],
+  [
+   "0.1.320-ci.5+b.1",
+   "v0.0.0-x.y",
+   1
+  ],
+  [
+   "v1.320-beta.1",
+   "v320.2-alpha+b.1",
+   -1
+  ],
+  [
+   "0.320-beta.881.1",
+   "v0.320-beta+b.1",
+   1
+  ],
+  [
+   "v01.0.01-beta.1",
+   "v01.10-beta.1+b.1",
+   -1
+  ],
+  [
+   "v10.10.01-beta",
+   "2.1-alpha",
+   1
+  ],
+  [
+   "v320.10.0-ci.5",
+   "v0.01-1",
+   1
+  ],
+  [
+   "v2.0-beta.10",
+   "0.10-beta.10",
+   1
+  ],
+  [
+   "2.2-1",
+   "2.2.1-beta",
+   -1
+  ],
+  [
+   "v320.320.1-x.y",
+   "v2.1.320-ci.5",
+   1
+  ],
+  [
+   "v01.2.1-ci.5+b.1",
+   "v0.2.1-beta.10+b.1",
+   1
+  ],
+  [
+   "v1.0-beta.1",
+   "v1.0.1-beta",
+   -1
+  ],
+  [
+   "v10.320-x.y+b.1",
+   "v320.1.0",
+   -1
+  ],
+  [
+   "2.0.320-ci.5",
+   "v2.01.0-beta.10+b.1",
+   -1
+  ],
+  [
+   "v01.0.10+b.1",
+   "v10.0-beta.1",
+   -1
+  ],
+  [
+   "v0.2.320-beta.10",
+   "2.10-alpha+b.1",
+   -1
+  ],
+  [
+   "v320.01.1-1",
+   "10.2-alpha+b.1",
+   1
+  ],
+  [
+   "2.0",
+   "v2.01.2-x.y+b.1",
+   -1
+  ],
+  [
+   "v10.10.10-beta.881.1",
+   "v01.2-ci.5+b.1",
+   1
+  ],
+  [
+   "v320.1.2-beta.881.1+b.1",
+   "v320.1-beta.1",
+   1
+  ],
+  [
+   "2.0-beta.10",
+   "1.2-x.y",
+   1
+  ],
+  [
+   "0.0-beta.1+b.1",
+   "10.320.10-ci.5+b.1",
+   -1
+  ],
+  [
+   "01.0.2-beta.1",
+   "2.10-beta.10",
+   -1
+  ],
+  [
+   "01.10.1-ci.5+b.1",
+   "v10.2+b.1",
+   -1
+  ],
+  [
+   "1.0-beta",
+   "v01.10.0-x.y+b.1",
+   -1
+  ],
+  [
+   "v10.01.01-alpha",
+   "v01.0+b.1",
+   1
+  ],
+  [
+   "01.0.2-x.y+b.1",
+   "2.10.320-beta+b.1",
+   -1
+  ],
+  [
+   "v01.2-alpha",
+   "1.320-x.y+b.1",
+   -1
+  ],
+  [
+   "0.2-1",
+   "0.2.01-beta.881.1",
+   -1
+  ],
+  [
+   "1.320-beta",
+   "v1.01.0",
+   1
+  ],
+  [
+   "v320.10-beta.881.1",
+   "v0.01",
+   1
+  ],
+  [
+   "v320.1-beta.10+b.1",
+   "10.320.0+b.1",
+   1
+  ],
+  [
+   "0.2-beta.10+b.1",
+   "v01.320",
+   -1
+  ],
+  [
+   "10.1-alpha+b.1",
+   "01.320.10-beta.10",
+   1
+  ],
+  [
+   "1.320.320-alpha",
+   "v01.2.10-1",
+   1
+  ],
+  [
+   "v1.0-beta",
+   "v1.0-alpha",
+   1
+  ],
+  [
+   "2.2-beta.881.1+b.1",
+   "v1.1.2-alpha+b.1",
+   1
+  ],
+  [
+   "0.0.0-1+b.1",
+   "v10.2.0-1",
+   -1
+  ],
+  [
+   "01.0.10-alpha",
+   "320.0-beta.1",
+   -1
+  ],
+  [
+   "0.2.2-ci.5+b.1",
+   "01.01.2-ci.5",
+   -1
+  ],
+  [
+   "v0.1-beta.1",
+   "v10.2-alpha",
+   -1
+  ],
+  [
+   "v0.0",
+   "01.2",
+   -1
+  ],
+  [
+   "2.01-ci.5+b.1",
+   "v1.1.2-ci.5",
+   1
+  ],
+  [
+   "320.1.320-1",
+   "1.10.01-1+b.1",
+   1
+  ],
+  [
+   "v01.2.01-beta.1+b.1",
+   "10.320.1-beta.881.1",
+   -1
+  ],
+  [
+   "v1.2-alpha+b.1",
+   "01.01-x.y+b.1",
+   1
+  ],
+  [
+   "v10.10.320-1",
+   "2.01.0-beta.10",
+   1
+  ],
+  [
+   "v10.10+b.1",
+   "10.1.01-beta.10+b.1",
+   1
+  ],
+  [
+   "v320.01.2-beta.1",
+   "01.0-beta.881.1+b.1",
+   1
+  ],
+  [
+   "1.1-alpha+b.1",
+   "10.10.10-1",
+   -1
+  ],
+  [
+   "2.0.2-beta.1",
+   "1.2-beta.1+b.1",
+   1
+  ],
+  [
+   "v320.1.01",
+   "10.10.320-beta.10",
+   1
+  ],
+  [
+   "v320.320-alpha+b.1",
+   "2.2-1",
+   1
+  ],
+  [
+   "1.2-x.y",
+   "320.2.0-ci.5",
+   -1
+  ],
+  [
+   "01.2.01-alpha",
+   "v1.0.1-ci.5",
+   1
+  ],
+  [
+   "v320.320-beta+b.1",
+   "v01.2-beta",
+   1
+  ],
+  [
+   "v320.1.01-beta+b.1",
+   "01.2.01",
+   1
+  ],
+  [
+   "10.01-ci.5",
+   "01.01-1+b.1",
+   1
+  ],
+  [
+   "v1.2.1-beta",
+   "v01.10.2-beta.881.1+b.1",
+   -1
+  ],
+  [
+   "v01.01.2-1+b.1",
+   "v2.1-ci.5+b.1",
+   -1
+  ],
+  [
+   "v320.320.2-beta.1",
+   "v320.01-x.y",
+   1
+  ],
+  [
+   "v1.01.0",
+   "0.10.1-alpha",
+   1
+  ],
+  [
+   "v2.1.10-beta.1",
+   "2.1-x.y",
+   1
+  ],
+  [
+   "01.1.320",
+   "1.01-alpha+b.1",
+   1
+  ],
+  [
+   "0.0-beta.881.1+b.1",
+   "v2.1-ci.5",
+   -1
+  ],
+  [
+   "320.2-beta.1+b.1",
+   "2.10-beta.1",
+   1
+  ],
+  [
+   "v2.01.320-ci.5",
+   "10.2.1",
+   -1
+  ],
+  [
+   "0.2-1",
+   "v01.01.2-x.y+b.1",
+   -1
+  ],
+  [
+   "v01.10.0-beta+b.1",
+   "2.320",
+   -1
+  ],
+  [
+   "v10.2-beta.10+b.1",
+   "v10.320.320+b.1",
+   -1
+  ],
+  [
+   "01.2.0-beta",
+   "v2.01.2-beta.881.1",
+   -1
+  ],
+  [
+   "v320.320.2-beta",
+   "10.10-ci.5+b.1",
+   1
+  ],
+  [
+   "v10.10-beta.1+b.1",
+   "v1.1.320-beta.10",
+   1
+  ],
+  [
+   "0.0-beta.881.1",
+   "v01.2.10-x.y",
+   -1
+  ],
+  [
+   "01.1-beta.10",
+   "2.2.0-alpha",
+   -1
+  ],
+  [
+   "01.10-beta.1+b.1",
+   "320.0.1+b.1",
+   -1
+  ],
+  [
+   "1.2.320-beta.10",
+   "v10.320-x.y+b.1",
+   -1
+  ],
+  [
+   "v10.10-alpha+b.1",
+   "320.10.10+b.1",
+   -1
+  ],
+  [
+   "10.2-alpha+b.1",
+   "320.0.1-beta.10",
+   -1
+  ],
+  [
+   "v01.320-beta.10",
+   "1.320.0-beta.10",
+   0
+  ],
+  [
+   "10.0-1+b.1",
+   "v10.1-beta.10",
+   -1
+  ],
+  [
+   "10.2.1-x.y",
+   "10.01.01-x.y",
+   1
+  ],
+  [
+   "10.10.320-alpha",
+   "01.1-x.y",
+   1
+  ],
+  [
+   "v2.1.2-alpha+b.1",
+   "v2.0.0-beta.881.1",
+   1
+  ],
+  [
+   "1.01-ci.5",
+   "01.01-beta.1",
+   1
+  ],
+  [
+   "0.320-beta.881.1",
+   "01.2.01-x.y",
+   -1
+  ],
+  [
+   "1.10.10-1",
+   "v320.0-x.y",
+   -1
+  ],
+  [
+   "v0.0-alpha",
+   "v320.0-ci.5",
+   -1
+  ],
+  [
+   "0.0.1-x.y+b.1",
+   "v10.2.01-beta",
+   -1
+  ],
+  [
+   "2.1-beta+b.1",
+   "2.1-beta.881.1",
+   -1
+  ],
+  [
+   "2.0-x.y",
+   "v2.1.01-beta.1",
+   -1
+  ],
+  [
+   "01.10.320-ci.5",
+   "01.1.2-x.y",
+   1
+  ],
+  [
+   "v01.10.1-alpha+b.1",
+   "2.1-beta+b.1",
+   -1
+  ],
+  [
+   "0.0-beta.1",
+   "v1.320-beta+b.1",
+   -1
+  ],
+  [
+   "v1.320-alpha",
+   "v1.01.1-alpha+b.1",
+   1
+  ],
+  [
+   "v10.0.01-beta.10",
+   "v2.0.2-alpha+b.1",
+   1
+  ],
+  [
+   "1.2.0-beta.881.1",
+   "320.2-beta.1",
+   -1
+  ],
+  [
+   "v1.01+b.1",
+   "01.10.0-1",
+   -1
+  ],
+  [
+   "v01.1-ci.5",
+   "v320.2",
+   -1
+  ],
+  [
+   "0.2-beta.10",
+   "v01.01-ci.5",
+   -1
+  ],
+  [
+   "v320.2-beta.10",
+   "2.0.320-ci.5",
+   1
+  ],
+  [
+   "320.10.2-beta.10+b.1",
+   "v1.10.2-beta.1",
+   1
+  ],
+  [
+   "2.01-beta.1",
+   "v01.1.2-beta.881.1+b.1",
+   1
+  ],
+  [
+   "01.01.10",
+   "v320.2-beta.881.1+b.1",
+   -1
+  ],
+  [
+   "v2.2-beta.1+b.1",
+   "10.10-ci.5+b.1",
+   -1
+  ],
+  [
+   "0.0.01-1",
+   "v1.10-beta.881.1+b.1",
+   -1
+  ],
+  [
+   "1.1.01-beta.1",
+   "320.10.2-ci.5+b.1",
+   -1
+  ],
+  [
+   "0.2.10-beta.881.1+b.1",
+   "01.10.1-ci.5+b.1",
+   -1
+  ],
+  [
+   "v01.10-x.y",
+   "v0.0-beta.881.1",
+   1
+  ],
+  [
+   "v320.0-alpha+b.1",
+   "01.10.0-beta.10",
+   1
+  ],
+  [
+   "2.10-x.y",
+   "1.320.01-beta.881.1",
+   1
+  ],
+  [
+   "v0.2-1",
+   "10.10.0-beta.881.1",
+   -1
+  ],
+  [
+   "1.320.320",
+   "1.01.320-ci.5",
+   1
+  ],
+  [
+   "v10.0.10-beta.10",
+   "320.1-x.y+b.1",
+   -1
+  ],
+  [
+   "320.01-ci.5+b.1",
+   "v2.1-beta.881.1",
+   1
+  ],
+  [
+   "v2.10",
+   "v10.10.320",
+   -1
+  ],
+  [
+   "0.10.1-beta.881.1+b.1",
+   "01.1.01-ci.5+b.1",
+   -1
+  ],
+  [
+   "320.10-beta.10",
+   "0.10.0-alpha",
+   1
+  ],
+  [
+   "v0.10.2-1",
+   "v1.10-x.y",
+   -1
+  ],
+  [
+   "0.10.2-x.y",
+   "10.320-alpha+b.1",
+   -1
+  ],
+  [
+   "v10.320-beta.1",
+   "01.320-beta",
+   1
+  ],
+  [
+   "v1.0-beta+b.1",
+   "v2.320.0-x.y",
+   -1
+  ],
+  [
+   "10.1-x.y",
+   "v01.1.01-ci.5",
+   1
+  ],
+  [
+   "v320.1-ci.5",
+   "1.2-x.y",
+   1
+  ],
+  [
+   "v320.0-beta.1+b.1",
+   "320.0-x.y",
+   -1
+  ],
+  [
+   "2.1-beta",
+   "v01.10-1+b.1",
+   1
+  ],
+  [
+   "320.2.10-beta",
+   "v10.01-ci.5",
+   1
+  ],
+  [
+   "v01.2.01",
+   "v2.10-beta.10+b.1",
+   -1
+  ],
+  [
+   "01.2.320-alpha",
+   "v1.10-alpha",
+   -1
+  ],
+  [
+   "v320.0.1-beta.1",
+   "0.320-beta",
+   1
+  ],
+  [
+   "01.01-ci.5",
+   "1.320-x.y",
+   -1
+  ],
+  [
+   "1.01.01-beta.10",
+   "v10.2-beta+b.1",
+   -1
+  ],
+  [
+   "0.1.10-1+b.1",
+   "v10.01.2-1+b.1",
+   -1
+  ],
+  [
+   "01.01-beta.881.1",
+   "v2.01.0-beta",
+   -1
+  ],
+  [
+   "0.01.2-beta.1",
+   "10.0.2-beta",
+   -1
+  ],
+  [
+   "v01.320",
+   "v1.2-beta.881.1",
+   1
+  ],
+  [
+   "v2.1-beta.881.1",
+   "v320.2.01-ci.5",
+   -1
+  ],
+  [
+   "01.01-1",
+   "0.01.1-alpha",
+   1
+  ],
+  [
+   "10.0-beta.881.1",
+   "2.10-beta.1",
+   1
+  ],
+  [
+   "v0.1-beta.881.1",
+   "320.0.1",
+   -1
+  ],
+  [
+   "2.2.1-alpha",
+   "1.320-1+b.1",
+   1
+  ],
+  [
+   "01.1-ci.5",
+   "01.0.0-ci.5+b.1",
+   1
+  ],
+  [
+   "2.01-alpha",
+   "01.320.10-x.y",
+   1
+  ],
+  [
+   "v320.1.320-beta.1+b.1",
+   "320.320-beta+b.1",
+   -1
+  ],
+  [
+   "1.2-1",
+   "v320.10-ci.5",
+   -1
+  ],
+  [
+   "0.1-beta.10",
+   "01.1.1",
+   -1
+  ],
+  [
+   "10.320.01-alpha",
+   "v0.0.10-beta",
+   1
+  ],
+  [
+   "10.0.320-x.y+b.1",
+   "v10.01.0-x.y",
+   -1
+  ],
+  [
+   "01.320-beta+b.1",
+   "10.320.320-beta.881.1+b.1",
+   -1
+  ],
+  [
+   "v0.10",
+   "0.10-ci.5",
+   1
+  ],
+  [
+   "v320.320.01-beta.10",
+   "v0.10.2-x.y",
+   1
+  ],
+  [
+   "01.01.10-beta",
+   "v1.01.0-beta.10",
+   1
+  ],
+  [
+   "v0.0-beta.1+b.1",
+   "v01.10.10-beta.1",
+   -1
+  ],
+  [
+   "320.320-alpha",
+   "320.2-beta.1",
+   1
+  ],
+  [
+   "320.01-ci.5+b.1",
+   "2.320.0",
+   1
+  ],
+  [
+   "v320.2.0-ci.5",
+   "0.320.0-beta.881.1",
+   1
+  ],
+  [
+   "v01.2.1-alpha+b.1",
+   "v320.2-beta.881.1+b.1",
+   -1
+  ],
+  [
+   "01.2.2-beta.10",
+   "01.0.2-beta.881.1",
+   1
+  ],
+  [
+   "320.10.10-beta",
+   "v1.0-beta.881.1",
+   1
+  ],
+  [
+   "v10.0.320-beta.1+b.1",
+   "2.01.0-beta.881.1+b.1",
+   1
+  ],
+  [
+   "01.320.0-beta+b.1",
+   "v0.10-ci.5+b.1",
+   1
+  ],
+  [
+   "01.1",
+   "1.10-beta.881.1",
+   -1
+  ],
+  [
+   "v01.0",
+   "v2.0.01",
+   -1
+  ],
+  [
+   "v1.10",
+   "10.2-alpha+b.1",
+   -1
+  ],
+  [
+   "v2.01-beta.10",
+   "10.01.01-ci.5",
+   -1
+  ],
+  [
+   "0.2-x.y",
+   "2.1.1",
+   -1
+  ],
+  [
+   "v320.1.320-ci.5",
+   "v10.10-alpha",
+   1
+  ],
+  [
+   "v10.320.320-x.y+b.1",
+   "10.1.10-alpha",
+   1
+  ],
+  [
+   "v10.10-beta.1",
+   "01.10.0-ci.5",
+   1
+  ],
+  [
+   "v10.320.10-x.y",
+   "v320.1.1-ci.5",
+   -1
+  ],
+  [
+   "v2.2-x.y",
+   "1.320.01-ci.5",
+   1
+  ],
+  [
+   "v01.01-beta.10",
+   "01.2-x.y",
+   -1
+  ],
+  [
+   "v2.1.0-ci.5",
+   "v1.10.2-beta.10+b.1",
+   1
+  ],
+  [
+   "v1.0-beta+b.1",
+   "1.320.01-beta.1",
+   -1
+  ],
+  [
+   "1.2-beta.1+b.1",
+   "10.1.01-beta",
+   -1
+  ],
+  [
+   "v0.320.0-beta.1",
+   "v0.1.2-beta+b.1",
+   1
+  ],
+  [
+   "v0.1-beta.881.1+b.1",
+   "v0.0.10-ci.5",
+   1
+  ],
+  [
+   "01.1.2-alpha+b.1",
+   "01.1.1+b.1",
+   1
+  ],
+  [
+   "v1.0.2-beta+b.1",
+   "v2.01.320-beta.881.1+b.1",
+   -1
+  ],
+  [
+   "10.10+b.1",
+   "v01.10-beta.1",
+   1
+  ],
+  [
+   "10.10-1",
+   "v2.0.320-x.y",
+   1
+  ],
+  [
+   "320.01-beta+b.1",
+   "2.1.10-ci.5",
+   1
+  ],
+  [
+   "v2.1.2-ci.5",
+   "2.320-x.y+b.1",
+   -1
+  ],
+  [
+   "v320.10-beta.1",
+   "1.01-beta.881.1",
+   1
+  ],
+  [
+   "320.2-1",
+   "v2.10.2-beta.10+b.1",
+   1
+  ],
+  [
+   "v1.2.320-alpha",
+   "v0.320-x.y",
+   1
+  ],
+  [
+   "320.01-x.y",
+   "01.0.01-x.y",
+   1
+  ],
+  [
+   "1.10.320-beta.1+b.1",
+   "v320.01.2-beta.1+b.1",
+   -1
+  ],
+  [
+   "v2.2-beta.881.1",
+   "01.1-ci.5",
+   1
+  ],
+  [
+   "0.320.320-beta+b.1",
+   "10.2-beta.10",
+   -1
+  ],
+  [
+   "v320.320-alpha",
+   "v0.1.2-beta.1+b.1",
+   1
+  ],
+  [
+   "2.320.01",
+   "2.2-beta.1",
+   1
+  ],
+  [
+   "320.01-x.y",
+   "v2.0.10-beta",
+   1
+  ],
+  [
+   "v01.10.01+b.1",
+   "0.0.0-beta.881.1+b.1",
+   1
+  ],
+  [
+   "320.10-ci.5",
+   "v01.320-beta.1+b.1",
+   1
+  ],
+  [
+   "v2.1.2-beta",
+   "v10.0-x.y",
+   -1
+  ],
+  [
+   "v0.320.320-beta.1",
+   "2.1.10-beta.1+b.1",
+   -1
+  ],
+  [
+   "320.1.01",
+   "v10.01.0-beta",
+   1
+  ],
+  [
+   "v0.0-beta.10",
+   "v10.2-x.y+b.1",
+   -1
+  ],
+  [
+   "v2.0-beta.10",
+   "v2.01.10-ci.5",
+   -1
+  ],
+  [
+   "320.10-x.y",
+   "2.320.320-alpha+b.1",
+   1
+  ]
+ ],
+ "update": [
+  {
+   "nowMs": 1800000000000,
+   "cache": null,
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": null,
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": null,
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": null,
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": null,
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": null,
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "not json",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "not json",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "not json",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "not json",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "not json",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "not json",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "[]",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "[]",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "[]",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "[]",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "[]",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "[]",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "null",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "null",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "null",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "null",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "null",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "null",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":\"1800000000000\",\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":\"1800000000000\",\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":\"1800000000000\",\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":\"1800000000000\",\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":\"1800000000000\",\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":\"1800000000000\",\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400001,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400001,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400001,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "install-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400001,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400001,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "install-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1799996400001,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000060000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000060000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000060000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "install-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000060000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000060000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "install-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000060000,\"latestVersion\":\"9.9.10\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":10}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":10}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":10}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":10}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":10}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":10}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.8\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.8\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.8\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.8\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.8\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.8\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9-beta.1\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9-beta.1\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9-beta.1\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9-beta.1\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9-beta.1\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"9.9.9-beta.1\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"garbage\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"garbage\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": null,
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"garbage\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"garbage\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"garbage\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": "{\"checkedAt\":1800000000000,\"latestVersion\":\"garbage\"}",
+   "noUpdate": null,
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "npm",
+   "writable": false,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": null,
+   "noUpdate": "1",
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "noop"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": null,
+   "noUpdate": "",
+   "updated": null,
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "check-due"
+  },
+  {
+   "nowMs": 1800000000000,
+   "cache": null,
+   "noUpdate": null,
+   "updated": "9.9.10",
+   "installed": "9.9.9",
+   "install": "bun",
+   "writable": true,
+   "expected": "noop"
+  }
+ ],
+ "installLabel": [
+  {
+   "name": "bun global",
+   "tree": [
+    {
+     "path": "home/.bun/install/global/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    }
+   ],
+   "root": "home/.bun/install/global/node_modules/agent-yes",
+   "env": {},
+   "expected": "bun"
+  },
+  {
+   "name": "bun global, BUN_INSTALL_GLOBAL_DIR",
+   "tree": [
+    {
+     "path": "g/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    }
+   ],
+   "root": "g/node_modules/agent-yes",
+   "env": {
+    "BUN_INSTALL_GLOBAL_DIR": "{T}/g"
+   },
+   "expected": "bun"
+  },
+  {
+   "name": "npm global",
+   "tree": [
+    {
+     "path": "usr/lib/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    },
+    {
+     "path": "usr/lib/node_modules/agent-yes/dist/agent-yes.js",
+     "text": ""
+    },
+    {
+     "path": "usr/bin/ay",
+     "link": "../lib/node_modules/agent-yes/dist/agent-yes.js"
+    }
+   ],
+   "root": "usr/lib/node_modules/agent-yes",
+   "env": {},
+   "expected": "npm"
+  },
+  {
+   "name": "npm prefix without the command",
+   "tree": [
+    {
+     "path": "usr/lib/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    }
+   ],
+   "root": "usr/lib/node_modules/agent-yes",
+   "env": {},
+   "expected": "project"
+  },
+  {
+   "name": "pnpm 10",
+   "tree": [
+    {
+     "path": "pnpm/global/5/.pnpm/agent-yes@9.9.9/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    }
+   ],
+   "root": "pnpm/global/5/.pnpm/agent-yes@9.9.9/node_modules/agent-yes",
+   "env": {},
+   "expected": "pnpm"
+  },
+  {
+   "name": "pnpm 11, shim target line",
+   "tree": [
+    {
+     "path": "pnpm/store/v11/links/agent-yes/9.9.9/h/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    },
+    {
+     "path": "pnpm/bin/ay",
+     "text": "#!/bin/sh\n# cmd-shim-target={T}/pnpm/store/v11/links/agent-yes/9.9.9/h/node_modules/agent-yes/dist/agent-yes.js\n"
+    }
+   ],
+   "root": "pnpm/store/v11/links/agent-yes/9.9.9/h/node_modules/agent-yes",
+   "env": {
+    "PNPM_HOME": "{T}/pnpm"
+   },
+   "expected": "pnpm"
+  },
+  {
+   "name": "pnpm, $basedir script",
+   "tree": [
+    {
+     "path": "p/global/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    },
+    {
+     "path": "p/agent-yes",
+     "text": "#!/bin/sh\nexec bun \"$basedir/global/node_modules/agent-yes/dist/agent-yes.js\" \"$@\"\n"
+    }
+   ],
+   "root": "p/global/node_modules/agent-yes",
+   "env": {
+    "PNPM_HOME": "{T}/p"
+   },
+   "expected": "pnpm"
+  },
+  {
+   "name": "pnpm script rewritten by the launcher",
+   "tree": [
+    {
+     "path": "p/global/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    },
+    {
+     "path": "p/bin/ay",
+     "text": "#!/bin/sh\nAGENT_YES_PACKAGE_ROOT=\"$basedir/../global/node_modules/agent-yes\"\nexec \"$basedir/../global/node_modules/agent-yes/rustify/ay\" \"$@\"\n"
+    }
+   ],
+   "root": "p/global/node_modules/agent-yes",
+   "env": {
+    "PNPM_HOME": "{T}/p"
+   },
+   "expected": "pnpm"
+  },
+  {
+   "name": "pnpm store, PNPM_HOME naming nothing",
+   "tree": [
+    {
+     "path": "s/store/v10/links/agent-yes/x/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    }
+   ],
+   "root": "s/store/v10/links/agent-yes/x/node_modules/agent-yes",
+   "env": {
+    "PNPM_HOME": "{T}/nothing"
+   },
+   "expected": "pnpm"
+  },
+  {
+   "name": "npx",
+   "tree": [
+    {
+     "path": "cache/_npx/abc/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    }
+   ],
+   "root": "cache/_npx/abc/node_modules/agent-yes",
+   "env": {},
+   "expected": "npx"
+  },
+  {
+   "name": "bunx",
+   "tree": [
+    {
+     "path": "tmp/bunx-1000-agent-yes@latest/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    }
+   ],
+   "root": "tmp/bunx-1000-agent-yes@latest/node_modules/agent-yes",
+   "env": {},
+   "expected": "bunx"
+  },
+  {
+   "name": "pnpm dlx",
+   "tree": [
+    {
+     "path": "cache/pnpm/dlx/xyz/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    }
+   ],
+   "root": "cache/pnpm/dlx/xyz/node_modules/agent-yes",
+   "env": {},
+   "expected": "pnpm dlx"
+  },
+  {
+   "name": "yarn",
+   "tree": [
+    {
+     "path": "home/.config/yarn/global/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    }
+   ],
+   "root": "home/.config/yarn/global/node_modules/agent-yes",
+   "env": {},
+   "expected": "yarn"
+  },
+  {
+   "name": "project",
+   "tree": [
+    {
+     "path": "proj/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    }
+   ],
+   "root": "proj/node_modules/agent-yes",
+   "env": {},
+   "expected": "project"
+  },
+  {
+   "name": "a root outside node_modules",
+   "tree": [
+    {
+     "path": "src/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    }
+   ],
+   "root": "src/agent-yes",
+   "env": {},
+   "expected": "source"
+  },
+  {
+   "name": "a symlinked package directory",
+   "tree": [
+    {
+     "path": "home/.bun/install/global/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    },
+    {
+     "path": "proj/node_modules/agent-yes",
+     "link": "/home/.bun/install/global/node_modules/agent-yes"
+    }
+   ],
+   "root": "proj/node_modules/agent-yes",
+   "env": {},
+   "expected": "bun"
+  },
+  {
+   "name": "an unreadable package.json",
+   "tree": [
+    {
+     "path": "usr/lib/node_modules/agent-yes/package.json",
+     "text": "{"
+    },
+    {
+     "path": "usr/bin/ay",
+     "link": "../lib/node_modules/agent-yes/dist/agent-yes.js"
+    }
+   ],
+   "root": "usr/lib/node_modules/agent-yes",
+   "env": {},
+   "expected": "project"
+  },
+  {
+   "name": "npm global, Windows",
+   "tree": [
+    {
+     "path": "npm/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    },
+    {
+     "path": "npm/ay.cmd",
+     "text": "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\agent-yes\\dist\\agent-yes.js\" %*\r\n"
+    }
+   ],
+   "root": "npm/node_modules/agent-yes",
+   "env": {},
+   "expected": "npm",
+   "windows": true
+  },
+  {
+   "name": "a prefix whose .cmd names another package, Windows",
+   "tree": [
+    {
+     "path": "npm/node_modules/agent-yes/package.json",
+     "text": "{\"name\":\"agent-yes\",\"version\":\"9.9.9\",\"bin\":{\"agent-yes\":\"dist/agent-yes.js\",\"ay\":\"dist/agent-yes.js\"}}"
+    },
+    {
+     "path": "npm/ay.cmd",
+     "text": "\"%dp0%\\node_modules\\other\\cli.js\" %*\r\n"
+    }
+   ],
+   "root": "npm/node_modules/agent-yes",
+   "env": {},
+   "expected": "project",
+   "windows": true
+  }
+ ],
+ "spawnGate": [
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "absent",
+   "expected": "off"
+  },
+  {
+   "maxAgents": "4",
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "absent",
+   "expected": "configured"
+  },
+  {
+   "maxAgents": " ",
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "absent",
+   "expected": "off"
+  },
+  {
+   "maxAgents": "0",
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "absent",
+   "expected": "configured"
+  },
+  {
+   "maxAgents": "abc",
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "absent",
+   "expected": "configured"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": "512",
+   "ayHome": null,
+   "config": "absent",
+   "expected": "configured"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": "",
+   "config": "absent",
+   "expected": "ay-home-empty"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "{}",
+   "expected": "off"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "{\"maxAgents\":1}",
+   "expected": "configured"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "{\"maxAgents\":0}",
+   "expected": "off"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "{\"maxAgents\":0.5}",
+   "expected": "configured"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "{\"minFreeMb\":100}",
+   "expected": "configured"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "{\"maxAgents\":\"3\"}",
+   "expected": "off"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "[]",
+   "expected": "configured"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "{",
+   "expected": "configured"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": null,
+   "expected": "configured"
+  },
+  {
+   "maxAgents": null,
+   "minFreeMb": null,
+   "ayHome": null,
+   "config": "{\"spawnWaitMs\":5}",
+   "expected": "off"
+  }
+ ],
+ "cwdOccupied": [
+  {
+   "pids": "absent",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": false
+  },
+  {
+   "pids": null,
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": true
+  },
+  {
+   "pids": "",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": false
+  },
+  {
+   "pids": "{\"pid\":4242,\"cwd\":\"/w/a\"}\n",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": true
+  },
+  {
+   "pids": "{\"pid\":4242,\"cwd\":\"/w/a\"}\n",
+   "cwd": "/w/a",
+   "noCwdWarn": "1",
+   "live": [
+    4242
+   ],
+   "expected": false
+  },
+  {
+   "pids": "{\"pid\":4242,\"cwd\":\"/w/b\"}\n",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": false
+  },
+  {
+   "pids": "{\"pid\":4243,\"cwd\":\"/w/a\"}\n",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": false
+  },
+  {
+   "pids": "{\"pid\":4242,\"cwd\":\"/w/a\"}\n{\"pid\":4242,\"status\":\"exited\"}\n",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": false
+  },
+  {
+   "pids": "{\"pid\":4242,\"cwd\":\"/w/b\"}\n{\"pid\":4242,\"cwd\":\"/w/a\"}\n",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": true
+  },
+  {
+   "pids": "{\"pid\":4242,\"cwd\":\"/w/a/\"}\n",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": true
+  },
+  {
+   "pids": "{\"pid\":4242,\"cwd\":\"/w/./b/../a\"}\n",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": true
+  },
+  {
+   "pids": "garbage\n{\"pid\":\"4242\",\"cwd\":\"/w/a\"}\n  \n",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": false
+  },
+  {
+   "pids": "{\"pid\":4242}\n",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": true
+  },
+  {
+   "pids": "{\"pid\":4242,\"cwd\":\"a\"}\n",
+   "cwd": "/w",
+   "live": [
+    4242
+   ],
+   "expected": false
+  },
+  {
+   "pids": "{\"pid\":0,\"cwd\":\"/w/a\"}\n",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": true
+  },
+  {
+   "pids": "{\"pid\":-5,\"cwd\":\"/w/a\"}\n",
+   "cwd": "/w/a",
+   "live": [
+    4242
+   ],
+   "expected": true
+  }
+ ],
+ "config": [
+  {
+   "name": "none",
+   "files": [],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "legacy config.ts",
+   "legacyTs": true,
+   "files": [],
+   "expected": {
+    "verdict": "legacy-ts",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "json with schema",
+   "files": [
+    {
+     "place": "home",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\"}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "json without schema",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "schema",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "json in dist, no schema needed",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.json",
+     "text": "{}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "json broken",
+   "files": [
+    {
+     "place": "home",
+     "name": ".agent-yes.config.json",
+     "text": "{"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "unreadable",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "json array",
+   "files": [
+    {
+     "place": "home",
+     "name": ".agent-yes.config.json",
+     "text": "[]"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "shape",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "unreadable",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.yml",
+     "text": null
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "unreadable",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "extra cli",
+   "files": [
+    {
+     "place": "home",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"mycli\":{}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "extra-cli",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "patterns",
+   "files": [
+    {
+     "place": "home",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"claude\":{\"ready\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "defaultArgs not strings",
+   "files": [
+    {
+     "place": "home",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"claude\":{\"defaultArgs\":[1]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "shape",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "defaultArgs stream",
+   "files": [
+    {
+     "place": "home",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"claude\":{\"defaultArgs\":[\"--output-format=stream-json\"]},\"codex\":{\"defaultArgs\":[\"-m\",\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": [
+     "claude"
+    ]
+   }
+  },
+  {
+   "name": "clis not a mapping",
+   "files": [
+    {
+     "place": "home",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":[]}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "shape",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "cli entry not a mapping",
+   "files": [
+    {
+     "place": "home",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"claude\":3}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "shape",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "clis null",
+   "files": [
+    {
+     "place": "home",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":null}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml with schema",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.yaml",
+     "text": "# yaml-language-server: $schema=https://example.com/s.json\nclis:\n  claude:\n    defaultArgs: [--model, opus]\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml without schema",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.yml",
+     "text": "clis: {}\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "schema",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml empty",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.yml",
+     "text": ""
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml comments only",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.yml",
+     "text": "# nothing\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml duplicate keys",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.yml",
+     "text": "a: 1\na: 2\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "unreadable",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml tab indentation",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.yml",
+     "text": "clis:\n\tclaude: {}\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "unreadable",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml anchors",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.yml",
+     "text": "base: &b {defaultArgs: [-x]}\nclis:\n  claude: *b\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml merge key",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.yml",
+     "text": "base: &b {defaultArgs: [-x]}\nclis:\n  claude:\n    <<: *b\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml two documents",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.yml",
+     "text": "a: 1\n---\nb: 2\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "unreadable",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml tag",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.yml",
+     "text": "a: !!str 1\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml yes/no keys",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.yml",
+     "text": "yes: no\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml numeric key",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.yml",
+     "text": "1: a\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "yaml scalar",
+   "files": [
+    {
+     "place": "dist",
+     "name": ".agent-yes.config.yml",
+     "text": "hello\n"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "shape",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "json first of three",
+   "files": [
+    {
+     "place": "home",
+     "name": ".agent-yes.config.yml",
+     "text": "broken: [\n"
+    },
+    {
+     "place": "home",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\"}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": null,
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key ready",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"ready\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key fatal",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"fatal\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key working",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"working\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key enter",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"enter\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key enterExclude",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"enterExclude\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key typingRespond",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"typingRespond\":{\"y\":[\"x\"]}}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key restartWithoutContinueArg",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"restartWithoutContinueArg\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key updateAvailable",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"updateAvailable\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key autoRetry",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"autoRetry\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key needsInput",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"needsInput\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key resumeCommand",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"resumeCommand\":\"x\"}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  }
+ ],
+ "jsoncLite": [
+  [
+   "{}",
+   true
+  ],
+  [
+   "﻿{}",
+   true
+  ],
+  [
+   "{\"a\":1,}",
+   true
+  ],
+  [
+   "{\"a\":[1,2,],}",
+   true
+  ],
+  [
+   "// c\n{}",
+   true
+  ],
+  [
+   "/* c */{}",
+   true
+  ],
+  [
+   "/* open {}",
+   false
+  ],
+  [
+   "{\"a\":\"// not a comment\"}",
+   true
+  ],
+  [
+   "{\"a\":\"\\\"/*\"}",
+   true
+  ],
+  [
+   "[]",
+   false
+  ],
+  [
+   "1",
+   false
+  ],
+  [
+   "",
+   false
+  ],
+  [
+   "{",
+   false
+  ],
+  [
+   "{\"a\":1}\n// trailing",
+   true
+  ],
+  [
+   "{\"a\":1 /* x */ ,}",
+   true
+  ],
+  [
+   "{\"a\":\"x\",\n}",
+   true
+  ]
+ ],
+ "envFiles": [
+  {
+   "files": {},
+   "expected": "none"
+  },
+  {
+   "files": {
+    ".env": "A=1\n"
+   },
+   "expected": "present"
+  },
+  {
+   "files": {
+    ".env.local": "PNPM_HOME=x\n"
+   },
+   "expected": "install-vars"
+  },
+  {
+   "files": {
+    ".env.production": "B=1"
+   },
+   "expected": "present"
+  },
+  {
+   "files": {
+    ".env.staging": "B=1"
+   },
+   "expected": "none"
+  },
+  {
+   "files": {
+    ".env.staging": "B=1"
+   },
+   "nodeEnv": "staging",
+   "expected": "present"
+  },
+  {
+   "files": {
+    ".env.test.local": "BUN_INSTALL_GLOBAL_DIR=/x"
+   },
+   "expected": "install-vars"
+  },
+  {
+   "files": {
+    ".env": null
+   },
+   "expected": "install-vars"
+  },
+  {
+   "files": {
+    ".env.example": "A=1"
+   },
+   "expected": "none"
+  }
+ ],
+ "bunStart": [
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {},
+    "configFiles": []
+   },
+   "platform": "linux",
+   "expected": null
+  },
+  {
+   "input": {
+    "cwdBunfig": true,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {},
+    "configFiles": []
+   },
+   "platform": "linux",
+   "expected": "bunfig"
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": "/x",
+    "xdgBunfig": true,
+    "homeBunfig": false,
+    "env": {},
+    "configFiles": []
+   },
+   "platform": "linux",
+   "expected": "global-bunfig"
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": true,
+    "homeBunfig": false,
+    "env": {},
+    "configFiles": []
+   },
+   "platform": "linux",
+   "expected": null
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": true,
+    "env": {},
+    "configFiles": []
+   },
+   "platform": "darwin",
+   "expected": "global-bunfig"
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {
+     "BUN_OPTIONS": "--preload x"
+    },
+    "configFiles": []
+   },
+   "platform": "linux",
+   "expected": "env"
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {
+     "BUN_INSTALL": "/b"
+    },
+    "configFiles": []
+   },
+   "platform": "linux",
+   "expected": null
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {
+     "NODE_ENV": "production"
+    },
+    "configFiles": []
+   },
+   "platform": "linux",
+   "expected": null
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {
+     "NODE_OPTIONS": ""
+    },
+    "configFiles": []
+   },
+   "platform": "linux",
+   "expected": null
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {
+     "MIMALLOC_VERBOSE": "1"
+    },
+    "configFiles": []
+   },
+   "platform": "linux",
+   "expected": "env"
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {
+     "ICU_DATA": "/i"
+    },
+    "configFiles": []
+   },
+   "platform": "linux",
+   "expected": "env"
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {
+     "bun_options": "x"
+    },
+    "configFiles": []
+   },
+   "platform": "win32",
+   "expected": "env"
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {
+     "bun_options": "x"
+    },
+    "configFiles": []
+   },
+   "platform": "linux",
+   "expected": null
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {},
+    "configFiles": [
+     {
+      "package.json": "{\"name\":\"x\",}"
+     }
+    ]
+   },
+   "platform": "linux",
+   "expected": null
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {},
+    "configFiles": [
+     {},
+     {
+      "tsconfig.json": "{"
+     }
+    ]
+   },
+   "platform": "linux",
+   "expected": "config-file"
+  },
+  {
+   "input": {
+    "cwdBunfig": false,
+    "xdgConfigHome": null,
+    "xdgBunfig": false,
+    "homeBunfig": false,
+    "env": {},
+    "configFiles": [
+     {
+      "jsconfig.json": null
+     }
+    ]
+   },
+   "platform": "linux",
+   "expected": "config-file"
+  }
+ ],
+ "homeDir": [
+  {
+   "name": "a directory",
+   "tree": [
+    {
+     "path": "h/.agent-yes",
+     "dir": true
+    }
+   ],
+   "expected": true
+  },
+  {
+   "name": "a file",
+   "tree": [
+    {
+     "path": "h/.agent-yes",
+     "text": ""
+    }
+   ],
+   "expected": false
+  },
+  {
+   "name": "a link to a directory",
+   "tree": [
+    {
+     "path": "d",
+     "dir": true
+    },
+    {
+     "path": "h/.agent-yes",
+     "link": "/d"
+    }
+   ],
+   "expected": true
+  },
+  {
+   "name": "a dangling link",
+   "tree": [
+    {
+     "path": "h/.agent-yes",
+     "link": "/missing"
+    }
+   ],
+   "expected": false
+  },
+  {
+   "name": "nothing",
+   "tree": [
+    {
+     "path": "h",
+     "dir": true
+    }
+   ],
+   "expected": false
+  }
+ ],
+ "exeDirConfig": [
+  {
+   "name": "nothing",
+   "tree": [
+    {
+     "path": "e",
+     "dir": true
+    }
+   ],
+   "expected": false
+  },
+  {
+   "name": "json",
+   "tree": [
+    {
+     "path": "e/.agent-yes.config.json",
+     "text": "{}"
+    }
+   ],
+   "expected": true
+  },
+  {
+   "name": "yaml",
+   "tree": [
+    {
+     "path": "e/.agent-yes.config.yaml",
+     "text": ""
+    }
+   ],
+   "expected": true
+  },
+  {
+   "name": "a dangling link",
+   "tree": [
+    {
+     "path": "e/.agent-yes.config.yml",
+     "link": "/missing"
+    }
+   ],
+   "expected": true
+  },
+  {
+   "name": "another name",
+   "tree": [
+    {
+     "path": "e/agent-yes.config.json",
+     "text": "{}"
+    }
+   ],
+   "expected": false
+  }
+ ],
+ "resolve": [
+  [
+   "/w",
+   "/w/a",
+   "/w/a"
+  ],
+  [
+   "/w",
+   "a",
+   "/w/a"
+  ],
+  [
+   "/w",
+   "./a/",
+   "/w/a"
+  ],
+  [
+   "/w",
+   "a/../b",
+   "/w/b"
+  ],
+  [
+   "/w/x",
+   "../../../a",
+   "/a"
+  ],
+  [
+   "/w",
+   "",
+   "/w"
+  ],
+  [
+   "/w",
+   "/a//b/./c/..",
+   "/a/b"
+  ],
+  [
+   "/",
+   ".",
+   "/"
+  ]
+ ]
+}

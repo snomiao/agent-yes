@@ -10,7 +10,7 @@ import { parseCliArgs } from "./parseCliArgs.ts";
 import { invokedCliName } from "./invokedCli.ts";
 import { logger } from "./logger.ts";
 import { checkAndAutoUpdate, displayVersion, versionString } from "./versionChecker.ts";
-import { agentRuntime, getRustBinary } from "./rustBinary.ts";
+import { agentRuntime, getRustBinary, runnerOrNothing } from "./rustBinary.ts";
 import { buildRustArgs } from "./buildRustArgs.ts";
 import { launchRuntime } from "./launchRuntime.ts";
 
@@ -99,6 +99,19 @@ const runtimeNote = () => {
 // Check for updates before starting — installs & re-execs if a newer version exists.
 // Fast path: cached result (no network), so this adds near-zero latency most of the time.
 await checkAndAutoUpdate();
+
+// In the packed native package, where `ay` is the Rust binary: after a
+// self-update, run the launcher once so that the command is the binary again;
+// and once per home directory, say what was set up while `ay` was a script and
+// no longer works. A package without a launcher does neither.
+{
+  const { nativeRoot, relinkAfterUpdate, migrateOnce } = await import("./nativeMigration.ts");
+  const root = nativeRoot();
+  if (root) {
+    if (process.env.AGENT_YES_UPDATED) relinkAfterUpdate(root);
+    await migrateOnce(root);
+  }
+}
 
 logger.info(versionString());
 
@@ -223,6 +236,8 @@ if (config.useRust) {
       console.error("[rust] Falling back to TypeScript implementation.");
     }
   }
+  // Never the npm command `ay` itself: a file at a command's place is no runner.
+  if (rustBinary) rustBinary = runnerOrNothing(rustBinary, config.verbose);
 
   if (!rustBinary && config.detach) {
     console.error(
