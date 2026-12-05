@@ -4,15 +4,14 @@ import { planClaudeStream } from "./stream/launch.ts";
 /** What runs the agent a command line starts. */
 export type LaunchRuntime = "rust" | "ts" | "stream";
 
-// Every spelling by which a command line can move a launch off the Rust
-// runner begins like this: the options `rust` and `stream` (yargs has no
-// abbreviations, and neither option has an alias), negated or not, with a
-// value or a dotted key or neither, and claude's `--output-format`. Where no
-// argument begins so, the parser could only confirm the default, and a plain
-// `ay --version` is spared the 15 ms or so that building the parser costs.
-// This only decides whether to ask; what the answer is, the parser says
-// (launchRuntime.spec.ts holds the two against each other).
-const MAY_DECIDE = /^--(?:(?:no-)?(?:rust|stream)|output-format)/;
+// A command line with no flag but the version one has nothing to decide
+// with: a bare word is the CLI's name or part of a prompt, and only a flag sets
+// an option. The parser could only confirm the default then, so a plain
+// `ay --version` is spared the 15 ms or so that building the parser costs. No
+// option is named here, so one added later cannot be missed; and whatever
+// does carry a flag is the parser's to answer (launchRuntime.spec.ts holds
+// the two against each other).
+const decidesNothing = (arg: string) => arg === "--version" || arg === "-v" || !arg.startsWith("-");
 
 /**
  * Which runtime ts/cli.ts picks for the agent a command line starts (`argv` is
@@ -42,7 +41,7 @@ const MAY_DECIDE = /^--(?:(?:no-)?(?:rust|stream)|output-format)/;
  */
 
 export function launchRuntime(argv: string[]): LaunchRuntime {
-  if (!argv.slice(2).some((arg) => MAY_DECIDE.test(arg))) return "rust";
+  if (argv.slice(2).every(decidesNothing)) return "rust";
   return parsedLaunchRuntime(argv);
 }
 

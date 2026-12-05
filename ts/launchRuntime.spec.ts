@@ -82,10 +82,12 @@ describe("launchRuntime", () => {
     }
   });
 
-  // A plain `ay --version` does not build the parser: no argument could change
-  // the answer. The shortcut must never answer differently from the parser.
+  // A plain `ay --version` does not build the parser: with no flag but the
+  // version one, nothing could change the answer. The shortcut must never
+  // answer differently from the parser, and it names no option, so that one
+  // added later cannot be missed.
   describe("the shortcut past the parser", () => {
-    it("is not taken for anything that begins like a deciding flag", () => {
+    it("is not taken for odd spellings of the deciding flags", () => {
       // Odd spellings the parser still acts on. A dotted key makes `stream` an
       // object, which a launch takes for yes.
       expect(ay("--stream.x=1", "--version", "claude")).toBe("stream");
@@ -94,6 +96,63 @@ describe("launchRuntime", () => {
       );
       expect(ay("--rust", "false", "--version")).toBe("ts");
       expect(ay("--no-stream", "--version", "claude")).toBe("rust");
+    });
+
+    it("is taken only where no flag but the version one stands, whatever the flag", () => {
+      // Seen from outside: quiet or not, the parser is what warns about -e.
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      for (const args of [
+        ["--version"],
+        ["-v"],
+        ["claude", "--version"],
+        ["--version", "fix", "the", "bug"],
+      ]) {
+        expect(ay(...args)).toBe("rust");
+      }
+      // Every option the parser has, and one it does not have, in the three
+      // spellings: each is answered as the parser answers it.
+      const flags = [
+        "stream",
+        "robust",
+        "attach",
+        "foreground",
+        "detach",
+        "logFile",
+        "prompt",
+        "verbose",
+        "use-skills",
+        "swarm-hint",
+        "timeout",
+        "idle-timeout",
+        "exit-on-idle",
+        "idle",
+        "idle-action",
+        "queue",
+        "install",
+        "continue",
+        "append-prompt",
+        "stdpush",
+        "ipc",
+        "fifo",
+        "auto",
+        "yes",
+        "tray",
+        "rust",
+        "swarm",
+        "experimental-swarm",
+        "swarm-topic",
+        "swarm-listen",
+        "swarm-bootstrap",
+        "help",
+        "an-option-of-next-year",
+      ];
+      for (const flag of flags) {
+        for (const spelled of [`--${flag}`, `--no-${flag}`, `--${flag}=false`]) {
+          const argv = ["bun", "/pkg/dist/agent-yes.js", spelled, "--version", "claude"];
+          expect([spelled, launchRuntime(argv)]).toEqual([spelled, parsedLaunchRuntime(argv)]);
+        }
+      }
+      warn.mockRestore();
     });
 
     it("answers as the parser does for 300 command lines put together at random", () => {
@@ -164,13 +223,13 @@ describe("launchRuntime", () => {
           const parsed = parsedLaunchRuntime(argv);
           expect([argv.slice(1), launchRuntime(argv)]).toEqual([argv.slice(1), parsed]);
           taken[parsed]!++;
-          if (!args.some((a) => /^--(no-)?(rust|stream)|^--output-format/.test(a))) shortcuts++;
+          if (args.every((a) => a === "--version" || a === "-v" || !a.startsWith("-"))) shortcuts++;
         }
       }
       // The sample reaches every answer, and both ways of getting one.
       expect(Object.values(taken).every((n) => n > 20)).toBe(true);
-      expect(shortcuts).toBeGreaterThan(50);
-      expect(shortcuts).toBeLessThan(550);
+      expect(shortcuts).toBeGreaterThan(20);
+      expect(shortcuts).toBeLessThan(500);
     });
   });
 
