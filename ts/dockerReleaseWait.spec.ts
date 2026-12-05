@@ -16,7 +16,7 @@ import { awaitRelease, boundedRequest, DEFAULTS } from "../.github/scripts/await
 const script = path.resolve(".github/scripts/await-npm-release.mjs");
 const TARBALL = "http://registry.test/toy/-/toy-1.2.3.tgz";
 
-type Reply = { takes?: number; status?: number; body?: unknown } | "hangs";
+type Reply = { takes?: number; status?: number; body?: unknown; bytes?: number } | "hangs";
 
 // A clock that only moves when the code under test waits, and a registry
 // whose every answer takes a stated time. A request that takes longer than
@@ -47,14 +47,17 @@ function standIn(answer: (kind: "version" | "index" | "tarball", at: number, n: 
         return null;
       }
       clock += takes;
-      return reply === "hangs" ? null : { status: reply.status ?? 200, body: reply.body };
+      return reply === "hangs"
+        ? null
+        : { status: reply.status ?? 200, body: reply.body, bytes: reply.bytes };
     },
   };
 }
 
 const listed = { status: 200, body: { version: "1.2.3", dist: { tarball: TARBALL } } };
 const indexed = { status: 200, body: { versions: { "1.2.2": {}, "1.2.3": {} } } };
-const served = { status: 206 };
+// One byte asked for, one byte come.
+const served = { status: 206, bytes: 1 };
 const missing = { status: 404, body: { error: "version not found" } };
 // Listed from `listedAt`, in the package index from `indexedAt`, tarball from `servedAt` (ms).
 const registry = (listedAt: number, indexedAt = listedAt, servedAt = indexedAt) =>
@@ -138,6 +141,26 @@ describe("await-npm-release: when npm serves the version", () => {
     const result = await wait(registry(0, 35_000));
     expect(result).toMatchObject({ ok: true, waitedMs: 40_000, listedMs: 0 });
     expect(result.lines).toEqual(["toy@1.2.3: not in the package index after 0s"]);
+  });
+
+  it("a tarball answer that brought no byte is not the tarball served", async () => {
+    for (const empty of [{ status: 206, bytes: 0 }, { status: 200, bytes: 0 }, { status: 206 }]) {
+      const npm = standIn((kind) =>
+        kind === "version" ? listed : kind === "index" ? indexed : empty,
+      );
+      expect(await wait(npm, { budgetMs: 30_000 })).toMatchObject({
+        ok: false,
+        stage: "tarball not served",
+        listedMs: 0,
+      });
+      // And the tarball was asked for by its first byte, each time.
+      expect(npm.kinds().filter((k) => k === "tarball")).toHaveLength(3);
+    }
+    // A registry that knows no ranges sends the file with 200: served.
+    const whole = standIn((kind) =>
+      kind === "version" ? listed : kind === "index" ? indexed : { status: 200, bytes: 16_384 },
+    );
+    expect(await wait(whole)).toMatchObject({ ok: true, stage: "served" });
   });
 
   it("an answer for another version, or without a tarball, is not this version listed", async () => {
@@ -378,6 +401,107 @@ function run(args: string[], env: Record<string, string>) {
     child.on("exit", (code) => resolve({ code, out, err, took: Date.now() - started }));
   });
 }
+
+// The review of the first version of this script: headers of 206 with
+// `Content-Length: 1` and no byte behind them were taken for the tarball. A
+// download would have stalled the same way.
+describe("await-npm-release: the tarball's first byte, from a real server", () => {
+  const tarball: http.RequestListener = (req, res) => {
+    switch (req.url) {
+      case "/stall": // the byte is promised and never sent
+        res.writeHead(206, { "content-range": "bytes 0-0/100", "content-length": "1" });
+        res.flushHeaders();
+        return;
+      case "/cut": // the connection goes before the byte does
+        res.writeHead(206, { "content-range": "bytes 0-0/100", "content-length": "1" });
+        res.flushHeaders();
+        setTimeout(() => res.socket?.destroy(), 50);
+        return;
+      case "/empty200":
+        res.writeHead(200, { "content-length": "0" });
+        res.end();
+        return;
+      case "/empty206":
+        res.writeHead(206, { "content-range": "bytes 0-0/100" });
+        res.end();
+        return;
+      case "/byte":
+        res.writeHead(206, { "content-range": "bytes 0-0/100", "content-length": "1" });
+        res.end("x");
+        return;
+      case "/whole": // no ranges here: the file starts to come, and goes on
+        res.writeHead(200);
+        res.write("x".repeat(70_000));
+        return;
+      default:
+        res.writeHead(404);
+        res.end();
+    }
+  };
+  const first = (url: string, timeoutMs = 400) =>
+    boundedRequest(url, { timeoutMs, headers: { range: "bytes=0-0" }, firstByte: true });
+
+  it("headers without the byte are no answer, and cost the limit", async () => {
+    await withServer(tarball, async (url) => {
+      const started = Date.now();
+      expect(await first(`${url}/stall`)).toBeNull();
+      const took = Date.now() - started;
+      expect(took).toBeGreaterThanOrEqual(350);
+      expect(took).toBeLessThan(3_000);
+      expect(await first(`${url}/cut`)).toBeNull();
+    });
+  });
+
+  it("an answer that ends without a byte says so", async () => {
+    await withServer(tarball, async (url) => {
+      expect(await first(`${url}/empty200`)).toEqual({ status: 200, bytes: 0 });
+      expect(await first(`${url}/empty206`)).toEqual({ status: 206, bytes: 0 });
+    });
+  });
+
+  it("a byte that came is counted, and what follows is not waited for", async () => {
+    await withServer(tarball, async (url) => {
+      expect(await first(`${url}/byte`)).toEqual({ status: 206, bytes: 1 });
+      const started = Date.now();
+      const whole = await first(`${url}/whole`, 5_000);
+      expect(whole?.status).toBe(200);
+      expect(whole?.bytes).toBeGreaterThan(0);
+      // The file never ends; the answer does not wait for that.
+      expect(Date.now() - started).toBeLessThan(3_000);
+    });
+  });
+
+  it("the whole wait, with real requests: only the byte makes it served", async () => {
+    await withServer(tarball, async (url) => {
+      // Listed and in the index; the tarball is whatever the server does at `path`.
+      const against = (path: string) =>
+        awaitRelease({
+          name: "toy",
+          version: "1.2.3",
+          registry: "http://registry.test",
+          budgetMs: 1_200,
+          pollMs: 100,
+          requestMs: 300,
+          request: async (asked: string, options: Parameters<typeof boundedRequest>[1]) =>
+            asked.includes("/-/")
+              ? boundedRequest(`${url}${path}`, options)
+              : asked.includes("release-check=")
+                ? listed
+                : indexed,
+        });
+      for (const path of ["/stall", "/cut", "/empty200", "/empty206"]) {
+        const started = Date.now();
+        expect([path, await against(path)]).toMatchObject([
+          path,
+          { ok: false, stage: "tarball not served", listedMs: expect.any(Number) },
+        ]);
+        expect(Date.now() - started).toBeLessThan(5_000);
+      }
+      expect(await against("/byte")).toMatchObject({ ok: true, stage: "served" });
+      expect(await against("/whole")).toMatchObject({ ok: true, stage: "served" });
+    });
+  });
+});
 
 describe("await-npm-release: the script", () => {
   const toy =

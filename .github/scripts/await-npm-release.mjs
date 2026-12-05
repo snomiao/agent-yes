@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Waits until the npm registry serves a published version: listed, and its
 // tarball answered. docker-release.yml runs it before the image build, which
 // installs that version from npm (docker/Dockerfile.release).
@@ -21,7 +20,8 @@
 //      so that no cache answers for the registry);
 //   2. the package's document as an install asks for it (what `bun add` and
 //      `npm install` resolve the version from);
-//   3. one byte of the tarball.
+//   3. one byte of the tarball: read, not only announced. Headers that
+//      promise a byte and never send it are a download that would stall.
 //
 // The time this may take is a budget, and the budget holds:
 //
@@ -53,19 +53,40 @@ export const DEFAULTS = {
 };
 
 /**
- * One request with a time limit. Resolves to { status, body } (`body` is the
- * parsed JSON when `json` is asked for and the answer has some, else
- * undefined), or to null when no answer came in time or at all. The limit
- * covers the body as well as the headers.
+ * One request with a time limit. Resolves to { status, body, bytes }, or to
+ * null when no answer came in time or at all. The limit covers the body as
+ * well as the headers.
+ *
+ * - `json`: `body` is the parsed JSON, or undefined when the answer has none.
+ * - `firstByte`: the body is read until its first byte has come, and `bytes`
+ *   says how many came with it: 0 for an answer that ended without any. An
+ *   answer whose headers came but whose first byte did not come in time, or
+ *   that was cut off before it, is no answer. What follows the first chunk is
+ *   not waited for.
  *
  * @param {string} url
- * @param {{ timeoutMs: number, headers?: Record<string, string>, json?: boolean }} options
- * @returns {Promise<{ status: number, body?: any } | null>}
+ * @param {{ timeoutMs: number, headers?: Record<string, string>, json?: boolean, firstByte?: boolean }} options
+ * @returns {Promise<{ status: number, body?: any, bytes?: number } | null>}
  */
-export async function boundedRequest(url, { timeoutMs, headers, json = false }) {
+export async function boundedRequest(url, { timeoutMs, headers, json = false, firstByte = false }) {
   if (!(timeoutMs > 0)) return null;
   try {
     const answer = await fetch(url, { headers, signal: AbortSignal.timeout(Math.ceil(timeoutMs)) });
+    if (firstByte) {
+      // Out of time, or cut off, before a byte came: the read rejects, and the
+      // catch at the end makes that no answer.
+      const reader = answer.body?.getReader();
+      let bytes = 0;
+      while (reader && bytes === 0) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value?.byteLength ?? 0;
+      }
+      try {
+        await reader?.cancel();
+      } catch {}
+      return { status: answer.status, bytes };
+    }
     if (!json) {
       try {
         await answer.body?.cancel();
@@ -170,9 +191,12 @@ export async function awaitRelease({
       const answer = await request(tarball, {
         timeoutMs: share(),
         headers: { range: "bytes=0-0" },
+        firstByte: true,
       });
       if (left() <= 0) break;
-      if (answer && (answer.status === 200 || answer.status === 206)) {
+      // 206 for the byte asked for, or 200 from a registry that knows no
+      // ranges and sends the file: either way a byte has to have come.
+      if (answer && (answer.status === 200 || answer.status === 206) && (answer.bytes ?? 0) > 0) {
         return { ok: true, waitedMs: waited(), stage: "served", listedMs, servedMs: waited() };
       }
     }
