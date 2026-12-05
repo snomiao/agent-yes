@@ -182,6 +182,11 @@ export default defineConfig({
         // reconcile helpers (acquireDaemonLock, daemonStatus, requestDaemonStop,
         // reconcileFromInboxes) ARE unit-tested in notifyDaemon.spec.ts.
         "ts/notifyDaemon.ts",
+        // The front door's proof (docs/front-door.md): the reference, its oracle
+        // and the fixture generator. Not product code and not shipped; the
+        // generator's --write path and the oracle's failure branches never run
+        // in a green suite. ts/ayScript.ts and ts/nativeMigration.ts stay in.
+        "ts/frontDoor/**",
       ],
       thresholds: {
         lines: 90,
