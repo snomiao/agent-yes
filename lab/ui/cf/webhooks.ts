@@ -16,6 +16,7 @@ import {
   type WebhookEvent,
   type WebhookKind,
 } from "./webhook-shared";
+// Wrangler bundles this dev dependency into the Worker; it is not part of the shipped CLI.
 import { matches, summarize, verifyGithubSignature, type Filter } from "ghwh/events";
 
 export interface WebhooksEnv extends AuthEnv, WebhookHubEnv {
