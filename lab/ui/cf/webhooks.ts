@@ -16,7 +16,7 @@ import {
   type WebhookEvent,
   type WebhookKind,
 } from "./webhook-shared";
-import { matches, summarize, verifyGithubSignature, type Filter } from "./vendor/ghwh-events";
+import { matches, summarize, verifyGithubSignature, type Filter } from "ghwh/events";
 
 export interface WebhooksEnv extends AuthEnv, WebhookHubEnv {
   WEBHOOK_HUB: DurableObjectNamespace;
