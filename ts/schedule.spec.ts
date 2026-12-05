@@ -4,7 +4,13 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ayScriptOnPath } from "./ayScript.ts";
 import { staleScheduleLines } from "./nativeMigration.ts";
-import { scheduleEntry, shellQuote, storedSchedules, toCron } from "./schedule.ts";
+import {
+  sayStaleSchedules,
+  scheduleEntry,
+  shellQuote,
+  storedSchedules,
+  toCron,
+} from "./schedule.ts";
 
 describe("toCron", () => {
   it("expands HH:MM to a daily cron", () => {
@@ -134,5 +140,63 @@ describe("storedSchedules", () => {
 
   it("is empty when oxmgr keeps nothing", async () => {
     expect(await storedSchedules(path.join(os.tmpdir(), "ay-no-such-state.json"))).toEqual([]);
+  });
+});
+
+// `ay schedule list` and `ay schedule <when> <cli>` end with this check. In a
+// package without a launcher (every release so far) it must cost nothing: no
+// import of ts/serve.ts, no read of oxmgr's state file.
+describe("sayStaleSchedules", () => {
+  const stale = [{ name: "agent-yes-cron-claude-1a2b3c", words: ["/x/bun", "/x/ay", "claude"] }];
+
+  it("reads nothing and says nothing outside the packed native package", async () => {
+    let read = 0;
+    const said: string[] = [];
+    await sayStaleSchedules(
+      () => null,
+      async () => {
+        read++;
+        return stale;
+      },
+      (t) => said.push(t),
+    );
+    expect(read).toBe(0);
+    expect(said).toEqual([]);
+  });
+
+  it("in the native package, names a stale schedule; a failing read says nothing", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "ay-say-stale-")));
+    try {
+      mkdirSync(path.join(dir, "node_modules", "agent-yes", "rustify"), { recursive: true });
+      writeFileSync(path.join(dir, "node_modules", "agent-yes", "rustify", "package.json"), "{}");
+      const command = path.join(dir, "node_modules", "agent-yes", "rustify", "ay");
+      writeFileSync(command, "\x7fELF");
+      const said: string[] = [];
+      const root = () => path.join(dir, "node_modules", "agent-yes");
+      await sayStaleSchedules(
+        root,
+        async () => [{ ...stale[0]!, words: ["/x/bun", command, "claude"] }],
+        (t) => said.push(t),
+      );
+      expect(said).toHaveLength(1);
+      expect(said[0]).toContain(
+        "schedule agent-yes-cron-claude-1a2b3c still starts ay through bun",
+      );
+      await sayStaleSchedules(
+        root,
+        async () => [],
+        (t) => said.push(t),
+      );
+      await sayStaleSchedules(
+        root,
+        async () => {
+          throw new Error("broken state file");
+        },
+        (t) => said.push(t),
+      );
+      expect(said).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -9,7 +9,7 @@ import { resolveSpawnCwd } from "./workspaceConfig.ts";
 import { ensureBootAutostart } from "./oxmgrService.ts";
 import { ensureNodeRuntime, liveEnv, resolveOxmgrBin } from "./nodeRuntime.ts";
 import { ayScriptOnPath } from "./ayScript.ts";
-import { staleScheduleLines, type StoredSchedule } from "./nativeMigration.ts";
+import { nativeRoot, staleScheduleLines, type StoredSchedule } from "./nativeMigration.ts";
 
 // `ay schedule` — run an agent on a recurring schedule via oxmgr's cron support.
 // A scheduled job runs once immediately AND on every cron tick (with
@@ -67,13 +67,20 @@ export async function storedSchedules(statePath?: string): Promise<StoredSchedul
 
 /**
  * Say, on stderr, which schedules still start `ay` through bun although `ay`
- * is a native file now (ts/nativeMigration.ts): they no longer run. Nothing is
- * said where `ay` is a script, which is every package without a launcher.
+ * is a native file now (ts/nativeMigration.ts): they no longer run. Only in
+ * the packed native package (`nativeRoot`), as ts/cli.ts gates `migrateOnce`:
+ * in a package without a launcher no schedule can be stale, and the check
+ * would load ts/serve.ts and read oxmgr's state file for nothing.
  */
-async function sayStaleSchedules(): Promise<void> {
+export async function sayStaleSchedules(
+  root: () => string | null = nativeRoot,
+  read: () => Promise<StoredSchedule[]> = storedSchedules,
+  write: (text: string) => void = (text) => process.stderr.write(text),
+): Promise<void> {
   try {
-    const lines = staleScheduleLines(await storedSchedules());
-    if (lines.length > 0) process.stderr.write(lines.join("\n") + "\n");
+    if (root() === null) return;
+    const lines = staleScheduleLines(await read());
+    if (lines.length > 0) write(lines.join("\n") + "\n");
   } catch {
     // Saying it is extra: the command's own result stands.
   }
