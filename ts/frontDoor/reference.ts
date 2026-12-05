@@ -70,6 +70,15 @@ export interface Probes {
   configStreamClis: string[]; // []     (the CLIs whose defaultArgs name --output-format)
   exeDirConfig: boolean; // false
   cwdOccupied: boolean; // false
+  /**
+   * What kind of file stdout is (fstat): the banner rules. "terminal"
+   * tests/fixtures/front-door/banner.json measured the JavaScript's banner line
+   * on every run with a terminal and with pipes, so a native start prints it;
+   * any other kind was not measured.
+   */
+  stdoutKind: "terminal" | "fifo" | "socket" | "other"; // "terminal"
+  /** FORCE_COLOR or NO_COLOR set, or TERM unset or "dumb": winston colours the level by rules not measured. */
+  colourEnv: boolean; // false
 }
 
 export const ALL_CLEAR: Probes = Object.freeze({
@@ -101,6 +110,8 @@ export const ALL_CLEAR: Probes = Object.freeze({
   configStreamClis: [] as string[],
   exeDirConfig: false,
   cwdOccupied: false,
+  stdoutKind: "terminal",
+  colourEnv: false,
 }) as Probes;
 
 export type Decision =
@@ -400,6 +411,9 @@ export function decide(command: "ay", args: string[], probes: Probes): Decision 
   if (probes.configStreamClis.includes(cli)) return back("config-stream-args");
   if (probes.exeDirConfig) return back("exe-dir-config");
   if (probes.cwdOccupied) return back("cwd-occupied");
+  // The banner (banner.json: every Linux cell "always", so a native start writes the line).
+  if (probes.stdoutKind === "other") return back("banner-stdout");
+  if (probes.colourEnv) return back("banner-colour");
 
   // N1
   return { outcome: "native", runnerArgs: buildRustArgs(argv, undefined, clis) };

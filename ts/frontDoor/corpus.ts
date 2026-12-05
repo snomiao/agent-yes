@@ -381,6 +381,8 @@ const PROBE_VALUES: { [K in keyof Probes]: Probes[K][] } = {
   configStreamClis: [["claude"], ["codex", "qwen"]],
   exeDirConfig: [true],
   cwdOccupied: [true],
+  stdoutKind: ["fifo", "socket", "other"],
+  colourEnv: [true],
 };
 
 const ELIGIBLE: string[][] = [

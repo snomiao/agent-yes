@@ -532,6 +532,8 @@ same vector.
 | S10 | a config file needs the JavaScript (3.8) | HandBack `config-…` | executes legacy `config.ts` files; prints a parse failure twice; rewrites a file without a schema reference and says so; takes extra CLI names and `defaultArgs` from the files | `AY:agent-yes.config.ts:15-19,52,55-65`, `AY:ts/configLoader.ts:71-84,222-258`, `AY:ts/cli.ts:109-117` |
 | S11 | one of `.agent-yes.config.json`, `.yml`, `.yaml` exists in the directory of `current_exe()` (taken as it is, not canonicalized) | HandBack `exe-dir-config` | nothing; the rule keeps the runner from reading a layer it never read (1.3, item 2) | `AY:rs/src/config_loader.rs:423-429` |
 | S12 | a live agent is registered in this directory (3.8) | HandBack `cwd-occupied` | prints a warning and, on a terminal, waits 2.5 s (D6) | `AY:ts/cli.ts:180-183`, `AY:ts/cwdConflictWarn.ts:108-135` |
+| SB1 | stdout is neither a terminal nor a FIFO nor a socket (`fstat`: a file, `/dev/null`) | HandBack `banner-stdout` | the banner line was measured on a terminal and on pipes only (`tests/fixtures/front-door/banner.json`) | 10.7 |
+| SB2 | `FORCE_COLOR` or `NO_COLOR` is set, or `TERM` is unset or `dumb` | HandBack `banner-colour` | winston colours the banner's level by rules that were not measured | 10.7, `AY:ts/logger.ts:8-44` |
 
 #### The start
 
@@ -1119,6 +1121,7 @@ door writes `agent-yes: hand-back: <code>` to stderr before it hands back.
 | `config-legacy-ts`, `config-unreadable`, `config-shape`, `config-schema`, `config-extra-cli`, `config-patterns`, `config-stream-args` | S10 | a config file needs the JavaScript |
 | `exe-dir-config` | S11 | a config file beside the executable |
 | `cwd-occupied` | S12 | a live agent is registered in this directory |
+| `banner-stdout`, `banner-colour` | SB1, SB2 | stdout of a kind, or a colour setting, under which the banner line was not measured |
 | `runner-usage` | 3.7 (Rust only) | the runner's parser refuses the vector |
 | `front-door-panic` | 8.1 (Rust only) | the front door panicked |
 | `delegated` | 8.2 (Rust only) | a subcommand delegated in the Command role |
@@ -1152,6 +1155,16 @@ own.
   runner's descriptors 1 and 2, `O_NONBLOCK` set through bun (`04002`) and not
   directly (`02`). Limits, signal dispositions, the signal mask, the umask, the
   environment and the agent's own descriptors are the same.
+- **The banner line** (10.7; `tests/fixtures/front-door/banner.json`): the
+  JavaScript leg with `ay claude -- probe`, bun 1.4.0. On Linux x64, 200 of 200
+  runs had the banner with a terminal and 200 of 200 with pipes, on this
+  8-CPU shared machine under load, and the same once more pinned to one CPU
+  (`taskset -c 0`; not a container). Every Linux cell is "always": a native
+  start on Linux writes the line itself (pull request B), and rules SB1 and SB2
+  stand between S12 and N1, in the reference now and in Rust with B. macOS is
+  not measured: no required check runs there. The smoke test of the
+  `rust-build.yml` npm job saw the line first on stdout on darwin-arm64 too, in
+  each of its non-terminal agent starts.
 - **The entry check**: 307 native decisions and 30 version lines of
   `decisions.jsonl`, run through the built `dist/agent-yes.js` under bun with a
   stand-in runner: every native decision's vector is the one the runner got,
