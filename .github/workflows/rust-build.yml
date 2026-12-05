@@ -237,6 +237,16 @@ jobs:
         working-directory: rs
         run: cargo test --release --target ${{ matrix.target }} --bin ayrs serve::share::claim_tests
 
+      # Synthetic files/renderers only; these never invoke a supervisor.
+      - name: Test native service persistence and private invite fixtures
+        if: github.event_name == 'pull_request' && (matrix.target == 'x86_64-unknown-linux-gnu' || runner.os == 'Windows')
+        working-directory: rs
+        shell: bash
+        run: |
+          cargo test --release --target ${{ matrix.target }} --bin ayrs serve::service
+          cargo test --release --target ${{ matrix.target }} --bin ayrs private_invite_output_tests
+          cargo test --release --target ${{ matrix.target }} --test serve_room_file_actions
+
       - name: Prepare artifact
         shell: bash
         run: |

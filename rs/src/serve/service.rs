@@ -130,7 +130,7 @@ pub fn resolve_webrtc(flag: Option<String>, env_room: Option<String>) -> Option<
 }
 
 /// Args the service should run, after the executable path. Never the room
-/// link: that goes into the service's env ([`service_env`]).
+/// link. New installs require private-file transport for explicit rooms.
 pub fn service_args(sighost: &str) -> Vec<String> {
     vec![
         "serve".to_string(),
@@ -138,24 +138,6 @@ pub fn service_args(sighost: &str) -> Vec<String> {
         "--sighost".to_string(),
         sighost.to_string(),
     ]
-}
-
-/// The env the service needs: the room link for an explicit room, nothing
-/// for the persisted one.
-pub fn service_env(webrtc: &Option<String>) -> Vec<(String, String)> {
-    match webrtc {
-        Some(v) if !v.is_empty() => vec![(ROOM_LINK_ENV.to_string(), v.clone())],
-        _ => Vec::new(),
-    }
-}
-
-/// A one-way fingerprint of the room link, so the receipt can tell two rooms
-/// apart without holding the secret.
-fn room_fingerprint(webrtc: &Option<String>) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    let v = webrtc.as_deref().filter(|v| !v.is_empty())?;
-    let d = Sha256::digest(v.as_bytes());
-    Some(d.iter().take(8).map(|b| format!("{b:02x}")).collect())
 }
 
 // --- run receipt ----------------------------------------------------------
@@ -175,10 +157,10 @@ struct RunReceipt {
     pid: u32,
     /// The `service_args` the daemon was launched with, to compare config.
     args: Vec<String>,
-    /// [`room_fingerprint`] of its explicit room link: the link itself is not
-    /// in `args`. Absent in older receipts, which then never match.
+    /// Versioned noncredential configuration/file-identity fingerprint.
+    /// Missing in old receipts, which must never attest new configuration.
     #[serde(default)]
-    room: Option<String>,
+    config: Option<String>,
 }
 
 fn receipt_path() -> Result<PathBuf> {
@@ -188,17 +170,32 @@ fn receipt_path() -> Result<PathBuf> {
 /// Record what this process is running so a later `ayrs serve install` can skip
 /// a redundant teardown+reinstall when we're already the current version+config.
 /// Best-effort: a missing/unwritable receipt just means `install` won't no-op.
-pub fn write_run_receipt(args: &[String], webrtc: &Option<String>) {
-    let receipt = RunReceipt {
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        pid: std::process::id(),
-        args: args.to_vec(),
-        room: room_fingerprint(webrtc),
+pub fn write_run_receipt(
+    config: &super::service_config::ServiceConfig,
+    identity: Option<&super::service_config::FileIdentity>,
+) {
+    let Ok(receipt) = build_run_receipt(config, identity, std::process::id()) else {
+        return;
     };
-    // Owner-only: the args hold the --webrtc room link and its secret.
     if let (Ok(path), Ok(body)) = (receipt_path(), serde_json::to_string(&receipt)) {
         let _ = crate::serve::write_private(&path, &body);
     }
+}
+
+fn build_run_receipt(
+    config: &super::service_config::ServiceConfig,
+    identity: Option<&super::service_config::FileIdentity>,
+    pid: u32,
+) -> Result<RunReceipt> {
+    if config.room_file.is_some() && identity.is_none() {
+        bail!("private room identity is required for a run receipt");
+    }
+    Ok(RunReceipt {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        pid,
+        args: config.args()?,
+        config: Some(config.fingerprint(identity)?),
+    })
 }
 
 fn read_run_receipt() -> Option<RunReceipt> {
@@ -210,22 +207,18 @@ fn read_run_receipt() -> Option<RunReceipt> {
 /// THESE exact service args? Split out from [`already_current`] (which reads the
 /// file) so the version/args/liveness logic is unit-testable without touching
 /// the real receipt path. Mirrors the TS `runningVer === current && sameConfig`.
-fn receipt_is_current(
-    r: &RunReceipt,
-    desired_args: &[String],
-    desired_room: &Option<String>,
-) -> bool {
+fn receipt_is_current(r: &RunReceipt, desired_args: &[String], desired_config: &str) -> bool {
     r.version == env!("CARGO_PKG_VERSION")
         && r.args == desired_args
-        && r.room == room_fingerprint(desired_room)
+        && r.config.as_deref() == Some(desired_config)
         && crate::pid_store::is_process_alive(r.pid)
 }
 
 /// True when a daemon is already running THIS binary's version with THESE exact
 /// service args and room — the condition under which `install` is a no-op. Minus the TS
 /// boot-autostart re-assert, which native launchd/systemd units already guarantee.
-fn already_current(desired_args: &[String], desired_room: &Option<String>) -> bool {
-    read_run_receipt().is_some_and(|r| receipt_is_current(&r, desired_args, desired_room))
+fn already_current(desired_args: &[String], desired_config: &str) -> bool {
+    read_run_receipt().is_some_and(|r| receipt_is_current(&r, desired_args, desired_config))
 }
 
 #[cfg(target_os = "macos")]
@@ -270,8 +263,8 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-#[cfg(target_os = "macos")]
-fn render_unit(
+#[cfg(any(target_os = "macos", test))]
+fn render_launchd_unit(
     exe: &str,
     args: &[String],
     env: &[(String, String)],
@@ -321,18 +314,29 @@ fn render_unit(
     )
 }
 
-#[cfg(target_os = "linux")]
-fn render_unit(
+#[cfg(any(target_os = "linux", test))]
+fn render_systemd_unit(
     exe: &str,
     args: &[String],
     env: &[(String, String)],
     _out: &str,
     _err: &str,
 ) -> String {
-    let quoted: Vec<String> = args
-        .iter()
-        .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
-        .collect();
+    let quote = |value: &str| {
+        format!(
+            "\"{}\"",
+            value
+                .replace('\\', "\\\\")
+                .replace('\"', "\\\"")
+                .replace('%', "%%")
+                .replace('$', "$$")
+        )
+    };
+    let command = std::iter::once(exe.to_string())
+        .chain(args.iter().cloned())
+        .map(|s| quote(&s))
+        .collect::<Vec<_>>()
+        .join(" ");
     // `Environment="K=V"`: backslash and quote are escaped inside the quotes,
     // and `%` is doubled so systemd does not read it as a specifier.
     let vars: String = env
@@ -352,16 +356,36 @@ fn render_unit(
          [Service]\n\
          Type=simple\n\
          {vars}\
-         ExecStart='{exe}' {args}\n\
+         ExecStart={command}\n\
          Restart=always\n\
          RestartSec=5\n\
          LimitNOFILE={nofile}\n\n\
          [Install]\n\
          WantedBy=default.target\n",
-        exe = exe,
-        args = quoted.join(" "),
+        command = command,
         nofile = WANTED_NOFILE,
     )
+}
+
+#[cfg(target_os = "macos")]
+fn render_unit(
+    exe: &str,
+    args: &[String],
+    env: &[(String, String)],
+    out: &str,
+    err: &str,
+) -> String {
+    render_launchd_unit(exe, args, env, out, err)
+}
+#[cfg(target_os = "linux")]
+fn render_unit(
+    exe: &str,
+    args: &[String],
+    env: &[(String, String)],
+    out: &str,
+    err: &str,
+) -> String {
+    render_systemd_unit(exe, args, env, out, err)
 }
 
 /// `DOMAIN\user` for the task's principal and logon trigger. Task Scheduler
@@ -406,7 +430,7 @@ fn task_action(script: &std::path::Path) -> (String, String) {
 
 /// The `.cmd` the task runs: the daemon with its output appended to the same
 /// log files launchd names via StandardOutPath/StandardErrorPath.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn render_launcher_cmd(
     exe: &str,
     args: &[String],
@@ -437,7 +461,7 @@ fn render_launcher_cmd(
 
 /// Task Scheduler 1.2 XML. Element order follows the schema sequence that the
 /// Task Scheduler UI itself exports — the parser rejects a reordered `Settings`.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn render_task_xml(user: &str, command: &str, arguments: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -634,12 +658,9 @@ fn vendored_oxmgr(bin: &std::path::Path) -> Option<String> {
         .then(|| vendored.to_string_lossy().into_owned())
 }
 
-/// `--env K=V` pairs forwarding ay's own settings (AGENT_YES_* / AY_*) to the
-/// oxmgr-managed process: oxmgr runs it with its long-lived daemon's env, not
-/// the env of the shell that ran install. The CF_TURN_* relay credentials the
-/// share host reads are forwarded too; per-session names and room join secrets
-/// are left out. Keep in sync with the TS `isDaemonEnvName`.
-fn daemon_env_flags(env: impl Iterator<Item = (String, String)>) -> Vec<String> {
+/// Detect inherited settings whose persistence has not been attested. This
+/// returns only a boolean; credential values never become manager arguments.
+fn has_unhandled_daemon_env(env: impl Iterator<Item = (String, String)>) -> bool {
     const EXCLUDE: &[&str] = &[
         "AGENT_YES_PID",
         "AGENT_YES_AGENT_ID",
@@ -657,26 +678,16 @@ fn daemon_env_flags(env: impl Iterator<Item = (String, String)>) -> Vec<String> 
         "AY_TERM_TOKEN",
         "AY_CH_NAME",
         "AY_CH_LINK",
-        "AY_ROOM",
-        "AY_JOIN_SECRET",
     ];
-    let mut pairs: Vec<(String, String)> = env
-        .filter(|(k, v)| {
-            !v.is_empty()
-                && (k == "CF_TURN_KEY_ID"
-                    || k == "CF_TURN_API_TOKEN"
-                    || k.starts_with("AGENT_YES_")
-                    || k.starts_with("AY_"))
-                && k.bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-                && !EXCLUDE.contains(&k.as_str())
-        })
-        .collect();
-    pairs.sort();
-    pairs
-        .into_iter()
-        .flat_map(|(k, v)| ["--env".to_string(), format!("{k}={v}")])
-        .collect()
+    env.into_iter().any(|(k, _)| {
+        (k == "CF_TURN_KEY_ID"
+            || k == "CF_TURN_API_TOKEN"
+            || k.starts_with("AGENT_YES_")
+            || k.starts_with("AY_"))
+            && k.bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            && !EXCLUDE.contains(&k.as_str())
+    })
 }
 
 /// Is a usable systemd user bus present? Probe with a cheap read-only call — if
@@ -726,11 +737,10 @@ fn oxmgr_command(exe: &str, args: &[String]) -> String {
 fn oxmgr_install(oxmgr: &str, exe: &str, args: &[String], env: &[(String, String)]) -> Result<()> {
     let _ = Command::new(oxmgr).args(["delete", OXMGR_NAME]).output(); // idempotent
     let cmd = oxmgr_command(exe, args);
-    let mut env_flags = daemon_env_flags(std::env::vars());
-    env_flags.extend(
-        env.iter()
-            .flat_map(|(k, v)| ["--env".to_string(), format!("{k}={v}")]),
-    );
+    let env_flags: Vec<_> = env
+        .iter()
+        .flat_map(|(k, v)| ["--env".to_string(), format!("{k}={v}")])
+        .collect();
     let mut argv: Vec<&str> = vec![
         "start",
         &cmd,
@@ -746,18 +756,43 @@ fn oxmgr_install(oxmgr: &str, exe: &str, args: &[String], env: &[(String, String
     Ok(())
 }
 
-pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
+pub fn install(
+    webrtc: &Option<String>,
+    config: &super::service_config::ServiceConfig,
+    settings_overlay: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    config.validate()?;
+    // Extended persistence has fixtures, but production staging/rollback is not
+    // wired yet. Refuse before any file write or supervisor command.
+    if webrtc.as_ref().is_some_and(|s| !s.is_empty()) {
+        bail!("explicit room installation requires validated private --room-file transport");
+    }
+    if config.port.is_some()
+        || config.join
+        || config.room_file.is_some()
+        || !config.settings.is_empty()
+    {
+        bail!("native installation of these settings requires the transactional adapter (not yet enabled)");
+    }
+    if !settings_overlay.is_empty() || has_unhandled_daemon_env(std::env::vars()) {
+        bail!("native environment persistence requires explicit settings parity (not yet enabled)");
+    }
     let path = unit_path()?;
     let exe = exe()?;
-    let args = service_args(sighost);
-    let env = service_env(webrtc);
+    let args = config.args()?;
+    let env: Vec<_> = config
+        .settings
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let fingerprint = config.fingerprint(None)?;
 
     // Idempotent re-run: if the daemon is already up on THIS binary's version
     // with THESE exact args, skip the teardown+reinstall entirely — restarting
     // it would drop every connected browser to re-assert what's already true.
     // (Mirrors `ay serve install`'s up-to-date no-op.) An upgraded binary or a
     // config change fails this check and falls through to the roll-forward below.
-    if already_current(&args, webrtc) {
+    if already_current(&args, &fingerprint) {
         println!(
             "{LABEL} already running v{} (up to date)",
             env!("CARGO_PKG_VERSION")
@@ -765,7 +800,6 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
         return Ok(());
     }
 
-    let (webrtc_url, browser_url) = super::share::resolve_share_urls(webrtc.as_deref(), sighost)?;
     let dir = log_dir()?;
     let out_log = dir.join("ayrs-serve.log");
     let err_log = dir.join("ayrs-serve.err.log");
@@ -887,8 +921,14 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
         }
     }
 
-    println!("webrtc: {webrtc_url}");
-    println!("console: {browser_url}");
+    println!(
+        "webrtc: {}",
+        if config.webrtc {
+            "enabled (room credentials are not printed)"
+        } else {
+            "off"
+        }
+    );
     println!("logs: {}", out_log.display());
     Ok(())
 }
@@ -1157,6 +1197,107 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_real_manager_renderers_preserve_typed_transport_args_and_public_settings() {
+        use super::super::service_config::ServiceConfig;
+        let private_path = if cfg!(windows) {
+            "C:\\repo\\private invite.json"
+        } else {
+            "/repo/private invite.json"
+        };
+        let config = ServiceConfig {
+            webrtc: true,
+            join: true,
+            port: Some(7432),
+            sighost: "signal.example.invalid".into(),
+            room_file: Some(PathBuf::from(private_path)),
+            settings: std::collections::BTreeMap::from([("AY_NAME".into(), "alpha".into())]),
+        };
+        let args = config.args().unwrap();
+        let env: Vec<_> = config
+            .settings
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let plist = render_launchd_unit("/repo/ayrs", &args, &env, "/repo/out", "/repo/err");
+        let systemd = render_systemd_unit("/repo/ayrs", &args, &env, "/repo/out", "/repo/err");
+        let launcher = render_launcher_cmd("C:\\repo\\ayrs.exe", &args, &env, "out", "err");
+        let oxmgr = oxmgr_command("/repo/ayrs", &args);
+        for body in [&plist, &systemd, &launcher, &oxmgr] {
+            assert!(body.contains("--join"));
+            assert!(body.contains("--port"));
+            assert!(body.contains("7432"));
+            assert!(body.contains("--room-file"));
+            assert!(body.contains("private invite.json"));
+            assert!(!body.contains("e1."));
+            assert!(!body.contains("j1."));
+            assert!(!body.contains("AY_WEBRTC_URL"));
+        }
+        for body in [&plist, &systemd, &launcher] {
+            assert!(body.contains("AY_NAME"));
+            assert!(body.contains("alpha"));
+        }
+        assert!(plist.contains(private_path));
+        assert!(systemd.contains(&private_path.replace('\\', "\\\\")));
+        assert!(oxmgr.contains(private_path));
+        let xml = render_task_xml("EXAMPLE\\alpha", "cmd.exe", "/d /v:off /c launcher.cmd");
+        assert!(xml.contains("launcher.cmd"));
+        assert!(!xml.contains("e1."));
+    }
+
+    #[test]
+    fn systemd_quotes_executable_and_disables_specifier_and_environment_expansion() {
+        let body = render_systemd_unit(
+            "/repo/a'b %x/$name",
+            &[
+                "serve".into(),
+                "--room-file".into(),
+                "/repo/private %x/$name.json".into(),
+            ],
+            &[],
+            "",
+            "",
+        );
+        assert!(body.contains("%%x/$$name"));
+        assert!(body.contains("ExecStart=\"/repo/a'b %%x/$$name\""));
+    }
+
+    #[test]
+    fn http_only_config_uses_actual_manager_quoting_without_enabling_a_room() {
+        let config = super::super::service_config::ServiceConfig {
+            webrtc: false,
+            join: false,
+            port: Some(7432),
+            sighost: "signal.example.invalid".into(),
+            room_file: None,
+            settings: std::collections::BTreeMap::from([("AY_NAME".into(), "alpha beta".into())]),
+        };
+        let args = config.args().unwrap();
+        let env = vec![("AY_NAME".into(), "alpha beta".into())];
+        let exe = "/repo/a'b %x/$root/ayrs";
+        let plist = render_launchd_unit(exe, &args, &env, "out", "err");
+        let systemd = render_systemd_unit(exe, &args, &env, "out", "err");
+        let windows = render_launcher_cmd(
+            "C:\\Program Files\\%TEMP%\\ayrs.exe",
+            &args,
+            &env,
+            "out",
+            "err",
+        );
+        let oxmgr = oxmgr_command(exe, &args);
+        assert!(plist.contains("<string>/repo/a'b %x/$root/ayrs</string>"));
+        assert!(systemd
+            .contains("ExecStart=\"/repo/a'b %%x/$$root/ayrs\" \"serve\" \"--port\" \"7432\""));
+        assert!(windows
+            .contains("\"C:\\Program Files\\%%TEMP%%\\ayrs.exe\" \"serve\" \"--port\" \"7432\""));
+        assert!(oxmgr.starts_with("'/repo/a'\\''b %x/$root/ayrs' serve --port 7432"));
+        for body in [&plist, &systemd, &windows, &oxmgr] {
+            assert!(!body.contains("--webrtc"));
+            assert!(!body.contains("--join"));
+            assert!(!body.contains("--room-file"));
+        }
+    }
+
+    #[test]
     fn service_args_defaults_to_persisted_room() {
         assert_eq!(
             service_args("s.agent-yes.com"),
@@ -1169,7 +1310,7 @@ mod tests {
             version: version.to_string(),
             pid,
             args: service_args("s.agent-yes.com"),
-            room: None,
+            config: Some("fixture-config".into()),
         }
     }
 
@@ -1178,7 +1319,7 @@ mod tests {
         // Our own pid is reliably alive; version + args match → up to date.
         let r = receipt(env!("CARGO_PKG_VERSION"), std::process::id());
         let args = service_args("s.agent-yes.com");
-        assert!(receipt_is_current(&r, &args, &None));
+        assert!(receipt_is_current(&r, &args, "fixture-config"));
     }
 
     #[test]
@@ -1187,7 +1328,7 @@ mod tests {
         // so install must NOT no-op (it should roll the daemon forward).
         let r = receipt("0.0.0-old", std::process::id());
         let args = service_args("s.agent-yes.com");
-        assert!(!receipt_is_current(&r, &args, &None));
+        assert!(!receipt_is_current(&r, &args, "fixture-config"));
     }
 
     #[test]
@@ -1195,7 +1336,7 @@ mod tests {
         // Same version, but a different sighost → a config change must reinstall.
         let r = receipt(env!("CARGO_PKG_VERSION"), std::process::id());
         let other = service_args("other.example.com");
-        assert!(!receipt_is_current(&r, &other, &None));
+        assert!(!receipt_is_current(&r, &other, "fixture-config"));
     }
 
     #[test]
@@ -1205,7 +1346,7 @@ mod tests {
         let dead = 4_194_303; // implausibly high pid, not us
         let r = receipt(env!("CARGO_PKG_VERSION"), dead);
         let args = service_args("s.agent-yes.com");
-        assert!(!receipt_is_current(&r, &args, &None));
+        assert!(!receipt_is_current(&r, &args, "fixture-config"));
     }
 
     #[test]
@@ -1229,29 +1370,26 @@ mod tests {
     }
 
     #[test]
-    fn daemon_env_flags_forward_host_settings_only() {
-        let env = [
-            ("AGENT_YES_ICE_PUBLIC_IPS", "203.0.113.7"),
-            ("AY_NAME", "alpha"),
-            ("AGENT_YES_PID", "1111"),
-            ("AY_JOIN_SECRET", "s"),
-            ("AGENT_YES_EMPTY", ""),
-            ("HOME", "/home/alice"),
-            ("CF_TURN_KEY_ID", "k"),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()));
-        assert_eq!(
-            daemon_env_flags(env),
+    fn unhandled_settings_and_empty_removals_refuse_without_building_secret_arguments() {
+        for name in [
+            "AY_NAME",
+            "AGENT_YES_ICE_PUBLIC_IPS",
+            "CF_TURN_API_TOKEN",
+            "AY_WEBRTC_URL",
+            "AY_JOIN_SECRET",
+            "AGENT_YES_EMPTY",
+        ] {
+            assert!(has_unhandled_daemon_env(
+                [(name.into(), String::new())].into_iter()
+            ));
+        }
+        assert!(!has_unhandled_daemon_env(
             [
-                "--env",
-                "AGENT_YES_ICE_PUBLIC_IPS=203.0.113.7",
-                "--env",
-                "AY_NAME=alpha",
-                "--env",
-                "CF_TURN_KEY_ID=k"
+                ("AGENT_YES_PID".into(), "1111".into()),
+                ("HOME".into(), "/repo/home".into())
             ]
-        );
+            .into_iter()
+        ));
     }
 
     #[cfg(unix)]
@@ -1336,18 +1474,6 @@ mod tests {
     const ROOM: &str = "webrtc://r1:e1.abab@s.agent-yes.com";
 
     #[test]
-    fn an_explicit_room_goes_into_the_service_env_never_its_args() {
-        let a = service_args("s.agent-yes.com");
-        assert_eq!(a, ["serve", "--webrtc", "--sighost", "s.agent-yes.com"]);
-        assert_eq!(
-            service_env(&Some(ROOM.into())),
-            [(ROOM_LINK_ENV.to_string(), ROOM.to_string())]
-        );
-        assert!(service_env(&Some(String::new())).is_empty());
-        assert!(service_env(&None).is_empty());
-    }
-
-    #[test]
     fn a_bare_webrtc_flag_takes_the_link_from_the_env() {
         let env = Some(ROOM.to_string());
         assert_eq!(resolve_webrtc(Some(String::new()), env.clone()), env);
@@ -1364,43 +1490,67 @@ mod tests {
     }
 
     #[test]
-    fn receipt_tells_rooms_apart_without_holding_the_link() {
-        let args = service_args("s.agent-yes.com");
+    fn receipts_require_noncredential_effective_configuration() {
+        let args = service_args("signal.example.invalid");
         let mut r = receipt(env!("CARGO_PKG_VERSION"), std::process::id());
-        r.room = room_fingerprint(&Some(ROOM.into()));
-        assert!(receipt_is_current(&r, &args, &Some(ROOM.into())));
-        assert!(!receipt_is_current(
-            &r,
-            &args,
-            &Some("webrtc://r2:e1.cd@h".into())
-        ));
-        assert!(!receipt_is_current(&r, &args, &None));
-        let json = serde_json::to_string(&r).unwrap();
-        assert!(!json.contains("e1.abab"), "{json}");
-        // A receipt from before this field never matches an explicit room.
-        let old: RunReceipt = serde_json::from_str(r#"{"version":"0","pid":1,"args":[]}"#).unwrap();
-        assert_eq!(old.room, None);
+        r.args = args.clone();
+        assert!(receipt_is_current(&r, &args, "fixture-config"));
+        assert!(!receipt_is_current(&r, &args, "changed-file-identity"));
+        let old: RunReceipt = serde_json::from_str(
+            r#"{"version":"0","pid":1,"args":[],"room":"legacy-credential-digest"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.config, None);
+        assert!(!serde_json::to_string(&r)
+            .unwrap()
+            .contains("legacy-credential-digest"));
+    }
+
+    #[test]
+    fn actual_receipt_builder_covers_http_only_settings_and_requires_file_identity() {
+        let mut config = super::super::service_config::ServiceConfig {
+            webrtc: false,
+            join: false,
+            port: Some(7432),
+            sighost: "signal.example.invalid".into(),
+            room_file: None,
+            settings: std::collections::BTreeMap::new(),
+        };
+        let first = build_run_receipt(&config, None, 1111).unwrap();
+        let json = serde_json::to_string(&first).unwrap();
+        assert!(!json.contains("--webrtc"));
+        assert!(!json.contains("roomUrl"));
+        assert!(!json.contains("e1."));
+        assert_eq!(first.args, config.args().unwrap());
+        config.settings.insert("AY_NAME".into(), "alpha".into());
+        assert_ne!(
+            first.config,
+            build_run_receipt(&config, None, 1111).unwrap().config
+        );
+        config.webrtc = true;
+        config.room_file = Some(PathBuf::from("/repo/invite.json"));
+        assert!(build_run_receipt(&config, None, 1111).is_err());
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn plist_sets_the_room_link_in_its_environment() {
-        let env = service_env(&Some(ROOM.into()));
+    fn plist_preserves_approved_public_settings() {
+        let env = vec![("AY_NAME".into(), "alpha".into())];
         let u = render_unit("/bin/ayrs", &service_args("h"), &env, "/o", "/e");
         let (args, rest) = u.split_once("</array>").unwrap();
         assert!(!args.contains("e1.abab"), "{args}");
         assert!(rest.contains(&format!(
-            "<key>EnvironmentVariables</key>\n  <dict>\n    <key>{ROOM_LINK_ENV}</key><string>{ROOM}</string>"
+            "<key>EnvironmentVariables</key>\n  <dict>\n    <key>AY_NAME</key><string>alpha</string>"
         )));
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn systemd_unit_sets_the_room_link_in_its_environment() {
-        let env = vec![(ROOM_LINK_ENV.to_string(), "a%b\"c".to_string())];
+    fn systemd_unit_escapes_approved_setting_values() {
+        let env = vec![("AY_NAME".to_string(), "a%b\"c".to_string())];
         let u = render_unit("/bin/ayrs", &service_args("h"), &env, "/o", "/e");
         assert!(
-            u.contains("\nEnvironment=\"AY_WEBRTC_URL=a%%b\\\"c\"\nExecStart="),
+            u.contains("\nEnvironment=\"AY_NAME=a%%b\\\"c\"\nExecStart="),
             "{u}"
         );
         let exec = u.lines().find(|l| l.starts_with("ExecStart=")).unwrap();
@@ -1409,10 +1559,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn launcher_cmd_sets_the_room_link_before_the_daemon_line() {
-        let env = service_env(&Some(ROOM.into()));
+    fn launcher_cmd_sets_approved_settings_before_the_daemon_line() {
+        let env = vec![("AY_NAME".into(), "alpha".into())];
         let s = render_launcher_cmd("C:\\a\\ayrs.exe", &service_args("h"), &env, "o", "e");
-        let set = format!("set \"{ROOM_LINK_ENV}={ROOM}\"\r\n");
+        let set = "set \"AY_NAME=alpha\"\r\n".to_string();
         let at = s.find(&set).expect("set line");
         assert!(at < s.find("\"C:\\a\\ayrs.exe\"").unwrap());
     }

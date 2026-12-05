@@ -24,6 +24,7 @@ pub mod reply_alias;
 pub mod room_member;
 pub mod sampler;
 pub mod service;
+pub mod service_config;
 pub mod share;
 pub mod shell_env;
 pub mod token;
