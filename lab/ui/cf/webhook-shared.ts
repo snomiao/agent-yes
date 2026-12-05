@@ -21,6 +21,7 @@ export type StreamFilter = Filter & {
 
 export interface WebhookQuotaConfig {
   maxEndpoints: number;
+  maxTokens: number;
   maxEventsPerDay: number;
   retentionDays: number;
   replayLimit: number;
@@ -31,6 +32,7 @@ export interface WebhookQuotaConfig {
 
 export interface WebhookConfigEnv {
   WEBHOOK_MAX_ENDPOINTS?: string;
+  WEBHOOK_MAX_TOKENS?: string;
   WEBHOOK_MAX_EVENTS_PER_DAY?: string;
   WEBHOOK_RETENTION_DAYS?: string;
   WEBHOOK_REPLAY_LIMIT?: string;
@@ -48,6 +50,7 @@ const positiveInt = (value: string | undefined, fallback: number, max: number) =
 export function webhookQuotas(env: WebhookConfigEnv): WebhookQuotaConfig {
   return {
     maxEndpoints: positiveInt(env.WEBHOOK_MAX_ENDPOINTS, 5, 1_000),
+    maxTokens: positiveInt(env.WEBHOOK_MAX_TOKENS, 20, 1_000),
     maxEventsPerDay: positiveInt(env.WEBHOOK_MAX_EVENTS_PER_DAY, 1_000, 10_000_000),
     retentionDays: positiveInt(env.WEBHOOK_RETENTION_DAYS, 7, 365),
     replayLimit: positiveInt(env.WEBHOOK_REPLAY_LIMIT, 500, 5_000),

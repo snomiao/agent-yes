@@ -1,5 +1,8 @@
 import { afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
+import { betterAuth } from "better-auth";
+import { serializeSignedCookie } from "better-call";
+import { authOptions } from "../../lab/ui/cf/auth";
 import { handleWebhookRoutes, type WebhooksEnv } from "../../lab/ui/cf/webhooks";
 import { WebhookHub, webhookSocketAdmission } from "../../lab/ui/cf/webhook-hub";
 import {
@@ -106,6 +109,11 @@ async function fixture(overrides: Partial<WebhooksEnv> = {}) {
   db.exec(
     await Bun.file(new URL("../../lab/ui/cf/migrations/0002_webhooks.sql", import.meta.url)).text(),
   );
+  db.exec(
+    await Bun.file(
+      new URL("../../lab/ui/cf/migrations/0003_named_webhook_tokens.sql", import.meta.url),
+    ).text(),
+  );
   const prepare = (query: string, values: unknown[] = []) => ({
     bind: (...bound: unknown[]) => prepare(query, bound),
     async all() {
@@ -129,6 +137,7 @@ async function fixture(overrides: Partial<WebhooksEnv> = {}) {
     GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
     WEBHOOK_SECRET_KEY: "synthetic-webhook-master-key-00000000000000000000000000000000",
     WEBHOOK_MAX_ENDPOINTS: "5",
+    WEBHOOK_MAX_TOKENS: "20",
     WEBHOOK_MAX_EVENTS_PER_DAY: "1000",
     WEBHOOK_RETENTION_DAYS: "7",
     WEBHOOK_REPLAY_LIMIT: "500",
@@ -179,6 +188,40 @@ async function apiRequest(f: Fixture, token: string, path = "", method = "GET", 
     method,
     headers: {
       Authorization: `Bearer ${token}`,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+  };
+  if (body !== undefined) init.body = JSON.stringify(body);
+  return handleWebhookRoutes(
+    new Request(`https://agent-yes.com/api/webhooks${path}`, init),
+    f.env,
+  ) as Promise<Response>;
+}
+
+async function sessionCookie(f: Fixture, userId: string): Promise<string> {
+  const context = await betterAuth(authOptions(f.env)).$context;
+  const session = await context.internalAdapter.createSession(userId);
+  return (
+    await serializeSignedCookie(
+      context.authCookies.sessionToken.name,
+      session.token,
+      f.env.BETTER_AUTH_SECRET!,
+    )
+  ).split(";")[0]!;
+}
+
+async function sessionApiRequest(
+  f: Fixture,
+  cookie: string,
+  path = "",
+  method = "GET",
+  body?: unknown,
+) {
+  const init: RequestInit = {
+    method,
+    headers: {
+      Cookie: cookie,
+      Origin: "https://agent-yes.com",
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
   };
@@ -257,6 +300,81 @@ const pingPayload = (repo = "synthetic/repo", sender = "octo-synthetic") => ({
 });
 
 describe("account webhook backend", () => {
+  it("keeps two machine tokens valid and bearer logout revokes only the presented token", async () => {
+    const f = await fixture();
+    const firstToken = await addAccount(f, "cli-auth");
+    f.db.run("UPDATE webhook_api_token SET name = 'Machine A' WHERE user_id = 'cli-auth'");
+    const cookie = await sessionCookie(f, "cli-auth");
+    const created = await sessionApiRequest(f, cookie, "/token", "POST", { name: "Machine B" });
+    expect(created.status).toBe(201);
+    const second = (await created.json()) as { id: string; name: string; token: string };
+    expect(second.name).toBe("Machine B");
+
+    const account = await apiRequest(f, firstToken, "/account");
+    expect(account.status).toBe(200);
+    expect(await account.json()).toEqual({
+      account: {
+        id: "cli-auth",
+        name: "Synthetic cli-auth",
+        email: "cli-auth@example.test",
+      },
+    });
+    expect((await apiRequest(f, second.token, "/account")).status).toBe(200);
+
+    const listed = await (await apiRequest(f, second.token, "/token")).json();
+    expect(listed).toMatchObject({
+      limit: 20,
+      tokens: [
+        { id: second.id, name: "Machine B", current: true },
+        { name: "Machine A", current: false },
+      ],
+    });
+    expect(JSON.stringify(listed)).not.toContain(second.token);
+
+    expect((await apiRequest(f, second.token, "/token", "DELETE")).status).toBe(204);
+    expect((await apiRequest(f, second.token, "/account")).status).toBe(401);
+    expect((await apiRequest(f, firstToken, "/account")).status).toBe(200);
+  });
+
+  it("lets the CLI revoke one named token without exposing or revoking the others", async () => {
+    const f = await fixture();
+    const firstToken = await addAccount(f, "token-admin");
+    const cookie = await sessionCookie(f, "token-admin");
+    const created = await sessionApiRequest(f, cookie, "/token", "POST", { name: "Retired CI" });
+    const second = (await created.json()) as { id: string; token: string };
+
+    const revoked = await apiRequest(f, firstToken, `/token/${second.id}`, "DELETE");
+    expect(revoked.status).toBe(200);
+    expect(await revoked.json()).toEqual({ revoked: true, current: false });
+    expect((await apiRequest(f, second.token, "/account")).status).toBe(401);
+    expect((await apiRequest(f, firstToken, "/account")).status).toBe(200);
+  });
+
+  it("enforces the named-token cap", async () => {
+    const f = await fixture({ WEBHOOK_MAX_TOKENS: "1" });
+    await addAccount(f, "token-quota");
+    const cookie = await sessionCookie(f, "token-quota");
+    const response = await sessionApiRequest(f, cookie, "/token", "POST", {
+      name: "One too many",
+    });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({ error: "token quota exceeded", limit: 1 });
+  });
+
+  it("keeps revoke-all explicit and restricted to a web session", async () => {
+    const f = await fixture();
+    const firstToken = await addAccount(f, "revoke-all");
+    const cookie = await sessionCookie(f, "revoke-all");
+    const created = await sessionApiRequest(f, cookie, "/token", "POST", { name: "Machine B" });
+    const secondToken = ((await created.json()) as { token: string }).token;
+
+    const revoked = await sessionApiRequest(f, cookie, "/token", "DELETE");
+    expect(revoked.status).toBe(200);
+    expect(await revoked.json()).toEqual({ revokedAll: true });
+    expect((await apiRequest(f, firstToken, "/account")).status).toBe(401);
+    expect((await apiRequest(f, secondToken, "/account")).status).toBe(401);
+  });
+
   it("degrades to a clear 503 when its secret or schema is missing", async () => {
     const f = await fixture();
     const token = await addAccount(f, "not-configured");

@@ -6,9 +6,37 @@ configurable per-account abuse limits for endpoints, daily events, and retention
 There is no anonymous delivery endpoint or stream.
 
 Create and manage endpoints in the [webhooks page](https://agent-yes.com/webhooks/)
-or with `ay my webhooks`. The page creates an account token for the CLI; keep it
-in `AGENT_YES_TOKEN`. The stream token is sent in the first WebSocket frame, never
-in a URL.
+or with `ay my webhooks`. Create a separately named account token for every
+machine, then pipe each token to `ay my login` to validate it and store it in
+`~/.agent-yes/account-token` with mode 0600. `AGENT_YES_TOKEN` remains an explicit
+environment override. The stream token is sent in the first WebSocket frame,
+never in a URL.
+
+## Account CLI
+
+```sh
+printf '%s\n' "$TOKEN" | ay my login
+ay my auth
+ay my auth token
+ay my auth tokens
+ay my auth revoke tok_...
+ay my logout
+```
+
+`ay my auth` shows the signed-in account and whether the effective token comes
+from `AGENT_YES_TOKEN` or the private token file. `ay my auth tokens` lists token
+names and usage timestamps without exposing their secrets, and `auth revoke`
+removes one selected token. Logout revokes only the effective machine token and
+removes the stored copy, so routes on other machines remain connected. The web
+page also provides per-token revocation and an explicit session-only “revoke all”
+action. Passing a token directly with `ay my login --token ...` is supported, but
+stdin keeps it out of shell history.
+
+All CLI state owned by an agent-yes.com account belongs below `ay my`. Webhooks
+are the first account-backed feature. Synced devices and rooms and account-level
+shares will gain `ay my devices`, `ay my rooms`, and `ay my share` only after
+their state has account persistence. Local-only `ay ch` topics and `ay share`
+remain top-level and will not be mixed into those future account views.
 
 ## Signatures
 

@@ -23,11 +23,23 @@ export interface WebhooksEnv extends AuthEnv, WebhookHubEnv {
   WEBHOOK_SECRET_KEY?: string;
 }
 
-type Account = { id: string; via: "session" | "token" };
+type Account = {
+  id: string;
+  via: "session" | "token";
+  tokenId?: string;
+  tokenHash?: string;
+};
 type EndpointWithUsage = WebhookEndpointRow & { events_today: number };
+type ApiTokenRow = {
+  id: string;
+  name: string;
+  created_at: number;
+  last_used_at: number | null;
+};
 
 const MAX_BODY = 1_048_576;
 const ID_RE = /^wh_[A-Za-z0-9_-]{16,80}$/;
+const TOKEN_ID_RE = /^tok_[A-Za-z0-9_-]{16,80}$/;
 
 /** Return null when this module does not own the request path. */
 export async function handleWebhookRoutes(
@@ -58,12 +70,17 @@ export async function handleWebhookRoutes(
 async function managementRequest(req: Request, env: WebhooksEnv, url: URL): Promise<Response> {
   if (!env.AUTH_DB) return unavailable();
   const parts = url.pathname.split("/").filter(Boolean).slice(2);
-  if (parts[0] === "token") return tokenRequest(req, env);
+  if (parts[0] === "token") return tokenRequest(req, env, parts.slice(1));
 
   const account = await accountFromRequest(req, env);
   if (!account) return unauthorized(url.origin);
   if (!(await validMutationOrigin(req, env, account)))
     return jsonResponse({ error: "invalid request origin" }, 403);
+
+  if (parts[0] === "account") {
+    if (parts.length !== 1) return jsonResponse({ error: "not found" }, 404);
+    return accountRequest(req, env.AUTH_DB, account.id);
+  }
 
   if (!parts.length) {
     if (req.method === "GET") return listEndpoints(env.AUTH_DB, account.id, url.origin, env);
@@ -90,41 +107,111 @@ async function managementRequest(req: Request, env: WebhooksEnv, url: URL): Prom
   return jsonResponse({ error: "not found" }, 404);
 }
 
-async function tokenRequest(req: Request, env: WebhooksEnv): Promise<Response> {
+async function tokenRequest(req: Request, env: WebhooksEnv, parts: string[]): Promise<Response> {
   if (!env.AUTH_DB) return unavailable();
-  const account = await sessionAccount(req, env);
+  if (parts.length > 1 || (parts[0] && !TOKEN_ID_RE.test(parts[0])))
+    return jsonResponse({ error: "token not found" }, 404);
+  const tokenId = parts[0];
+
+  if (req.method === "POST") {
+    if (tokenId) return jsonResponse({ error: "token not found" }, 404);
+    const account = await sessionAccount(req, env);
+    if (!account) return unauthorized(new URL(req.url).origin);
+    if (!(await validMutationOrigin(req, env, account)))
+      return jsonResponse({ error: "invalid request origin" }, 403);
+    const input = await readJson(req);
+    if (!input) return jsonResponse({ error: "invalid JSON" }, 400);
+    const quota = webhookQuotas(env);
+    const id = `tok_${randomToken(18)}`;
+    const name = cleanTokenName(input.name);
+    const token = `ayt_${randomToken()}`;
+    const tokenHash = await sha256(token);
+    const now = Date.now();
+    await env.AUTH_DB.prepare(
+      `INSERT INTO webhook_api_token (id, user_id, token_hash, name, created_at)
+       SELECT ?, ?, ?, ?, ?
+        WHERE (SELECT COUNT(*) FROM webhook_api_token WHERE user_id = ?) < ?`,
+    )
+      .bind(id, account.id, tokenHash, name, now, account.id, quota.maxTokens)
+      .all();
+    const inserted = await dbFirst<{ id: string }>(
+      env.AUTH_DB,
+      "SELECT id FROM webhook_api_token WHERE id = ? AND user_id = ?",
+      id,
+      account.id,
+    );
+    if (!inserted)
+      return jsonResponse({ error: "token quota exceeded", limit: quota.maxTokens }, 429);
+    return jsonResponse({ id, name, token, createdAt: now }, 201);
+  }
+
+  const account = await accountFromRequest(req, env);
   if (!account) return unauthorized(new URL(req.url).origin);
   if (!(await validMutationOrigin(req, env, account)))
     return jsonResponse({ error: "invalid request origin" }, 403);
+
   if (req.method === "GET") {
-    const row = await dbFirst<{ created_at: number; last_used_at: number | null }>(
+    if (tokenId) return jsonResponse({ error: "token not found" }, 404);
+    const tokens = await dbRows<ApiTokenRow>(
       env.AUTH_DB,
-      `SELECT created_at, last_used_at FROM webhook_api_token
-        WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`,
+      `SELECT id, name, created_at, last_used_at
+         FROM webhook_api_token
+        WHERE user_id = ?
+        ORDER BY created_at DESC, id DESC`,
       account.id,
     );
-    return jsonResponse({ configured: Boolean(row), ...row });
+    return jsonResponse({
+      configured: tokens.length > 0,
+      tokens: tokens.map((token) => tokenView(token, account.tokenId)),
+      limit: webhookQuotas(env).maxTokens,
+    });
   }
-  if (req.method === "DELETE") {
+
+  if (req.method !== "DELETE") return methodNotAllowed(tokenId ? "DELETE" : "GET, POST, DELETE");
+  if (tokenId) {
+    const existing = await dbFirst<{ id: string }>(
+      env.AUTH_DB,
+      "SELECT id FROM webhook_api_token WHERE id = ? AND user_id = ?",
+      tokenId,
+      account.id,
+    );
+    if (!existing) return jsonResponse({ error: "token not found" }, 404);
+    await env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE id = ? AND user_id = ?")
+      .bind(tokenId, account.id)
+      .all();
+    return jsonResponse({ revoked: true, current: account.tokenId === tokenId });
+  }
+  if (account.via === "token") {
+    await env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE token_hash = ?")
+      .bind(account.tokenHash)
+      .all();
+    return new Response(null, { status: 204 });
+  } else {
     await env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE user_id = ?")
       .bind(account.id)
       .all();
-    return new Response(null, { status: 204 });
+    return jsonResponse({ revokedAll: true });
   }
-  if (req.method !== "POST") return methodNotAllowed("GET, POST, DELETE");
-  const token = `ayt_${randomToken()}`;
-  const tokenHash = await sha256(token);
-  const now = Date.now();
-  await env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE user_id = ?")
-    .bind(account.id)
-    .all();
-  await env.AUTH_DB.prepare(
-    `INSERT INTO webhook_api_token (id, user_id, token_hash, created_at)
-     VALUES (?, ?, ?, ?)`,
-  )
-    .bind(`tok_${randomToken(18)}`, account.id, tokenHash, now)
-    .all();
-  return jsonResponse({ token, createdAt: now }, 201);
+}
+
+function tokenView(token: ApiTokenRow, currentId: string | undefined) {
+  return {
+    id: token.id,
+    name: token.name,
+    createdAt: Number(token.created_at),
+    lastUsedAt: token.last_used_at == null ? null : Number(token.last_used_at),
+    current: token.id === currentId,
+  };
+}
+
+async function accountRequest(req: Request, db: D1Database, userId: string): Promise<Response> {
+  if (req.method !== "GET") return methodNotAllowed("GET");
+  const account = await dbFirst<{ id: string; name: string; email: string }>(
+    db,
+    "SELECT id, name, email FROM auth_user WHERE id = ?",
+    userId,
+  );
+  return account ? jsonResponse({ account }) : jsonResponse({ error: "unauthorized" }, 401);
 }
 
 async function listEndpoints(
@@ -434,16 +521,16 @@ async function accountFromRequest(req: Request, env: WebhooksEnv): Promise<Accou
   const bearer = /^Bearer\s+(\S+)$/i.exec(authorization)?.[1];
   if (bearer && env.AUTH_DB) {
     const hash = await sha256(bearer);
-    const row = await dbFirst<{ user_id: string }>(
+    const row = await dbFirst<{ id: string; user_id: string }>(
       env.AUTH_DB,
-      "SELECT user_id FROM webhook_api_token WHERE token_hash = ?",
+      "SELECT id, user_id FROM webhook_api_token WHERE token_hash = ?",
       hash,
     );
     if (!row) return null;
     void env.AUTH_DB.prepare("UPDATE webhook_api_token SET last_used_at = ? WHERE token_hash = ?")
       .bind(Date.now(), hash)
       .all();
-    return { id: row.user_id, via: "token" };
+    return { id: row.user_id, via: "token", tokenId: row.id, tokenHash: hash };
   }
   return sessionAccount(req, env);
 }
@@ -545,6 +632,11 @@ function cleanRepo(value: unknown): string | null {
 
 function cleanName(value: unknown, fallback: string): string {
   return (typeof value === "string" ? value.trim() : fallback).slice(0, 100);
+}
+
+function cleanTokenName(value: unknown): string {
+  const name = typeof value === "string" ? value.trim().slice(0, 100) : "";
+  return name || "CLI token";
 }
 
 async function readJson(req: Request): Promise<Record<string, any> | null> {
