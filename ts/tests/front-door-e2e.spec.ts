@@ -11,6 +11,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { type Report, failuresOf } from "../../tests/front-door/e2e.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const RUNNER = path.join(REPO, "rs", "target", "release", "agent-yes");
@@ -29,4 +30,34 @@ describe.skipIf(!runs)("front door: end to end, JavaScript against JavaScript", 
     expect(r.error).toBeUndefined();
     expect(r.status).toBe(0);
   }, 600_000);
+});
+
+describe("front door: what fails the end-to-end comparison", () => {
+  const clean = (): Report => ({
+    platform: "linux-x64",
+    bun: "1.4.0",
+    version: "1.0.0",
+    differences: [],
+    control: { differences: [{ item: "5 process tree", detail: "bun stays above the agent" }] },
+    dotEnv: { probesHoldIt: [true, true] },
+    nodeEnv: { production: [], test: [] },
+    rawVariable: { exit: [0, 0], value: [null, null] },
+    version_: { lines: ["v", "v"], throughLink: ["v", "v"] },
+    direct: { differences: [] },
+    entry: null,
+  });
+
+  it("passes a clean report", () => {
+    expect(failuresOf(clean())).toEqual([]);
+  });
+
+  it("fails on a difference under NODE_ENV, or a NODE_ENV run that is missing (item 9)", () => {
+    const r = clean();
+    r.nodeEnv.production = [{ item: "3 transcript", detail: "a debug line" }];
+    delete r.nodeEnv.test;
+    expect(failuresOf(r)).toEqual([
+      "NODE_ENV=production: item 3 transcript: a debug line (T8 must drop its NODE_ENV exception, docs/front-door.md)",
+      "NODE_ENV=test was not compared",
+    ]);
+  });
 });

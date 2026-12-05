@@ -217,7 +217,21 @@ export interface RunOptions {
   /** Stop waiting for a probe: for runs that start no agent. */
   noAgent?: boolean;
   timeoutMs?: number;
+  /**
+   * The banner measurement: give the command a FIFO as stdout (`… | cat`)
+   * instead of the socket that a spawn with stdio "pipe" gives under bun.
+   */
+  fifo?: boolean;
+  /** Write here the kind of the command's own stdout (STDOUT_KIND), as the command itself finds it. */
+  stdoutKindFile?: string;
 }
+
+/** The kinds of stdout the banner rules tell apart (docs/front-door.md, "The banner line"). */
+export type StdoutKind = "terminal" | "fifo" | "socket" | "other";
+
+/** POSIX sh that sets k to the kind of its own stdout: what the command it then execs inherits. */
+const STDOUT_KIND =
+  "if [ -t 1 ]; then k=terminal; elif [ -p /dev/stdout ]; then k=fifo; elif [ -S /dev/stdout ]; then k=socket; else k=other; fi";
 
 function filesUnder(dir: string, base = dir): string[] {
   const out: string[] = [];
@@ -258,6 +272,14 @@ export async function runOnce(o: RunOptions): Promise<RunResult> {
       "sh",
       ...argv,
     ];
+  if (o.stdoutKindFile !== undefined || o.fifo) {
+    // kf is a variable of the shell, not of the environment: the command sees nothing of it.
+    const check = o.stdoutKindFile !== undefined ? `${STDOUT_KIND}; printf %s "$k" >"$kf"; ` : "";
+    const script = o.fifo
+      ? `kf=$1; shift; { ${check}exec "$@"; } | cat`
+      : `kf=$1; shift; ${check}exec "$@"`;
+    argv = ["/bin/sh", "-c", script, "sh", o.stdoutKindFile ?? "", ...argv];
+  }
   if (o.tty) argv = ["python3", path.join(HERE, "pty-run.py"), pidFile, ...argv];
   const child = spawn(argv[0]!, argv.slice(1), {
     cwd: o.cwd,
@@ -608,6 +630,9 @@ export async function entryCheck(log: (s: string) => void): Promise<string[]> {
 // The comparison, JavaScript against JavaScript
 // ---------------------------------------------------------------------------
 
+/** The values of NODE_ENV that item 9 runs (table T8's exception). */
+export const NODE_ENV_VALUES = ["production", "test"] as const;
+
 const LINES: string[][] = [
   ["claude", "--", "probe", "one"],
   ["-y", "--timeout", "30s", "claude", "--model", "x", "--", "probe", "two"],
@@ -728,7 +753,7 @@ export async function compareJsJs(
     }
 
     // NODE_ENV: items 1 to 5 against the run without it.
-    for (const value of ["production", "test"]) {
+    for (const value of NODE_ENV_VALUES) {
       const withIt = await run("js-nodeenv", ["claude", "--", "probe"], false, { NODE_ENV: value });
       report.nodeEnv[value] = compareRuns(layout, plainRun, withIt, ["NODE_ENV"]);
       log(
@@ -829,6 +854,16 @@ export function failuresOf(report: Report): string[] {
     out.push(
       "the control (AGENT_YES_NO_EXEC=1) shows no difference in item 5: the comparison cannot see a parent",
     );
+  // Item 9: T8 treats NODE_ENV as harmless only while it changes nothing in items 1 to 5.
+  for (const value of NODE_ENV_VALUES) {
+    const differences = report.nodeEnv[value];
+    if (differences === undefined) out.push(`NODE_ENV=${value} was not compared`);
+    else
+      for (const d of differences)
+        out.push(
+          `NODE_ENV=${value}: item ${d.item}: ${d.detail} (T8 must drop its NODE_ENV exception, docs/front-door.md)`,
+        );
+  }
   if (!report.dotEnv.probesHoldIt.every(Boolean))
     out.push("a probe in the .env directory lacks FRONT_DOOR_E2E=1");
   if (
