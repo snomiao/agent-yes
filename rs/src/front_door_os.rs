@@ -229,6 +229,20 @@ fn has_separator(s: &OsStr) -> bool {
     s.contains('/') || (cfg!(windows) && s.contains('\\'))
 }
 
+/// `std::fs::canonicalize`, without the `\\?\` prefix Windows gives it (a
+/// verbatim path takes no `/`, and its `?` would read as rule G3's `package-path`).
+fn canonical(p: &Path) -> std::io::Result<PathBuf> {
+    let c = std::fs::canonicalize(p)?;
+    if cfg!(windows) {
+        if let Some(rest) = c.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            if !rest.starts_with("UNC\\") {
+                return Ok(PathBuf::from(rest));
+            }
+        }
+    }
+    Ok(c)
+}
+
 /// The role, from the given facts (section 2.2).
 pub fn role_from(facts: &Facts) -> Role {
     // `exe`, canonical on Linux and macOS.
@@ -255,7 +269,7 @@ pub fn role_from(facts: &Facts) -> Role {
                     search_path(a, facts.path.as_deref(), facts.cwd.as_deref())
                 }
             });
-            if let Some(found) = candidate.and_then(|c| std::fs::canonicalize(c).ok()) {
+            if let Some(found) = candidate.and_then(|c| canonical(&c).ok()) {
                 if let Some(role) = by_place(&found, facts, By::Argv0) {
                     return role;
                 }
@@ -1343,7 +1357,7 @@ mod tests {
     }
 
     fn real_dir(t: &tempfile::TempDir) -> PathBuf {
-        std::fs::canonicalize(t.path()).unwrap()
+        canonical(t.path()).unwrap()
     }
 
     fn write(p: &Path, text: &str) {
@@ -1726,7 +1740,7 @@ mod tests {
         let me = std::process::id();
         std::fs::write(
             ay_home.join("pids.jsonl"),
-            format!("{{\"pid\":{me},\"cwd\":\"{}\"}}\n", work.display()),
+            format!("{}\n", serde_json::json!({ "pid": me, "cwd": work })),
         )
         .unwrap();
         let p = probes_with(&base, &env, &work, None);
@@ -1734,8 +1748,8 @@ mod tests {
         std::fs::write(
             ay_home.join("pids.jsonl"),
             format!(
-                "{{\"pid\":{me},\"cwd\":\"{}\",\"status\":\"exited\"}}\n",
-                work.display()
+                "{}\n",
+                serde_json::json!({ "pid": me, "cwd": work, "status": "exited" })
             ),
         )
         .unwrap();

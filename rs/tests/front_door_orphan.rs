@@ -58,6 +58,11 @@ fn lines(file: &Path) -> usize {
 fn temp() -> (tempfile::TempDir, PathBuf) {
     let t = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(t.path()).unwrap();
+    // Without Windows' verbatim prefix, as a command shim names a path.
+    let base = match base.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) => PathBuf::from(rest),
+        None => base,
+    };
     (t, base)
 }
 
