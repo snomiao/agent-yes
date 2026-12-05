@@ -5,8 +5,18 @@ import { invokedCliName } from "./invokedCli.ts";
 /**
  * Parse CLI arguments the same way cli.ts does
  * This is a test helper that mirrors the parsing logic in cli.ts
+ *
+ * `quiet` is for a caller that only asks what a command line decides and must
+ * leave no trace (the `--version` runtime note, ts/launchRuntime.ts): yargs
+ * then prints nothing and never exits, not for `--help` and not for a value it
+ * rejects, and the two warnings below stay unsaid. What was parsed comes back
+ * all the same.
  */
-export function parseCliArgs(argv: string[], supportedClis?: readonly string[]) {
+export function parseCliArgs(
+  argv: string[],
+  supportedClis?: readonly string[],
+  { quiet = false }: { quiet?: boolean } = {},
+) {
   // The agent CLI implied by the invoked binary name (cy/claude-yes → claude),
   // or undefined for the generic ay/agent-yes manager entry.
   const cliName = invokedCliName(argv);
@@ -201,7 +211,10 @@ export function parseCliArgs(argv: string[], supportedClis?: readonly string[]) 
       "unknown-options-as-args": true,
       "halt-at-non-option": true,
     });
-  const parsedArgv = yargsInstance.parseSync();
+  // A callback is what keeps yargs from printing and from exiting.
+  const parsedArgv = quiet
+    ? yargsInstance.parseSync(hideBin(argv), {}, () => {})
+    : yargsInstance.parseSync();
 
   // Every option name agent-yes defines (canonical + aliases), as "--flag"
   // strings — used only for the misplaced-flag warning below. Unlike
@@ -257,7 +270,7 @@ export function parseCliArgs(argv: string[], supportedClis?: readonly string[]) 
           false
         );
       });
-      if (misplaced.length > 0) {
+      if (misplaced.length > 0 && !quiet) {
         const cli = String(parsedArgv._[0]);
         console.warn(
           `\x1b[33m⚠ ${misplaced.join(", ")}: agent-yes flags must come BEFORE the CLI name to apply ` +
@@ -330,7 +343,7 @@ export function parseCliArgs(argv: string[], supportedClis?: readonly string[]) 
     dashIndex === undefined ? undefined : rawArgs.slice(dashIndex + 1).join(" ");
 
   // Show deprecation warning for --exit-on-idle and -e flags
-  if (parsedArgv.exitOnIdle !== undefined) {
+  if (parsedArgv.exitOnIdle !== undefined && !quiet) {
     console.warn(
       "\x1b[33m⚠ Warning: --exit-on-idle and -e are deprecated. Please use --timeout instead.\x1b[0m",
     );
