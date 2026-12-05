@@ -76,6 +76,7 @@ pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     // manage this host
     "fleet",
     "setup",
+    "worktree",
     "ws",
     "schedules",
     "sched",
@@ -156,6 +157,12 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
         return is_bare_manager_invocation(false, &exe_base)
             .then(|| delegate_to_js(&["help".to_string()]));
     };
+    if Args::try_parse_from(&raw)
+        .ok()
+        .is_some_and(|a| a.worktree.is_some())
+    {
+        return Some(delegate_to_js(&raw[1..]));
+    }
     if !should_delegate(first, &exe_base) {
         return None;
     }
@@ -280,6 +287,10 @@ struct Args {
     /// CLI tool to use (claude, codex, copilot, cursor, grok, qwen, auggie)
     #[arg(long, default_value = "claude")]
     cli: String,
+
+    /// Run in a managed git worktree (handled by the JS launcher).
+    #[arg(long)]
+    worktree: Option<String>,
 
     /// Initial prompt text
     #[arg(short, long)]
@@ -557,6 +568,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn worktree_option_is_only_a_wrapper_option_before_positionals() {
+        let a = Args::try_parse_from(["agent-yes", "--worktree=admin", "claude"]).unwrap();
+        assert_eq!(a.worktree.as_deref(), Some("admin"));
+        let a = Args::try_parse_from(["agent-yes", "claude", "--worktree=inner"]).unwrap();
+        assert!(a.worktree.is_none());
+        assert!(is_subcommand("worktree", true));
+        assert!(!is_subcommand("worktree", false));
+    }
+
+    #[test]
     fn test_is_subcommand() {
         // Management subcommands are recognised for both manager and alias.
         for sub in [
@@ -816,6 +837,7 @@ mod tests {
 
     fn default_args() -> Args {
         Args {
+            worktree: None,
             cli: "claude".into(),
             prompt: None,
             timeout: None,

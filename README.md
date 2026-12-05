@@ -901,3 +901,16 @@ descendants that inherited the output pipes.
 `ay status` uses the same normalized stream state and pending question as `ay ls`,
 including permission requests. Output-only native stream invocations forward piped
 stdin unchanged and preserve EOF; they do not convert text input into JSON messages.
+
+### Run in a separate Git worktree
+
+```sh
+ay --worktree=admin claude -- "build the admin page"
+ay worktree rm admin
+```
+
+This creates or reuses `.agent-yes/.worktrees/admin` on branch `admin`, refuses
+a live agent already working there, and keeps the primary checkout clean via
+Git's local exclude file. Removal requires a clean, idle worktree whose commits
+are merged into the invoking checkout. Dependencies are installed manually; see
+[managed worktrees](docs/worktrees.md) for watcher exclusions and safety checks.
