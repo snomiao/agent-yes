@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { parseStore, storeFile } from "./schedules.ts";
@@ -7,6 +8,8 @@ import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
 import { resolveSpawnCwd } from "./workspaceConfig.ts";
 import { ensureBootAutostart } from "./oxmgrService.ts";
 import { ensureNodeRuntime, liveEnv, resolveOxmgrBin } from "./nodeRuntime.ts";
+import { ayScriptOnPath } from "./ayScript.ts";
+import { staleScheduleLines, type StoredSchedule } from "./nativeMigration.ts";
 
 // `ay schedule` — run an agent on a recurring schedule via oxmgr's cron support.
 // A scheduled job runs once immediately AND on every cron tick (with
@@ -30,6 +33,50 @@ export function toCron(spec: string): string | null {
 /** Single-quote for oxmgr's shell-style command parsing (verified: it respects quotes). */
 export function shellQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The `ay` a new schedule stores for bun to run: the JavaScript entry behind
+ * the `ay` on PATH, by its real path. Not the link in a bin directory: where
+ * `ay` is the native command, that link leads to a file bun cannot run, and
+ * the stored command has to outlive the next update either way. undefined
+ * when no `ay` is on PATH. (`lookup` and `realpath` are replaceable in tests.)
+ */
+export function scheduleEntry(
+  lookup: () => string | undefined = ayScriptOnPath,
+  realpath: (file: string) => string = realpathSync,
+): string | undefined {
+  const found = lookup();
+  if (found === undefined) return undefined;
+  try {
+    return realpath(found);
+  } catch {
+    return found;
+  }
+}
+
+/**
+ * The schedules `ay schedule` registered, as oxmgr keeps them: each one's
+ * name and the words of its command. Read from oxmgr's state file, so that
+ * asking starts nothing (see oxmgrStoredCommands in ts/serve.ts).
+ */
+export async function storedSchedules(statePath?: string): Promise<StoredSchedule[]> {
+  const { oxmgrStoredCommands } = await import("./serve.ts");
+  return (await oxmgrStoredCommands(statePath)).filter(({ name }) => name.startsWith(SCHED_PREFIX));
+}
+
+/**
+ * Say, on stderr, which schedules still start `ay` through bun although `ay`
+ * is a native file now (ts/nativeMigration.ts): they no longer run. Nothing is
+ * said where `ay` is a script, which is every package without a launcher.
+ */
+async function sayStaleSchedules(): Promise<void> {
+  try {
+    const lines = staleScheduleLines(await storedSchedules());
+    if (lines.length > 0) process.stderr.write(lines.join("\n") + "\n");
+  } catch {
+    // Saying it is extra: the command's own result stands.
+  }
 }
 
 function schedName(explicit: string | undefined, cli: string, key: string): string {
@@ -135,6 +182,7 @@ export async function cmdSchedule(rest: string[]): Promise<number> {
     // the shared store's `ay cron` reminders (one listing for both: ay schedules ls)
     process.stdout.write(`\nay cron reminders (fired by the scheduler daemon):\n`);
     await (await import("./schedulesCli.ts")).cmdCron(["ls"]);
+    await sayStaleSchedules();
     return code;
   }
 
@@ -181,7 +229,7 @@ export async function cmdSchedule(rest: string[]): Promise<number> {
   // Absolute interpreter + bin: oxmgr's daemon PATH may lack ~/.bun/bin. Quote
   // every piece — oxmgr shell-parses the command, so a space in the interpreter
   // path, the ay path, or the prompt would otherwise split into bogus args.
-  const ayBin = Bun.which("ay");
+  const ayBin = scheduleEntry();
   const ayInvoke = ayBin ? `${shellQuote(process.execPath)} ${shellQuote(ayBin)}` : "ay";
   const agentCmd = `${ayInvoke} ${cli}${prompt ? ` -- ${shellQuote(prompt)}` : ""}`;
   const name = schedName(nameFlag, cli, cron + "\0" + prompt + "\0" + cwd);
@@ -219,5 +267,6 @@ export async function cmdSchedule(rest: string[]): Promise<number> {
       `\n  ay schedule list                     # all scheduled agents\n` +
       `  ay schedule remove ${name.slice(SCHED_PREFIX.length)}\n`,
   );
+  await sayStaleSchedules();
   return 0;
 }

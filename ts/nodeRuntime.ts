@@ -125,6 +125,9 @@ const DAEMON_ENV_EXCLUDE = new Set([
   "AGENT_YES_CLI",
   "AGENT_YES_ATTACH",
   "AGENT_YES_UPDATED",
+  // The package directory rustify's launcher names to the native `ay` it
+  // starts: it describes one start of one command, not the host.
+  "AGENT_YES_PACKAGE_ROOT",
   "AGENT_YES_PORTLESS_CHILD",
   "AGENT_YES_REPORT_PARENT",
   "AGENT_YES_DAEMON_MANAGER",

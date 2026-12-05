@@ -432,5 +432,18 @@ jobs:
       version: ${{ needs.build.outputs.npm-version }}
       js-build: bun install --frozen-lockfile && bun run build
       smoke: agent-yes --version
+      # The packed version <x>-ci.<n> is older than `latest`: without this the
+      # JavaScript would replace the install under test from the real registry.
+      smoke-env: |
+        AGENT_YES_NO_UPDATE=1
+      # The last three lines are agent starts that the native `ay` of
+      # docs/front-door.md will answer or hand back. They run here unmarked, on
+      # today's JavaScript `ay`, to pin their exit codes and text before the
+      # markers go on. qwen is not installed on the runners, so the runner stops
+      # at its pre-flight with 127; `bash -- exit` is a real start that ends by
+      # itself.
       smoke-extra: |
         ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+        [127] ay --verbose qwen => [rust] Using binary
+        [127] ay qwen => rust (release)
+        ay --timeout 20s bash -- exit => rust (release)

@@ -647,6 +647,9 @@ fn daemon_env_flags(env: impl Iterator<Item = (String, String)>) -> Vec<String> 
         "AGENT_YES_CLI",
         "AGENT_YES_ATTACH",
         "AGENT_YES_UPDATED",
+        // The package directory rustify's launcher names to the native `ay`
+        // it starts: it describes one start of one command, not the host.
+        "AGENT_YES_PACKAGE_ROOT",
         "AGENT_YES_PORTLESS_CHILD",
         "AGENT_YES_REPORT_PARENT",
         "AGENT_YES_DAEMON_MANAGER",
@@ -1234,6 +1237,7 @@ mod tests {
             ("AGENT_YES_ICE_PUBLIC_IPS", "203.0.113.7"),
             ("AY_NAME", "alpha"),
             ("AGENT_YES_PID", "1111"),
+            ("AGENT_YES_PACKAGE_ROOT", "/x/node_modules/agent-yes"),
             ("AY_JOIN_SECRET", "s"),
             ("AGENT_YES_EMPTY", ""),
             ("HOME", "/home/alice"),

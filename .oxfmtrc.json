@@ -1,3 +1,3 @@
 {
-  "ignorePatterns": ["lab/ui/vendor/**"]
+  "ignorePatterns": ["lab/ui/vendor/**", "tests/fixtures/front-door/**"]
 }
