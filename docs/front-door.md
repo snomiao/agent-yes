@@ -23,6 +23,13 @@ front door to the JavaScript it stands in for:
 - `unsound`: the reference decided `native` for a command line on which the
   launcher's own code (the oracle) would print, exit, throw or start something
   else. The grammar is then too wide and is narrowed. The oracle is never bent.
+- `the state rules, by hand`: a table in `reference.spec.ts`, written from the
+  rules below and not generated, gives the decision of `ay claude` for every
+  value of every probe, and the winner where two rules hold at once. The oracle
+  cannot see a state rule (it checks the command line, `AGENT_YES_UPDATED` and
+  the migration marker only), and the fixture is the reference's own output, so
+  this table is what catches a state rule that was dropped or moved. Regenerating
+  the fixture does not make it pass: change the rule here first, then the table.
 
 ## How it is proven
 
@@ -532,7 +539,7 @@ same vector.
 | S10 | a config file needs the JavaScript (3.8) | HandBack `config-…` | executes legacy `config.ts` files; prints a parse failure twice; rewrites a file without a schema reference and says so; takes extra CLI names and `defaultArgs` from the files | `AY:agent-yes.config.ts:15-19,52,55-65`, `AY:ts/configLoader.ts:71-84,222-258`, `AY:ts/cli.ts:109-117` |
 | S11 | one of `.agent-yes.config.json`, `.yml`, `.yaml` exists in the directory of `current_exe()` (taken as it is, not canonicalized) | HandBack `exe-dir-config` | nothing; the rule keeps the runner from reading a layer it never read (1.3, item 2) | `AY:rs/src/config_loader.rs:423-429` |
 | S12 | a live agent is registered in this directory (3.8) | HandBack `cwd-occupied` | prints a warning and, on a terminal, waits 2.5 s (D6) | `AY:ts/cli.ts:180-183`, `AY:ts/cwdConflictWarn.ts:108-135` |
-| SB1 | stdout is neither a terminal nor a FIFO nor a socket (`fstat`: a file, `/dev/null`) | HandBack `banner-stdout` | the banner line was measured on a terminal and on pipes only (`tests/fixtures/front-door/banner.json`) | 10.7 |
+| SB1 | `tests/fixtures/front-door/banner.json` has no cell for this system (`linux`, `darwin`; any architecture) whose `stdout` is the kind of this stdout (`fstat`: a terminal, a FIFO, a socket; anything else, a file or `/dev/null`, is never measured) | HandBack `banner-stdout` | the banner line is printed natively only where it was measured for that kind of stdout; today: Linux, terminal, FIFO and socket. macOS has no cell yet, so every agent start there that reaches SB1 is handed back | 10.7 |
 | SB2 | `FORCE_COLOR` or `NO_COLOR` is set, or `TERM` is unset or `dumb` | HandBack `banner-colour` | winston colours the banner's level by rules that were not measured | 10.7, `AY:ts/logger.ts:8-44` |
 
 #### The start
@@ -1145,7 +1152,8 @@ own.
   difference in the probe, exit code, transcript, files, pid index or process
   tree. The control (`AGENT_YES_NO_EXEC=1`) differs in item 5, as it must.
 - **`NODE_ENV`** (table T8, section 14, item 23): `production` and `test` change
-  nothing in items 1 to 5. The exception of `NODE_ENV` in T8 stays.
+  nothing in items 1 to 5. The exception of `NODE_ENV` in T8 stays, and rests on
+  this comparison: `e2e.ts` fails on any difference under either value.
 - **A variable whose value is not UTF-8** (rule G6, section 14, item 22): the
   bytes `ff fe` reach the agent as `U+FFFD U+FFFD` (the bytes `ef bf bd ef bf bd`):
   bun replaces them. G6 stays.
@@ -1156,15 +1164,22 @@ own.
   directly (`02`). Limits, signal dispositions, the signal mask, the umask, the
   environment and the agent's own descriptors are the same.
 - **The banner line** (10.7; `tests/fixtures/front-door/banner.json`): the
-  JavaScript leg with `ay claude -- probe`, bun 1.4.0. On Linux x64, 200 of 200
-  runs had the banner with a terminal and 200 of 200 with pipes, on this
-  8-CPU shared machine under load, and the same once more pinned to one CPU
-  (`taskset -c 0`; not a container). Every Linux cell is "always": a native
-  start on Linux writes the line itself (pull request B), and rules SB1 and SB2
-  stand between S12 and N1, in the reference now and in Rust with B. macOS is
-  not measured: no required check runs there. The smoke test of the
-  `rust-build.yml` npm job saw the line first on stdout on darwin-arm64 too, in
-  each of its non-terminal agent starts.
+  JavaScript leg with `ay claude -- probe`, bun 1.4.0, Linux x64, per kind of
+  stdout: a terminal (a pty), a socket (a spawn with stdio `"pipe"`: bun gives
+  a socketpair, which is also what the comparison's "pipes" runs get) and a
+  FIFO (the command piped into `cat`, as in a shell). Each socket and FIFO run
+  recorded the kind its command found on its own stdout. 200 of 200 runs had
+  the banner in every cell, on this 8-CPU shared machine under load and once
+  more pinned to one CPU (`taskset -c 0`; not a container). The terminal cells
+  are of the first measurement, before the kind was recorded (a pty by
+  construction; a trial run with the record said `terminal`). Every Linux cell
+  is "always": a native start on Linux writes the line itself (pull request
+  B), and rules SB1 and SB2 stand between S12 and N1, in the reference now and
+  in Rust with B. SB1 hands back every kind of stdout that has no cell for the
+  system. macOS is not measured: no required check runs there, so every macOS
+  agent start that reaches SB1 is handed back until darwin cells are committed.
+  The smoke test of the `rust-build.yml` npm job saw the line first on stdout
+  on darwin-arm64 too, in each of its non-terminal agent starts.
 - **The entry check**: 307 native decisions and 30 version lines of
   `decisions.jsonl`, run through the built `dist/agent-yes.js` under bun with a
   stand-in runner: every native decision's vector is the one the runner got,

@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { afterEach, describe, expect, it } from "vitest";
-import { normalizeAgentYesConfig } from "../configShared.ts";
+import { normalizeAgentYesConfig, normalizeCliConfig } from "../configShared.ts";
 import { installLabel } from "../globalInstaller.ts";
 import { readGlobalPids } from "../globalPidIndex.ts";
 import { spawnGateEnabled } from "../spawnGate.ts";
@@ -26,6 +26,7 @@ import {
   FIXTURE_DIR,
   LIVE_PID,
   MIRRORED_SOURCES,
+  PROBE_VALUES,
   REAL_TREES,
   TREE_SECTIONS,
   type TreeEntry,
@@ -33,6 +34,7 @@ import {
   corpus,
   decisionsText,
   inBase,
+  patternValue,
   probesVectors,
   sourceHash,
   tempBase,
@@ -43,6 +45,7 @@ import {
   TABLES,
   type ConfigFile,
   type Decision,
+  type Probes,
   bunStartState,
   compareVersionsSpec,
   configState,
@@ -153,6 +156,187 @@ describe("front door: the decisions fixture", () => {
   });
 });
 
+// The oracle checks only what the launcher's code can be asked without a
+// machine: a native decision against a state rule (G2 to G6, S1 to S12, SB1,
+// SB2) is not caught by unsound(), and the fixture is the reference's own
+// output. So the state rules are pinned here by hand, from docs/front-door.md
+// ("The rules, in evaluation order"), not generated: deleting or reordering a
+// rule in reference.ts fails this table, and regenerating the fixture does not
+// make it pass.
+const NATIVE = "native";
+const ANSWER = "answer";
+/** For `ay claude` with one probe changed: the reason code, or NATIVE. Every value of PROBE_VALUES. */
+const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
+  platform: [
+    ["darwin", "banner-stdout"], // no darwin cell in banner.json yet
+    ["win32", "windows"],
+  ],
+  killSwitch: [[true, "kill-switch"]],
+  homeKnown: [[false, "home-unknown"]],
+  pkg: [
+    ["unreadable", "package-unreadable"],
+    ["name", "package-name"],
+    ["version", "package-version"],
+    ["unmapped", "package-unmapped"],
+    ["git", "package-git"],
+    ["path", "package-path"],
+  ],
+  version: [["1.320.2", NATIVE]],
+  build: [["debug", NATIVE]],
+  cwdGone: [[true, "cwd-gone"]],
+  bunStart: [
+    ["bunfig", "bun-bunfig"],
+    ["global-bunfig", "bun-global-bunfig"],
+    ["env", "bun-env"],
+    ["config-file", "bun-config-file"],
+  ],
+  envUtf8: [[false, "env-not-utf8"]],
+  envFiles: [
+    ["present", "env-files"],
+    ["install-vars", "env-files"],
+  ],
+  installLabel: [
+    ["npm", NATIVE],
+    ["pnpm", NATIVE],
+    ["npx", NATIVE],
+    ["bunx", NATIVE],
+    ["pnpm dlx", NATIVE],
+    ["yarn", NATIVE],
+    ["project", NATIVE],
+    ["unknown", NATIVE],
+    ["source", NATIVE],
+  ],
+  noExec: [[true, "no-exec"]],
+  verboseEnv: [[true, "verbose-env"]],
+  debugEnv: [[true, "debug-env"]],
+  trayEnv: [[true, NATIVE]], // S4 is macOS only
+  dyldEnv: [[true, NATIVE]], // S4a is macOS only
+  nested: [[true, NATIVE]], // stdout is a terminal
+  attachEnv: [[true, NATIVE]],
+  stdoutTty: [[false, NATIVE]], // not nested
+  spawnGate: [
+    ["configured", "spawn-gate"],
+    ["ay-home-empty", "ay-home-empty"],
+  ],
+  updatedEnv: [[true, "post-update"]],
+  update: [
+    ["check-due", "update-check-due"],
+    ["install-due", "update-install-due"],
+  ],
+  homeDir: [[false, "home-dir-missing"]],
+  migrated: [[false, "migration-due"]],
+  config: [
+    ["legacy-ts", "config-legacy-ts"],
+    ["unreadable", "config-unreadable"],
+    ["shape", "config-shape"],
+    ["schema", "config-schema"],
+    ["extra-cli", "config-extra-cli"],
+    ["patterns", "config-patterns"],
+  ],
+  configStreamClis: [
+    [["claude"], "config-stream-args"],
+    [["codex", "qwen"], NATIVE],
+  ],
+  exeDirConfig: [[true, "exe-dir-config"]],
+  cwdOccupied: [[true, "cwd-occupied"]],
+  stdoutKind: [
+    ["fifo", NATIVE],
+    ["socket", NATIVE],
+    ["other", "banner-stdout"],
+  ],
+  colourEnv: [[true, "banner-colour"]],
+};
+
+/** Two or more rules that hold at once: the earlier one in the order of docs/front-door.md wins. */
+const ORDERED: [string[], Partial<Probes>, string][] = [
+  [["claude"], { killSwitch: true, homeKnown: false }, "kill-switch"],
+  [["claude"], { homeKnown: false, pkg: "git" }, "home-unknown"],
+  [["claude"], { pkg: "version", cwdGone: true }, "package-version"],
+  [["claude"], { cwdGone: true, bunStart: "env" }, "cwd-gone"],
+  [["claude"], { bunStart: "bunfig", envUtf8: false }, "bun-bunfig"],
+  [["claude"], { envUtf8: false, platform: "win32" }, "env-not-utf8"],
+  [["claude"], { platform: "win32", noExec: true }, "windows"],
+  [["claude"], { noExec: true, verboseEnv: true }, "no-exec"],
+  [["claude"], { verboseEnv: true, debugEnv: true }, "verbose-env"],
+  [["claude"], { debugEnv: true, platform: "darwin", trayEnv: true }, "debug-env"],
+  [["claude"], { platform: "darwin", trayEnv: true, dyldEnv: true }, "tray-auto"],
+  [["claude"], { platform: "darwin", dyldEnv: true, envFiles: "present" }, "dyld-env"],
+  [["claude"], { envFiles: "present", nested: true, stdoutTty: false }, "env-files"],
+  [["claude"], { nested: true, stdoutTty: false }, "nested-background"],
+  [["claude"], { nested: true, stdoutTty: false, attachEnv: true }, NATIVE],
+  [["claude"], { nested: true, stdoutTty: false, spawnGate: "configured" }, "nested-background"],
+  [["claude"], { spawnGate: "configured", updatedEnv: true }, "spawn-gate"],
+  [["claude"], { updatedEnv: true, update: "check-due" }, "post-update"],
+  [["claude"], { update: "install-due", homeDir: false }, "update-install-due"],
+  [["claude"], { homeDir: false, migrated: false }, "home-dir-missing"],
+  [["claude"], { migrated: false, config: "schema" }, "migration-due"],
+  [["claude"], { config: "patterns", configStreamClis: ["claude"] }, "config-patterns"],
+  [["claude"], { configStreamClis: ["claude"], exeDirConfig: true }, "config-stream-args"],
+  [["claude"], { exeDirConfig: true, cwdOccupied: true }, "exe-dir-config"],
+  [["claude"], { cwdOccupied: true, stdoutKind: "other" }, "cwd-occupied"],
+  [["claude"], { stdoutKind: "other", colourEnv: true }, "banner-stdout"],
+  [["codex"], { configStreamClis: ["claude"] }, NATIVE],
+  // The shape comes before every probe but G0 and G1.
+  [["claude", "\uD800"], { killSwitch: true }, "args-not-utf8"],
+  [["\uDC00"], {}, "args-not-utf8"],
+  [["claude"], { killSwitch: true, homeKnown: false, pkg: "git" }, "kill-switch"],
+  [["--help"], { update: "check-due" }, "help"],
+  [["-h"], {}, "help"],
+  [["ls"], { homeKnown: false }, "subcommand"],
+  [["--verbose", "claude"], { envUtf8: false }, "grammar-no-cli"],
+  // A version request: the guards and A1's side condition, and no state rule.
+  [["--version"], {}, ANSWER],
+  [["--version"], { update: "check-due", cwdOccupied: true, platform: "win32" }, ANSWER],
+  [["--version"], { envFiles: "present" }, ANSWER],
+  [["--version"], { envFiles: "install-vars" }, "env-file-install-vars"],
+  [["-v"], { bunStart: "env", envFiles: "install-vars" }, "bun-env"],
+  [["-v"], { killSwitch: true }, "kill-switch"],
+];
+
+const outcomeOf = (d: Decision) =>
+  d.outcome === "handback" ? d.reason : d.outcome === "native" ? NATIVE : ANSWER;
+
+describe("front door: the state rules, by hand", () => {
+  it("names every probe value the corpus walks", () => {
+    for (const key of Object.keys(PROBE_VALUES) as (keyof Probes)[])
+      expect([key, ONE_PROBE[key].map(([v]) => v)]).toEqual([key, PROBE_VALUES[key]]);
+    expect(Object.keys(ONE_PROBE).sort()).toEqual(Object.keys(ALL_CLEAR).sort());
+  });
+
+  it.each(
+    (Object.keys(ONE_PROBE) as (keyof Probes)[]).flatMap((key) =>
+      ONE_PROBE[key].map(([value, expected]) => [key, JSON.stringify(value), expected]),
+    ),
+  )("ay claude with %s = %s: %s", (key, value, expected) => {
+    const probes = { ...ALL_CLEAR, [key]: JSON.parse(value!) };
+    expect(outcomeOf(decide("ay", ["claude"], probes))).toBe(expected);
+  });
+
+  it.each(
+    ORDERED.map(([args, probes, expected]) => [
+      JSON.stringify(args),
+      JSON.stringify(probes),
+      expected,
+      args,
+      probes,
+    ]),
+  )("ay %s with %s: %s", (_a, _p, expected, args, probes) => {
+    const d = decide("ay", args as string[], { ...ALL_CLEAR, ...(probes as Partial<Probes>) });
+    expect(outcomeOf(d)).toBe(expected);
+  });
+
+  it("answers the version line with the probed version, label and build", () => {
+    expect(
+      decide("ay", ["-y", "claude", "--version"], {
+        ...ALL_CLEAR,
+        version: "1.2.3",
+        installLabel: "pnpm dlx",
+        build: "debug",
+      }),
+    ).toEqual({ outcome: "answer", stdout: "agent-yes v1.2.3 (pnpm dlx) rust (debug)\n" });
+  });
+});
+
 describe("front door: the tables", () => {
   it("T3 equals SUPPORTED_CLIS of rs/src/supported_clis.rs", () => {
     const rs = rsList(
@@ -242,6 +426,27 @@ describe("front door: the probes fixture", () => {
           config: v.config === "absent" ? undefined : v.config,
         }),
       ).toBe(v.expected);
+  });
+
+  it("config: T9 is every key ts/configShared.ts compiles, and each has a vector", () => {
+    const broken = (v: unknown): unknown =>
+      typeof v === "string"
+        ? "("
+        : Array.isArray(v)
+          ? ["("]
+          : Object.fromEntries(Object.entries(v as object).map(([k, x]) => [k, broken(x)]));
+    for (const key of TABLES.patternKeys) {
+      // A pattern the launcher compiles with new RegExp: a broken one throws.
+      expect(
+        () => normalizeCliConfig({ [key]: broken(patternValue(key)) } as never),
+        key,
+      ).toThrow();
+      const v = committed.config.find((c: { name: string }) => c.name === `pattern key ${key}`);
+      expect(v?.expected.verdict, key).toBe("patterns");
+    }
+    // Keys outside T9 are not compiled.
+    for (const key of ["defaultArgs", "exitCommands", "install", "binary"])
+      expect(() => normalizeCliConfig({ [key]: ["("] } as never), key).not.toThrow();
   });
 
   it("compareVersions: the port agrees with the launcher's function", () => {

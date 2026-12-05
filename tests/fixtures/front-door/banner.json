@@ -3,27 +3,52 @@
   "cells": [
     {
       "platform": "linux-x64",
-      "mode": "pipes",
+      "mode": "fifo",
+      "stdout": "fifo",
       "machine": "local linux-x64, 8 CPUs, shared and loaded",
       "bun": "1.4.0",
       "runs": 200,
       "retried": 0,
       "withBanner": 200,
-      "sample": "2026-12-05 18:24:29 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.2 (bun)"
+      "sample": "2026-12-05 19:14:06 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.2 (bun)"
     },
     {
       "platform": "linux-x64",
-      "mode": "pipes",
+      "mode": "fifo",
+      "stdout": "fifo",
       "machine": "local linux-x64, taskset to 1 CPU",
       "bun": "1.4.0",
       "runs": 200,
       "retried": 0,
       "withBanner": 200,
-      "sample": "2026-12-05 18:37:33 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.2 (bun)"
+      "sample": "2026-12-05 19:17:15 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.2 (bun)"
+    },
+    {
+      "platform": "linux-x64",
+      "mode": "socket",
+      "stdout": "socket",
+      "machine": "local linux-x64, 8 CPUs, shared and loaded",
+      "bun": "1.4.0",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-05 19:20:47 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.2 (bun)"
+    },
+    {
+      "platform": "linux-x64",
+      "mode": "socket",
+      "stdout": "socket",
+      "machine": "local linux-x64, taskset to 1 CPU",
+      "bun": "1.4.0",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-05 19:24:01 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.2 (bun)"
     },
     {
       "platform": "linux-x64",
       "mode": "terminal",
+      "stdout": "terminal",
       "machine": "local linux-x64, 8 CPUs, shared and loaded",
       "bun": "1.4.0",
       "runs": 200,
@@ -34,6 +59,7 @@
     {
       "platform": "linux-x64",
       "mode": "terminal",
+      "stdout": "terminal",
       "machine": "local linux-x64, taskset to 1 CPU",
       "bun": "1.4.0",
       "runs": 200,

@@ -1,4 +1,4 @@
-{"format":2,"generator":"ts/frontDoor/corpus.ts","seed":20261205,"cases":6749,"allClear":{"platform":"linux","killSwitch":false,"homeKnown":true,"pkg":"ok","version":"9.9.9","build":"release","cwdGone":false,"bunStart":null,"envUtf8":true,"envFiles":"none","installLabel":"bun","noExec":false,"verboseEnv":false,"debugEnv":false,"trayEnv":false,"dyldEnv":false,"nested":false,"attachEnv":false,"stdoutTty":true,"spawnGate":"off","updatedEnv":false,"update":"noop","homeDir":true,"migrated":true,"config":null,"configStreamClis":[],"exeDirConfig":false,"cwdOccupied":false,"stdoutKind":"terminal","colourEnv":false},"tables":{"clis":["claude","glm","pi","agy","codex","codex-ds","codex-ds-direct","qwen","grok","copilot","cursor","auggie","amp","opencode","dsh-legacy","dsh","dsh-tui","bash","cmd","powershell"],"knownFlagNames":["robust","r","attach","foreground","prompt","p","timeout","t","idletimeout","exitonidle","e","idle","i","idleaction","ia","continue","c","stdpush","ipc","fifo","yes","y","version","v","stream","detach","logfile","verbose","useskills","swarmhint","queue","install","appendprompt","auto","tray","rust","swarm","experimentalswarm","swarmtopic","swarmlisten","swarmbootstrap","cli","help"],"pre":[{"id":"timeout","token":"--timeout","value":"separate"},{"id":"timeout","token":"--timeout=","value":"joined"},{"id":"timeout","token":"-t","value":"separate"},{"id":"timeout","token":"--idle-timeout","value":"separate"},{"id":"timeout","token":"--idle-timeout=","value":"joined"},{"id":"idle-action","token":"--idle-action","value":"separate"},{"id":"idle-action","token":"--idle-action=","value":"joined"},{"id":"robust","token":"--robust","value":"separate"},{"id":"robust","token":"--robust=","value":"joined"},{"id":"robust","token":"-r","value":"separate"},{"id":"continue","token":"--continue","value":"none"},{"id":"continue","token":"-c","value":"none"},{"id":"auto","token":"--auto","value":"separate"},{"id":"auto","token":"--auto=","value":"joined"},{"id":"install","token":"--install","value":"none"},{"id":"queue","token":"--queue","value":"none"},{"id":"use-skills","token":"--use-skills","value":"none"},{"id":"yes","token":"--yes","value":"none"},{"id":"yes","token":"-y","value":"none"},{"id":"prompt","token":"--prompt","value":"separate"},{"id":"prompt","token":"--prompt=","value":"joined"},{"id":"prompt","token":"-p","value":"separate"}],"anywhere":["--version","-v","--rust","--rust=","--swarm","--swarm=","--cli","--cli=","--output-format","--output-format="],"envFileModes":["development","production","test"],"bunEnvPrefixes":["BUN_","NODE_","MIMALLOC_","ICU_"],"patternKeys":["ready","fatal","working","enter","enterExclude","typingRespond","restartWithoutContinueArg","updateAvailable","autoRetry","needsInput","resumeCommand"]}}
+{"format":2,"generator":"ts/frontDoor/corpus.ts","seed":20261205,"cases":6790,"allClear":{"platform":"linux","killSwitch":false,"homeKnown":true,"pkg":"ok","version":"9.9.9","build":"release","cwdGone":false,"bunStart":null,"envUtf8":true,"envFiles":"none","installLabel":"bun","noExec":false,"verboseEnv":false,"debugEnv":false,"trayEnv":false,"dyldEnv":false,"nested":false,"attachEnv":false,"stdoutTty":true,"spawnGate":"off","updatedEnv":false,"update":"noop","homeDir":true,"migrated":true,"config":null,"configStreamClis":[],"exeDirConfig":false,"cwdOccupied":false,"stdoutKind":"terminal","colourEnv":false},"tables":{"clis":["claude","glm","pi","agy","codex","codex-ds","codex-ds-direct","qwen","grok","copilot","cursor","auggie","amp","opencode","dsh-legacy","dsh","dsh-tui","bash","cmd","powershell"],"knownFlagNames":["robust","r","attach","foreground","prompt","p","timeout","t","idletimeout","exitonidle","e","idle","i","idleaction","ia","continue","c","stdpush","ipc","fifo","yes","y","version","v","stream","detach","logfile","verbose","useskills","swarmhint","queue","install","appendprompt","auto","tray","rust","swarm","experimentalswarm","swarmtopic","swarmlisten","swarmbootstrap","cli","help"],"pre":[{"id":"timeout","token":"--timeout","value":"separate"},{"id":"timeout","token":"--timeout=","value":"joined"},{"id":"timeout","token":"-t","value":"separate"},{"id":"timeout","token":"--idle-timeout","value":"separate"},{"id":"timeout","token":"--idle-timeout=","value":"joined"},{"id":"idle-action","token":"--idle-action","value":"separate"},{"id":"idle-action","token":"--idle-action=","value":"joined"},{"id":"robust","token":"--robust","value":"separate"},{"id":"robust","token":"--robust=","value":"joined"},{"id":"robust","token":"-r","value":"separate"},{"id":"continue","token":"--continue","value":"none"},{"id":"continue","token":"-c","value":"none"},{"id":"auto","token":"--auto","value":"separate"},{"id":"auto","token":"--auto=","value":"joined"},{"id":"install","token":"--install","value":"none"},{"id":"queue","token":"--queue","value":"none"},{"id":"use-skills","token":"--use-skills","value":"none"},{"id":"yes","token":"--yes","value":"none"},{"id":"yes","token":"-y","value":"none"},{"id":"prompt","token":"--prompt","value":"separate"},{"id":"prompt","token":"--prompt=","value":"joined"},{"id":"prompt","token":"-p","value":"separate"}],"anywhere":["--version","-v","--rust","--rust=","--swarm","--swarm=","--cli","--cli=","--output-format","--output-format="],"envFileModes":["development","production","test"],"bunEnvPrefixes":["BUN_","NODE_","MIMALLOC_","ICU_"],"patternKeys":["ready","fatal","working","enter","enterExclude","typingRespond","restartWithoutContinueArg","updateAvailable","autoRetry","needsInput","resumeCommand"]}}
 {"id":"A-030b195dc9","command":"ay","args":["--timeout","5s","claude"],"probes":{},"outcome":"native","runnerArgs":["--cli=claude","--timeout","5s"]}
 {"id":"A-76fa019db5","command":"ay","args":["--timeout","5s","glm"],"probes":{},"outcome":"native","runnerArgs":["--cli=glm","--timeout","5s"]}
 {"id":"A-de7af08bbc","command":"ay","args":["--timeout","5s","pi"],"probes":{},"outcome":"native","runnerArgs":["--cli=pi","--timeout","5s"]}
@@ -2715,6 +2715,7 @@
 {"id":"E-7f22764a52","command":"ay","args":["claude","--","p"],"probes":{},"outcome":"native","runnerArgs":["--cli=claude","--","p"]}
 {"id":"E-b9dc6d778c","command":"ay","args":["claude","--model","x","--","p"],"probes":{},"outcome":"native","runnerArgs":["--cli=claude","--model","x","--","p"]}
 {"id":"E-9ddefcaabc","command":"ay","args":["-y","codex","--","p"],"probes":{},"outcome":"native","runnerArgs":["--cli=codex","-y","--","p"]}
+{"id":"E-6759ff1be3","command":"ay","args":["--help"],"probes":{},"outcome":"handback","reason":"help"}
 {"id":"F-af344a1b73","command":"ay","args":["--stream","codex","false"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-f4882c37a2","command":"ay","args":["--no-rust","true","kill"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-26c1ac66a2","command":"ay","args":["CLAUDE","send","qwen","---"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
@@ -5715,7 +5716,7 @@
 {"id":"F-9bbfd53baf","command":"ay","args":["hello world","false","--","--idle-timeout"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-daebd463e5","command":"ay","args":["claude-yes","--dangerously-skip-permissions","--stream","日本語"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"F-0bcd19e37d","command":"ay","args":["--idle-timeout","--use-skills"],"probes":{},"outcome":"handback","reason":"grammar-pre"}
-{"id":"G-20c420bfd1","command":"ay","args":["claude"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=claude"]}
+{"id":"G-20c420bfd1","command":"ay","args":["claude"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-2d47ab1853","command":"ay","args":["claude"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-0a055bb8df","command":"ay","args":["claude"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-fc9f010fcb","command":"ay","args":["claude"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -5773,7 +5774,7 @@
 {"id":"G-0c8db26fb5","command":"ay","args":["claude"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=claude"]}
 {"id":"G-6c09dbf78e","command":"ay","args":["claude"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-8dc35e76f0","command":"ay","args":["claude"],"probes":{"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
-{"id":"G-4c3c3367a0","command":"ay","args":["claude","--","fix it"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=claude","--","fix it"]}
+{"id":"G-4c3c3367a0","command":"ay","args":["claude","--","fix it"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-14b3706287","command":"ay","args":["claude","--","fix it"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-9437e21da0","command":"ay","args":["claude","--","fix it"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-c09e90e909","command":"ay","args":["claude","--","fix it"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -5831,7 +5832,7 @@
 {"id":"G-6aa8176fb1","command":"ay","args":["claude","--","fix it"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=claude","--","fix it"]}
 {"id":"G-64f8060548","command":"ay","args":["claude","--","fix it"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-8be9a3e02c","command":"ay","args":["claude","--","fix it"],"probes":{"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
-{"id":"G-6af1a1ca92","command":"ay","args":["-y","claude"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=claude","-y"]}
+{"id":"G-6af1a1ca92","command":"ay","args":["-y","claude"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-0db72d0947","command":"ay","args":["-y","claude"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-ce8bee0315","command":"ay","args":["-y","claude"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-d98188ba63","command":"ay","args":["-y","claude"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -5889,7 +5890,7 @@
 {"id":"G-4f53ea799d","command":"ay","args":["-y","claude"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=claude","-y"]}
 {"id":"G-5773ff8937","command":"ay","args":["-y","claude"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-3f8a6a5b1c","command":"ay","args":["-y","claude"],"probes":{"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
-{"id":"G-4e8742db6a","command":"ay","args":["--timeout","5s","codex"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=codex","--timeout","5s"]}
+{"id":"G-4e8742db6a","command":"ay","args":["--timeout","5s","codex"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-cb2cf11eb4","command":"ay","args":["--timeout","5s","codex"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-c9c73bdc9d","command":"ay","args":["--timeout","5s","codex"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-676acddb7c","command":"ay","args":["--timeout","5s","codex"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -5947,7 +5948,7 @@
 {"id":"G-1043ffcf13","command":"ay","args":["--timeout","5s","codex"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=codex","--timeout","5s"]}
 {"id":"G-b544fd8a01","command":"ay","args":["--timeout","5s","codex"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-dd8270d746","command":"ay","args":["--timeout","5s","codex"],"probes":{"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
-{"id":"G-03629d2450","command":"ay","args":["-c","claude","--model","opus"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=claude","-c","--model","opus"]}
+{"id":"G-03629d2450","command":"ay","args":["-c","claude","--model","opus"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-be1573d79c","command":"ay","args":["-c","claude","--model","opus"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-51b8798f73","command":"ay","args":["-c","claude","--model","opus"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-bb16996911","command":"ay","args":["-c","claude","--model","opus"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -6005,7 +6006,7 @@
 {"id":"G-35fe4e0a56","command":"ay","args":["-c","claude","--model","opus"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=claude","-c","--model","opus"]}
 {"id":"G-9b60b56a63","command":"ay","args":["-c","claude","--model","opus"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-575ab01780","command":"ay","args":["-c","claude","--model","opus"],"probes":{"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
-{"id":"G-24d9f435ac","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=qwen","--auto=no","--","go"]}
+{"id":"G-24d9f435ac","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-0ead3b0e99","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-e2e796338b","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-f4ffe43c9d","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -6063,7 +6064,7 @@
 {"id":"G-97708ec394","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=qwen","--auto=no","--","go"]}
 {"id":"G-a825359577","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-c719985dc6","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
-{"id":"G-c2f3bcade2","command":"ay","args":["-p","hi","bash"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=bash","-p","hi"]}
+{"id":"G-c2f3bcade2","command":"ay","args":["-p","hi","bash"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-415dd27bb1","command":"ay","args":["-p","hi","bash"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-d4b2d2919b","command":"ay","args":["-p","hi","bash"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-22a9a9db72","command":"ay","args":["-p","hi","bash"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -6121,7 +6122,7 @@
 {"id":"G-9d6ffae34a","command":"ay","args":["-p","hi","bash"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=bash","-p","hi"]}
 {"id":"G-883953c78f","command":"ay","args":["-p","hi","bash"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-45af6354e9","command":"ay","args":["-p","hi","bash"],"probes":{"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
-{"id":"G-3febb5a67f","command":"ay","args":["--robust","false","claude","-c"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=claude","--robust","false","-c"]}
+{"id":"G-3febb5a67f","command":"ay","args":["--robust","false","claude","-c"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-f3a1a9d5bf","command":"ay","args":["--robust","false","claude","-c"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-232ac79d97","command":"ay","args":["--robust","false","claude","-c"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-86c829927a","command":"ay","args":["--robust","false","claude","-c"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -6179,7 +6180,7 @@
 {"id":"G-da5fa3971f","command":"ay","args":["--robust","false","claude","-c"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=claude","--robust","false","-c"]}
 {"id":"G-ff43d7192a","command":"ay","args":["--robust","false","claude","-c"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-556b2b1ca3","command":"ay","args":["--robust","false","claude","-c"],"probes":{"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
-{"id":"G-29a22b4014","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=cursor","--use-skills","--queue"]}
+{"id":"G-29a22b4014","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-0f7df24c82","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-cab2c07e1d","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-750a864877","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -6237,7 +6238,7 @@
 {"id":"G-e198ce32d5","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=cursor","--use-skills","--queue"]}
 {"id":"G-b79c23dc9e","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-52bd5bf368","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
-{"id":"G-9c279c6172","command":"ay","args":["--install","glm"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=glm","--install"]}
+{"id":"G-9c279c6172","command":"ay","args":["--install","glm"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-4f4fab0674","command":"ay","args":["--install","glm"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-366d760b50","command":"ay","args":["--install","glm"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-0b23eb5548","command":"ay","args":["--install","glm"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -6295,7 +6296,7 @@
 {"id":"G-2976f7207d","command":"ay","args":["--install","glm"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=glm","--install"]}
 {"id":"G-15d588a6c1","command":"ay","args":["--install","glm"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-8830717237","command":"ay","args":["--install","glm"],"probes":{"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
-{"id":"G-6804dbfc71","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=codex","--idle-action","/exit","--","x"]}
+{"id":"G-6804dbfc71","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-7a1800cb89","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-ff577389f1","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-fe6305d538","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -6353,7 +6354,7 @@
 {"id":"G-19be6204d5","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=codex","--idle-action","/exit","--","x"]}
 {"id":"G-cbbdf49ec8","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-451212c062","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
-{"id":"G-3f110020aa","command":"ay","args":["claude","codex","is","slow"],"probes":{"platform":"darwin"},"outcome":"native","runnerArgs":["--cli=claude","codex","is","slow"]}
+{"id":"G-3f110020aa","command":"ay","args":["claude","codex","is","slow"],"probes":{"platform":"darwin"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-54f0ba60c9","command":"ay","args":["claude","codex","is","slow"],"probes":{"platform":"win32"},"outcome":"handback","reason":"windows"}
 {"id":"G-130deb73e2","command":"ay","args":["claude","codex","is","slow"],"probes":{"killSwitch":true},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-4311927747","command":"ay","args":["claude","codex","is","slow"],"probes":{"homeKnown":false},"outcome":"handback","reason":"home-unknown"}
@@ -6648,6 +6649,46 @@
 {"id":"G-446dad9646","command":"ay","args":["claude"],"probes":{"nested":true,"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-0c8ff4028d","command":"ay","args":["claude"],"probes":{"nested":true,"attachEnv":true},"outcome":"native","runnerArgs":["--cli=claude"]}
 {"id":"G-bc14222ca6","command":"ay","args":["claude"],"probes":{"platform":"win32","envFiles":"present"},"outcome":"handback","reason":"windows"}
+{"id":"G-8626fa54f0","command":"ay","args":["claude"],"probes":{"platform":"darwin","nested":true,"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
+{"id":"G-d58461c988","command":"ay","args":["claude"],"probes":{"platform":"darwin","debugEnv":true,"trayEnv":true},"outcome":"handback","reason":"debug-env"}
+{"id":"G-b1b7866195","command":"ay","args":["claude"],"probes":{"platform":"darwin","trayEnv":true,"dyldEnv":true},"outcome":"handback","reason":"tray-auto"}
+{"id":"G-d6ca9459dc","command":"ay","args":["claude"],"probes":{"platform":"darwin","envFiles":"present","dyldEnv":true},"outcome":"handback","reason":"dyld-env"}
+{"id":"G-a2247d929b","command":"ay","args":["claude"],"probes":{"envFiles":"present","nested":true,"stdoutTty":false},"outcome":"handback","reason":"env-files"}
+{"id":"G-54ed46632a","command":"ay","args":["claude"],"probes":{"nested":true,"stdoutTty":false,"spawnGate":"configured"},"outcome":"handback","reason":"nested-background"}
+{"id":"G-84320fae11","command":"ay","args":["claude"],"probes":{"nested":true,"attachEnv":true,"stdoutTty":false,"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
+{"id":"G-52327d0041","command":"ay","args":["-y","claude"],"probes":{"platform":"darwin","trayEnv":true},"outcome":"handback","reason":"tray-auto"}
+{"id":"G-8b6aae0876","command":"ay","args":["-y","claude"],"probes":{"platform":"darwin","dyldEnv":true},"outcome":"handback","reason":"dyld-env"}
+{"id":"G-d99cc33c28","command":"ay","args":["-y","claude"],"probes":{"nested":true,"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
+{"id":"G-e61e39dcbc","command":"ay","args":["-y","claude"],"probes":{"nested":true,"attachEnv":true},"outcome":"native","runnerArgs":["--cli=claude","-y"]}
+{"id":"G-e3a11f2fb1","command":"ay","args":["-y","claude"],"probes":{"platform":"darwin","nested":true,"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
+{"id":"G-129cde5241","command":"ay","args":["-y","claude"],"probes":{"platform":"darwin","debugEnv":true,"trayEnv":true},"outcome":"handback","reason":"debug-env"}
+{"id":"G-729c086172","command":"ay","args":["-y","claude"],"probes":{"platform":"darwin","trayEnv":true,"dyldEnv":true},"outcome":"handback","reason":"tray-auto"}
+{"id":"G-7339e82271","command":"ay","args":["-y","claude"],"probes":{"platform":"darwin","envFiles":"present","dyldEnv":true},"outcome":"handback","reason":"dyld-env"}
+{"id":"G-5a32af3aed","command":"ay","args":["-y","claude"],"probes":{"envFiles":"present","nested":true,"stdoutTty":false},"outcome":"handback","reason":"env-files"}
+{"id":"G-419d0c250a","command":"ay","args":["-y","claude"],"probes":{"nested":true,"stdoutTty":false,"spawnGate":"configured"},"outcome":"handback","reason":"nested-background"}
+{"id":"G-ba6f260fff","command":"ay","args":["-y","claude"],"probes":{"nested":true,"attachEnv":true,"stdoutTty":false,"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
+{"id":"G-cc04fcf45f","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"platform":"darwin","trayEnv":true},"outcome":"handback","reason":"tray-auto"}
+{"id":"G-6d09345746","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"platform":"darwin","dyldEnv":true},"outcome":"handback","reason":"dyld-env"}
+{"id":"G-6163032c85","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"nested":true,"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
+{"id":"G-f7b4efb876","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"nested":true,"attachEnv":true},"outcome":"native","runnerArgs":["--cli=qwen","--auto=no","--","go"]}
+{"id":"G-faa0a05b2c","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"platform":"darwin","nested":true,"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
+{"id":"G-a726ff10b2","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"platform":"darwin","debugEnv":true,"trayEnv":true},"outcome":"handback","reason":"debug-env"}
+{"id":"G-319d7e8992","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"platform":"darwin","trayEnv":true,"dyldEnv":true},"outcome":"handback","reason":"tray-auto"}
+{"id":"G-4ca1b0af14","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"platform":"darwin","envFiles":"present","dyldEnv":true},"outcome":"handback","reason":"dyld-env"}
+{"id":"G-c0c78530e8","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"envFiles":"present","nested":true,"stdoutTty":false},"outcome":"handback","reason":"env-files"}
+{"id":"G-252ba4413a","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"nested":true,"stdoutTty":false,"spawnGate":"configured"},"outcome":"handback","reason":"nested-background"}
+{"id":"G-c126da7bb5","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"nested":true,"attachEnv":true,"stdoutTty":false,"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
+{"id":"G-ab0a320373","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"platform":"darwin","trayEnv":true},"outcome":"handback","reason":"tray-auto"}
+{"id":"G-86083ade2e","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"platform":"darwin","dyldEnv":true},"outcome":"handback","reason":"dyld-env"}
+{"id":"G-15d1a6bde7","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"nested":true,"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
+{"id":"G-e679a2af8f","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"nested":true,"attachEnv":true},"outcome":"native","runnerArgs":["--cli=codex","--idle-action","/exit","--","x"]}
+{"id":"G-7a235716cc","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"platform":"darwin","nested":true,"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
+{"id":"G-2e20edf701","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"platform":"darwin","debugEnv":true,"trayEnv":true},"outcome":"handback","reason":"debug-env"}
+{"id":"G-197f9b3dc6","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"platform":"darwin","trayEnv":true,"dyldEnv":true},"outcome":"handback","reason":"tray-auto"}
+{"id":"G-dbe07d28de","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"platform":"darwin","envFiles":"present","dyldEnv":true},"outcome":"handback","reason":"dyld-env"}
+{"id":"G-e16260d7cb","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"envFiles":"present","nested":true,"stdoutTty":false},"outcome":"handback","reason":"env-files"}
+{"id":"G-0a783fa02d","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"nested":true,"stdoutTty":false,"spawnGate":"configured"},"outcome":"handback","reason":"nested-background"}
+{"id":"G-f234cc91ea","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"nested":true,"attachEnv":true,"stdoutTty":false,"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-b645515213","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"envUtf8":false,"configStreamClis":["claude"]},"outcome":"handback","reason":"env-not-utf8"}
 {"id":"G-7b9424dc41","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"update":"check-due","migrated":false},"outcome":"handback","reason":"update-check-due"}
 {"id":"G-7cb719ffbd","command":"ay","args":["-p","hi","bash"],"probes":{"version":"1.320.2","config":"patterns"},"outcome":"handback","reason":"config-patterns"}
@@ -6682,7 +6723,7 @@
 {"id":"G-19f4c7b8a3","command":"ay","args":["--version"],"probes":{"envFiles":"present","config":"shape"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-dfb84bb166","command":"ay","args":["-y","claude","--version"],"probes":{"updatedEnv":true,"colourEnv":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-dcb7e03d9f","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"envFiles":"present","dyldEnv":true},"outcome":"handback","reason":"env-files"}
-{"id":"G-2acbe0ae73","command":"ay","args":["claude"],"probes":{"platform":"darwin","stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=claude"]}
+{"id":"G-2acbe0ae73","command":"ay","args":["claude"],"probes":{"platform":"darwin","stdoutKind":"fifo"},"outcome":"handback","reason":"banner-stdout"}
 {"id":"G-5b499642cb","command":"ay","args":["--robust","false","claude","-c"],"probes":{"noExec":true,"spawnGate":"configured"},"outcome":"handback","reason":"no-exec"}
 {"id":"G-1aa6904bfd","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"noExec":true,"update":"check-due"},"outcome":"handback","reason":"no-exec"}
 {"id":"G-5fb89f012f","command":"ay","args":["--timeout","5s","codex"],"probes":{"pkg":"git","cwdOccupied":true},"outcome":"handback","reason":"package-git"}

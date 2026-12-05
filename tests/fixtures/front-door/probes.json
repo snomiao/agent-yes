@@ -2976,6 +2976,171 @@
     "verdict": null,
     "streamClis": []
    }
+  },
+  {
+   "name": "pattern key ready",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"ready\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key fatal",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"fatal\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key working",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"working\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key enter",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"enter\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key enterExclude",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"enterExclude\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key typingRespond",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"typingRespond\":{\"y\":[\"x\"]}}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key restartWithoutContinueArg",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"restartWithoutContinueArg\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key updateAvailable",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"updateAvailable\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key autoRetry",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"autoRetry\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key needsInput",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"needsInput\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
+   "name": "pattern key resumeCommand",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"resumeCommand\":\"x\"}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
   }
  ],
  "jsoncLite": [

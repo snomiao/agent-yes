@@ -267,6 +267,8 @@ const KNOWN_SHAPES: string[][] = [
   ["claude", "--", "p"],
   ["claude", "--model", "x", "--", "p"],
   ["-y", "codex", "--", "p"],
+  // H1 alone in its long spelling (`-h` alone is a case of group F).
+  ["--help"],
 ];
 
 function groupE(): Case[] {
@@ -352,7 +354,7 @@ function groupF(taken: Set<string>): Case[] {
 }
 
 /** Every probe's other values, one at a time (group G). */
-const PROBE_VALUES: { [K in keyof Probes]: Probes[K][] } = {
+export const PROBE_VALUES: { [K in keyof Probes]: Probes[K][] } = {
   platform: ["darwin", "win32"],
   killSwitch: [true],
   homeKnown: [false],
@@ -422,6 +424,19 @@ function groupG(): Case[] {
     { platform: "win32", envFiles: "present" },
   ];
   for (const probes of fixed) out.push({ group: "G", args: ["claude"], probes });
+  // S4, S4a and S6 on more lines, and beside the rules next to them, so that their order is pinned.
+  const neighbours: Delta[] = [
+    ...fixed.slice(0, 4),
+    { platform: "darwin", stdoutTty: false, nested: true },
+    { debugEnv: true, platform: "darwin", trayEnv: true },
+    { platform: "darwin", trayEnv: true, dyldEnv: true },
+    { platform: "darwin", dyldEnv: true, envFiles: "present" },
+    { envFiles: "present", nested: true, stdoutTty: false },
+    { nested: true, stdoutTty: false, spawnGate: "configured" },
+    { nested: true, stdoutTty: false, attachEnv: true, spawnGate: "configured" },
+  ];
+  for (const args of [ELIGIBLE[0]!, ELIGIBLE[2]!, ELIGIBLE[5]!, ELIGIBLE[10]!])
+    for (const probes of neighbours) out.push({ group: "G", args, probes });
   const pairs = stream("G:pairs");
   for (let n = 0; n < 100; n++) {
     const args = pairs.pick([...ELIGIBLE, ...VERSION_LINES]);
@@ -1034,8 +1049,26 @@ const CONFIGS: { name: string; legacyTs?: boolean; files: ConfigFile[] }[] = [
   },
 ];
 
+/** The JSON value of a pattern key of T9, in the shape ts/configShared.ts compiles. */
+export function patternValue(key: string): unknown {
+  return key === "typingRespond" ? { y: ["x"] } : key === "resumeCommand" ? "x" : ["x"];
+}
+
+/** One vector per pattern key of T9, so that a key missing from a port's table fails a vector. */
+const PATTERN_CONFIGS = () =>
+  TABLES.patternKeys.map((key) => ({
+    name: `pattern key ${key}`,
+    files: [
+      {
+        place: "cwd" as const,
+        name: ".agent-yes.config.json" as const,
+        text: `{${SCHEMA},"clis":{"codex":${JSON.stringify({ [key]: patternValue(key) })}}}`,
+      },
+    ],
+  }));
+
 function configVectors() {
-  return CONFIGS.map((c) => ({
+  return [...CONFIGS, ...PATTERN_CONFIGS()].map((c: (typeof CONFIGS)[number]) => ({
     ...c,
     legacyTs: Boolean(c.legacyTs),
     expected: configState({ legacyTs: Boolean(c.legacyTs), files: c.files }),

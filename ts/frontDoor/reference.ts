@@ -71,15 +71,37 @@ export interface Probes {
   exeDirConfig: boolean; // false
   cwdOccupied: boolean; // false
   /**
-   * What kind of file stdout is (fstat): the banner rules. "terminal"
-   * tests/fixtures/front-door/banner.json measured the JavaScript's banner line
-   * on every run with a terminal and with pipes, so a native start prints it;
-   * any other kind was not measured.
+   * What kind of file stdout is (fstat): the banner rule SB1. A native start
+   * is made only where tests/fixtures/front-door/banner.json has a cell for
+   * this system and this kind (BANNER_MEASURED); every other kind, a file or
+   * /dev/null included, was not measured.
    */
   stdoutKind: "terminal" | "fifo" | "socket" | "other"; // "terminal"
   /** FORCE_COLOR or NO_COLOR set, or TERM unset or "dumb": winston colours the level by rules not measured. */
   colourEnv: boolean; // false
 }
+
+/**
+ * The kinds of stdout that tests/fixtures/front-door/banner.json measured,
+ * per system ("linux", "darwin"; any architecture): a cell's `platform` is
+ * `<system>-<arch>` and its `stdout` the kind its runs found. Cells without
+ * `stdout` (written before the kind was recorded) count for nothing. Rule SB1
+ * hands back every kind not named here.
+ */
+export const BANNER_MEASURED: Readonly<Record<string, readonly string[]>> = (() => {
+  const file = JSON.parse(
+    readFileSync(path.join(REPO_ROOT, "tests", "fixtures", "front-door", "banner.json"), "utf8"),
+  ) as { cells: { platform: string; stdout?: string }[] };
+  const out: Record<string, string[]> = {};
+  for (const cell of file.cells) {
+    if (cell.stdout === undefined) continue;
+    const system = cell.platform.split("-")[0]!;
+    const kinds = (out[system] ??= []);
+    if (!kinds.includes(cell.stdout)) kinds.push(cell.stdout);
+  }
+  for (const kinds of Object.values(out)) kinds.sort();
+  return out;
+})();
 
 export const ALL_CLEAR: Probes = Object.freeze({
   platform: "linux",
@@ -411,8 +433,9 @@ export function decide(command: "ay", args: string[], probes: Probes): Decision 
   if (probes.configStreamClis.includes(cli)) return back("config-stream-args");
   if (probes.exeDirConfig) return back("exe-dir-config");
   if (probes.cwdOccupied) return back("cwd-occupied");
-  // The banner (banner.json: every Linux cell "always", so a native start writes the line).
-  if (probes.stdoutKind === "other") return back("banner-stdout");
+  // The banner: only where banner.json measured this kind of stdout on this system.
+  if (!(BANNER_MEASURED[probes.platform] ?? []).includes(probes.stdoutKind))
+    return back("banner-stdout");
   if (probes.colourEnv) return back("banner-colour");
 
   // N1
