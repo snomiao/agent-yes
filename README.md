@@ -93,11 +93,14 @@ Learn more: https://www.anthropic.com/claude-code
 
 ### Grok
 
+xAI's official Grok CLI (Grok Build).
+
 ```bash
-npm install -g @vibe-kit/grok-cli
+npm install -g @xai-official/grok
+grok login   # one-time sign-in (device code)
 ```
 
-Learn more: https://github.com/vibe-kit/grok-cli
+Learn more: https://www.npmjs.com/package/@xai-official/grok
 
 ### Auggie
 
@@ -580,7 +583,7 @@ For deploying to cloud platforms like Google Cloud Run, AWS, Azure, see [Cloud D
 | Codex            | `codex`      | OpenAI's Codex CLI                 | `npm install -g @openai/codex-cli@latest`           |
 | Copilot          | `copilot`    | GitHub Copilot CLI                 | `npm install -g @github/copilot@latest`             |
 | Cursor           | `cursor`     | Cursor agent CLI                   | See https://cursor.com/ja/docs/cli/installation     |
-| Grok             | `grok`       | Vibe Kit's Grok CLI                | `npm install -g @vibe-kit/grok-cli@latest`          |
+| Grok             | `grok`       | xAI's Grok CLI                     | `npm install -g @xai-official/grok@latest`          |
 | Qwen             | `qwen`       | Alibaba's Qwen Code CLI            | `npm install -g @qwen-code/qwen-code@latest`        |
 | Auggie           | `auggie`     | Augment Code's Auggie CLI          | `npm install -g @augmentcode-inc/auggie-cli@latest` |
 | DeepSeek Harness | `dsh-legacy` | DeepSeek Harness (interactive TUI) | `npm install -g @deepseek-ai/dsh@latest`            |
