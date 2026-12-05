@@ -15,6 +15,7 @@
  * BEFORE spawning children (or across a fan-out gap) always has a live daemon.
  */
 
+import { ayScriptOnPath } from "./ayScript.ts";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
@@ -741,7 +742,7 @@ export async function ensureDaemon(): Promise<number | null> {
   // self-contained ay.exe. Fall back to THIS process's own script path
   // (process.argv[1]) — which is always present — rather than a bare `ay` that a
   // minimal PATH / absolute-path launch wouldn't resolve.
-  const ayBin = Bun.which("ay") ?? process.argv[1];
+  const ayBin = ayScriptOnPath(process.argv[1]);
   if (!ayBin) return null;
   const launcher = process.platform === "win32" ? [ayBin] : [process.execPath, ayBin];
   const [cmd, ...pre] = launcher;

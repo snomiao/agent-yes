@@ -163,8 +163,11 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
 }
 
 /// Re-exec the JS launcher with `forward_args`, inheriting stdio and propagating
-/// the exit code. Target is `ay` by default (never this Rust binary — cargo
-/// installs only `agent-yes` — so delegation can't recurse); `AGENT_YES_JS_CLI`
+/// the exit code. Target is `ay` by default. In an npm install `ay` may be this
+/// same binary (a hard link into the package, or a Windows copy in the cache;
+/// see front_door.rs), but run as that command it hands everything it has not
+/// ported to the JavaScript before reaching this code, so delegation can't
+/// recurse; `AGENT_YES_JS_CLI`
 /// overrides with a path or command name for non-standard installs.
 fn delegate_to_js(forward_args: &[String]) -> i32 {
     let launcher = env::var("AGENT_YES_JS_CLI")

@@ -212,6 +212,9 @@ jobs:
           cargo test --release --target ${{ matrix.target }} --test spawn_hidden_detach
           cargo test --release --target ${{ matrix.target }} --bin ay-spawn-hidden
           cargo test --release --target ${{ matrix.target }} --bin ayrs spawn_detached
+          # The native `ay` on Windows: the cache copy finds its package, waits
+          # for the TypeScript it hands back to, and leaves Ctrl+C to it.
+          cargo test --release --target ${{ matrix.target }} --bin agent-yes front_door
 
       # The serve token loader (rs/src/serve/token.rs) publishes the token with
       # a hard link, falls back to an exclusive create, and must agree with the
@@ -411,9 +414,16 @@ jobs:
   # packages, which the otherwise unchanged JavaScript package pulls in as
   # optional dependencies. It then installs that release from a throwaway local
   # registry on every platform listed in package.json `rustify.platforms`, with
-  # bun and with npm, and runs it. The commands stay JavaScript; the launcher
-  # finds the binaries in the platform package (ts/rustBinary.ts
-  # getPlatformPackageBinDir) instead of downloading them on first run.
+  # bun and with npm, and runs it. (Only rustify's packer and install test are
+  # used; the commands' launcher is agent-yes's own, ts/nativeLauncher.cjs.)
+  #
+  # The first `ay --version` runs through that launcher, which rewires `ay` and
+  # `ayrs` to the platform package's binaries: a hard link on Linux and macOS,
+  # bun's .bunx / npm's .cmd pointed at a copy in the cache on Windows.
+  # AGENT_YES_NATIVE_TRACE makes the native `ay` say on stderr whether it
+  # answered or handed back (rs/src/front_door.rs), so the lines below prove,
+  # per platform and installer, that `ay` is the binary, that it hands the rest
+  # back to the TypeScript, and that `agent-yes` is still the TypeScript.
   #
   # `ay serve join-secret` runs ayrs and nothing else: there is no TypeScript
   # fallback for it. Because the version stamped above has no GitHub release,
@@ -431,6 +441,12 @@ jobs:
       bins: agent-yes ayrs ay-spawn-hidden
       version: ${{ needs.build.outputs.npm-version }}
       js-build: bun install --frozen-lockfile && bun run build
-      smoke: agent-yes --version
+      smoke: ay --version
+      smoke-env: |
+        AGENT_YES_NATIVE_TRACE=1
       smoke-extra: |
+        ay --version => agent-yes-native: answered
+        ay --help => agent-yes-native: handing back
+        agent-yes --version => agent-yes v !> agent-yes-native:
+        ayrs --version => ayrs
         ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.

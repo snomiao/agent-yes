@@ -66,6 +66,9 @@ export default defineConfig({
         "**/*.bun.spec.ts",
         "ts/index.ts",
         "ts/cli.ts",
+        // The `ayrs` command's entry: finds the binary and runs it (the lookup
+        // is rustBinary.ts; the end to end run is in nativeLauncher.spec.ts).
+        "ts/ayrs.ts",
         "ts/postbuild.ts",
         "ts/pty.ts",
         "ts/pty-fix.ts",

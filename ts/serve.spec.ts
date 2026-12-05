@@ -357,6 +357,19 @@ describe("serveLauncher", () => {
     ]);
   });
 
+  it("runs the JavaScript of a command in dist/bin, which may be the native binary", () => {
+    const pkg = "/home/alice/.bun/install/global/node_modules/agent-yes";
+    expect(
+      serveLauncher({
+        which: "/home/alice/.bun/bin/ay",
+        script: "/x/cli.js",
+        execPath: "/usr/bin/bun",
+        platform: "linux",
+        realpath: (p) => p.replace("/home/alice/.bun/bin/ay", `${pkg}/dist/bin/ay`),
+      }),
+    ).toEqual(["/usr/bin/bun", path.join(pkg, "dist", "agent-yes.js")]);
+  });
+
   it("falls back to the running script, never to a bare `ay`, when nothing is on PATH", () => {
     expect(
       serveLauncher({

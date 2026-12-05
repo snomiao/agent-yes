@@ -2,7 +2,7 @@
 
 ![Scripted 10-second demo: ay claude automatically confirms a folder-trust prompt, then ay ls lists the running agent.](docs/readme-demo.gif)
 
-*Scripted with synthetic data; no live agent session is recorded.*
+_Scripted with synthetic data; no live agent session is recorded._
 
 A wrapper tool that automates interactions with various AI CLI tools by automatically handling common prompts and responses. Originally designed for Claude CLI, now supports multiple AI coding assistants. Rewritten in Rust for improved performance and reliability.
 
@@ -37,6 +37,18 @@ shortcut that launches claude with no arguments. Manage named roles with `ay fle
 For the local web console, install [Portless](https://portless.sh/) once with `npm install -g portless`, then run `ay serve`. It assigns a free internal port and serves the console at `https://agent-yes.localhost/`. `ay serve --port N` remains available for a fixed-port API listener.
 
 Like `ay <cli>`, `ay serve` runs the Rust daemon (`ayrs serve`) by default for the flags it supports — `--webrtc [webrtc://url]`, `--port N`, `--sighost H`. The bare `ay serve` (Portless), `--share`, and the `install`/`status`/`logs` subcommands still run the TypeScript server; `--no-rust` (or `AGENT_YES_NO_RUST=1`) forces it for everything.
+
+`ay` and `ayrs` are the Rust build; `agent-yes`, `cy` and the `*-yes` commands are the
+TypeScript wrapper around it. Once a release ships the npm platform package for your machine
+(`agent-yes-<platform>`, an optional dependency), the first run of `ay` or `ayrs` rewires
+both commands to start the native binary directly: on Linux and macOS the command becomes
+a hard link to the binary; on Windows the package manager's shim (bun's or npm's) starts a
+copy of it in this version's cache dir (`~/.cache/agent-yes/bin/<version>/`), so a running
+`ay` never locks the installed package. No install script is needed, so this also works
+under `bun i -g`. The native `ay` answers `--version` itself and hands every other command
+to the same TypeScript CLI as before. Without the platform package, or with
+`AGENT_YES_NO_NATIVE_LINK=1`, the commands stay JavaScript.
+`AGENT_YES_NO_NATIVE_FRONT=1` makes the native `ay` hand everything back.
 
 ## Features
 
