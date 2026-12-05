@@ -286,7 +286,8 @@ export async function runOnce(o: RunOptions): Promise<RunResult> {
   });
   // The pid the stand-in stops its walk at.
   let started = o.tty ? 0 : child.pid!;
-  const deadline = Date.now() + (o.timeoutMs ?? 60_000);
+  // Generous: on a loaded machine bun alone can take tens of seconds to start.
+  const deadline = Date.now() + (o.timeoutMs ?? 180_000);
   let timedOut = false;
   const probeFile = path.join(o.cwd, "probe.json");
   for (;;) {

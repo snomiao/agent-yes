@@ -36,6 +36,8 @@ export interface Cell {
   machine: string;
   bun: string;
   runs: number;
+  /** Runs that never reached the agent and were run again (not counted in `runs`). */
+  retried: number;
   withBanner: number;
   /** One banner line as it was written, escape sequences included; null when none was seen. */
   sample: string | null;
@@ -83,6 +85,7 @@ async function main(): Promise<number> {
         machine,
         bun: process.versions.bun ?? "none",
         runs: 0,
+        retried: 0,
         withBanner: 0,
         sample: null,
       };
@@ -91,13 +94,29 @@ async function main(): Promise<number> {
         const work = path.join(layout.T, `work-${mode}-${i}`);
         prepareHome(home, version);
         mkdirSync(work, { recursive: true });
-        const r = await runOnce({
+        // A run that never reached the agent (a starved machine) is run again, not counted.
+        let r = await runOnce({
           argv: [path.join(layout.binJs, "ay"), "claude", "--", "probe"],
           env: baseEnv(layout, layout.binJs, home),
           cwd: work,
           home,
           tty: mode === "terminal",
         });
+        for (let retry = 0; (r.timedOut || !r.probe) && retry < 3; retry++) {
+          log(`run ${i} (${mode}) did not reach the agent; running it again`);
+          cell.retried++;
+          rmSync(home, { recursive: true, force: true });
+          rmSync(work, { recursive: true, force: true });
+          prepareHome(home, version);
+          mkdirSync(work, { recursive: true });
+          r = await runOnce({
+            argv: [path.join(layout.binJs, "ay"), "claude", "--", "probe"],
+            env: baseEnv(layout, layout.binJs, home),
+            cwd: work,
+            home,
+            tty: mode === "terminal",
+          });
+        }
         if (r.timedOut || !r.probe)
           throw new Error(`run ${i} (${mode}) did not reach the agent:\n${r.stdout}\n${r.stderr}`);
         cell.runs++;

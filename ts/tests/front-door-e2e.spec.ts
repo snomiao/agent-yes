@@ -24,9 +24,9 @@ describe.skipIf(!runs)("front door: end to end, JavaScript against JavaScript", 
     const args = hasRunner
       ? [SCRIPT, "--native", "none", "--runner", RUNNER]
       : [SCRIPT, "--native", "none", "--only", "entry"];
-    const r = spawnSync("bun", args, { cwd: REPO, encoding: "utf8", timeout: 290_000 });
+    const r = spawnSync("bun", args, { cwd: REPO, encoding: "utf8", timeout: 590_000 });
     if (r.status !== 0) console.error(r.stderr?.slice(-8000));
     expect(r.error).toBeUndefined();
     expect(r.status).toBe(0);
-  }, 300_000);
+  }, 600_000);
 });

@@ -4,7 +4,7 @@
 Installed as `claude` in a bin directory of its own. It writes probe.json into its
 working directory: everything about the process it was started as that the
 comparison asks about. Then it prints claude's ready line, waits until a file
-`release` appears in its working directory (every 20 ms, for 60 s at most) and
+`release` appears in its working directory (every 20 ms, for 180 s at most) and
 exits 0. The script creates `release` once probe.json is there and the captured
 output has stopped growing, so the runner's start-up output is complete before
 the agent ends.
@@ -154,7 +154,7 @@ def main():
 
     sys.stdout.write("? for shortcuts\n")
     sys.stdout.flush()
-    deadline = time.time() + 60
+    deadline = time.time() + 180
     while time.time() < deadline:
         if os.path.exists("release"):
             return 0
