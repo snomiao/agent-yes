@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, realpath, appendFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { lock } from "proper-lockfile";
-import { readGlobalPids, getGlobalPidIndexPath } from "./globalPidIndex.ts";
+import { getGlobalPidIndexPath } from "./globalPidIndex.ts";
 import { resolveWorkDir } from "./workDir.ts";
 
 const exec = promisify(execFile);
@@ -58,13 +58,70 @@ async function directory(dir: string) {
     throw new Error("managed worktree directories must not be symlinks");
 }
 
+/** Admission needs a complete snapshot, unlike the best-effort status reader. */
+async function worktreeRegistrySnapshot() {
+  const bytes = await readFile(getGlobalPidIndexPath()).catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") return Buffer.alloc(0);
+    throw e;
+  });
+  const invalid = () => new Error("cannot prove worktree idle: registry is incomplete or invalid");
+  let raw: string;
+  try {
+    raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw invalid();
+  }
+  if (raw.trim() && !raw.endsWith("\n")) throw invalid();
+  const merged = new Map<number, Record<string, unknown>>();
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    let doc: Record<string, unknown>;
+    try {
+      doc = JSON.parse(line);
+    } catch {
+      throw invalid();
+    }
+    if (
+      !doc ||
+      typeof doc !== "object" ||
+      Array.isArray(doc) ||
+      !Number.isSafeInteger(doc.pid) ||
+      Number(doc.pid) <= 0 ||
+      Number(doc.pid) > 0x7fffffff
+    )
+      throw invalid();
+    const pid = Number(doc.pid);
+    merged.set(pid, { ...merged.get(pid), ...doc });
+  }
+  return [...merged.values()].map((doc) => {
+    if (
+      typeof doc.cwd !== "string" ||
+      !path.isAbsolute(doc.cwd) ||
+      doc.cwd.includes("\0") ||
+      typeof doc.cli !== "string" ||
+      !doc.cli ||
+      typeof doc.started_at !== "number" ||
+      !Number.isFinite(doc.started_at) ||
+      doc.started_at < 0 ||
+      typeof doc.status !== "string" ||
+      !["active", "idle", "exited"].includes(doc.status) ||
+      (doc.agent_id != null && typeof doc.agent_id !== "string")
+    )
+      throw invalid();
+    return {
+      pid: Number(doc.pid),
+      cwd: doc.cwd,
+      cli: doc.cli,
+      started_at: doc.started_at,
+      status: doc.status,
+      agent_id: doc.agent_id as string | null | undefined,
+    };
+  });
+}
+
 export async function assertWorktreeIdle(dir: string) {
   const wanted = await realpath(dir);
-  // Missing registry means no registrations; other read errors cannot prove idle.
-  await readFile(getGlobalPidIndexPath(), "utf8").catch((e: NodeJS.ErrnoException) => {
-    if (e.code !== "ENOENT") throw e;
-  });
-  const rows = await readGlobalPids();
+  const rows = await worktreeRegistrySnapshot();
   for (const r of rows) {
     if (r.status === "exited") continue;
     let alive = true;

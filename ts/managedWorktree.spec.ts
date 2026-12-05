@@ -7,8 +7,10 @@ import {
   prepareManagedWorktree,
   removeManagedWorktree,
   takeWorktreeOption,
+  assertWorktreeIdle,
 } from "./managedWorktree.ts";
 import { parseCliArgs } from "./parseCliArgs.ts";
+import { readGlobalPids } from "./globalPidIndex.ts";
 let tmp: string, repo: string, oldHome: string | undefined;
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-C", cwd, ...args], {
@@ -104,6 +106,85 @@ test("refuses reuse and removal while a registered agent is live", async () => {
   );
   await expect(prepareManagedWorktree(repo, "admin")).rejects.toThrow("live agent");
   await expect(removeManagedWorktree(repo, "admin")).rejects.toThrow("live agent");
+});
+test("corrupt registry refuses both reuse and removal without changing the worktree", async () => {
+  const target = await prepareManagedWorktree(repo, "admin");
+  const broken = JSON.stringify({ pid: process.pid, cwd: target }).slice(0, -1) + "\n";
+  await writeFile(path.join(process.env.AGENT_YES_HOME!, "pids.jsonl"), broken);
+  // Listing remains intentionally best effort; destructive admission is stricter.
+  expect(await readGlobalPids()).toEqual([]);
+  await expect(prepareManagedWorktree(repo, "admin")).rejects.toThrow("cannot prove worktree idle");
+  await expect(removeManagedWorktree(repo, "admin")).rejects.toThrow("cannot prove worktree idle");
+  expect(await readFile(path.join(target, "file.txt"), "utf8")).toBe("base\n");
+});
+test.each([
+  '{"pid":',
+  "null\n",
+  "[]\n",
+  "{}\n",
+  '{"pid":"1111"}\n',
+  '{"pid":0}\n',
+  '{"pid":-1}\n',
+  '{"pid":1.5}\n',
+  '{"pid":2147483648}\n',
+  '{"pid":1111}\n',
+])("invalid registry snapshot refuses admission: %s", async (raw) => {
+  await writeFile(path.join(process.env.AGENT_YES_HOME!, "pids.jsonl"), raw);
+  await expect(assertWorktreeIdle(repo)).rejects.toThrow("cannot prove worktree idle");
+});
+test("a complete but unterminated registry row is not a committed snapshot", async () => {
+  await writeFile(
+    path.join(process.env.AGENT_YES_HOME!, "pids.jsonl"),
+    JSON.stringify({
+      pid: process.pid,
+      cwd: repo,
+      cli: "claude",
+      started_at: 1,
+      status: "exited",
+    }),
+  );
+  await expect(assertWorktreeIdle(repo)).rejects.toThrow("cannot prove worktree idle");
+});
+test.each([
+  { cwd: "" },
+  { cwd: "relative" },
+  { cwd: path.resolve("/synthetic/bad\0path") },
+  { cli: null },
+  { started_at: "1" },
+  { status: ["exited"] },
+  { status: "unknown" },
+  { agent_id: 1 },
+])("invalid merged record refuses admission: %j", async (patch) => {
+  await writeFile(
+    path.join(process.env.AGENT_YES_HOME!, "pids.jsonl"),
+    JSON.stringify({
+      pid: process.pid,
+      cwd: repo,
+      cli: "claude",
+      started_at: 1,
+      status: "active",
+      ...patch,
+    }) + "\n",
+  );
+  await expect(assertWorktreeIdle(repo)).rejects.toThrow("cannot prove worktree idle");
+});
+test("invalid UTF-8 refuses admission rather than changing a path silently", async () => {
+  await writeFile(path.join(process.env.AGENT_YES_HOME!, "pids.jsonl"), Buffer.from([0xff, 10]));
+  await expect(assertWorktreeIdle(repo)).rejects.toThrow("cannot prove worktree idle");
+});
+test("valid patch rows merge before validating occupancy", async () => {
+  const full = { pid: process.pid, cwd: repo, cli: "claude", started_at: 1, status: "active" };
+  const file = path.join(process.env.AGENT_YES_HOME!, "pids.jsonl");
+  await writeFile(
+    file,
+    JSON.stringify(full) + "\n" + JSON.stringify({ pid: process.pid, status: "idle" }) + "\n",
+  );
+  await expect(assertWorktreeIdle(repo)).rejects.toThrow("live agent");
+  await writeFile(
+    file,
+    JSON.stringify(full) + "\n" + JSON.stringify({ pid: process.pid, status: "exited" }) + "\n",
+  );
+  await expect(assertWorktreeIdle(repo)).resolves.toBeUndefined();
 });
 test("removal refuses dirty, untracked and unmerged work then preserves merged branch", async () => {
   const target = await prepareManagedWorktree(repo, "admin");

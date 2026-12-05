@@ -18,6 +18,10 @@ reset or checked out elsewhere automatically.
 A subsequent launch reuses the directory only if Git still registers it on the
 matching branch. Files and edits are preserved. A live registered agent in that
 worktree (or a child directory) makes launch refuse; it never stops that agent.
+An incomplete or invalid global PID registry makes reuse/removal refuse rather
+than treating an omitted record as proof of idleness. Retry after a pending
+write completes; the command does not discard or repair registry data.
+
 Git operations are serialized, but this is not a universal admission lock for
 other tools that start agents or edit the worktree outside this command.
 
