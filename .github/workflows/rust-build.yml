@@ -565,12 +565,39 @@ jobs:
         && bun tests/front-door/e2e.ts --native "$RUSTIFY_BIN_DIR/agent-yes-native"
         --launcher "$(dirname "$RUSTIFY_PARITY")/../npm/launcher.cjs"
 
+  # The publish path of the packed release, without publishing: the script
+  # the rehearsal, the native beta and the stable channel call
+  # (.github/scripts/publish-packed.sh), on what the job `npm` packed, with
+  # npm's --dry-run. It holds no id-token, so it cannot publish.
+  publish-dry-run:
+    name: publish-dry-run
+    needs: [build, npm]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - name: Publish the packed release (dry run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.npm-version }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash .github/scripts/publish-packed.sh --run "$GITHUB_RUN_ID" --version "$VERSION" --sha "$SHA" --dry-run
+
   # The one required check of this workflow (docs/front-door.md; spec 9.5):
   # it reports on every pull request, green when the native pipeline was not
   # needed or passed.
   native-gate:
     name: native-gate
-    needs: [changes, build, npm]
+    needs: [changes, build, npm, publish-dry-run]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -579,8 +606,8 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           NATIVE: ${{ needs.changes.outputs.native }}
-          RESULTS: ${{ needs.build.result }} ${{ needs.npm.result }}
+          RESULTS: ${{ needs.build.result }} ${{ needs.npm.result }} ${{ needs.publish-dry-run.result }}
         run: |
           [ "$CHANGES" = success ] || exit 1
           [ "$NATIVE" = false ] && exit 0
-          [ "$RESULTS" = "success success" ]
+          [ "$RESULTS" = "success success success" ]
