@@ -977,9 +977,11 @@ function autoRebuildIfOutdated(binaryPath: string, verbose: boolean): boolean {
  * On Apple Silicon an arm64 Mach-O with no (or a broken) signature is SIGKILLed
  * at exec — no stderr, just exit 137 — so a cached download damaged on disk
  * makes every `ay <cli>` die silently right after the version banner. Release
- * binaries are linker-signed (ad-hoc), so `codesign --verify` passing is the
- * cheap "will this even start" check. Off macOS, or when `codesign` itself is
- * unavailable, report valid: never block a run on the probe.
+ * binaries are signed ad hoc (arm64 by the linker, x64 by rcodesign in
+ * rust-build.yml, which checks both with .github/scripts/macho-signed.mjs), so
+ * `codesign --verify` passing is the cheap "will this even start" check. Off
+ * macOS, or when `codesign` itself is unavailable, report valid: never block a
+ * run on the probe.
  */
 export function hasValidMacSignature(binaryPath: string): boolean {
   if (process.platform !== "darwin") return true;
