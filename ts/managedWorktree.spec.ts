@@ -107,16 +107,26 @@ test("refuses reuse and removal while a registered agent is live", async () => {
   await expect(prepareManagedWorktree(repo, "admin")).rejects.toThrow("live agent");
   await expect(removeManagedWorktree(repo, "admin")).rejects.toThrow("live agent");
 });
-test("corrupt registry refuses both reuse and removal without changing the worktree", async () => {
-  const target = await prepareManagedWorktree(repo, "admin");
-  const broken = JSON.stringify({ pid: process.pid, cwd: target }).slice(0, -1) + "\n";
-  await writeFile(path.join(process.env.AGENT_YES_HOME!, "pids.jsonl"), broken);
-  // Listing remains intentionally best effort; destructive admission is stricter.
-  expect(await readGlobalPids()).toEqual([]);
-  await expect(prepareManagedWorktree(repo, "admin")).rejects.toThrow("cannot prove worktree idle");
-  await expect(removeManagedWorktree(repo, "admin")).rejects.toThrow("cannot prove worktree idle");
-  expect(await readFile(path.join(target, "file.txt"), "utf8")).toBe("base\n");
-});
+test.each(["\n", "\r\n"])(
+  "corrupt registry preserves worktree bytes with %j endings",
+  async (ending) => {
+    const target = await prepareManagedWorktree(repo, "admin");
+    const file = path.join(target, "file.txt");
+    await writeFile(file, `base${ending}`);
+    const before = await readFile(file);
+    const broken = JSON.stringify({ pid: process.pid, cwd: target }).slice(0, -1) + "\n";
+    await writeFile(path.join(process.env.AGENT_YES_HOME!, "pids.jsonl"), broken);
+    // Listing remains intentionally best effort; destructive admission is stricter.
+    expect(await readGlobalPids()).toEqual([]);
+    await expect(prepareManagedWorktree(repo, "admin")).rejects.toThrow(
+      "cannot prove worktree idle",
+    );
+    await expect(removeManagedWorktree(repo, "admin")).rejects.toThrow(
+      "cannot prove worktree idle",
+    );
+    expect(await readFile(file)).toEqual(before);
+  },
+);
 test.each([
   '{"pid":',
   "null\n",
