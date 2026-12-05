@@ -10,7 +10,7 @@ import { parseCliArgs } from "./parseCliArgs.ts";
 import { invokedCliName } from "./invokedCli.ts";
 import { logger } from "./logger.ts";
 import { checkAndAutoUpdate, displayVersion, versionString } from "./versionChecker.ts";
-import { agentRuntime, getRustBinary } from "./rustBinary.ts";
+import { agentRuntime, getRustBinary, runnerOrNothing } from "./rustBinary.ts";
 import { buildRustArgs } from "./buildRustArgs.ts";
 import { launchRuntime } from "./launchRuntime.ts";
 
@@ -223,6 +223,8 @@ if (config.useRust) {
       console.error("[rust] Falling back to TypeScript implementation.");
     }
   }
+  // Never the npm command `ay` itself: a file at a command's place is no runner.
+  if (rustBinary) rustBinary = runnerOrNothing(rustBinary, config.verbose);
 
   if (!rustBinary && config.detach) {
     console.error(

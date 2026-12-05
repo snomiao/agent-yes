@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   copyFileSync,
   existsSync,
@@ -29,7 +29,9 @@ import {
   hasValidMacSignature,
   NATIVE_RUNNER,
   platformKey,
+  runnerOrNothing,
 } from "./rustBinary.ts";
+import { isCommandPlace } from "./ayScript.ts";
 import { _setInstalledPackageForTesting } from "./versionChecker.ts";
 
 // Startup GC for the versioned binary download cache (PERFORMANCE-EVENT
@@ -83,6 +85,35 @@ describe("gcOldBinaryDirs", () => {
     const res = gcOldBinaryDirs();
     expect(res.removed).toEqual([]);
     expect(res.freedBytes).toBe(0);
+  });
+
+  // rustify's launcher keeps the native `ay` of an install in this same cache,
+  // in <version>/commands-<hash>/, and a package manager's shim starts it from
+  // there. An older install that is still in use (bun's beside npm's) would
+  // lose its command, and on Windows bun cannot repair a shim whose target is
+  // gone. Those directories are the launcher's to remove.
+  it("leaves the launcher's commands directories, and removes the runner files beside them", () => {
+    const old = seed("1.270.5", 12);
+    const commands = path.join(old, "commands-abc");
+    mkdirSync(commands);
+    writeFileSync(path.join(commands, "ay"), "y".repeat(100));
+    writeFileSync(path.join(commands, "package-root"), "/x/node_modules/agent-yes");
+    mkdirSync(path.join(old, "extracted"));
+    writeFileSync(path.join(old, "extracted", "ayrs"), "zz");
+
+    const res = gcOldBinaryDirs();
+
+    expect(res.removed).toEqual([]); // the version dir stays, for what it still holds
+    expect(res.freedBytes).toBe(14); // the runner file and the extracted one, not the launcher's
+    expect(readdirSync(old)).toEqual(["commands-abc"]);
+    expect(readdirSync(commands).sort()).toEqual(["ay", "package-root"]);
+    expect(readFileSync(path.join(commands, "ay"), "utf8")).toBe("y".repeat(100));
+    expect(gcOldBinaryDirs()).toEqual({ removed: [], freedBytes: 0 });
+
+    // Once the launcher has removed its directory, the empty version dir goes.
+    rmSync(commands, { recursive: true });
+    expect(gcOldBinaryDirs()).toEqual({ removed: ["1.270.5"], freedBytes: 0 });
+    expect(existsSync(old)).toBe(false);
   });
 
   it("does nothing when the cache dir does not exist", () => {
@@ -225,13 +256,18 @@ describe("npm platform package", () => {
   })();
 
   let base: string;
-  // An installed agent-yes's dist/ dir, with the platform package at `layout`.
-  function install(layout: "nested" | "hoisted", version: string, bins: string[]): string {
+  // An installed agent-yes's dist/ dir, with the platform package at `layout`
+  // ("native": nested too, in a tree of its own for the packed native package).
+  function install(
+    layout: "nested" | "hoisted" | "native",
+    version: string,
+    bins: string[],
+  ): string {
     const prefix = path.join(base, layout, "node_modules");
     const main = path.join(prefix, "agent-yes");
     mkdirSync(path.join(main, "dist"), { recursive: true });
     const platformDir =
-      layout === "nested" ? path.join(main, "node_modules", pkgName) : path.join(prefix, pkgName);
+      layout === "hoisted" ? path.join(prefix, pkgName) : path.join(main, "node_modules", pkgName);
     mkdirSync(path.join(platformDir, "bin"), { recursive: true });
     writeFileSync(
       path.join(platformDir, "package.json"),
@@ -311,6 +347,71 @@ describe("npm platform package", () => {
         );
         expect(findRustBinary()).toBe(cached);
       } finally {
+        rmSync(cached, { force: true });
+      }
+    },
+  );
+
+  // The packed native package: the same Rust binary is also the npm command
+  // `ay`, in the package (Linux, macOS) and in a commands directory of the
+  // cache (pnpm, Windows). Started from there it is the command, and hands an
+  // agent start back to the JavaScript, which would start it again.
+  it.skipIf(!supported || devBuildPresent || repoBinDirPresent)(
+    "findRustBinary returns the platform package's runner in the native layout, never the command",
+    () => {
+      const dist = install("native", `1.272.0-${key}`, [NATIVE_RUNNER]);
+      const pkg = path.dirname(dist);
+      writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "agent-yes" }));
+      mkdirSync(path.join(pkg, "rustify"), { recursive: true });
+      writeFileSync(path.join(pkg, "rustify", "package.json"), "{}");
+      const inPackage = path.join(pkg, "rustify", "ay" + ext);
+      writeFileSync(inPackage, "bin");
+      const commands = path.join(getBinDir(), "commands-0123456789ab");
+      mkdirSync(commands, { recursive: true });
+      writeFileSync(path.join(commands, "package-root"), pkg);
+      const inCache = path.join(commands, "ay" + ext);
+      writeFileSync(inCache, "bin");
+      _setPlatformPackageFromForTesting(dist);
+      try {
+        const runner = path.join(pkg, "node_modules", pkgName, "bin", NATIVE_RUNNER + ext);
+        expect(findRustBinary()).toBe(runner);
+        expect(findRustBinary(false, { lookOnly: true })).toBe(runner);
+        expect(runnerOrNothing(runner)).toBe(runner);
+        for (const command of [inPackage, inCache]) {
+          expect(isCommandPlace(command), command).toBe(true);
+          expect(runnerOrNothing(command), command).toBeUndefined();
+        }
+      } finally {
+        rmSync(commands, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!supported || devBuildPresent || repoBinDirPresent)(
+    "findRustBinary passes over a file at a command's place",
+    () => {
+      const dist = path.join(base, "bare", "node_modules", "agent-yes", "dist");
+      mkdirSync(dist, { recursive: true });
+      _setPlatformPackageFromForTesting(dist);
+      const cached = path.join(getBinDir(), getBinaryName());
+      const marker = path.join(path.dirname(cached), "package.json");
+      mkdirSync(path.dirname(cached), { recursive: true });
+      writeFileSync(cached, "bin");
+      writeFileSync(marker, "{}");
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        expect(findRustBinary()).toBeUndefined();
+        expect(findRustBinary(true)).toBeUndefined();
+        expect(log.mock.calls.map((call) => String(call[0]))).toContain(
+          `[rust]   - ${cached}: skipped, it is a command's place`,
+        );
+        // Nothing to start: --version then says what a start would do.
+        expect(agentRuntime()).toBe("rust (release, downloaded on first run)");
+        rmSync(marker);
+        expect(findRustBinary()).toBe(cached);
+      } finally {
+        log.mockRestore();
+        rmSync(marker, { force: true });
         rmSync(cached, { force: true });
       }
     },
@@ -466,5 +567,46 @@ describe("npm platform package", () => {
       );
       expect(agentRuntime()).toBe(release ? "rust (release)" : "rust (debug)");
     });
+  });
+});
+
+// ts/cli.ts starts the runner in three places, all with the path this lets
+// through. A file at a command's place is the npm command `ay` itself.
+describe("runnerOrNothing", () => {
+  it("lets a runner through, and nothing that lies at a command's place", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "ay-runner-"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const runner = path.join(
+        dir,
+        "node_modules",
+        "agent-yes-linux-x64",
+        "bin",
+        "agent-yes-native",
+      );
+      mkdirSync(path.dirname(runner), { recursive: true });
+      writeFileSync(runner, "bin");
+      const command = path.join(dir, "node_modules", "agent-yes", "rustify", "ay");
+      mkdirSync(path.dirname(command), { recursive: true });
+      writeFileSync(command, "bin");
+      writeFileSync(path.join(path.dirname(command), "package.json"), "{}");
+
+      expect(runnerOrNothing(runner)).toBe(runner);
+      expect(runnerOrNothing(runner, true)).toBe(runner);
+      // A path that is not there yet is no command's place: the caller's spawn reports it.
+      expect(runnerOrNothing(path.join(dir, "missing", "agent-yes"))).toBe(
+        path.join(dir, "missing", "agent-yes"),
+      );
+      expect(runnerOrNothing(command)).toBeUndefined();
+      expect(errors).not.toHaveBeenCalled();
+
+      expect(runnerOrNothing(command, true)).toBeUndefined();
+      expect(errors.mock.calls).toEqual([
+        [`[rust] refusing to start a command file as the runner: ${command}`],
+      ]);
+    } finally {
+      errors.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
