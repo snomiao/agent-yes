@@ -5,12 +5,30 @@ on:
     branches:
       - main
       - beta
+  # Runs one part of the pipeline by hand. The stable release and the per-push
+  # beta are held to a push by their `if`. An input does something only where
+  # a job names it in its `if`: a dispatch that sets no such input runs nothing.
+  workflow_dispatch:
+    inputs:
+      rehearse:
+        description: "Run the publish path without publishing"
+        type: boolean
+        default: false
+      native_beta:
+        description: "Publish the packed native package on the beta channel"
+        type: boolean
+        default: false
+      publish_tag:
+        description: "Finish the npm publish of this stable tag (vX.Y.Z)"
+        type: string
+        default: ""
 
 jobs:
   release:
     # Production can be frozen independently while main continues feeding the
     # beta channel. Repository variable HOLD_PROD=1 is the operator kill switch.
-    if: vars.HOLD_PROD != '1'
+    # A push only: no dispatch runs semantic-release.
+    if: github.event_name == 'push' && vars.HOLD_PROD != '1'
     runs-on: ubuntu-latest
     # This job waits for rust-build.yml before it publishes to npm. That build
     # usually takes ~10 min, but one target has taken 32, and a timeout here
@@ -161,7 +179,9 @@ jobs:
   # channel here as a parallel job so it receives the same OIDC trust as stable,
   # while retaining an independent prerelease and native-binary pipeline.
   publish-beta:
-    if: github.ref == 'refs/heads/main'
+    # A push only: a dispatch on main has the same ref as a push to main, and
+    # must not publish the per-push beta.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
@@ -301,3 +321,14 @@ jobs:
           npm publish --access public --tag beta --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # Started only by a dispatch with rehearse=true, from any branch:
+  # `gh workflow run release.yml --ref <branch> -f rehearse=true`. It holds no
+  # id-token, so it cannot publish to npm.
+  rehearse:
+    if: github.event_name == 'workflow_dispatch' && inputs.rehearse
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read }
+    steps:
+      - run: echo "nothing to rehearse yet"
