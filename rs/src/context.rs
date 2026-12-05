@@ -2356,6 +2356,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn onboarding_quoted_theme_does_not_type_enter() {
+        for cli in ["claude", "glm"] {
+            let mut h = Harness::new();
+            h.ctx.cli = cli.into();
+            h.ctx.cli_config = crate::config::get_cli_config(cli).unwrap();
+            h.screen("\u{1b}[2J\u{1b}[HThe example shows ❯ ✔ Auto (match terminal) when selected.\r\n\r\n❯ ")
+                .await;
+            h.tick(100).await;
+            assert_eq!(
+                h.out.take(),
+                "",
+                "quoted theme must not inject input for {cli}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn onboarding_live_theme_still_types_enter() {
+        for cli in ["claude", "glm"] {
+            let mut h = Harness::new();
+            h.ctx.cli = cli.into();
+            h.ctx.cli_config = crate::config::get_cli_config(cli).unwrap();
+            h.screen("\u{1b}[2J\u{1b}[HChoose the text style that looks best with your terminal\r\n ❯ ✔ Auto (match terminal)\r\n   Dark mode")
+                .await;
+            h.tick(100).await;
+            assert_eq!(
+                h.out.take(),
+                "\r",
+                "live theme must accept its default for {cli}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn trust_dialog_observed_sequence_is_accepted_once() {
         // The sequence real raw logs show: mount on Yes, re-mount on No, our
         // Down renders, cursor back on Yes → exactly one Enter.
