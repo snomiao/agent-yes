@@ -37,6 +37,12 @@ const HOST_HEARTBEAT_MS = 20000; // keepalive ping to the rendezvous + silent-dr
 // heartbeat never trips. Re-running the hello on a timer forces the DO to
 // re-register us, self-healing that state. Cheap: one reconnect per few minutes.
 const SIG_REFRESH_MS = 4 * 60_000;
+// Ceiling on the signaling socket reaching OPEN. Reconnect is driven by
+// onclose, so a handshake that stalls without erroring (an edge that accepts
+// and never answers the upgrade, typically right after a network change) would
+// otherwise leave the host outside its room forever. Heartbeat starts in onopen,
+// so it can't catch this.
+const SIG_OPEN_TIMEOUT_MS = 15_000;
 // If building a peer connection fails this many times in a row, the native
 // WebRTC stack (node-datachannel) is wedged — observed after long daemon uptime:
 // signaling stays connected and peer-joins arrive, but every createOffer fails,
@@ -517,6 +523,11 @@ export async function startShare(
     let lastRecv = Date.now();
     let hb: ReturnType<typeof setInterval> | undefined;
     let refresh: ReturnType<typeof setTimeout> | undefined;
+    const openDeadline = setTimeout(() => {
+      try {
+        ws.close(); // → onclose → the normal reconnect path
+      } catch {}
+    }, SIG_OPEN_TIMEOUT_MS);
     const stopHb = () => {
       if (hb) {
         clearInterval(hb);
@@ -528,6 +539,7 @@ export async function startShare(
       }
     };
     ws.onopen = () => {
+      clearTimeout(openDeadline);
       maybeSlow("signal.open", signalStartedAt, { room, host });
       ws.send(JSON.stringify({ type: "hello", role: "host", v: 2, token: authToken }));
       ready = true;
@@ -611,6 +623,7 @@ export async function startShare(
       else if (m.type === "peer-leave") closePeer(m.peer);
     };
     ws.onclose = (ev: any) => {
+      clearTimeout(openDeadline);
       stopHb();
       if (closed) return; // shutting down — don't resurrect the rendezvous
       // The signaling server pins a room to its first host's authToken+protocol.

@@ -31,6 +31,16 @@ const SUB: &str = "ay-signal-1";
 pub const DEFAULT_SIGHOST: &str = "s.agent-yes.com";
 const HOST_HEARTBEAT_MS: u64 = 20_000;
 const SIG_REFRESH_MS: u64 = 4 * 60_000;
+/// Ceiling on opening the signaling socket (TCP + TLS + WebSocket upgrade +
+/// hello) and on any single write to it. The reconnect loop only retries on an
+/// `Err`; a handshake that stalls without erroring (an edge proxy that accepts
+/// and never answers the upgrade, typically right after a network change) used
+/// to park the host outside its room forever — alive, silent, unreachable. The
+/// heartbeat can't catch it: it only starts once the socket is open.
+#[cfg(not(test))]
+const SIG_IO_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(test)]
+const SIG_IO_TIMEOUT: Duration = Duration::from_millis(500);
 /// Ceiling on one peer's WebRTC setup / answer handling. webrtc-rs can block
 /// indefinitely on its internal locks; without a ceiling a single stuck peer
 /// leaks its task and its UDP sockets forever. Generous — this is a crash
@@ -1433,8 +1443,10 @@ async fn connect_once(
         "Sec-WebSocket-Protocol",
         SUB.parse().expect("static subprotocol header"),
     );
-    let (ws, _resp) = tokio_tungstenite::connect_async(req)
+    let (ws, _resp) = tokio::time::timeout(SIG_IO_TIMEOUT, tokio_tungstenite::connect_async(req))
         .await
+        .map_err(|_| anyhow!("timed out after {SIG_IO_TIMEOUT:?}"))
+        .context("ws connect")?
         .context("ws connect")?;
     let (mut sink, mut stream) = ws.split();
 
@@ -1450,7 +1462,13 @@ async fn connect_once(
             hello["hostToken"] = json!(t);
         }
     }
-    sink.send(Message::Text(hello.to_string().into())).await?;
+    tokio::time::timeout(
+        SIG_IO_TIMEOUT,
+        sink.send(Message::Text(hello.to_string().into())),
+    )
+    .await
+    .map_err(|_| anyhow!("timed out after {SIG_IO_TIMEOUT:?}"))
+    .context("hello")??;
 
     // signaling writer fan-in: peer tasks (ICE candidates, offers) → socket
     let (sig_tx, mut sig_rx) = mpsc::unbounded_channel::<SigOut>();
@@ -1478,11 +1496,22 @@ async fn connect_once(
                     let _ = sink.close().await;
                     return Ok(SessionEnd::Dropped);
                 }
-                let _ = sink.send(Message::Text(json!({"type":"ping"}).to_string().into())).await;
+                // A write that never drains (full send buffer, peer gone
+                // silent) would block this select — and the dead-socket check
+                // above with it — so a stuck write ends the session too.
+                let ping = Message::Text(json!({"type":"ping"}).to_string().into());
+                if tokio::time::timeout(SIG_IO_TIMEOUT, sink.send(ping)).await.is_err() {
+                    return Ok(SessionEnd::Dropped);
+                }
             }
             Some(out) = sig_rx.recv() => {
                 match out {
-                    SigOut::Send(text) => { let _ = sink.send(Message::Text(text.into())).await; }
+                    SigOut::Send(text) => {
+                        let msg = Message::Text(text.into());
+                        if tokio::time::timeout(SIG_IO_TIMEOUT, sink.send(msg)).await.is_err() {
+                            return Ok(SessionEnd::Dropped);
+                        }
+                    }
                 }
             }
             msg = stream.next() => {
@@ -2832,6 +2861,59 @@ mod latency_trace_tests {
         assert_eq!(
             request_trace_span(&json!({"trace":{"span":"x".repeat(97)}})),
             None
+        );
+    }
+}
+
+#[cfg(test)]
+mod signaling_tests {
+    use super::*;
+
+    /// A signaling endpoint that accepts the TCP connection, swallows the
+    /// upgrade request and never answers it — what a half-dead edge proxy looks
+    /// like from the host. Returns its `host:port`.
+    async fn silent_sighost() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock); // keep it open, never write a byte
+            }
+        });
+        addr.to_string()
+    }
+
+    /// The deaf-host failure: the reconnect loop only retries on an `Err`, so a
+    /// handshake that never completes (and never errors) parked the host
+    /// outside its room forever — alive, silent, and unreachable.
+    #[tokio::test]
+    async fn a_stalled_handshake_errors_instead_of_hanging() {
+        let room = RoomUrl {
+            room: "rtest".into(),
+            token: String::new(),
+            host: silent_sighost().await,
+            join: None,
+        };
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            connect_once(
+                &room,
+                "00".repeat(32).as_str(),
+                "",
+                None,
+                Arc::new(Mutex::new(HashMap::new())),
+                Arc::new(Mutex::new(HashMap::new())),
+                Arc::new(Scope::Full),
+                cancel_rx,
+            ),
+        )
+        .await
+        .expect("connect_once hung on a handshake that never completes");
+        assert!(
+            outcome.is_err(),
+            "a stalled handshake must surface as an error"
         );
     }
 }
