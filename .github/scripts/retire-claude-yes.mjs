@@ -125,7 +125,12 @@ export async function waitForCanonical(
 export const COMPAT_SINCE = "1.321.0";
 /** Versions per `npm deprecate` call; every call rewrites the whole packument. */
 export const BATCH = 100;
-const PERMANENT = /\b(E401|E403|ENEEDAUTH|EOTP)\b/;
+/**
+ * Deprecate failures a retry cannot fix. E404 on the deprecate PUT is npm's
+ * answer to a token that cannot write claude-yes (the package exists: it was
+ * just read), so it is the same missing credential as E401/E403.
+ */
+const PERMANENT = /\b(E401|E403|E404|ENEEDAUTH|EOTP)\b/;
 
 /** claude-yes as the registry has it: latest, and each version's deprecation. */
 export async function readLegacy({
