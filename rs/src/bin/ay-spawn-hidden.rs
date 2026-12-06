@@ -83,10 +83,19 @@
 //! fails to start it, and exits 3 without printing a pid. Callers rely on that
 //! to fall back to the old invocation.
 //!
+//! `--batch` says the program is a batch file (npm's and pnpm's `ay.cmd`).
+//! cmd.exe runs it and reads the command line by its own rules, where `&`,
+//! `|` or `%` in a prompt would be its syntax. The launcher then starts
+//! `cmd.exe` from the system directory with the command line Rust's standard
+//! library builds for a batch file (see `batch_command_line`), and refuses an
+//! argument cmd.exe cannot be handed unchanged (a line break) with exit 2,
+//! without starting anything. A launcher that predates `--batch` takes it for
+//! the program name and exits 3, as above.
+//!
 //! Usage:
 //!
 //!   * `ay-spawn-hidden <program> [args...]`: a managed process (above).
-//!   * `ay-spawn-hidden --detach [--wait-ms=<ms>] <program> [args...]`: an agent.
+//!   * `ay-spawn-hidden --detach [--wait-ms=<ms>] [--batch] <program> [args...]`: an agent.
 
 // GUI subsystem on Windows → no console is ever allocated for this process.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -94,6 +103,188 @@
 #[cfg(windows)]
 fn main() {
     std::process::exit(windows_impl::run());
+}
+
+/// The command line that starts the batch file `script` with `args` through
+/// cmd.exe, as Rust's standard library builds it (`make_bat_command_line` in
+/// library/std/src/sys/args/windows.rs, the fix for CVE-2024-24576): the
+/// whole command in one pair of quotes after `/c`; the script quoted; each
+/// argument quoted unless it is made only of letters, digits and
+/// `#$*+-./:?@\_` (and is not empty and does not end in `\`); in a quoted
+/// argument `"` doubled and the backslashes before it doubled; and each `%`
+/// written as `%%cd:~,%`, so that cmd.exe expands no `%variable%` in it.
+/// Err for what cmd.exe cannot be handed unchanged: a line break or a NUL in
+/// an argument; a `"`, `^` or `%` in the script's name, or a name ending in `\`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn batch_command_line(script: &str, args: &[String]) -> Result<String, String> {
+    if script.contains(['"', '^', '%']) || script.ends_with('\\') {
+        return Err(format!(
+            "cannot run the batch file {script}: its name has a quote, a caret or a percent sign, or ends in a backslash"
+        ));
+    }
+    let mut cmd = String::from("cmd.exe /e:ON /v:OFF /d /c \"\"");
+    cmd.push_str(script);
+    cmd.push('"');
+    for arg in args {
+        if arg.contains(['\r', '\n', '\0']) {
+            return Err(format!(
+                "cannot hand the batch file {script} an argument with a line break: cmd.exe would cut it there"
+            ));
+        }
+        cmd.push(' ');
+        const UNQUOTED: &str = r"#$*+-./:?@\_";
+        let quote = arg.is_empty()
+            || arg.ends_with('\\')
+            || arg.chars().any(|c| {
+                (c.is_ascii() && !(c.is_ascii_alphanumeric() || UNQUOTED.contains(c)))
+                    || c.is_control()
+            });
+        if quote {
+            cmd.push('"');
+        }
+        let mut backslashes = 0usize;
+        for c in arg.chars() {
+            if c == '\\' {
+                backslashes += 1;
+            } else {
+                if c == '"' {
+                    cmd.extend(std::iter::repeat_n('\\', backslashes));
+                    cmd.push('"');
+                } else if c == '%' {
+                    cmd.push_str("%%cd:~,");
+                }
+                backslashes = 0;
+            }
+            cmd.push(c);
+        }
+        if quote {
+            cmd.extend(std::iter::repeat_n('\\', backslashes));
+            cmd.push('"');
+        }
+    }
+    cmd.push('"');
+    Ok(cmd)
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::batch_command_line;
+
+    fn line(args: &[&str]) -> Result<String, String> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        batch_command_line(r"C:\npm\ay.cmd", &args)
+    }
+
+    /// Splits the arguments of a command line as the C runtime does (the rules
+    /// of CommandLineToArgvW, with `""` inside quotes taken as a `"`), which is
+    /// how node and bun read what npm's `ay.cmd` hands on with `%*`.
+    fn msvcrt_split(line: &str) -> Vec<String> {
+        let chars: Vec<char> = line.chars().collect();
+        let (mut out, mut cur, mut in_arg, mut quoted, mut i) =
+            (Vec::new(), String::new(), false, false, 0);
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '\\' {
+                let start = i;
+                while i < chars.len() && chars[i] == '\\' {
+                    i += 1;
+                }
+                let n = i - start;
+                if i < chars.len() && chars[i] == '"' {
+                    cur.extend(std::iter::repeat_n('\\', n / 2));
+                    if n % 2 == 1 {
+                        cur.push('"');
+                        i += 1;
+                    }
+                } else {
+                    cur.extend(std::iter::repeat_n('\\', n));
+                }
+                in_arg = true;
+                continue;
+            }
+            if c == '"' {
+                if quoted && chars.get(i + 1) == Some(&'"') {
+                    cur.push('"');
+                    i += 2;
+                    continue;
+                }
+                quoted = !quoted;
+                in_arg = true;
+            } else if (c == ' ' || c == '\t') && !quoted {
+                if in_arg {
+                    out.push(std::mem::take(&mut cur));
+                    in_arg = false;
+                }
+            } else {
+                cur.push(c);
+                in_arg = true;
+            }
+            i += 1;
+        }
+        if in_arg {
+            out.push(cur);
+        }
+        out
+    }
+
+    /// What `%*` holds in the batch file: the line after the script's name,
+    /// once cmd.exe has expanded `%cd:~,%` to nothing.
+    fn forwarded(line: &str) -> String {
+        let rest = line
+            .strip_prefix("cmd.exe /e:ON /v:OFF /d /c \"\"C:\\npm\\ay.cmd\"")
+            .unwrap();
+        let rest = rest.strip_suffix('"').unwrap();
+        rest.replace("%cd:~,%", "").trim_start().to_string()
+    }
+
+    #[test]
+    fn a_batch_file_gets_its_arguments_quoted_for_cmd() {
+        assert_eq!(
+            line(&[]).unwrap(),
+            r#"cmd.exe /e:ON /v:OFF /d /c ""C:\npm\ay.cmd"""#
+        );
+        assert_eq!(
+            line(&["--yes", "claude", "--", "a & b | c"]).unwrap(),
+            r#"cmd.exe /e:ON /v:OFF /d /c ""C:\npm\ay.cmd" --yes claude -- "a & b | c"""#
+        );
+        assert_eq!(
+            line(&["%PATH%"]).unwrap(),
+            r#"cmd.exe /e:ON /v:OFF /d /c ""C:\npm\ay.cmd" "%%cd:~,%PATH%%cd:~,%"""#
+        );
+        assert_eq!(
+            line(&[r#"say "hi""#]).unwrap(),
+            r#"cmd.exe /e:ON /v:OFF /d /c ""C:\npm\ay.cmd" "say ""hi"""""#
+        );
+        assert_eq!(
+            line(&[""]).unwrap(),
+            r#"cmd.exe /e:ON /v:OFF /d /c ""C:\npm\ay.cmd" """"#
+        );
+    }
+
+    #[test]
+    fn what_the_batch_file_hands_on_is_read_back_unchanged() {
+        let args = [
+            "--yes",
+            "claude",
+            "--",
+            r#"fix "this" & that | more > out < in ^ (x) %PATH% !x! ; , = C:\dir\ trail\"#,
+            "",
+            "plain",
+            r"C:\path\",
+            "naïve ünïcode",
+        ];
+        let got = msvcrt_split(&forwarded(&line(&args).unwrap()));
+        assert_eq!(got, args);
+    }
+
+    #[test]
+    fn a_line_break_is_refused() {
+        assert!(line(&["one\ntwo"]).is_err());
+        assert!(line(&["one\rtwo"]).is_err());
+        assert!(batch_command_line(r#"C:\a"b.cmd"#, &[]).is_err());
+        assert!(batch_command_line("C:\\npm\\", &[]).is_err());
+        assert!(batch_command_line(r"C:\100%\ay.cmd", &[]).is_err());
+    }
 }
 
 #[cfg(not(windows))]
@@ -203,7 +394,8 @@ mod windows_impl {
         Managed,
         /// An agent: leave the caller's jobs and process tree. `wait_ms` is the
         /// optional window in which an early exit code is still reported.
-        Detach { wait_ms: u32 },
+        /// `batch`: the program is a batch file, started through cmd.exe.
+        Detach { wait_ms: u32, batch: bool },
     }
 
     /// Split `args` (without argv[0]) into the mode and the program's argv.
@@ -223,11 +415,16 @@ mod windows_impl {
                     .map_err(|_| format!("invalid --wait-ms value: {v}"))?;
                 rest = &rest[1..];
             }
-            mode = Mode::Detach { wait_ms };
+            let batch = rest.first().map(String::as_str) == Some("--batch");
+            if batch {
+                rest = &rest[1..];
+            }
+            mode = Mode::Detach { wait_ms, batch };
         }
         if rest.is_empty() {
             return Err(
-                "usage: ay-spawn-hidden [--detach [--wait-ms=<ms>]] <program> [args...]".into(),
+                "usage: ay-spawn-hidden [--detach [--wait-ms=<ms>] [--batch]] <program> [args...]"
+                    .into(),
             );
         }
         Ok((mode, rest))
@@ -255,10 +452,30 @@ mod windows_impl {
                 return 2;
             }
         };
-        let cmdline = command_line(argv);
         match mode {
-            Mode::Managed => run_managed(&cmdline),
-            Mode::Detach { wait_ms } => run_detached(&cmdline, wait_ms),
+            Mode::Managed => run_managed(&command_line(argv)),
+            Mode::Detach {
+                wait_ms,
+                batch: false,
+            } => run_detached(None, &command_line(argv), wait_ms),
+            Mode::Detach {
+                wait_ms,
+                batch: true,
+            } => {
+                let program = argv[0].replace('/', "\\");
+                let cmdline = match super::batch_command_line(&program, &argv[1..]) {
+                    Ok(line) => line,
+                    Err(msg) => {
+                        eprintln!("{msg}");
+                        return 2;
+                    }
+                };
+                let Some(cmd_exe) = system_cmd_exe() else {
+                    eprintln!("cannot find cmd.exe in the system directory");
+                    return 3;
+                };
+                run_detached(Some(&cmd_exe), &cmdline, wait_ms)
+            }
         }
     }
 
@@ -415,7 +632,21 @@ mod windows_impl {
 
     /// Start an agent outside the caller's jobs and process tree. See the
     /// module docs ("Agent mode") for why each step is there.
-    fn run_detached(cmdline: &str, wait_ms: u32) -> i32 {
+    /// `<system directory>\\cmd.exe`, the one Rust's standard library starts a
+    /// batch file with: not one named by ComSpec or found on PATH.
+    fn system_cmd_exe() -> Option<String> {
+        use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+        let mut buffer = [0u16; 1024];
+        let n = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+        (n > 0 && n < buffer.len())
+            .then(|| format!("{}\\cmd.exe", String::from_utf16_lossy(&buffer[..n])))
+    }
+
+    /// `application`: the program to start, when the command line's first
+    /// word does not name it (cmd.exe for a batch file); else NULL, so a bare
+    /// program name is resolved via PATH.
+    fn run_detached(application: Option<&str>, cmdline: &str, wait_ms: u32) -> i32 {
+        let application_w = application.map(to_wide);
         // stdout carries the pid back, so the agent's stdout is NUL. stdin and
         // stderr are forwarded when the caller set them up, else NUL too.
         let nul = match std::fs::OpenOptions::new()
@@ -487,7 +718,7 @@ mod windows_impl {
                 // attempt gets a fresh copy.
                 let mut cmdline_w = to_wide(cmdline);
                 CreateProcessW(
-                    ptr::null(),
+                    application_w.as_ref().map_or(ptr::null(), |a| a.as_ptr()),
                     cmdline_w.as_mut_ptr(),
                     ptr::null(),
                     ptr::null(),
@@ -557,11 +788,41 @@ mod windows_impl {
         fn detach_flags_come_before_the_program() {
             let args = strings(&["--detach", "--wait-ms=5000", "ay.exe", "--wait-ms=1"]);
             let (mode, argv) = parse_args(&args).unwrap();
-            assert_eq!(mode, Mode::Detach { wait_ms: 5000 });
+            assert_eq!(
+                mode,
+                Mode::Detach {
+                    wait_ms: 5000,
+                    batch: false
+                }
+            );
             assert_eq!(argv, &args[2..]);
 
             let args = strings(&["--detach", "ay.exe"]);
-            assert_eq!(parse_args(&args).unwrap().0, Mode::Detach { wait_ms: 0 });
+            assert_eq!(
+                parse_args(&args).unwrap().0,
+                Mode::Detach {
+                    wait_ms: 0,
+                    batch: false
+                }
+            );
+
+            let args = strings(&[
+                "--detach",
+                "--wait-ms=10",
+                "--batch",
+                "C:\\npm\\ay.cmd",
+                "--batch",
+            ]);
+            let (mode, argv) = parse_args(&args).unwrap();
+            assert_eq!(
+                mode,
+                Mode::Detach {
+                    wait_ms: 10,
+                    batch: true
+                }
+            );
+            assert_eq!(argv, &args[3..]);
+            assert!(parse_args(&strings(&["--detach", "--batch"])).is_err());
         }
 
         #[test]
