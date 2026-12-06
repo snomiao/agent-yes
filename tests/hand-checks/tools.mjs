@@ -34,8 +34,10 @@
 //                         name and the positions of the PATH entries that
 //                         hold a bun (never the PATH itself): JSON
 //   standin <dir>         the last start of the stand-in in <dir>: the
-//                         positions of the PATH entries that hold a bun, and
-//                         the number of entries: JSON
+//                         positions of the PATH entries that hold a bun, what
+//                         kind of place each is, whether BUN_INSTALL was set,
+//                         and the number of entries: JSON
+//   pm2strip <dump> <NAME> take NAME out of the environments in pm2's dump
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -245,9 +247,16 @@ switch (cmd) {
       process.platform === "darwin"
         ? path.join(home, "Library", "Application Support")
         : process.platform === "win32"
-          ? (env.APPDATA ?? path.join(home, "AppData", "Roaming"))
+          ? (env.LOCALAPPDATA || path.join(home, "AppData", "Local"))
           : (env.XDG_DATA_HOME ?? path.join(home, ".local", "share"));
-    process.stdout.write((env.OXMGR_HOME ? path.join(env.OXMGR_HOME, "state.json") : path.join(data, "oxmgr", "state.json")) + "\n");
+    // As ts/serve.ts oxmgrStatePath (since #674): on Windows oxmgr keeps its
+    // state under LOCALAPPDATA, and an older one under APPDATA.
+    let st = path.join(data, "oxmgr", "state.json");
+    if (process.platform === "win32" && !fs.existsSync(st)) {
+      const roaming = path.join(env.APPDATA || path.join(home, "AppData", "Roaming"), "oxmgr", "state.json");
+      if (fs.existsSync(roaming)) st = roaming;
+    }
+    process.stdout.write((env.OXMGR_HOME ? path.join(env.OXMGR_HOME, "state.json") : st) + "\n");
     break;
   }
   case "oxentry": {
@@ -287,12 +296,33 @@ switch (cmd) {
     process.stdout.write(JSON.stringify(out) + "\n");
     break;
   }
+  case "pm2strip": {
+    // pm2strip <dump.pm2> <NAME>: take the variable NAME out of every app
+    // that pm2's dump holds (its env and pm2's flattened copy of it), so that
+    // a resurrect starts them without it. Prints how many were taken out.
+    const raw = fs.readFileSync(a[0], "utf8");
+    const apps = JSON.parse(raw);
+    let n = 0;
+    const drop = (o) => {
+      if (!o || typeof o !== "object") return;
+      for (const k of Object.keys(o)) if (k.toUpperCase() === a[1].toUpperCase()) { delete o[k]; n++; }
+    };
+    for (const app of Array.isArray(apps) ? apps : []) {
+      drop(app);
+      drop(app.env);
+      drop(app.pm2_env);
+      drop(app.pm2_env?.env);
+    }
+    fs.writeFileSync(a[0], JSON.stringify(apps));
+    process.stdout.write(`${n}\n`);
+    break;
+  }
   case "standin": {
     let out = { starts: 0 };
     try {
       const lines = fs.readFileSync(path.join(a[0], "standin.log"), "utf8").trim().split("\n");
       const last = JSON.parse(lines[lines.length - 1]);
-      out = { starts: lines.length, bunAt: last.bunAt ?? null, pathEntries: last.pathEntries ?? null };
+      out = { starts: lines.length, bunAt: last.bunAt ?? null, bunKinds: last.bunKinds ?? null, bunInstall: last.bunInstall ?? null, pathEntries: last.pathEntries ?? null };
     } catch {}
     process.stdout.write(JSON.stringify(out) + "\n");
     break;

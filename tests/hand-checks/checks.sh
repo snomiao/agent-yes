@@ -39,10 +39,11 @@
 #       copy beside bun's shims (SPEC 12 item 2, launcher v5 rule 2)
 #   H9  Windows, npm: Ctrl+C in ay serve; the .cmd's re-launch after an update
 #       (H8 and H9 are N/A where there is no build)
-#   H6  the update from the plain stable PLAIN_STABLE (default 1.320.4) to N+1
-#       by the plain version's updater, with oxmgr and one schedule where
-#       oxmgr installs: the notice of 7.10 or a schedule that names
-#       dist/agent-yes.js; then native
+#   H6  the update from the plain stable PLAIN_STABLE (default 1.320.2, the
+#       last release before the front door's JavaScript, #658 in 1.320.3) to
+#       N+1 by the plain version's updater, with oxmgr and one schedule made by
+#       the plain version (N/A on win32-arm64, where oxmgr does not install):
+#       the notice of 7.10 must name that schedule; then native
 #   H4  `ay serve install` (a real service of the runner, uninstalled at the
 #       end), then a spawn from the console; on Windows once more from a
 #       service whose PATH has no bun
@@ -59,7 +60,7 @@ set -uo pipefail
 MANAGER=${MANAGER:?MANAGER=bun|npm|pnpm}
 N=${BETA_N:?}
 N1=${BETA_NEXT:?}
-PLAIN=${PLAIN_STABLE:-1.320.4}
+PLAIN=${PLAIN_STABLE:-1.320.2}
 CAND=$N1
 case $MANAGER in bun | npm | pnpm) ;; *) echo "bad MANAGER" >&2; exit 2 ;; esac
 semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
@@ -1067,10 +1068,10 @@ fi
 # version's own updater. With oxmgr installed (where it installs: its npm
 # package fetches a native build), `ay schedule` of the plain version makes
 # one schedule. Then the cache names N+1 and `ay claude` starts: the plain
-# JavaScript installs N+1 and restarts (pnpm: from the next start, SPEC 7.9);
-# the notice of 7.10 names the schedule, or the schedule's stored command
-# names dist/agent-yes.js (a file that is still there); `ay --version` is
-# native.
+# JavaScript installs N+1 and restarts (pnpm: from the next start, SPEC 7.9).
+# The plain version stored `<bun> <path of ay>` for the schedule (before
+# #658 every `ay schedule` did), so the notice of 7.10 must print and name
+# it; `ay --version` is native.
 H6_OX=""
 h6_down() {
   [ -n "$H6_OX" ] || return 0
@@ -1106,7 +1107,7 @@ h6() {
       H6_OX=$ox
     fi
   fi
-  [ -z "$ox" ] && NOTES+="oxmgr does not install on this runner ($(tail -n 3 "$W/ox.out" | tr '\n' '|' | head -c 200)${oxv:+; oxmgr --version: $oxv}): no schedule; "
+  [ -z "$ox" ] && WHY+="oxmgr does not install on this runner ($(tail -n 3 "$W/ox.out" | tr '\n' '|' | head -c 200)${oxv:+; oxmgr --version: $oxv}): no schedule; "
   ay_run h6-v0 "$W/d" 120 -- ay --version
   v0=$(grep -m1 '^agent-yes v' "$W/h6-v0.out")
   state=$(node "$TOOLS" oxstate | tr -d '\r')
@@ -1181,12 +1182,12 @@ h6() {
   # 7.10: where the notice came, if it came (the restart, or under pnpm the
   # next agent start).
   local marker="$UHOME/.agent-yes/native-migration-1" seen=""
-  grep -q '^\[agent-yes\] ay is a native program now' "$W/h6-run.out" && seen=h6-run
+  grep -qF '[agent-yes] ay is a native program now' "$W/h6-run.out" && seen=h6-run
   if { [ -z "$seen" ] && [ ! -e "$marker" ]; } || [ $neednext = yes ]; then
     local D2
     D2=$(newdir next)
     RUSTIFY_HANDBACK_TRACE=1 ay_run h6-next "$D2" 300 --pty -- ay claude
-    grep -q '^\[agent-yes\] ay is a native program now' "$W/h6-next.out" && seen=h6-next
+    grep -qF '[agent-yes] ay is a native program now' "$W/h6-next.out" && seen=h6-next
     NOTES+="the next ay claude: hand-back [$(traces h6-next)], exit $RC, $(starts "$D2") agent start(s); "
     if [ $neednext = yes ]; then
       [ "$RC" != 0 ] && WHY+="the next ay claude (on $N1) exit $RC; "
@@ -1197,19 +1198,21 @@ h6() {
   if [ -n "$ox" ]; then
     e1=$(node "$TOOLS" oxentry "$(wp "$state")" agent-yes-cron-h6)
     echo "the schedule now: $e1"
-    if [ -n "$seen" ] && grep -q 'schedule agent-yes-cron-h6 still starts ay through bun' "$W/$seen.out"; then
-      hit="the notice of 7.10 names the schedule ($seen)"
-    else
-      case $e1 in
-        *'"first":"agent-yes.js"'*'"firstExists":true'*)
-          case $e1 in *dist[/\\]*agent-yes.js*) hit="the schedule's stored command names dist/agent-yes.js, still there after the update$( [ "$e0" = "$e1" ] && echo " (as $PLAIN stored it)")" ;; esac ;;
-      esac
-    fi
-    if [ -z "$hit" ]; then
-      WHY+="neither the notice names the schedule nor does the schedule name dist/agent-yes.js (stored: $e1; notice seen: ${seen:-no}"
-      [ "$SCHED0" = 0 ] && WHY+="; the schedule did not run on $PLAIN either, its first run started no agent: what $PLAIN stored for bun to run is $(node "$TOOLS" kind "$(node "$TOOLS" field "$e1" firstPath)"), so this is there on plain stable too, and 7.10 does not name it"
-      WHY+="); "
-    fi
+    case $e0 in
+      *'"found":true'*)
+        # A schedule that $PLAIN made stores <bun> <path of ay>: the notice of
+        # 7.10 must name it (ts/nativeMigration.ts staleScheduleLines).
+        local nhead="[agent-yes] ay is a native program now. Check what was set up before that:"
+        local nline="[agent-yes]   schedule agent-yes-cron-h6 still starts ay through bun and no longer runs: remove it with \"ay schedule remove h6\" and make it again with \"ay schedule\" (that runs it once at once)"
+        if [ -n "$seen" ] && grep -qF "$nhead" "$W/$seen.out" && grep -qF "$nline" "$W/$seen.out"; then
+          hit="the notice of 7.10 printed, with its line for agent-yes-cron-h6 ($seen)"
+        else
+          WHY+="the notice of 7.10 did not name the schedule (notice seen: ${seen:-no}; $(grep -h 'agent-yes\]' "$W/h6-run.out" "$W/h6-next.out" 2>/dev/null | tr -d '\r' | head -n 4 | tr '\n' '|' | head -c 400); stored before the update: $e0; now: $e1"
+          [ "$SCHED0" = 0 ] && WHY+="; the schedule did not run on $PLAIN either, its first run started no agent: what $PLAIN stored for bun to run is $(node "$TOOLS" kind "$(node "$TOOLS" field "$e0" firstPath)")"
+          WHY+="); "
+        fi
+        ;;
+    esac
   fi
   if [ -z "$WHY" ]; then
     report PASS "$check" "$PLAIN (\`$v0\`) updated itself to $N1 and restarted; ${hit:+$hit; }then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
@@ -1221,7 +1224,11 @@ h6() {
 }
 # Whatever stops the script, the services of H4 and H6 go.
 trap '{ type h4_down && h4_down; type h6_down && h6_down; } >/dev/null 2>&1' EXIT
-h6
+if [ "$KEY" = win32-arm64 ]; then
+  report N/A "H6 (plain $PLAIN -> N+1)" "oxmgr does not install on $KEY (its npm package: Unsupported platform: win32/arm64), so no schedule can be made, and the notice of 7.10 that H6 is about has nothing to name"
+else
+  h6
+fi
 
 # ---------------------------------------------------------------- H4
 # `ay serve install`, then a spawn from the console (POST /api/spawn, as the
@@ -1238,8 +1245,14 @@ h6
 # directory holding a bun and without BUN_INSTALL; then the console spawns
 # once more. The stand-in records where bun is on its PATH (positions only).
 H4PORT=18771
-H4_HOME="" H4_MGR=""
+H4_HOME="" H4_MGR="" H4_HIDDEN=""
+h4_unhide() { # put bun.exe back where H4 moved it aside
+  [ -n "$H4_HIDDEN" ] || return 0
+  [ -e "$H4_HIDDEN.h4-aside" ] && mv -f "$H4_HIDDEN.h4-aside" "$H4_HIDDEN"
+  H4_HIDDEN=""
+}
 h4_down() { # best effort: take H4's service and its manager away
+  h4_unhide
   [ -n "$H4_HOME" ] || return 0
   local h=$H4_HOME
   H4_HOME=""
@@ -1364,27 +1377,49 @@ h4() {
         [ -e "$e/bun.exe" ] || [ -e "$e/bun.cmd" ] || [ -e "$e/bun" ] || clean+="${clean:+:}$e"
       done
       IFS=$IFS_OLD
-      echo "--- the service again, from a PATH with no bun"
-      (export PATH="$clean"; unset BUN_INSTALL; tmo 90 node "$H4_PM2" kill; tmo 90 node "$H4_PM2" resurrect; tmo 90 node "$H4_PM2" restart agent-yes --update-env) >"$W/h4-pm2.out" 2>&1
+      echo "--- the service again, from a PATH with no bun and without BUN_INSTALL"
+      # pm2 keeps each app's environment from its registration, BUN_INSTALL
+      # with it: save, stop pm2, take BUN_INSTALL out of its dump, and start
+      # it again (resurrect) from this environment. Under bun, bun's own
+      # ~/.bun/bin/bun.exe (setup-bun's) is moved aside meanwhile, so that
+      # neither candidate 1 nor 2 of SPEC 4.4 can find a bun, and only
+      # candidate 3 (bun's global layout beside the package) is left.
+      local dump="${PM2_HOME:-$UHOME/.pm2}/dump.pm2" stripped
+      tmo 90 node "$H4_PM2" save --force >"$W/h4-pm2.out" 2>&1
+      tmo 90 node "$H4_PM2" kill >>"$W/h4-pm2.out" 2>&1
+      stripped=$(node "$TOOLS" pm2strip "$(wp "$dump")" BUN_INSTALL 2>&1)
+      echo "BUN_INSTALL taken out of pm2's dump: $stripped place(s)"
+      H4_HIDDEN=""
+      if [ $MANAGER = bun ] && [ -e "$UHOME/.bun/bin/bun.exe" ]; then
+        mv "$UHOME/.bun/bin/bun.exe" "$UHOME/.bun/bin/bun.exe.h4-aside" && H4_HIDDEN="$UHOME/.bun/bin/bun.exe"
+      fi
+      (export PATH="$clean"; unset BUN_INSTALL; tmo 90 node "$H4_PM2" resurrect; tmo 90 node "$H4_PM2" restart agent-yes --update-env) >>"$W/h4-pm2.out" 2>&1
       mask <"$W/h4-pm2.out" | grep -iE 'error|restart|resurrect|kill' | head -n 10
       tmo 60 node "$H4_PM2" jlist >"$W/pm2-2.json" 2>/dev/null
       local after
       after=$(node "$TOOLS" pm2entry "$(wp "$W/pm2-2.json")" agent-yes)
       echo "pm2 entry now: $after"
-      # The SPEC's condition is a PATH without bun; pm2 keeps BUN_INSTALL
-      # from the registration (said in the line, not judged).
       case $after in *'"bunAt":[]'*) ;; *) WHY+="the method: pm2's entry still has bun on its PATH ($after); " ;; esac
+      case $after in *'"bunInstall":false'*) ;; *) WHY+="the method: pm2's entry still has BUN_INSTALL ($after); " ;; esac
       if [ -z "$WHY" ]; then
-        h4_wait 120 "$CAND" || WHY+="the service without bun on its PATH did not answer v$CAND within 120 s (last: ${H4_ANS:0:120}); "
+        h4_wait 120 "$CAND" || WHY+="the service without bun on its PATH and without BUN_INSTALL did not answer v$CAND within 120 s (last: ${H4_ANS:0:120}); "
       fi
       if [ -z "$WHY" ]; then
         D2=$(newdir console2)
         if h4_spawn "$D2"; then
-          NOTES+="restarted from a PATH with no bun (pm2's entry: $after; BUN_INSTALL, which pm2 keeps from the registration, is not part of the SPEC's condition), it answered and the 2nd spawn started the agent ($(node "$TOOLS" standin "$(wp "$D2")"): bunAt are the positions on the agent's PATH of a directory with a bun, of pathEntries); "
+          local s2
+          s2=$(node "$TOOLS" standin "$(wp "$D2")")
+          case $s2 in *'"bunInstall":false'*) ;; *) WHY+="the agent of the 2nd spawn still had BUN_INSTALL ($s2); " ;; esac
+          if [ $MANAGER = bun ]; then
+            # Candidate 3: the hand-back appended bun's global bin, and only it.
+            case $s2 in *'"bunKinds":["bun-global"]'*) ;; *) WHY+="under bun the agent's bun was not found by candidate 3 of SPEC 4.4 (bun's global layout): $s2; " ;; esac
+          fi
+          [ -z "$WHY" ] && NOTES+="restarted from a PATH with no bun and without BUN_INSTALL (pm2's entry: $after${H4_HIDDEN:+; ~/.bun/bin/bun.exe moved aside}), it answered and the 2nd spawn started the agent ($s2: bunAt are the positions on the agent's PATH of a directory with a bun, of pathEntries, and bunKinds what each is$( [ $MANAGER = bun ] && echo ': bun-global is candidate 3 of SPEC 4.4')); "
         else
-          WHY+="the service without bun on its PATH: the console's spawn: ${H4_SPAWN:0:200}; the stand-in started $H4_STARTS times within 120 s; "
+          WHY+="the service without bun on its PATH and without BUN_INSTALL: the console's spawn: ${H4_SPAWN:0:200}; the stand-in started $H4_STARTS times within 120 s; "
         fi
       fi
+      h4_unhide
     fi
   fi
   # The end: the service goes.
