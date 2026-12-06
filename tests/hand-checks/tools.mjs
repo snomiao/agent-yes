@@ -297,6 +297,39 @@ switch (cmd) {
     process.stdout.write(JSON.stringify(out) + "\n");
     break;
   }
+  case "field": {
+    // field <json> <key>: one string field of a JSON object, else nothing.
+    let v = "";
+    try {
+      const o = JSON.parse(a[0]);
+      if (typeof o[a[1]] === "string") v = o[a[1]];
+    } catch {}
+    process.stdout.write(v + "\n");
+    break;
+  }
+  case "kind": {
+    // kind <file>: what the file is, in a few words; for a script its first
+    // line and its exec line.
+    let t = "missing";
+    try {
+      const st = fs.lstatSync(a[0]);
+      if (st.isSymbolicLink()) t = `a link to ${fs.readlinkSync(a[0])}`;
+      else {
+        const b = fs.readFileSync(a[0]).subarray(0, 4096);
+        const m = b.length >= 4 ? b.readUInt32BE(0) : 0;
+        if (b[0] === 0x7f && b.toString("latin1", 1, 4) === "ELF") t = "an ELF binary";
+        else if (m === 0xcffaedfe || m === 0xcafebabe) t = "a Mach-O binary";
+        else if (b.toString("latin1", 0, 2) === "MZ") t = "a Windows program";
+        else {
+          const lines = b.toString("utf8").split("\n").filter((l) => l.trim());
+          const ex = lines.find((l) => /^\s*exec /.test(l));
+          t = `a text file of ${st.size} bytes beginning \`${(lines[0] ?? "").slice(0, 60)}\`${ex ? ` with \`${ex.trim().replace(/\s+/g, " ").slice(0, 120)}\`` : ""}`;
+        }
+      }
+    } catch {}
+    process.stdout.write(t + "\n");
+    break;
+  }
   default:
     throw new Error(`tools.mjs: unknown command ${cmd}`);
 }
