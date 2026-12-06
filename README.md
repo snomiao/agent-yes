@@ -49,33 +49,11 @@ For the local web console, install [Portless](https://portless.sh/) once with `n
 
 Like `ay <cli>`, `ay serve` runs the Rust daemon (`ayrs serve`) by default for the flags it supports — `--webrtc [webrtc://url]`, `--port N`, `--sighost H`. The bare `ay serve` (Portless), `--share`, and the `install`/`status`/`logs` subcommands still run the TypeScript server; `--no-rust` (or `AGENT_YES_NO_RUST=1`) forces it for everything.
 
-### `ay` is a native program
+### `ay` is the JavaScript command again
 
-The command `ay` is the native binary of agent-yes, installed with the package's platform package (`agent-yes-<platform>-<arch>`). It answers `ay --version`, starts a plain `ay <cli> …` without starting bun on Linux and macOS, and hands every other command line, unchanged, to the JavaScript (the rules are in [docs/front-door.md](docs/front-door.md)). On Windows every agent start is handed back. `agent-yes`, `cy` and the `<cli>-yes` commands stay JavaScript.
+For a few releases the command `ay` was the native binary of agent-yes. That was rolled back: `ay` is `dist/agent-yes.js` again, as `agent-yes`, `cy` and the `<cli>-yes` commands are, and an agent start runs the Rust runner of the platform package (`agent-yes-<platform>-<arch>`) as before. `ay --version` prints the JavaScript line (`ts; agents run in …`) again.
 
-- `AGENT_YES_NO_NATIVE` set to any value, also an empty one, hands every `ay` to the JavaScript, the version line included.
-- `RUSTIFY_HANDBACK_TRACE=1` makes `ay` say on stderr why a command line was handed back (`agent-yes: hand-back: <reason>`).
-
-What you can see change:
-
-1. `ay --version` ends in `rust (release)` where the JavaScript printed `ts; agents run in <runtime>`. `agent-yes --version` keeps the JavaScript line.
-2. The runner's own log line names the install `(npm/bun)` on Linux and macOS, where it said `(binary)`; Windows keeps `(binary)`. A config file placed beside the old runner file in its cache directory is no longer read on a native start.
-3. `ps` shows `ay claude -- …` instead of `<cache>/agent-yes-<platform> --cli=claude -- …`.
-4. Where bun is not on PATH, `ay --version` works, and a hand-back looks for bun in its usual places. The first `ay` after an install, after an update under pnpm, and after an update on Windows under npm still needs bun on PATH.
-5. A native start loads no JavaScript, so a broken JavaScript dependency (`Failed to load bun-pty: …`) is no longer reported there.
-6. What was stored as `bun <path of ay>` stops working once `ay` is native on Linux and macOS: a schedule made by `ay schedule` with an older release, a serve daemon or notify watcher of an older release that is still running, or a script, unit or cron line of your own of that shape. At the first agent start after the update agent-yes says once, on stderr, what of its own still starts `ay` that way:
-
-   ```
-   [agent-yes] ay is a native program now. Check what was set up before that:
-   [agent-yes]   schedule agent-yes-cron-<name> still starts ay through bun and no longer runs: remove it with "ay schedule remove <name>" and make it again with "ay schedule" (that runs it once at once)
-   [agent-yes]   serve daemon v<running> is older than this install (v<installed>): restart it with "ay serve restart"
-   ```
-
-   `ay schedule list` names such a schedule each time it runs. A script of your own is yours to change: start `agent-yes`, or `ay` itself, instead of `bun <path of ay>`.
-
-7. Where the launcher cannot make `ay` the binary itself (a package directory you may not write, such as `sudo npm i -g agent-yes`, a read-only image, `RUSTIFY_NO_LINK=1`, Yarn PnP), every `ay` starts bun once before the binary. Run `ay --version` once as the user who owns the install (after `sudo npm i -g agent-yes`: `sudo env "PATH=$PATH" ay --version`), or install into a prefix of your own.
-
-If `ay` does not start after an update: install again (`bun i -g agent-yes@latest`, or with the package manager that installed it); or start one agent with `agent-yes <cli>` or `cy`, which update the install within the hour. Where `ay` starts but answers wrongly, `AGENT_YES_NO_NATIVE=1` hands it to the JavaScript.
+If `ay` does not start after an update: install again (`bun i -g agent-yes@latest`, or with the package manager that installed it); or start one agent with `agent-yes <cli>` or `cy`, which update the install within the hour. On a release where `ay` was native and starts but answers wrongly, `AGENT_YES_NO_NATIVE=1` hands it to the JavaScript. A schedule, script or unit that was changed to start `agent-yes` or `ay` itself while `ay` was native keeps working; `bun <path of ay>` works again too.
 
 ## Features
 
