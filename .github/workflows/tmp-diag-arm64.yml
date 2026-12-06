@@ -25,6 +25,15 @@ jobs:
           W="$RUNNER_TEMP/probe"; mkdir -p "$W/bin"
           printf 'process.stdout.write("? for shortcuts\\n"); setTimeout(()=>process.exit(0),500);\n' > "$W/standin.mjs"
           bun build --compile "$W/standin.mjs" --outfile "$(cygpath -w "$W/bin/claude.exe")"
+          npm install -g --prefix "$W/npm" agent-yes@1.320.4 >/dev/null 2>&1
+          T="$W/npm/node_modules/agent-yes/node_modules/bun-pty/src/terminal.ts"
+          ls "$W/npm/node_modules/agent-yes/node_modules/bun-pty/rust-pty/target/release"
+          grep -n '"version"' "$W/npm/node_modules/agent-yes/node_modules/bun-pty/package.json"
+          perl -0pi -e 's/(\t\tthis\.handle = lib\.symbols\.bun_pty_spawn\()/\t\tconsole.error("PROBE", JSON.stringify({cmdline, cwd, envLen: envStr.length, envKeys: Object.keys(opts.env ?? {}).length, cols: this._cols, rows: this._rows}));\n$1/' "$T"
+          grep -n PROBE "$T"
+          mkdir -p "$W/run" && cd "$W/run"
+          PATH="$W/bin:$W/npm:$PATH" timeout 60 "$W/npm/ay.cmd" --verbose claude 2>&1 | tail -40 || true
+          echo "--- no tty, explicit stdout cols?"; cd - >/dev/null
           for v in 0.4.11 0.6.2; do
             mkdir -p "$W/p$v" && cp tmp-diag/probe.ts "$W/p$v/" && cd "$W/p$v"
             echo '{"name":"p","private":true}' > package.json
