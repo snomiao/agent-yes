@@ -1,5 +1,9 @@
-import { readFile } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import YAML from "yaml";
 
 // release.yml starts on a push, and by hand on a dispatch. A push must release
@@ -72,7 +76,18 @@ describe("release.yml on a push and on a dispatch", () => {
 // The native beta (job publish-native-beta) is dispatched by hand from main
 // and is the first publish of the packed package. Nothing runs it before it
 // publishes for real, so what can be read from the file is pinned here.
-type Step = { name?: string; run?: string; env?: Record<string, unknown> };
+type Step = {
+  id?: string;
+  name?: string;
+  run?: string;
+  shell?: string;
+  env?: Record<string, unknown>;
+};
+const stepWith = (steps: Step[], text: string) => {
+  const found = steps.filter((step) => String(step.run ?? "").includes(text));
+  expect(found, `one step runs ${text}`).toHaveLength(1);
+  return found[0]!;
+};
 
 const lines = (text: unknown) =>
   String(text ?? "")
@@ -94,10 +109,34 @@ describe("the native beta, by dispatch", () => {
     // for; --guard-latest is the stable channel's.
     expect(publish[0]).not.toContain("--guard-latest");
     for (const run of runs) expect(run).not.toContain("npm publish");
-    expect(job.outputs).toMatchObject({
-      version: expect.any(String),
-      native_run: expect.any(String),
+    expect(publish[0]!.trim()).toBe(
+      'bash .github/scripts/publish-packed.sh --run "$RUN_ID" --version "$VERSION" --sha "$GITHUB_SHA"',
+    );
+  });
+
+  // An output that names a step id no step has is empty, and an empty
+  // `published` skips verify-beta with the run still green.
+  it("takes each output from the step that writes it", async () => {
+    const job = (await workflow()).jobs["publish-native-beta"];
+    const steps = job.steps as Step[];
+    expect(job.outputs).toEqual({
+      version: "${{ steps.version.outputs.version }}",
+      native_run: "${{ steps.rust.outputs.run_id }}",
       published: "${{ steps.publish.outputs.published }}",
+    });
+    expect(stepWith(steps, "publish-packed.sh").id).toBe("publish");
+    expect(stepWith(steps, "gh workflow run rust-build.yml").id).toBe("rust");
+    expect(stepWith(steps, "gh workflow run rust-build.yml").run).toContain(
+      'echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"',
+    );
+    const version = steps.find((step) => step.id === "version");
+    expect(version?.run).toContain('echo "version=${VERSION}" >> "$GITHUB_OUTPUT"');
+    expect(version?.run).toContain('echo "tag=${TAG}" >> "$GITHUB_OUTPUT"');
+    const env = stepWith(steps, "publish-packed.sh").env;
+    expect(env).toMatchObject({
+      RUN_ID: "${{ steps.rust.outputs.run_id }}",
+      VERSION: "${{ steps.version.outputs.version }}",
+      NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}",
     });
   });
 
@@ -118,6 +157,22 @@ describe("the native beta, by dispatch", () => {
     expect(job.needs).toBe("publish-native-beta");
     expect(job.if).toBe("needs.publish-native-beta.outputs.published == 'true'");
     expect(job.permissions).toEqual({ contents: "read", actions: "read" });
+    // The six runners of rustify's rust-npm-verify.yml.
+    expect(job.strategy.matrix.os).toEqual([
+      "ubuntu-latest",
+      "ubuntu-24.04-arm",
+      "macos-latest",
+      "macos-15-intel",
+      "windows-latest",
+      "windows-11-arm",
+    ]);
+    for (const text of ["gh run download", "referenced_workflows"])
+      expect(stepWith(job.steps, text).env).toMatchObject({
+        RUN_ID: "${{ needs.publish-native-beta.outputs.native_run }}",
+      });
+    expect(stepWith(job.steps, "smoke.mjs").env).toMatchObject({
+      REGISTRY: "https://registry.npmjs.org",
+    });
   });
 
   it("smokes the beta with the lines rust-build.yml smokes the packed package with", async () => {
@@ -130,5 +185,151 @@ describe("the native beta, by dispatch", () => {
     expect(lines(step!.env?.EXTRA)).toEqual(lines(npm.with["smoke-extra"]));
     expect(lines(step!.env?.SMOKE_ENV)).toEqual(lines(npm.with["smoke-env"]));
     expect(lines(step!.env?.EXTRA).length).toBeGreaterThan(0);
+  });
+});
+
+// verify-beta's three scripts, run as the runner runs them (bash -eo pipefail)
+// against a fake gh, git, node and sleep that record how they were called.
+// Nothing reaches GitHub or a registry.
+const RUN = "4242";
+const PACKER = "b".repeat(40);
+const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+const dirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function verifyBeta(fixture: { packer?: string; smokeFailures?: number } = {}) {
+  const job = (await workflow()).jobs["verify-beta"];
+  const steps = job.steps as Step[];
+  const scripts = ["gh run download", "referenced_workflows", "smoke.mjs"].map((text) =>
+    stepWith(steps, text),
+  );
+  const dir = await mkdtemp(path.join(tmpdir(), "ay-verify-beta-"));
+  dirs.push(dir);
+  const bin = path.join(dir, "bin");
+  const work = path.join(dir, "work");
+  await Promise.all([mkdir(bin), mkdir(work)]);
+  const log = path.join(dir, "calls.log");
+  const count = path.join(dir, "smoke-count");
+  const fakes: Record<string, string> = {
+    gh: `printf '%s\\n' "gh $*" >> ${quote(log)}
+case "$1 $2" in
+  "run download") mkdir -p npm-dist ;;
+  "api "*) echo ${quote(fixture.packer ?? PACKER)} ;;
+  *) echo "unexpected gh $*" >&2; exit 9 ;;
+esac`,
+    git: `printf '%s\\n' "git $*" >> ${quote(log)}
+if [ "$1" = init ]; then mkdir -p "$3"; fi`,
+    // Every argument on its own line, so that a line of the smoke list with
+    // spaces in it is seen as one argument.
+    node: `{ echo "node"; for a in "$@"; do printf '  %s\\n' "$a"; done; } >> ${quote(log)}
+case "$1" in
+  *smoke.mjs) n=$(cat ${quote(count)} 2>/dev/null || echo 0); echo $((n + 1)) > ${quote(count)}
+    [ "$n" -ge ${fixture.smokeFailures ?? 0} ] ;;
+esac`,
+    sleep: `printf '%s\\n' "sleep $*" >> ${quote(log)}`,
+  };
+  for (const [name, body] of Object.entries(fakes))
+    await writeFile(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  const results = [];
+  for (const step of scripts) {
+    expect(step.shell).toBe("bash");
+    // The scripts are run as they are written: no expression is in them.
+    expect(step.run).not.toContain("${{");
+    const env = Object.fromEntries(
+      Object.entries(step.env ?? {}).filter(([, value]) => !String(value).includes("${{")),
+    );
+    const result = spawnSync(
+      "/bin/bash",
+      ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run!],
+      {
+        cwd: work,
+        env: {
+          PATH: `${bin}:/usr/local/bin:/usr/bin:/bin`,
+          HOME: dir,
+          GITHUB_REPOSITORY: "snomiao/agent-yes",
+          RUN_ID: RUN,
+          ...env,
+        },
+        encoding: "utf8",
+        timeout: 20_000,
+      },
+    );
+    results.push(result);
+    if (result.status !== 0) break;
+  }
+  const calls = existsSync(log) ? (await readFile(log, "utf8")).trimEnd().split("\n") : [];
+  return { results, calls, env: scripts[2]!.env! };
+}
+
+// The arguments of every call of `node <script>`, in order.
+function nodeCalls(calls: string[]) {
+  const out: string[][] = [];
+  for (const line of calls)
+    if (line === "node") out.push([]);
+    else if (line.startsWith("  ") && out.length) out.at(-1)!.push(line.slice(2));
+  return out;
+}
+
+describe.skipIf(process.platform === "win32")("verify-beta, run against fakes", () => {
+  it("downloads the run's npm-dist, fetches its packer, waits for the registry and smokes the real registry", async () => {
+    const { results, calls, env } = await verifyBeta();
+    for (const result of results) expect(result.status, result.stderr).toBe(0);
+    expect(results).toHaveLength(3);
+    expect(calls).toContain(
+      `gh run download ${RUN} --repo snomiao/agent-yes --name npm-dist --dir npm-dist`,
+    );
+    expect(calls.find((call) => call.startsWith("gh api"))).toBe(
+      `gh api repos/snomiao/agent-yes/actions/runs/${RUN} --jq .referenced_workflows[] | select(.path | test("rust-npm-build")) | .sha`,
+    );
+    expect(calls).toContain(
+      `git -C .rustify fetch -q --depth 1 https://github.com/snomiao/rustify ${PACKER}`,
+    );
+    const registry = "https://registry.npmjs.org";
+    const split = (text: unknown) => String(text).split("\n").filter(Boolean);
+    expect(nodeCalls(calls)).toEqual([
+      [".rustify/templates/npm/await-registry.mjs", "--dist", "npm-dist", "--registry", registry],
+      [
+        ".rustify/templates/npm/smoke.mjs",
+        "--dist",
+        "npm-dist",
+        "--run",
+        "ay --version",
+        "--registry",
+        registry,
+        ...split(env.EXTRA).flatMap((line) => ["--also", line]),
+        ...split(env.SMOKE_ENV).flatMap((line) => ["--env", line]),
+      ],
+    ]);
+    expect(calls.filter((call) => call.startsWith("sleep"))).toEqual([]);
+  });
+
+  it("tries the smoke five times, 20 s apart, and fails when the fifth fails", async () => {
+    const late = await verifyBeta({ smokeFailures: 4 });
+    expect(late.results.at(-1)!.status).toBe(0);
+    expect(nodeCalls(late.calls).filter(([script]) => script!.endsWith("smoke.mjs"))).toHaveLength(
+      5,
+    );
+    expect(late.calls.filter((call) => call.startsWith("sleep"))).toEqual(
+      Array(4).fill("sleep 20"),
+    );
+
+    const never = await verifyBeta({ smokeFailures: 5 });
+    expect(never.results.at(-1)!.status).not.toBe(0);
+    expect(nodeCalls(never.calls).filter(([script]) => script!.endsWith("smoke.mjs"))).toHaveLength(
+      5,
+    );
+  });
+
+  it("stops before fetching anything when the run names no single packer commit", async () => {
+    for (const packer of ["", `${PACKER}\n${"c".repeat(40)}`, "releases/v1"]) {
+      const { results, calls } = await verifyBeta({ packer });
+      expect(results).toHaveLength(2);
+      expect(results[1]!.status).not.toBe(0);
+      expect(results[1]!.stderr).toContain("names no single rust-npm-build.yml commit");
+      expect(calls.some((call) => call.startsWith("git"))).toBe(false);
+    }
   });
 });
