@@ -102,7 +102,8 @@ jobs:
       - name: Test the agent's nice (Rust and TypeScript)
         if: runner.os != 'Windows'
         run: |
-          (cd rs && cargo test --release --bin agent-yes nice_prefix)
+          # --exact and the count: a filter that matches nothing would pass.
+          (cd rs && cargo test --release --bin agent-yes -- --exact pty_spawner::tests::nice_prefix_starts_the_agent_at_its_nice 2>&1 | tee /dev/stderr | grep -F 'test result: ok. 1 passed' >/dev/null)
           bun test --timeout 30000 ts/agentNice.bun.spec.ts
 
       - name: Build (Node)

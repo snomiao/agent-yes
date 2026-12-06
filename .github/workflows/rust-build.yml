@@ -567,7 +567,7 @@ jobs:
         && if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
         bun test --timeout 30000 ts/agentNice.bun.spec.ts; fi
         && if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$RUSTIFY_PLATFORM" = darwin-arm64 ]; then
-        (cd rs && cargo test --bin agent-yes front_door && cargo test --bin agent-yes nice_prefix
+        (cd rs && cargo test --bin agent-yes front_door && (cargo test --bin agent-yes -- --exact pty_spawner::tests::nice_prefix_starts_the_agent_at_its_nice 2>&1 | tee /dev/stderr | grep -F 'test result: ok. 1 passed' >/dev/null)
         && cargo test --test front_door_orphan); fi
         && bun tests/front-door/e2e.ts --native "$RUSTIFY_BIN_DIR/agent-yes-native"
         --launcher "$(dirname "$RUSTIFY_PARITY")/../npm/launcher.cjs"
