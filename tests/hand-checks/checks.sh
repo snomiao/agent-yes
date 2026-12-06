@@ -62,7 +62,14 @@ TOOLS=$(wp "$HERE/tools.mjs")
 STANDIN=$(wp "$HERE/standin/standin.mjs")
 printf '#!/bin/sh\nexec node "%s" "$@"\n' "$STANDIN" >"$WORK/bin/claude"
 chmod +x "$WORK/bin/claude"
-printf '@node "%s" %%*\r\n' "$STANDIN" >"$WORK/bin/claude.cmd"
+if [ $WIN = 1 ]; then
+  # On Windows an executable, as claude's own installer gives one: bun
+  # compiles the stand-in into claude.exe. A claude.cmd only where that fails.
+  if ! bun build --compile "$STANDIN" --outfile "$(wp "$WORK/bin/claude.exe")" >"$WORK/standin-build.out" 2>&1; then
+    cat "$WORK/standin-build.out"
+    printf '@node "%s" %%*\r\n' "$STANDIN" >"$WORK/bin/claude.cmd"
+  fi
+fi
 
 # Nothing of the runner's environment that steers bun (table T8), the front
 # door or the updater.
@@ -70,9 +77,11 @@ for v in $(compgen -e); do
   u=${v^^}
   case $u in
     BUN_INSTALL | NODE_ENV) ;;
-    BUN_* | NODE_* | MIMALLOC_* | ICU_* | AGENT_YES_* | RUSTIFY_* | VERBOSE | DEBUG | DIAGNOSTICS | XDG_*) unset "$v" ;;
+    BUN_* | NODE_* | MIMALLOC_* | ICU_* | AGENT_YES_* | RUSTIFY_* | VERBOSE | DEBUG | DIAGNOSTICS | XDG_* | FORCE_COLOR | NO_COLOR) unset "$v" ;;
   esac
 done
+# A user's terminal says what it is; the runner's job environment does not.
+export TERM=xterm-256color
 unset BUN_INSTALL
 BASE_PATH=$PATH
 
@@ -256,7 +265,14 @@ elif [ $WIN = 1 ]; then
   [ -z "$WHY" ] && report PASS H2 "both: \`agent-yes: hand-back: windows\`, the agent started each time"
 else
   case $TA in home-dir-missing | migration-due) ;; *) WHY+="1st: hand-back [$TA], not home-dir-missing or migration-due; " ;; esac
-  [ -n "$TB" ] && WHY+="2nd: hand-back [$TB], expected none; "
+  if [ -n "$TB" ]; then
+    WHY+="2nd: hand-back [$TB], expected none"
+    case $TB in
+      banner-stdout) WHY+=" (rule SB1: the beta's banner table, BANNER_MEASURED in rs/src/front_door.rs, has no cell for this system, so no agent start is native here)" ;;
+      banner-colour) WHY+=" (FORCE_COLOR or NO_COLOR set, or TERM unset or dumb)" ;;
+    esac
+    WHY+="; "
+  fi
   [ -z "$WHY" ] && report PASS H2 "1st \`agent-yes: hand-back: $TA\`, 2nd no hand-back line (stand-in parents: $(sed -n 's/.*"parentComm":"\([^"]*\)".*/\1/p' "$DA/standin.log" "$DB/standin.log" | tr '\n' ' '))"
 fi
 [ -n "$WHY" ] && report FAIL H2 "$WHY"
@@ -391,6 +407,7 @@ h5() {
   [ $alive != yes ] && WHY+="session 1 had ended before the update was over; "
   [ "$rc1" != 0 ] && WHY+="session 1 exit $rc1 after its release; "
   local v
+  root=$(pkgroot) # pnpm puts the new version beside the old one
   v=$(node "$TOOLS" version "$root")
   [ "$v" != "$N1" ] && WHY+="the installed package is $v, not $N1; "
   # The command after the update.
@@ -414,7 +431,15 @@ h5() {
   if [ $WIN = 1 ]; then
     local left
     left=$(node "$TOOLS" leftovers "$root")
-    [ -n "$left" ] && WHY+="left beside the package: $left; "
+    if [ -n "$left" ]; then
+      WHY+="left beside the package: $left; "
+      local l
+      for l in $left; do
+        echo "--- what is left in $l (up to 20 files):"
+        (cd "$(cygpath -u "$l")" && find . -type f | head -n 20)
+        NOTES+="$(cd "$(cygpath -u "$l")" && find . -type f | wc -l | tr -d ' ') files left in it, e.g. $(cd "$(cygpath -u "$l")" && find . -type f | head -n 3 | tr '\n' ' '); "
+      done
+    fi
     local procs cpu1 cpu2
     sleep 3
     procs=$(tasklist /FI "IMAGENAME eq bun.exe" /NH 2>/dev/null | grep -ci 'bun.exe')
@@ -519,7 +544,7 @@ h8() {
   RUSTIFY_HANDBACK_TRACE=1 ay_run h8-v "$D" 120 -- ay --version
   l=$(version_line h8-v "$N" any)
   exes=$(node "$TOOLS" exes "$root/rustify")
-  copies=$( (node "$TOOLS" find-exe "$W/bun/bin" ay.exe; node "$TOOLS" find-exe "$(cygpath -u "$cache")" ay.exe) | grep -i commands- | tr '\n' ' ')
+  copies=$( (node "$TOOLS" find-exe "$(wp "$W/bun/bin")" ay.exe; node "$TOOLS" find-exe "$cache" ay.exe) | grep -i commands- | tr '\n' ' ')
   [ -n "$exes" ] && WHY+="<root>\\rustify holds $exes (section 12, item 2); "
   [ -z "$l" ] && WHY+="no version line: $(head -c 300 "$W/h8-v.out" | tr '\n' '|'); "
   if [ -z "$WHY" ]; then
@@ -551,7 +576,7 @@ h9() {
   (cd "$D" && exec node "$RUN" --quiet --out "$(wp "$W/h9-w1.out")" --pid-file "$(wp "$W/h9-w1.pid")" --timeout 600 -- "ay serve --port $port") &
   local w1=$! i up=no
   for i in $(seq 1 90); do
-    if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$port/"; then up=yes; break; fi
+    if curl -s --max-time 2 "http://127.0.0.1:$port/" >/dev/null; then up=yes; break; fi
     kill -0 $w1 2>/dev/null || break
     sleep 1
   done
