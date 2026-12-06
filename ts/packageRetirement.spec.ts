@@ -180,25 +180,29 @@ describe("converging legacy retirement, every registry call injected", () => {
     ]);
     expect(allDeprecated(r)).toBe(true);
   });
-  it("does not retry an auth failure, and says which token is missing", async () => {
-    const f = fixture({ version: "1.321.1" }),
-      r = registry(f, ["1.0.0", "1.321.0"]);
-    let deprecations = 0;
-    await expect(
-      retireClaudeYes({
-        ...f,
-        ...r,
-        run: (args: string[]) => {
-          if (args[0] === "deprecate") {
-            deprecations++;
-            throw new Error("npm deprecate failed:\nnpm error code E401");
-          }
-          return r.run(args);
-        },
-      }),
-    ).rejects.toThrow("NPM_TOKEN");
-    expect(deprecations).toBe(1);
-  });
+  // E404 on the deprecate PUT: the token cannot write claude-yes, not a lag.
+  it.each(["E401", "E403", "E404", "ENEEDAUTH", "EOTP"])(
+    "does not retry a %s deprecate failure, and says which token is missing",
+    async (code) => {
+      const f = fixture({ version: "1.321.1" }),
+        r = registry(f, ["1.0.0", "1.321.0"]);
+      let deprecations = 0;
+      await expect(
+        retireClaudeYes({
+          ...f,
+          ...r,
+          run: (args: string[]) => {
+            if (args[0] === "deprecate") {
+              deprecations++;
+              throw new Error(`npm deprecate failed:\nnpm error code ${code}`);
+            }
+            return r.run(args);
+          },
+        }),
+      ).rejects.toThrow("NPM_TOKEN");
+      expect(deprecations).toBe(1);
+    },
+  );
   it("restores the manifest and never deprecates if publishing fails", async () => {
     const f = fixture({ version: COMPAT_SINCE }),
       r = registry(f);
