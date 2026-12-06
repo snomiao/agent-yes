@@ -67,7 +67,23 @@ Later stable releases detect the registry deprecation and skip the old package.
 The beta workflow publishes only `agent-yes`. Existing published versions stay
 available; deprecation does not unpublish them or delete stale directories.
 
-The stable workflow's retirement step fails if registry state cannot be read or
-publication/deprecation fails. It restores the canonical package manifest even
-on failure, and a retry can finish deprecation after the final version was
-already published. No registry changes are made by a local build or by tests.
+The stable workflow serializes publication and retirement with
+`agent-yes-stable-release` and `cancel-in-progress: false`. GitHub does not
+guarantee pending-run order, so the helper also rereads registry state and
+refuses to write an older version over a newer legacy `latest`. All supported
+retirement calls must use this workflow; it cannot serialize external manual
+writers or copies of older workflows already running.
+
+Before any legacy write, the helper independently confirms the exact canonical
+version, its install-index entry, and a downloaded tarball byte. A failed
+canonical publish cannot silently authorize retirement. It waits within a total
+30-minute retirement budget, with at most 10 seconds per readiness request and
+bounded npm queries. The same budget covers propagation of the final legacy
+`latest` before deprecation; the stable job allows 105 minutes in total.
+
+The step fails if registry state cannot be read or publication/deprecation
+fails. It restores the canonical package manifest even on failure. A failed
+deprecation can leave the compatibility version published; retrying the helper
+can finish without publishing it twice. Existing versions are never
+automatically unpublished or retagged for rollback. No registry changes are
+made by a local build or by tests.
