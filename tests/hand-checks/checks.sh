@@ -74,6 +74,9 @@ if [ $WIN = 1 ]; then
   export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 fi
 wp() { if [ $WIN = 1 ]; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
+# tmo <seconds> <command...>: the command, ended after <seconds> (macOS has no
+# timeout(1); perl is on every runner).
+tmo() { perl -e 'alarm shift; exec @ARGV or die "$ARGV[0]: $!\n"' "$@"; }
 OS=${HC_OS:-$(uname -s)-$(uname -m)}
 KEY=$(node -p 'process.platform + "-" + process.arch')
 case $KEY in linux-x64 | linux-arm64 | darwin-x64 | darwin-arm64 | win32-x64) HAS_BUILD=1 ;; *) HAS_BUILD=0 ;; esac
@@ -149,14 +152,32 @@ report() { # PASS|FAIL|SKIP|N/A|NOTE|EXC Hn text
 section() { echo; echo "::group::$*" 2>/dev/null || true; }
 endsection() { echo "::endgroup::"; }
 
-# A new install place and home for one check: sets W and the environment.
+# The Windows profile itself, as Windows knows it (not from USERPROFILE):
+# what a program in Rust (the dirs crate: oxmgr, ayrs) takes as its home.
+if [ $WIN = 1 ]; then
+  REALPROFILE=$(powershell -NoProfile -Command "[Environment]::GetFolderPath('UserProfile')" | tr -d '\r')
+  REALAPPDATA=$(powershell -NoProfile -Command "[Environment]::GetFolderPath('ApplicationData')" | tr -d '\r')
+  REALLOCAL=$(powershell -NoProfile -Command "[Environment]::GetFolderPath('LocalApplicationData')" | tr -d '\r')
+fi
+
+# fresh <name> [profile]: a new install place and home for one check: sets W,
+# UHOME (the home, as a path of this shell) and the environment. "profile"
+# (Windows): the home is the runner's own profile, so that a Rust program
+# and the JavaScript agree on it (H4 and H6: oxmgr's state, the serve
+# daemon's token), with ~/.agent-yes and ~/.cache/agent-yes emptied.
 fresh() {
   W="$WORK/$1"
   rm -rf "$W"
   mkdir -p "$W/home" "$W/bun" "$W/npm" "$W/npm-cache" "$W/pnpm" "$W/d"
   export HOME
   HOME=$(wp "$W/home")
-  if [ $WIN = 1 ]; then
+  UHOME="$W/home"
+  if [ $WIN = 1 ] && [ "${2:-}" = profile ]; then
+    HOME=$REALPROFILE
+    UHOME=$(cygpath -u "$REALPROFILE")
+    rm -rf "$UHOME/.agent-yes" "$UHOME/.cache/agent-yes"
+    export USERPROFILE="$HOME" APPDATA="$REALAPPDATA" LOCALAPPDATA="$REALLOCAL"
+  elif [ $WIN = 1 ]; then
     mkdir -p "$W/home/AppData/Roaming" "$W/home/AppData/Local"
     export USERPROFILE="$HOME" APPDATA="$HOME\\AppData\\Roaming" LOCALAPPDATA="$HOME\\AppData\\Local"
   fi
@@ -1055,16 +1076,16 @@ h6_down() {
   [ -n "$H6_OX" ] || return 0
   local ox=$H6_OX
   H6_OX=""
-  timeout 60 "$ox" delete agent-yes-cron-h6 >/dev/null 2>&1
-  timeout 60 "$ox" service uninstall >/dev/null 2>&1
-  timeout 60 "$ox" daemon stop >/dev/null 2>&1
+  tmo 60 "$ox" delete agent-yes-cron-h6 >/dev/null 2>&1
+  tmo 60 "$ox" service uninstall >/dev/null 2>&1
+  tmo 60 "$ox" daemon stop >/dev/null 2>&1
   if [ $WIN = 1 ]; then taskkill /IM oxmgr.exe /F >/dev/null 2>&1; else pkill -f oxmgr >/dev/null 2>&1; fi
   return 0
 }
 h6() {
   local check="H6 (plain $PLAIN -> N+1)"
   section "$check"
-  fresh h6
+  fresh h6 profile
   local WHY="" NOTES="" oxdir ox="" oxv="" state SD D root v0 hit=""
   if ! install "agent-yes@$PLAIN"; then
     report FAIL "$check" "the install of agent-yes@$PLAIN failed"
@@ -1077,10 +1098,10 @@ h6() {
   mkdir -p "$W/ox"
   oxdir="$W/ox/bin"
   [ $WIN = 1 ] && oxdir="$W/ox"
-  if npm install -g --prefix "$(wp "$W/ox")" oxmgr >"$W/ox.out" 2>&1; then
+  if npm install -g --prefix "$(wp "$W/ox")" --allow-scripts=oxmgr oxmgr >"$W/ox.out" 2>&1; then
     export PATH="$oxdir:$PATH"
-    oxv=$(timeout 30 oxmgr --version 2>&1 | head -n 1 | tr -d '\r')
-    if timeout 30 oxmgr --version >/dev/null 2>&1; then
+    oxv=$(tmo 30 oxmgr --version 2>&1 | head -n 1 | tr -d '\r')
+    if tmo 30 oxmgr --version >/dev/null 2>&1; then
       ox=$(command -v oxmgr)
       H6_OX=$ox
     fi
@@ -1149,7 +1170,7 @@ h6() {
   fi
   # 7.10: where the notice came, if it came (the restart, or under pnpm the
   # next agent start).
-  local marker="$W/home/.agent-yes/native-migration-1" seen=""
+  local marker="$UHOME/.agent-yes/native-migration-1" seen=""
   grep -q '^\[agent-yes\] ay is a native program now' "$W/h6-run.out" && seen=h6-run
   if { [ -z "$seen" ] && [ ! -e "$marker" ]; } || [ $neednext = yes ]; then
     local D2
@@ -1216,12 +1237,12 @@ h4_down() { # best effort: take H4's service and its manager away
   (cd "$W/d" 2>/dev/null; node "$RUN" --quiet --out "$(wp "$WORK/h4-cleanup.out")" --timeout 180 -- "ay serve uninstall") >/dev/null 2>&1
   mask <"$WORK/h4-cleanup.out" | tail -n 5
   if [ $WIN = 1 ]; then
-    [ -n "${H4_PM2:-}" ] && [ -f "$H4_PM2" ] && timeout 60 node "$H4_PM2" kill >/dev/null 2>&1
+    [ -n "${H4_PM2:-}" ] && [ -f "$H4_PM2" ] && tmo 60 node "$H4_PM2" kill >/dev/null 2>&1
     taskkill /IM oxmgr.exe /F >/dev/null 2>&1
   else
     local ox
     ox=$(command -v oxmgr 2>/dev/null || echo "$h/bun/bin/oxmgr")
-    [ -x "$ox" ] && { timeout 60 "$ox" service uninstall >/dev/null 2>&1; timeout 60 "$ox" daemon stop >/dev/null 2>&1; }
+    [ -x "$ox" ] && { tmo 60 "$ox" service uninstall >/dev/null 2>&1; tmo 60 "$ox" daemon stop >/dev/null 2>&1; }
     pkill -f 'oxmgr' >/dev/null 2>&1
     pkill -f 'PM2' >/dev/null 2>&1
   fi
@@ -1256,7 +1277,7 @@ h4_spawn() {
 }
 h4() {
   section "H4: ay serve install, then a spawn from the console"
-  fresh h4
+  fresh h4 profile
   export AGENT_YES_NO_UPDATE=1
   # bun's global bin is on a user's PATH whatever installed agent-yes: ay
   # bootstraps the manager there (\`bun add -g\`, ts/serve.ts installerArgv).
@@ -1264,12 +1285,18 @@ h4() {
   local WHY="" NOTES="" f bunexe
   # The console's spawn takes its environment from a login shell on Linux
   # and macOS (freshAgentEnv in ts/serve.ts): the stand-in stays first there.
-  for f in .profile .bash_profile .bashrc .zprofile .zshrc; do
-    printf 'export PATH="%s:$PATH"\n' "$WORK/bin" >"$W/home/$f"
-  done
+  if [ $WIN = 0 ]; then
+    for f in .profile .bash_profile .bashrc .zprofile .zshrc; do
+      printf 'export PATH="%s:$PATH"\n' "$WORK/bin" >"$UHOME/$f"
+    done
+  fi
   if [ $WIN = 1 ]; then
     bunexe=$(cygpath -u "$(bun -p process.execPath | tr -d '\r')")
-    if [ $MANAGER = bun ]; then mkdir -p "$W/bun/bin" && cp "$bunexe" "$W/bun/bin/bun.exe"; else mkdir -p "$W/home/.bun/bin" && cp "$bunexe" "$W/home/.bun/bin/bun.exe"; fi
+    if [ $MANAGER = bun ]; then
+      mkdir -p "$W/bun/bin" && cp "$bunexe" "$W/bun/bin/bun.exe"
+    elif [ ! -e "$UHOME/.bun/bin/bun.exe" ]; then
+      mkdir -p "$UHOME/.bun/bin" && cp "$bunexe" "$UHOME/.bun/bin/bun.exe"
+    fi
   fi
   if ! install "agent-yes@$CAND"; then
     report FAIL H4 "the install of agent-yes@$CAND failed"
@@ -1279,7 +1306,7 @@ h4() {
   fi
   # The cache names the installed version: no daemon or agent updates.
   node "$TOOLS" cache "$HOME" "$CAND"
-  H4_TOKEN=$(wp "$W/home/.agent-yes/.serve-token")
+  H4_TOKEN=$(wp "$UHOME/.agent-yes/.serve-token")
   H4_HOME=$W
   ay_run h4-install "$W/d" 600 --quiet -- "ay serve install --port $H4PORT"
   local irc=$RC
@@ -1295,7 +1322,7 @@ h4() {
     H4_PM2=$(wp "$W/bun/install/global/node_modules/pm2/bin/pm2")
     [ -f "$(cygpath -u "$H4_PM2" 2>/dev/null || echo "$H4_PM2")" ] || H4_PM2=""
     if [ -n "$H4_PM2" ]; then
-      timeout 60 node "$H4_PM2" jlist >"$W/pm2-1.json" 2>/dev/null
+      tmo 60 node "$H4_PM2" jlist >"$W/pm2-1.json" 2>/dev/null
       prog=$(node "$TOOLS" pm2entry "$(wp "$W/pm2-1.json")" agent-yes)
     fi
   fi
@@ -1322,9 +1349,9 @@ h4() {
       done
       IFS=$IFS_OLD
       echo "--- the service again, from a PATH with no bun and without BUN_INSTALL"
-      (export PATH="$clean"; unset BUN_INSTALL; timeout 90 node "$H4_PM2" kill; timeout 90 node "$H4_PM2" resurrect; timeout 90 node "$H4_PM2" restart agent-yes --update-env) >"$W/h4-pm2.out" 2>&1
+      (export PATH="$clean"; unset BUN_INSTALL; tmo 90 node "$H4_PM2" kill; tmo 90 node "$H4_PM2" resurrect; tmo 90 node "$H4_PM2" restart agent-yes --update-env) >"$W/h4-pm2.out" 2>&1
       mask <"$W/h4-pm2.out" | grep -iE 'error|restart|resurrect|kill' | head -n 10
-      timeout 60 node "$H4_PM2" jlist >"$W/pm2-2.json" 2>/dev/null
+      tmo 60 node "$H4_PM2" jlist >"$W/pm2-2.json" 2>/dev/null
       local after
       after=$(node "$TOOLS" pm2entry "$(wp "$W/pm2-2.json")" agent-yes)
       echo "pm2 entry now: $after"
@@ -1351,9 +1378,9 @@ h4() {
   sleep 3
   case $(node "$TOOLS" http GET "http://127.0.0.1:$H4PORT/api/version" "$H4_TOKEN") in 200*) NOTES+="the daemon still answered after ay serve uninstall; " ;; esac
   if [ $WIN = 1 ]; then
-    [ -n "${H4_PM2:-}" ] && timeout 60 node "$H4_PM2" kill >/dev/null 2>&1
+    [ -n "${H4_PM2:-}" ] && tmo 60 node "$H4_PM2" kill >/dev/null 2>&1
   else
-    [ -x "$W/bun/bin/oxmgr" ] && timeout 60 "$W/bun/bin/oxmgr" service uninstall >/dev/null 2>&1
+    [ -x "$W/bun/bin/oxmgr" ] && tmo 60 "$W/bun/bin/oxmgr" service uninstall >/dev/null 2>&1
   fi
   if [ -n "$WHY" ]; then
     case $prog in *'"first":"agent-yes.js"'*) ;; *)
@@ -1378,7 +1405,7 @@ h4() {
 h4ctl() {
   local base=$1 irc ans prog i
   (
-    fresh h4ctl
+    fresh h4ctl profile
     export AGENT_YES_NO_UPDATE=1
     [ $MANAGER != bun ] && export PATH="$PATH:$W/bun/bin"
     install "agent-yes@$base" >/dev/null || { echo "control: the install of plain $base failed; "; exit 0; }
@@ -1388,15 +1415,15 @@ h4ctl() {
     prog=$(node "$TOOLS" oxentry "$(node "$TOOLS" oxstate | tr -d '\r')" agent-yes)
     ans=""
     for i in $(seq 1 90); do
-      ans=$(node "$TOOLS" http GET "http://127.0.0.1:18772/api/version" "$(wp "$W/home/.agent-yes/.serve-token")")
+      ans=$(node "$TOOLS" http GET "http://127.0.0.1:18772/api/version" "$(wp "$UHOME/.agent-yes/.serve-token")")
       case $ans in "200 "*) break ;; esac
       sleep 1
     done
     ay_run h4ctl-uninstall "$W/d" 180 --quiet -- "ay serve uninstall" >/dev/null
-    [ -x "$W/bun/bin/oxmgr" ] && timeout 60 "$W/bun/bin/oxmgr" service uninstall >/dev/null 2>&1
+    [ -x "$W/bun/bin/oxmgr" ] && tmo 60 "$W/bun/bin/oxmgr" service uninstall >/dev/null 2>&1
     case $ans in
       "200 "*) echo "control: plain $base under $MANAGER, the same way: install exit $irc, the daemon answered (${ans:0:80}; registered: $prog): so this is not on plain stable; " ;;
-      *) echo "control: plain $base under $MANAGER, the same way: install exit $irc, the daemon did not answer within 90 s (${ans:0:60}; registered: $prog): there on plain stable too; " ;;
+      *) echo "control: plain $base under $MANAGER, the same way: install exit $irc ($(mask <"$W/h4ctl-install.out" | grep -v '^$' | tail -n 3 | tr '\n' '|' | head -c 300)), the daemon did not answer within 90 s (${ans:0:60}; registered: $prog): there on plain stable too; " ;;
     esac
   ) 2>/dev/null | tail -n 1
 }
