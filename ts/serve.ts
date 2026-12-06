@@ -1319,21 +1319,30 @@ async function readDaemonServeArgs(mgr: DaemonManager): Promise<string[] | null>
 
 // The env map oxmgr holds for our daemon, so a re-install keeps the settings
 // forwarded last time. `oxmgr list --json` redacts env, so read oxmgr's own
-// state file: $OXMGR_HOME/state.json, else its platform data dir. Best-effort:
-// {} when absent or unreadable (then only the current env is forwarded).
+// state file: $OXMGR_HOME/state.json, else `dirs::data_local_dir()/oxmgr`
+// (oxmgr's src/config.rs, unchanged from 0.0.3 to 0.7.0). On Windows that is
+// %LOCALAPPDATA%\oxmgr; %APPDATA%\oxmgr is only a fallback for a file found
+// there and not under LOCALAPPDATA (what earlier agent-yes versions read).
+// Best-effort: {} when absent or unreadable (then only the current env is
+// forwarded).
 export function oxmgrStatePath(
   env: Record<string, string | undefined> = process.env,
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
+  exists: (p: string) => boolean = existsSync,
 ): string {
   if (env.OXMGR_HOME) return path.join(env.OXMGR_HOME, "state.json");
-  const data =
+  const state = (data: string) => path.join(data, "oxmgr", "state.json");
+  if (platform === "win32") {
+    const local = state(env.LOCALAPPDATA || path.join(home, "AppData", "Local"));
+    const roaming = state(env.APPDATA || path.join(home, "AppData", "Roaming"));
+    return !exists(local) && exists(roaming) ? roaming : local;
+  }
+  return state(
     platform === "darwin"
       ? path.join(home, "Library", "Application Support")
-      : platform === "win32"
-        ? (env.APPDATA ?? path.join(home, "AppData", "Roaming"))
-        : (env.XDG_DATA_HOME ?? path.join(home, ".local", "share"));
-  return path.join(data, "oxmgr", "state.json");
+      : (env.XDG_DATA_HOME ?? path.join(home, ".local", "share")),
+  );
 }
 
 /**

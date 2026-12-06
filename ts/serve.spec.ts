@@ -719,6 +719,25 @@ describe("oxmgrStatePath", () => {
       path.join("/Users/alice", "Library", "Application Support", "oxmgr", "state.json"),
     );
   });
+  it("reads %LOCALAPPDATA%\\oxmgr on Windows, where oxmgr keeps its state", () => {
+    const env = { LOCALAPPDATA: "/u/Local", APPDATA: "/u/Roaming" };
+    const local = path.join("/u/Local", "oxmgr", "state.json");
+    const roaming = path.join("/u/Roaming", "oxmgr", "state.json");
+    const none = () => false;
+    expect(oxmgrStatePath(env, "win32", "/u", none)).toBe(local);
+    expect(oxmgrStatePath(env, "win32", "/u", (p) => p === local || p === roaming)).toBe(local);
+    expect(oxmgrStatePath({}, "win32", "/u", none)).toBe(
+      path.join("/u", "AppData", "Local", "oxmgr", "state.json"),
+    );
+  });
+  it("falls back to %APPDATA%\\oxmgr when only that file exists", () => {
+    const env = { LOCALAPPDATA: "/u/Local", APPDATA: "/u/Roaming" };
+    const roaming = path.join("/u/Roaming", "oxmgr", "state.json");
+    expect(oxmgrStatePath(env, "win32", "/u", (p) => p === roaming)).toBe(roaming);
+    expect(oxmgrStatePath({ OXMGR_HOME: "/x/ox", ...env }, "win32", "/u", () => true)).toBe(
+      path.join("/x/ox", "state.json"),
+    );
+  });
 });
 
 describe("daemonRegistration", () => {

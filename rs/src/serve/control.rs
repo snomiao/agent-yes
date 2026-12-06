@@ -17,11 +17,25 @@ pub use crate::supported_clis::SUPPORTED_CLIS;
 ///
 /// A detached daemon (launchd/systemd) has a PATH WITHOUT ~/.bun/bin and
 /// ~/.cargo/bin, so a bare "ay" fails with "Executable not found" — the exact
-/// error the console used to surface on restart. Prefer the sibling wrapper,
-/// then the same recovered shell PATH used to launch children. Cache installs
-/// may contain only `ayrs`, so the sibling is not guaranteed to exist.
+/// error the console used to surface on restart. In order:
+///
+/// 1. this very binary, when it is the `ay` command itself (a file whose stem
+///    is `ay` or `agent-yes`). The daemon ships as `ayrs` today, beside a
+///    runner named `agent-yes-native` (see NATIVE_RUNNER in ts/rustBinary.ts),
+///    so this holds only for a binary that is the command;
+/// 2. the sibling `agent-yes` that `cargo install` puts beside `ayrs`;
+/// 3. `ay`, then `agent-yes`, on the recovered login-shell PATH, then on the
+///    daemon's own PATH. On Windows with the extensions of PATHEXT that a
+///    program can be started from, so that npm's and pnpm's `ay.cmd` shims
+///    are found as well as bun's `ay.exe` (see `find_on_path`).
+///
+/// Cache installs may contain only `ayrs`, so the sibling is not guaranteed
+/// to exist.
 fn ay_bin() -> Option<std::path::PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
+        if is_ay_command(&exe) {
+            return Some(exe);
+        }
         // `ayrs` and `agent-yes` are installed side by side by `cargo install`.
         if let Some(dir) = exe.parent() {
             let sibling = dir.join(if cfg!(windows) {
@@ -34,19 +48,107 @@ fn ay_bin() -> Option<std::path::PathBuf> {
             }
         }
     }
-    super::shell_env::login_shell_env()
+    let shell = super::shell_env::login_shell_env();
+    let pathext = cfg!(windows).then(|| {
+        shell
+            .as_ref()
+            .and_then(|env| env.get("PATHEXT").cloned())
+            .or_else(|| std::env::var("PATHEXT").ok())
+            .unwrap_or_else(|| DEFAULT_PATHEXT.to_string())
+    });
+    let is_file = |p: &std::path::Path| p.is_file();
+    shell
+        .as_ref()
         .and_then(|env| env.get("PATH"))
-        .and_then(|path| ay_on_path(std::ffi::OsStr::new(path)))
-        .or_else(|| std::env::var_os("PATH").and_then(|path| ay_on_path(&path)))
+        .and_then(|path| ay_on_path(std::ffi::OsStr::new(path), pathext.as_deref(), is_file))
+        .or_else(|| {
+            std::env::var_os("PATH").and_then(|path| ay_on_path(&path, pathext.as_deref(), is_file))
+        })
 }
 
-fn ay_on_path(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
-    ["ay", "agent-yes"].into_iter().find_map(|name| {
-        let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-        std::env::split_paths(path)
-            .map(|d| d.join(&name))
-            .find(|p| p.is_file())
-    })
+/// Whether `exe` is the `ay` command itself: its file name, without an
+/// `.exe` on Windows, is `ay` or `agent-yes`.
+fn is_ay_command(exe: &std::path::Path) -> bool {
+    let is_exe = exe
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    let name = if cfg!(windows) && is_exe {
+        exe.file_stem()
+    } else {
+        exe.file_name()
+    };
+    let Some(stem) = name.and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if cfg!(windows) {
+        stem.eq_ignore_ascii_case("ay") || stem.eq_ignore_ascii_case("agent-yes")
+    } else {
+        stem == "ay" || stem == "agent-yes"
+    }
+}
+
+/// What Windows takes for PATHEXT when it is not set.
+#[cfg_attr(not(windows), allow(dead_code))]
+const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
+
+/// `ay`, else `agent-yes`, in the directories of `path` (see `find_on_path`).
+fn ay_on_path(
+    path: &std::ffi::OsStr,
+    pathext: Option<&str>,
+    is_file: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    ["ay", "agent-yes"]
+        .into_iter()
+        .find_map(|name| find_on_path(name, std::env::split_paths(path), pathext, &is_file))
+}
+
+/// The first `<dir>/<name>` that is a file. With `pathext` (Windows), the
+/// first `<dir>\<name><ext>` instead, for the directories in order and, in
+/// each, the extensions of PATHEXT in order, as a command prompt looks a
+/// command up. Only the extensions a program can be started from count:
+/// `.com`, `.exe`, and the `.bat` and `.cmd` files that Rust starts through
+/// cmd.exe with their arguments quoted for it (see `spawn_detached_windows`).
+/// They are tried in small letters, as the files are named (`ay.cmd`, not
+/// PATHEXT's `ay.CMD`). Empty entries of PATH are skipped.
+fn find_on_path(
+    name: &str,
+    dirs: impl IntoIterator<Item = std::path::PathBuf>,
+    pathext: Option<&str>,
+    is_file: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    const STARTABLE: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+    let extensions: Vec<String> = match pathext {
+        None => vec![String::new()],
+        Some(pathext) => pathext
+            .split(';')
+            .map(str::trim)
+            .filter(|ext| {
+                STARTABLE
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+            })
+            .map(str::to_ascii_lowercase)
+            .collect(),
+    };
+    dirs.into_iter()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .find_map(|dir| {
+            extensions
+                .iter()
+                .map(|ext| dir.join(format!("{name}{ext}")))
+                .find(|file| is_file(file))
+        })
+}
+
+/// Whether Rust starts `program` through cmd.exe, as it does a `.bat` or a
+/// `.cmd` file (npm's and pnpm's `ay.cmd`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_batch_file(program: &std::path::Path) -> bool {
+    program
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
 }
 
 /// Launch a detached, fully orphaned child that outlives this request AND is
@@ -233,6 +335,13 @@ fn spawn_detached_windows(
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
     use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
 
+    // `ay-spawn-hidden` quotes its arguments for a program's own parser, not
+    // for cmd.exe, which runs a batch file and would read `&`, `|` or `%` in
+    // a prompt as its own. A batch file (npm's and pnpm's `ay.cmd`) is
+    // therefore started here, by Rust, which runs it as `cmd.exe /d /c` with
+    // each argument quoted for cmd.exe, and refuses one it cannot hand over
+    // unchanged (a line break) with InvalidInput instead of running it.
+    let launcher = launcher.filter(|_| !is_batch_file(bin));
     if let Some(launcher) = launcher {
         let mut cmd = agent_command(launcher, cwd, agent_id);
         cmd.arg("--detach").arg(bin).args(args);
@@ -255,6 +364,16 @@ fn spawn_detached_windows(
             let pid = cmd.spawn()?.id();
             warn_in_job();
             Ok(pid)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput && is_batch_file(bin) => {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is a batch file, and Windows cannot hand it an argument with a line break \
+                     unchanged ({e}); an ay.exe ahead of it on PATH (bun's) takes such arguments",
+                    bin.display()
+                ),
+            ))
         }
         Err(e) => Err(e),
     }
@@ -886,6 +1005,89 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ay_command_is_its_own_agent_launcher() {
+        use std::path::Path;
+        assert!(is_ay_command(Path::new("/x/agent-yes")));
+        assert!(is_ay_command(Path::new("/x/commands-ab12/ay")));
+        assert!(!is_ay_command(Path::new("/x/ayrs")));
+        assert!(!is_ay_command(Path::new("/x/agent-yes-native")));
+        assert!(!is_ay_command(Path::new("/x/agent-yes-win32-x64.exe")));
+        if cfg!(windows) {
+            assert!(is_ay_command(Path::new(r"C:\x\commands-ab12\AY.EXE")));
+            assert!(is_ay_command(Path::new(r"C:\x\agent-yes.exe")));
+            assert!(!is_ay_command(Path::new(r"C:\x\ayrs.exe")));
+        }
+    }
+
+    #[test]
+    fn ay_is_found_through_pathext_as_npm_and_bun_install_it() {
+        use std::path::PathBuf;
+        let files = [
+            "/w/npm/ay.cmd",
+            "/w/npm/ay.ps1",
+            "/w/npm/ay",
+            "/w/bun/ay.exe",
+            "/w/pnpm/agent-yes.cmd",
+            "/w/bat/ay.bat",
+        ];
+        let is_file =
+            |p: &std::path::Path| files.contains(&p.to_string_lossy().replace('\\', "/").as_str());
+        let dirs = |ds: &[&str]| ds.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let find = |name: &str, ds: &[&str], pathext: Option<&str>| {
+            find_on_path(name, dirs(ds), pathext, is_file)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+        };
+        // npm's and pnpm's shim: the .cmd, never the sh script or the .ps1.
+        assert_eq!(
+            find("ay", &["/w/npm"], Some(DEFAULT_PATHEXT)).as_deref(),
+            Some("/w/npm/ay.cmd")
+        );
+        // PATH order first, then PATHEXT order within one directory.
+        assert_eq!(
+            find("ay", &["/w/bun", "/w/npm"], Some(DEFAULT_PATHEXT)).as_deref(),
+            Some("/w/bun/ay.exe")
+        );
+        assert_eq!(
+            find("ay", &["/w/npm", "/w/bun"], Some(DEFAULT_PATHEXT)).as_deref(),
+            Some("/w/npm/ay.cmd")
+        );
+        assert_eq!(
+            find("ay", &["/w/bat"], Some(".exe;.bat")).as_deref(),
+            Some("/w/bat/ay.bat")
+        );
+        // Extensions a program cannot be started from are not taken.
+        assert_eq!(find("ay", &["/w/npm"], Some(".PS1;.JS")), None);
+        // An empty PATH entry is skipped, not taken for the working directory.
+        assert_eq!(
+            find("ay", &["", "/w/bun"], Some(DEFAULT_PATHEXT)).as_deref(),
+            Some("/w/bun/ay.exe")
+        );
+        // Without PATHEXT (Linux, macOS) the name is taken as it is.
+        assert_eq!(
+            find("ay", &["/w/bun", "/w/npm"], None).as_deref(),
+            Some("/w/npm/ay")
+        );
+        // `ay` before `agent-yes`, in every directory.
+        let path = std::env::join_paths(["/w/pnpm", "/w/npm"]).unwrap();
+        assert_eq!(
+            ay_on_path(&path, Some(DEFAULT_PATHEXT), is_file)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .as_deref(),
+            Some("/w/npm/ay.cmd")
+        );
+        let path = std::env::join_paths(["/w/pnpm"]).unwrap();
+        assert_eq!(
+            ay_on_path(&path, Some(DEFAULT_PATHEXT), is_file)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .as_deref(),
+            Some("/w/pnpm/agent-yes.cmd")
+        );
+        assert!(is_batch_file(std::path::Path::new("/w/npm/ay.CMD")));
+        assert!(is_batch_file(std::path::Path::new("/w/bat/ay.bat")));
+        assert!(!is_batch_file(std::path::Path::new("/w/bun/ay.exe")));
+    }
 
     #[test]
     fn kill_rejects_a_bad_body() {
