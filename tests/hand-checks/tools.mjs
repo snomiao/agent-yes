@@ -10,7 +10,13 @@
 //   leftovers <root>      entries beside the package whose name starts with
 //                         ".agent-yes-" (npm's and bun's renamed old copies)
 //   exes <dir>            files ending in .exe directly in <dir>
-//   find-exe <dir> <name> every file named <name> below <dir> (depth 8)
+//   find-exe <dir> <name> every file named <name> below <dir> (depth 16)
+//   wants-plat <root> <key> "yes" when <root>/package.json lists agent-yes-<key>
+//                         among its optional dependencies, else "no"
+//   vcmp <a> <b>          -1, 0 or 1: semver precedence of version a to b
+//   utf16 <file>          the file read as UTF-16LE (bun's .bunx), printable
+//                         characters only
+//   text <file>           the file as UTF-8 text
 //   pe-arch <file>        the machine of a Windows PE file: x64, arm64, x86 or other
 //   now                   the time in milliseconds
 //   cache <home> <version> write <home>/.cache/agent-yes/update-check.json
@@ -108,7 +114,7 @@ switch (cmd) {
   case "find-exe": {
     const found = [];
     const walk = (dir, depth) => {
-      if (depth > 8) return;
+      if (depth > 16) return;
       for (const ent of (() => {
         try {
           return fs.readdirSync(dir, { withFileTypes: true });
@@ -134,6 +140,57 @@ switch (cmd) {
       arch = { 0x8664: "x64", 0xaa64: "arm64", 0x14c: "x86" }[m] ?? `0x${m.toString(16)}`;
     } catch {}
     process.stdout.write(arch + "\n");
+    break;
+  }
+  case "wants-plat": {
+    let yes = false;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(a[0], "package.json"), "utf8"));
+      yes = Object.hasOwn(pkg.optionalDependencies ?? {}, `agent-yes-${a[1]}`);
+    } catch {}
+    process.stdout.write(yes ? "yes\n" : "no\n");
+    break;
+  }
+  case "vcmp": {
+    // Semver precedence: the numeric core, then a release above its
+    // prereleases, then the prerelease identifiers one by one.
+    const parse = (v) => {
+      const [core, pre = ""] = v.replace(/^v/, "").split("+")[0].split(/-(.*)/s);
+      return { core: core.split(".").map(BigInt), pre: pre ? pre.split(".") : [] };
+    };
+    const x = parse(a[0]);
+    const y = parse(a[1]);
+    const sign = (d) => (d < 0 ? -1 : d > 0 ? 1 : 0);
+    let r = 0;
+    for (let i = 0; i < 3 && !r; i++) r = sign(Number((x.core[i] ?? 0n) - (y.core[i] ?? 0n)));
+    if (!r && (x.pre.length === 0) !== (y.pre.length === 0)) r = x.pre.length === 0 ? 1 : -1;
+    for (let i = 0; !r && i < Math.max(x.pre.length, y.pre.length); i++) {
+      const p = x.pre[i];
+      const q = y.pre[i];
+      if (p === undefined) r = -1;
+      else if (q === undefined) r = 1;
+      else if (/^\d+$/.test(p) && /^\d+$/.test(q)) r = sign(Number(BigInt(p) - BigInt(q)));
+      else if (/^\d+$/.test(p)) r = -1;
+      else if (/^\d+$/.test(q)) r = 1;
+      else r = p < q ? -1 : p > q ? 1 : 0;
+    }
+    process.stdout.write(r + "\n");
+    break;
+  }
+  case "utf16": {
+    let t = "";
+    try {
+      t = fs.readFileSync(a[0]).toString("utf16le").replace(/[^\x20-\x7e]+/g, " ").trim();
+    } catch {}
+    process.stdout.write(t + "\n");
+    break;
+  }
+  case "text": {
+    let t = "";
+    try {
+      t = fs.readFileSync(a[0], "utf8");
+    } catch {}
+    process.stdout.write(t.trim() + "\n");
     break;
   }
   case "now":
