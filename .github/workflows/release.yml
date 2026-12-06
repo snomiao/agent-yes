@@ -564,20 +564,20 @@ jobs:
             AGENT_YES_NO_UPDATE=1
             TERM=xterm-256color
           EXTRA: |
-            [native:linux,darwin,win32-x64] ay --version => rust (release) !> ts; agents run in
-            [native:linux,darwin,win32-x64] ay -v => agent-yes v
+            ay --version => ts; agents run in rust (release) !> downloaded on first run
+            ay -v => agent-yes v
             agent-yes --version => ts; agents run in rust (release) !> downloaded on first run
-            [handback:linux,darwin,win32-x64] ay --help => ay setup
-            [handback:linux,darwin,win32-x64] ay => ay - agent-yes CLI
-            [handback:linux,darwin,win32-x64] ay help => ay - agent-yes CLI
-            [handback:linux,darwin,win32-x64] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
-            [handback:linux,darwin,win32-x64] [127] ay --verbose qwen => [rust] Using binary
-            [handback:linux,darwin,win32-x64] ay claude -h => Usage:
-            [handback:linux,darwin,win32-x64] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
-            [native:linux,darwin] [handback:win32-x64] [127] ay qwen => rust (release)
-            [native:linux,darwin] [handback:win32-x64] ay --timeout 20s bash -- exit => rust (release)
+            ay --help => ay setup
+            ay => ay - agent-yes CLI
+            ay help => ay - agent-yes CLI
+            [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
+            [127] ay --verbose qwen => [rust] Using binary
+            ay claude -h => Usage:
+            ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+            [127] ay qwen => rust (release)
+            ay --timeout 20s bash -- exit => rust (release)
         run: |
-          set -- --dist npm-dist --run "ay --version" --registry "$REGISTRY"
+          set -- --dist npm-dist --run "agent-yes --version" --registry "$REGISTRY"
           while IFS= read -r line; do
             if [ -n "$line" ]; then set -- "$@" --also "$line"; fi
           done <<< "$EXTRA"
@@ -908,20 +908,20 @@ jobs:
             AGENT_YES_NO_UPDATE=1
             TERM=xterm-256color
           EXTRA: |
-            [native:linux,darwin,win32-x64] ay --version => rust (release) !> ts; agents run in
-            [native:linux,darwin,win32-x64] ay -v => agent-yes v
+            ay --version => ts; agents run in rust (release) !> downloaded on first run
+            ay -v => agent-yes v
             agent-yes --version => ts; agents run in rust (release) !> downloaded on first run
-            [handback:linux,darwin,win32-x64] ay --help => ay setup
-            [handback:linux,darwin,win32-x64] ay => ay - agent-yes CLI
-            [handback:linux,darwin,win32-x64] ay help => ay - agent-yes CLI
-            [handback:linux,darwin,win32-x64] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
-            [handback:linux,darwin,win32-x64] [127] ay --verbose qwen => [rust] Using binary
-            [handback:linux,darwin,win32-x64] ay claude -h => Usage:
-            [handback:linux,darwin,win32-x64] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
-            [native:linux,darwin] [handback:win32-x64] [127] ay qwen => rust (release)
-            [native:linux,darwin] [handback:win32-x64] ay --timeout 20s bash -- exit => rust (release)
+            ay --help => ay setup
+            ay => ay - agent-yes CLI
+            ay help => ay - agent-yes CLI
+            [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
+            [127] ay --verbose qwen => [rust] Using binary
+            ay claude -h => Usage:
+            ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+            [127] ay qwen => rust (release)
+            ay --timeout 20s bash -- exit => rust (release)
         run: |
-          set -- --dist npm-dist --run "ay --version" --registry "$REGISTRY"
+          set -- --dist npm-dist --run "agent-yes --version" --registry "$REGISTRY"
           while IFS= read -r line; do
             if [ -n "$line" ]; then set -- "$@" --also "$line"; fi
           done <<< "$EXTRA"
