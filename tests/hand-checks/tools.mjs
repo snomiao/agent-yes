@@ -11,6 +11,7 @@
 //                         ".agent-yes-" (npm's and bun's renamed old copies)
 //   exes <dir>            files ending in .exe directly in <dir>
 //   find-exe <dir> <name> every file named <name> below <dir> (depth 8)
+//   pe-arch <file>        the machine of a Windows PE file: x64, arm64, x86 or other
 //   now                   the time in milliseconds
 //   cache <home> <version> write <home>/.cache/agent-yes/update-check.json
 import { execFileSync } from "node:child_process";
@@ -122,6 +123,17 @@ switch (cmd) {
     };
     walk(a[0], 0);
     process.stdout.write(found.map((p) => p + "\n").join(""));
+    break;
+  }
+  case "pe-arch": {
+    let arch = "unreadable";
+    try {
+      const b = fs.readFileSync(a[0]);
+      const pe = b.readUInt32LE(0x3c);
+      const m = b.readUInt16LE(pe + 4);
+      arch = { 0x8664: "x64", 0xaa64: "arm64", 0x14c: "x86" }[m] ?? `0x${m.toString(16)}`;
+    } catch {}
+    process.stdout.write(arch + "\n");
     break;
   }
   case "now":
