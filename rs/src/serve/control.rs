@@ -335,16 +335,20 @@ fn spawn_detached_windows(
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
     use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
 
-    // `ay-spawn-hidden` quotes its arguments for a program's own parser, not
-    // for cmd.exe, which runs a batch file and would read `&`, `|` or `%` in
-    // a prompt as its own. A batch file (npm's and pnpm's `ay.cmd`) is
-    // therefore started here, by Rust, which runs it as `cmd.exe /d /c` with
-    // each argument quoted for cmd.exe, and refuses one it cannot hand over
-    // unchanged (a line break) with InvalidInput instead of running it.
-    let launcher = launcher.filter(|_| !is_batch_file(bin));
+    // A batch file (npm's and pnpm's `ay.cmd`) is run by cmd.exe, which reads
+    // `&`, `|` or `%` in a prompt as its own. `--batch` makes the launcher
+    // start it through cmd.exe with every argument quoted for cmd.exe, and
+    // refuse one it cannot hand over unchanged (a line break). Without a
+    // launcher, or with one that predates `--batch` (it exits 3), Rust's own
+    // Command below does the same quoting, but the agent stays our child.
+    let batch = is_batch_file(bin);
     if let Some(launcher) = launcher {
         let mut cmd = agent_command(launcher, cwd, agent_id);
-        cmd.arg("--detach").arg(bin).args(args);
+        cmd.arg("--detach");
+        if batch {
+            cmd.arg("--batch");
+        }
+        cmd.arg(bin).args(args);
         match detach_via_launcher(cmd) {
             Ok(pid) => return Ok(pid),
             Err(e) => {
@@ -365,7 +369,7 @@ fn spawn_detached_windows(
             warn_in_job();
             Ok(pid)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput && is_batch_file(bin) => {
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput && batch => {
             Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!(
@@ -633,6 +637,94 @@ mod spawn_detached_windows_tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// npm's and pnpm's `ay.cmd`: a stand-in shim that writes what it would
+    /// hand on (`%*`) beside itself, then stays up for a while.
+    fn batch_shim(dir: &std::path::Path) -> PathBuf {
+        let shim = dir.join("ay.cmd");
+        std::fs::write(
+            &shim,
+            "@echo off\r\n>\"%~dp0args.txt\" echo(%*\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n 15 127.0.0.1 >nul\r\n",
+        )
+        .unwrap();
+        shim
+    }
+
+    fn shim_args(dir: &std::path::Path) -> String {
+        let file = dir.join("args.txt");
+        let t0 = Instant::now();
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                if text.ends_with('\n') {
+                    return text.trim_end().to_string();
+                }
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "the shim did not write its arguments"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The shim path end to end: through the launcher the shim is not our
+    /// child, and a prompt with cmd.exe's own characters reaches `%*` quoted
+    /// as one argument, with `%PATH%` not expanded.
+    #[test]
+    fn an_npm_shim_is_started_through_the_launcher_with_its_prompt_intact() {
+        let launcher = built_launcher();
+        assert!(
+            launcher.is_file(),
+            "{} is missing: build the binaries first (cargo build)",
+            launcher.display()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let shim = batch_shim(dir.path());
+        let args: Vec<String> = [
+            "--yes",
+            "claude",
+            "--",
+            r#"fix "this" & that | more %PATH% ^x"#,
+        ]
+        .map(String::from)
+        .to_vec();
+        let pid = spawn_detached_windows(
+            Some(&launcher),
+            &shim,
+            &args,
+            dir.path().to_str().unwrap(),
+            None,
+        )
+        .expect("the shim starts");
+        let agent = Agent(pid);
+        let ppid = parent_pid(agent.0).expect("the shim's cmd.exe is listed");
+        assert_ne!(ppid, std::process::id(), "the daemon is the shim's parent");
+        assert_eq!(
+            shim_args(dir.path()),
+            r#"--yes claude -- "fix ""this"" & that | more %PATH% ^x""#
+        );
+    }
+
+    /// cmd.exe cannot be handed a line break: the spawn fails, and nothing runs.
+    #[test]
+    fn an_npm_shim_is_not_started_with_a_line_break() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = batch_shim(dir.path());
+        let args = vec!["claude".to_string(), "one\ntwo".to_string()];
+        for launcher in [Some(built_launcher()), None] {
+            let err = spawn_detached_windows(
+                launcher.as_deref(),
+                &shim,
+                &args,
+                dir.path().to_str().unwrap(),
+                None,
+            )
+            .expect_err("a line break is refused");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!dir.path().join("args.txt").exists(), "the shim ran");
     }
 
     /// PING.EXE stands in for a launcher that predates `--detach`: it rejects
