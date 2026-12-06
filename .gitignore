@@ -63,3 +63,7 @@ tmp-test-shared-e2e/
 .dev.vars
 .dev.vars.*
 .playwright-cli-multi-tab/
+
+# Python bytecode
+__pycache__/
+*.pyc

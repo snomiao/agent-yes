@@ -16,7 +16,13 @@
  * Mirrored in the Rust runtime (rs/src/pty_spawner.rs) — keep them in sync.
  */
 
+import { existsSync } from "node:fs";
+import { getPriority } from "node:os";
+
 const DEFAULT_AGENT_NICE = 5;
+
+/** The nice(1) programs, by absolute path: the agent's PATH may be overridden. */
+const NICE_PROGRAMS = ["/usr/bin/nice", "/bin/nice"];
 
 /** Parse AGENT_YES_AGENT_NICE → a clamped positive nice (0..19). 0 = disabled. */
 export function agentNiceValue(env: NodeJS.ProcessEnv = process.env): number {
@@ -46,4 +52,57 @@ export async function applyAgentNice(
   } catch {
     /* setpriority unavailable / raced with exit — ignore */
   }
+}
+
+export interface NiceCommand {
+  file: string;
+  args: string[];
+  /** True when nice(1) gives the agent its nice; false: applyAgentNice after the spawn. */
+  niced: boolean;
+}
+
+/**
+ * The command that starts the agent already at its nice (Unix): `nice -n
+ * <nice - our nice> <program> <args>`, so the agent's process lowers its own
+ * priority before it execs the agent, and every later exec (a `#!/usr/bin/env
+ * node` script's env → node) copies the value from the process itself.
+ *
+ * Renicing the agent from outside after the spawn is not enough on macOS: XNU's
+ * exec clones a new proc (copying its nice) before it loads the image and
+ * switches the pid over to the clone only afterwards, so a setpriority from the
+ * parent that lands in between changes the old proc and is lost — the agent
+ * keeps the runner's nice. nice(1) only takes a relative increment; ours is
+ * fixed, so the increment gives the absolute value.
+ *
+ * Unchanged (`niced: false`, renice with applyAgentNice after the spawn) on
+ * Windows, when there is nothing to lower (nice 0, or not above ours — raising
+ * priority back needs privilege, and nice(1) would print its failure into the
+ * agent's terminal), or with no nice(1). Mirrors nice_prefix in
+ * rs/src/pty_spawner.rs.
+ */
+export function niceCommand(
+  program: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  deps: {
+    platform?: NodeJS.Platform;
+    ownNice?: () => number;
+    exists?: (file: string) => boolean;
+  } = {},
+): NiceCommand {
+  const unchanged = { file: program, args, niced: false };
+  if ((deps.platform ?? process.platform) === "win32") return unchanged;
+  const nice = agentNiceValue(env);
+  if (nice <= 0) return unchanged;
+  let ours: number;
+  try {
+    ours = (deps.ownNice ?? (() => getPriority()))();
+  } catch {
+    return unchanged;
+  }
+  const increment = nice - ours;
+  if (increment <= 0) return unchanged;
+  const nicePath = NICE_PROGRAMS.find(deps.exists ?? existsSync);
+  if (!nicePath) return unchanged;
+  return { file: nicePath, args: ["-n", String(increment), program, ...args], niced: true };
 }
