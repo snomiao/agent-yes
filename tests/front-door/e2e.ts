@@ -511,14 +511,15 @@ export function compareRuns(
 
 /**
  * File names as compared: tags for pids and paths, and bun's own transpiler
- * cache (`.bun/install/cache`, keyed by content and filled as bun goes) left
- * out, the directories that hold it included: bun makes them when it starts,
- * and a native start runs no bun.
+ * cache left out, the directories that hold it included: bun makes them when
+ * it starts, and a native start runs no bun. The cache is keyed by content and
+ * filled as bun goes: `.bun/install/cache` on Linux, `Library/Caches/bun` on
+ * macOS.
  */
-const BUN_CACHE = path.join(".bun", "install", "cache");
+const BUN_CACHES = [path.join(".bun", "install", "cache"), path.join("Library", "Caches", "bun")];
 function files(list: string[], tag: (s: string) => string): string {
   return list
-    .filter((f) => !BUN_CACHE.startsWith(f) && !f.startsWith(BUN_CACHE + path.sep))
+    .filter((f) => !BUN_CACHES.some((c) => c.startsWith(f) || f.startsWith(c + path.sep)))
     .map(tag)
     .sort()
     .join(",");
