@@ -24,7 +24,7 @@ $ErrorActionPreference = "Stop"
 if ($Mode -eq "start") {
   $self = $MyInvocation.MyCommand.Path
   Start-Process -FilePath powershell -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$self`"", "-Mode", "inner", "-Line", "`"$Line`"", "-Dir", "`"$Dir`"", "-PidFile", "`"$PidFile`"") -WorkingDirectory $Dir | Out-Null
-  for ($i = 0; $i -lt 100 -and -not (Test-Path $PidFile); $i++) { Start-Sleep -Milliseconds 200 }
+  for ($i = 0; $i -lt 600 -and -not (Test-Path $PidFile); $i++) { Start-Sleep -Milliseconds 200 }
   exit 0
 }
 
