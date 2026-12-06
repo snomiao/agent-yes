@@ -303,7 +303,7 @@ pub struct CliArgs {
 #[derive(Parser, Debug)]
 #[command(name = "agent-yes")]
 #[command(version = crate::build_info::VERSION)]
-#[command(about = "Automated interaction wrapper for AI coding assistants")]
+#[command(about = "Meta-harness for driving and coordinating agent harnesses")]
 pub(crate) struct Args {
     /// CLI tool to use (claude, codex, copilot, cursor, grok, qwen, auggie)
     #[arg(long, default_value = "claude")]

@@ -155,12 +155,11 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      - name: Publish claude-yes to npm
-        if: steps.get_tag.outputs.tag != ''
-        run: |
-          npm pkg set name=claude-yes
-          npm publish --access public || echo "npm publish skipped (version already exists)"
-          npm pkg set name=agent-yes
+      # One final compatibility release stops the old updater, then npm shows
+      # the migration notice. Later stable releases skip an already retired package.
+      - name: Retire the claude-yes package
+        if: steps.get_tag.outputs.tag != '' && !contains(steps.get_tag.outputs.tag, '-')
+        run: node .github/scripts/retire-claude-yes.mjs
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
@@ -310,15 +309,6 @@ jobs:
       - name: Publish agent-yes@beta
         if: steps.beta_head.outputs.proceed == 'true'
         run: npm publish --access public --tag beta --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Publish claude-yes@beta alias
-        if: steps.beta_head.outputs.proceed == 'true'
-        shell: bash
-        run: |
-          npm pkg set name=claude-yes
-          npm publish --access public --tag beta --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 

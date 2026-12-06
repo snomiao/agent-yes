@@ -460,7 +460,7 @@ describe.skipIf(process.platform === "win32")("beta release-only comparison guar
     expect(state.calls[2].slice(0, 2)).toEqual(["release", "create"]);
   });
 });
-it("keeps all six beta write/wait/verify gates together", async () => {
+it("keeps all beta write/wait/verify gates together", async () => {
   const document = await workflow(),
     steps = document.jobs["publish-beta"].steps;
   const guard = steps.findIndex((step: any) => step.id === "beta_head"),
@@ -474,7 +474,6 @@ it("keeps all six beta write/wait/verify gates together", async () => {
     "Wait for native binaries",
     "Verify prerelease assets",
     "Publish agent-yes@beta",
-    "Publish claude-yes@beta alias",
   ]);
   for (const step of later) expect(step.if).toBe("steps.beta_head.outputs.proceed == 'true'");
   expect(document.jobs["publish-beta"].concurrency).toBeUndefined();

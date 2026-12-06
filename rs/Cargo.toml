@@ -2,7 +2,7 @@
 name = "agent-yes"
 version = "1.320.5"
 edition = "2021"
-description = "Automated interaction wrapper for AI coding assistants"
+description = "A meta-harness for driving and coordinating agent harnesses"
 authors = ["snomiao"]
 license = "MIT"
 readme = "README.md"

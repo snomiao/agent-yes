@@ -361,7 +361,7 @@ describe("versionChecker", () => {
       expect(vi.mocked(execaCommand).mock.calls[0]?.[0]).toBe("pnpm add -g agent-yes@999.0.0");
     });
 
-    it("updates claude-yes as claude-yes, so it does not collide with its own commands", async () => {
+    it("explains the retired package migration without fetching or replacing commands", async () => {
       _setInstalledPackageForTesting({ name: "claude-yes", version: "1.0.0" });
       const gi = await import("./globalInstaller.ts");
       vi.mocked(gi.findGlobalInstall).mockReturnValue({
@@ -369,11 +369,15 @@ describe("versionChecker", () => {
         root: "/usr/local/lib/node_modules/claude-yes",
       });
       const { execaCommand } = await import("execa");
-      await behindFresh();
+      const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       await checkAndAutoUpdate();
-      expect(vi.mocked(execaCommand).mock.calls[0]?.[0]).toBe("npm install -g claude-yes@999.0.0");
-      // The latest version is still read from the canonical package.
-      expect(vi.mocked(fetch).mock.calls[0]?.[0]).toContain("/agent-yes/latest");
+      expect(execaCommand).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("Automatic updates of claude-yes have stopped"),
+      );
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("same package manager"));
+      warn.mockRestore();
     });
 
     it("leaves alone a copy that is not a global install (npx/bunx cache, a project's dependency)", async () => {

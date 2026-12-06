@@ -1,16 +1,28 @@
-# Agent-Yes! for Claude/Codex/Cursor/Copilot/Qwen/Auggie
+# agent-yes — a meta-harness for agent harnesses
 
 ![Scripted 10-second demo: ay claude automatically confirms a folder-trust prompt, then ay ls lists the running agent.](docs/readme-demo.gif)
 
 *Scripted with synthetic data; no live agent session is recorded.*
 
-A wrapper tool that automates interactions with various AI CLI tools by automatically handling common prompts and responses. Originally designed for Claude CLI, now supports multiple AI coding assistants. Rewritten in Rust for improved performance and reliability.
+Drive Claude Code, Codex, Copilot, Cursor, Qwen, and other agent harnesses through one command: **`ay <harness>`**.
+
+The underlying harness provides model access, tools, and its coding workflow. agent-yes adds process supervision, prompt-response automation, session inspection, message delivery, recovery, and coordination across harnesses. Use it from the terminal, scripts, the fleet manager, or the web console.
+
+```bash
+ay claude -- "implement the feature"
+ay codex -- "review the change"
+ay qwen -- "run the tests"
+ay ls
+ay send <keyword> "continue with the next task"
+```
+
+Install each harness you want to drive and configure its authentication as usual. Agent-yes uses that harness's own CLI and configuration.
 
 ⚠️ **Important Security Warning**: Only run this on trusted repositories. This tool automatically responds to prompts and can execute commands without user confirmation. Be aware of potential prompt injection attacks where malicious code or instructions could be embedded in files or user inputs to manipulate the automated responses.
 
 ## Install
 
-One-liner (installs Bun if needed, then the `ay` / `cy` / `claude-yes` … CLIs):
+One-liner (installs Bun if needed, then the `agent-yes` package and `ay` command):
 
 ```bash
 # macOS / Linux
@@ -30,9 +42,8 @@ bun add -g agent-yes      # or: npm install -g agent-yes
 
 Then: `ay claude` (run an agent with auto-yes) · `ay serve --share` (web console + shareable link) · live console at https://agent-yes.com
 
-`ay` on its own prints the command list — `ay` **is** agent-yes, the fleet manager, so
-starting an agent names a CLI (`ay claude`, `ay codex`, …). `cy` remains the one-word
-shortcut that launches claude with no arguments. Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md).
+`ay` on its own prints the command list — `ay` is the agent-yes meta-harness and fleet manager, so
+starting an agent names a harness (`ay claude`, `ay codex`, …). Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md).
 
 For the local web console, install [Portless](https://portless.sh/) once with `npm install -g portless`, then run `ay serve`. It assigns a free internal port and serves the console at `https://agent-yes.localhost/`. `ay serve --port N` remains available for a fixed-port API listener.
 
@@ -60,9 +71,9 @@ suppress automatic approval.
 - **Named Pipe Input (Linux)**: On Linux systems, automatically creates a FIFO (named pipe) at `/tmp/agent-yes-YYYYMMDDHHMMSSXXX.stdin` for additional input streams
 - **Isolated Processes**: Each `ay <cli>` is an independent wrapper — no central daemon owns the agents. They coordinate through files (`pids.jsonl` index, per-pid FIFO for stdin, per-cwd `.raw.log` for output), so one process crashing (even `ay serve`) never takes down the others. See [docs/architecture.md](docs/architecture.md#process-model--ipc).
 
-## Agent Clis
+## Harnesses
 
-Install the AI CLI tool(s) you want to use:
+Install the agent harnesses you want to drive:
 
 ### Claude
 
@@ -119,83 +130,86 @@ npm install agent-yes -g
 
 ### Command Line Interface
 
+`ay <harness>` is the canonical interface. Put agent-yes options before the
+harness name; options after it are passed to the underlying harness.
+
+The `claude-yes` npm package is being retired in favor of `agent-yes`.
+CLI-specific aliases (`claude-yes`, `cy`, `codex-yes`, `qwen-yes`, and the other
+`<harness>-yes` commands) are deprecated compatibility entries. They still work
+and print a migration notice on agent launches. Use `ay <harness>` in new scripts.
+See [the migration guide](docs/cli-migration.md) for package-manager commands.
+
 ```bash
-claude-yes [--exit-on-idle=60s] [tool-command] [prompts]
+ay [agent-yes options] <harness> [harness options] [-- prompt]
 ```
 
 #### Examples
 
-**Claude (default):**
+**Claude:**
 
 ```bash
-claude-yes -- run all tests and commit current changes
-bunx claude-yes "Solve TODO.md"
+ay claude -- run all tests and commit current changes
+bunx agent-yes claude -- "Solve TODO.md"
 ```
 
 **Other AI tools:**
 
 ```bash
 # Use Codex directly
-codex-yes -- refactor this function
+ay codex -- refactor this function
 
 # Use Grok directly
-grok-yes -- help me with this code
+ay grok -- help me with this code
 
 # Use Copilot directly
-copilot-yes -- generate unit tests
+ay copilot -- generate unit tests
 
 # Use Cursor directly
-cursor-yes -- optimize performance
+ay cursor -- optimize performance
 
 # Use Auggie directly
-auggie-yes -- analyze code patterns
+ay auggie -- analyze code patterns
 
 # Use GLM (Z.AI) directly — runs Claude Code against Z.AI's
 # Anthropic-compatible endpoint. Set ZAI_API_KEY first
 # (https://z.ai/manage-apikey/apikey-list).
-ZAI_API_KEY=... glm-yes -- help me with this code
+ZAI_API_KEY=... ay glm -- help me with this code
 
 # Use Pi directly — minimal multi-provider coding agent
 # (https://github.com/earendil-works/pi)
-pi-yes -- refactor this module
+ay pi -- refactor this module
 
 # Use Antigravity CLI (Google, Gemini-backed) — no *-yes bin, run it via ay
 # (https://antigravity.google/docs/cli/)
 ay agy -y -- refactor this module
 
-claude-yes "help me with this code"
-claude-yes "optimize performance"
+ay claude "help me with this code"
+ay claude "optimize performance"
 ```
 
 **Auto-exit when idle (useful for automation):**
 
 ```bash
-claude-yes --exit-on-idle=60s "run all tests and commit current changes"
+ay --timeout 60s claude "run all tests and commit current changes"
 ```
 
-**Alternative with claude-code-execute:**
-
-```bash
-claude-code-execute claude-yes "your task here"
-```
-
-### Inspect and message running agents (`cy ls / tail / send`)
+### Inspect and message running agents (`ay ls / tail / send`)
 
 From any terminal you can list and interact with agents that are already
 running on the machine — both TS- and Rust-spawned ones:
 
 ```bash
-cy ls                                  # list all running agents
-cy ls codex                            # filter (matches pid, cwd, cli, or prompt)
+ay ls                                  # list all running agents
+ay ls codex                            # filter (matches pid, cwd, cli, or prompt)
 ay ls --hosts                          # list machines instead: local, remotes, room members
-cy tail <keyword>                      # render last 96 lines via @xterm/headless
-cy cat <keyword>                       # full rendered log
+ay tail <keyword>                      # render last 96 lines via @xterm/headless
+ay cat <keyword>                       # full rendered log
 ay read <keyword>                      # same, with pagination (--last/--range/…)
-                                       #   `read` is `ay`-only: `cy read foo.ts` is a prompt
-cy send <keyword> "next: run tests"    # append a prompt to that agent's stdin
-cy send <keyword> "" --code=ctrl-c     # send a Ctrl+C
-cy attach <keyword>                    # interactive attach (detach: Ctrl-\)
-cy stop <keyword>                      # graceful shutdown (claude/codex: /exit)
+                                       #   ay read <keyword> paginates the rendered log
+ay send <keyword> "next: run tests"    # append a prompt to that agent's stdin
+ay send <keyword> "" --code=ctrl-c     # send a Ctrl+C
+ay attach <keyword>                    # interactive attach (detach: Ctrl-\)
+ay stop <keyword>                      # graceful shutdown (claude/codex: /exit)
 ```
 
 `ay send` writes to busy agents without waiting for idle, using native Enter
@@ -248,9 +262,9 @@ link, secret or token.
 #### Tips
 
 - A **single** `--code=ctrl-c` does not stop `claude` / `codex` — they treat it
-  as "cancel current turn" rather than "quit". Prefer `cy stop <keyword>` (which
+  as "cancel current turn" rather than "quit". Prefer `ay stop <keyword>` (which
   sends `/exit` for claude/codex), or send Ctrl+C twice
-  in quick succession. The `cy send … --code=ctrl-c` output prints a one-line
+  in quick succession. The `ay send … --code=ctrl-c` output prints a one-line
   hint pointing at this when it detects one of those CLIs.
 
 `cy` (and `ay` / `agent-yes`) writes to a shared registry at
@@ -602,138 +616,17 @@ The tool will:
 3. Handle tool-specific patterns and responses
 4. When using `--exit-on-idle` flag, automatically exit when the tool becomes idle
 
-## CLI Tools Comparison
+## How the layers fit
 
-### Pros & Cons Analysis
+The agent harness runs its model and tool loop: Claude Code, Codex, or another
+CLI you have installed. agent-yes drives that harness as a process, supplies
+prompt-response automation, records session state and output, and exposes a
+common way to inspect, message, recover, and coordinate sessions.
 
-#### Claude Code CLI (Anthropic)
-
-**Pros:**
-
-- Industry-leading performance on SWE-bench (72.5%) and Terminal-bench (43.2%)
-- Advanced checkpointing feature for code state management
-- Deep terminal integration with Unix philosophy support
-- Enterprise-ready with AWS/GCP deployment options
-- Excellent at complex refactoring and debugging tasks
-
-**Cons:**
-
-- Higher cost compared to alternatives ($5+ per session)
-- Terminal-based interface may not suit all developers
-- Closed ecosystem with limited community plugins
-- Requires API subscription for full features
-
-#### Codex CLI (OpenAI/Microsoft)
-
-**Pros:**
-
-- Cloud-based scalability for team collaboration
-- Powers GitHub Copilot ecosystem
-- Supports multimodal input (images, diagrams)
-- Strong GitHub integration
-- Flexible API for custom implementations
-
-**Cons:**
-
-- Requires more setup and technical knowledge
-- Internet dependency for all operations
-- Less mature/polished than competitors
-- Higher computational requirements
-
-#### Copilot CLI (GitHub)
-
-**Pros:**
-
-- Seamless GitHub integration
-- Terminal-native development experience
-- Wide language and model support
-- Command explanation and suggestion features
-- Enterprise policy controls available
-
-**Cons:**
-
-- Requires active subscription
-- English-only support
-- May struggle with complex/uncommon commands
-- Organization admin approval needed for business users
-
-#### Cursor CLI
-
-**Pros:**
-
-- Superior performance in setup and deployment
-- Multi-model support from various providers
-- Excellent context awareness with RAG system
-- Enterprise features for CI/CD integration
-- Can run multiple agents in parallel
-
-**Cons:**
-
-- Steeper learning curve
-- UI/UX can be clunky with cramped interface
-- Manual context management required
-- Screen real estate limitations
-
-#### Grok CLI (xAI/Vibe Kit)
-
-**Pros:**
-
-- Open source and free for basic use
-- Cost-effective premium tier ($30/month)
-- Real-time data access via X integration
-- Strong community support
-- Cross-platform compatibility
-
-**Cons:**
-
-- Requires API key for advanced features
-- Internet dependency for AI features
-- Additional setup and authentication needed
-- Newer with less mature ecosystem
-
-#### Qwen Code CLI (Alibaba)
-
-**Pros:**
-
-- Fully open source (Apache 2.0)
-- Exceptional benchmark performance (87.9 on MultiPL-E)
-- 256K-1M token context support
-- No subscription required
-- Enterprise-ready with full infrastructure control
-
-**Cons:**
-
-- Newer entrant with developing ecosystem
-- Geopolitical considerations for adoption
-- Less established tooling and integrations
-- Regional trust and security concerns
-
-#### Auggie CLI (Augment Code)
-
-**Pros:**
-
-- AI-powered code assistant with context awareness
-- Supports multiple programming languages
-- Real-time code suggestions and completions
-- Integration with popular IDEs
-- Team collaboration features
-
-**Cons:**
-
-- Requires subscription for full features
-- Newer product with evolving feature set
-- Limited documentation compared to established tools
-- May require configuration for optimal performance
-
-### Choosing the Right Tool
-
-- **For Solo Developers:** Claude Code (complex tasks) or Grok CLI (cost-conscious)
-- **For Teams:** Codex CLI (cloud collaboration) or Cursor CLI (parallel agents)
-- **For Enterprises:** Claude Code (performance) or Qwen Code (self-hosted)
-- **For Budget-Conscious:** Qwen Code (open source)
-- **For GitHub Users:** Copilot CLI (native integration)
-
-<!-- TODO: add usage As lib: call await claudeYes() and it returns render result -->
+Choose a harness per task without changing the surrounding control interface:
+`ay claude`, `ay codex`, and the other `ay <harness>` commands share `ay ls`,
+`ay send`, `ay stop`, the fleet manager, and the web console. The underlying
+harness continues to determine model behavior, tool capabilities, and authentication.
 
 ## Options
 
@@ -758,7 +651,7 @@ On Linux systems, `agent-yes` automatically creates a named pipe (FIFO) for addi
 
 ```bash
 # Terminal 1: Start the CLI
-claude-yes "help me with my code"
+ay claude "help me with my code"
 # Output will show: [claude-yes] Created FIFO at /tmp/agent-yes-20260109123456abc.stdin
 
 # Terminal 2: Send additional input via the FIFO
@@ -776,10 +669,10 @@ This feature is useful for:
 You can also use this as a library in your Node.js projects:
 
 ```typescript
-import claudeYes from "claude-yes";
+import agentYes from "agent-yes";
 
 // Use Claude
-await claudeYes({
+await agentYes({
   prompt: "help me solve all todos in my codebase",
   cli: "claude",
   cliArgs: ["--verbose"],
@@ -789,14 +682,14 @@ await claudeYes({
 });
 
 // Use other tools
-await claudeYes({
+await agentYes({
   prompt: "debug this function",
   cli: "codex",
   exitOnIdle: 60000,
 });
 
 // Use Auggie
-await claudeYes({
+await agentYes({
   prompt: "analyze code patterns",
   cli: "auggie",
   exitOnIdle: 60000,

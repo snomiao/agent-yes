@@ -7,7 +7,7 @@ import "./cwdGuard.ts";
 import { argv } from "process";
 import { spawn } from "child_process";
 import { parseCliArgs } from "./parseCliArgs.ts";
-import { invokedCliName } from "./invokedCli.ts";
+import { invokedCliName, legacyAliasNotice } from "./invokedCli.ts";
 import { logger } from "./logger.ts";
 import { checkAndAutoUpdate, displayVersion, versionString } from "./versionChecker.ts";
 import { agentRuntime, getRustBinary, runnerOrNothing } from "./rustBinary.ts";
@@ -80,6 +80,10 @@ const runtimeNote = () => {
     }
   }
 }
+
+// Keep version, help, and management output unchanged; warn only on a legacy launch.
+const aliasNotice = legacyAliasNotice(process.argv);
+if (aliasNotice) process.stderr.write(`${aliasNotice}\n`);
 
 // `--cwd <dir>` on an agent run reads like an agent-yes flag but isn't one — it
 // is forwarded to the target CLI, so the agent runs wherever `ay` was invoked.
