@@ -2,7 +2,15 @@
 
 ## Overview
 
-Agent-yes is a robust CLI automation wrapper for AI agent tools (Claude, Codex, Gemini). The codebase has been refactored for maintainability, with core logic extracted into focused modules.
+agent-yes is a **meta-harness that drives other agent harnesses**. `ay <harness>`
+launches Claude Code, Codex, and other supported CLIs using their existing model,
+tool, and authentication configuration. The meta-harness adds supervision,
+prompt-response automation, session inspection, message delivery, recovery, and
+fleet coordination around those processes.
+
+The canonical install is `agent-yes`, and the command family is `ay`: `ay claude`,
+`ay codex`, `ay ls`, `ay send`, and `ay fleet`. CLI-specific aliases are deprecated
+compatibility entries; see [the migration guide](cli-migration.md).
 
 ## Process Model & IPC
 

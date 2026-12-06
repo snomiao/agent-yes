@@ -1415,7 +1415,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
   const agentSection = self ? await buildAgentContextSection(self) : "";
   process.stdout.write(
     agentSection +
-      `ay - agent-yes CLI\n` +
+      `ay - agent-yes CLI: a meta-harness for agent harnesses\n` +
       `\n` +
       `Management:\n` +
       `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
@@ -1484,13 +1484,13 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay ls   <token>@<host>:<port>       connect inline (no alias needed)\n` +
       `  ay send <token>@<host>:<port>:<kw> <msg>\n` +
       `\n` +
-      `Run an agent (naming a CLI is what launches one — bare 'ay' shows this help):\n` +
-      `  ay <claude|codex|...> [options] -- [prompt]\n` +
+      `Drive a harness (bare 'ay' shows this help):\n` +
+      `  ay [agent-yes options] <claude|codex|...> [harness options] -- [prompt]\n` +
       `  ay claude -- "fix the bug in auth.ts"\n` +
       `  ay --stream claude "task"           use the Claude stream JSON protocol\n` +
       `  ay --detach claude -- "…"           start it in the background and return at once\n` +
       `                                        (e.g. over ssh); prints its pid + how to drive it\n` +
-      `  cy [options] -- [prompt]            shortcut for 'ay claude' (bare 'cy' starts claude)\n` +
+      `  Legacy cy / <harness>-yes aliases are deprecated; use ay <harness>.\n` +
       `  ay claude --help                    full agent-runner options\n` +
       `\n` +
       `Labs (examples at https://github.com/snomiao/agent-yes/tree/main/lab):\n` +

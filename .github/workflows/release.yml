@@ -30,11 +30,17 @@ jobs:
     # A push only: no dispatch runs semantic-release.
     if: github.event_name == 'push' && vars.HOLD_PROD != '1'
     runs-on: ubuntu-latest
+    # Retirement is a registry read/modify/write sequence. Keep every stable
+    # publisher in this group without cancelling an active run. Pending runs
+    # are not ordered; the helper also refuses a stale version.
+    concurrency:
+      group: agent-yes-stable-release
+      cancel-in-progress: false
     # This job waits for rust-build.yml before it publishes to npm. That build
     # usually takes ~10 min, but one target has taken 32, and a timeout here
-    # leaves a tagged GitHub release that never reaches npm or Docker. Same
-    # budget as publish-beta below.
-    timeout-minutes: 75
+    # leaves a tagged GitHub release that never reaches npm or Docker. Keep
+    # the original budget plus the bounded registry retirement wait.
+    timeout-minutes: 105 # existing 75 minute budget plus replacement availability wait
     permissions:
       contents: write # to be able to publish a GitHub release
       issues: write # to be able to comment on released issues
@@ -151,16 +157,17 @@ jobs:
       # Now publish to npm — binaries are guaranteed to be on the GitHub release.
       - name: Publish agent-yes to npm
         if: steps.get_tag.outputs.tag != ''
-        run: npm publish --access public || echo "npm publish skipped (version already exists)"
+        # A retry can encounter an existing version. Retirement independently
+        # proves exact replacement availability rather than trusting this result.
+        run: npm publish --access public || echo "Canonical publish failed; exact registry availability must be verified before legacy retirement"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      - name: Publish claude-yes to npm
-        if: steps.get_tag.outputs.tag != ''
-        run: |
-          npm pkg set name=claude-yes
-          npm publish --access public || echo "npm publish skipped (version already exists)"
-          npm pkg set name=agent-yes
+      # One final compatibility release stops the old updater, then npm shows
+      # the migration notice. Later stable releases skip an already retired package.
+      - name: Retire the claude-yes package
+        if: steps.get_tag.outputs.tag != '' && !contains(steps.get_tag.outputs.tag, '-')
+        run: node .github/scripts/retire-claude-yes.mjs
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
@@ -310,15 +317,6 @@ jobs:
       - name: Publish agent-yes@beta
         if: steps.beta_head.outputs.proceed == 'true'
         run: npm publish --access public --tag beta --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Publish claude-yes@beta alias
-        if: steps.beta_head.outputs.proceed == 'true'
-        shell: bash
-        run: |
-          npm pkg set name=claude-yes
-          npm publish --access public --tag beta --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 

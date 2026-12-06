@@ -1,8 +1,9 @@
 {
   "name": "agent-yes",
   "version": "1.320.5",
-  "description": "A wrapper tool that automates interactions with various AI CLI tools by automatically handling common prompts and responses.",
+  "description": "A meta-harness that drives agent harnesses: launch, automate, coordinate, and recover Claude Code, Codex, and other agent CLIs with ay <harness>.",
   "keywords": [
+    "agent-harness",
     "ai",
     "anthropic",
     "assistant",
@@ -14,8 +15,9 @@
     "copilot",
     "cursor",
     "grok",
-    "qwen",
-    "wrapper"
+    "meta-harness",
+    "orchestration",
+    "qwen"
   ],
   "homepage": "https://github.com/snomiao/agent-yes#readme",
   "bugs": {

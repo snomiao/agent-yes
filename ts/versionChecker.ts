@@ -17,14 +17,9 @@ const CACHE_DIR = path.join(homedir(), ".cache", "agent-yes");
 const CACHE_FILE = path.join(CACHE_DIR, "update-check.json");
 const TTL_MS = 60 * 60 * 1000; // 1 hour
 
-// The release pipeline publishes both `agent-yes` and `claude-yes` from the
-// same source by flipping `package.json#name` and re-running `npm publish`
-// (which now triggers `bun run build`, rebuilding dist with whichever name is
-// set), at the same version. The registry lookup and the shared cache file
-// stay pinned to the canonical package. The install names the package that is
-// installed: the two ship the same 21 commands, so installing `agent-yes` over
-// a `claude-yes` install fails with EEXIST under npm (on every run, as the
-// update is retried) and silently takes all 21 commands away from it under bun.
+// agent-yes is the canonical package. The final claude-yes compatibility
+// release points users here instead of trying to install unpublished versions
+// of the retired package or replacing conflicting global commands in place.
 const CANONICAL_PKG_NAME = "agent-yes";
 
 let cachedInstalledPkg: { name: string; version: string } | null = null;
@@ -146,6 +141,13 @@ export async function checkAndAutoUpdate(): Promise<void> {
     const scriptDir = path.dirname(fileURLToPath(import.meta.url));
     const repoRoot = path.resolve(scriptDir, "..");
     if (existsSync(path.join(repoRoot, ".git"))) return;
+  }
+
+  if (getInstalledPackage().name === "claude-yes") {
+    process.stderr.write(
+      "[agent-yes] The claude-yes package is deprecated. Uninstall claude-yes, install agent-yes with the same package manager, and use 'ay claude'. Automatic updates of claude-yes have stopped.\n",
+    );
+    return;
   }
 
   try {
