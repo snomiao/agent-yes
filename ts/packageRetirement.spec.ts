@@ -442,18 +442,21 @@ describe("exact canonical registry readiness", () => {
 });
 it("serializes the stable job, dispatches Docker before retirement, and lets retirement fail softly", () => {
   const doc = YAML.parse(readFileSync(".github/workflows/release.yml", "utf8"));
-  expect(doc.jobs.release.concurrency).toEqual({
+  // The job publish is the stable publisher, after a push and on the
+  // dispatch publish_tag; the job release only tags and builds.
+  expect(doc.jobs.publish.concurrency).toEqual({
     group: "agent-yes-stable-release",
     "cancel-in-progress": false,
   });
-  const step = doc.jobs.release.steps.find((s: any) => s.run?.includes("retire-claude-yes.mjs"));
+  const step = doc.jobs.publish.steps.find((s: any) => s.run?.includes("retire-claude-yes.mjs"));
   expect(step.if).toBe(
-    "steps.get_tag.outputs.tag != '' && !contains(steps.get_tag.outputs.tag, '-')",
+    "steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-')",
   );
   expect(step["continue-on-error"]).toBe(true);
-  const steps = doc.jobs.release.steps.map((s: any) => s.name);
+  const steps = doc.jobs.publish.steps.map((s: any) => s.name);
   expect(steps.indexOf("Build the Docker release image")).toBeGreaterThan(-1);
   expect(steps.indexOf("Build the Docker release image")).toBeLessThan(steps.indexOf(step.name));
-  expect(doc.jobs.release["timeout-minutes"]).toBe(105);
+  expect(doc.jobs.publish["timeout-minutes"]).toBe(120);
+  expect(JSON.stringify(doc.jobs.release)).not.toContain("claude-yes");
   expect(JSON.stringify(doc.jobs["publish-beta"])).not.toContain("claude-yes");
 });

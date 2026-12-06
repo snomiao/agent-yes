@@ -86,7 +86,7 @@ version, its install-index entry, and a downloaded tarball byte. A failed
 canonical publish cannot silently authorize retirement. It waits within a total
 30-minute retirement budget, with at most 10 seconds per readiness request and
 bounded npm queries. The same budget covers propagation of the final legacy
-`latest` before deprecation; the stable job allows 105 minutes in total.
+`latest` before deprecation; the stable job `publish` allows 120 minutes in total.
 
 The helper fails if registry state cannot be read or publication/deprecation
 fails, and prints npm's own error (an auth error says that `npm deprecate`
