@@ -39,9 +39,10 @@ jobs:
           process.stdout.write("? for shortcuts\n");
           setTimeout(() => process.exit(0), 2000);
           JS
+          # First: once claude.exe exists, MSYS opens `claude` as claude.exe.
+          printf '#!/bin/sh\nexec node "%s" "$@"\n' "$(cygpath -w "$W/standin.mjs")" > "$W/bin/claude"
           bun build --compile "$W/standin.mjs" --outfile "$(cygpath -w "$W/bin/claude.exe")"
           ls -la "$W/bin"; (cd "$W" && ./bin/claude.exe --version) || echo "stand-in claude.exe does not run directly"
-          printf '#!/bin/sh\nexec node "%s" "$@"\n' "$(cygpath -w "$W/standin.mjs")" > "$W/bin/claude"
           # npm's layout: an sh shim `claude` and `claude.cmd`, no .exe.
           printf '#!/bin/sh\nexec node "%s" "$@"\n' "$(cygpath -w "$W/standin.mjs")" > "$W/npm-cmd/claude"
           printf '@node "%s" %%*\r\n' "$(cygpath -w "$W/standin.mjs")" > "$W/npm-cmd/claude.cmd"
