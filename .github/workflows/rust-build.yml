@@ -553,15 +553,22 @@ jobs:
       # an agent itself, with the binaries that are packed: the native leg
       # against the JavaScript leg, the hand-back matrix and the relink leg of
       # tests/front-door/e2e.ts. On darwin-arm64 the Rust tests of the front
-      # door as well (no other job builds this crate on macOS), on pull
-      # requests only: a run that a release waits for must not hinge on a cold
-      # compile.
+      # door as well (no other job builds this crate on macOS), and the one
+      # that the agent starts at its absolute nice (pty_spawner.rs
+      # nice_prefix: the macOS exec race it exists for), on pull requests
+      # only: a run that a release waits for must not hinge on a cold compile.
+      # On all four, on pull requests, the same for the TypeScript runner
+      # (ts/agentNice.bun.spec.ts: niceCommand, and spawnAgent under bun-pty);
+      # no other job runs it on macOS.
       parity-platforms: '["linux-x64","linux-arm64","darwin-arm64","darwin-x64"]'
       parity-timeout-minutes: 45
       parity: >-
         bun install --frozen-lockfile && bun run build
+        && if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+        bun test --timeout 30000 ts/agentNice.bun.spec.ts; fi
         && if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$RUSTIFY_PLATFORM" = darwin-arm64 ]; then
-        (cd rs && cargo test --bin agent-yes front_door && cargo test --test front_door_orphan); fi
+        (cd rs && cargo test --bin agent-yes front_door && cargo test --bin agent-yes nice_prefix
+        && cargo test --test front_door_orphan); fi
         && bun tests/front-door/e2e.ts --native "$RUSTIFY_BIN_DIR/agent-yes-native"
         --launcher "$(dirname "$RUSTIFY_PARITY")/../npm/launcher.cjs"
 

@@ -95,6 +95,16 @@ jobs:
           cargo test --release --bin agent-yes js_fallback
           cargo test --release --test front_door_orphan
 
+      # The agent starts at its absolute nice (rs/src/pty_spawner.rs
+      # nice_prefix; ts/agentNice.ts niceCommand, and ts/core/spawner.ts
+      # spawnAgent under bun-pty). Reuses the release build above. The macOS
+      # runs are in rust-build.yml (the npm job's parity legs).
+      - name: Test the agent's nice (Rust and TypeScript)
+        if: runner.os != 'Windows'
+        run: |
+          (cd rs && cargo test --release --bin agent-yes nice_prefix)
+          bun test --timeout 30000 ts/agentNice.bun.spec.ts
+
       - name: Build (Node)
         if: matrix.runtime == 'node'
         run: npm run build

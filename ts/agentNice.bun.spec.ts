@@ -44,3 +44,45 @@ describe.skipIf(process.platform === "win32")("agentNice.niceCommand, for real",
     }
   });
 });
+
+// The same through the runner's own spawner (ts/core/spawner.ts spawnAgent):
+// the program it resolves, under the PTY (bun-pty here), at the nice the
+// configuration asks for. /bin/sh stands in for the agent CLI.
+describe.skipIf(process.platform === "win32")("spawnAgent, for real", () => {
+  it("starts the agent at its nice through the PTY", async () => {
+    const { spawnAgent } = await import("./core/spawner.ts");
+    const ours = getPriority();
+    if (ours >= 19) return;
+    const want = Math.min(ours + 3, 19);
+    const saved = process.env.AGENT_YES_AGENT_NICE;
+    process.env.AGENT_YES_AGENT_NICE = String(want);
+    try {
+      for (let i = 0; i < 3; i++) {
+        const agent = spawnAgent({
+          cli: "claude",
+          cliConf: { binary: "/bin/sh" },
+          // The sleep keeps the PTY open until its output has been read.
+          cliArgs: ["-c", "exec /bin/sh -c 'ps -o nice= -p $$; sleep 0.3'"],
+          verbose: false,
+          install: false,
+          ptyOptions: {
+            name: "xterm",
+            cols: 80,
+            rows: 24,
+            cwd: process.cwd(),
+            env: { ...process.env } as Record<string, string>,
+          },
+        });
+        let out = "";
+        agent.onData((d: string) => {
+          out += d;
+        });
+        await new Promise<void>((resolve) => agent.onExit(() => resolve()));
+        expect(out.trim()).toBe(String(want));
+      }
+    } finally {
+      if (saved === undefined) delete process.env.AGENT_YES_AGENT_NICE;
+      else process.env.AGENT_YES_AGENT_NICE = saved;
+    }
+  }, 20_000);
+});
