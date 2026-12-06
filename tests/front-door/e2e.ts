@@ -517,9 +517,13 @@ export function compareRuns(
  * macOS.
  */
 const BUN_CACHES = [path.join(".bun", "install", "cache"), path.join("Library", "Caches", "bun")];
+/** By path segments: the cache, a file under it, or a directory that holds it. */
+const within = (f: string, dir: string) => f === dir || f.startsWith(dir + path.sep);
+const inBunCache = (f: string) =>
+  BUN_CACHES.some((cache) => within(f, cache) || within(cache, f));
 function files(list: string[], tag: (s: string) => string): string {
   return list
-    .filter((f) => !BUN_CACHES.some((c) => c.startsWith(f) || f.startsWith(c + path.sep)))
+    .filter((f) => !inBunCache(f))
     .map(tag)
     .sort()
     .join(",");

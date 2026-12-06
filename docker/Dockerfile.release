@@ -68,8 +68,14 @@ RUN nd="$BUN_INSTALL/install/global/node_modules/node-datachannel" \
  && cd "$nd" && bun "$(bun -e "console.log(require.resolve('prebuild-install/bin.js', { paths: ['$nd'] }))")" -r napi \
  && test -f "$nd/build/Release/node_datachannel.node"
 
+# The build argument BUN_VERSION is in the environment of every RUN, and the
+# native ay hands a command line back to the JavaScript when it is set (rule
+# B3, docs/front-door.md): without it here, the binary answers before anything
+# is pushed. A version without rustify/ (the plain package, which a rollback
+# rebuilds) keeps the plain check.
 RUN curl -fsSL https://claude.ai/install.sh | bash \
- && claude --version && ay --version
+ && claude --version \
+ && if [ -d "$BUN_INSTALL/install/global/node_modules/agent-yes/rustify" ]; then v=$(env -u BUN_VERSION ay --version) && echo "$v" | grep -F 'rust (release)'; else ay --version; fi
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["ay", "serve", "--webrtc"]
