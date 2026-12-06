@@ -392,7 +392,7 @@ describe("the stable release", () => {
     const job = (await workflow()).jobs.publish;
     expect(job.needs).toBe("release");
     expect(String(job.if).replace(/\s+/g, " ").trim()).toBe(
-      "${{ !cancelled() && ( " +
+      "${{ !cancelled() && vars.HOLD_PROD != '1' && ( " +
         "(github.event_name == 'push' && needs.release.result == 'success' && needs.release.outputs.tag != '') || " +
         "(github.event_name == 'workflow_dispatch' && inputs.publish_tag != '' && github.ref == 'refs/heads/main')) }}",
     );
@@ -462,6 +462,27 @@ describe("the stable release", () => {
     const superseded = stepWith(steps, "GITHUB_STEP_SUMMARY");
     expect(superseded.if).toBe("steps.publish.outputs.superseded == 'true'");
     expect(steps.indexOf(superseded)).toBeGreaterThan(steps.indexOf(publish));
+  });
+
+  it("holds both paths to latest while HOLD_PROD=1, and says so", async () => {
+    // HOLD_PROD=1 is the operator's stop of the stable release (rollback,
+    // step 1). The job release honours it on a push; the job publish must
+    // honour it too, or the dispatch publish_tag would still publish.
+    const { jobs } = await workflow();
+    for (const name of ["release", "publish"])
+      expect(String(jobs[name].if), name).toContain("vars.HOLD_PROD != '1'");
+    // A skipped job is only grey: the job held writes a notice on the same
+    // two paths, and can publish nothing.
+    const held = jobs.held as Job & { needs?: unknown; steps: { run?: string }[] };
+    expect(String(held.if).replace(/\s+/g, " ").trim()).toBe(
+      "${{ vars.HOLD_PROD == '1' && ( github.event_name == 'push' || " +
+        "(github.event_name == 'workflow_dispatch' && inputs.publish_tag != '')) }}",
+    );
+    expect(held.needs).toBeUndefined();
+    expect(held.permissions).toEqual({});
+    const run = held.steps.map((step) => String(step.run ?? "")).join("\n");
+    expect(run).toContain("::notice title=Stable release held::");
+    expect(run).toContain("gh variable delete HOLD_PROD");
   });
 
   it("runs every job after publish also when the job release was skipped", async () => {
