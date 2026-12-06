@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import YAML from "yaml";
+import { newestStable, readPackument, settleLatest } from "../.github/scripts/settle-latest.mjs";
 
 // release.yml starts on a push, and by hand on a dispatch. A push must release
 // as it did before the dispatch existed, and a dispatch must reach a job that
@@ -449,7 +450,7 @@ describe("the stable release", () => {
       expect(String(step.run ?? "")).not.toContain("npm publish");
       expect(String(step.run ?? "")).not.toContain("name=claude-yes");
     }
-    expect(job["timeout-minutes"]).toBe(90);
+    expect(job["timeout-minutes"]).toBe(120);
     // The Docker image follows the publish of the package users install, and
     // nothing but that and a stable tag decides it.
     const docker = stepWith(steps, "docker-release.yml");
@@ -492,10 +493,12 @@ describe("the stable release", () => {
     const after = Object.entries(jobs as Record<string, Job & { needs?: unknown }>).filter(
       ([, job]) => ([] as unknown[]).concat(job.needs ?? []).includes("publish"),
     );
-    expect(after.map(([name]) => name)).toEqual(["retire", "verify"]);
+    expect(after.map(([name]) => name)).toEqual(["settle-latest", "retire", "verify"]);
     for (const [name, job] of after) {
       expect(String(job.if), name).toMatch(
-        /^\$\{\{ !cancelled\(\) && needs\.publish\.outputs\.published == 'true'/,
+        name === "settle-latest"
+          ? /^\$\{\{ always\(\) && needs\.publish\.outputs\.published == 'true'/
+          : /^\$\{\{ !cancelled\(\) && needs\.publish\.outputs\.published == 'true'/,
       );
       // Whether publish published, not whether every step after it passed: a
       // failed Docker dispatch skips neither the retirement nor verify.
@@ -503,17 +506,28 @@ describe("the stable release", () => {
     }
   });
 
-  it("serializes only the claude-yes retirement, so a queued run never loses its publish", async () => {
+  it("serializes semantic-release, latest and the retirement, never the publish", async () => {
     // GitHub keeps one pending job per concurrency group: a third run queued
     // behind an active one cancels the pending one. Around the job publish
-    // that would leave a tag the job release made off npm; around the job
-    // retire it loses nothing, the newest run's retirement converges.
+    // that would leave a tag the job release made off npm. Around each of
+    // these three it loses nothing: the run that stays does what the
+    // cancelled one would have done. Each has its own group, so that one
+    // queued in another's group cannot cancel it, and none cancels an active
+    // run.
     const document = await workflow();
     expect(document.concurrency).toBeUndefined();
     const grouped = Object.entries(
       document.jobs as Record<string, { concurrency?: unknown }>,
     ).filter(([, job]) => job.concurrency !== undefined);
-    expect(grouped.map(([name]) => name)).toEqual(["retire"]);
+    expect(grouped.map(([name]) => name)).toEqual(["release", "settle-latest", "retire"]);
+    expect(document.jobs.release.concurrency).toEqual({
+      group: "agent-yes-semantic-release-${{ github.ref }}",
+      "cancel-in-progress": false,
+    });
+    expect(document.jobs["settle-latest"].concurrency).toEqual({
+      group: "agent-yes-stable-latest",
+      "cancel-in-progress": false,
+    });
     expect(document.jobs.retire.concurrency).toEqual({
       group: "agent-yes-stable-release",
       "cancel-in-progress": false,
@@ -532,6 +546,35 @@ describe("the stable release", () => {
       (s) => String(s.uses).startsWith("actions/checkout"),
     );
     expect(checkout?.with?.ref).toBe("${{ needs.publish.outputs.tag }}");
+  });
+
+  it("releases the branch as it is when the queued semantic-release starts", async () => {
+    // A queued run that checked out its push's commit would find the branch
+    // ahead (the previous run's version bump) and release nothing.
+    const job = (await workflow()).jobs.release;
+    const checkout = (job.steps as { uses?: string; with?: Record<string, unknown> }[]).find(
+      (step) => String(step.uses).startsWith("actions/checkout"),
+    );
+    expect(checkout?.with).toMatchObject({ ref: "${{ github.ref }}", "fetch-depth": 0 });
+  });
+
+  it("settles latest after every stable publish that went out, with the token", async () => {
+    const job = (await workflow()).jobs["settle-latest"];
+    expect(job.needs).toBe("publish");
+    expect(job.if).toBe(
+      "${{ always() && needs.publish.outputs.published == 'true' && !contains(needs.publish.outputs.tag, '-') }}",
+    );
+    // No id-token: it moves a dist-tag, which trusted publishing cannot.
+    expect(job.permissions).toEqual({ contents: "read" });
+    const step = stepWith(job.steps, "settle-latest.mjs");
+    expect(step.run).toBe("node .github/scripts/settle-latest.mjs");
+    expect(step.env).toEqual({ NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" });
+    // Its proof needs each published version listed before the publish job
+    // ends (ts/publishPacked.spec.ts runs that wait).
+    const script = await readFile(".github/scripts/publish-packed.sh", "utf8");
+    expect(script.trimEnd().split("\n").at(-1)).toBe(
+      'node .rustify/templates/npm/await-registry.mjs --dist npm-dist --registry "$REGISTRY" --only main --timeout 1800',
+    );
   });
 
   it("reads the release's digests in the image build with a token, not anonymously", async () => {
@@ -765,3 +808,77 @@ describe.skipIf(process.platform === "win32" || !hasJq)(
     });
   },
 );
+
+// .github/scripts/settle-latest.mjs, the job settle-latest: every registry
+// call injected.
+describe("settling latest on the newest stable version", () => {
+  const packument = (latest: string, versions: string[]) => async () => ({ latest, versions });
+
+  it("takes the newest stable version, by number and not by text", () => {
+    expect(newestStable(["1.9.0", "1.10.0", "1.11.0-beta.1", "1.2.30", "junk"])).toBe("1.10.0");
+    expect(newestStable(["2.0.0-rehearse.1"])).toBeUndefined();
+  });
+
+  it("moves latest up when an older publish took it back", async () => {
+    const calls: string[][] = [];
+    const result = await settleLatest({
+      read: packument("1.321.2", ["1.321.1", "1.321.2", "1.321.3", "1.322.0-beta.4"]),
+      run: (args: string[]) => void calls.push(args),
+      log: () => {},
+    });
+    expect(calls).toEqual([["dist-tag", "add", "agent-yes@1.321.3", "latest"]]);
+    expect(result).toEqual({ moved: true, latest: "1.321.3" });
+  });
+
+  it("writes nothing when latest is the newest, and never moves it down", async () => {
+    for (const versions of [
+      ["1.321.1", "1.321.2"],
+      ["1.321.1"], // a lagging read that misses latest's own version
+    ]) {
+      const calls: string[][] = [];
+      const result = await settleLatest({
+        read: packument("1.321.2", versions),
+        run: (args: string[]) => void calls.push(args),
+        log: () => {},
+      });
+      expect(calls).toEqual([]);
+      expect(result).toEqual({ moved: false, latest: "1.321.2" });
+    }
+  });
+
+  it("names NPM_TOKEN and the command by hand when the token cannot move the tag", async () => {
+    await expect(
+      settleLatest({
+        read: packument("1.0.0", ["1.0.0", "1.0.1"]),
+        run: () => {
+          throw Object.assign(new Error("npm dist-tag failed"), { stderr: "npm error code E403" });
+        },
+        log: () => {},
+      }),
+    ).rejects.toThrow(/E403[\s\S]*NPM_TOKEN[\s\S]*npm dist-tag add agent-yes@1\.0\.1 latest/);
+  });
+
+  it("reads the packument uncached, and fails closed on an unexpected answer", async () => {
+    const urls: string[] = [];
+    const doc = await readPackument({
+      fetch: async (url: string) => {
+        urls.push(url);
+        return Response.json({
+          "dist-tags": { latest: "1.2.3" },
+          versions: { "1.2.3": {}, "1.2.4": {} },
+        });
+      },
+    });
+    expect(doc).toEqual({ latest: "1.2.3", versions: ["1.2.3", "1.2.4"] });
+    expect(urls[0]).toMatch(/^https:\/\/registry\.npmjs\.org\/agent-yes\?settle-latest=\d+$/);
+    for (const [status, body] of [
+      [500, {}],
+      [200, {}],
+      [200, { "dist-tags": { latest: "1.2.3-beta.1" }, versions: {} }],
+      [200, { "dist-tags": { latest: "1.2.3" } }],
+    ] as const)
+      await expect(
+        readPackument({ fetch: async () => Response.json(body, { status }) }),
+      ).rejects.toThrow();
+  });
+});

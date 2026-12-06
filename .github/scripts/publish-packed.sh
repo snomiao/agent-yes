@@ -98,7 +98,10 @@ fi
 
 # 7. With the guard, in three moves, so that the check stands directly before
 # the package users install: the packer publishes it with `--tag latest`, and
-# an older pipeline finishing last must not take `latest` back.
+# an older pipeline finishing last must not take `latest` back. A check before
+# an act still leaves a window: an older pipeline that passed its check before
+# a newer one published publishes after it. release.yml's job settle-latest
+# closes it (.github/scripts/settle-latest.mjs).
 cp "$PLAN" npm-dist/publish.full.json
 jq '.publish |= map(select(.dir != "main"))' npm-dist/publish.full.json >"$PLAN"
 pack --provenance --await-platforms 0
@@ -111,6 +114,8 @@ if [[ $(printf '%s\n%s\n' "$LATEST" "$VERSION" | sort -V | tail -n 1) != "$VERSI
   exit 0
 fi
 pack --provenance --await-platforms 0
-
-# 8.
 echo "published=true" >>"$OUTPUT"
+
+# 8. Until the registry lists it: the job settle-latest that follows reads the
+# versions npm lists, and must find this one there.
+node .rustify/templates/npm/await-registry.mjs --dist npm-dist --registry "$REGISTRY" --only main --timeout 1800

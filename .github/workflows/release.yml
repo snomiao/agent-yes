@@ -30,6 +30,19 @@ jobs:
     # A push only: no dispatch runs semantic-release.
     if: github.event_name == 'push' && vars.HOLD_PROD != '1'
     runs-on: ubuntu-latest
+    # One semantic-release per branch at a time: two would analyse the same
+    # commits, and the second one's tag or version-bump push would collide.
+    # Never cancels an active run. GitHub keeps one pending job per group, so
+    # a third push cancels the pending one; that loses nothing, because the
+    # run that stays checks out the branch as it is when it starts (the
+    # checkout's ref below), not its own push's commit, and semantic-release
+    # releases every commit since the last tag. (Checking out the push's commit
+    # would not: by then the branch has the previous run's version bump, and
+    # semantic-release releases nothing from a branch behind its remote.)
+    # The publishing to npm is not in this group: the job publish.
+    concurrency:
+      group: agent-yes-semantic-release-${{ github.ref }}
+      cancel-in-progress: false
     # This job tags the release and waits for the rust-build.yml run of that
     # tag, which builds (one target has taken 32 min), then packs, installs on
     # six runners and proves on four (job npm). A timeout here leaves a tagged
@@ -51,6 +64,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          # The branch as it is now, not the push's commit (the group above).
+          ref: ${{ github.ref }}
           fetch-depth: 0 # semantic-release needs full history to compute versions correctly
           # Don't bake the workflow's GITHUB_TOKEN into git's http.extraheader:
           # it overrides the RELEASE_TOKEN semantic-release embeds in the push
@@ -215,12 +230,15 @@ jobs:
     # run's tag, already made by the job release, would never reach npm until
     # someone dispatched publish_tag. Two publish jobs may instead run at the
     # same time: the packer takes a version already published as done, and
-    # --guard-latest keeps an older one from taking latest back. The registry
-    # read/modify/write that must not overlap is the claude-yes retirement,
-    # and the group is around that job alone (job retire).
-    # Up to 30 minutes until the registry serves the platform builds, and on a
-    # dispatch with no packed run left, the build of the tag.
-    timeout-minutes: 90
+    # --guard-latest stops an older one that starts after a newer one went
+    # out. The guard is a check before an act, so an older one that passed it
+    # just before a newer one published can still take latest back: the job
+    # settle-latest, in a group, moves it up again. The claude-yes retirement
+    # has a group of its own (job retire).
+    # Up to 30 minutes until the registry serves the platform builds, up to
+    # 30 until it lists the package users install, and on a dispatch with no
+    # packed run left, the build of the tag.
+    timeout-minutes: 120
     permissions:
       contents: read
       actions: write # to read the rust-build.yml run, dispatch it, and dispatch docker-release.yml
@@ -369,6 +387,51 @@ jobs:
           VERSION: ${{ steps.tag.outputs.version }}
         run: gh workflow run docker-release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f version="$VERSION"
 
+  # latest on the newest stable version. publish-packed.sh's --guard-latest
+  # checks latest and then publishes with `--tag latest`; between the two, a
+  # newer pipeline can publish, and the older one then takes latest back.
+  # This job reads every version npm lists and moves latest up to the newest
+  # stable one when it is behind (never down), with NPM_TOKEN: trusted
+  # publishing covers publish only, not dist-tags.
+  #
+  # Why that settles it. Every publish that went out waits, before its job
+  # ends, until npm lists it (publish-packed.sh, step 8), and only then is its
+  # settle-latest queued. The group runs one at a time and never cancels an
+  # active one; a pending one is cancelled only by one queued after it, which
+  # runs later or is itself replaced by a later one. So the last settle-latest
+  # to run starts after every publish has ended and is listed, reads them all,
+  # and leaves latest on the newest. Losing a pending one loses nothing,
+  # unlike a group around the job publish (that would lose the publish).
+  #
+  # After a rollback (latest put back by hand on purpose), keep HOLD_PROD=1
+  # until a release newer than the bad one: this job follows only a publish,
+  # which HOLD_PROD holds, and a newer release is the newest anyway.
+  settle-latest:
+    needs: publish
+    # always(), not !cancelled(): a publish that went out still needs its
+    # latest settled when its job then failed or the run was cancelled.
+    if: ${{ always() && needs.publish.outputs.published == 'true' && !contains(needs.publish.outputs.tag, '-') }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: agent-yes-stable-latest
+      cancel-in-progress: false
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # The run's own commit: the script only reads the registry and moves a tag.
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - name: Settle latest on the newest stable version
+        run: node .github/scripts/settle-latest.mjs
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
   # One final compatibility release stops the old updater, then npm shows
   # the migration notice. The helper publishes claude-yes only while no
   # compatibility release (>= COMPAT_SINCE) exists, and deprecates only the
@@ -385,6 +448,8 @@ jobs:
   # cancelled), which loses nothing: the newest run's retirement does what it
   # would have done (the helper rereads the registry, and its agent-yes is the
   # newest). That is why the group is here and not around the job publish.
+  # (Not the group of settle-latest: a group has one pending slot, and a
+  # settle-latest queued there would cancel a pending retirement.)
   retire:
     needs: publish
     if: ${{ !cancelled() && needs.publish.outputs.published == 'true' && !contains(needs.publish.outputs.tag, '-') }}

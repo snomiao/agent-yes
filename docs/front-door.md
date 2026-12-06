@@ -1236,18 +1236,32 @@ the `rust-build.yml` run of the release's tag packed (job `npm`, artifact
 - job `release`: semantic-release tags the release; the job dispatches
   `rust-build.yml` at the tag (`--ref <tag>`, `npm=true`), so that every job of
   that run, the pack job included, checks out the tagged commit; it waits for
-  the run and gives the job `publish` the tag, its commit and the run;
+  the run and gives the job `publish` the tag, its commit and the run. It
+  runs in the concurrency group `agent-yes-semantic-release-<ref>`, never
+  cancelled while active, and checks out the branch as it is when it starts:
+  a pending run that a third push cancels loses nothing, the one that stays
+  releases every commit since the last tag;
 - job `publish`: `publish-packed.sh --guard-latest` (the script the rehearsal
   and the native beta run), which publishes the five platform builds, waits
   until the registry serves them, and publishes the package users install,
-  unless `latest` is already newer (an older pipeline finishing last). Then
-  the Docker image. When the guard stops it, neither this nor the jobs
+  unless `latest` is already newer (an older pipeline finishing last), and
+  waits until npm lists it. Then the Docker image. When the guard stops it, neither this nor the jobs
   `retire` and `verify` run, and the run's summary says so (`superseded`).
   The job is in no concurrency group: GitHub keeps one pending job per group,
   and a third queued run would cancel a pending publish whose tag then never
-  reached npm; two publishes at once are safe (a version already published is
-  done, and the guard keeps `latest` from going back). A prerelease of the
-  `beta` branch is published without the guard and goes to `beta`;
+  reached npm. Two publishes at once are safe: a version already published is
+  done, and the job `settle-latest` keeps `latest` from staying back. A
+  prerelease of the `beta` branch is published without the guard and goes to
+  `beta`;
+- job `settle-latest`, after `publish` published a stable version: the guard
+  is a check before an act, so an older publish that passed it just before a
+  newer one went out can still take `latest` back. This job
+  (`.github/scripts/settle-latest.mjs`) reads every version npm lists and
+  moves `latest` up to the newest stable one, never down, with `NPM_TOKEN`
+  (trusted publishing does not move dist-tags). It runs in the group
+  `agent-yes-stable-latest`; the last one to run starts after every publish
+  has ended and is listed, so `latest` ends on the newest, and a pending one
+  that a newer run cancels loses nothing;
 - job `retire`, after `publish` published a stable version: the retirement of
   `claude-yes` (`.github/scripts/retire-claude-yes.mjs`, `docs/cli-migration.md`),
   with `continue-on-error`. It runs in the concurrency group
@@ -1275,7 +1289,10 @@ one has overtaken needs nothing: the guard stops it.
    `held`).
 2. `npm dist-tag add agent-yes@<last good version> latest`. New installs, and
    the updater's next check on machines that have not updated yet, get the
-   last good version. Installs already on X stay on it.
+   last good version. Installs already on X stay on it. The job
+   `settle-latest` would move `latest` up to X again, but it runs only after a
+   stable publish, which `HOLD_PROD` holds, and the next release is newer
+   than X.
 3. Fix forward, or merge the standing pull request that makes `ay` the
    JavaScript command again. Either way `gh variable delete HOLD_PROD --repo snomiao/agent-yes`
    first: clearing the variable starts no run, the merge's own push releases.
