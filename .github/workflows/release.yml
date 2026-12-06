@@ -322,6 +322,212 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
+  # The packed native package on the beta channel, by hand only:
+  # `gh workflow run release.yml --ref main -f native_beta=true`. The per-push
+  # job above keeps publishing the plain package. This one tags the dispatched
+  # commit <version>-beta.<run>.<attempt>, has rust-build.yml build, pack,
+  # install and prove the npm packages at that tag, and publishes what that
+  # run packed with the script the rehearsal runs (publish-packed.sh). The
+  # packer gives the platform builds the dist-tags beta-<key> and the package
+  # users install the dist-tag beta; the next push's plain beta takes beta
+  # again, so a native beta is installed by its version.
+  publish-native-beta:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_beta && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # The build and the npm job's proof and install test (as the rehearsal),
+    # then up to 30 minutes until the registry serves the platform builds.
+    timeout-minutes: 120
+    permissions:
+      actions: write # to dispatch rust-build.yml and read its artifact
+      contents: write # to create the prerelease and its tag
+      id-token: write # npm trusted publishing and provenance
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      native_run: ${{ steps.rust.outputs.run_id }}
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - uses: oven-sh/setup-bun@v2
+
+      # Nothing is written into the checkout: the build stamps the version
+      # from the tag (rust-build.yml, "Stamp the version").
+      - name: Set unique beta version
+        id: version
+        shell: bash
+        run: |
+          BASE=$(node -p "require('./package.json').version.split('-')[0]")
+          VERSION="${BASE}-beta.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Publishing the native ${TAG} from ${GITHUB_SHA}"
+
+      - name: Create GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "agent-yes ${VERSION} (native beta)" \
+            --notes "Native beta, dispatched from main at ${GITHUB_SHA}. Install with: npm install -g agent-yes@${VERSION}"
+
+      # --ref "$TAG", not main: every job of that run, the pack job of the
+      # reusable workflow included, checks out the tagged commit.
+      # publish-packed.sh compares the run's commit with this one.
+      - name: Trigger matching native binary build
+        id: rust
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        shell: bash
+        run: |
+          BEFORE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run rust-build.yml --ref "$TAG" --field tag="$TAG" --field upload_release=true --field npm=true
+          WANT="Build Rust Binaries $TAG"
+          for attempt in $(seq 1 24); do
+            sleep 5
+            RUN_ID=$(gh run list --workflow=rust-build.yml --event workflow_dispatch --limit=10 \
+              --json databaseId,createdAt,displayTitle \
+              -q ".[] | select(.createdAt >= \"$BEFORE\" and .displayTitle == \"$WANT\") | .databaseId" | head -1)
+            if [ -n "$RUN_ID" ]; then
+              echo "Found run ${RUN_ID}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}"
+              echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Waiting for $WANT to appear... ($((attempt * 5))s elapsed)"
+          done
+          echo "Native binary workflow did not start within two minutes." >&2
+          exit 1
+
+      - name: Wait for native binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/wait-native-run.sh "${{ steps.rust.outputs.run_id }}"
+
+      # No --guard-latest: the packer publishes under beta-<key> and beta,
+      # never latest. The script writes published=true when it is done.
+      - name: Publish agent-yes@beta (native)
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RUN_ID: ${{ steps.rust.outputs.run_id }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bash .github/scripts/publish-packed.sh --run "$RUN_ID" --version "$VERSION" --sha "$GITHUB_SHA"
+
+  # The native beta installed from the real registry and run, on the six
+  # runners of rustify's rust-npm-verify.yml, with that workflow's steps
+  # written out: a reusable workflow can only take an artifact of its own run,
+  # and the packed release is an artifact of the rust-build.yml run. The
+  # smoke lines are those of rust-build.yml's job `npm`
+  # (ts/releaseDispatch.spec.ts keeps the two copies equal).
+  verify-beta:
+    name: verify-beta ${{ matrix.os }}
+    needs: publish-native-beta
+    if: needs.publish-native-beta.outputs.published == 'true'
+    runs-on: ${{ matrix.os }}
+    # Up to 30 minutes of waiting for the registry, then the install test.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # to download the artifact of the rust-build.yml run
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
+          - macos-15-intel
+          - windows-latest
+          - windows-11-arm
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      # Users run whatever bun and pnpm they have: the latest.
+      - uses: oven-sh/setup-bun@v2
+      - name: Install pnpm
+        shell: bash
+        run: npm install -g pnpm@latest && pnpm --version
+
+      - name: Download the packed release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.publish-native-beta.outputs.native_run }}
+        run: gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name npm-dist --dir npm-dist
+
+      # The packer and smoke test of the commit that packed it, found as step
+      # 2 of publish-packed.sh finds it.
+      - name: The packer of that run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.publish-native-beta.outputs.native_run }}
+        run: |
+          PACKER=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+            --jq '.referenced_workflows[] | select(.path | test("rust-npm-build")) | .sha')
+          if ! [[ $PACKER =~ ^[0-9a-f]{40}$ ]]; then
+            echo "run $RUN_ID names no single rust-npm-build.yml commit (got '${PACKER}')" >&2
+            exit 1
+          fi
+          echo "packer: snomiao/rustify@$PACKER"
+          git init -q .rustify
+          git -C .rustify fetch -q --depth 1 https://github.com/snomiao/rustify "$PACKER"
+          git -C .rustify checkout -q FETCH_HEAD
+
+      - name: Install from the registry and run
+        shell: bash
+        env:
+          REGISTRY: https://registry.npmjs.org
+          # The same lines as smoke-env and smoke-extra of rust-build.yml's
+          # job `npm`.
+          SMOKE_ENV: |
+            AGENT_YES_NO_UPDATE=1
+            TERM=xterm-256color
+          EXTRA: |
+            [native:linux,darwin,win32-x64] ay --version => rust (release) !> ts; agents run in
+            [native:linux,darwin,win32-x64] ay -v => agent-yes v
+            agent-yes --version => ts; agents run in rust (release) !> downloaded on first run
+            [handback:linux,darwin,win32-x64] ay --help => ay setup
+            [handback:linux,darwin,win32-x64] ay => ay - agent-yes CLI
+            [handback:linux,darwin,win32-x64] ay help => ay - agent-yes CLI
+            [handback:linux,darwin,win32-x64] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
+            [handback:linux,darwin,win32-x64] [127] ay --verbose qwen => [rust] Using binary
+            [handback:linux,darwin,win32-x64] ay claude -h => Usage:
+            [handback:linux,darwin,win32-x64] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+            [native:linux] [handback:darwin,win32-x64] [127] ay qwen => rust (release)
+            [native:linux] [handback:darwin,win32-x64] ay --timeout 20s bash -- exit => rust (release)
+        run: |
+          set -- --dist npm-dist --run "ay --version" --registry "$REGISTRY"
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then set -- "$@" --also "$line"; fi
+          done <<< "$EXTRA"
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then set -- "$@" --env "$line"; fi
+          done <<< "$SMOKE_ENV"
+          # npm lists a version minutes after `npm publish` returned: wait
+          # (30 minutes at most) until it serves every packed version.
+          node .rustify/templates/npm/await-registry.mjs --dist npm-dist --registry "$REGISTRY"
+          # What serves installs can still be a moment behind that.
+          passed=""
+          for attempt in 1 2 3 4 5; do
+            if node .rustify/templates/npm/smoke.mjs "$@"; then passed=1; break; fi
+            sleep 20
+          done
+          [ -n "$passed" ]
+
   # Started only by a dispatch with rehearse=true, from any branch:
   # `gh workflow run release.yml --ref <branch> -f rehearse=true`. It runs the
   # publish path of the packed native release without publishing: it builds,
