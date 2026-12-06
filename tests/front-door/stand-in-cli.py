@@ -3,7 +3,8 @@
 
 Installed as `claude` in a bin directory of its own. It writes probe.json into its
 working directory: everything about the process it was started as that the
-comparison asks about. Then it prints claude's ready line, waits until a file
+comparison asks about (its nice once the runner's renice has landed, see
+settled_nice). Then it prints claude's ready line, waits until a file
 `release` appears in its working directory (every 20 ms, for 180 s at most) and
 exits 0. The script creates `release` once probe.json is there and the captured
 output has stopped growing, so the runner's start-up output is complete before
@@ -89,6 +90,35 @@ def fd_info(pid, fd):
     return None
 
 
+def expected_nice():
+    """The nice the runner gives the agent: AGENT_YES_AGENT_NICE parsed as
+    ts/agentNice.ts and rs/src/pty_spawner.rs parse it (0..19, default 5), or
+    None when it is 0, which turns the renice off."""
+    raw = os.environ.get("AGENT_YES_AGENT_NICE", "")
+    try:
+        n = float(raw)
+    except ValueError:
+        n = float("nan")
+    if raw.strip() == "" or n != n or n in (float("inf"), float("-inf")):
+        return 5
+    n = max(0, min(19, int(n)))
+    return n or None
+
+
+def settled_nice():
+    """The runner renices the agent from outside, just after it spawns it, so the
+    agent can start before the renice lands and read the nice it inherited (on
+    the macOS runners -10). Wait, up to 3 s, for the expected value; a missing
+    renice still shows as the inherited value."""
+    want = expected_nice()
+    deadline = time.time() + 3
+    nice = os.nice(0)
+    while want is not None and nice != want and time.time() < deadline:
+        time.sleep(0.01)
+        nice = os.nice(0)
+    return nice
+
+
 def main():
     probe = {}
     probe["args"] = [text(os.fsencode(a)) for a in sys.argv[1:]]
@@ -104,7 +134,7 @@ def main():
     mask = os.umask(0)
     os.umask(mask)
     probe["umask"] = oct(mask)
-    probe["nice"] = os.nice(0)
+    probe["nice"] = settled_nice()
     probe["signals"] = {}
     for name in SIGNALS:
         num = getattr(signal, name, None)
