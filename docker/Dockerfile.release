@@ -75,7 +75,7 @@ RUN nd="$BUN_INSTALL/install/global/node_modules/node-datachannel" \
 # rebuilds) keeps the plain check.
 RUN curl -fsSL https://claude.ai/install.sh | bash \
  && claude --version \
- && if [ -d "$BUN_INSTALL/install/global/node_modules/agent-yes/rustify" ]; then env -u BUN_VERSION ay --version | grep -F 'rust (release)'; else ay --version; fi
+ && if [ -d "$BUN_INSTALL/install/global/node_modules/agent-yes/rustify" ]; then v=$(env -u BUN_VERSION ay --version) && echo "$v" | grep -F 'rust (release)'; else ay --version; fi
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["ay", "serve", "--webrtc"]

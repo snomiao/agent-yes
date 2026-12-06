@@ -252,7 +252,9 @@ jobs:
           SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           WANT="Build Rust Binaries $TAG"
-          for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow=rust-build.yml --limit=100 \
+          # Only dispatched runs: a release build is always one, and the
+          # pull-request runs would push it out of the hundred listed.
+          for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow=rust-build.yml --event workflow_dispatch --limit=100 \
             --json databaseId,displayTitle,conclusion,headSha \
             -q ".[] | select(.displayTitle == \"$WANT\" and .conclusion == \"success\" and .headSha == \"$SHA\") | .databaseId"); do
             live=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?name=npm-dist" \
@@ -311,6 +313,19 @@ jobs:
             bash .github/scripts/publish-packed.sh --run "$RUN_ID" --version "$VERSION" --sha "$SHA" --guard-latest
           fi
 
+      # The guard stopped it: nothing of this release goes out, the claude-yes
+      # retirement and the Docker image included. Said in the run's summary,
+      # not silently.
+      - name: Report a superseded release
+        if: steps.publish.outputs.superseded == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          msg="agent-yes@${VERSION} is older than latest: not published (superseded); the claude-yes retirement, the Docker image and the job verify are skipped."
+          echo "::notice::${msg}"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
       # The Docker image installs the version just published to npm, plus the
       # release's Rust binaries (docker-release.yml, docker/Dockerfile.release).
       # The platform builds are served before the package goes out, so the
@@ -343,7 +358,9 @@ jobs:
   verify:
     name: verify ${{ matrix.os }}
     needs: publish
-    if: needs.publish.outputs.published == 'true'
+    # !cancelled(): on the dispatch publish_tag the job release is skipped, and
+    # the implicit success() would skip this job with it.
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.published == 'true' }}
     runs-on: ${{ matrix.os }}
     # Up to 30 minutes of waiting for the registry, then the install test.
     timeout-minutes: 60

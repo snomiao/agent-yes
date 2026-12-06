@@ -1244,8 +1244,10 @@ the `rust-build.yml` run of the release's tag packed (job `npm`, artifact
   the retirement of `claude-yes` (`.github/scripts/retire-claude-yes.mjs`,
   stable only: it proves the version is served, publishes one final
   compatibility release from the tagged checkout and deprecates the package;
-  a package already retired is skipped) and the Docker image. The job runs in
-  the concurrency group `agent-yes-stable-release`, never cancelled. A
+  a package already retired is skipped) and the Docker image. When the guard
+  stops it, neither these nor the job `verify` run, and the run's summary says
+  so (`superseded`). The job runs in the concurrency group
+  `agent-yes-stable-release`, never cancelled. A
   prerelease of the `beta` branch is published without the guard and goes to
   `beta`;
 - job `verify`: the release installed from the real registry and run on six
