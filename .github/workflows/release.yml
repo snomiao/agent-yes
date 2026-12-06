@@ -163,6 +163,31 @@ jobs:
 
       # npm, the claude-yes retirement and the Docker image: the job publish.
 
+  # What HOLD_PROD=1 held: a run of the stable path that publishes nothing
+  # says so, in a notice of the run, rather than by a job that is only grey.
+  held:
+    if: >-
+      ${{ vars.HOLD_PROD == '1' && (
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_tag != '')) }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Say what is held
+        shell: bash
+        env:
+          PUBLISH_TAG: ${{ inputs.publish_tag }}
+        run: |
+          if [ -n "$PUBLISH_TAG" ]; then
+            what="publish_tag ${PUBLISH_TAG} is not published"
+          else
+            what="the job release (semantic-release) does not run on this push, and nothing is published to latest"
+          fi
+          msg="HOLD_PROD=1: ${what}. To release again: gh variable delete HOLD_PROD; a tag made before the hold is finished with gh workflow run release.yml --ref main -f publish_tag=vX.Y.Z"
+          echo "::notice title=Stable release held::${msg}"
+          echo "### Stable release held" >> "$GITHUB_STEP_SUMMARY"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
   # The stable release on npm: the packed native package that the
   # rust-build.yml run of the tag packed, published by publish-packed.sh (the
   # script the rehearsal and the native beta run), then the claude-yes
@@ -173,10 +198,14 @@ jobs:
   #   2. gh workflow run release.yml --ref main -f publish_tag=vX.Y.Z
   # Without step 1 the dispatch starts a new build of the tag itself. A release
   # that a newer one has overtaken needs nothing: the guard stops it.
+  #
+  # HOLD_PROD=1 holds this job on both paths, as it holds the job release: the
+  # dispatch publish_tag publishes nothing while it is set, and a tag the job
+  # release made before it was set waits for that dispatch. The job held says so.
   publish:
     needs: release
     if: >-
-      ${{ !cancelled() && (
+      ${{ !cancelled() && vars.HOLD_PROD != '1' && (
       (github.event_name == 'push' && needs.release.result == 'success' && needs.release.outputs.tag != '') ||
       (github.event_name == 'workflow_dispatch' && inputs.publish_tag != '' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest

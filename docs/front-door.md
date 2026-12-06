@@ -1264,8 +1264,10 @@ one has overtaken needs nothing: the guard stops it.
 
 **Rollback**, when a native release X is bad:
 
-1. `gh variable set HOLD_PROD --body 1 --repo snomiao/agent-yes`: no further
-   stable release starts while the decision is taken.
+1. `gh variable set HOLD_PROD --body 1 --repo snomiao/agent-yes`: while the
+   decision is taken no push makes a stable release and the dispatch
+   `publish_tag` publishes nothing; both say so in a notice of their run (job
+   `held`).
 2. `npm dist-tag add agent-yes@<last good version> latest`. New installs, and
    the updater's next check on machines that have not updated yet, get the
    last good version. Installs already on X stay on it.
