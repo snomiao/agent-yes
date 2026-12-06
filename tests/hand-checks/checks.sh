@@ -1154,6 +1154,9 @@ h6() {
     neednext=yes
   else
     [ "$rc" != 0 ] && WHY+="ay claude exit $rc; "
+    if [ "$rc" != 0 ] && [ $WIN = 1 ] && grep -q 'The system cannot find the path specified' "$W/h6-run.out"; then
+      WHY+="(after the agent ended, cmd.exe printed '$(grep -m1 -B1 'The system cannot find the path specified' "$W/h6-run.out" | head -n 1 | head -c 80)' and 'The system cannot find the path specified': it went on reading the ay.cmd that the update had rewritten under it, at its old offset; H9 checks this under npm); "
+    fi
     [ "$(starts "$D")" != 1 ] && WHY+="ay claude started the stand-in $(starts "$D") times; "
   fi
   root=$(pkgroot)
@@ -1340,8 +1343,14 @@ h4() {
   local D1 D2
   D1=$(newdir console1)
   if [ -z "$WHY" ]; then
-    h4_spawn "$D1" || WHY+="the console's spawn: ${H4_SPAWN:0:200}; the stand-in started $H4_STARTS times within 120 s; "
-    NOTES+="the 1st spawn started the agent ($(node "$TOOLS" standin "$(wp "$D1")")); "
+    if h4_spawn "$D1"; then
+      NOTES+="the 1st spawn started the agent ($(node "$TOOLS" standin "$(wp "$D1")")); "
+    else
+      WHY+="the console's spawn: ${H4_SPAWN:0:200}; the stand-in started $H4_STARTS times within 120 s; "
+      case $H4_SPAWN in *"cannot locate the agent-yes executable"*)
+        WHY+="(the Rust serve daemon, ayrs, looks for ay.exe or agent-yes.exe beside itself and on PATH, rs/src/serve/control.rs ay_bin; this install has $(ls "$(dirname "$(command -v ay)")" | grep -iE '^(ay|agent-yes)(\.[a-z]+)?$' | tr '\n' ' ')there) " ;;
+      esac
+    fi
   fi
   if [ -z "$WHY" ] && [ $WIN = 1 ]; then
     if [ "$H4_MGR" != pm2 ] || [ -z "$H4_PM2" ]; then
@@ -1355,7 +1364,7 @@ h4() {
         [ -e "$e/bun.exe" ] || [ -e "$e/bun.cmd" ] || [ -e "$e/bun" ] || clean+="${clean:+:}$e"
       done
       IFS=$IFS_OLD
-      echo "--- the service again, from a PATH with no bun and without BUN_INSTALL"
+      echo "--- the service again, from a PATH with no bun"
       (export PATH="$clean"; unset BUN_INSTALL; tmo 90 node "$H4_PM2" kill; tmo 90 node "$H4_PM2" resurrect; tmo 90 node "$H4_PM2" restart agent-yes --update-env) >"$W/h4-pm2.out" 2>&1
       mask <"$W/h4-pm2.out" | grep -iE 'error|restart|resurrect|kill' | head -n 10
       tmo 60 node "$H4_PM2" jlist >"$W/pm2-2.json" 2>/dev/null
@@ -1371,7 +1380,7 @@ h4() {
       if [ -z "$WHY" ]; then
         D2=$(newdir console2)
         if h4_spawn "$D2"; then
-          NOTES+="restarted with no bun on its PATH and no BUN_INSTALL (pm2: $after), it answered and the 2nd spawn started the agent ($(node "$TOOLS" standin "$(wp "$D2")"): bunAt are the positions on the agent's PATH of a directory with a bun, of pathEntries); "
+          NOTES+="restarted from a PATH with no bun (pm2's entry: $after; BUN_INSTALL, which pm2 keeps from the registration, is not part of the SPEC's condition), it answered and the 2nd spawn started the agent ($(node "$TOOLS" standin "$(wp "$D2")"): bunAt are the positions on the agent's PATH of a directory with a bun, of pathEntries); "
         else
           WHY+="the service without bun on its PATH: the console's spawn: ${H4_SPAWN:0:200}; the stand-in started $H4_STARTS times within 120 s; "
         fi
