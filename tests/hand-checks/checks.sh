@@ -1215,19 +1215,27 @@ h6() {
     else
       WHY+="ay schedule list of $N1 (exit $lrc) does not list agent-yes-cron-h6: $(grep -v '^$' "$W/h6-list.out" | tr -d '\r' | head -n 8 | tr '\n' '|' | head -c 400); "
     fi
-    sts=$(H6_TS="$(wp "$root/ts/schedule.ts")" H6_SERVE="$(wp "$root/ts/serve.ts")" AGENT_YES_NO_UPDATE=1 tmo 60 bun -e '
-      const { pathToFileURL } = require("node:url");
-      const s = await import(pathToFileURL(process.env.H6_TS).href);
-      const v = await import(pathToFileURL(process.env.H6_SERVE).href);
-      const p = v.oxmgrStatePath();
-      const names = (await s.storedSchedules()).map((e) => e.name);
-      const home = require("node:os").homedir();
-      console.log(JSON.stringify({ names, statePath: p.startsWith(home) ? "~" + p.slice(home.length) : p }));
-    ' 2>&1 | tr -d '\r' | tail -n 1)
+    # The published package bundles ts/ into dist/ (ts/serve.ts imports
+    # ../agent-yes.config.ts, which it does not ship): the chunk of
+    # ts/schedule.ts is dist/schedule-<hash>.js, which exports storedSchedules.
+    local chunk rootu=$root
+    [ $WIN = 1 ] && rootu=$(cygpath -u "$root")
+    chunk=$(grep -l 'export {[^}]*storedSchedules' "$rootu"/dist/schedule-*.js 2>/dev/null | head -n 1)
+    if [ -z "$chunk" ]; then
+      sts="no dist/schedule-*.js exporting storedSchedules in $N1"
+    else
+      sts=$(H6_JS="$(wp "$chunk")" AGENT_YES_NO_UPDATE=1 tmo 60 bun -e '
+        const { pathToFileURL } = require("node:url");
+        const s = await import(pathToFileURL(process.env.H6_JS).href);
+        console.log("H6-STORED " + JSON.stringify({ names: (await s.storedSchedules()).map((e) => e.name) }));
+      ' 2>&1 | tr -d '\r')
+      sts=$(printf '%s\n' "$sts" | grep -m1 '^H6-STORED ' | sed 's/^H6-STORED //' || true)
+      [ -z "$sts" ] && sts="bun could not run it: $(H6_JS="$(wp "$chunk")" tmo 60 bun -e 'await import(require("node:url").pathToFileURL(process.env.H6_JS).href)' 2>&1 | tr -d '\r' | grep -v '^$' | head -n 3 | tr '\n' '|')"
+    fi
     echo "storedSchedules of $N1's JavaScript: $sts"
     case $sts in
-      *'"names":['*'"agent-yes-cron-h6"'*) NOTES+="storedSchedules of $N1's JavaScript (ts/schedule.ts, what 7.10 reads) has agent-yes-cron-h6 at $(node "$TOOLS" field "$sts" statePath); " ;;
-      *) WHY+="storedSchedules of $N1's JavaScript (ts/schedule.ts, what 7.10 reads) does not have agent-yes-cron-h6: ${sts:0:300}; " ;;
+      *'"names":['*'"agent-yes-cron-h6"'*) NOTES+="storedSchedules of $N1's JavaScript (ts/schedule.ts, in dist/$(basename "${chunk:-schedule-?.js}"), what 7.10 reads at ts/serve.ts oxmgrStatePath) has agent-yes-cron-h6; " ;;
+      *) WHY+="storedSchedules of $N1's JavaScript (ts/schedule.ts, in dist/$(basename "${chunk:-schedule-?.js}"), what 7.10 reads at ts/serve.ts oxmgrStatePath) does not have agent-yes-cron-h6: ${sts:0:300}; " ;;
     esac
     case $e0 in
       *'"found":true'*)
