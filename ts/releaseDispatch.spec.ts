@@ -544,7 +544,8 @@ describe("the stable release", () => {
     expect(lines(build?.with?.secrets)).toEqual(["github_token=${{ secrets.GITHUB_TOKEN }}"]);
     expect(String(build?.with?.["build-args"])).not.toContain("TOKEN");
     const file = await readFile("docker/Dockerfile.release", "utf8");
-    expect(file.split("\n")[0]).toBe("# syntax=docker/dockerfile:1");
+    // A Windows checkout has CRLF line ends.
+    expect(file.split(/\r?\n/)[0]).toBe("# syntax=docker/dockerfile:1");
     expect(file).toContain("RUN --mount=type=secret,id=github_token,required=false,mode=0444");
     expect(file).toContain("curl -fsSL -H @- ");
     expect(file).not.toMatch(/ARG [A-Z_]*TOKEN/);
