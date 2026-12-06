@@ -168,7 +168,7 @@ const ANSWER = "answer";
 /** For `ay claude` with one probe changed: the reason code, or NATIVE. Every value of PROBE_VALUES. */
 const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
   platform: [
-    ["darwin", "banner-stdout"], // no darwin cell in banner.json yet
+    ["darwin", NATIVE], // banner.json: every darwin cell "always"
     ["win32", "windows"],
   ],
   killSwitch: [[true, "kill-switch"]],

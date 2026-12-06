@@ -511,14 +511,15 @@ export function compareRuns(
 
 /**
  * File names as compared: tags for pids and paths, and bun's own transpiler
- * cache (`.bun/install/cache`, keyed by content and filled as bun goes) left
- * out, the directories that hold it included: bun makes them when it starts,
- * and a native start runs no bun.
+ * cache left out, the directories that hold it included: bun makes them when
+ * it starts, and a native start runs no bun. The cache is keyed by content and
+ * filled as bun goes: `.bun/install/cache` on Linux, `Library/Caches/bun` on
+ * macOS.
  */
-const BUN_CACHE = path.join(".bun", "install", "cache");
+const BUN_CACHES = [path.join(".bun", "install", "cache"), path.join("Library", "Caches", "bun")];
 function files(list: string[], tag: (s: string) => string): string {
   return list
-    .filter((f) => !BUN_CACHE.startsWith(f) && !f.startsWith(BUN_CACHE + path.sep))
+    .filter((f) => !BUN_CACHES.some((c) => c.startsWith(f) || f.startsWith(c + path.sep)))
     .map(tag)
     .sort()
     .join(",");
@@ -923,16 +924,19 @@ const HAND_BACK = /^agent-yes: hand-back: (\S+)$/m;
 const HELPER_LINE = "rustify: handed back to the JavaScript";
 
 /**
- * The reason a native agent start is handed back on this system although the
- * state is all clear: none on Linux; on macOS rule SB1, until banner.json has
- * darwin cells (docs/front-door.md, "What was measured").
+ * The reason a native agent start is handed back on this system, with stdout
+ * of this kind, although the state is all clear: none where banner.json has a
+ * cell for the system and the kind (rule SB1; docs/front-door.md, "What was
+ * measured"), `banner-stdout` elsewhere. The runs with a terminal give the
+ * command a terminal; the runs with pipes a socket (a spawn with stdio
+ * "pipe": bun gives a socketpair, on Linux and macOS alike).
  */
-export function expectedStartReason(): string | null {
+export function expectedStartReason(kind: StdoutKind): string | null {
   const banner = JSON.parse(
     readFileSync(path.join(REPO, "tests/fixtures/front-door/banner.json"), "utf8"),
   ) as { cells: { platform: string; stdout?: string }[] };
   const system = process.platform;
-  return banner.cells.some((c) => c.stdout !== undefined && c.platform.startsWith(`${system}-`))
+  return banner.cells.some((c) => c.stdout === kind && c.platform.startsWith(`${system}-`))
     ? null
     : "banner-stdout";
 }
@@ -973,6 +977,14 @@ function nativeProblems(r: RunResult, expected: string | null): string[] {
     );
   if (expected === null && `${r.stderr}${r.stdout}`.includes(HELPER_LINE))
     out.push("the helper's hand-back line is on stderr");
+  // Item 3: where banner.json measured the line "always", a native start writes it itself.
+  if (
+    expected === null &&
+    !plain(r.stdout)
+      .split("\n")
+      .some((l) => BANNER.test(l))
+  )
+    out.push("a native start without the banner line on stdout");
   const env = (r.probe?.env ?? {}) as Record<string, string>;
   for (const name of ["RUSTIFY_HANDBACK_TRACE", "AGENT_YES_PACKAGE_ROOT"])
     if (name in env) out.push(`the agent's environment holds ${name}`);
@@ -997,7 +1009,7 @@ export async function compareNative(
   const layout = buildLayout(binary, version);
   const pmBin = path.join(layout.T, "pm", "bin");
   log(`layout in ${layout.T}, version ${version}`);
-  const startReason = expectedStartReason();
+  const startReason = (tty: boolean) => expectedStartReason(tty ? "terminal" : "socket");
   let counter = 0;
   const leg = (name: string, bin: string): Leg => {
     const n = counter++;
@@ -1061,9 +1073,10 @@ export async function compareNative(
           const { js, native } = await both(args, tty);
           const name = `ay ${args.join(" ")} (${tty ? "terminal" : "pipes"})`;
           report.differences.push({ run: name, differences: compareRuns(layout, js, native) });
-          report.native.push({ run: name, problems: nativeProblems(native.r, startReason) });
+          report.native.push({ run: name, problems: nativeProblems(native.r, startReason(tty)) });
+          const handedBack = HAND_BACK.exec(plain(`${native.r.stderr}\n${native.r.stdout}`))?.[1];
           log(
-            `${name}: ${report.differences.at(-1)!.differences.length} differences, ${report.native.at(-1)!.problems.length} problems`,
+            `${name}: ${report.differences.at(-1)!.differences.length} differences, ${report.native.at(-1)!.problems.length} problems; native leg on ${KEY}: ${handedBack ? `handed back (${handedBack})` : "started natively"}`,
           );
         }
 
@@ -1092,7 +1105,7 @@ export async function compareNative(
         const { js, native } = await both(["claude", "--", "probe"], false, { NODE_ENV: value });
         report.nodeEnv[value] = [
           ...compareRuns(layout, js, native).map((d) => `item ${d.item}: ${d.detail}`),
-          ...nativeProblems(native.r, startReason),
+          ...nativeProblems(native.r, startReason(false)),
         ];
       }
 
@@ -1264,10 +1277,11 @@ function matrixRows(): MatrixRow[] {
     { state: "ay claude help", code: "trailing-help", args: ["claude", "help"] },
     { state: "ay --verbose claude", code: "grammar-no-cli", args: ["--verbose", "claude"] },
     { state: "ay claude --detach", code: "grammar-known-flag", args: ["claude", "--detach"] },
-    // The clap check comes after decide: where SB1 hands every start back, that code wins.
+    // The clap check comes after decide: where SB1 hands the start back (the matrix runs
+    // with pipes), that code wins.
     {
       state: "ay claude -h",
-      code: expectedStartReason() ?? "runner-usage",
+      code: expectedStartReason("socket") ?? "runner-usage",
       args: ["claude", "-h"],
     },
     { state: "AGENT_YES_NO_EXEC=1", code: "no-exec", env: { AGENT_YES_NO_EXEC: "1" } },
@@ -1386,7 +1400,8 @@ export async function handBackMatrix(
   writeFileSync(path.join(root, "dist", "agent-yes.js"), STUB_JS);
   chmodSync(path.join(root, "dist", "agent-yes.js"), 0o755);
   const bin = path.join(T, "stub", "bin");
-  const startReason = expectedStartReason();
+  // The matrix runs with pipes: stdout is a socket.
+  const startReason = expectedStartReason("socket");
   const out: { row: string; problem: string | null }[] = [];
   let n = 0;
   for (const row of matrixRows()) {

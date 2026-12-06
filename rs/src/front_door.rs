@@ -158,7 +158,10 @@ pub const PATTERN_KEYS: &[&str] = &[
 /// is handed back. `tests::banner_cells` requires this to be what banner.json
 /// says (the binary does not read the file: the macOS builds are made from
 /// `rs/` alone).
-pub const BANNER_MEASURED: &[(&str, &[&str])] = &[("linux", &["fifo", "socket", "terminal"])];
+pub const BANNER_MEASURED: &[(&str, &[&str])] = &[
+    ("darwin", &["fifo", "socket", "terminal"]),
+    ("linux", &["fifo", "socket", "terminal"]),
+];
 
 /// The level of the banner line as winston colours it in every measured cell.
 pub const BANNER_LEVEL: &str = "\x1b[32minfo\x1b[39m";

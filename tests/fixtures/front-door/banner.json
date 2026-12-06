@@ -2,6 +2,138 @@
   "pattern": "^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d \\[[^\\]]*info[^\\]]*\\]: agent-yes v",
   "cells": [
     {
+      "platform": "darwin-arm64",
+      "mode": "fifo",
+      "stdout": "fifo",
+      "machine": "GitHub macos-latest (darwin-arm64, 3 CPUs)",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 09:59:36 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
+      "platform": "darwin-arm64",
+      "mode": "fifo",
+      "stdout": "fifo",
+      "machine": "GitHub macos-latest (darwin-arm64, 3 CPUs), every CPU kept busy by 3 busy loops",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 10:00:33 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
+      "platform": "darwin-arm64",
+      "mode": "socket",
+      "stdout": "socket",
+      "machine": "GitHub macos-latest (darwin-arm64, 3 CPUs)",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 09:56:49 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
+      "platform": "darwin-arm64",
+      "mode": "socket",
+      "stdout": "socket",
+      "machine": "GitHub macos-latest (darwin-arm64, 3 CPUs), every CPU kept busy by 3 busy loops",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 09:57:13 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
+      "platform": "darwin-arm64",
+      "mode": "terminal",
+      "stdout": "terminal",
+      "machine": "GitHub macos-latest (darwin-arm64, 3 CPUs)",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 09:47:43 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
+      "platform": "darwin-arm64",
+      "mode": "terminal",
+      "stdout": "terminal",
+      "machine": "GitHub macos-latest (darwin-arm64, 3 CPUs), every CPU kept busy by 3 busy loops",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 09:47:43 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
+      "platform": "darwin-x64",
+      "mode": "fifo",
+      "stdout": "fifo",
+      "machine": "GitHub macos-15-intel (darwin-x64, 4 CPUs)",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 10:02:01 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
+      "platform": "darwin-x64",
+      "mode": "fifo",
+      "stdout": "fifo",
+      "machine": "GitHub macos-15-intel (darwin-x64, 4 CPUs), every CPU kept busy by 4 busy loops",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 10:06:19 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
+      "platform": "darwin-x64",
+      "mode": "socket",
+      "stdout": "socket",
+      "machine": "GitHub macos-15-intel (darwin-x64, 4 CPUs)",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 09:57:44 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
+      "platform": "darwin-x64",
+      "mode": "socket",
+      "stdout": "socket",
+      "machine": "GitHub macos-15-intel (darwin-x64, 4 CPUs), every CPU kept busy by 4 busy loops",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 09:59:10 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
+      "platform": "darwin-x64",
+      "mode": "terminal",
+      "stdout": "terminal",
+      "machine": "GitHub macos-15-intel (darwin-x64, 4 CPUs)",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 09:48:01 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
+      "platform": "darwin-x64",
+      "mode": "terminal",
+      "stdout": "terminal",
+      "machine": "GitHub macos-15-intel (darwin-x64, 4 CPUs), every CPU kept busy by 4 busy loops",
+      "bun": "1.4.5",
+      "runs": 200,
+      "retried": 0,
+      "withBanner": 200,
+      "sample": "2026-12-06 09:48:04 [\u001b[32minfo\u001b[39m]: agent-yes v1.320.4-beta.896.1 (bun)"
+    },
+    {
       "platform": "linux-x64",
       "mode": "fifo",
       "stdout": "fifo",
