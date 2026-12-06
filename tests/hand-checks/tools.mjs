@@ -321,7 +321,7 @@ switch (cmd) {
         else if (m === 0xcffaedfe || m === 0xcafebabe) t = "a Mach-O binary";
         else if (b.toString("latin1", 0, 2) === "MZ") t = "a Windows program";
         else {
-          const lines = b.toString("utf8").split("\n").filter((l) => l.trim());
+          const lines = b.toString("utf8").replace(/\r/g, "").split("\n").filter((l) => l.trim());
           const ex = lines.find((l) => /^\s*exec /.test(l));
           t = `a text file of ${st.size} bytes beginning \`${(lines[0] ?? "").slice(0, 60)}\`${ex ? ` with \`${ex.trim().replace(/\s+/g, " ").slice(0, 120)}\`` : ""}`;
         }
