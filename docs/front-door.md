@@ -539,7 +539,7 @@ same vector.
 | S10 | a config file needs the JavaScript (3.8) | HandBack `config-…` | executes legacy `config.ts` files; prints a parse failure twice; rewrites a file without a schema reference and says so; takes extra CLI names and `defaultArgs` from the files | `AY:agent-yes.config.ts:15-19,52,55-65`, `AY:ts/configLoader.ts:71-84,222-258`, `AY:ts/cli.ts:109-117` |
 | S11 | one of `.agent-yes.config.json`, `.yml`, `.yaml` exists in the directory of `current_exe()` (taken as it is, not canonicalized) | HandBack `exe-dir-config` | nothing; the rule keeps the runner from reading a layer it never read (1.3, item 2) | `AY:rs/src/config_loader.rs:423-429` |
 | S12 | a live agent is registered in this directory (3.8) | HandBack `cwd-occupied` | prints a warning and, on a terminal, waits 2.5 s (D6) | `AY:ts/cli.ts:180-183`, `AY:ts/cwdConflictWarn.ts:108-135` |
-| SB1 | `tests/fixtures/front-door/banner.json` has no cell for this system (`linux`, `darwin`; any architecture) whose `stdout` is the kind of this stdout (`fstat`: a terminal, a FIFO, a socket; anything else, a file or `/dev/null`, is never measured) | HandBack `banner-stdout` | the banner line is printed natively only where it was measured for that kind of stdout; today: Linux, terminal, FIFO and socket. macOS has no cell yet, so every agent start there that reaches SB1 is handed back | 10.7 |
+| SB1 | `tests/fixtures/front-door/banner.json` has no cell for this system (`linux`, `darwin`; any architecture) whose `stdout` is the kind of this stdout (`fstat`: a terminal, a FIFO, a socket; anything else, a file or `/dev/null`, is never measured) | HandBack `banner-stdout` | the banner line is printed natively only where it was measured for that kind of stdout; today: Linux and macOS, terminal, FIFO and socket; a file or `/dev/null` is handed back | 10.7 |
 | SB2 | `FORCE_COLOR` or `NO_COLOR` is set, or `TERM` is unset or `dumb` | HandBack `banner-colour` | winston colours the banner's level by rules that were not measured | 10.7, `AY:ts/logger.ts:8-44` |
 
 #### The start
@@ -1179,10 +1179,18 @@ own.
   is "always": a native start on Linux writes the line itself (pull request
   B), and rules SB1 and SB2 stand between S12 and N1, in the reference now and
   in Rust with B. SB1 hands back every kind of stdout that has no cell for the
-  system. macOS is not measured: no required check runs there, so every macOS
-  agent start that reaches SB1 is handed back until darwin cells are committed.
-  The smoke test of the `rust-build.yml` npm job saw the line first on stdout
-  on darwin-arm64 too, in each of its non-terminal agent starts.
+  system.
+- **The banner line on macOS** (10.7, the same measurement): bun 1.4.5, the
+  published runner of 1.320.4-beta.896.1 (signed, so the JavaScript's
+  `codesign --verify` runs between the line and the `execve` as it does for
+  users), on GitHub's `macos-latest` (darwin-arm64, 3 CPUs) and
+  `macos-15-intel` (darwin-x64, 4 CPUs), each once as it is and once more
+  with every CPU kept busy by one busy loop per CPU (the slower machine).
+  200 of 200 runs had the banner in every one of the twelve cells (terminal,
+  socket, FIFO; each run's own stdout recorded as the cell's kind). Every
+  darwin cell is "always": a native start on macOS writes the line itself, as
+  on Linux; a file or `/dev/null` as stdout is still handed back
+  (`banner-stdout`).
 - **The entry check**: 307 native decisions and 30 version lines of
   `decisions.jsonl`, run through the built `dist/agent-yes.js` under bun with a
   stand-in runner: every native decision's vector is the one the runner got,
@@ -1212,7 +1220,9 @@ own.
   without its package exits 127 and starts nothing.
 - `tests/front-door/e2e.ts --native <binary> [--launcher <launcher.cjs>]`: the
   native leg against the JavaScript leg, the hand-back matrix and the relink
-  leg. On macOS, which has no cell in `banner.json`, every agent start of the
-  native leg is expected to hand back with `banner-stdout` (and the
-  all-clear row of the matrix too), so the smoke lines of the two agent
-  starts are `[native:linux] [handback:darwin,win32-x64]`.
+  leg. An agent start of the native leg is expected to start natively where
+  `banner.json` has a cell for the system and the kind of stdout (Linux and
+  macOS: the runs with a terminal and with pipes, and the all-clear row of
+  the matrix), with the banner line on its stdout, and to hand back with
+  `banner-stdout` elsewhere; each run logs which. The smoke lines of the two
+  agent starts are `[native:linux,darwin] [handback:win32-x64]`.

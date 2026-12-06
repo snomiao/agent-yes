@@ -547,8 +547,8 @@ jobs:
         [handback:linux,darwin,win32-x64] [127] ay --verbose qwen => [rust] Using binary
         [handback:linux,darwin,win32-x64] ay claude -h => Usage:
         [handback:linux,darwin,win32-x64] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
-        [native:linux] [handback:darwin,win32-x64] [127] ay qwen => rust (release)
-        [native:linux] [handback:darwin,win32-x64] ay --timeout 20s bash -- exit => rust (release)
+        [native:linux,darwin] [handback:win32-x64] [127] ay qwen => rust (release)
+        [native:linux,darwin] [handback:win32-x64] ay --timeout 20s bash -- exit => rust (release)
       # The front door's proof, on the four systems on which the binary starts
       # an agent itself, with the binaries that are packed: the native leg
       # against the JavaScript leg, the hand-back matrix and the relink leg of
