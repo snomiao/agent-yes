@@ -1,0 +1,57 @@
+# TEMPORARY (removed before merge): the banner measurement of SPEC 10.7 on
+# GitHub's macOS runners, darwin-arm64 and darwin-x64, each on the plain
+# runner and once more with every CPU kept busy (the slower machine).
+name: measure-banner-darwin
+on:
+  push:
+    branches: [feat/darwin-banner]
+permissions:
+  contents: read
+jobs:
+  measure:
+    name: measure ${{ matrix.key }} ${{ matrix.load }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, key: darwin-arm64, load: plain }
+          - { os: macos-latest, key: darwin-arm64, load: busy }
+          - { os: macos-15-intel, key: darwin-x64, load: plain }
+          - { os: macos-15-intel, key: darwin-x64, load: busy }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile && bun run build
+      - name: The published runner of the native beta
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/pkg" && cd "$RUNNER_TEMP/pkg"
+          npm pack "agent-yes@1.320.4-beta.896.1-${{ matrix.key }}" >/dev/null
+          tar xzf ./*.tgz
+          ls -l package/bin
+          codesign --verify package/bin/agent-yes-native && echo "signature ok"
+          package/bin/agent-yes-native --version
+      - name: Measure
+        shell: bash
+        env:
+          KEY: ${{ matrix.key }}
+          LOAD: ${{ matrix.load }}
+          OS: ${{ matrix.os }}
+        run: |
+          ncpu=$(sysctl -n hw.ncpu)
+          machine="GitHub $OS ($KEY, $ncpu CPUs)"
+          if [ "$LOAD" = busy ]; then
+            for _ in $(seq "$ncpu"); do yes >/dev/null & done
+            machine="GitHub $OS ($KEY, $ncpu CPUs), every CPU kept busy by $ncpu busy loops"
+          fi
+          bun --version
+          bun tests/front-door/measure-banner.ts --runner "$RUNNER_TEMP/pkg/package/bin/agent-yes-native" --machine "$machine"
+          if [ "$LOAD" = busy ]; then pkill -x yes || true; fi
+          cat tests/fixtures/front-door/banner.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: banner-${{ matrix.key }}-${{ matrix.load }}
+          path: tests/fixtures/front-door/banner.json
