@@ -1,6 +1,6 @@
 {
   "name": "agent-yes",
-  "version": "1.321.1",
+  "version": "1.321.2",
   "description": "A meta-harness that drives agent harnesses: launch, automate, coordinate, and recover Claude Code, Codex, and other agent CLIs with ay <harness>.",
   "keywords": [
     "agent-harness",
