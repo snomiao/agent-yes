@@ -208,7 +208,7 @@
     "@snomiao/ws-provision": "^0.1.0",
     "@xterm/headless": "^6.0.0",
     "better-auth": "1.7.25",
-    "bun-pty": "^0.4.8",
+    "bun-pty": "^0.4.11",
     "execa": "^9.6.1",
     "from-node-stream": "^0.2.0",
     "ms": "^2.1.3",
