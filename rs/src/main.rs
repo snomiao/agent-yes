@@ -470,6 +470,8 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     // Track consecutive fast failures and give up after a few rather than
     // spinning forever.
     let mut fast_failures: u32 = 0;
+    let mut is_initial_launch = true;
+    let mut terminal_input = None;
     const MAX_FAST_FAILURES: u32 = 3;
     const FAST_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -557,6 +559,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
                 args.timeout_ms,
                 args.idle_action.as_deref(),
                 fifo_path.clone(),
+                &mut terminal_input,
             )
             .await?;
 
@@ -581,11 +584,20 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         // The returned path repoints the pid index from the raw log to it.
         let rendered_log = agent_ctx.finalize_log();
 
+        let restart_after_codex_update = is_initial_launch
+            && exit_code == 0
+            && !agent_ctx.is_user_abort
+            && !agent_ctx.is_fatal
+            && agent_ctx.completed_codex_startup_update();
+        is_initial_launch = false;
+
         // Update PID store and send EXIT webhook
         let exit_reason = if agent_ctx.is_user_abort {
             "user_abort"
         } else if agent_ctx.is_fatal {
             "fatal"
+        } else if restart_after_codex_update {
+            "codex_updated"
         } else if exit_code == 0 {
             "completed"
         } else {
@@ -603,6 +615,11 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             &format!("{} exitCode={}", exit_reason, exit_code),
             cwd,
         );
+
+        if restart_after_codex_update {
+            info!("Codex updated successfully; restarting with the same arguments");
+            continue;
+        }
 
         // Handle restart-without-continue (e.g., "No conversation found to continue")
         // Must be checked before normal crash restart to avoid re-adding --continue
