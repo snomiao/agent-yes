@@ -43,10 +43,14 @@
 #       last release before the front door's JavaScript, #658 in 1.320.3) to
 #       N+1 by the plain version's updater, with oxmgr and one schedule made by
 #       the plain version (N/A on win32-arm64, where oxmgr does not install):
-#       the notice of 7.10 must name that schedule; then native
+#       the notice of 7.10 must name that schedule, and ay itself (`ay
+#       schedule list`, and storedSchedules of N+1's JavaScript) must see it;
+#       then native
 #   H4  `ay serve install` (a real service of the runner, uninstalled at the
 #       end), then a spawn from the console; on Windows once more from a
-#       service whose PATH has no bun
+#       service whose PATH has no bun (the candidate of SPEC 4.4 that found
+#       bun named by the agent's chain of processes), and a control without
+#       that bun whose failure must be the hand-back finding no bun
 #
 # One more verdict, EXC: a named exception, a deviation that this job shows
 # also on plain stable and that only the owner can accept. It is reported,
@@ -1198,6 +1202,33 @@ h6() {
   if [ -n "$ox" ]; then
     e1=$(node "$TOOLS" oxentry "$(wp "$state")" agent-yes-cron-h6)
     echo "the schedule now: $e1"
+    # ay itself must see the schedule, not only this check's own reading of
+    # oxmgr's state (tools.mjs oxstate): `ay schedule list` of N+1 (oxmgr's
+    # list through ay), and the function of N+1's own JavaScript that reads
+    # oxmgr's state file, storedSchedules in ts/schedule.ts, which the notice
+    # of 7.10 uses (where ts/serve.ts oxmgrStatePath looks: on Windows
+    # %LOCALAPPDATA%\oxmgr, #674). Names only are printed.
+    AGENT_YES_NO_UPDATE=1 ay_run h6-list "$W/d" 180 -- "ay schedule list"
+    local lrc=$RC sts
+    if grep -q 'agent-yes-cron-h6' "$W/h6-list.out"; then
+      NOTES+="ay schedule list (exit $lrc) lists agent-yes-cron-h6; "
+    else
+      WHY+="ay schedule list of $N1 (exit $lrc) does not list agent-yes-cron-h6: $(grep -v '^$' "$W/h6-list.out" | tr -d '\r' | head -n 8 | tr '\n' '|' | head -c 400); "
+    fi
+    sts=$(H6_TS="$(wp "$root/ts/schedule.ts")" H6_SERVE="$(wp "$root/ts/serve.ts")" AGENT_YES_NO_UPDATE=1 tmo 60 bun -e '
+      const { pathToFileURL } = require("node:url");
+      const s = await import(pathToFileURL(process.env.H6_TS).href);
+      const v = await import(pathToFileURL(process.env.H6_SERVE).href);
+      const p = v.oxmgrStatePath();
+      const names = (await s.storedSchedules()).map((e) => e.name);
+      const home = require("node:os").homedir();
+      console.log(JSON.stringify({ names, statePath: p.startsWith(home) ? "~" + p.slice(home.length) : p }));
+    ' 2>&1 | tr -d '\r' | tail -n 1)
+    echo "storedSchedules of $N1's JavaScript: $sts"
+    case $sts in
+      *'"names":['*'"agent-yes-cron-h6"'*) NOTES+="storedSchedules of $N1's JavaScript (ts/schedule.ts, what 7.10 reads) has agent-yes-cron-h6 at $(node "$TOOLS" field "$sts" statePath); " ;;
+      *) WHY+="storedSchedules of $N1's JavaScript (ts/schedule.ts, what 7.10 reads) does not have agent-yes-cron-h6: ${sts:0:300}; " ;;
+    esac
     case $e0 in
       *'"found":true'*)
         # A schedule that $PLAIN made stores <bun> <path of ay>: the notice of
@@ -1415,32 +1446,79 @@ h4() {
           s2=$(node "$TOOLS" standin "$(wp "$D2")")
           echo "the 2nd spawn's agent: $s2"
           case $s2 in *'"bunInstall":false'*) ;; *) WHY+="the agent of the 2nd spawn still had BUN_INSTALL ($s2); " ;; esac
-          if [ $MANAGER = bun ] && [ -z "$WHY" ]; then
-            # Candidate 3: the native ay (in its commands directory) started
-            # the bun of bun's global layout, with no bun on PATH, no
-            # BUN_INSTALL and no ~/.bun/bin/bun.exe. The agent's own PATH does
-            # not show it (the daemon's spawn gives the agent no bun
+          if [ -z "$WHY" ]; then
+            # Which candidate of SPEC 4.4 found the bun: the native ay (in its
+            # commands directory) started bun.exe from the place the chain
+            # names, with no bun on PATH and no BUN_INSTALL. The agent's own
+            # PATH does not show it (the daemon's spawn gives the agent no bun
             # directory), so the stand-in reads its chain of processes.
+            # Under bun, with ~/.bun/bin/bun.exe moved aside: candidate 3, the
+            # bun of bun's global layout beside the package (what SPEC H4
+            # asks). Under npm and pnpm there is no bun's global layout, so
+            # candidate 3 cannot apply; bun.exe is in ~/.bun/bin, where bun's
+            # own installer (and setup-bun on this runner) puts it: candidate 2
+            # (candidate 4 is npm's prefix, which holds no bun here).
+            local want cand gbun
+            if [ $MANAGER = bun ]; then
+              want='"bun.exe:bun-global","ay.exe:commands"' cand="candidate 3 of SPEC 4.4 (bun's global layout beside the package)" gbun="$W/bun/bin/bun.exe"
+            else
+              want='"bun.exe:home","ay.exe:commands"' cand="candidate 2 of SPEC 4.4 (~/.bun/bin, setup-bun's bun; candidate 3 is bun's global layout, which $MANAGER does not have)" gbun="$UHOME/.bun/bin/bun.exe"
+            fi
             case $s2 in
-              *'"bun.exe:bun-global","ay.exe:commands"'*) ;;
-              *) WHY+="under bun the agent was not started by bun of bun's global layout from the native ay (candidate 3 of SPEC 4.4): chain $s2; " ;;
+              *"$want"*) ;;
+              *) WHY+="the agent was not started by bun.exe of $cand from the native ay: chain $s2; " ;;
             esac
             # The control: without that bun.exe the console's spawn must not
-            # start the agent, so nothing else found a bun.
-            local gbun="$W/bun/bin/bun.exe" D3 s3
-            if [ -z "$WHY" ] && mv "$gbun" "$gbun.h4-aside"; then
+            # start the agent, and the reason must be the hand-back finding no
+            # bun (SPEC 4.4: "Nothing found: ... on Windows the helper's line,
+            # 1"). The daemon gives the agent no stdout or stderr
+            # (rs/src/serve/control.rs agent_command), so the same start is
+            # run once more by hand in the control's environment (the PATH and
+            # the missing BUN_INSTALL of the service, the same bun.exe moved
+            # aside) with its stderr read; and the daemon's own log (pm2's)
+            # must show no failed spawn.
+            local D3 D4 s3 s4 drc plog="${PM2_HOME:-$UHOME/.pm2}/logs" l0e=0 l0o=0 dlog
+            [ -f "$plog/agent-yes-error.log" ] && l0e=$(wc -c <"$plog/agent-yes-error.log" | tr -d ' ')
+            [ -f "$plog/agent-yes-out.log" ] && l0o=$(wc -c <"$plog/agent-yes-out.log" | tr -d ' ')
+            if [ -z "$WHY" ] && [ -e "$gbun" ] && mv "$gbun" "$gbun.h4-aside"; then
               H4_HIDDEN2=$gbun
               D3=$(newdir console3)
               H4_SPAWN=$(node "$TOOLS" http POST "http://127.0.0.1:$H4PORT/api/spawn" "$H4_TOKEN" "$(wp "$D3")")
               sleep 45
               s3=$(starts "$D3")
+              echo "the control spawn without that bun.exe: ${H4_SPAWN%% *}, the agent started $s3 time(s)"
+              dlog=$( { [ -f "$plog/agent-yes-error.log" ] && tail -c +$((l0e + 1)) "$plog/agent-yes-error.log"; [ -f "$plog/agent-yes-out.log" ] && tail -c +$((l0o + 1)) "$plog/agent-yes-out.log"; } 2>/dev/null | tr -d '\r' | mask)
+              echo "--- the daemon's log since the control spawn:"
+              printf '%s\n' "$dlog" | tail -n 15
+              D4=$(newdir console4)
+              (
+                export PATH="$clean:$W/bun/bin" RUSTIFY_HANDBACK_TRACE=1
+                unset BUN_INSTALL
+                ay_run h4-ctl-direct "$D4" 120 -- ay claude
+                echo "$RC" >"$W/h4-ctl-direct.rc"
+              )
+              drc=$(cat "$W/h4-ctl-direct.rc" 2>/dev/null)
+              s4=$(starts "$D4")
               mv -f "$gbun.h4-aside" "$gbun" && H4_HIDDEN2=""
-              echo "the control spawn without bun's global bun.exe: ${H4_SPAWN%% *}, the agent started $s3 time(s)"
-              [ "$s3" != 0 ] && WHY+="the control: with bun's global bun.exe moved aside the console's spawn still started the agent ($s3), so another bun was found; "
-              NOTES+="control: with bun's global bun.exe moved aside the 3rd spawn (${H4_SPAWN:0:3}) started no agent in 45 s; "
+              echo "--- [h4-ctl-direct] output:"
+              tr -d '\r' <"$W/h4-ctl-direct.out" | mask | tail -n 10
+              case ${H4_SPAWN:0:3} in 200) ;; *) WHY+="the control: the console's spawn answered ${H4_SPAWN:0:200}, not 200, so its failure is the daemon's, not the hand-back's; " ;; esac
+              [ "$s3" != 0 ] && WHY+="the control: with that bun.exe moved aside the console's spawn still started the agent ($s3), so another bun was found; "
+              if printf '%s\n' "$dlog" | grep -iE 'ay-spawn-hidden.*fail|spawn.*(fail|error)|could not start|cannot locate' >/dev/null; then
+                WHY+="the control: the daemon's log has a failed spawn: $(printf '%s\n' "$dlog" | grep -iE 'ay-spawn-hidden.*fail|spawn.*(fail|error)|could not start|cannot locate' | head -n 2 | tr '\n' '|' | head -c 300); "
+              fi
+              local reason
+              reason=$(tr -d '\r' <"$W/h4-ctl-direct.out" | grep -m1 -E '^cannot run .*bun was not found in PATH')
+              if [ "$(traces h4-ctl-direct)" = windows ] && [ -n "$reason" ] && [ "$drc" = 1 ] && [ "$s4" = 0 ]; then
+                NOTES+="control: with that bun.exe moved aside the 3rd spawn (${H4_SPAWN:0:3}) started no agent in 45 s and the daemon's log has no failed spawn; the same start by hand in the control's environment: hand-back [windows], then '$(printf '%s' "$reason" | sed -E 's#cannot run [^:]*(:[^:]*)?: #cannot run <entry>: #')', exit 1, no agent: no bun found; "
+              else
+                WHY+="the control: the same start by hand in the control's environment did not end as the hand-back finding no bun (expected 'agent-yes: hand-back: windows', a line 'cannot run …: … bun was not found in PATH' and exit 1): hand-back [$(traces h4-ctl-direct)], exit $drc, $s4 agent start(s), output $(tr -d '\r' <"$W/h4-ctl-direct.out" | grep -v '^$' | mask | tail -n 4 | tr '\n' '|' | head -c 400); "
+              fi
+            elif [ -z "$WHY" ]; then
+              WHY+="the control: $gbun is not there to move aside; "
             fi
           fi
-          [ -z "$WHY" ] && NOTES+="restarted from a PATH with no bun and without BUN_INSTALL (pm2's entry: $after${H4_HIDDEN:+; ~/.bun/bin/bun.exe moved aside}), it answered and the 2nd spawn started the agent ($s2$( [ $MANAGER = bun ] && echo ': chain is the agent'"'"'s processes from its parent up, bun.exe of bun'"'"'s global layout started by the native ay.exe of the commands directory: candidate 3 of SPEC 4.4')); "
+          [ -z "$WHY" ] && NOTES+="restarted from a PATH with no bun and without BUN_INSTALL (pm2's entry: $after${H4_HIDDEN:+; ~/.bun/bin/bun.exe moved aside}), it answered and the 2nd spawn started the agent ($s2: the chain is the agent's processes from its parent up, bun.exe started by the native ay.exe of the commands directory: $cand); "
         else
           WHY+="the service without bun on its PATH and without BUN_INSTALL: the console's spawn: ${H4_SPAWN:0:200}; the stand-in started $H4_STARTS times within 120 s; "
         fi

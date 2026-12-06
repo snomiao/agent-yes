@@ -8,6 +8,8 @@
 # (`ay serve install`) on these throwaway runners and uninstalls it at the end.
 # H11 builds C2's docker/Dockerfile.release (taken from the branch
 # feat/native-ay into a temporary directory) for the runner's own platform.
+# Dispatch only: no push or pull_request trigger, so the documented FAIL
+# cells of these checks never show as a red check on another pull request.
 name: hand-checks
 
 on:
@@ -29,10 +31,6 @@ on:
         description: "The branch of C2, whose docker/Dockerfile.release H11 builds"
         required: true
         default: feat/native-ay
-  pull_request:
-    paths:
-      - .github/workflows/hand-checks.yml
-      - tests/hand-checks/**
 
 permissions:
   contents: read
