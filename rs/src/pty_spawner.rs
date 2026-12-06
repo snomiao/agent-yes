@@ -1520,7 +1520,8 @@ mod tests {
         if ours >= 19 {
             return;
         }
-        let want = (ours + 3).min(19);
+        // A configured nice is 1..19; the macOS runners run at -10.
+        let want = (ours.max(0) + 3).min(19);
         let prefix = nice_prefix(want).expect("a nice(1) on this system");
         assert_eq!(prefix[1], "-n");
         assert_eq!(prefix[2], (want - ours).to_string());
