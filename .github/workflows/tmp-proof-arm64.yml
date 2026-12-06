@@ -39,7 +39,8 @@ jobs:
           process.stdout.write("? for shortcuts\n");
           setTimeout(() => process.exit(0), 2000);
           JS
-          bun build --compile "$W/standin.mjs" --outfile "$(cygpath -w "$W/bin/claude.exe")" >/dev/null
+          bun build --compile "$W/standin.mjs" --outfile "$(cygpath -w "$W/bin/claude.exe")"
+          ls -la "$W/bin"; (cd "$W" && ./bin/claude.exe --version) || echo "stand-in claude.exe does not run directly"
           printf '#!/bin/sh\nexec node "%s" "$@"\n' "$(cygpath -w "$W/standin.mjs")" > "$W/bin/claude"
           # npm's layout: an sh shim `claude` and `claude.cmd`, no .exe.
           printf '#!/bin/sh\nexec node "%s" "$@"\n' "$(cygpath -w "$W/standin.mjs")" > "$W/npm-cmd/claude"
@@ -54,10 +55,10 @@ jobs:
             echo "$label: exit $code, stand-in started $n time(s)$(grep -q 'PTY spawn failed' "$d/out.txt" && echo ", 'PTY spawn failed'")"
             eval "RES_$label=$n"
           }
-          run latest_exe "$W/bin" "$W/latest/ay.cmd" claude
-          run branch_exe "$W/bin" bun "$(cygpath -w "$PWD/dist/agent-yes.js")" claude
-          run latest_cmd "$W/npm-cmd" "$W/latest/ay.cmd" claude
-          run branch_cmd "$W/npm-cmd" bun "$(cygpath -w "$PWD/dist/agent-yes.js")" claude
-          echo "--- branch_exe output (tail)"; tail -5 "$W/run-branch_exe/out.txt"
-          echo "--- branch_cmd output (tail)"; tail -5 "$W/run-branch_cmd/out.txt"
+          run latest_exe "$W/bin" "$W/latest/ay.cmd" --no-rust claude
+          run branch_exe "$W/bin" bun "$(cygpath -w "$PWD/dist/agent-yes.js")" --no-rust claude
+          run latest_cmd "$W/npm-cmd" "$W/latest/ay.cmd" --no-rust claude
+          run branch_cmd "$W/npm-cmd" bun "$(cygpath -w "$PWD/dist/agent-yes.js")" --no-rust claude
+          echo "--- branch_exe output (tail)"; tail -25 "$W/run-branch_exe/out.txt"
+          echo "--- branch_cmd output (tail)"; tail -25 "$W/run-branch_cmd/out.txt"
           [ "$RES_branch_exe" -ge 1 ] && [ "$RES_branch_cmd" -ge 1 ]
