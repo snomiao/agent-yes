@@ -13,6 +13,7 @@
 // It exits 0.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 let parentComm = null;
@@ -26,6 +27,17 @@ if (process.platform !== "win32") {
 const entries = (process.env.PATH ?? process.env.Path ?? "").split(path.delimiter);
 const bunNames = process.platform === "win32" ? ["bun.exe", "bun.cmd", "bun"] : ["bun"];
 const bunAt = entries.flatMap((dir, i) => (dir && bunNames.some((n) => fs.existsSync(path.join(dir, n))) ? [i] : []));
+// What kind of place each of them is (never the path): `BUN_INSTALL` (its
+// bin), `home` (~/.bun/bin), `bun-global` (a bin beside install/global/
+// node_modules: bun's global layout, candidate 3 of SPEC 4.4), or `other`.
+const same = (x, y) => (process.platform === "win32" ? path.resolve(x).toLowerCase() === path.resolve(y).toLowerCase() : path.resolve(x) === path.resolve(y));
+const bunKinds = bunAt.map((i) => {
+  const dir = entries[i];
+  if (process.env.BUN_INSTALL && same(dir, path.join(process.env.BUN_INSTALL, "bin"))) return "BUN_INSTALL";
+  if (same(dir, path.join(os.homedir(), ".bun", "bin"))) return "home";
+  if (fs.existsSync(path.join(dir, "..", "install", "global", "node_modules"))) return "bun-global";
+  return "other";
+});
 fs.appendFileSync(
   "standin.log",
   JSON.stringify({
@@ -36,6 +48,8 @@ fs.appendFileSync(
     dummy: process.env.HAND_CHECK_DUMMY ?? null,
     pathEntries: entries.length,
     bunAt,
+    bunKinds,
+    bunInstall: Boolean(process.env.BUN_INSTALL),
     at: Date.now(),
   }) + "\n",
 );
