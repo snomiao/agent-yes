@@ -1,0 +1,68 @@
+# The hand checks before C2 (the release in which `ay` starts natively), run
+# on real macOS and Windows machines (and Linux arm64): two published native
+# betas of agent-yes, N and N+1, installed from the registry with bun, npm
+# and pnpm. See tests/hand-checks/checks.sh for what each check does and
+# what it must show. Nothing is built or published here; installs go to
+# directories of the job's own, and every agent start runs a stand-in
+# `claude`.
+name: hand-checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      beta_n:
+        description: "Native beta N, installed first"
+        required: true
+        default: 1.320.4-beta.894.1
+      beta_next:
+        description: "Native beta N+1, the update of check H5"
+        required: true
+        default: 1.320.4-beta.896.1
+  pull_request:
+    paths:
+      - .github/workflows/hand-checks.yml
+      - tests/hand-checks/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hand-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hand-checks:
+    name: ${{ matrix.manager }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - macos-15-intel
+          - windows-latest
+          - windows-11-arm
+          - ubuntu-24.04-arm
+        manager: [bun, npm, pnpm]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      # Users run whatever bun and pnpm they have: the latest.
+      - uses: oven-sh/setup-bun@v2
+      - name: Install pnpm
+        if: matrix.manager == 'pnpm'
+        shell: bash
+        run: npm install -g pnpm@latest && pnpm --version
+      - name: Hand checks
+        shell: bash
+        env:
+          MANAGER: ${{ matrix.manager }}
+          HC_OS: ${{ matrix.os }}
+          BETA_N: ${{ inputs.beta_n || '1.320.4-beta.894.1' }}
+          BETA_NEXT: ${{ inputs.beta_next || '1.320.4-beta.896.1' }}
+        run: bash tests/hand-checks/checks.sh
