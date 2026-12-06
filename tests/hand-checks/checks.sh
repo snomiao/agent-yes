@@ -7,32 +7,45 @@
 #   MANAGER=bun|npm|pnpm BETA_N=<version> BETA_NEXT=<version> bash checks.sh
 #
 # BETA_N and BETA_NEXT are two published native betas of agent-yes, N and
-# N+1. Every check prints one line `PASS Hn <manager> <os>[: note]`,
-# `FAIL Hn <manager> <os>: reason` or `SKIP Hn <manager> <os>: reason`; the
-# script exits 1 when a check failed.
+# N+1. N+1 is the candidate: H1 to H3, H7, H8 and H9's Ctrl+C run on it. N is
+# where the updates start: H5 (N to N+1) and H9's re-launch. H5 runs once
+# more from N+1 to today's `agent-yes@latest` where that is newer, so that
+# the update is also seen done by the candidate. Every check prints one line
+# `PASS Hn <manager> <os>[: note]`, `FAIL Hn <manager> <os>: reason`,
+# `SKIP Hn <manager> <os>: reason` or `N/A Hn <manager> <os>: reason`; the
+# script exits 1 when a check failed. A behaviour that a version predates
+# (the FIX* versions below) is judged on the version that shows it, and the
+# line names that version.
 #
 # Every install goes to a directory of its own below $HC_WORK (default:
 # $RUNNER_TEMP/hc, else a new temporary directory), with its own HOME (on
 # Windows USERPROFILE, APPDATA, LOCALAPPDATA too), BUN_INSTALL, npm prefix and
 # cache, and PNPM_HOME. Every agent start runs the stand-in `claude` of
 # standin/standin.mjs, which is first on PATH; no real agent CLI runs. On
-# Linux and macOS agent starts get a terminal (tests/front-door/pty-run.py);
-# on Windows every command goes through cmd.exe, as a user types it there.
+# Linux and macOS agent starts get a terminal (tests/front-door/pty-run.py),
+# without the runner's CI variable, so that the runner takes its terminal
+# path as for a user; on Windows every command goes through cmd.exe, as a
+# user types it there.
 #
 # The checks (SPEC section 11 of the front-door plan):
 #   H1  `ay --version` is the native line with this manager's label
-#   H2  twice, in an empty directory, `ay claude` under RUSTIFY_HANDBACK_TRACE
+#   H2  twice, in an empty directory, `ay claude` under RUSTIFY_HANDBACK_TRACE;
+#       Linux and macOS: the 2nd is native (no hand-back, the stand-in's parent ay)
 #   H3  `ay ls`, `ay --help` as the JavaScript prints them; `ay claude` with a .env
-#   H5  the update from N to N+1 by the real updater while a session runs
+#   H5  the update from N to N+1 by the real updater while a session runs, and
+#       from N+1 to agent-yes@latest; Linux and macOS: session 1 native
 #   H7  bun and npm: without the platform package, then with it again
-#   H8  Windows, bun: RUSTIFY_CACHE_DIR on another drive than BUN_INSTALL
-#   H9  Windows, npm: the .cmd's re-launch after an update (Ctrl+C: not scripted)
+#   H8  Windows, bun: RUSTIFY_CACHE_DIR on another drive than BUN_INSTALL; the
+#       copy beside bun's shims (SPEC 12 item 2, launcher v5 rule 2)
+#   H9  Windows, npm: Ctrl+C in ay serve; the .cmd's re-launch after an update
+#       (H8 and H9 are N/A where there is no build)
 #   H4  not run: see the SKIP line
 set -uo pipefail
 
 MANAGER=${MANAGER:?MANAGER=bun|npm|pnpm}
 N=${BETA_N:?}
 N1=${BETA_NEXT:?}
+CAND=$N1
 case $MANAGER in bun | npm | pnpm) ;; *) echo "bad MANAGER" >&2; exit 2 ;; esac
 semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 [[ $N =~ $semver && $N1 =~ $semver ]] || { echo "BETA_N and BETA_NEXT must be versions" >&2; exit 2; }
@@ -50,6 +63,14 @@ OS=${HC_OS:-$(uname -s)-$(uname -m)}
 KEY=$(node -p 'process.platform + "-" + process.arch')
 case $KEY in linux-x64 | linux-arm64 | darwin-x64 | darwin-arm64 | win32-x64) HAS_BUILD=1 ;; *) HAS_BUILD=0 ;; esac
 LABEL=$MANAGER
+SYS=$(uname -s)
+
+# The first published versions with a fix these checks lean on. Each is a
+# beta of main at 873b2d0 or a release after the fix's merge; 1.320.5 (plain)
+# has #668 and #669 but is no native release.
+FIX668=1.320.5-beta.899.1 # #668: an npm update on Windows leaves no .agent-yes-<hash>
+FIX669=1.320.5-beta.899.1 # #669: Windows agent starts beside an extensionless shim (win32-arm64)
+FIX670=1.320.5-beta.900.1 # #670: agent starts are native on macOS
 
 WORK=${HC_WORK:-${RUNNER_TEMP:-$(mktemp -d)}/hc}
 [ $WIN = 1 ] && WORK=$(cygpath -u "$WORK")
@@ -57,6 +78,17 @@ rm -rf "$WORK"
 mkdir -p "$WORK/bin"
 RUN=$(wp "$HERE/run.mjs")
 TOOLS=$(wp "$HERE/tools.mjs")
+# vge A B: version A is B or later (semver precedence).
+vge() { [ "$(node "$TOOLS" vcmp "$1" "$2")" -ge 0 ]; }
+# native_starts V: an agent start of native version V is native on this
+# system (no hand-back once the home and the migration are settled).
+native_starts() {
+  case $SYS in
+    Linux) return 0 ;;
+    Darwin) vge "$1" "$FIX670" ;;
+    *) return 1 ;; # Windows: rule S1
+  esac
+}
 
 # The stand-in `claude`.
 STANDIN=$(wp "$HERE/standin/standin.mjs")
@@ -88,7 +120,7 @@ BASE_PATH=$PATH
 
 FAILS=0
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
-report() { # PASS|FAIL|SKIP|NOTE Hn text
+report() { # PASS|FAIL|SKIP|N/A|NOTE Hn text
   local verdict=$1 check=$2
   shift 2
   local text="$verdict $check $MANAGER $OS${*:+: $*}"
@@ -170,7 +202,9 @@ ay_run() {
       return
       ;;
   esac
-  (cd "$dir" && node "$RUN" --out "$(wp "$W/$name.out")" --timeout "$timeout" $pty -- "$@")
+  # A terminal, as a user's: without the runner's CI (which sends the
+  # runner's output down its non-terminal path, rs/src/non_tty_renderer.rs).
+  (cd "$dir" && if [ -n "$pty" ]; then unset CI; fi && node "$RUN" --out "$(wp "$W/$name.out")" --timeout "$timeout" $pty -- "$@")
   RC=$?
   echo "--- [$name] exit $RC"
 }
@@ -187,9 +221,12 @@ version_line() {
   grep -E "$re" "$W/$1.out" | head -n 1
 }
 starts() { if [ -f "$1/standin.log" ]; then wc -l <"$1/standin.log" | tr -d ' '; else echo 0; fi; }
+# The names of the stand-in's parents in <dir>, one a start (Linux: comm;
+# macOS: the path's last part).
+parents() { sed -n 's/.*"parentComm":"\([^"]*\)".*/\1/p' "$1/standin.log" 2>/dev/null | sed 's#.*/##'; }
 newdir() { mkdir -p "$W/d/$1" && printf '%s\n' "$W/d/$1"; }
 
-echo "hand checks: manager $MANAGER on $OS ($KEY), N=$N, N+1=$N1, build for this platform: $HAS_BUILD"
+echo "hand checks: manager $MANAGER on $OS ($KEY), N=$N, N+1=$N1 (the candidate), build for this platform: $HAS_BUILD"
 echo "bun $(bun --version 2>/dev/null), node $(node --version), npm $(npm --version 2>/dev/null)$( [ $MANAGER = pnpm ] && echo ", pnpm $(pnpm --version 2>/dev/null)")"
 {
   echo "### hand checks: $MANAGER on $OS"
@@ -199,9 +236,10 @@ echo "bun $(bun --version 2>/dev/null), node $(node --version), npm $(npm --vers
 } >>"$SUMMARY"
 
 # ---------------------------------------------------------------- H1 to H3
-section "H1-H3: install agent-yes@$N"
+section "H1-H3: install agent-yes@$CAND (the candidate, N+1)"
 fresh main
-install "agent-yes@$N"
+MAINW=$W
+install "agent-yes@$CAND"
 INSTALL_RC=$?
 ROOT=$(pkgroot)
 PLAT=$(platdirs "$ROOT")
@@ -217,24 +255,24 @@ RUSTIFY_HANDBACK_TRACE=1 ay_run h1-1 "$D" 120 -- ay --version
 RC1=$RC
 RUSTIFY_HANDBACK_TRACE=1 ay_run h1-2 "$D" 120 -- ay --version
 RC2=$RC
-L1=$(version_line h1-1 "$N" "$EXPECT")
-L2=$(version_line h1-2 "$N" "$EXPECT")
+L1=$(version_line h1-1 "$CAND" "$EXPECT")
+L2=$(version_line h1-2 "$CAND" "$EXPECT")
 NOTE=""
 if [ $WIN = 1 ]; then
   EXES=$(node "$TOOLS" exes "$ROOT/rustify")
   [ -n "$EXES" ] && NOTE="a .exe inside the package: $EXES"
 fi
 if [ $INSTALL_RC != 0 ]; then
-  report FAIL H1 "the install of agent-yes@$N failed (exit $INSTALL_RC)"
+  report FAIL H1 "the install of agent-yes@$CAND failed (exit $INSTALL_RC)"
 elif [ $HAS_BUILD = 1 ] && [ -z "$PLAT" ]; then
   report FAIL H1 "the platform package agent-yes-$KEY was not installed"
 elif [ -n "$NOTE" ]; then
   report FAIL H1 "$NOTE"
 elif [ $RC2 != 0 ] || [ -z "$L2" ]; then
-  report FAIL H1 "2nd run (exit $RC2) printed no $EXPECT line for $N with label $LABEL: $(head -c 300 "$W/h1-2.out" | tr '\n' '|')"
+  report FAIL H1 "2nd run (exit $RC2) printed no $EXPECT line for $CAND with label $LABEL: $(head -c 300 "$W/h1-2.out" | tr '\n' '|')"
 elif [ $RC1 = 0 ] && [ -n "$L1" ]; then
   report PASS H1 "\`$L2\` on both runs$( [ $EXPECT = js ] && echo " (no platform package for $KEY: the JavaScript line is expected)")"
-elif [ $MANAGER = pnpm ] && [ -n "$(version_line h1-1 "$N" js)" ]; then
+elif [ $MANAGER = pnpm ] && [ -n "$(version_line h1-1 "$CAND" js)" ]; then
   report PASS H1 "\`$L2\` from the 2nd run on; the 1st run handed back ($(traces h1-1)) and printed the JavaScript line: the known pnpm first run (SPEC 2.3)"
 else
   report FAIL H1 "1st run (exit $RC1): $(head -c 300 "$W/h1-1.out" | tr '\n' '|')"
@@ -266,25 +304,25 @@ elif [ $WIN = 1 ]; then
   [ -z "$WHY" ] && report PASS H2 "both: \`agent-yes: hand-back: windows\`, the agent started each time"
 else
   case $TA in home-dir-missing | migration-due) ;; *) WHY+="1st: hand-back [$TA], not home-dir-missing or migration-due; " ;; esac
-  # macOS: the beta's banner table (BANNER_MEASURED in rs/src/front_door.rs,
-  # SPEC 10.7) has a cell for Linux only, so rule SB1 hands every macOS agent
-  # start back with banner-stdout. That is the specified fallback while
-  # darwin is unmeasured; it is reported, not failed.
-  MACBANNER=""
-  if [ "$(uname -s)" = Darwin ] && [ "$TB" = banner-stdout ]; then
-    MACBANNER="; the 2nd start is not native on macOS: \`banner-stdout\` (BANNER_MEASURED has no darwin cell, SPEC 10.7), so H2's no-hand-back holds only once darwin is measured"
-    TB=""
-  fi
+  # The 2nd start is native: no hand-back line, and the stand-in's parent is
+  # the binary itself, `ay` (a handed-back start has the runner,
+  # agent-yes-native, as its parent).
+  PA=$(parents "$DA" | tail -n 1)
+  PB=$(parents "$DB" | tail -n 1)
   if [ -n "$TB" ]; then
     WHY+="2nd: hand-back [$TB], expected none"
     case $TB in
-      banner-stdout) WHY+=" (rule SB1: the beta's banner table, BANNER_MEASURED in rs/src/front_door.rs, has no cell for this system, so no agent start is native here)" ;;
+      banner-stdout)
+        WHY+=" (rule SB1: the banner table of $CAND, BANNER_MEASURED in rs/src/front_door.rs, has no cell for this system"
+        [ $SYS = Darwin ] && ! vge "$CAND" "$FIX670" && WHY+="; $CAND predates #670, the first macOS-native agent starts are $FIX670"
+        WHY+=")"
+        ;;
       banner-colour) WHY+=" (FORCE_COLOR or NO_COLOR set, or TERM unset or dumb)" ;;
     esac
     WHY+="; "
   fi
-  [ -z "$WHY" ] && [ -n "$MACBANNER" ] && report PASS H2 "1st \`agent-yes: hand-back: $TA\`$MACBANNER"
-  [ -z "$WHY" ] && [ -z "$MACBANNER" ] && report PASS H2 "1st \`agent-yes: hand-back: $TA\`, 2nd no hand-back line (stand-in parents: $(sed -n 's/.*"parentComm":"\([^"]*\)".*/\1/p' "$DA/standin.log" "$DB/standin.log" | tr '\n' ' '))"
+  [ "$PB" != ay ] && WHY+="2nd: the stand-in's parent is '${PB:-unknown}', not ay: the start was not native; "
+  [ -z "$WHY" ] && report PASS H2 "1st \`agent-yes: hand-back: $TA\` (the stand-in's parent ${PA:-unknown}); 2nd no hand-back line and native: the stand-in's parent is ay"
 fi
 [ -n "$WHY" ] && report FAIL H2 "$WHY"
 endsection
@@ -330,15 +368,20 @@ unset AGENT_YES_NO_UPDATE
 endsection
 
 # ---------------------------------------------------------------- no build
-# Where the platform has no build, why an agent start fails, if it does.
+# Where the platform has no build, what an agent start meets: the stand-in
+# run directly, the architectures, and bun-pty's library for this machine
+# (rust_pty_arm64.dll on win32-arm64, rust_pty.dll on x64).
 if [ $HAS_BUILD = 0 ] && [ $WIN = 1 ]; then
   section "no build for $KEY: what an agent start meets"
   D=$(newdir diag)
   ay_run diag-standin "$D" 60 -- claude --version
   DIRECT=no
   [ "$(starts "$D")" -ge 1 ] && DIRECT=yes
-  DLL=$(node "$TOOLS" find-exe "$ROOT\\.." rust_pty.dll | head -n 1)
-  DLLARCH=$( [ -n "$DLL" ] && node "$TOOLS" pe-arch "$DLL" || echo "not found")
+  DLLS=""
+  for dll in rust_pty_arm64.dll rust_pty.dll; do
+    f=$(node "$TOOLS" find-exe "$(wp "$MAINW")" "$dll" | head -n 1)
+    DLLS+="$dll: $( [ -n "$f" ] && node "$TOOLS" pe-arch "$f" || echo "not found"); "
+  done
   SARCH=$(node "$TOOLS" pe-arch "$(wp "$WORK/bin/claude.exe")")
   BUNARCH=$(bun -p process.arch 2>/dev/null)
   LATEST=$(npm view agent-yes@latest version)
@@ -347,26 +390,35 @@ if [ $HAS_BUILD = 0 ] && [ $WIN = 1 ]; then
   D=$(newdir diag)
   AGENT_YES_NO_UPDATE=1 ay_run diag-latest "$D" 120 -- ay claude
   BASE="exit $RC, $(starts "$D") agent start(s)$(grep -q 'PTY spawn failed' "$W/diag-latest.out" && echo ", 'PTY spawn failed'")"
-  report NOTE "no build" "$KEY: the stand-in claude.exe ($SARCH) starts when run directly: $DIRECT; bun is $BUNARCH; bun-pty's rust_pty.dll is $DLLARCH; ay claude of today's agent-yes@$LATEST here: $BASE"
+  vge "$LATEST" "$FIX669" && BASE+=" ($LATEST has #669)"
+  report NOTE "no build" "$KEY: the stand-in claude.exe ($SARCH) starts when run directly: $DIRECT; bun is $BUNARCH; bun-pty of the $CAND install: ${DLLS%; }; ay claude of today's agent-yes@$LATEST here: $BASE"
   endsection
 fi
 
 # ---------------------------------------------------------------- H5
-# h5 <name> [clear-bun-cache]
+# h5 <name> <label> <from> <to> [clear-bun-cache]: <from> installed, one
+# session holds a stand-in, and a second start updates to <to>.
+#
+# What is judged on which version: session 1 and the updater (the 2nd
+# start's JavaScript) run <from>; what a later start does is <to>'s. So
+# whether session 1 can be native or can start at all on this machine, and
+# whether the update leaves an .agent-yes-<hash> beside the package, is
+# judged on <from>, and the line says so.
 h5() {
-  local name=$1 clear=${2:-}
-  local check="H5${clear:+ (bun cache cleared)}"
-  section "$check: $N -> $N1"
+  local name=$1 label=$2 from=$3 to=$4 clear=${5:-}
+  local check="H5 ($label${clear:+, bun cache cleared})"
+  section "$check: $from -> $to"
   fresh "$name"
-  if ! install "agent-yes@$N"; then
-    report FAIL "$check" "the install of agent-yes@$N failed"
+  if ! install "agent-yes@$from"; then
+    report FAIL "$check" "the install of agent-yes@$from failed"
     endsection
     return
   fi
-  local root
+  local root fromkind=js tokind=js
   root=$(pkgroot)
-  # The cache names N: neither the warm-up nor session 1 updates (to latest).
-  node "$TOOLS" cache "$HOME" "$N"
+  [ -n "$(platdirs "$root")" ] && fromkind=native
+  # The cache names <from>: neither the warm-up nor session 1 updates.
+  node "$TOOLS" cache "$HOME" "$from"
   ay_run h5-v0 "$W/d" 120 -- ay --version
   local DW S1 S2
   DW=$(newdir warm)
@@ -375,21 +427,28 @@ h5() {
   S2=$(newdir s2)
   : >"$S1/hold"
   echo "--- [h5-s1] session 1 starts in the background"
-  (cd "$S1" && RUSTIFY_HANDBACK_TRACE=1 exec node "$RUN" --out "$(wp "$W/h5-s1.out")" --timeout 900 $( [ $WIN = 0 ] && echo --pty) -- "ay claude") >/dev/null 2>&1 &
+  (cd "$S1" && if [ $WIN = 0 ]; then unset CI; fi && RUSTIFY_HANDBACK_TRACE=1 exec node "$RUN" --out "$(wp "$W/h5-s1.out")" --timeout 900 $( [ $WIN = 0 ] && echo --pty) -- "ay claude") >/dev/null 2>&1 &
   local s1pid=$! i
   for i in $(seq 1 120); do
     [ "$(starts "$S1")" -ge 1 ] && break
+    kill -0 $s1pid 2>/dev/null || break
     sleep 1
   done
   if [ "$(starts "$S1")" -lt 1 ]; then
-    report FAIL "$check" "session 1 did not start its agent within 120 s: $(head -c 300 "$W/h5-s1.out" | tr '\n' '|')"
     : >"$S1/release"
     wait $s1pid
+    local said
+    said=$(grep -v '^$' "$W/h5-s1.out" | tail -n 4 | head -c 300 | tr '\n' '|')
+    if [ $WIN = 1 ] && [ $HAS_BUILD = 0 ] && ! vge "$from" "$FIX669" && grep -q 'Failed to start claude' "$W/h5-s1.out"; then
+      report N/A "$check" "$from predates #669 (agent starts on win32-arm64 work from $FIX669): its session 1 cannot start an agent here, as expected of it ($said); the update is checked from a version with #669 below"
+    else
+      report FAIL "$check" "session 1 on $from did not start its agent within 120 s: $said"
+    fi
     endsection
     return
   fi
   echo "session 1 runs (its agent started)"
-  node "$TOOLS" cache "$HOME" "$N1"
+  node "$TOOLS" cache "$HOME" "$to"
   if [ -n "$clear" ]; then
     rm -rf "$W/bun/install/cache"
     echo "bun's cache cleared"
@@ -419,21 +478,38 @@ h5() {
   cat "$W/h5-s1.out"
   echo "--- [h5-s1] exit $rc1"
 
-  local WHY="" NOTES="" want=update-install-due
+  local WHY="" NOTES="" S1NOTE want=update-install-due
+  # Session 1.
+  local t1s p1
+  t1s=$(traces h5-s1)
+  p1=$(parents "$S1" | head -n 1)
+  S1NOTE="session 1 hand-back [$t1s]"
+  if [ $WIN = 0 ] && [ $fromkind = native ]; then
+    if native_starts "$from"; then
+      [ -n "$t1s" ] && WHY+="session 1 on $from handed back [$t1s], expected a native start; "
+      [ "$p1" != ay ] && WHY+="session 1's stand-in parent is '${p1:-unknown}', not ay: not native; "
+      S1NOTE="session 1 on $from native (no hand-back, the stand-in's parent ay)"
+    else
+      [ "$t1s" != banner-stdout ] && WHY+="session 1 on $from: hand-back [$t1s], expected banner-stdout, $from's fallback on macOS; "
+      S1NOTE="session 1 on $from handed back [banner-stdout] (parent ${p1:-unknown}), as $from does on macOS: it predates #670 (native macOS agent starts from $FIX670)"
+    fi
+  fi
+  # The 2nd start.
   [ $WIN = 1 ] && want=windows # rule S1 stands before S8
-  if [ $EXPECT = native ] && [ "$(traces h5-s2)" != $want ]; then
+  if [ $fromkind = native ] && [ "$(traces h5-s2)" != $want ]; then
     WHY+="2nd start: hand-back [$(traces h5-s2)], not [$want]; "
   fi
-  grep -qF "Updating $N → $N1" "$W/h5-s2.out" || WHY+="no 'Updating $N → $N1'; "
-  grep -qF "Updated to $N1" "$W/h5-s2.out" || WHY+="no 'Updated to $N1'; "
+  [ $fromkind = js ] && [ -n "$(traces h5-s2)" ] && WHY+="2nd start: hand-back lines without a binary: [$(traces h5-s2)]; "
+  grep -qF "Updating $from → $to" "$W/h5-s2.out" || WHY+="no 'Updating $from → $to'; "
+  grep -qF "Updated to $to" "$W/h5-s2.out" || WHY+="no 'Updated to $to'; "
   if [ $MANAGER = pnpm ]; then
-    if grep -qF "v$N1 runs from the next start" "$W/h5-s2.out"; then
-      NOTES+="pnpm: no restart, 'v$N1 runs from the next start' (SPEC 7.9, its limit under pnpm); "
-    elif ! grep -qF "Restarting with v$N1" "$W/h5-s2.out"; then
+    if grep -qF "v$to runs from the next start" "$W/h5-s2.out"; then
+      NOTES+="pnpm: no restart, 'v$to runs from the next start' (SPEC 7.9, its limit under pnpm); "
+    elif ! grep -qF "Restarting with v$to" "$W/h5-s2.out"; then
       WHY+="pnpm: neither a restart nor 'runs from the next start'; "
     fi
   else
-    grep -qF "Restarting with v$N1" "$W/h5-s2.out" || WHY+="no 'Restarting with v$N1'; "
+    grep -qF "Restarting with v$to" "$W/h5-s2.out" || WHY+="no 'Restarting with v$to'; "
   fi
   [ "$rc2" != 0 ] && WHY+="2nd start exit $rc2; "
   [ "$(starts "$S2")" != 1 ] && WHY+="2nd start ran the stand-in $(starts "$S2") times; "
@@ -442,36 +518,56 @@ h5() {
   local v
   root=$(pkgroot) # pnpm puts the new version beside the old one
   v=$(node "$TOOLS" version "$root")
-  [ "$v" != "$N1" ] && WHY+="the installed package is $v, not $N1; "
+  [ "$v" != "$to" ] && WHY+="the installed package is $v, not $to; "
+  [ "$(node "$TOOLS" wants-plat "$root" "$KEY")" = yes ] && [ $HAS_BUILD = 1 ] && tokind=native
   # The command after the update.
-  local first="" kind
-  if [ $WIN = 0 ] && [ $MANAGER != pnpm ] && [ $EXPECT = native ]; then
-    first=$(node "$TOOLS" shebang "$root/rustify/ay")
-    [ "$first" = yes ] && WHY+="$root/rustify/ay still begins with #! (7.9: the restart did not run the launcher); "
+  if [ $WIN = 0 ] && [ $MANAGER != pnpm ] && [ $tokind = native ]; then
+    [ "$(node "$TOOLS" shebang "$root/rustify/ay")" = yes ] && WHY+="$root/rustify/ay still begins with #! (7.9: the restart did not run the launcher); "
   fi
+  local D
   D=$(newdir after)
   ay_run h5-after-1 "$D" 120 -- ay --version
   ay_run h5-after-2 "$D" 120 -- ay --version
   local a1 a2
-  a1=$(version_line h5-after-1 "$N1" "$EXPECT")
-  a2=$(version_line h5-after-2 "$N1" "$EXPECT")
+  a1=$(version_line h5-after-1 "$to" "$tokind")
+  a2=$(version_line h5-after-2 "$to" "$tokind")
   if [ $WIN = 0 ] && [ $MANAGER != pnpm ]; then
     [ -z "$a1" ] && WHY+="the 1st ay --version after the update: $(head -c 200 "$W/h5-after-1.out" | tr '\n' '|'); "
   else
     [ -z "$a2" ] && WHY+="the 2nd ay --version after the update: $(head -c 200 "$W/h5-after-2.out" | tr '\n' '|'); "
-    [ -z "$a1" ] && NOTES+="the 1st ay --version after the update: $(version_line h5-after-1 "$N1" any | head -c 200); "
+    [ -z "$a1" ] && NOTES+="the 1st ay --version after the update: $(version_line h5-after-1 "$to" any | head -c 200); "
+  fi
+  # The next agent start, on <to>: native where <to> starts agents natively here.
+  if [ $WIN = 0 ] && [ $tokind = native ] && native_starts "$to"; then
+    local D3 t3 p3
+    D3=$(newdir third)
+    RUSTIFY_HANDBACK_TRACE=1 ay_run h5-third "$D3" 180 --pty -- ay claude
+    t3=$(traces h5-third)
+    p3=$(parents "$D3" | head -n 1)
+    [ "$RC" != 0 ] && WHY+="the next ay claude on $to exit $RC; "
+    [ "$(starts "$D3")" != 1 ] && WHY+="the next ay claude on $to ran the stand-in $(starts "$D3") times; "
+    [ -n "$t3" ] && WHY+="the next ay claude on $to handed back [$t3]; "
+    [ "$p3" != ay ] && WHY+="the next ay claude on $to: the stand-in's parent is '${p3:-unknown}', not ay; "
+    NOTES+="the next ay claude on $to native (no hand-back, parent ay); "
   fi
   if [ $WIN = 1 ]; then
-    local left
+    # What the update leaves beside the package is the work of the version
+    # that ran it: <from> (session 1 and the updater are <from>).
+    local left l
     left=$(node "$TOOLS" leftovers "$root")
     if [ -n "$left" ]; then
-      WHY+="left beside the package: $left; "
-      local l
+      if vge "$from" "$FIX668"; then
+        WHY+="left beside the package: $left (the update was run by $from, which has #668); "
+      else
+        NOTES+="left beside the package: $left. The update was run by $from, which predates #668 (fixed from $FIX668): $from's leftover, not $to's; "
+      fi
       for l in $left; do
         echo "--- what is left in $l (up to 20 files):"
         (cd "$(cygpath -u "$l")" && find . -type f | head -n 20)
         NOTES+="$(cd "$(cygpath -u "$l")" && find . -type f | wc -l | tr -d ' ') files left in it, e.g. $(cd "$(cygpath -u "$l")" && find . -type f | head -n 3 | tr '\n' ' '); "
       done
+    else
+      NOTES+="nothing left beside the package (the update was run by $from$(vge "$from" "$FIX668" && echo ", which has #668")); "
     fi
     local procs cpu1 cpu2
     sleep 3
@@ -485,14 +581,23 @@ h5() {
     NOTES+="the update took $((t1 - t0)) s; "
   fi
   if [ -z "$WHY" ]; then
-    report PASS "$check" "session 1 hand-back [$(traces h5-s1)]; 2nd start [$(traces h5-s2)] updated $N -> $N1 under the waiting ay; session 1 lived on; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
+    report PASS "$check" "$S1NOTE; 2nd start [$(traces h5-s2)] updated $from -> $to under the waiting ay; session 1 lived on and ended with 0; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
   else
     report FAIL "$check" "$WHY${NOTES:+ notes: $NOTES}"
   fi
   endsection
 }
-h5 h5
-if [ $WIN = 1 ] && [ $MANAGER = bun ]; then h5 h5c clear; fi
+h5 h5 "N -> N+1" "$N" "$N1"
+if [ $WIN = 1 ] && [ $MANAGER = bun ]; then h5 h5c "N -> N+1" "$N" "$N1" clear; fi
+# Once more from the candidate, to today's latest where that is newer: the
+# update as the candidate runs it (#668, and on win32-arm64 #669; on macOS
+# a native session 1 where N predates #670).
+LATEST=$(npm view agent-yes@latest version)
+if [ "$(node "$TOOLS" vcmp "$LATEST" "$N1")" = 1 ]; then
+  h5 h5l "N+1 -> latest" "$N1" "$LATEST"
+else
+  report SKIP "H5 (N+1 -> latest)" "agent-yes@latest is $LATEST, not newer than $N1"
+fi
 
 # ---------------------------------------------------------------- H7
 h7() {
@@ -501,11 +606,11 @@ h7() {
   export AGENT_YES_NO_UPDATE=1
   local rc root plat
   if [ $MANAGER = bun ]; then
-    install --omit optional "agent-yes@$N"
+    install --omit optional "agent-yes@$CAND"
     rc=$?
     root=$(pkgroot)
   else
-    install "agent-yes@$N"
+    install "agent-yes@$CAND"
     rc=$?
     root=$(pkgroot)
     for plat in $(platdirs "$root"); do rm -rf "$plat"; done
@@ -520,21 +625,21 @@ h7() {
   local D WHY="" l1 l2 lc
   D=$(newdir h7)
   RUSTIFY_HANDBACK_TRACE=1 ay_run h7-v "$D" 120 -- ay --version
-  l1=$(version_line h7-v "$N" js)
+  l1=$(version_line h7-v "$CAND" js)
   [ -z "$l1" ] && WHY+="ay --version without the platform package: $(head -c 300 "$W/h7-v.out" | tr '\n' '|'); "
   RUSTIFY_HANDBACK_TRACE=1 ay_run h7-claude "$D" 240 --pty -- ay claude
   [ "$RC" != 0 ] && WHY+="ay claude exit $RC; "
   [ "$(starts "$D")" != 1 ] && WHY+="ay claude ran the stand-in $(starts "$D") times; "
-  lc=$(grep -oE "agent-yes v${N//./\\.} \(binary\) rust \(release\)" "$W/h7-claude.out" | head -n 1)
+  lc=$(grep -oE "agent-yes v${CAND//./\\.} \(binary\) rust \(release\)" "$W/h7-claude.out" | head -n 1)
   [ -z "$lc" ] && WHY+="no runner line '(binary) rust (release)' of a downloaded runner; "
-  [ -n "$(ls -A "$W/home/.cache/agent-yes/bin/$N" 2>/dev/null)" ] || WHY+="nothing under ~/.cache/agent-yes/bin/$N; "
-  if [ $MANAGER = bun ]; then install "agent-yes@$N"; else install "agent-yes@$N"; fi
+  [ -n "$(ls -A "$W/home/.cache/agent-yes/bin/$CAND" 2>/dev/null)" ] || WHY+="nothing under ~/.cache/agent-yes/bin/$CAND; "
+  install "agent-yes@$CAND"
   plat=$(platdirs "$root")
   [ -z "$plat" ] && [ $HAS_BUILD = 1 ] && WHY+="the install with optional dependencies brought no platform package; "
   local want=native
   [ -z "$plat" ] && want=js
   RUSTIFY_HANDBACK_TRACE=1 ay_run h7-v2 "$D" 120 -- ay --version
-  l2=$(version_line h7-v2 "$N" $want)
+  l2=$(version_line h7-v2 "$CAND" $want)
   [ -z "$l2" ] && WHY+="the next ay --version after installing again: $(head -c 300 "$W/h7-v2.out" | tr '\n' '|'); "
   if [ -z "$WHY" ]; then
     report PASS H7 "\`$l1\`; ay claude started through \`$lc\` (downloaded); after installing again \`$l2\`"
@@ -553,6 +658,14 @@ else
 fi
 
 # ---------------------------------------------------------------- H8
+# SPEC 12 item 2 as launcher v5 rule 2 has it for bun on Windows: bun's .bunx
+# cannot set the root variable and names its target by a path down from
+# bun's shim directory, so the commands directory under bun is beside bun's
+# shims, <BUN_INSTALL>\bin\.rustify\agent-yes\bin\<version>\commands-<hash>\,
+# and not in <cache> (here RUSTIFY_CACHE_DIR, on another drive). Checked:
+# the copy ay.exe is there with the record package-root naming the package,
+# ay.bunx names it, RUSTIFY_CACHE_DIR holds no copy, <root>\rustify holds no
+# .exe, and `ay --version` is native on the first run and the next.
 h8() {
   section "H8: RUSTIFY_CACHE_DIR on another drive than BUN_INSTALL"
   fresh h8
@@ -572,18 +685,39 @@ h8() {
   cache="$other:\\hc-h8-cache-$$"
   rm -rf "$(cygpath -u "$cache")"
   export RUSTIFY_CACHE_DIR="$cache"
-  install "agent-yes@$N" || { report FAIL H8 "the install failed"; endsection; return; }
-  local root D l exes copies WHY=""
+  install "agent-yes@$CAND" || { report FAIL H8 "the install failed"; unset AGENT_YES_NO_UPDATE RUSTIFY_CACHE_DIR; endsection; return; }
+  local root D l1 l2 exes place copies copy rec bunx incache WHY=""
   root=$(pkgroot)
   D=$(newdir h8)
-  RUSTIFY_HANDBACK_TRACE=1 ay_run h8-v "$D" 120 -- ay --version
-  l=$(version_line h8-v "$N" any)
+  RUSTIFY_HANDBACK_TRACE=1 ay_run h8-v1 "$D" 120 -- ay --version
+  RUSTIFY_HANDBACK_TRACE=1 ay_run h8-v2 "$D" 120 -- ay --version
+  l1=$(version_line h8-v1 "$CAND" native)
+  l2=$(version_line h8-v2 "$CAND" native)
   exes=$(node "$TOOLS" exes "$root/rustify")
-  copies=$( (node "$TOOLS" find-exe "$(wp "$W/bun/bin")" ay.exe; node "$TOOLS" find-exe "$cache" ay.exe) | grep -i commands- | tr '\n' ' ')
-  [ -n "$exes" ] && WHY+="<root>\\rustify holds $exes (section 12, item 2); "
-  [ -z "$l" ] && WHY+="no version line: $(head -c 300 "$W/h8-v.out" | tr '\n' '|'); "
+  place="$(wp "$W/bun/bin")\\.rustify\\agent-yes\\bin\\$CAND"
+  copies=$(node "$TOOLS" find-exe "$(wp "$W/bun/bin")" ay.exe | tr -d '\r')
+  copy=$(printf '%s\n' "$copies" | grep -iF "$place\\commands-" | head -n 1)
+  incache=$(node "$TOOLS" find-exe "$cache" ay.exe | tr '\n' ' ')
+  bunx=$(node "$TOOLS" utf16 "$(wp "$W/bun/bin/ay.bunx")")
+  [ -z "$l1" ] && WHY+="the 1st ay --version is not native: $(head -c 300 "$W/h8-v1.out" | tr '\n' '|'); "
+  [ -z "$l2" ] && WHY+="the 2nd ay --version is not native: $(head -c 300 "$W/h8-v2.out" | tr '\n' '|'); "
+  [ -n "$exes" ] && WHY+="<root>\\rustify holds $exes (SPEC 12 item 2: no file that runs inside the package); "
+  [ -n "$incache" ] && WHY+="RUSTIFY_CACHE_DIR holds $incache (rule 2: bun's commands directory is not in <cache>); "
+  if [ -z "$copy" ]; then
+    WHY+="no ay.exe in $place\\commands-<hash>\\ (copies of ay.exe below bun's shims: ${copies:-none}); "
+  else
+    local cdir hash
+    cdir=$(dirname "$(cygpath -u "$copy")")
+    hash=${cdir##*/commands-}
+    printf '%s' "$hash" | grep -qE '^[0-9a-f]{12}$' || WHY+="the directory's name is commands-$hash, not commands-<12 hex digits>; "
+    rec=$(node "$TOOLS" text "$(wp "$cdir/package-root")")
+    if [ "$(printf '%s' "$rec" | tr 'A-Z/' 'a-z\\')" != "$(printf '%s' "$root" | tr 'A-Z/' 'a-z\\')" ]; then
+      WHY+="the record package-root beside the copy reads '${rec:-nothing}', not $root; "
+    fi
+    printf '%s' "$bunx" | grep -qiF "commands-$hash" || WHY+="ay.bunx does not name the copy (it reads: $(printf '%s' "$bunx" | head -c 200)); "
+  fi
   if [ -z "$WHY" ]; then
-    report PASS H8 "BUN_INSTALL on $bundrive:, RUSTIFY_CACHE_DIR on $other:; <root>\\rustify holds no .exe; \`$l\`; the copy of ay.exe: ${copies:-none} (launcher v5 rule 2: under bun on Windows the commands directory is beside bun's shims, not in RUSTIFY_CACHE_DIR)"
+    report PASS H8 "BUN_INSTALL on $bundrive:, RUSTIFY_CACHE_DIR on $other:. SPEC 12 item 2 under launcher v5 rule 2: the copy is beside bun's shims, its designed place under bun on Windows: $copy, with package-root naming the package, and ay.bunx names it; RUSTIFY_CACHE_DIR holds no copy; <root>\\rustify holds no .exe; \`$l2\` on the first run and the next"
   else
     report FAIL H8 "$WHY"
   fi
@@ -591,7 +725,9 @@ h8() {
   unset AGENT_YES_NO_UPDATE RUSTIFY_CACHE_DIR
   endsection
 }
-if [ $WIN = 1 ] && [ $MANAGER = bun ]; then h8; fi
+if [ $WIN = 1 ] && [ $MANAGER = bun ]; then
+  if [ $HAS_BUILD = 1 ]; then h8; else report N/A H8 "no build for $KEY: there is no binary to copy, so SPEC 12 item 2 has nothing to place"; fi
+fi
 
 # ---------------------------------------------------------------- H9
 # h9 <name> <target version> <port>
@@ -741,31 +877,33 @@ h9c() {
   unset AGENT_YES_NO_UPDATE
   endsection
 }
-if [ $WIN = 1 ] && [ $MANAGER = npm ]; then
-  LATEST=$(npm view agent-yes@latest version)
+if [ $WIN = 1 ] && [ $MANAGER = npm ] && [ $HAS_BUILD = 0 ]; then
+  report N/A "H9 (Ctrl+C)" "no build for $KEY: npm's own ay.cmd starts the JavaScript; there is no rewritten .cmd to check"
+  report N/A "H9 (re-launch)" "no build for $KEY: npm's own ay.cmd starts the JavaScript; there is no rewritten .cmd to check"
+elif [ $WIN = 1 ] && [ $MANAGER = npm ]; then
   h9c h9c-control control 0
   K_UP=$C_UP K_STOPPED=$C_STOPPED K_PROMPT=$C_PROMPT
   h9c h9c-base "$LATEST" 18761
   B_UP=$C_UP B_STOPPED=$C_STOPPED B_PROMPT=$C_PROMPT B_LAST=$C_LAST
-  h9c h9c-beta "$N" 18762
+  h9c h9c-beta "$CAND" 18762
   CONTROL="control batch file: stopped $K_STOPPED, 'Terminate batch job' $K_PROMPT; today's agent-yes@$LATEST: up $B_UP, stopped $B_STOPPED, 'Terminate batch job' $B_PROMPT"
   if [ $C_UP != yes ]; then
-    report FAIL "H9 (Ctrl+C)" "ay serve of $N did not answer on its port within 90 s ($C_LAST)"
+    report FAIL "H9 (Ctrl+C)" "ay serve of $CAND did not answer on its port within 90 s ($C_LAST)"
   elif [ "$K_STOPPED$K_PROMPT" != yesyes ]; then
-    report SKIP "H9 (Ctrl+C)" "the method does not see cmd.exe's question in the control case ($CONTROL); $N: stopped $C_STOPPED, 'Terminate batch job' $C_PROMPT, last line: $C_LAST"
+    report SKIP "H9 (Ctrl+C)" "the method does not see cmd.exe's question in the control case ($CONTROL); $CAND: stopped $C_STOPPED, 'Terminate batch job' $C_PROMPT, last line: $C_LAST"
   elif [ $C_STOPPED != yes ]; then
-    report FAIL "H9 (Ctrl+C)" "Ctrl+C ($C_SENT) did not stop ay serve of $N ($CONTROL); window: $(printf '%s' "$C_SCREEN" | grep -v '^$' | tail -n 3 | tr '\n' '|')"
+    report FAIL "H9 (Ctrl+C)" "Ctrl+C ($C_SENT) did not stop ay serve of $CAND ($CONTROL); window: $(printf '%s' "$C_SCREEN" | grep -v '^$' | tail -n 3 | tr '\n' '|')"
   elif [ $C_PROMPT = yes ]; then
-    report FAIL "H9 (Ctrl+C)" "after Ctrl+C in ay serve of $N cmd.exe asks 'Terminate batch job (Y/N)?' ($CONTROL); window ends: $(printf '%s' "$C_SCREEN" | grep -v '^$' | tail -n 3 | tr '\n' '|')"
+    report FAIL "H9 (Ctrl+C)" "after Ctrl+C in ay serve of $CAND cmd.exe asks 'Terminate batch job (Y/N)?' ($CONTROL); window ends: $(printf '%s' "$C_SCREEN" | grep -v '^$' | tail -n 3 | tr '\n' '|')"
   elif [ -n "$C_ERRORS" ]; then
     report FAIL "H9 (Ctrl+C)" "an error line after Ctrl+C: $C_ERRORS"
   elif [ "${C_LAST#the prompt}" = "$C_LAST" ]; then
     report FAIL "H9 (Ctrl+C)" "the window did not return to the prompt; its last line: $(printf '%s' "$C_LAST" | sed -E 's/[A-Za-z0-9_+=-]{24,}/<masked>/g') ($CONTROL)"
   else
-    report PASS "H9 (Ctrl+C)" "Ctrl+C stopped ay serve of $N: no 'Terminate batch job (Y/N)?', no error line, back at $C_LAST; $CONTROL"
+    report PASS "H9 (Ctrl+C)" "Ctrl+C stopped ay serve of $CAND: no 'Terminate batch job (Y/N)?', no error line, back at $C_LAST; $CONTROL"
   fi
   h9 h9a "$N1" 18751
-  h9 h9b "$(npm view agent-yes@latest version)" 18752
+  h9 h9b "$LATEST" 18752
 fi
 
 report SKIP H4 "ay serve install registers the daemon with the system's service manager (oxmgr --system auto: launchd, systemd or the Task Scheduler; pm2 on Windows), which these checks do not install"

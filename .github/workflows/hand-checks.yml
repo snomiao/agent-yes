@@ -1,7 +1,7 @@
 # The hand checks before C2 (the release in which `ay` starts natively), run
 # on real macOS and Windows machines (and Linux arm64): two published native
-# betas of agent-yes, N and N+1, installed from the registry with bun, npm
-# and pnpm. See tests/hand-checks/checks.sh for what each check does and
+# betas of agent-yes, N and N+1 (the candidate), installed from the registry
+# with bun, npm and pnpm. See tests/hand-checks/checks.sh for what each check does and
 # what it must show. Nothing is built or published here; installs go to
 # directories of the job's own, and every agent start runs a stand-in
 # `claude`.
@@ -11,13 +11,13 @@ on:
   workflow_dispatch:
     inputs:
       beta_n:
-        description: "Native beta N, installed first"
-        required: true
-        default: 1.320.4-beta.894.1
-      beta_next:
-        description: "Native beta N+1, the update of check H5"
+        description: "Native beta N, where the updates of H5 and H9 start"
         required: true
         default: 1.320.4-beta.896.1
+      beta_next:
+        description: "Native beta N+1, the candidate (H1-H3, H7, H8, H9 Ctrl+C) and the update target of H5 and H9"
+        required: true
+        default: 1.320.5-beta.900.1
   pull_request:
     paths:
       - .github/workflows/hand-checks.yml
@@ -63,6 +63,6 @@ jobs:
         env:
           MANAGER: ${{ matrix.manager }}
           HC_OS: ${{ matrix.os }}
-          BETA_N: ${{ inputs.beta_n || '1.320.4-beta.894.1' }}
-          BETA_NEXT: ${{ inputs.beta_next || '1.320.4-beta.896.1' }}
+          BETA_N: ${{ inputs.beta_n || '1.320.4-beta.896.1' }}
+          BETA_NEXT: ${{ inputs.beta_next || '1.320.5-beta.900.1' }}
         run: bash tests/hand-checks/checks.sh
