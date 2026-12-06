@@ -88,8 +88,57 @@ export function resolveOnPath(
  * @returns Absolute path to the executable
  */
 export function resolveProgram(bin: string, pathEnv?: string): string {
-  // Windows spawns through cmd.exe / ConPTY, which apply their own PATH+PATHEXT
-  // resolution — the cwd-shadowing bug is unix-specific, so pass through.
-  if (process.platform === "win32") return bin;
+  if (process.platform === "win32") {
+    return resolveOnWindowsPath(bin, pathEnv ?? process.env.PATH ?? "", process.env.PATHEXT) ?? bin;
+  }
   return resolveOnPath(bin, pathEnv ?? process.env.PATH ?? "");
+}
+
+/** What Windows takes for PATHEXT when it is not set, as far as a program can be started from it. */
+const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
+
+function isFile(candidate: string): boolean {
+  try {
+    return statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Windows: the first `<dir>\<bin><ext>` of PATH and PATHEXT that is a file, or
+ * undefined. A name already spelled with an extension is also tried as it is;
+ * a name without one is never taken as it is.
+ *
+ * bun-pty hands the program to portable-pty, whose Windows lookup takes the
+ * name exactly as given first in each PATH directory and accepts anything
+ * that exists there. npm's global bin directory holds an extensionless `claude`
+ * (its sh shim) next to `claude.cmd`, and a directory may hold `claude` next
+ * to `claude.exe`; portable-pty then picks the shim, CreateProcessW cannot run
+ * it, and every agent start ends in a bare "PTY spawn failed". Resolving here,
+ * as a command prompt does (extensions only, in PATHEXT order), hands bun-pty
+ * the path of the program itself.
+ *
+ * Mirrors `resolve_on_windows_path` in rs/src/pty_spawner.rs, which the native
+ * runtime uses for the same reason.
+ */
+export function resolveOnWindowsPath(
+  bin: string,
+  rawPath: string,
+  pathext: string | undefined = undefined,
+  exists: (candidate: string) => boolean = isFile,
+): string | undefined {
+  if (bin.includes("/") || bin.includes("\\")) return bin;
+  const exts = (pathext || DEFAULT_PATHEXT).split(";").filter(Boolean);
+  const hasExt = path.win32.extname(bin) !== "";
+  for (const dir of rawPath.split(";")) {
+    if (!dir) continue;
+    const candidates = [
+      ...(hasExt ? [path.win32.join(dir, bin)] : []),
+      ...exts.map((ext) => path.win32.join(dir, bin + ext.toLowerCase())),
+    ];
+    const found = candidates.find((candidate) => exists(candidate));
+    if (found) return found;
+  }
+  return undefined;
 }
