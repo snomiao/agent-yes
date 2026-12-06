@@ -266,6 +266,10 @@ pub struct AgentContext {
     pub is_fatal: bool,
     pub is_user_abort: bool,
     pub should_restart_without_continue: bool,
+    codex_update_prompt_seen: bool,
+    codex_update_started: bool,
+    codex_update_completed: bool,
+    codex_session_ui_seen: bool,
 
     // State managers
     pub stdin_ready: ReadyManager,
@@ -436,6 +440,10 @@ impl AgentContext {
             is_fatal: false,
             is_user_abort: false,
             should_restart_without_continue: false,
+            codex_update_prompt_seen: false,
+            codex_update_started: false,
+            codex_update_completed: false,
+            codex_session_ui_seen: false,
             stdin_ready: ReadyManager::new(),
             stdin_first_ready: ReadyManager::new(),
             menu_on_screen: false,
@@ -551,17 +559,18 @@ impl AgentContext {
         timeout_ms: Option<u64>,
         idle_action: Option<&str>,
     ) -> Result<i32> {
-        self.run_with_fifo(pty, timeout_ms, idle_action, None).await
+        self.run_with_fifo(pty, timeout_ms, idle_action, None, &mut None)
+            .await
     }
 
-    /// Run with an optional FIFO whose bytes are forwarded into the same
-    /// stdin channel as user input, giving `cy send` a path into the agent.
+    /// Run with optional FIFO input and a terminal reader shared across launches.
     pub async fn run_with_fifo(
         &mut self,
         pty: &mut PtyContext,
         timeout_ms: Option<u64>,
         idle_action: Option<&str>,
         fifo_path: Option<std::path::PathBuf>,
+        terminal_input: &mut Option<mpsc::Receiver<Vec<u8>>>,
     ) -> Result<i32> {
         // Start the vterm where the real cursor is, so the child's first
         // cursor query gets a true answer (see VTermProxy::seed_cursor). Asked
@@ -645,21 +654,15 @@ impl AgentContext {
             }
         });
 
-        // Channel for stdin data — both the user's stdin AND the FIFO reader
-        // converge here, so /auto detection, Ctrl+C handling, and PTY forwarding
-        // work the same regardless of input origin.
-        let (stdin_tx, mut stdin_rx) = mpsc::channel::<Vec<u8>>(100);
-        // Keys typed while the cursor query above waited go first, as typed.
-        // The channel is empty and holds 100: only some 50 Ctrl+C/Ctrl+Y
-        // presses during the wait could overflow it.
-        for chunk in early_input {
-            let _ = stdin_tx.try_send(chunk);
-        }
-
-        // Spawn stdin reader task
-        let stdin_handle = tokio::spawn({
-            let stdin_tx = stdin_tx.clone();
-            async move {
+        // Tokio uses a blocking read for stdin. If a reader is aborted at
+        // child exit, its pending read can still consume the next key. Keep
+        // the same reader during a restart so the new child receives that key.
+        let terminal_rx = terminal_input.get_or_insert_with(|| {
+            let (terminal_tx, terminal_rx) = mpsc::channel::<Vec<u8>>(100);
+            for chunk in early_input {
+                let _ = terminal_tx.try_send(chunk);
+            }
+            tokio::spawn(async move {
                 // Only a human attached to a terminal "types"; a piped/headless
                 // run's stdin is the fed prompt, not interactive input, so don't
                 // let it light the typing badge. FIFO/`ay send` input arrives on
@@ -687,7 +690,7 @@ impl AgentContext {
                                     last_touch = Some(now);
                                 }
                             }
-                            if stdin_tx.send(buf[..n].to_vec()).await.is_err() {
+                            if terminal_tx.send(buf[..n].to_vec()).await.is_err() {
                                 break;
                             }
                         }
@@ -697,16 +700,17 @@ impl AgentContext {
                         }
                     }
                 }
-            }
+            });
+            terminal_rx
         });
 
-        // Spawn FIFO reader thread (if a FIFO was created for this agent).
-        // Forwards into the same stdin_tx as user keystrokes, so /auto
-        // detection, Ctrl+C handling, and stdin_ready gating apply identically.
+        // FIFO reader and queue are specific to this child. A message left
+        // queued when it exits must not leak into the next launch.
+        let (fifo_tx, mut fifo_rx) = mpsc::channel::<Vec<u8>>(100);
         let fifo_handle: Option<std::thread::JoinHandle<()>> = if let Some(ref path) = fifo_path {
             #[cfg(any(unix, windows))]
             {
-                match crate::fifo::spawn_fifo_reader(path.clone(), stdin_tx.clone()) {
+                match crate::fifo::spawn_fifo_reader(path.clone(), fifo_tx.clone()) {
                     Ok(h) => Some(h),
                     Err(e) => {
                         warn!("Failed to open FIFO for reading at {:?}: {}", path, e);
@@ -722,8 +726,7 @@ impl AgentContext {
         } else {
             None
         };
-        // Drop our extra clone so the channel closes once both readers stop.
-        drop(stdin_tx);
+        drop(fifo_tx);
 
         // Main loop
         let mut heartbeat = tokio::time::interval(Duration::from_millis(HEARTBEAT_INTERVAL_MS));
@@ -939,7 +942,13 @@ impl AgentContext {
                 }
 
                 // Stdin data
-                Some(data) = stdin_rx.recv() => {
+                Some(data) = async {
+                    tokio::select! {
+                        Some(data) = terminal_rx.recv() => Some(data),
+                        Some(data) = fifo_rx.recv() => Some(data),
+                        else => None,
+                    }
+                } => {
                     // Check for Ctrl+C
                     if data.contains(&0x03) {
                         // Only abort if stdin not ready (still loading)
@@ -1050,6 +1059,17 @@ impl AgentContext {
                     // Check if process has exited
                     if let Ok(Some(status)) = pty.try_wait() {
                         let code = status.exit_code() as i32;
+                        if status.success() && crate::cli::is_codex_family(&self.cli) {
+                            // The process can exit before the PTY reader publishes
+                            // its final bytes. Drain to EOF or a short deadline if
+                            // another process inherited the slave.
+                            let _ = tokio::time::timeout(Duration::from_millis(100), async {
+                                while let Some(output) = pty.recv_output().await {
+                                    self.record_output(&output, &stdout_tx);
+                                }
+                            }).await;
+                            self.codex_update_completed = self.detect_codex_startup_update();
+                        }
                         if self.is_user_abort {
                             exit_code = 130;
                         } else {
@@ -1118,10 +1138,7 @@ impl AgentContext {
             crate::pty_spawner::restore_console_input_mode(mode);
         }
 
-        // Cancel stdin reader and stdout writer
-        stdin_handle.abort();
-        // FIFO reader thread will exit on its own when the channel closes
-        // (we already dropped our extra sender clone). Just join briefly.
+        // The FIFO reader exits on its own after the receiver goes away.
         if let Some(h) = fifo_handle {
             // Detach — we can't easily unblock a thread mid-blocking-read, but
             // the kernel cleans up when the process exits. The thread's
@@ -1159,13 +1176,8 @@ impl AgentContext {
         Ok(exit_code)
     }
 
-    /// Handle PTY output
-    async fn handle_output(
-        &mut self,
-        output: &str,
-        msg_ctx: &mut MessageContext,
-        stdout_tx: &mpsc::Sender<String>,
-    ) -> Result<()> {
+    /// Record PTY output even after exit, when it is too late to reply to queries.
+    fn record_output(&mut self, output: &str, stdout_tx: &mpsc::Sender<String>) {
         // Liveness: any PTY byte (even pure ANSI/cursor) proves the agent is
         // alive, so stamp the output time first. This is drain time, not arrival
         // time — output queued just before a stdin poke gets stamped as "after"
@@ -1235,6 +1247,66 @@ impl AgentContext {
             self.non_tty_renderer.observe(&self.vterm);
         }
 
+        if crate::cli::is_codex_family(&self.cli) && !self.codex_session_ui_seen {
+            let screen = self.vterm.contents();
+            // The startup picker runs before Codex starts a thread. An update
+            // requested from an already-running thread must not replay argv.
+            self.codex_session_ui_seen = screen.contains("⏎ send")
+                || screen.contains("? for shortcuts")
+                || screen.contains("esc to interrupt");
+            self.codex_update_prompt_seen |=
+                screen.contains("Update available") && screen.contains("Update now");
+            self.codex_update_started |= self.codex_update_prompt_seen
+                && self.output_buffer.contains("Updating Codex via `");
+        }
+
+        // Keep raw output buffer size reasonable
+        if self.output_buffer.len() > 100000 {
+            debug!(
+                "Output buffer truncated (was {} bytes)",
+                self.output_buffer.len()
+            );
+            let split_at = find_char_boundary(&self.output_buffer, 50000);
+            self.output_buffer = self.output_buffer.split_off(split_at);
+        }
+    }
+
+    pub fn completed_codex_startup_update(&self) -> bool {
+        self.codex_update_completed
+    }
+
+    fn detect_codex_startup_update(&self) -> bool {
+        if self.codex_session_ui_seen || !self.codex_update_started || self.codex_session_found {
+            return false;
+        }
+        let output = strip_ansi_escapes::strip_str(&self.output_buffer);
+        // A thread that was already open reports its exit summary before
+        // running the updater, including when it cannot be resumed.
+        let has_session_summary = output.lines().map(str::trim).any(|line| {
+            [
+                "To continue this session",
+                "To reconnect, run:",
+                "Session ID:",
+                "Token usage:",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+        });
+        !has_session_summary
+            && output.trim_end().lines().last().is_some_and(|line| {
+                line.trim() == "🎉 Update ran successfully! Please restart Codex."
+            })
+    }
+
+    /// Handle live PTY output and respond to the agent.
+    async fn handle_output(
+        &mut self,
+        output: &str,
+        msg_ctx: &mut MessageContext,
+        stdout_tx: &mpsc::Sender<String>,
+    ) -> Result<()> {
+        self.record_output(output, stdout_tx);
+
         // Write back any terminal query responses (DSR, DA) to child process.
         // Lock once and batch all responses to keep them atomic w.r.t. other writers.
         let responses = self.vterm.take_responses();
@@ -1256,16 +1328,6 @@ impl AgentContext {
                 self.codex_session_found = true;
                 debug!("Stored codex session ID: {}", session_id);
             }
-        }
-
-        // Keep raw output buffer size reasonable
-        if self.output_buffer.len() > 100000 {
-            debug!(
-                "Output buffer truncated (was {} bytes)",
-                self.output_buffer.len()
-            );
-            let split_at = find_char_boundary(&self.output_buffer, 50000);
-            self.output_buffer = self.output_buffer.split_off(split_at);
         }
 
         // Mark stdout received
