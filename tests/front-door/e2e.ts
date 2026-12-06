@@ -337,9 +337,15 @@ export async function runOnce(o: RunOptions): Promise<RunResult> {
   const probeFile = path.join(o.cwd, "probe.json");
   for (;;) {
     if (!started && existsSync(pidFile)) started = Number(readFileSync(pidFile, "utf8")) || 0;
-    // (A run may remove its own working directory: the hand-back matrix's cwd-gone row.)
+    // (A run may remove its own working directory: the hand-back matrix's cwd-gone
+    // row. It can go between the check and the write; macOS then fails the open
+    // with EINVAL.)
     if (started && existsSync(o.cwd) && !existsSync(path.join(o.cwd, "stop-pid")))
-      writeFileSync(path.join(o.cwd, "stop-pid"), String(started));
+      try {
+        writeFileSync(path.join(o.cwd, "stop-pid"), String(started));
+      } catch (e) {
+        if (existsSync(o.cwd)) throw e;
+      }
     if (done) break;
     if (
       !o.noAgent &&
