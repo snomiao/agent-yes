@@ -38,6 +38,40 @@ const bunKinds = bunAt.map((i) => {
   if (fs.existsSync(path.join(dir, "..", "install", "global", "node_modules"))) return "bun-global";
   return "other";
 });
+// Windows, when a file `chain` is in its working directory (check H4): the
+// processes it was started through, from its parent up, each as its base
+// name and what kind of place it lies in (never the path): `commands` (a
+// launcher's commands directory, the native ay), `bun-global` (a bin beside
+// install/global/node_modules: bun's global layout), `home` (~/.bun/bin), or
+// `other`.
+let chain = null;
+if (process.platform === "win32" && fs.existsSync("chain")) {
+  try {
+    const raw = execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress"],
+      { encoding: "utf8", timeout: 60_000, windowsHide: true },
+    );
+    const procs = new Map([].concat(JSON.parse(raw)).map((p) => [p.ProcessId, p]));
+    const kind = (file) => {
+      if (!file) return "unknown";
+      const dir = path.dirname(file);
+      if (/[\\/]commands-[^\\/]*$/i.test(dir)) return "commands";
+      if (same(dir, path.join(os.homedir(), ".bun", "bin"))) return "home";
+      if (fs.existsSync(path.join(dir, "..", "install", "global", "node_modules"))) return "bun-global";
+      return "other";
+    };
+    chain = [];
+    let pid = process.ppid;
+    for (let i = 0; i < 10 && procs.has(pid); i++) {
+      const p = procs.get(pid);
+      chain.push(`${p.Name}:${kind(p.ExecutablePath)}`);
+      pid = p.ParentProcessId;
+    }
+  } catch (e) {
+    chain = [`error:${String(e?.message ?? e).slice(0, 80)}`];
+  }
+}
 fs.appendFileSync(
   "standin.log",
   JSON.stringify({
@@ -50,6 +84,7 @@ fs.appendFileSync(
     bunAt,
     bunKinds,
     bunInstall: Boolean(process.env.BUN_INSTALL),
+    chain,
     at: Date.now(),
   }) + "\n",
 );

@@ -322,7 +322,7 @@ switch (cmd) {
     try {
       const lines = fs.readFileSync(path.join(a[0], "standin.log"), "utf8").trim().split("\n");
       const last = JSON.parse(lines[lines.length - 1]);
-      out = { starts: lines.length, bunAt: last.bunAt ?? null, bunKinds: last.bunKinds ?? null, bunInstall: last.bunInstall ?? null, pathEntries: last.pathEntries ?? null };
+      out = { starts: lines.length, bunAt: last.bunAt ?? null, bunKinds: last.bunKinds ?? null, bunInstall: last.bunInstall ?? null, chain: last.chain ?? null, pathEntries: last.pathEntries ?? null };
     } catch {}
     process.stdout.write(JSON.stringify(out) + "\n");
     break;

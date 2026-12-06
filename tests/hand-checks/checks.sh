@@ -1245,11 +1245,13 @@ fi
 # directory holding a bun and without BUN_INSTALL; then the console spawns
 # once more. The stand-in records where bun is on its PATH (positions only).
 H4PORT=18771
-H4_HOME="" H4_MGR="" H4_HIDDEN=""
-h4_unhide() { # put bun.exe back where H4 moved it aside
-  [ -n "$H4_HIDDEN" ] || return 0
-  [ -e "$H4_HIDDEN.h4-aside" ] && mv -f "$H4_HIDDEN.h4-aside" "$H4_HIDDEN"
-  H4_HIDDEN=""
+H4_HOME="" H4_MGR="" H4_HIDDEN="" H4_HIDDEN2=""
+h4_unhide() { # put each bun.exe back where H4 moved it aside
+  local f
+  for f in "$H4_HIDDEN" "$H4_HIDDEN2"; do
+    [ -n "$f" ] && [ -e "$f.h4-aside" ] && mv -f "$f.h4-aside" "$f"
+  done
+  H4_HIDDEN="" H4_HIDDEN2=""
 }
 h4_down() { # best effort: take H4's service and its manager away
   h4_unhide
@@ -1393,6 +1395,7 @@ h4() {
       if [ $MANAGER = bun ] && [ -e "$UHOME/.bun/bin/bun.exe" ]; then
         mv "$UHOME/.bun/bin/bun.exe" "$UHOME/.bun/bin/bun.exe.h4-aside" && H4_HIDDEN="$UHOME/.bun/bin/bun.exe"
       fi
+      echo "~/.bun/bin/bun.exe: $( [ -n "$H4_HIDDEN" ] && echo 'moved aside' || { [ -e "$UHOME/.bun/bin/bun.exe" ] && echo present || echo absent; })"
       (export PATH="$clean"; unset BUN_INSTALL; tmo 90 node "$H4_PM2" resurrect; tmo 90 node "$H4_PM2" restart agent-yes --update-env) >>"$W/h4-pm2.out" 2>&1
       mask <"$W/h4-pm2.out" | grep -iE 'error|restart|resurrect|kill' | head -n 10
       tmo 60 node "$H4_PM2" jlist >"$W/pm2-2.json" 2>/dev/null
@@ -1406,15 +1409,38 @@ h4() {
       fi
       if [ -z "$WHY" ]; then
         D2=$(newdir console2)
+        : >"$D2/chain"
         if h4_spawn "$D2"; then
           local s2
           s2=$(node "$TOOLS" standin "$(wp "$D2")")
+          echo "the 2nd spawn's agent: $s2"
           case $s2 in *'"bunInstall":false'*) ;; *) WHY+="the agent of the 2nd spawn still had BUN_INSTALL ($s2); " ;; esac
-          if [ $MANAGER = bun ]; then
-            # Candidate 3: the hand-back appended bun's global bin, and only it.
-            case $s2 in *'"bunKinds":["bun-global"]'*) ;; *) WHY+="under bun the agent's bun was not found by candidate 3 of SPEC 4.4 (bun's global layout): $s2; " ;; esac
+          if [ $MANAGER = bun ] && [ -z "$WHY" ]; then
+            # Candidate 3: the native ay (in its commands directory) started
+            # the bun of bun's global layout, with no bun on PATH, no
+            # BUN_INSTALL and no ~/.bun/bin/bun.exe. The agent's own PATH does
+            # not show it (the daemon's spawn gives the agent no bun
+            # directory), so the stand-in reads its chain of processes.
+            case $s2 in
+              *'"bun.exe:bun-global","ay.exe:commands"'*) ;;
+              *) WHY+="under bun the agent was not started by bun of bun's global layout from the native ay (candidate 3 of SPEC 4.4): chain $s2; " ;;
+            esac
+            # The control: without that bun.exe the console's spawn must not
+            # start the agent, so nothing else found a bun.
+            local gbun="$W/bun/bin/bun.exe" D3 s3
+            if [ -z "$WHY" ] && mv "$gbun" "$gbun.h4-aside"; then
+              H4_HIDDEN2=$gbun
+              D3=$(newdir console3)
+              H4_SPAWN=$(node "$TOOLS" http POST "http://127.0.0.1:$H4PORT/api/spawn" "$H4_TOKEN" "$(wp "$D3")")
+              sleep 45
+              s3=$(starts "$D3")
+              mv -f "$gbun.h4-aside" "$gbun" && H4_HIDDEN2=""
+              echo "the control spawn without bun's global bun.exe: ${H4_SPAWN%% *}, the agent started $s3 time(s)"
+              [ "$s3" != 0 ] && WHY+="the control: with bun's global bun.exe moved aside the console's spawn still started the agent ($s3), so another bun was found; "
+              NOTES+="control: with bun's global bun.exe moved aside the 3rd spawn (${H4_SPAWN:0:3}) started no agent in 45 s; "
+            fi
           fi
-          [ -z "$WHY" ] && NOTES+="restarted from a PATH with no bun and without BUN_INSTALL (pm2's entry: $after${H4_HIDDEN:+; ~/.bun/bin/bun.exe moved aside}), it answered and the 2nd spawn started the agent ($s2: bunAt are the positions on the agent's PATH of a directory with a bun, of pathEntries, and bunKinds what each is$( [ $MANAGER = bun ] && echo ': bun-global is candidate 3 of SPEC 4.4')); "
+          [ -z "$WHY" ] && NOTES+="restarted from a PATH with no bun and without BUN_INSTALL (pm2's entry: $after${H4_HIDDEN:+; ~/.bun/bin/bun.exe moved aside}), it answered and the 2nd spawn started the agent ($s2$( [ $MANAGER = bun ] && echo ': chain is the agent'"'"'s processes from its parent up, bun.exe of bun'"'"'s global layout started by the native ay.exe of the commands directory: candidate 3 of SPEC 4.4')); "
         else
           WHY+="the service without bun on its PATH and without BUN_INSTALL: the console's spawn: ${H4_SPAWN:0:200}; the stand-in started $H4_STARTS times within 120 s; "
         fi
