@@ -1119,6 +1119,13 @@ h6() {
     SD=$(newdir sched)
     AGENT_YES_NO_UPDATE=1 ay_run h6-sched "$W/d" 300 -- "ay schedule 03:00 claude --cwd $(wp "$SD") --name h6"
     [ "$RC" != 0 ] && WHY+="ay schedule of $PLAIN exit $RC: $(grep -v '^$' "$W/h6-sched.out" | tail -n 3 | tr '\n' '|' | head -c 300); "
+    if [ ! -f "$( [ $WIN = 1 ] && cygpath -u "$state" || printf '%s' "$state")" ]; then
+      # Not where ay reads it (ts/serve.ts oxmgrStatePath): where then?
+      local sf
+      sf=$(find "$UHOME/AppData" "$UHOME/.oxmgr" "$UHOME/.local" "$UHOME/.config" "$UHOME/Library" -maxdepth 4 -path '*oxmgr*' -name state.json 2>/dev/null | head -n 1)
+      NOTES+="oxmgr keeps its state at ${sf:-no state.json found under the home}, not at $state where ay looks for it (ts/serve.ts oxmgrStatePath), so the JavaScript cannot see this schedule; "
+      [ -n "$sf" ] && state=$(wp "$sf")
+    fi
     e0=$(node "$TOOLS" oxentry "$(wp "$state")" agent-yes-cron-h6)
     echo "the schedule as $PLAIN stored it: $e0"
     case $e0 in *'"found":true'*) ;; *) WHY+="oxmgr's state holds no agent-yes-cron-h6 ($e0); " ;; esac
@@ -1355,7 +1362,9 @@ h4() {
       local after
       after=$(node "$TOOLS" pm2entry "$(wp "$W/pm2-2.json")" agent-yes)
       echo "pm2 entry now: $after"
-      case $after in *'"bunAt":[]'*'"bunInstall":false'*) ;; *) WHY+="the method: pm2's entry still has bun on its PATH or BUN_INSTALL ($after); " ;; esac
+      # The SPEC's condition is a PATH without bun; pm2 keeps BUN_INSTALL
+      # from the registration (said in the line, not judged).
+      case $after in *'"bunAt":[]'*) ;; *) WHY+="the method: pm2's entry still has bun on its PATH ($after); " ;; esac
       if [ -z "$WHY" ]; then
         h4_wait 120 "$CAND" || WHY+="the service without bun on its PATH did not answer v$CAND within 120 s (last: ${H4_ANS:0:120}); "
       fi
@@ -1381,6 +1390,9 @@ h4() {
     [ -n "${H4_PM2:-}" ] && tmo 60 node "$H4_PM2" kill >/dev/null 2>&1
   else
     [ -x "$W/bun/bin/oxmgr" ] && tmo 60 "$W/bun/bin/oxmgr" service uninstall >/dev/null 2>&1
+    # oxmgr's daemon holds its port; the next oxmgr (the control's) needs it.
+    pkill -f "$W/" >/dev/null 2>&1
+    sleep 2
   fi
   if [ -n "$WHY" ]; then
     case $prog in *'"first":"agent-yes.js"'*) ;; *)
@@ -1389,7 +1401,11 @@ h4() {
       [ -n "$fp" ] && NOTES+="what the daemon was registered to give bun to run is $(node "$TOOLS" kind "$fp"); "
       ;;
     esac
-    NOTES+="$(h4ctl "$LATEST")"
+    section "H4 control: plain $LATEST"
+    h4ctl "$LATEST" >"$WORK/h4ctl.out" 2>&1
+    cat "$WORK/h4ctl.out"
+    endsection
+    NOTES+="$(cat "$WORK/h4ctl.note")"
   fi
   if [ -z "$WHY" ]; then
     report PASS H4 "ay serve install: the daemon via $H4_MGR (registered: $prog) answered v$CAND; ${NOTES%; }"
@@ -1403,15 +1419,17 @@ h4() {
 # under this manager, for a failed H4: is it there on plain stable too?
 # Prints one note; the service goes again.
 h4ctl() {
-  local base=$1 irc ans prog i
+  local base=$1 irc ans prog i sp st C
+  : >"$WORK/h4ctl.note"
   (
     fresh h4ctl profile
     export AGENT_YES_NO_UPDATE=1
     [ $MANAGER != bun ] && export PATH="$PATH:$W/bun/bin"
-    install "agent-yes@$base" >/dev/null || { echo "control: the install of plain $base failed; "; exit 0; }
+    install "agent-yes@$base" || { echo "control: the install of plain $base failed; " >"$WORK/h4ctl.note"; exit 0; }
     node "$TOOLS" cache "$HOME" "$base"
-    ay_run h4ctl-install "$W/d" 600 --quiet -- "ay serve install --port 18772" >/dev/null
+    ay_run h4ctl-install "$W/d" 600 --quiet -- "ay serve install --port 18772"
     irc=$RC
+    mask <"$W/h4ctl-install.out" | tail -n 25
     prog=$(node "$TOOLS" oxentry "$(node "$TOOLS" oxstate | tr -d '\r')" agent-yes)
     ans=""
     for i in $(seq 1 90); do
@@ -1419,13 +1437,27 @@ h4ctl() {
       case $ans in "200 "*) break ;; esac
       sleep 1
     done
-    ay_run h4ctl-uninstall "$W/d" 180 --quiet -- "ay serve uninstall" >/dev/null
-    [ -x "$W/bun/bin/oxmgr" ] && tmo 60 "$W/bun/bin/oxmgr" service uninstall >/dev/null 2>&1
+    sp="" st=0
+    C=$(newdir ctl)
     case $ans in
-      "200 "*) echo "control: plain $base under $MANAGER, the same way: install exit $irc, the daemon answered (${ans:0:80}; registered: $prog): so this is not on plain stable; " ;;
-      *) echo "control: plain $base under $MANAGER, the same way: install exit $irc ($(mask <"$W/h4ctl-install.out" | grep -v '^$' | tail -n 3 | tr '\n' '|' | head -c 300)), the daemon did not answer within 90 s (${ans:0:60}; registered: $prog): there on plain stable too; " ;;
+      "200 "*)
+        sp=$(node "$TOOLS" http POST "http://127.0.0.1:18772/api/spawn" "$(wp "$UHOME/.agent-yes/.serve-token")" "$(wp "$C")")
+        for i in $(seq 1 90); do st=$(starts "$C"); [ "$st" -ge 1 ] && break; sleep 1; done
+        ;;
     esac
-  ) 2>/dev/null | tail -n 1
+    ay_run h4ctl-uninstall "$W/d" 180 --quiet -- "ay serve uninstall"
+    if [ $WIN = 1 ]; then
+      [ -f "$W/bun/install/global/node_modules/pm2/bin/pm2" ] && tmo 60 node "$(wp "$W/bun/install/global/node_modules/pm2/bin/pm2")" kill >/dev/null 2>&1
+    else
+      [ -x "$W/bun/bin/oxmgr" ] && tmo 60 "$W/bun/bin/oxmgr" service uninstall >/dev/null 2>&1
+      pkill -f "$W/" >/dev/null 2>&1
+    fi
+    case $ans in
+      "200 "*) echo "control: plain $base under $MANAGER, the same way: install exit $irc, the daemon answered (${ans:0:60}), the console's spawn: ${sp:0:100}, the agent started $st time(s)$( [ "$st" -ge 1 ] && echo ": so this is not on plain stable" || echo ": there on plain stable too"); " ;;
+      *) echo "control: plain $base under $MANAGER, the same way: install exit $irc ($(mask <"$W/h4ctl-install.out" | grep -v '^$' | tail -n 3 | tr '\n' '|' | head -c 300)), the daemon did not answer within 90 s (${ans:0:60}; registered: $prog): there on plain stable too; " ;;
+    esac >"$WORK/h4ctl.note"
+  )
+  cat "$WORK/h4ctl.note"
 }
 if [ $HAS_BUILD = 0 ]; then
   report N/A H4 "no build for $KEY: ay is the JavaScript here, and H4 is about what the native ay's hand-back finds (SPEC 4.4)"
