@@ -106,6 +106,27 @@ function isFile(candidate: string): boolean {
 }
 
 /**
+ * The directories of a Windows PATH, as Rust's `std::env::split_paths` reads
+ * them (which `resolve_on_windows_path` in rs uses): `;` separates, except
+ * inside double quotes, and the quotes themselves are dropped. So
+ * `"C:\Program Files\tools"` is one directory and `"C:\a;b"` is `C:\a;b`.
+ */
+export function splitWindowsPath(rawPath: string): string[] {
+  const dirs: string[] = [];
+  let dir = "";
+  let quoted = false;
+  for (const ch of rawPath) {
+    if (ch === '"') quoted = !quoted;
+    else if (ch === ";" && !quoted) {
+      dirs.push(dir);
+      dir = "";
+    } else dir += ch;
+  }
+  dirs.push(dir);
+  return dirs;
+}
+
+/**
  * Windows: the first `<dir>\<bin><ext>` of PATH and PATHEXT that is a file, or
  * undefined. A name already spelled with an extension is also tried as it is;
  * a name without one is never taken as it is.
@@ -131,7 +152,7 @@ export function resolveOnWindowsPath(
   if (bin.includes("/") || bin.includes("\\")) return bin;
   const exts = (pathext || DEFAULT_PATHEXT).split(";").filter(Boolean);
   const hasExt = path.win32.extname(bin) !== "";
-  for (const dir of rawPath.split(";")) {
+  for (const dir of splitWindowsPath(rawPath)) {
     if (!dir) continue;
     const candidates = [
       ...(hasExt ? [path.win32.join(dir, bin)] : []),

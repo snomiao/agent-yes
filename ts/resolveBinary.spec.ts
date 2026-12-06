@@ -6,6 +6,7 @@ import {
   isExecutableFile,
   resolveOnPath,
   resolveOnWindowsPath,
+  splitWindowsPath,
   resolveProgram,
 } from "./resolveBinary.ts";
 
@@ -174,6 +175,32 @@ describe("resolveOnWindowsPath", () => {
     expect(resolveOnWindowsPath("claude.exe", "C:\\bin", undefined, exists)).toBe(
       "C:\\bin\\claude.exe",
     );
+  });
+
+  it("reads a quoted PATH directory, spaces and semicolons included, as Rust does", () => {
+    const exists = files("C:\\Program Files\\tools\\claude.cmd", "C:\\odd;dir\\claude.exe");
+    expect(resolveOnWindowsPath("claude", '"C:\\Program Files\\tools"', undefined, exists)).toBe(
+      "C:\\Program Files\\tools\\claude.cmd",
+    );
+    expect(resolveOnWindowsPath("claude", 'C:\\x;"C:\\odd;dir";C:\\y', undefined, exists)).toBe(
+      "C:\\odd;dir\\claude.exe",
+    );
+    // PATH before PATHEXT, and the extensionless file skipped, inside quotes too.
+    const both = files("C:\\q d\\claude", "C:\\q d\\claude.cmd", "C:\\later\\claude.exe");
+    expect(resolveOnWindowsPath("claude", '"C:\\q d";C:\\later', undefined, both)).toBe(
+      "C:\\q d\\claude.cmd",
+    );
+  });
+
+  it("splits PATH on semicolons outside quotes and drops the quotes", () => {
+    expect(splitWindowsPath('C:\\a;"C:\\b c";"C:\\d;e";;C:\\f')).toEqual([
+      "C:\\a",
+      "C:\\b c",
+      "C:\\d;e",
+      "",
+      "C:\\f",
+    ]);
+    expect(splitWindowsPath("")).toEqual([""]);
   });
 
   it("passes a path through and finds nothing for a missing name", () => {
