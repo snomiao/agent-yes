@@ -163,14 +163,6 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      # One final compatibility release stops the old updater, then npm shows
-      # the migration notice. Later stable releases skip an already retired package.
-      - name: Retire the claude-yes package
-        if: steps.get_tag.outputs.tag != '' && !contains(steps.get_tag.outputs.tag, '-')
-        run: node .github/scripts/retire-claude-yes.mjs
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
       # The Docker image installs the version just published to npm, plus the
       # release's Rust binaries (docker-release.yml, docker/Dockerfile.release).
       - name: Build the Docker release image
@@ -181,6 +173,19 @@ jobs:
           gh workflow run docker-release.yml --ref "$GITHUB_REF_NAME" -f version="${tag#v}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # One final compatibility release stops the old updater, then npm shows
+      # the migration notice. The helper publishes claude-yes only while no
+      # compatibility release (>= COMPAT_SINCE) exists, and deprecates only the
+      # versions not yet deprecated, so every later stable run converges or is a
+      # no-op. It runs after Docker and may fail without failing the release: a
+      # failure is a ::warning annotation, and the next stable release retries.
+      - name: Retire the claude-yes package
+        if: steps.get_tag.outputs.tag != '' && !contains(steps.get_tag.outputs.tag, '-')
+        continue-on-error: true
+        run: node .github/scripts/retire-claude-yes.mjs
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   # npm Trusted Publishing is bound to this workflow filename. Keep the beta
   # channel here as a parallel job so it receives the same OIDC trust as stable,

@@ -63,14 +63,21 @@ compatibility release while it matches the canonical release; after agent-yes
 advances again, that older updater may request an unpublished legacy version.
 Use the manual migration above rather than relying on that old updater.
 
-Later stable releases detect the registry deprecation and skip the old package.
+The compatibility release is published once. Any stable `claude-yes` at or
+above `COMPAT_SINCE` (1.321.0, the first release carrying the compatibility
+code) counts as it, so later stable releases never publish `claude-yes` again.
+Each stable release then deprecates only the `claude-yes` versions the registry
+does not already show as deprecated, at most 100 per `npm deprecate` call
+(every call rewrites the whole packument), rereading the registry between
+calls and retrying a failed call up to four times. A run with nothing left to
+deprecate makes no registry write.
 The beta workflow publishes only `agent-yes`. Existing published versions stay
 available; deprecation does not unpublish them or delete stale directories.
 
 The stable workflow serializes publication and retirement with
 `agent-yes-stable-release` and `cancel-in-progress: false`. GitHub does not
 guarantee pending-run order, so the helper also rereads registry state and
-refuses to write an older version over a newer legacy `latest`. All supported
+refuses to publish a compatibility release once one exists. All supported
 retirement calls must use this workflow; it cannot serialize external manual
 writers or copies of older workflows already running.
 
@@ -81,9 +88,12 @@ canonical publish cannot silently authorize retirement. It waits within a total
 bounded npm queries. The same budget covers propagation of the final legacy
 `latest` before deprecation; the stable job allows 105 minutes in total.
 
-The step fails if registry state cannot be read or publication/deprecation
-fails. It restores the canonical package manifest even on failure. A failed
-deprecation can leave the compatibility version published; retrying the helper
-can finish without publishing it twice. Existing versions are never
-automatically unpublished or retagged for rollback. No registry changes are
-made by a local build or by tests.
+The helper fails if registry state cannot be read or publication/deprecation
+fails, and prints npm's own error (an auth error says that `npm deprecate`
+needs `NPM_TOKEN`: trusted publishing covers `npm publish` only). The step
+runs after the Docker image dispatch with `continue-on-error`, so a failure is
+a `::warning` annotation rather than a failed release, and the next stable
+release resumes where it stopped. It restores the canonical package manifest
+even on failure. Existing versions are never automatically unpublished or
+retagged for rollback. No registry changes are made by a local build or by
+tests.

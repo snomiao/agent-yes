@@ -5,7 +5,9 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import YAML from "yaml";
 import {
+  COMPAT_SINCE,
   DEPRECATION,
+  readLegacy,
   retireClaudeYes,
   waitForCanonical,
 } from "../.github/scripts/retire-claude-yes.mjs";
@@ -20,58 +22,92 @@ function fixture(overrides = {}) {
   writeFileSync(file, original);
   return { root, file, original };
 }
-const missing = () => Object.assign(new Error("missing"), { stdout: '{"error":{"code":"E404"}}' });
-function registry(f: ReturnType<typeof fixture>) {
+// A registry with history: versions before the compatibility release, none deprecated.
+function registry(f: ReturnType<typeof fixture>, history = ["1.0.0", "1.1.0-beta.1", "1.2.2"]) {
   const state = {
-    latest: "1.2.2",
-    deprecated: false,
-    versions: new Set<string>(),
+    latest: history.filter((v) => !v.includes("-")).at(-1)!,
+    versions: new Map<string, string>(history.map((v) => [v, ""])),
     events: [] as string[],
     calls: [] as string[][],
   };
   const run = (args: string[]) => {
     state.calls.push(args);
-    if (args[0] === "view" && args[1] === "claude-yes@latest")
-      return JSON.stringify({
-        version: state.latest,
-        ...(state.deprecated ? { deprecated: DEPRECATION } : {}),
-      });
-    if (args[0] === "view") {
-      const version = args[1]!.slice("claude-yes@".length);
-      if (!state.versions.has(version)) throw missing();
-      return JSON.stringify(version);
-    }
     if (args[0] === "publish") {
       const p = JSON.parse(readFileSync(f.file, "utf8"));
       expect(p.name).toBe("claude-yes");
       state.latest = p.version;
-      state.versions.add(p.version);
+      state.versions.set(p.version, "");
       state.events.push(`publish ${p.version}`);
+      return "";
     }
     if (args[0] === "deprecate") {
-      state.deprecated = true;
-      state.events.push("deprecate");
-      expect(args).toEqual(["deprecate", "claude-yes@*", DEPRECATION]);
+      expect(args[1]).toMatch(/^claude-yes@/);
+      expect(args.slice(2)).toEqual([DEPRECATION, "--loglevel=warn"]);
+      const chunk = args[1]!.slice("claude-yes@".length).split(" || ");
+      for (const v of chunk) {
+        expect(state.versions.get(v)).toBe("");
+        state.versions.set(v, DEPRECATION);
+      }
+      state.events.push(`deprecate ${chunk.length}`);
+      return "";
     }
-    return "";
+    throw new Error(`unexpected npm ${args.join(" ")}`);
   };
   return {
     state,
     run,
+    read: async () => ({ latest: state.latest, versions: new Map(state.versions) }),
     verifyCanonical: async (v: string) => {
       state.events.push(`canonical ${v}`);
     },
     log: () => {},
   };
 }
+const allDeprecated = (r: ReturnType<typeof registry>) =>
+  [...r.state.versions.values()].every((d) => d !== "");
 
-describe("serialized legacy retirement, every registry call injected", () => {
+describe("converging legacy retirement, every registry call injected", () => {
   it("proves replacement availability before publishing, then deprecates and restores the manifest", async () => {
-    const f = fixture(),
+    const f = fixture({ version: COMPAT_SINCE }),
       r = registry(f);
     await retireClaudeYes({ ...f, ...r });
-    expect(r.state.events).toEqual(["canonical 1.2.3", "publish 1.2.3", "deprecate"]);
+    expect(r.state.events).toEqual([
+      `canonical ${COMPAT_SINCE}`,
+      `publish ${COMPAT_SINCE}`,
+      "deprecate 4",
+    ]);
+    expect(allDeprecated(r)).toBe(true);
     expect(readFileSync(f.file, "utf8")).toBe(f.original);
+  });
+  it("publishes no second compatibility release once one exists (the 1.321.1 regression)", async () => {
+    const f = fixture({ version: "1.321.2" }),
+      r = registry(f, ["1.2.2", "1.321.0", "1.321.1"]);
+    await retireClaudeYes({ ...f, ...r });
+    expect(r.state.events).toEqual(["canonical 1.321.2", "deprecate 3"]);
+    expect(r.state.versions.has("1.321.2")).toBe(false);
+    expect(allDeprecated(r)).toBe(true);
+  });
+  it("is a no-op, without even a canonical check, once every version is deprecated", async () => {
+    const f = fixture({ version: "1.330.0" }),
+      r = registry(f, ["1.2.2", "1.321.0"]);
+    for (const v of r.state.versions.keys()) r.state.versions.set(v, "something else");
+    await retireClaudeYes({ ...f, ...r });
+    expect(r.state.events).toEqual([]);
+    expect(r.state.calls).toEqual([]);
+  });
+  it("deprecates in batches and skips versions already deprecated", async () => {
+    const history = Array.from({ length: 250 }, (_, i) => `1.${i}.0`).concat("1.321.0");
+    const f = fixture({ version: "1.321.1" }),
+      r = registry(f, history);
+    r.state.versions.set("1.5.0", DEPRECATION);
+    await retireClaudeYes({ ...f, ...r, batch: 100 });
+    expect(r.state.events).toEqual([
+      "canonical 1.321.1",
+      "deprecate 100",
+      "deprecate 100",
+      "deprecate 50",
+    ]);
+    expect(allDeprecated(r)).toBe(true);
   });
   it("never writes if the exact canonical replacement is missing", async () => {
     const f = fixture(),
@@ -86,61 +122,85 @@ describe("serialized legacy retirement, every registry call injected", () => {
       }),
     ).rejects.toThrow("replacement unavailable");
     expect(r.state.events).toEqual([]);
-    expect(r.state.calls).toHaveLength(1);
+    expect(r.state.calls).toEqual([]);
   });
-  it("skips an already deprecated package or a newer legacy latest without touching tags", async () => {
-    for (const deprecated of [true, false]) {
-      const f = fixture(),
-        r = registry(f);
-      r.state.deprecated = deprecated;
-      r.state.latest = "1.2.4";
-      await retireClaudeYes({ ...f, ...r });
-      expect(r.state.events).toEqual([]);
-    }
-  });
-  it("a stale run rechecks after canonical readiness and does not overwrite a newer retirement", async () => {
-    const f = fixture(),
-      r = registry(f);
+  it("retries a failed batch after rereading, and does not resend what the registry already took", async () => {
+    const f = fixture({ version: "1.321.1" }),
+      r = registry(f, ["1.0.0", "1.1.0", "1.321.0"]);
+    let failed = 0,
+      clock = 0;
     await retireClaudeYes({
       ...f,
       ...r,
-      verifyCanonical: async () => {
-        r.state.latest = "1.2.4";
-        r.state.deprecated = true;
-        r.state.events.push("newer retirement");
+      batch: 2,
+      now: () => clock,
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+      run: (args: string[]) => {
+        if (args[0] === "deprecate" && failed++ === 0) {
+          r.run(args); // the write lands, the response does not
+          throw new Error("npm deprecate failed:\nnpm error code ECONNRESET");
+        }
+        return r.run(args);
       },
     });
-    expect(r.state.events).toEqual(["newer retirement"]);
-    expect(r.state.latest).toBe("1.2.4");
+    expect(r.state.events).toEqual(["canonical 1.321.1", "deprecate 2", "deprecate 1"]);
+    expect(clock).toBe(5_000);
+    expect(allDeprecated(r)).toBe(true);
   });
-  it("reproduces the old version-query interleaving without a downgrade or second publication", async () => {
-    const f = fixture(),
+  it("gives up after the attempts, and a later run finishes without publishing again", async () => {
+    const f = fixture({ version: COMPAT_SINCE }),
       r = registry(f);
-    let interleaved = false;
-    const run = (args: string[]) => {
-      if (args[0] === "view" && args[2] === "version" && !interleaved) {
-        interleaved = true;
-        r.state.latest = "1.2.4";
-        r.state.deprecated = true;
-        r.state.events.push("publish 1.2.4", "deprecate");
-        throw missing();
-      }
-      return r.run(args);
+    let clock = 0;
+    const timing = {
+      now: () => clock,
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
     };
-    await retireClaudeYes({ ...f, ...r, run });
-    expect(r.state.events).toEqual(["canonical 1.2.3", "publish 1.2.4", "deprecate"]);
-    expect(r.state.latest).toBe("1.2.4");
+    await expect(
+      retireClaudeYes({
+        ...f,
+        ...r,
+        ...timing,
+        run: (args: string[]) => {
+          if (args[0] === "deprecate")
+            throw new Error("npm deprecate failed:\nnpm error code E500");
+          return r.run(args);
+        },
+      }),
+    ).rejects.toThrow("E500");
+    expect(clock).toBe(5_000 + 15_000 + 45_000);
+    expect(readFileSync(f.file, "utf8")).toBe(f.original);
+    const next = fixture({ version: "1.321.1" });
+    await retireClaudeYes({ ...next, ...r, ...timing });
+    expect(r.state.events.filter((x) => x.startsWith("publish"))).toEqual([
+      `publish ${COMPAT_SINCE}`,
+    ]);
+    expect(allDeprecated(r)).toBe(true);
   });
-  it("retries a published final version without publishing twice", async () => {
-    const f = fixture(),
-      r = registry(f);
-    r.state.latest = "1.2.3";
-    r.state.versions.add("1.2.3");
-    await retireClaudeYes({ ...f, ...r });
-    expect(r.state.events).toEqual(["canonical 1.2.3", "deprecate"]);
+  it("does not retry an auth failure, and says which token is missing", async () => {
+    const f = fixture({ version: "1.321.1" }),
+      r = registry(f, ["1.0.0", "1.321.0"]);
+    let deprecations = 0;
+    await expect(
+      retireClaudeYes({
+        ...f,
+        ...r,
+        run: (args: string[]) => {
+          if (args[0] === "deprecate") {
+            deprecations++;
+            throw new Error("npm deprecate failed:\nnpm error code E401");
+          }
+          return r.run(args);
+        },
+      }),
+    ).rejects.toThrow("NPM_TOKEN");
+    expect(deprecations).toBe(1);
   });
   it("restores the manifest and never deprecates if publishing fails", async () => {
-    const f = fixture(),
+    const f = fixture({ version: COMPAT_SINCE }),
       r = registry(f);
     await expect(
       retireClaudeYes({
@@ -152,60 +212,47 @@ describe("serialized legacy retirement, every registry call injected", () => {
         },
       }),
     ).rejects.toThrow("publish failed");
-    expect(r.state.deprecated).toBe(false);
+    expect([...r.state.versions.values()].some((d) => d)).toBe(false);
     expect(readFileSync(f.file, "utf8")).toBe(f.original);
   });
-  it("can finish after deprecation fails without a duplicate publication", async () => {
-    const f = fixture(),
-      r = registry(f);
-    await expect(
-      retireClaudeYes({
-        ...f,
-        ...r,
-        run: (args: string[]) => {
-          if (args[0] === "deprecate") throw new Error("deprecation failed");
-          return r.run(args);
-        },
-      }),
-    ).rejects.toThrow("deprecation failed");
-    expect(readFileSync(f.file, "utf8")).toBe(f.original);
-    await retireClaudeYes({ ...f, ...r });
-    expect(r.state.events.filter((x) => x.startsWith("publish"))).toHaveLength(1);
-    expect(r.state.deprecated).toBe(true);
-  });
-  it("waits for delayed legacy latest metadata without publishing twice", async () => {
-    const f = fixture(),
+  it("waits for delayed legacy metadata after publishing, and deprecates the new version too", async () => {
+    const f = fixture({ version: COMPAT_SINCE }),
       r = registry(f);
     let clock = 0,
       delayed = 0;
-    const run = (args: string[]) => {
-      if (args[1] === "claude-yes@latest" && r.state.versions.has("1.2.3") && delayed++ < 2)
-        return JSON.stringify({ version: "1.2.2" });
-      return r.run(args);
-    };
     await retireClaudeYes({
       ...f,
       ...r,
-      run,
+      read: async () => {
+        const s = await r.read();
+        if (s.versions.has(COMPAT_SINCE) && delayed++ < 2) s.versions.delete(COMPAT_SINCE);
+        return s;
+      },
       now: () => clock,
       sleep: async (ms: number) => {
         clock += ms;
       },
     });
     expect(clock).toBe(20_000);
-    expect(r.state.events).toEqual(["canonical 1.2.3", "publish 1.2.3", "deprecate"]);
+    expect(r.state.events).toEqual([
+      `canonical ${COMPAT_SINCE}`,
+      `publish ${COMPAT_SINCE}`,
+      "deprecate 4",
+    ]);
   });
-  it("does not deprecate when legacy latest never catches up within the total budget", async () => {
-    const f = fixture(),
+  it("does not deprecate when published metadata never appears within the total budget", async () => {
+    const f = fixture({ version: COMPAT_SINCE }),
       r = registry(f);
     let clock = 0;
-    const run = (args: string[]) =>
-      args[1] === "claude-yes@latest" ? JSON.stringify({ version: "1.2.2" }) : r.run(args);
     await expect(
       retireClaudeYes({
         ...f,
         ...r,
-        run,
+        read: async () => {
+          const s = await r.read();
+          s.versions.delete(COMPAT_SINCE);
+          return s;
+        },
         budgetMs: 20,
         now: () => clock,
         sleep: async (ms: number) => {
@@ -213,42 +260,51 @@ describe("serialized legacy retirement, every registry call injected", () => {
         },
       }),
     ).rejects.toThrow("budget exhausted");
-    expect(r.state.events).toEqual(["canonical 1.2.3", "publish 1.2.3"]);
+    expect(r.state.events).toEqual([`canonical ${COMPAT_SINCE}`, `publish ${COMPAT_SINCE}`]);
     expect(readFileSync(f.file, "utf8")).toBe(f.original);
   });
-  it.each([
-    "{}",
-    "true",
-    '{"version":"invalid"}',
-    '{"version":"1.2.2","deprecated":true}',
-    "broken JSON",
-  ])("fails closed on unexpected registry metadata %s", async (value) => {
-    const f = fixture();
-    let calls = 0;
-    await expect(
-      retireClaudeYes({
-        ...f,
-        run: () => {
-          calls++;
-          return value;
-        },
-      }),
-    ).rejects.toThrow();
-    expect(calls).toBe(1);
-  });
-  it("fails closed on registry auth errors", async () => {
+  it("fails closed on registry read errors, after three reads", async () => {
     const f = fixture(),
       r = registry(f);
+    let reads = 0;
     await expect(
       retireClaudeYes({
         ...f,
         ...r,
-        run: () => {
+        sleep: async () => {},
+        read: async () => {
+          reads++;
           throw new Error("registry unavailable");
         },
       }),
     ).rejects.toThrow("registry unavailable");
+    expect(reads).toBe(3);
     expect(r.state.events).toEqual([]);
+  });
+  it.each([
+    [404, {}],
+    [200, {}],
+    [200, { "dist-tags": { latest: "invalid" }, versions: {} }],
+    [200, { "dist-tags": { latest: "1.2.2" } }],
+    [200, { "dist-tags": { latest: "1.2.2" }, versions: { "1.2.2": { deprecated: true } } }],
+  ])("readLegacy fails closed on unexpected registry metadata %s %j", async (status, body) => {
+    await expect(
+      readLegacy({ fetch: async () => Response.json(body, { status }) }),
+    ).rejects.toThrow();
+  });
+  it("readLegacy reads latest and each version's deprecation", async () => {
+    const s = await readLegacy({
+      fetch: async () =>
+        Response.json({
+          "dist-tags": { latest: "1.2.2" },
+          versions: { "1.2.1": { deprecated: "old" }, "1.2.2": {} },
+        }),
+    });
+    expect(s.latest).toBe("1.2.2");
+    expect([...s.versions]).toEqual([
+      ["1.2.1", "old"],
+      ["1.2.2", ""],
+    ]);
   });
   it.each([{ name: "claude-yes" }, { version: "1.2.3-beta.1" }])(
     "rejects an invalid release checkout %j",
@@ -256,6 +312,9 @@ describe("serialized legacy retirement, every registry call injected", () => {
       await expect(
         retireClaudeYes({
           ...fixture(overrides),
+          read: async () => {
+            throw new Error("must not run");
+          },
           run: () => {
             throw new Error("must not run");
           },
@@ -377,7 +436,7 @@ describe("exact canonical registry readiness", () => {
     }
   });
 });
-it("serializes the entire stable publication/retirement job without cancelling releases", () => {
+it("serializes the stable job, dispatches Docker before retirement, and lets retirement fail softly", () => {
   const doc = YAML.parse(readFileSync(".github/workflows/release.yml", "utf8"));
   expect(doc.jobs.release.concurrency).toEqual({
     group: "agent-yes-stable-release",
@@ -387,6 +446,10 @@ it("serializes the entire stable publication/retirement job without cancelling r
   expect(step.if).toBe(
     "steps.get_tag.outputs.tag != '' && !contains(steps.get_tag.outputs.tag, '-')",
   );
+  expect(step["continue-on-error"]).toBe(true);
+  const steps = doc.jobs.release.steps.map((s: any) => s.name);
+  expect(steps.indexOf("Build the Docker release image")).toBeGreaterThan(-1);
+  expect(steps.indexOf("Build the Docker release image")).toBeLessThan(steps.indexOf(step.name));
   expect(doc.jobs.release["timeout-minutes"]).toBe(105);
   expect(JSON.stringify(doc.jobs["publish-beta"])).not.toContain("claude-yes");
 });
