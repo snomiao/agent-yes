@@ -1055,9 +1055,9 @@ h6_down() {
   [ -n "$H6_OX" ] || return 0
   local ox=$H6_OX
   H6_OX=""
-  "$ox" delete agent-yes-cron-h6 >/dev/null 2>&1
-  "$ox" service uninstall >/dev/null 2>&1
-  "$ox" daemon stop >/dev/null 2>&1
+  timeout 60 "$ox" delete agent-yes-cron-h6 >/dev/null 2>&1
+  timeout 60 "$ox" service uninstall >/dev/null 2>&1
+  timeout 60 "$ox" daemon stop >/dev/null 2>&1
   if [ $WIN = 1 ]; then taskkill /IM oxmgr.exe /F >/dev/null 2>&1; else pkill -f oxmgr >/dev/null 2>&1; fi
   return 0
 }
@@ -1079,8 +1079,8 @@ h6() {
   [ $WIN = 1 ] && oxdir="$W/ox"
   if npm install -g --prefix "$(wp "$W/ox")" oxmgr >"$W/ox.out" 2>&1; then
     export PATH="$oxdir:$PATH"
-    oxv=$(oxmgr --version 2>&1 | head -n 1 | tr -d '\r')
-    if oxmgr --version >/dev/null 2>&1; then
+    oxv=$(timeout 30 oxmgr --version 2>&1 | head -n 1 | tr -d '\r')
+    if timeout 30 oxmgr --version >/dev/null 2>&1; then
       ox=$(command -v oxmgr)
       H6_OX=$ox
     fi
@@ -1089,7 +1089,7 @@ h6() {
   ay_run h6-v0 "$W/d" 120 -- ay --version
   v0=$(grep -m1 '^agent-yes v' "$W/h6-v0.out")
   state=$(node "$TOOLS" oxstate | tr -d '\r')
-  local e0="" e1=""
+  local e0="" e1="" SCHED0=""
   if [ -n "$ox" ]; then
     # The schedule's first run (at once) must not update: the cache names
     # the plain version, and the oxmgr daemon this starts has
@@ -1103,7 +1103,8 @@ h6() {
     case $e0 in *'"found":true'*) ;; *) WHY+="oxmgr's state holds no agent-yes-cron-h6 ($e0); " ;; esac
     local i
     for i in $(seq 1 60); do [ "$(starts "$SD")" -ge 1 ] && break; sleep 1; done
-    NOTES+="oxmgr $oxv; the schedule's first run started the agent $(starts "$SD") time(s); "
+    SCHED0=$(starts "$SD")
+    NOTES+="oxmgr $oxv; the schedule's first run started the agent $SCHED0 time(s); "
   fi
   node "$TOOLS" cache "$HOME" "$N1"
   D=$(newdir run)
@@ -1116,8 +1117,17 @@ h6() {
   else
     grep -qF "Restarting with v$N1" "$W/h6-run.out" || WHY+="no 'Restarting with v$N1'; "
   fi
-  [ "$rc" != 0 ] && WHY+="ay claude exit $rc; "
-  [ "$(starts "$D")" != 1 ] && WHY+="ay claude started the stand-in $(starts "$D") times; "
+  local neednext=no
+  if [ $MANAGER = pnpm ] && [ $WIN = 1 ] && [ $HAS_BUILD = 0 ] && ! vge "$PLAIN" "$FIX669" &&
+    grep -qF "v$N1 runs from the next start" "$W/h6-run.out" && grep -qE 'PTY spawn failed|Failed to start' "$W/h6-run.out"; then
+    # No restart under pnpm: this start goes on in $PLAIN, which cannot
+    # start an agent on win32-arm64 (#669). The next start is N+1's.
+    NOTES+="this start went on in $PLAIN (no restart under pnpm), which predates #669 and cannot start an agent on $KEY, as expected of it (exit $rc); "
+    neednext=yes
+  else
+    [ "$rc" != 0 ] && WHY+="ay claude exit $rc; "
+    [ "$(starts "$D")" != 1 ] && WHY+="ay claude started the stand-in $(starts "$D") times; "
+  fi
   root=$(pkgroot)
   local v
   v=$(node "$TOOLS" version "$root")
@@ -1141,12 +1151,16 @@ h6() {
   # next agent start).
   local marker="$W/home/.agent-yes/native-migration-1" seen=""
   grep -q '^\[agent-yes\] ay is a native program now' "$W/h6-run.out" && seen=h6-run
-  if [ -z "$seen" ] && [ ! -e "$marker" ]; then
+  if { [ -z "$seen" ] && [ ! -e "$marker" ]; } || [ $neednext = yes ]; then
     local D2
     D2=$(newdir next)
     RUSTIFY_HANDBACK_TRACE=1 ay_run h6-next "$D2" 300 --pty -- ay claude
     grep -q '^\[agent-yes\] ay is a native program now' "$W/h6-next.out" && seen=h6-next
-    NOTES+="the next ay claude: hand-back [$(traces h6-next)], exit $RC; "
+    NOTES+="the next ay claude: hand-back [$(traces h6-next)], exit $RC, $(starts "$D2") agent start(s); "
+    if [ $neednext = yes ]; then
+      [ "$RC" != 0 ] && WHY+="the next ay claude (on $N1) exit $RC; "
+      [ "$(starts "$D2")" != 1 ] && WHY+="the next ay claude (on $N1) started the stand-in $(starts "$D2") times; "
+    fi
   fi
   [ -e "$marker" ] || WHY+="no ~/.agent-yes/native-migration-1 after the update and the next start (7.10 did not run); "
   if [ -n "$ox" ]; then
@@ -1160,7 +1174,11 @@ h6() {
           case $e1 in *dist[/\\]*agent-yes.js*) hit="the schedule's stored command names dist/agent-yes.js, still there after the update$( [ "$e0" = "$e1" ] && echo " (as $PLAIN stored it)")" ;; esac ;;
       esac
     fi
-    [ -z "$hit" ] && WHY+="neither the notice names the schedule nor does the schedule name dist/agent-yes.js (stored: $e1; notice seen: ${seen:-no}); "
+    if [ -z "$hit" ]; then
+      WHY+="neither the notice names the schedule nor does the schedule name dist/agent-yes.js (stored: $e1; notice seen: ${seen:-no}"
+      [ "$SCHED0" = 0 ] && WHY+="; the schedule did not run on $PLAIN either, its first run started no agent: what $PLAIN stored for bun to run is $(node "$TOOLS" kind "$(node "$TOOLS" field "$e1" firstPath)"), so this is there on plain stable too, and 7.10 does not name it"
+      WHY+="); "
+    fi
   fi
   if [ -z "$WHY" ]; then
     report PASS "$check" "$PLAIN (\`$v0\`) updated itself to $N1 and restarted; ${hit:+$hit; }then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
@@ -1198,12 +1216,12 @@ h4_down() { # best effort: take H4's service and its manager away
   (cd "$W/d" 2>/dev/null; node "$RUN" --quiet --out "$(wp "$WORK/h4-cleanup.out")" --timeout 180 -- "ay serve uninstall") >/dev/null 2>&1
   mask <"$WORK/h4-cleanup.out" | tail -n 5
   if [ $WIN = 1 ]; then
-    [ -n "${H4_PM2:-}" ] && [ -f "$H4_PM2" ] && node "$H4_PM2" kill >/dev/null 2>&1
+    [ -n "${H4_PM2:-}" ] && [ -f "$H4_PM2" ] && timeout 60 node "$H4_PM2" kill >/dev/null 2>&1
     taskkill /IM oxmgr.exe /F >/dev/null 2>&1
   else
     local ox
     ox=$(command -v oxmgr 2>/dev/null || echo "$h/bun/bin/oxmgr")
-    [ -x "$ox" ] && { "$ox" service uninstall >/dev/null 2>&1; "$ox" daemon stop >/dev/null 2>&1; }
+    [ -x "$ox" ] && { timeout 60 "$ox" service uninstall >/dev/null 2>&1; timeout 60 "$ox" daemon stop >/dev/null 2>&1; }
     pkill -f 'oxmgr' >/dev/null 2>&1
     pkill -f 'PM2' >/dev/null 2>&1
   fi
@@ -1277,7 +1295,7 @@ h4() {
     H4_PM2=$(wp "$W/bun/install/global/node_modules/pm2/bin/pm2")
     [ -f "$(cygpath -u "$H4_PM2" 2>/dev/null || echo "$H4_PM2")" ] || H4_PM2=""
     if [ -n "$H4_PM2" ]; then
-      node "$H4_PM2" jlist >"$W/pm2-1.json" 2>/dev/null
+      timeout 60 node "$H4_PM2" jlist >"$W/pm2-1.json" 2>/dev/null
       prog=$(node "$TOOLS" pm2entry "$(wp "$W/pm2-1.json")" agent-yes)
     fi
   fi
@@ -1304,9 +1322,9 @@ h4() {
       done
       IFS=$IFS_OLD
       echo "--- the service again, from a PATH with no bun and without BUN_INSTALL"
-      (export PATH="$clean"; unset BUN_INSTALL; node "$H4_PM2" kill; node "$H4_PM2" resurrect; node "$H4_PM2" restart agent-yes --update-env) >"$W/h4-pm2.out" 2>&1
+      (export PATH="$clean"; unset BUN_INSTALL; timeout 90 node "$H4_PM2" kill; timeout 90 node "$H4_PM2" resurrect; timeout 90 node "$H4_PM2" restart agent-yes --update-env) >"$W/h4-pm2.out" 2>&1
       mask <"$W/h4-pm2.out" | grep -iE 'error|restart|resurrect|kill' | head -n 10
-      node "$H4_PM2" jlist >"$W/pm2-2.json" 2>/dev/null
+      timeout 60 node "$H4_PM2" jlist >"$W/pm2-2.json" 2>/dev/null
       local after
       after=$(node "$TOOLS" pm2entry "$(wp "$W/pm2-2.json")" agent-yes)
       echo "pm2 entry now: $after"
@@ -1333,9 +1351,18 @@ h4() {
   sleep 3
   case $(node "$TOOLS" http GET "http://127.0.0.1:$H4PORT/api/version" "$H4_TOKEN") in 200*) NOTES+="the daemon still answered after ay serve uninstall; " ;; esac
   if [ $WIN = 1 ]; then
-    [ -n "${H4_PM2:-}" ] && node "$H4_PM2" kill >/dev/null 2>&1
+    [ -n "${H4_PM2:-}" ] && timeout 60 node "$H4_PM2" kill >/dev/null 2>&1
   else
-    [ -x "$W/bun/bin/oxmgr" ] && "$W/bun/bin/oxmgr" service uninstall >/dev/null 2>&1
+    [ -x "$W/bun/bin/oxmgr" ] && timeout 60 "$W/bun/bin/oxmgr" service uninstall >/dev/null 2>&1
+  fi
+  if [ -n "$WHY" ]; then
+    case $prog in *'"first":"agent-yes.js"'*) ;; *)
+      local fp
+      fp=$(node "$TOOLS" field "$prog" firstPath)
+      [ -n "$fp" ] && NOTES+="what the daemon was registered to give bun to run is $(node "$TOOLS" kind "$fp"); "
+      ;;
+    esac
+    NOTES+="$(h4ctl "$LATEST")"
   fi
   if [ -z "$WHY" ]; then
     report PASS H4 "ay serve install: the daemon via $H4_MGR (registered: $prog) answered v$CAND; ${NOTES%; }"
@@ -1344,6 +1371,34 @@ h4() {
   fi
   unset AGENT_YES_NO_UPDATE
   endsection
+}
+# h4ctl <plain version>: the same \`ay serve install\` from plain <version>
+# under this manager, for a failed H4: is it there on plain stable too?
+# Prints one note; the service goes again.
+h4ctl() {
+  local base=$1 irc ans prog i
+  (
+    fresh h4ctl
+    export AGENT_YES_NO_UPDATE=1
+    [ $MANAGER != bun ] && export PATH="$PATH:$W/bun/bin"
+    install "agent-yes@$base" >/dev/null || { echo "control: the install of plain $base failed; "; exit 0; }
+    node "$TOOLS" cache "$HOME" "$base"
+    ay_run h4ctl-install "$W/d" 600 --quiet -- "ay serve install --port 18772" >/dev/null
+    irc=$RC
+    prog=$(node "$TOOLS" oxentry "$(node "$TOOLS" oxstate | tr -d '\r')" agent-yes)
+    ans=""
+    for i in $(seq 1 90); do
+      ans=$(node "$TOOLS" http GET "http://127.0.0.1:18772/api/version" "$(wp "$W/home/.agent-yes/.serve-token")")
+      case $ans in "200 "*) break ;; esac
+      sleep 1
+    done
+    ay_run h4ctl-uninstall "$W/d" 180 --quiet -- "ay serve uninstall" >/dev/null
+    [ -x "$W/bun/bin/oxmgr" ] && timeout 60 "$W/bun/bin/oxmgr" service uninstall >/dev/null 2>&1
+    case $ans in
+      "200 "*) echo "control: plain $base under $MANAGER, the same way: install exit $irc, the daemon answered (${ans:0:80}; registered: $prog): so this is not on plain stable; " ;;
+      *) echo "control: plain $base under $MANAGER, the same way: install exit $irc, the daemon did not answer within 90 s (${ans:0:60}; registered: $prog): there on plain stable too; " ;;
+    esac
+  ) 2>/dev/null | tail -n 1
 }
 if [ $HAS_BUILD = 0 ]; then
   report N/A H4 "no build for $KEY: ay is the JavaScript here, and H4 is about what the native ay's hand-back finds (SPEC 4.4)"

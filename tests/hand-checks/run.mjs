@@ -109,10 +109,21 @@ const timer = setTimeout(() => {
   killTree();
 }, timeout * 1000);
 
-child.on("close", (code, signal) => {
+let finished = false;
+const finish = (code, signal) => {
+  if (finished) return;
+  finished = true;
   clearTimeout(timer);
   sink.end(() => {
     if (timedOut) process.exit(124);
     process.exit(code ?? (signal ? 128 : 1));
   });
+};
+child.on("close", finish);
+// A daemon that the command starts (oxmgr's, pm2's) can inherit the output
+// pipes and hold them open for as long as it lives, so that "close" never
+// comes: 5 s after the command itself has exited, its output is taken as
+// complete.
+child.on("exit", (code, signal) => {
+  setTimeout(() => finish(code, signal), 5000);
 });
