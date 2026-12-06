@@ -1287,19 +1287,25 @@ one has overtaken needs nothing: the guard stops it.
    decision is taken no push makes a stable release and the dispatch
    `publish_tag` publishes nothing; both say so in a notice of their run (job
    `held`).
-2. `npm dist-tag add agent-yes@<last good version> latest`. New installs, and
+2. Wait for, or cancel, every `release.yml` run still in flight:
+   `gh run list --workflow release.yml --repo snomiao/agent-yes --status in_progress`
+   (and `--status queued`), then `gh run watch <id>` or
+   `gh run cancel <id> --repo snomiao/agent-yes`. `HOLD_PROD` holds only the
+   runs that start after it: a publish already running, or a `settle-latest`
+   already queued, would move `latest` back up to X after step 3.
+3. `npm dist-tag add agent-yes@<last good version> latest`. New installs, and
    the updater's next check on machines that have not updated yet, get the
    last good version. Installs already on X stay on it. The job
    `settle-latest` would move `latest` up to X again, but it runs only after a
-   stable publish, which `HOLD_PROD` holds, and the next release is newer
-   than X.
-3. Fix forward, or merge the standing pull request that makes `ay` the
+   stable publish, which `HOLD_PROD` holds (step 2 saw to the runs already
+   past the hold), and the next release is newer than X.
+4. Fix forward, or merge the standing pull request that makes `ay` the
    JavaScript command again. Either way `gh variable delete HOLD_PROD --repo snomiao/agent-yes`
    first: clearing the variable starts no run, the merge's own push releases.
-4. `gh workflow run docker-release.yml -f version=<last good version> -f latest=true`.
+5. `gh workflow run docker-release.yml -f version=<last good version> -f latest=true`.
    `docker/Dockerfile.release` checks the native version line only where the
    package has `rustify/`, so a plain version still builds.
-5. `npm deprecate agent-yes@<X> "ay does not start in this version; install agent-yes@latest"`.
+6. `npm deprecate agent-yes@<X> "ay does not start in this version; install agent-yes@latest"`.
 
 The updater runs in the JavaScript. An install whose `ay` cannot hand back
 never reaches it through `ay`; `agent-yes <cli>`, `cy` and the `<cli>-yes`

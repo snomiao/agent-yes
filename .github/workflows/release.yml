@@ -378,10 +378,13 @@ jobs:
       # The Docker image installs the version just published to npm, plus the
       # release's Rust binaries (docker-release.yml, docker/Dockerfile.release).
       # The platform builds are served before the package goes out, so the
-      # image's wait for agent-yes@<version> is enough.
+      # image's wait for agent-yes@<version> is enough. !cancelled(): once
+      # published=true is written the version is on npm, and the image follows
+      # it even when the publish step then failed (its wait until npm lists the
+      # package, step 8 of publish-packed.sh, timed out).
       - name: Build the Docker release image
         # Stable versions only: the job release also releases the beta branch.
-        if: steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-')
+        if: ${{ !cancelled() && steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.tag.outputs.version }}
@@ -396,11 +399,15 @@ jobs:
   #
   # Why that settles it. Every publish that went out waits, before its job
   # ends, until npm lists it (publish-packed.sh, step 8), and only then is its
-  # settle-latest queued. The group runs one at a time and never cancels an
-  # active one; a pending one is cancelled only by one queued after it, which
-  # runs later or is itself replaced by a later one. So the last settle-latest
-  # to run starts after every publish has ended and is listed, reads them all,
-  # and leaves latest on the newest. Losing a pending one loses nothing,
+  # settle-latest queued. When that wait gives up (30 minutes) the step and
+  # the job fail, not pass: the job still ends only after the wait, always()
+  # below still queues its settle-latest, and the failure says the listing is
+  # late (the Docker step runs anyway, on !cancelled()). The group runs one
+  # at a time and never cancels an active one; a pending one is cancelled only
+  # by one queued after it, which runs later or is itself replaced by a later
+  # one. So the last settle-latest to run starts after every publish has ended
+  # and is listed (or its wait gave up, and the failed job says so), reads
+  # them all, and leaves latest on the newest. Losing a pending one loses nothing,
   # unlike a group around the job publish (that would lose the publish).
   #
   # After a rollback (latest put back by hand on purpose), keep HOLD_PROD=1

@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import YAML from "yaml";
-import { newestStable, readPackument, settleLatest } from "../.github/scripts/settle-latest.mjs";
+import {
+  newestStable,
+  readLatest,
+  readPackument,
+  settleLatest,
+} from "../.github/scripts/settle-latest.mjs";
 
 // release.yml starts on a push, and by hand on a dispatch. A push must release
 // as it did before the dispatch existed, and a dispatch must reach a job that
@@ -454,8 +459,10 @@ describe("the stable release", () => {
     // The Docker image follows the publish of the package users install, and
     // nothing but that and a stable tag decides it.
     const docker = stepWith(steps, "docker-release.yml");
+    // !cancelled(): a version on npm gets its image even when the publish
+    // step failed afterwards (its wait until npm lists it timed out).
     expect(docker.if).toBe(
-      "steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-')",
+      "${{ !cancelled() && steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-') }}",
     );
     expect(steps.indexOf(docker)).toBeGreaterThan(steps.indexOf(publish));
     for (const step of steps) expect(String(step.run ?? "")).not.toContain("--dry-run");
@@ -823,6 +830,7 @@ describe("settling latest on the newest stable version", () => {
     const calls: string[][] = [];
     const result = await settleLatest({
       read: packument("1.321.2", ["1.321.1", "1.321.2", "1.321.3", "1.322.0-beta.4"]),
+      reread: async () => "1.321.2",
       run: (args: string[]) => void calls.push(args),
       log: () => {},
     });
@@ -838,6 +846,9 @@ describe("settling latest on the newest stable version", () => {
       const calls: string[][] = [];
       const result = await settleLatest({
         read: packument("1.321.2", versions),
+        reread: async () => {
+          throw new Error("no second read when nothing is to settle");
+        },
         run: (args: string[]) => void calls.push(args),
         log: () => {},
       });
@@ -846,10 +857,71 @@ describe("settling latest on the newest stable version", () => {
     }
   });
 
+  it("reads latest again before the write, and never moves it down on a stale read", async () => {
+    // The first read is stale: latest has moved since, past the newest version
+    // that read listed (a newer publish) or onto it (another settle-latest).
+    for (const [current, expected] of [
+      ["1.321.4", { moved: false, latest: "1.321.4" }], // moved up meanwhile: no write
+      ["1.321.3", { moved: false, latest: "1.321.3" }], // already settled by another run
+    ] as const) {
+      const calls: string[][] = [];
+      const order: string[] = [];
+      const result = await settleLatest({
+        read: async () => (
+          order.push("read"),
+          { latest: "1.321.2", versions: ["1.321.2", "1.321.3"] }
+        ),
+        reread: async () => (order.push("reread"), current),
+        run: (args: string[]) => void calls.push(args),
+        log: () => {},
+      });
+      expect(order).toEqual(["read", "reread"]);
+      expect(calls).toEqual([]);
+      expect(result).toEqual(expected);
+    }
+    // Still older on the second read: the write goes to the newest listed.
+    const calls: string[][] = [];
+    const order: string[] = [];
+    const result = await settleLatest({
+      read: async () => (
+        order.push("read"),
+        { latest: "1.321.2", versions: ["1.321.2", "1.321.10"] }
+      ),
+      reread: async () => (order.push("reread"), "1.321.1"),
+      run: (args: string[]) => void (order.push("write"), calls.push(args)),
+      log: () => {},
+    });
+    expect(order).toEqual(["read", "reread", "write"]);
+    expect(calls).toEqual([["dist-tag", "add", "agent-yes@1.321.10", "latest"]]);
+    expect(result).toEqual({ moved: true, latest: "1.321.10" });
+  });
+
+  it("writes nothing when the second read fails or is not a stable version", async () => {
+    for (const reread of [
+      async () => {
+        throw new Error("agent-yes registry read: HTTP 503");
+      },
+      async () => "1.321.4-beta.1",
+      async () => undefined,
+    ]) {
+      const calls: string[][] = [];
+      await expect(
+        settleLatest({
+          read: packument("1.321.2", ["1.321.2", "1.321.3"]),
+          reread: reread as () => Promise<string>,
+          run: (args: string[]) => void calls.push(args),
+          log: () => {},
+        }),
+      ).rejects.toThrow();
+      expect(calls).toEqual([]);
+    }
+  });
+
   it("names NPM_TOKEN and the command by hand when the token cannot move the tag", async () => {
     await expect(
       settleLatest({
         read: packument("1.0.0", ["1.0.0", "1.0.1"]),
+        reread: async () => "1.0.0",
         run: () => {
           throw Object.assign(new Error("npm dist-tag failed"), { stderr: "npm error code E403" });
         },
@@ -870,7 +942,18 @@ describe("settling latest on the newest stable version", () => {
       },
     });
     expect(doc).toEqual({ latest: "1.2.3", versions: ["1.2.3", "1.2.4"] });
-    expect(urls[0]).toMatch(/^https:\/\/registry\.npmjs\.org\/agent-yes\?settle-latest=\d+$/);
+    expect(urls[0]).toMatch(/^https:\/\/registry\.npmjs\.org\/agent-yes\?settle-latest=\d+-\d+$/);
+    // The second read, directly before the write, is uncached and a new URL.
+    const seen: { url: string; cache?: string }[] = [];
+    const latest = await readLatest({
+      fetch: async (url: string, options: RequestInit) => {
+        seen.push({ url, cache: options?.cache });
+        return Response.json({ "dist-tags": { latest: "1.2.4" }, versions: { "1.2.4": {} } });
+      },
+    });
+    expect(latest).toBe("1.2.4");
+    expect(seen[0].cache).toBe("no-store");
+    expect(seen[0].url).not.toBe(urls[0]);
     for (const [status, body] of [
       [500, {}],
       [200, {}],

@@ -3,7 +3,10 @@
 // same time, and publish-packed.sh's --guard-latest is a check before an act:
 // an older pipeline that passed its check before a newer one published can
 // still publish with `--tag latest` after it, taking latest back. This job
-// moves it up again. It never moves latest down.
+// moves it up again. It never moves latest down: the read it decides on can be
+// stale, so latest is read again, uncached, directly before the write, and the
+// write happens only while latest is still strictly older than the newest
+// stable version.
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
@@ -23,14 +26,17 @@ export function newestStable(versions) {
   return best;
 }
 
+let reads = 0;
+
 /** agent-yes as the registry has it now: latest and every listed version. */
 export async function readPackument({
   fetch: get = (url, options) => globalThis.fetch(url, options),
   requestMs = 30_000,
 } = {}) {
-  // The query keeps a cached copy from answering.
-  const response = await get(`${REGISTRY}/agent-yes?settle-latest=${Date.now()}`, {
+  // The query keeps a cached copy from answering, and is new on every read.
+  const response = await get(`${REGISTRY}/agent-yes?settle-latest=${Date.now()}-${++reads}`, {
     signal: AbortSignal.timeout(requestMs),
+    cache: "no-store",
     headers: { accept: "application/vnd.npm.install-v1+json" },
   });
   if (response.status !== 200) throw new Error(`agent-yes registry read: HTTP ${response.status}`);
@@ -49,26 +55,52 @@ function npm(args) {
   });
 }
 
-export async function settleLatest({ read = readPackument, run = npm, log = console.log } = {}) {
+/** dist-tags.latest as the registry has it now, read again (uncached). */
+export async function readLatest(options) {
+  return (await readPackument(options)).latest;
+}
+
+export async function settleLatest({
+  read = readPackument,
+  reread = readLatest,
+  run = npm,
+  log = console.log,
+} = {}) {
   const { latest, versions } = await read();
-  const newest = newestStable(versions);
-  if (!newest || !newer(newest, latest)) {
+  // latest itself counts: a read whose version list lags behind its latest
+  // never takes latest below it.
+  const newest = newestStable([...versions, latest]);
+  if (!newer(newest, latest)) {
     log(`latest is agent-yes@${latest}, the newest stable version: nothing to settle`);
     return { moved: false, latest };
   }
-  log(`latest is agent-yes@${latest}, older than agent-yes@${newest}: moving latest up`);
+  // Directly before the write: latest as it is now. Another settle-latest or a
+  // newer publish may have moved it since the read above, and the write must
+  // never take it down. (A rollback by hand is protected by HOLD_PROD and the
+  // runs in flight being waited for, docs/front-door.md, not by this read.)
+  const current = await reread();
+  if (!stable(current))
+    throw new Error(`Unexpected agent-yes latest on the second read: ${current}`);
+  const target = newestStable([newest, current]);
+  if (!newer(target, current)) {
+    log(
+      `latest is now agent-yes@${current}, not older than agent-yes@${newest}: nothing to settle`,
+    );
+    return { moved: false, latest: current };
+  }
+  log(`latest is agent-yes@${current}, older than agent-yes@${target}: moving latest up`);
   try {
-    run(["dist-tag", "add", `agent-yes@${newest}`, "latest"]);
+    run(["dist-tag", "add", `agent-yes@${target}`, "latest"]);
   } catch (error) {
     const detail = String(error?.stderr || error?.message || error).trim();
     throw new Error(
-      `npm dist-tag add agent-yes@${newest} latest failed:\n${detail}\n` +
+      `npm dist-tag add agent-yes@${target} latest failed:\n${detail}\n` +
         "Moving a dist-tag needs NPM_TOKEN with write access to agent-yes (trusted publishing covers publish only). " +
-        `By hand: npm dist-tag add agent-yes@${newest} latest`,
+        `By hand: npm dist-tag add agent-yes@${target} latest`,
     );
   }
-  log(`latest is agent-yes@${newest}`);
-  return { moved: true, latest: newest };
+  log(`latest is agent-yes@${target}`);
+  return { moved: true, latest: target };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
