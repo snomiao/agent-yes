@@ -1,10 +1,13 @@
 # The hand checks before C2 (the release in which `ay` starts natively), run
-# on real macOS and Windows machines (and Linux arm64): two published native
-# betas of agent-yes, N and N+1 (the candidate), installed from the registry
-# with bun, npm and pnpm. See tests/hand-checks/checks.sh for what each check does and
-# what it must show. Nothing is built or published here; installs go to
-# directories of the job's own, and every agent start runs a stand-in
-# `claude`.
+# on real Linux, macOS and Windows machines: two published native betas of
+# agent-yes, N and N+1 (the candidate), and a plain stable below them,
+# installed from the registry with bun, npm and pnpm. See
+# tests/hand-checks/checks.sh for what each check does and what it must show.
+# Nothing is published here; installs go to directories of the job's own, and
+# every agent start runs a stand-in `claude`. H4 installs a real service
+# (`ay serve install`) on these throwaway runners and uninstalls it at the end.
+# H11 builds C2's docker/Dockerfile.release (taken from the branch
+# feat/native-ay into a temporary directory) for the runner's own platform.
 name: hand-checks
 
 on:
@@ -18,6 +21,14 @@ on:
         description: "Native beta N+1, the candidate (H1-H3, H7, H8, H9 Ctrl+C) and the update target of H5 and H9"
         required: true
         default: 1.320.5-beta.900.1
+      plain_stable:
+        description: "A plain stable below N+1's core, where H6's update starts"
+        required: true
+        default: 1.320.4
+      c2_ref:
+        description: "The branch of C2, whose docker/Dockerfile.release H11 builds"
+        required: true
+        default: feat/native-ay
   pull_request:
     paths:
       - .github/workflows/hand-checks.yml
@@ -44,6 +55,7 @@ jobs:
           - windows-latest
           - windows-11-arm
           - ubuntu-24.04-arm
+          - ubuntu-latest
         manager: [bun, npm, pnpm]
     steps:
       - uses: actions/checkout@v5
@@ -65,4 +77,67 @@ jobs:
           HC_OS: ${{ matrix.os }}
           BETA_N: ${{ inputs.beta_n || '1.320.4-beta.896.1' }}
           BETA_NEXT: ${{ inputs.beta_next || '1.320.5-beta.900.1' }}
+          PLAIN_STABLE: ${{ inputs.plain_stable || '1.320.4' }}
         run: bash tests/hand-checks/checks.sh
+
+  # H11: C2's docker/Dockerfile.release with N+1, for this runner's platform.
+  # The Dockerfile is C2's, read from its branch into a temporary directory;
+  # its Claude Code install (`curl claude.ai/install.sh | bash && claude
+  # --version`) is taken out of that copy, so that no real agent CLI runs, and
+  # the line's own check of `ay --version` stays as C2 wrote it.
+  h11:
+    name: H11 docker ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: H11
+        shell: bash
+        env:
+          AY_VERSION: ${{ inputs.beta_next || '1.320.5-beta.900.1' }}
+          C2_REF: ${{ inputs.c2_ref || 'feat/native-ay' }}
+        run: |
+          set -uo pipefail
+          os="${{ matrix.os }}"
+          case "$(uname -m)" in aarch64) plat=linux/arm64 ;; x86_64) plat=linux/amd64 ;; esac
+          report() { echo; echo "$1 H11 docker $os: $2"; echo "| $1 | H11 | docker | $os | ${2//|/\\|} |" >>"$GITHUB_STEP_SUMMARY"; [ "$1" = FAIL ] && echo "::error title=H11 $os::$2"; [ "$1" != FAIL ]; }
+          { echo "### hand checks: H11 on $os"; echo; echo "| verdict | check | manager | os | note |"; echo "| --- | --- | --- | --- | --- |"; } >>"$GITHUB_STEP_SUMMARY"
+          git fetch -q --depth 1 origin "$C2_REF" || { report FAIL "cannot fetch $C2_REF"; exit 1; }
+          c2=$(git rev-parse --short FETCH_HEAD)
+          ctx=$(mktemp -d)
+          git archive FETCH_HEAD docker | tar -x -C "$ctx"
+          f="$ctx/docker/Dockerfile.release"
+          grep -q "rust (release)" "$f" || { report FAIL "C2's Dockerfile.release at $c2 has no 'rust (release)' check"; exit 1; }
+          python3 - "$f" <<'PY'
+          import sys
+          p = sys.argv[1]
+          s = open(p).read()
+          bs = chr(92)
+          old = "RUN curl -fsSL https://claude.ai/install.sh | bash " + bs + "\n && claude --version " + bs + "\n && "
+          if s.count(old) != 1:
+              sys.exit("the Claude Code install line is not as expected")
+          open(p, "w").write(s.replace(old, "RUN "))
+          PY
+          [ $? = 0 ] || { report FAIL "the copy of C2's Dockerfile.release at $c2 could not be made without the Claude Code install"; exit 1; }
+          echo "--- the line that checks ay in the build:"
+          grep -n "rust (release)" "$f"
+          if ! docker build --progress=plain -f "$f" --build-arg "AY_VERSION=$AY_VERSION" --platform "$plat" -t ay-h11 "$ctx/docker" 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -n 60; then :; fi
+          if ! docker image inspect ay-h11 >/dev/null 2>&1; then
+            report FAIL "docker build of C2's Dockerfile.release ($c2) with AY_VERSION=$AY_VERSION for $plat failed: $(grep -E 'ERROR|error:' "$RUNNER_TEMP/build.log" | tail -n 3 | tr '\n' '|' | head -c 400)"
+            exit 1
+          fi
+          inbuild=$(grep -oE "agent-yes v[^ ]+ \([a-z]+\) rust \(release\)" "$RUNNER_TEMP/build.log" | tail -n 1)
+          out=$(docker run --rm --platform "$plat" ay-h11 ay --version 2>&1)
+          echo "docker run ... ay --version: $out"
+          if printf '%s' "$out" | grep -qF "agent-yes v$AY_VERSION" && printf '%s' "$out" | grep -qF 'rust (release)'; then
+            report PASS "C2's Dockerfile.release ($c2, without the Claude Code install) built with AY_VERSION=$AY_VERSION for $plat; its own check passed in the build (\`${inbuild:-not echoed}\`); docker run: \`$out\`"
+          else
+            report FAIL "docker run --platform $plat ay-h11 ay --version printed: $(printf '%s' "$out" | head -c 300 | tr '\n' '|')"
+          fi

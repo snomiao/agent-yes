@@ -20,6 +20,22 @@
 //   pe-arch <file>        the machine of a Windows PE file: x64, arm64, x86 or other
 //   now                   the time in milliseconds
 //   cache <home> <version> write <home>/.cache/agent-yes/update-check.json
+//   http <GET|POST> <url> <token file> [<spawn cwd>]
+//                         one request to `ay serve` with the token of the
+//                         file (never printed); POST sends the console's
+//                         spawn of `claude` in <spawn cwd>. Prints the status
+//                         and the body's first 300 characters
+//   oxstate               the path of oxmgr's state file, as ts/serve.ts
+//                         (oxmgrStatePath) finds it
+//   oxentry <state> <name> the entry <name> of oxmgr's state file: its
+//                         program's and first argument's base names, and the
+//                         first argument (a path) in full: JSON
+//   pm2entry <jlist file> <name> the pm2 entry <name>: its program's base
+//                         name and the positions of the PATH entries that
+//                         hold a bun (never the PATH itself): JSON
+//   standin <dir>         the last start of the stand-in in <dir>: the
+//                         positions of the PATH entries that hold a bun, and
+//                         the number of entries: JSON
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -200,6 +216,85 @@ switch (cmd) {
     const dir = path.join(a[0], ".cache", "agent-yes");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "update-check.json"), JSON.stringify({ checkedAt: Date.now(), latestVersion: a[1] }));
+    break;
+  }
+  case "http": {
+    const [method, url, tokenFile, cwd] = a;
+    let token = "";
+    try {
+      token = fs.readFileSync(tokenFile, "utf8").trim();
+    } catch {}
+    const init = { method, headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) };
+    if (method === "POST") {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify({ cli: "claude", cwd });
+    }
+    try {
+      const r = await fetch(url, init);
+      const body = (await r.text()).replace(/\s+/g, " ");
+      process.stdout.write(`${r.status} ${(token ? body.split(token).join("<token>") : body).slice(0, 300)}\n`);
+    } catch (e) {
+      process.stdout.write(`000 ${String(e?.cause?.code ?? e?.name ?? e).slice(0, 100)}\n`);
+    }
+    break;
+  }
+  case "oxstate": {
+    const env = process.env;
+    const home = (await import("node:os")).homedir();
+    const data =
+      process.platform === "darwin"
+        ? path.join(home, "Library", "Application Support")
+        : process.platform === "win32"
+          ? (env.APPDATA ?? path.join(home, "AppData", "Roaming"))
+          : (env.XDG_DATA_HOME ?? path.join(home, ".local", "share"));
+    process.stdout.write((env.OXMGR_HOME ? path.join(env.OXMGR_HOME, "state.json") : path.join(data, "oxmgr", "state.json")) + "\n");
+    break;
+  }
+  case "oxentry": {
+    let out = { found: false };
+    try {
+      const st = JSON.parse(fs.readFileSync(a[0], "utf8"));
+      const e = (st.processes ?? []).find((p) => p?.name === a[1]);
+      if (e) {
+        const args = Array.isArray(e.args) ? e.args : [];
+        const base = (f) => (typeof f === "string" ? f.split(/[\\/]/).pop() : null);
+        out = { found: true, program: base(e.command), first: base(args[0]), firstPath: args[0] ?? null, firstExists: typeof args[0] === "string" && fs.existsSync(args[0]) };
+      }
+    } catch (e) {
+      out = { found: false, error: String(e).slice(0, 100) };
+    }
+    process.stdout.write(JSON.stringify(out) + "\n");
+    break;
+  }
+  case "pm2entry": {
+    let out = { found: false };
+    try {
+      const raw = fs.readFileSync(a[0], "utf8");
+      const list = JSON.parse(raw.slice(raw.indexOf("[")));
+      const e = list.find((p) => p?.name === a[1]);
+      if (e) {
+        const pe = e.pm2_env ?? {};
+        const pick = (o) => (o ? Object.entries(o).find(([k]) => k.toUpperCase() === "PATH")?.[1] : undefined);
+        const p = pick(pe.env) ?? pick(pe) ?? "";
+        const entries = String(p).split(path.delimiter);
+        const names = ["bun.exe", "bun.cmd", "bun"];
+        const bunAt = entries.flatMap((d, i) => (d && names.some((n) => fs.existsSync(path.join(d, n))) ? [i] : []));
+        out = { found: true, status: pe.status ?? null, program: String(pe.pm_exec_path ?? "").split(/[\\/]/).pop(), pathEntries: entries.length, bunAt, bunInstall: Object.keys(pe.env ?? {}).some((k) => k.toUpperCase() === "BUN_INSTALL") };
+      }
+    } catch (e) {
+      out = { found: false, error: String(e).slice(0, 100) };
+    }
+    process.stdout.write(JSON.stringify(out) + "\n");
+    break;
+  }
+  case "standin": {
+    let out = { starts: 0 };
+    try {
+      const lines = fs.readFileSync(path.join(a[0], "standin.log"), "utf8").trim().split("\n");
+      const last = JSON.parse(lines[lines.length - 1]);
+      out = { starts: lines.length, bunAt: last.bunAt ?? null, pathEntries: last.pathEntries ?? null };
+    } catch {}
+    process.stdout.write(JSON.stringify(out) + "\n");
     break;
   }
   default:
