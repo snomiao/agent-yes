@@ -39,12 +39,27 @@
 #       copy beside bun's shims (SPEC 12 item 2, launcher v5 rule 2)
 #   H9  Windows, npm: Ctrl+C in ay serve; the .cmd's re-launch after an update
 #       (H8 and H9 are N/A where there is no build)
-#   H4  not run: see the SKIP line
+#   H6  the update from the plain stable PLAIN_STABLE (default 1.320.4) to N+1
+#       by the plain version's updater, with oxmgr and one schedule where
+#       oxmgr installs: the notice of 7.10 or a schedule that names
+#       dist/agent-yes.js; then native
+#   H4  `ay serve install` (a real service of the runner, uninstalled at the
+#       end), then a spawn from the console; on Windows once more from a
+#       service whose PATH has no bun
+#
+# One more verdict, EXC: a named exception, a deviation that this job shows
+# also on plain stable and that only the owner can accept. It is reported,
+# with its cause, and does not fail the job. There is one: H5 under npm on
+# Windows without a build (win32-arm64), where the agent loop runs in the
+# JavaScript and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames
+# the old package away. It is an EXC only when, in the same job, a session of
+# plain stable beside an npm install leaves the same; else it is a FAIL.
 set -uo pipefail
 
 MANAGER=${MANAGER:?MANAGER=bun|npm|pnpm}
 N=${BETA_N:?}
 N1=${BETA_NEXT:?}
+PLAIN=${PLAIN_STABLE:-1.320.4}
 CAND=$N1
 case $MANAGER in bun | npm | pnpm) ;; *) echo "bad MANAGER" >&2; exit 2 ;; esac
 semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
@@ -120,7 +135,7 @@ BASE_PATH=$PATH
 
 FAILS=0
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
-report() { # PASS|FAIL|SKIP|N/A|NOTE Hn text
+report() { # PASS|FAIL|SKIP|N/A|NOTE|EXC Hn text
   local verdict=$1 check=$2
   shift 2
   local text="$verdict $check $MANAGER $OS${*:+: $*}"
@@ -178,14 +193,19 @@ install() {
 pkgroot() { node "$TOOLS" root "$MANAGER"; }
 platdirs() { node "$TOOLS" platdirs "$1"; }
 
-# ay_run <name> <dir> <timeout> [--pty] -- <command line>: runs it in <dir>,
-# output in $W/<name>.out, exit code in RC.
+# ay_run <name> <dir> <timeout> [--pty] [--quiet] -- <command line>: runs it
+# in <dir>, output in $W/<name>.out, exit code in RC. --quiet: the output goes
+# to the file only (it may hold the serve token; show it through mask).
 ay_run() {
   local name=$1 dir=$2 timeout=$3
   shift 3
-  local pty=""
+  local pty="" quiet=""
   if [ "$1" = --pty ]; then
     [ $WIN = 0 ] && pty=--pty
+    shift
+  fi
+  if [ "$1" = --quiet ]; then
+    quiet=--quiet
     shift
   fi
   [ "$1" = -- ] && shift
@@ -204,11 +224,13 @@ ay_run() {
   esac
   # A terminal, as a user's: without the runner's CI (which sends the
   # runner's output down its non-terminal path, rs/src/non_tty_renderer.rs).
-  (cd "$dir" && if [ -n "$pty" ]; then unset CI; fi && node "$RUN" --out "$(wp "$W/$name.out")" --timeout "$timeout" $pty -- "$@")
+  (cd "$dir" && if [ -n "$pty" ]; then unset CI; fi && node "$RUN" --out "$(wp "$W/$name.out")" --timeout "$timeout" $pty $quiet -- "$@")
   RC=$?
   echo "--- [$name] exit $RC"
 }
 out() { cat "$W/$1.out"; }
+# Anything that may be a token, masked.
+mask() { sed -E 's/[A-Za-z0-9_+\/=-]{24,}/<masked>/g'; }
 traces() { grep -o 'agent-yes: hand-back: [a-z0-9-]*' "$W/$1.out" | sed 's/agent-yes: hand-back: //' | tr '\n' ' ' | sed 's/ $//'; }
 # Lines that are the version line of version $2 and kind $3 (native|js|any).
 version_line() {
@@ -396,6 +418,72 @@ if [ $HAS_BUILD = 0 ] && [ $WIN = 1 ]; then
 fi
 
 # ---------------------------------------------------------------- H5
+# only_pty_dll <dirs>: "yes" when the directories hold files and every one of
+# them is bun-pty's rust_pty_arm64.dll.
+only_pty_dll() {
+  local d f n=0 other=0
+  for d in $1; do
+    while IFS= read -r f; do
+      [ -z "$f" ] && continue
+      n=$((n + 1))
+      [ "$(basename "$f")" = rust_pty_arm64.dll ] || other=$((other + 1))
+    done < <(find "$(cygpath -u "$d")" -type f 2>/dev/null)
+  done
+  if [ $n -gt 0 ] && [ $other = 0 ]; then echo yes; else echo no; fi
+}
+
+# h5ctl <plain version> <other version>: the control of the named exception
+# of H5 on Windows without a build. A session of plain <plain version> holds
+# a stand-in while `npm install -g agent-yes@<other version>` (the command
+# the updater runs, ts/globalInstaller.ts) replaces the package. Sets
+# CTL_LEFT (yes when it leaves only rust_pty_arm64.dll beside the package)
+# and CTL_NOTE.
+h5ctl() {
+  local base=$1 other=$2 S1 s1pid i root left
+  CTL_LEFT=no CTL_NOTE=""
+  section "control: a session of plain $base while npm installs $other"
+  fresh h5ctl
+  export AGENT_YES_NO_UPDATE=1
+  if ! install "agent-yes@$base"; then
+    CTL_NOTE="the install of agent-yes@$base failed"
+    unset AGENT_YES_NO_UPDATE
+    endsection
+    return
+  fi
+  node "$TOOLS" cache "$HOME" "$base"
+  S1=$(newdir s1)
+  : >"$S1/hold"
+  (cd "$S1" && exec node "$RUN" --out "$(wp "$W/ctl-s1.out")" --timeout 600 -- "ay claude") >/dev/null 2>&1 &
+  s1pid=$!
+  for i in $(seq 1 120); do
+    [ "$(starts "$S1")" -ge 1 ] && break
+    kill -0 $s1pid 2>/dev/null || break
+    sleep 1
+  done
+  if [ "$(starts "$S1")" -lt 1 ]; then
+    CTL_NOTE="the session of $base did not start its agent: $(grep -v '^$' "$W/ctl-s1.out" | tail -n 3 | head -c 200 | tr '\n' '|')"
+  else
+    install "agent-yes@$other"
+    : >"$S1/release"
+    wait $s1pid
+    root=$(pkgroot)
+    left=$(node "$TOOLS" leftovers "$root")
+    if [ -n "$left" ] && [ "$(only_pty_dll "$left")" = yes ]; then
+      CTL_LEFT=yes
+      CTL_NOTE="it left $left, holding only rust_pty_arm64.dll"
+    elif [ -n "$left" ]; then
+      CTL_NOTE="it left $left, with other files too"
+    else
+      CTL_NOTE="it left nothing beside the package"
+    fi
+  fi
+  : >"$S1/release"
+  kill $s1pid 2>/dev/null
+  wait $s1pid 2>/dev/null
+  unset AGENT_YES_NO_UPDATE
+  endsection
+}
+
 # h5 <name> <label> <from> <to> [clear-bun-cache]: <from> installed, one
 # session holds a stand-in, and a second start updates to <to>.
 #
@@ -478,7 +566,7 @@ h5() {
   cat "$W/h5-s1.out"
   echo "--- [h5-s1] exit $rc1"
 
-  local WHY="" NOTES="" S1NOTE want=update-install-due
+  local WHY="" NOTES="" S1NOTE want=update-install-due exc=""
   # Session 1.
   local t1s p1
   t1s=$(traces h5-s1)
@@ -557,7 +645,13 @@ h5() {
     left=$(node "$TOOLS" leftovers "$root")
     if [ -n "$left" ]; then
       if vge "$from" "$FIX668"; then
-        WHY+="left beside the package: $left (the update was run by $from, which has #668); "
+        if [ $HAS_BUILD = 0 ] && [ $MANAGER = npm ] && [ "$(only_pty_dll "$left")" = yes ]; then
+          # Judged below against plain stable (h5ctl): a named exception
+          # when plain stable leaves the same, else a FAIL.
+          exc="left beside the package: $left, holding only bun-pty's rust_pty_arm64.dll"
+        else
+          WHY+="left beside the package: $left (the update was run by $from, which has #668); "
+        fi
       else
         NOTES+="left beside the package: $left. The update was run by $from, which predates #668 (fixed from $FIX668): $from's leftover, not $to's; "
       fi
@@ -580,7 +674,14 @@ h5() {
     fi
     NOTES+="the update took $((t1 - t0)) s; "
   fi
-  if [ -z "$WHY" ]; then
+  if [ -z "$WHY" ] && [ -n "$exc" ]; then
+    h5ctl "$LATEST" "$from"
+    if [ "$CTL_LEFT" = yes ]; then
+      report EXC "$check" "$exc. Cause: there is no build for $KEY, so session 1's agent loop runs in the JavaScript and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames the old package away (#668 keeps bun-pty out of every process but the agent loop, and on $KEY that is exactly the process that holds it). Pre-existing on plain stable: in this job a session of plain agent-yes@$LATEST and an npm install -g beside it left the same ($CTL_NOTE). Not a deviation of the candidate; the owner accepts it or not. Otherwise as PASS: $S1NOTE; the update $from -> $to under the waiting ay, session 1 lived on and ended with 0; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
+    else
+      report FAIL "$check" "$exc, and plain stable does not do it: a session of plain agent-yes@$LATEST with an npm install -g beside it: $CTL_NOTE${NOTES:+ notes: $NOTES}"
+    fi
+  elif [ -z "$WHY" ]; then
     report PASS "$check" "$S1NOTE; 2nd start [$(traces h5-s2)] updated $from -> $to under the waiting ay; session 1 lived on and ended with 0; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
   else
     report FAIL "$check" "$WHY${NOTES:+ notes: $NOTES}"
@@ -605,10 +706,32 @@ h7() {
   fresh h7
   export AGENT_YES_NO_UPDATE=1
   local rc root plat
+  local how=""
   if [ $MANAGER = bun ]; then
     install --omit optional "agent-yes@$CAND"
     rc=$?
     root=$(pkgroot)
+  elif [ $MANAGER = pnpm ]; then
+    # pnpm: an install without optional dependencies, as the SPEC asks of
+    # bun; the platform package is not deleted by hand.
+    how="--no-optional"
+    install --no-optional "agent-yes@$CAND"
+    rc=$?
+    root=$(pkgroot)
+    if [ $rc != 0 ] || [ -n "$(platdirs "$root")" ]; then
+      echo "pnpm add -g --no-optional: exit $rc, platform package: $(platdirs "$root" | tr '\n' ' ')"
+      pnpm remove -g agent-yes >/dev/null 2>&1
+      how="--config.optional=false"
+      install --config.optional=false "agent-yes@$CAND"
+      rc=$?
+      root=$(pkgroot)
+    fi
+    if [ $rc = 0 ] && [ -n "$(platdirs "$root")" ]; then
+      report N/A H7 "pnpm $(pnpm --version 2>/dev/null) installs the platform package of a global install whatever --no-optional and --config.optional=false say, so the SPEC's install without it cannot be made with pnpm itself"
+      unset AGENT_YES_NO_UPDATE
+      endsection
+      return
+    fi
   else
     install "agent-yes@$CAND"
     rc=$?
@@ -633,25 +756,38 @@ h7() {
   lc=$(grep -oE "agent-yes v${CAND//./\\.} \(binary\) rust \(release\)" "$W/h7-claude.out" | head -n 1)
   [ -z "$lc" ] && WHY+="no runner line '(binary) rust (release)' of a downloaded runner; "
   [ -n "$(ls -A "$W/home/.cache/agent-yes/bin/$CAND" 2>/dev/null)" ] || WHY+="nothing under ~/.cache/agent-yes/bin/$CAND; "
-  install "agent-yes@$CAND"
+  if [ $MANAGER = pnpm ]; then
+    # pnpm takes the same version as installed; remove it, then add it with
+    # its optional dependencies.
+    pnpm remove -g agent-yes >/dev/null 2>&1
+    install "agent-yes@$CAND"
+    root=$(pkgroot)
+  else
+    install "agent-yes@$CAND"
+  fi
   plat=$(platdirs "$root")
   [ -z "$plat" ] && [ $HAS_BUILD = 1 ] && WHY+="the install with optional dependencies brought no platform package; "
   local want=native
   [ -z "$plat" ] && want=js
   RUSTIFY_HANDBACK_TRACE=1 ay_run h7-v2 "$D" 120 -- ay --version
   l2=$(version_line h7-v2 "$CAND" $want)
+  local first=""
+  if [ $MANAGER = pnpm ] && [ -z "$l2" ] && [ -n "$(version_line h7-v2 "$CAND" js)" ]; then
+    # The known first run under pnpm (SPEC 2.3, as in H1): the next is native.
+    first=" from the 2nd run on (the 1st handed back [$(traces h7-v2)]: the known pnpm first run, SPEC 2.3)"
+    RUSTIFY_HANDBACK_TRACE=1 ay_run h7-v3 "$D" 120 -- ay --version
+    l2=$(version_line h7-v3 "$CAND" $want)
+  fi
   [ -z "$l2" ] && WHY+="the next ay --version after installing again: $(head -c 300 "$W/h7-v2.out" | tr '\n' '|'); "
   if [ -z "$WHY" ]; then
-    report PASS H7 "\`$l1\`; ay claude started through \`$lc\` (downloaded); after installing again \`$l2\`"
+    report PASS H7 "${how:+pnpm add -g $how: no platform package; }\`$l1\`; ay claude started through \`$lc\` (downloaded); after installing again \`$l2\`$first"
   else
     report FAIL H7 "$WHY"
   fi
   unset AGENT_YES_NO_UPDATE
   endsection
 }
-if [ $MANAGER = pnpm ]; then
-  report SKIP H7 "the check is written for bun (--omit optional) and npm (delete the platform package)"
-elif [ $HAS_BUILD = 0 ]; then
+if [ $HAS_BUILD = 0 ]; then
   report SKIP H7 "no build for $KEY: every install here is one without a platform package (H1 to H5 are that case)"
 else
   h7
@@ -751,7 +887,6 @@ h9() {
     kill -0 $w1 2>/dev/null || break
     sleep 1
   done
-  mask() { sed -E 's/[A-Za-z0-9_+\/=-]{24,}/<masked>/g'; }
   if [ $up != yes ]; then
     report FAIL "$check" "ay serve did not answer on port $port within 90 s: $(mask <"$W/h9-w1.out" | tail -n 5 | tr '\n' '|')"
     kill $w1 2>/dev/null
@@ -906,7 +1041,315 @@ elif [ $WIN = 1 ] && [ $MANAGER = npm ]; then
   h9 h9b "$LATEST" 18752
 fi
 
-report SKIP H4 "ay serve install registers the daemon with the system's service manager (oxmgr --system auto: launchd, systemd or the Task Scheduler; pm2 on Windows), which these checks do not install"
+# ---------------------------------------------------------------- H6
+# The update from a plain stable to the native beta N+1 by the plain
+# version's own updater. With oxmgr installed (where it installs: its npm
+# package fetches a native build), `ay schedule` of the plain version makes
+# one schedule. Then the cache names N+1 and `ay claude` starts: the plain
+# JavaScript installs N+1 and restarts (pnpm: from the next start, SPEC 7.9);
+# the notice of 7.10 names the schedule, or the schedule's stored command
+# names dist/agent-yes.js (a file that is still there); `ay --version` is
+# native.
+H6_OX=""
+h6_down() {
+  [ -n "$H6_OX" ] || return 0
+  local ox=$H6_OX
+  H6_OX=""
+  "$ox" delete agent-yes-cron-h6 >/dev/null 2>&1
+  "$ox" service uninstall >/dev/null 2>&1
+  "$ox" daemon stop >/dev/null 2>&1
+  if [ $WIN = 1 ]; then taskkill /IM oxmgr.exe /F >/dev/null 2>&1; else pkill -f oxmgr >/dev/null 2>&1; fi
+  return 0
+}
+h6() {
+  local check="H6 (plain $PLAIN -> N+1)"
+  section "$check"
+  fresh h6
+  local WHY="" NOTES="" oxdir ox="" oxv="" state SD D root v0 hit=""
+  if ! install "agent-yes@$PLAIN"; then
+    report FAIL "$check" "the install of agent-yes@$PLAIN failed"
+    endsection
+    return
+  fi
+  root=$(pkgroot)
+  [ -e "$root/rustify" ] && WHY+="agent-yes@$PLAIN has rustify/: not a plain version; "
+  # oxmgr, installed with npm into a prefix of its own.
+  mkdir -p "$W/ox"
+  oxdir="$W/ox/bin"
+  [ $WIN = 1 ] && oxdir="$W/ox"
+  if npm install -g --prefix "$(wp "$W/ox")" oxmgr >"$W/ox.out" 2>&1; then
+    export PATH="$oxdir:$PATH"
+    oxv=$(oxmgr --version 2>&1 | head -n 1 | tr -d '\r')
+    if oxmgr --version >/dev/null 2>&1; then
+      ox=$(command -v oxmgr)
+      H6_OX=$ox
+    fi
+  fi
+  [ -z "$ox" ] && NOTES+="oxmgr does not install on this runner ($(tail -n 3 "$W/ox.out" | tr '\n' '|' | head -c 200)${oxv:+; oxmgr --version: $oxv}): no schedule; "
+  ay_run h6-v0 "$W/d" 120 -- ay --version
+  v0=$(grep -m1 '^agent-yes v' "$W/h6-v0.out")
+  state=$(node "$TOOLS" oxstate | tr -d '\r')
+  local e0="" e1=""
+  if [ -n "$ox" ]; then
+    # The schedule's first run (at once) must not update: the cache names
+    # the plain version, and the oxmgr daemon this starts has
+    # AGENT_YES_NO_UPDATE in its environment.
+    node "$TOOLS" cache "$HOME" "$PLAIN"
+    SD=$(newdir sched)
+    AGENT_YES_NO_UPDATE=1 ay_run h6-sched "$W/d" 300 -- "ay schedule 03:00 claude --cwd $(wp "$SD") --name h6"
+    [ "$RC" != 0 ] && WHY+="ay schedule of $PLAIN exit $RC: $(grep -v '^$' "$W/h6-sched.out" | tail -n 3 | tr '\n' '|' | head -c 300); "
+    e0=$(node "$TOOLS" oxentry "$(wp "$state")" agent-yes-cron-h6)
+    echo "the schedule as $PLAIN stored it: $e0"
+    case $e0 in *'"found":true'*) ;; *) WHY+="oxmgr's state holds no agent-yes-cron-h6 ($e0); " ;; esac
+    local i
+    for i in $(seq 1 60); do [ "$(starts "$SD")" -ge 1 ] && break; sleep 1; done
+    NOTES+="oxmgr $oxv; the schedule's first run started the agent $(starts "$SD") time(s); "
+  fi
+  node "$TOOLS" cache "$HOME" "$N1"
+  D=$(newdir run)
+  RUSTIFY_HANDBACK_TRACE=1 ay_run h6-run "$D" 600 --pty -- ay claude
+  local rc=$RC
+  grep -qF "Updating $PLAIN → $N1" "$W/h6-run.out" || WHY+="no 'Updating $PLAIN → $N1'; "
+  grep -qF "Updated to $N1" "$W/h6-run.out" || WHY+="no 'Updated to $N1'; "
+  if [ $MANAGER = pnpm ] && grep -qF "v$N1 runs from the next start" "$W/h6-run.out"; then
+    NOTES+="pnpm: no restart, 'v$N1 runs from the next start' (SPEC 7.9); "
+  else
+    grep -qF "Restarting with v$N1" "$W/h6-run.out" || WHY+="no 'Restarting with v$N1'; "
+  fi
+  [ "$rc" != 0 ] && WHY+="ay claude exit $rc; "
+  [ "$(starts "$D")" != 1 ] && WHY+="ay claude started the stand-in $(starts "$D") times; "
+  root=$(pkgroot)
+  local v
+  v=$(node "$TOOLS" version "$root")
+  [ "$v" != "$N1" ] && WHY+="the installed package is $v, not $N1; "
+  local tokind=js
+  [ -n "$(platdirs "$root")" ] && tokind=native
+  [ $HAS_BUILD = 1 ] && [ $tokind != native ] && WHY+="no platform package after the update; "
+  local A
+  A=$(newdir after)
+  ay_run h6-after-1 "$A" 120 -- ay --version
+  ay_run h6-after-2 "$A" 120 -- ay --version
+  local a1 a2
+  a1=$(version_line h6-after-1 "$N1" "$tokind")
+  a2=$(version_line h6-after-2 "$N1" "$tokind")
+  if [ $WIN = 0 ] && [ $MANAGER != pnpm ]; then
+    [ -z "$a1" ] && WHY+="the 1st ay --version after the update: $(head -c 200 "$W/h6-after-1.out" | tr '\n' '|'); "
+  else
+    [ -z "$a2" ] && WHY+="the 2nd ay --version after the update: $(head -c 200 "$W/h6-after-2.out" | tr '\n' '|'); "
+  fi
+  # 7.10: where the notice came, if it came (the restart, or under pnpm the
+  # next agent start).
+  local marker="$W/home/.agent-yes/native-migration-1" seen=""
+  grep -q '^\[agent-yes\] ay is a native program now' "$W/h6-run.out" && seen=h6-run
+  if [ -z "$seen" ] && [ ! -e "$marker" ]; then
+    local D2
+    D2=$(newdir next)
+    RUSTIFY_HANDBACK_TRACE=1 ay_run h6-next "$D2" 300 --pty -- ay claude
+    grep -q '^\[agent-yes\] ay is a native program now' "$W/h6-next.out" && seen=h6-next
+    NOTES+="the next ay claude: hand-back [$(traces h6-next)], exit $RC; "
+  fi
+  [ -e "$marker" ] || WHY+="no ~/.agent-yes/native-migration-1 after the update and the next start (7.10 did not run); "
+  if [ -n "$ox" ]; then
+    e1=$(node "$TOOLS" oxentry "$(wp "$state")" agent-yes-cron-h6)
+    echo "the schedule now: $e1"
+    if [ -n "$seen" ] && grep -q 'schedule agent-yes-cron-h6 still starts ay through bun' "$W/$seen.out"; then
+      hit="the notice of 7.10 names the schedule ($seen)"
+    else
+      case $e1 in
+        *'"first":"agent-yes.js"'*'"firstExists":true'*)
+          case $e1 in *dist[/\\]*agent-yes.js*) hit="the schedule's stored command names dist/agent-yes.js, still there after the update$( [ "$e0" = "$e1" ] && echo " (as $PLAIN stored it)")" ;; esac ;;
+      esac
+    fi
+    [ -z "$hit" ] && WHY+="neither the notice names the schedule nor does the schedule name dist/agent-yes.js (stored: $e1; notice seen: ${seen:-no}); "
+  fi
+  if [ -z "$WHY" ]; then
+    report PASS "$check" "$PLAIN (\`$v0\`) updated itself to $N1 and restarted; ${hit:+$hit; }then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
+  else
+    report FAIL "$check" "$WHY${NOTES:+ notes: ${NOTES%; }}"
+  fi
+  h6_down
+  endsection
+}
+# Whatever stops the script, the services of H4 and H6 go.
+trap '{ type h4_down && h4_down; type h6_down && h6_down; } >/dev/null 2>&1' EXIT
+h6
+
+# ---------------------------------------------------------------- H4
+# `ay serve install`, then a spawn from the console (POST /api/spawn, as the
+# console's spawn button sends it). The service is a real one of this
+# throwaway runner: ay picks the manager and bootstraps it as for a user
+# (oxmgr on Linux and macOS, pm2 on Windows), and `ay serve uninstall` takes it
+# away at the end (and at the script's exit, should a check stop in between).
+#
+# On Windows the SPEC's case is a service whose PATH has no bun (4.4,
+# candidate 3). bun.exe is where a user's install has it: beside bun's shims
+# (<BUN_INSTALL>\bin) under bun, and in ~\.bun\bin (bun's own installer)
+# under npm and pnpm. After the install and a first spawn, the pm2 daemon and
+# the service are started again from an environment whose PATH has no
+# directory holding a bun and without BUN_INSTALL; then the console spawns
+# once more. The stand-in records where bun is on its PATH (positions only).
+H4PORT=18771
+H4_HOME="" H4_MGR=""
+h4_down() { # best effort: take H4's service and its manager away
+  [ -n "$H4_HOME" ] || return 0
+  local h=$H4_HOME
+  H4_HOME=""
+  echo "--- H4 cleanup: ay serve uninstall, then the managers' daemons"
+  (cd "$W/d" 2>/dev/null; node "$RUN" --quiet --out "$(wp "$WORK/h4-cleanup.out")" --timeout 180 -- "ay serve uninstall") >/dev/null 2>&1
+  mask <"$WORK/h4-cleanup.out" | tail -n 5
+  if [ $WIN = 1 ]; then
+    [ -n "${H4_PM2:-}" ] && [ -f "$H4_PM2" ] && node "$H4_PM2" kill >/dev/null 2>&1
+    taskkill /IM oxmgr.exe /F >/dev/null 2>&1
+  else
+    local ox
+    ox=$(command -v oxmgr 2>/dev/null || echo "$h/bun/bin/oxmgr")
+    [ -x "$ox" ] && { "$ox" service uninstall >/dev/null 2>&1; "$ox" daemon stop >/dev/null 2>&1; }
+    pkill -f 'oxmgr' >/dev/null 2>&1
+    pkill -f 'PM2' >/dev/null 2>&1
+  fi
+  return 0
+}
+
+# h4_wait <seconds> <version>: until GET /api/version answers <version>; sets H4_ANS.
+h4_wait() {
+  local i
+  H4_ANS=""
+  for i in $(seq 1 "$1"); do
+    H4_ANS=$(node "$TOOLS" http GET "http://127.0.0.1:$H4PORT/api/version" "$H4_TOKEN")
+    case $H4_ANS in "200 "*"\"$2\""*) return 0 ;; esac
+    sleep 1
+  done
+  return 1
+}
+# h4_spawn <dir>: the console's spawn of claude in <dir>, then up to 120 s for
+# the stand-in to start there. Sets H4_SPAWN (the answer) and H4_STARTS.
+h4_spawn() {
+  local i
+  H4_SPAWN=$(node "$TOOLS" http POST "http://127.0.0.1:$H4PORT/api/spawn" "$H4_TOKEN" "$(wp "$1")")
+  echo "spawn: ${H4_SPAWN%% *}"
+  H4_STARTS=0
+  case $H4_SPAWN in 200*) ;; *) return 1 ;; esac
+  for i in $(seq 1 120); do
+    H4_STARTS=$(starts "$1")
+    [ "$H4_STARTS" -ge 1 ] && return 0
+    sleep 1
+  done
+  return 1
+}
+h4() {
+  section "H4: ay serve install, then a spawn from the console"
+  fresh h4
+  export AGENT_YES_NO_UPDATE=1
+  # bun's global bin is on a user's PATH whatever installed agent-yes: ay
+  # bootstraps the manager there (\`bun add -g\`, ts/serve.ts installerArgv).
+  [ $MANAGER != bun ] && export PATH="$PATH:$W/bun/bin"
+  local WHY="" NOTES="" f bunexe
+  # The console's spawn takes its environment from a login shell on Linux
+  # and macOS (freshAgentEnv in ts/serve.ts): the stand-in stays first there.
+  for f in .profile .bash_profile .bashrc .zprofile .zshrc; do
+    printf 'export PATH="%s:$PATH"\n' "$WORK/bin" >"$W/home/$f"
+  done
+  if [ $WIN = 1 ]; then
+    bunexe=$(cygpath -u "$(bun -p process.execPath | tr -d '\r')")
+    if [ $MANAGER = bun ]; then mkdir -p "$W/bun/bin" && cp "$bunexe" "$W/bun/bin/bun.exe"; else mkdir -p "$W/home/.bun/bin" && cp "$bunexe" "$W/home/.bun/bin/bun.exe"; fi
+  fi
+  if ! install "agent-yes@$CAND"; then
+    report FAIL H4 "the install of agent-yes@$CAND failed"
+    unset AGENT_YES_NO_UPDATE
+    endsection
+    return
+  fi
+  # The cache names the installed version: no daemon or agent updates.
+  node "$TOOLS" cache "$HOME" "$CAND"
+  H4_TOKEN=$(wp "$W/home/.agent-yes/.serve-token")
+  H4_HOME=$W
+  ay_run h4-install "$W/d" 600 --quiet -- "ay serve install --port $H4PORT"
+  local irc=$RC
+  echo "--- [h4-install] output (masked):"
+  mask <"$W/h4-install.out"
+  H4_MGR=$(grep -oE "as a daemon via (oxmgr|pm2)" "$W/h4-install.out" | head -n 1 | sed 's/.* //')
+  [ $irc != 0 ] && WHY+="ay serve install exit $irc: $(mask <"$W/h4-install.out" | grep -v '^$' | tail -n 3 | tr '\n' '|'); "
+  [ -z "$H4_MGR" ] && WHY+="ay serve install did not say which manager holds the daemon; "
+  local prog=""
+  if [ "$H4_MGR" = oxmgr ]; then
+    prog=$(node "$TOOLS" oxentry "$(node "$TOOLS" oxstate | tr -d '\r')" agent-yes)
+  elif [ "$H4_MGR" = pm2 ]; then
+    H4_PM2=$(wp "$W/bun/install/global/node_modules/pm2/bin/pm2")
+    [ -f "$(cygpath -u "$H4_PM2" 2>/dev/null || echo "$H4_PM2")" ] || H4_PM2=""
+    if [ -n "$H4_PM2" ]; then
+      node "$H4_PM2" jlist >"$W/pm2-1.json" 2>/dev/null
+      prog=$(node "$TOOLS" pm2entry "$(wp "$W/pm2-1.json")" agent-yes)
+    fi
+  fi
+  echo "registered with $H4_MGR: $prog"
+  if [ -z "$WHY" ]; then
+    h4_wait 120 "$CAND" || WHY+="the daemon did not answer v$CAND on port $H4PORT within 120 s (last: ${H4_ANS:0:120}); "
+  fi
+  local D1 D2
+  D1=$(newdir console1)
+  if [ -z "$WHY" ]; then
+    h4_spawn "$D1" || WHY+="the console's spawn: ${H4_SPAWN:0:200}; the stand-in started $H4_STARTS times within 120 s; "
+    NOTES+="the 1st spawn started the agent ($(node "$TOOLS" standin "$(wp "$D1")")); "
+  fi
+  if [ -z "$WHY" ] && [ $WIN = 1 ]; then
+    if [ "$H4_MGR" != pm2 ] || [ -z "$H4_PM2" ]; then
+      WHY+="the daemon is held by ${H4_MGR:-nothing} ($H4_PM2): the check restarts it without bun only under pm2; "
+    else
+      # PATH without a directory that holds a bun, BUN_INSTALL unset.
+      local e clean="" IFS_OLD=$IFS
+      IFS=:
+      for e in $PATH; do
+        [ -z "$e" ] && continue
+        [ -e "$e/bun.exe" ] || [ -e "$e/bun.cmd" ] || [ -e "$e/bun" ] || clean+="${clean:+:}$e"
+      done
+      IFS=$IFS_OLD
+      echo "--- the service again, from a PATH with no bun and without BUN_INSTALL"
+      (export PATH="$clean"; unset BUN_INSTALL; node "$H4_PM2" kill; node "$H4_PM2" resurrect; node "$H4_PM2" restart agent-yes --update-env) >"$W/h4-pm2.out" 2>&1
+      mask <"$W/h4-pm2.out" | grep -iE 'error|restart|resurrect|kill' | head -n 10
+      node "$H4_PM2" jlist >"$W/pm2-2.json" 2>/dev/null
+      local after
+      after=$(node "$TOOLS" pm2entry "$(wp "$W/pm2-2.json")" agent-yes)
+      echo "pm2 entry now: $after"
+      case $after in *'"bunAt":[]'*'"bunInstall":false'*) ;; *) WHY+="the method: pm2's entry still has bun on its PATH or BUN_INSTALL ($after); " ;; esac
+      if [ -z "$WHY" ]; then
+        h4_wait 120 "$CAND" || WHY+="the service without bun on its PATH did not answer v$CAND within 120 s (last: ${H4_ANS:0:120}); "
+      fi
+      if [ -z "$WHY" ]; then
+        D2=$(newdir console2)
+        if h4_spawn "$D2"; then
+          NOTES+="restarted with no bun on its PATH and no BUN_INSTALL (pm2: $after), it answered and the 2nd spawn started the agent ($(node "$TOOLS" standin "$(wp "$D2")"): bunAt are the positions on the agent's PATH of a directory with a bun, of pathEntries); "
+        else
+          WHY+="the service without bun on its PATH: the console's spawn: ${H4_SPAWN:0:200}; the stand-in started $H4_STARTS times within 120 s; "
+        fi
+      fi
+    fi
+  fi
+  # The end: the service goes.
+  ay_run h4-uninstall "$W/d" 180 --quiet -- "ay serve uninstall"
+  local urc=$RC
+  mask <"$W/h4-uninstall.out" | tail -n 5
+  H4_HOME=""
+  [ $urc != 0 ] && NOTES+="ay serve uninstall exit $urc; "
+  sleep 3
+  case $(node "$TOOLS" http GET "http://127.0.0.1:$H4PORT/api/version" "$H4_TOKEN") in 200*) NOTES+="the daemon still answered after ay serve uninstall; " ;; esac
+  if [ $WIN = 1 ]; then
+    [ -n "${H4_PM2:-}" ] && node "$H4_PM2" kill >/dev/null 2>&1
+  else
+    [ -x "$W/bun/bin/oxmgr" ] && "$W/bun/bin/oxmgr" service uninstall >/dev/null 2>&1
+  fi
+  if [ -z "$WHY" ]; then
+    report PASS H4 "ay serve install: the daemon via $H4_MGR (registered: $prog) answered v$CAND; ${NOTES%; }"
+  else
+    report FAIL H4 "$WHY${NOTES:+ notes: ${NOTES%; }}"
+  fi
+  unset AGENT_YES_NO_UPDATE
+  endsection
+}
+if [ $HAS_BUILD = 0 ]; then
+  report N/A H4 "no build for $KEY: ay is the JavaScript here, and H4 is about what the native ay's hand-back finds (SPEC 4.4)"
+else
+  h4
+fi
 
 echo
 echo "hand checks done: $FAILS failed"

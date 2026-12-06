@@ -2,7 +2,9 @@
 // The stand-in for the agent CLI `claude` in the hand checks. It contacts
 // nothing. It appends one JSON line to standin.log in its working directory
 // (its pid, its parent's pid and, on Linux and macOS, the parent's command
-// name, the arguments, and whether HAND_CHECK_DUMMY reached it), prints
+// name, the arguments, whether HAND_CHECK_DUMMY reached it, and which
+// entries of its PATH hold a bun: their positions and the number of entries,
+// never the PATH itself), prints
 // claude's ready line, and then:
 //   - when a file `hold` is in its working directory: waits until a file
 //     `release` appears there (15 minutes at most), the long-running session
@@ -11,6 +13,7 @@
 // It exits 0.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 
 let parentComm = null;
 if (process.platform !== "win32") {
@@ -18,6 +21,11 @@ if (process.platform !== "win32") {
     parentComm = execFileSync("ps", ["-o", "comm=", "-p", String(process.ppid)], { encoding: "utf8" }).trim();
   } catch {}
 }
+// Where bun is on this process's PATH (check H4: a service whose PATH has no
+// bun, and what the hand-back appended to it).
+const entries = (process.env.PATH ?? process.env.Path ?? "").split(path.delimiter);
+const bunNames = process.platform === "win32" ? ["bun.exe", "bun.cmd", "bun"] : ["bun"];
+const bunAt = entries.flatMap((dir, i) => (dir && bunNames.some((n) => fs.existsSync(path.join(dir, n))) ? [i] : []));
 fs.appendFileSync(
   "standin.log",
   JSON.stringify({
@@ -26,6 +34,8 @@ fs.appendFileSync(
     parentComm,
     argv: process.argv.slice(2),
     dummy: process.env.HAND_CHECK_DUMMY ?? null,
+    pathEntries: entries.length,
+    bunAt,
     at: Date.now(),
   }) + "\n",
 );
