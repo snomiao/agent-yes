@@ -73,8 +73,9 @@ fi
 
 # Nothing of the runner's environment that steers bun (table T8), the front
 # door or the updater.
+# (macOS has bash 3.2: no ${v^^}.)
 for v in $(compgen -e); do
-  u=${v^^}
+  u=$(printf '%s' "$v" | tr '[:lower:]' '[:upper:]')
   case $u in
     BUN_INSTALL | NODE_ENV) ;;
     BUN_* | NODE_* | MIMALLOC_* | ICU_* | AGENT_YES_* | RUSTIFY_* | VERBOSE | DEBUG | DIAGNOSTICS | XDG_* | FORCE_COLOR | NO_COLOR) unset "$v" ;;
@@ -265,6 +266,15 @@ elif [ $WIN = 1 ]; then
   [ -z "$WHY" ] && report PASS H2 "both: \`agent-yes: hand-back: windows\`, the agent started each time"
 else
   case $TA in home-dir-missing | migration-due) ;; *) WHY+="1st: hand-back [$TA], not home-dir-missing or migration-due; " ;; esac
+  # macOS: the beta's banner table (BANNER_MEASURED in rs/src/front_door.rs,
+  # SPEC 10.7) has a cell for Linux only, so rule SB1 hands every macOS agent
+  # start back with banner-stdout. That is the specified fallback while
+  # darwin is unmeasured; it is reported, not failed.
+  MACBANNER=""
+  if [ "$(uname -s)" = Darwin ] && [ "$TB" = banner-stdout ]; then
+    MACBANNER="; the 2nd start is not native on macOS: \`banner-stdout\` (BANNER_MEASURED has no darwin cell, SPEC 10.7), so H2's no-hand-back holds only once darwin is measured"
+    TB=""
+  fi
   if [ -n "$TB" ]; then
     WHY+="2nd: hand-back [$TB], expected none"
     case $TB in
@@ -273,7 +283,8 @@ else
     esac
     WHY+="; "
   fi
-  [ -z "$WHY" ] && report PASS H2 "1st \`agent-yes: hand-back: $TA\`, 2nd no hand-back line (stand-in parents: $(sed -n 's/.*"parentComm":"\([^"]*\)".*/\1/p' "$DA/standin.log" "$DB/standin.log" | tr '\n' ' '))"
+  [ -z "$WHY" ] && [ -n "$MACBANNER" ] && report PASS H2 "1st \`agent-yes: hand-back: $TA\`$MACBANNER"
+  [ -z "$WHY" ] && [ -z "$MACBANNER" ] && report PASS H2 "1st \`agent-yes: hand-back: $TA\`, 2nd no hand-back line (stand-in parents: $(sed -n 's/.*"parentComm":"\([^"]*\)".*/\1/p' "$DA/standin.log" "$DB/standin.log" | tr '\n' ' '))"
 fi
 [ -n "$WHY" ] && report FAIL H2 "$WHY"
 endsection
@@ -647,7 +658,8 @@ h9() {
   tailout=$(tail -c +$((size_at + 1)) "$W/h9-w1.out" | mask)
   echo "--- [h9-w1] window 1 after the stop:"
   printf '%s\n' "$tailout"
-  local WHY=""
+  local WHY="" left
+  left=$(node "$TOOLS" leftovers "$(pkgroot)")
   [ $irc != 0 ] && WHY+="the install of $target failed; "
   [ -z "$lv" ] && WHY+="ay --version after the install: $(head -c 200 "$W/h9-v1.out" | tr '\n' '|'); "
   [ $ended = no ] && WHY+="window 1 had not returned 30 s after its command was stopped (running under its cmd.exe: ${again:-nothing}): a second start; "
@@ -658,7 +670,7 @@ h9() {
     WHY+="window 1 started again: $(printf '%s' "$tailout" | head -c 300 | tr '\n' '|'); "
   fi
   if [ -z "$WHY" ]; then
-    report PASS "$check" "ay.cmd $before -> $after bytes; \`$lv\` in window 2; window 1 returned at once after its command ended, with no line after it and no second start"
+    report PASS "$check" "ay.cmd $before -> $after bytes; \`$lv\` in window 2; window 1 returned at once after its command ended, with no line after it and no second start${left:+ (left beside the package, as in H5: $left)}"
   else
     report FAIL "$check" "$WHY (ay.cmd $before -> $after bytes)"
   fi
@@ -670,7 +682,7 @@ h9() {
 # C_ERRORS and C_SCREEN.
 h9c() {
   local name=$1 version=$2 port=$3 i
-  C_UP=no C_STOPPED=no C_PROMPT=no C_LAST="" C_ERRORS="" C_SCREEN=""
+  C_UP=no C_STOPPED=no C_PROMPT=no C_LAST="" C_ERRORS="" C_SCREEN="" C_SENT=""
   section "H9 (Ctrl+C): agent-yes@$version"
   fresh "$name"
   export AGENT_YES_NO_UPDATE=1
@@ -693,6 +705,8 @@ h9c() {
       curl -s --max-time 2 "http://127.0.0.1:$port/" >/dev/null && C_STOPPED=no
       sleep 1
     done
+    C_SENT=$(tr -d '\r\n' <"$W/c.screen.status" 2>/dev/null)
+    echo "Ctrl+C: $C_SENT"
     C_SCREEN=$(tr -d '\r' <"$W/c.screen" | sed '1s/^\xEF\xBB\xBF//' | sed -E 's/[A-Za-z0-9_+\/=-]{24,}/<masked>/g')
     echo "--- the window after Ctrl+C:"
     printf '%s\n' "$C_SCREEN"
@@ -712,7 +726,7 @@ if [ $WIN = 1 ] && [ $MANAGER = npm ]; then
   if [ $C_UP != yes ]; then
     report FAIL "H9 (Ctrl+C)" "ay serve of $N did not answer on its port within 90 s ($C_LAST)"
   elif [ $C_STOPPED != yes ]; then
-    report SKIP "H9 (Ctrl+C)" "Ctrl+C did not stop ay serve of $N (the event did not reach it), so nothing can be read from the window; window: $(printf '%s' "$C_SCREEN" | tail -n 3 | tr '\n' '|')"
+    report SKIP "H9 (Ctrl+C)" "Ctrl+C ($C_SENT) did not stop ay serve of $N, nor today's agent-yes@$LATEST (stopped: $B_STOPPED): the key press did not reach it, so nothing can be read from the window; window: $(printf '%s' "$C_SCREEN" | tail -n 3 | tr '\n' '|')"
   elif [ "$B_UP$B_STOPPED$B_PROMPT" = yesyesyes ]; then
     report SKIP "H9 (Ctrl+C)" "today's npm shim (agent-yes@$LATEST) also shows 'Terminate batch job (Y/N)?' in this window, so the method cannot tell; $N: prompt $C_PROMPT"
   elif [ $C_PROMPT = yes ]; then
