@@ -49,7 +49,7 @@ jobs:
           run() { # label, bindir, command...
             local label=$1 bindir=$2; shift 2
             local d="$W/run-$label"; rm -rf "$d"; mkdir -p "$d"
-            ( cd "$d" && PATH="$bindir:$PATH" timeout 90 "$@" >"$d/out.txt" 2>&1 ); local code=$?
+            local code=0; ( cd "$d" && PATH="$bindir:$PATH" timeout 90 "$@" >"$d/out.txt" 2>&1 ) || code=$?
             local n=0; [ -f "$d/standin.log" ] && n=$(wc -l <"$d/standin.log" | tr -d ' ')
             echo "$label: exit $code, stand-in started $n time(s)$(grep -q 'PTY spawn failed' "$d/out.txt" && echo ", 'PTY spawn failed'")"
             eval "RES_$label=$n"
