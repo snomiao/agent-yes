@@ -48,13 +48,13 @@ describe("release.yml on a push and on a dispatch", () => {
     );
   });
 
-  it("publishes claude-yes from no job: the stable job publish retires it, the betas leave it", async () => {
+  it("publishes claude-yes from no job: the stable job retire retires it, the betas leave it", async () => {
     const { jobs } = await workflow();
     for (const [name, job] of Object.entries<Job>(jobs)) {
       const steps = (job.steps ?? []) as Step[];
       for (const step of steps)
         expect(String(step.run ?? ""), `a step of ${name}`).not.toContain("name=claude-yes");
-      if (name !== "publish")
+      if (name !== "retire")
         expect(JSON.stringify(job), `the job ${name}`).not.toContain("retire-claude-yes");
     }
     expect(JSON.stringify(jobs["publish-beta"])).not.toContain("claude-yes");
@@ -67,12 +67,23 @@ describe("release.yml on a push and on a dispatch", () => {
     );
     // The jobs that publish today are found, so the loop below is not empty.
     expect(publishers.map(([name]) => name)).toEqual(
-      expect.arrayContaining(["release", "publish", "publish-beta", "publish-native-beta"]),
+      expect.arrayContaining([
+        "release",
+        "publish",
+        "retire",
+        "publish-beta",
+        "publish-native-beta",
+      ]),
     );
     const gates = ["github.event_name == 'push'", "inputs.native_beta", "inputs.publish_tag"];
+    // A job after publish is gated by publish's own gate, and runs only when
+    // publish published.
+    const followsPublish = (job: Job & { needs?: unknown }) =>
+      job.needs === "publish" &&
+      String(job.if ?? "").includes("needs.publish.outputs.published == 'true'");
     for (const [name, job] of publishers)
       expect(
-        gates.some((gate) => String(job.if ?? "").includes(gate)),
+        gates.some((gate) => String(job.if ?? "").includes(gate)) || followsPublish(job),
         `the job ${name} can publish: its \`if\` must name a push or its own input`,
       ).toBe(true);
   });
@@ -398,6 +409,7 @@ describe("the stable release", () => {
     );
     expect(job.permissions).toEqual({ contents: "read", actions: "write", "id-token": "write" });
     expect(job.outputs).toEqual({
+      tag: "${{ steps.tag.outputs.tag }}",
       version: "${{ steps.tag.outputs.version }}",
       native_run: "${{ steps.run.outputs.run_id }}",
       published: "${{ steps.publish.outputs.published }}",
@@ -410,7 +422,7 @@ describe("the stable release", () => {
     expect(checkout?.with?.ref).toBe("${{ steps.tag.outputs.tag }}");
   });
 
-  it("publishes through publish-packed.sh with the guard, then retires claude-yes and never publishes it", async () => {
+  it("publishes through publish-packed.sh with the guard, then the Docker image, and never claude-yes", async () => {
     const job = (await workflow()).jobs.publish;
     const steps = job.steps as (Step & { if?: string })[];
     const publish = stepWith(steps, "publish-packed.sh");
@@ -431,32 +443,20 @@ describe("the stable release", () => {
       VERSION: "${{ steps.tag.outputs.version }}",
       NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}",
     });
-    // claude-yes is retired, never published by the job: the helper proves
-    // agent-yes@<version> is served, publishes one final compatibility
-    // release and deprecates it, and skips a package already retired. Stable
-    // only, and only after the package users install went out.
-    const retire = stepWith(steps, "retire-claude-yes.mjs");
-    expect(retire.name).toBe("Retire the claude-yes package");
-    expect(retire.run).toBe("node .github/scripts/retire-claude-yes.mjs");
-    expect(retire.if).toBe(
-      "steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-')",
-    );
-    expect(retire.env).toEqual({ NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" });
-    expect(steps.indexOf(retire)).toBeGreaterThan(steps.indexOf(publish));
+    // claude-yes is retired by the job retire, never by this job.
+    expect(JSON.stringify(job)).not.toContain("retire-claude-yes");
     for (const step of steps) {
       expect(String(step.run ?? "")).not.toContain("npm publish");
       expect(String(step.run ?? "")).not.toContain("name=claude-yes");
     }
-    // Every stable publisher in one group, an active run never cancelled.
-    expect(job.concurrency).toEqual({
-      group: "agent-yes-stable-release",
-      "cancel-in-progress": false,
-    });
-    expect(job["timeout-minutes"]).toBe(120);
+    expect(job["timeout-minutes"]).toBe(90);
+    // The Docker image follows the publish of the package users install, and
+    // nothing but that and a stable tag decides it.
     const docker = stepWith(steps, "docker-release.yml");
     expect(docker.if).toBe(
       "steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-')",
     );
+    expect(steps.indexOf(docker)).toBeGreaterThan(steps.indexOf(publish));
     for (const step of steps) expect(String(step.run ?? "")).not.toContain("--dry-run");
     // A release the guard stopped is said in the run's summary, not silently.
     const superseded = stepWith(steps, "GITHUB_STEP_SUMMARY");
@@ -492,12 +492,62 @@ describe("the stable release", () => {
     const after = Object.entries(jobs as Record<string, Job & { needs?: unknown }>).filter(
       ([, job]) => ([] as unknown[]).concat(job.needs ?? []).includes("publish"),
     );
-    expect(after.map(([name]) => name)).toEqual(["verify"]);
+    expect(after.map(([name]) => name)).toEqual(["retire", "verify"]);
     for (const [name, job] of after) {
       expect(String(job.if), name).toMatch(
-        /^\$\{\{ !cancelled\(\) && needs\.publish\.result == 'success'/,
+        /^\$\{\{ !cancelled\(\) && needs\.publish\.outputs\.published == 'true'/,
       );
+      // Whether publish published, not whether every step after it passed: a
+      // failed Docker dispatch skips neither the retirement nor verify.
+      expect(String(job.if), name).not.toContain("needs.publish.result");
     }
+  });
+
+  it("serializes only the claude-yes retirement, so a queued run never loses its publish", async () => {
+    // GitHub keeps one pending job per concurrency group: a third run queued
+    // behind an active one cancels the pending one. Around the job publish
+    // that would leave a tag the job release made off npm; around the job
+    // retire it loses nothing, the newest run's retirement converges.
+    const document = await workflow();
+    expect(document.concurrency).toBeUndefined();
+    const grouped = Object.entries(
+      document.jobs as Record<string, { concurrency?: unknown }>,
+    ).filter(([, job]) => job.concurrency !== undefined);
+    expect(grouped.map(([name]) => name)).toEqual(["retire"]);
+    expect(document.jobs.retire.concurrency).toEqual({
+      group: "agent-yes-stable-release",
+      "cancel-in-progress": false,
+    });
+    // The retirement runs only after a publish, on a stable tag, fails softly,
+    // and its checkout is the tagged commit.
+    const retire = document.jobs.retire;
+    expect(retire.needs).toBe("publish");
+    expect(retire.if).toBe(
+      "${{ !cancelled() && needs.publish.outputs.published == 'true' && !contains(needs.publish.outputs.tag, '-') }}",
+    );
+    const step = stepWith(retire.steps, "retire-claude-yes.mjs");
+    expect(step.name).toBe("Retire the claude-yes package");
+    expect((step as { "continue-on-error"?: boolean })["continue-on-error"]).toBe(true);
+    const checkout = (retire.steps as { uses?: string; with?: Record<string, unknown> }[]).find(
+      (s) => String(s.uses).startsWith("actions/checkout"),
+    );
+    expect(checkout?.with?.ref).toBe("${{ needs.publish.outputs.tag }}");
+  });
+
+  it("reads the release's digests in the image build with a token, not anonymously", async () => {
+    // Anonymous GitHub API reads from shared runners are rate limited (403),
+    // which failed the image build. The token goes in as a build secret.
+    const docker = YAML.parse(await readFile(".github/workflows/docker-release.yml", "utf8"));
+    const build = (docker.jobs["build-and-push"].steps as { uses?: string; with?: any }[]).find(
+      (step) => String(step.uses).startsWith("docker/build-push-action"),
+    );
+    expect(lines(build?.with?.secrets)).toEqual(["github_token=${{ secrets.GITHUB_TOKEN }}"]);
+    expect(String(build?.with?.["build-args"])).not.toContain("TOKEN");
+    const file = await readFile("docker/Dockerfile.release", "utf8");
+    expect(file.split("\n")[0]).toBe("# syntax=docker/dockerfile:1");
+    expect(file).toContain("RUN --mount=type=secret,id=github_token,required=false,mode=0444");
+    expect(file).toContain("curl -fsSL -H @- ");
+    expect(file).not.toMatch(/ARG [A-Z_]*TOKEN/);
   });
 
   it("builds the tag itself, at the tag and with npm, when no packed run is left", async () => {
@@ -516,11 +566,10 @@ describe("the stable release", () => {
     const { jobs } = await workflow();
     const verify = jobs.verify;
     expect(verify.needs).toBe("publish");
-    // On the dispatch publish_tag the job release is skipped: without
-    // !cancelled() the implicit success() would skip verify with it.
-    expect(verify.if).toBe(
-      "${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.published == 'true' }}",
-    );
+    // Only whether the package users install went out. On the dispatch
+    // publish_tag the job release is skipped: without !cancelled() the
+    // implicit success() would skip verify with it.
+    expect(verify.if).toBe("${{ !cancelled() && needs.publish.outputs.published == 'true' }}");
     expect(verify.permissions).toEqual({ contents: "read", actions: "read" });
     // The same job but for the job it follows: steps, runners and smoke lines.
     const beta = JSON.stringify({ ...jobs["verify-beta"], name: 0, needs: 0, if: 0 });

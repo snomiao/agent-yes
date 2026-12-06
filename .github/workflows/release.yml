@@ -190,9 +190,10 @@ jobs:
 
   # The stable release on npm: the packed native package that the
   # rust-build.yml run of the tag packed, published by publish-packed.sh (the
-  # script the rehearsal and the native beta run), then the claude-yes
-  # retirement and the Docker image. Started by a push whose job release made a tag, and by hand
-  # to finish a tagged release whose pipeline failed:
+  # script the rehearsal and the native beta run), then the Docker image; the
+  # claude-yes retirement is the job retire. Started by a push whose job
+  # release made a tag, and by hand to finish a tagged release whose pipeline
+  # failed:
   #   1. re-run the failed jobs of the run "Build Rust Binaries vX.Y.Z" (its
   #      artifacts live seven days);
   #   2. gh workflow run release.yml --ref main -f publish_tag=vX.Y.Z
@@ -209,22 +210,23 @@ jobs:
       (github.event_name == 'push' && needs.release.result == 'success' && needs.release.outputs.tag != '') ||
       (github.event_name == 'workflow_dispatch' && inputs.publish_tag != '' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
-    # Retirement is a registry read/modify/write sequence. Keep every stable
-    # publisher in this group without cancelling an active run: this job is
-    # the stable publisher on both paths (push and publish_tag). Pending runs
-    # are not ordered; the helper also refuses a stale version.
-    concurrency:
-      group: agent-yes-stable-release
-      cancel-in-progress: false
+    # No concurrency group here. GitHub keeps one pending job per group: a
+    # third run queued behind an active one cancels the pending one, and that
+    # run's tag, already made by the job release, would never reach npm until
+    # someone dispatched publish_tag. Two publish jobs may instead run at the
+    # same time: the packer takes a version already published as done, and
+    # --guard-latest keeps an older one from taking latest back. The registry
+    # read/modify/write that must not overlap is the claude-yes retirement,
+    # and the group is around that job alone (job retire).
     # Up to 30 minutes until the registry serves the platform builds, and on a
-    # dispatch with no packed run left, the build of the tag; plus the bounded
-    # 30 minute wait of the claude-yes retirement.
-    timeout-minutes: 120
+    # dispatch with no packed run left, the build of the tag.
+    timeout-minutes: 90
     permissions:
       contents: read
       actions: write # to read the rust-build.yml run, dispatch it, and dispatch docker-release.yml
       id-token: write # npm trusted publishing and provenance
     outputs:
+      tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
       native_run: ${{ steps.run.outputs.run_id }}
       published: ${{ steps.publish.outputs.published }}
@@ -367,16 +369,51 @@ jobs:
           VERSION: ${{ steps.tag.outputs.version }}
         run: gh workflow run docker-release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f version="$VERSION"
 
-      # One final compatibility release stops the old updater, then npm shows
-      # the migration notice. The helper publishes claude-yes only while no
-      # compatibility release (>= COMPAT_SINCE) exists, and deprecates only the
-      # versions not yet deprecated, so every later stable run converges or is a
-      # no-op. It runs after Docker and may fail without failing the release: a
-      # failure is a ::warning annotation, and the next stable release retries.
-      # Never on the beta channel.
+  # One final compatibility release stops the old updater, then npm shows
+  # the migration notice. The helper publishes claude-yes only while no
+  # compatibility release (>= COMPAT_SINCE) exists, and deprecates only the
+  # versions not yet deprecated, so every later stable run converges or is a
+  # no-op. A job of its own after publish: it can neither skip nor fail the
+  # Docker image (dispatched by publish) or the job verify (which needs only
+  # publish), and its step may fail without failing the release: a failure is
+  # a ::warning annotation, and the next stable release retries. Never on the
+  # beta channel.
+  #
+  # The group agent-yes-stable-release keeps two retirements from writing the
+  # claude-yes packument at once, and never cancels an active one. A third
+  # run queued behind it cancels the pending retirement (that job shows as
+  # cancelled), which loses nothing: the newest run's retirement does what it
+  # would have done (the helper rereads the registry, and its agent-yes is the
+  # newest). That is why the group is here and not around the job publish.
+  retire:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.outputs.published == 'true' && !contains(needs.publish.outputs.tag, '-') }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: agent-yes-stable-release
+      cancel-in-progress: false
+    # The helper's own budget is 30 minutes (the wait until agent-yes is
+    # served, publication and deprecation).
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing of the compatibility release
+    steps:
+      # The tagged commit: the helper and the compatibility release are those
+      # of the release, not of main as it is now.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.publish.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun i
       - name: Retire the claude-yes package
-        if: steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-')
         continue-on-error: true
+        timeout-minutes: 40
         run: node .github/scripts/retire-claude-yes.mjs
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -387,9 +424,12 @@ jobs:
   verify:
     name: verify ${{ matrix.os }}
     needs: publish
-    # !cancelled(): on the dispatch publish_tag the job release is skipped, and
-    # the implicit success() would skip this job with it.
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.published == 'true' }}
+    # Only whether the package users install went out, not whether
+    # every later step of publish passed: a failed Docker dispatch must not
+    # leave a published release unverified. !cancelled(): on the dispatch
+    # publish_tag the job release is skipped, and the implicit success() would
+    # skip this job with it.
+    if: ${{ !cancelled() && needs.publish.outputs.published == 'true' }}
     runs-on: ${{ matrix.os }}
     # Up to 30 minutes of waiting for the registry, then the install test.
     timeout-minutes: 60

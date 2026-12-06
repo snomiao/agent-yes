@@ -440,23 +440,29 @@ describe("exact canonical registry readiness", () => {
     }
   });
 });
-it("serializes the stable job, dispatches Docker before retirement, and lets retirement fail softly", () => {
+it("serializes the retirement alone, after the Docker dispatch, and lets it fail softly", () => {
   const doc = YAML.parse(readFileSync(".github/workflows/release.yml", "utf8"));
-  // The job publish is the stable publisher, after a push and on the
-  // dispatch publish_tag; the job release only tags and builds.
-  expect(doc.jobs.publish.concurrency).toEqual({
+  // The job retire, after the job publish (the stable publisher, after a push
+  // and on the dispatch publish_tag); the job release only tags and builds.
+  const job = doc.jobs.retire;
+  expect(job.needs).toBe("publish");
+  expect(job.concurrency).toEqual({
     group: "agent-yes-stable-release",
     "cancel-in-progress": false,
   });
-  const step = doc.jobs.publish.steps.find((s: any) => s.run?.includes("retire-claude-yes.mjs"));
-  expect(step.if).toBe(
-    "steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-')",
+  expect(job.if).toBe(
+    "${{ !cancelled() && needs.publish.outputs.published == 'true' && !contains(needs.publish.outputs.tag, '-') }}",
   );
+  const step = job.steps.find((s: any) => s.run?.includes("retire-claude-yes.mjs"));
+  expect(step.run).toBe("node .github/scripts/retire-claude-yes.mjs");
   expect(step["continue-on-error"]).toBe(true);
-  const steps = doc.jobs.publish.steps.map((s: any) => s.name);
-  expect(steps.indexOf("Build the Docker release image")).toBeGreaterThan(-1);
-  expect(steps.indexOf("Build the Docker release image")).toBeLessThan(steps.indexOf(step.name));
-  expect(doc.jobs.publish["timeout-minutes"]).toBe(120);
+  expect(step.env).toEqual({ NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" });
+  // The Docker image is dispatched by the job publish, which the retirement
+  // follows and cannot reach back into.
+  const docker = doc.jobs.publish.steps.find((s: any) => s.run?.includes("docker-release.yml"));
+  expect(docker.name).toBe("Build the Docker release image");
+  expect(JSON.stringify(doc.jobs.publish)).not.toContain("retire-claude-yes");
+  expect(job["timeout-minutes"]).toBe(45);
   expect(JSON.stringify(doc.jobs.release)).not.toContain("claude-yes");
   expect(JSON.stringify(doc.jobs["publish-beta"])).not.toContain("claude-yes");
 });

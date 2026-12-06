@@ -1241,17 +1241,22 @@ the `rust-build.yml` run of the release's tag packed (job `npm`, artifact
   and the native beta run), which publishes the five platform builds, waits
   until the registry serves them, and publishes the package users install,
   unless `latest` is already newer (an older pipeline finishing last). Then
-  the retirement of `claude-yes` (`.github/scripts/retire-claude-yes.mjs`,
-  stable only: it proves the version is served, publishes one final
-  compatibility release from the tagged checkout and deprecates the package;
-  a package already retired is skipped) and the Docker image. When the guard
-  stops it, neither these nor the job `verify` run, and the run's summary says
-  so (`superseded`). The job runs in the concurrency group
-  `agent-yes-stable-release`, never cancelled. A
-  prerelease of the `beta` branch is published without the guard and goes to
-  `beta`;
-- job `verify`: the release installed from the real registry and run on six
-  runners, with the smoke lines of `rust-build.yml`'s job `npm`, as
+  the Docker image. When the guard stops it, neither this nor the jobs
+  `retire` and `verify` run, and the run's summary says so (`superseded`).
+  The job is in no concurrency group: GitHub keeps one pending job per group,
+  and a third queued run would cancel a pending publish whose tag then never
+  reached npm; two publishes at once are safe (a version already published is
+  done, and the guard keeps `latest` from going back). A prerelease of the
+  `beta` branch is published without the guard and goes to `beta`;
+- job `retire`, after `publish` published a stable version: the retirement of
+  `claude-yes` (`.github/scripts/retire-claude-yes.mjs`, `docs/cli-migration.md`),
+  with `continue-on-error`. It runs in the concurrency group
+  `agent-yes-stable-release`, never cancelled while active; a pending one that
+  a newer run cancels loses nothing, the newer one converges. Being its own
+  job, it can skip neither the Docker image nor `verify`;
+- job `verify`, whenever `publish` published (its output `published`, not
+  its overall result): the release installed from the real registry and run
+  on six runners, with the smoke lines of `rust-build.yml`'s job `npm`, as
   `verify-beta` does for a native beta.
 
 **Finishing a tagged release whose pipeline failed** (a smoke runner, the

@@ -84,6 +84,11 @@ jobs:
           file: docker/Dockerfile.release
           platforms: linux/amd64,linux/arm64
           build-args: AY_VERSION=${{ inputs.version }}
+          # The Dockerfile reads the release's asset digests from the GitHub
+          # API; anonymous reads from shared runners hit its rate limit (403).
+          # A build secret: not in a layer, not in the build arguments.
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
           push: true
           tags: ${{ steps.tags.outputs.tags }}
 

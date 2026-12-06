@@ -74,11 +74,14 @@ deprecate makes no registry write.
 The beta workflow publishes only `agent-yes`. Existing published versions stay
 available; deprecation does not unpublish them or delete stale directories.
 
-The stable workflow serializes publication and retirement with
-`agent-yes-stable-release` and `cancel-in-progress: false`. GitHub does not
-guarantee pending-run order, so the helper also rereads registry state and
-refuses to publish a compatibility release once one exists. All supported
-retirement calls must use this workflow; it cannot serialize external manual
+The stable workflow serializes retirement, its own job `retire`, with
+`agent-yes-stable-release` and `cancel-in-progress: false`. The job that
+publishes `agent-yes` is not in the group: GitHub keeps one pending job per
+group, so a third queued run would cancel a pending publish and leave its tag
+off npm. A cancelled pending retirement loses nothing, because the newest
+run's retirement does the same work. GitHub does not guarantee pending-run
+order, so the helper also rereads registry state and refuses to publish a
+compatibility release once one exists. All supported retirement calls must use this workflow; it cannot serialize external manual
 writers or copies of older workflows already running.
 
 Before any legacy write, the helper independently confirms the exact canonical
@@ -86,14 +89,15 @@ version, its install-index entry, and a downloaded tarball byte. A failed
 canonical publish cannot silently authorize retirement. It waits within a total
 30-minute retirement budget, with at most 10 seconds per readiness request and
 bounded npm queries. The same budget covers propagation of the final legacy
-`latest` before deprecation; the stable job `publish` allows 120 minutes in total.
+`latest` before deprecation; the stable job `retire` allows 45 minutes in total.
 
 The helper fails if registry state cannot be read or publication/deprecation
 fails, and prints npm's own error (an auth error says that `npm deprecate`
 needs `NPM_TOKEN`: trusted publishing covers `npm publish` only). The step
-runs after the Docker image dispatch with `continue-on-error`, so a failure is
-a `::warning` annotation rather than a failed release, and the next stable
-release resumes where it stopped. It restores the canonical package manifest
-even on failure. Existing versions are never automatically unpublished or
+runs in the job `retire`, after the job `publish` has dispatched the Docker
+image, with `continue-on-error`: a failure is a `::warning` annotation rather
+than a failed release, it can skip neither the Docker image nor the job
+`verify`, and the next stable release resumes where it stopped. It restores
+the canonical package manifest even on failure. Existing versions are never automatically unpublished or
 retagged for rollback. No registry changes are made by a local build or by
 tests.
