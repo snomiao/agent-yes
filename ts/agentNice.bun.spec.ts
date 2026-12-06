@@ -32,7 +32,8 @@ describe.skipIf(process.platform === "win32")("agentNice.niceCommand, for real",
   it("starts the agent at its nice", () => {
     const ours = getPriority();
     if (ours >= 19) return;
-    const want = Math.min(ours + 3, 19);
+    // A configured nice is 1..19; the macOS runners run at -10.
+    const want = Math.min(Math.max(ours, 0) + 3, 19);
     const c = niceCommand("/bin/sh", ["-c", "exec /bin/sh -c 'ps -o nice= -p $$'"], {
       AGENT_YES_AGENT_NICE: String(want),
     });
@@ -53,7 +54,8 @@ describe.skipIf(process.platform === "win32")("spawnAgent, for real", () => {
     const { spawnAgent } = await import("./core/spawner.ts");
     const ours = getPriority();
     if (ours >= 19) return;
-    const want = Math.min(ours + 3, 19);
+    // A configured nice is 1..19; the macOS runners run at -10.
+    const want = Math.min(Math.max(ours, 0) + 3, 19);
     const saved = process.env.AGENT_YES_AGENT_NICE;
     process.env.AGENT_YES_AGENT_NICE = String(want);
     try {
