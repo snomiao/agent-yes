@@ -68,3 +68,67 @@ describe("release.yml on a push and on a dispatch", () => {
     expect(holdsIdToken(rehearse.permissions ?? document.permissions)).toBe(false);
   });
 });
+
+// The native beta (job publish-native-beta) is dispatched by hand from main
+// and is the first publish of the packed package. Nothing runs it before it
+// publishes for real, so what can be read from the file is pinned here.
+type Step = { name?: string; run?: string; env?: Record<string, unknown> };
+
+const lines = (text: unknown) =>
+  String(text ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+describe("the native beta, by dispatch", () => {
+  it("publishes through publish-packed.sh, never with npm publish, and not on latest", async () => {
+    const job = (await workflow()).jobs["publish-native-beta"];
+    expect(job.if).toBe(
+      "github.event_name == 'workflow_dispatch' && inputs.native_beta && github.ref == 'refs/heads/main'",
+    );
+    const runs = (job.steps as Step[]).map((step) => String(step.run ?? ""));
+    const publish = runs.filter((run) => run.includes("publish-packed.sh"));
+    expect(publish).toHaveLength(1);
+    expect(publish[0]).not.toContain("--dry-run");
+    // The packer puts the package users install on beta when no guard is asked
+    // for; --guard-latest is the stable channel's.
+    expect(publish[0]).not.toContain("--guard-latest");
+    for (const run of runs) expect(run).not.toContain("npm publish");
+    expect(job.outputs).toMatchObject({
+      version: expect.any(String),
+      native_run: expect.any(String),
+      published: "${{ steps.publish.outputs.published }}",
+    });
+  });
+
+  it("builds at the tag it made, and packs there", async () => {
+    const job = (await workflow()).jobs["publish-native-beta"];
+    const dispatch = (job.steps as Step[])
+      .map((step) => String(step.run ?? ""))
+      .flatMap((run) => run.split("\n"))
+      .filter((line) => line.includes("gh workflow run rust-build.yml"));
+    expect(dispatch).toHaveLength(1);
+    expect(dispatch[0]).toContain('--ref "$TAG"');
+    expect(dispatch[0]).toContain("npm=true");
+    expect(dispatch[0]).toContain("upload_release=true");
+  });
+
+  it("verifies the published beta with read permissions only", async () => {
+    const job = (await workflow()).jobs["verify-beta"];
+    expect(job.needs).toBe("publish-native-beta");
+    expect(job.if).toBe("needs.publish-native-beta.outputs.published == 'true'");
+    expect(job.permissions).toEqual({ contents: "read", actions: "read" });
+  });
+
+  it("smokes the beta with the lines rust-build.yml smokes the packed package with", async () => {
+    const verify = (await workflow()).jobs["verify-beta"];
+    const npm = YAML.parse(await readFile(".github/workflows/rust-build.yml", "utf8")).jobs.npm;
+    const step = (verify.steps as Step[]).find((s) => String(s.run ?? "").includes("smoke.mjs"));
+    expect(step).toBeDefined();
+    expect(npm.with.smoke).toBe("ay --version");
+    expect(step!.run).toContain('--run "ay --version"');
+    expect(lines(step!.env?.EXTRA)).toEqual(lines(npm.with["smoke-extra"]));
+    expect(lines(step!.env?.SMOKE_ENV)).toEqual(lines(npm.with["smoke-env"]));
+    expect(lines(step!.env?.EXTRA).length).toBeGreaterThan(0);
+  });
+});
