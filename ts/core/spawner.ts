@@ -6,7 +6,7 @@ import type { AgentCliConfig } from "../index.ts";
 import type { SUPPORTED_CLIS } from "../SUPPORTED_CLIS.ts";
 import { execSync } from "node:child_process";
 import { getInstalledPackage } from "../versionChecker.ts";
-import { applyAgentNice } from "../agentNice.ts";
+import { applyAgentNice, niceCommand } from "../agentNice.ts";
 import { resolveProgram } from "../resolveBinary.ts";
 
 /**
@@ -139,15 +139,17 @@ export function spawnAgent(options: SpawnOptions): IPty {
     // command-not-found error, which the handler below routes to auto-install.
     const program = resolveProgram(bin!, ptyOptions.env.PATH);
     logger.debug(`Spawning ${program} with args: ${JSON.stringify(args)}`);
-    const spawned = pty.spawn(program, args, ptyOptions);
+    // Deprioritize the agent CLI so it yields CPU to the interactive `ay serve`
+    // daemon under load (see ts/agentNice.ts): on Unix it starts under nice(1)
+    // at its nice already; otherwise it is reniced after the spawn
+    // (fire-and-forget). The child's threads/descendants inherit the nice. The
+    // Rust runtime does the same in rs/src/pty_spawner.rs.
+    const niced = niceCommand(program, args);
+    const spawned = pty.spawn(niced.file, niced.args, ptyOptions);
     logger.info(
       `[${cli}-yes] Spawned ${bin} with PID ${spawned.pid} (agent-yes v${getInstalledPackage().version})`,
     );
-    // Deprioritize the agent CLI so it yields CPU to the interactive `ay serve`
-    // daemon under load (see ts/agentNice.ts). Fire-and-forget; the child's
-    // threads/descendants inherit the nice. Covers the TS runtime; the Rust
-    // runtime applies the same in rs/src/pty_spawner.rs.
-    void applyAgentNice(spawned.pid);
+    if (!niced.niced) void applyAgentNice(spawned.pid);
     return spawned;
   };
 

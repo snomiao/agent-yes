@@ -404,6 +404,76 @@ fn agent_nice_value() -> i32 {
         .clamp(0, 19)
 }
 
+/// The nice(1) programs that can give the agent its nice from inside its own
+/// process, before it execs. Absolute paths: the agent's PATH may be overridden.
+#[cfg(unix)]
+const NICE_PROGRAMS: [&str; 2] = ["/usr/bin/nice", "/bin/nice"];
+
+/// This process's own nice, `None` when getpriority fails (its -1 is a valid
+/// nice, so errno is cleared first and read after).
+#[cfg(unix)]
+fn own_nice() -> Option<i32> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    unsafe fn errno_ptr() -> *mut libc::c_int {
+        libc::__error()
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe fn errno_ptr() -> *mut libc::c_int {
+        libc::__errno_location()
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    unsafe fn errno_ptr() -> *mut libc::c_int {
+        std::ptr::null_mut()
+    }
+    unsafe {
+        let errno = errno_ptr();
+        if errno.is_null() {
+            return None;
+        }
+        *errno = 0;
+        let nice = libc::getpriority(libc::PRIO_PROCESS, 0);
+        if nice == -1 && *errno != 0 {
+            return None;
+        }
+        Some(nice)
+    }
+}
+
+/// The command prefix that starts the agent already at `nice`:
+/// `[nice(1), "-n", <nice - our nice>]`, so the agent's process lowers its own
+/// priority before it execs the agent, and every later exec (a `#!/usr/bin/env
+/// node` script's env → node) copies the value from the process itself.
+///
+/// Renicing the agent from outside after the spawn is not enough on macOS: XNU's
+/// exec clones a new proc (copying `p_nice`) before it loads the image and
+/// switches the pid over to the clone only afterwards, so a `setpriority` from
+/// the parent that lands in between changes the old proc and is lost — the agent
+/// keeps the runner's nice. nice(1) only takes a relative increment; ours is
+/// fixed, so the increment gives the absolute value. `None` (renice from outside,
+/// the old way) when there is nothing to lower (`nice` is 0 or not above ours —
+/// raising priority back needs privilege, and nice(1) would print its failure
+/// into the agent's terminal) or no nice(1) exists. Mirrors ts/agentNice.ts's
+/// `niceCommand`.
+#[cfg(unix)]
+fn nice_prefix(nice: i32) -> Option<[String; 3]> {
+    if nice <= 0 {
+        return None;
+    }
+    let increment = nice - own_nice()?;
+    if increment <= 0 {
+        return None;
+    }
+    let program = NICE_PROGRAMS
+        .iter()
+        .find(|p| std::path::Path::new(p).is_file())?;
+    Some([program.to_string(), "-n".into(), increment.to_string()])
+}
+
 /// Best-effort: lower a freshly-spawned agent process's scheduling priority to
 /// `nice` so it yields CPU to the interactive `ay serve` daemon under load. The
 /// child's threads/descendants inherit it. Never errors — a scheduling hint must
@@ -624,7 +694,24 @@ pub async fn spawn_agent(
         c.arg(binary);
         c
     };
-    #[cfg(not(target_os = "windows"))]
+    // Unix: the agent starts under nice(1) at its nice already (see nice_prefix);
+    // where that is not possible it is reniced from outside after the spawn.
+    #[cfg(unix)]
+    let nice = agent_nice_value();
+    #[cfg(unix)]
+    let niced_by = nice_prefix(nice);
+    #[cfg(unix)]
+    let mut cmd = match &niced_by {
+        Some([program, flag, increment]) => {
+            let mut c = CommandBuilder::new(program);
+            c.arg(flag);
+            c.arg(increment);
+            c.arg(binary);
+            c
+        }
+        None => CommandBuilder::new(binary),
+    };
+    #[cfg(not(any(unix, target_os = "windows")))]
     let mut cmd = CommandBuilder::new(binary);
     for arg in args {
         cmd.arg(arg);
@@ -702,10 +789,17 @@ pub async fn spawn_agent(
     // The child's threads/descendants inherit it. Configurable via
     // AGENT_YES_AGENT_NICE (0..19, default 5, 0 = off). Mirrors ts/agentNice.ts.
     //
-    // Unix: setpriority(PRIO_PROCESS, nice). Windows: SetPriorityClass — a mild
-    // nice (1..9) maps to BELOW_NORMAL, a strong one (>=10) to IDLE, matching how
-    // the TS runtime's os.setPriority collapses nice → a Windows priority class.
-    #[cfg(any(unix, windows))]
+    // Unix: nice(1) in front of the agent (nice_prefix), else setpriority(
+    // PRIO_PROCESS, nice) from here. Windows: SetPriorityClass — a mild nice
+    // (1..9) maps to BELOW_NORMAL, a strong one (>=10) to IDLE, matching how the
+    // TS runtime's os.setPriority collapses nice → a Windows priority class.
+    #[cfg(unix)]
+    if niced_by.is_none() {
+        if let Some(child_pid) = child.process_id() {
+            deprioritize_pid(child_pid, nice);
+        }
+    }
+    #[cfg(windows)]
     if let Some(child_pid) = child.process_id() {
         deprioritize_pid(child_pid, agent_nice_value());
     }
@@ -1412,6 +1506,36 @@ mod tests {
             assert_eq!(agent_nice_value(), want, "AGENT_YES_AGENT_NICE={raw:?}");
         }
         std::env::remove_var("AGENT_YES_AGENT_NICE");
+    }
+
+    /// The agent runs at its nice from its first instruction on, through an exec
+    /// chain like a `#!/usr/bin/env node` script's: no renice from outside is
+    /// involved, so no exec can lose it (the macOS race nice_prefix exists for).
+    #[cfg(unix)]
+    #[test]
+    fn nice_prefix_starts_the_agent_at_its_nice() {
+        let ours = own_nice().expect("getpriority");
+        assert!(nice_prefix(0).is_none(), "nice 0 turns the renice off");
+        assert!(nice_prefix(ours).is_none(), "nothing to lower");
+        if ours >= 19 {
+            return;
+        }
+        let want = (ours + 3).min(19);
+        let prefix = nice_prefix(want).expect("a nice(1) on this system");
+        assert_eq!(prefix[1], "-n");
+        assert_eq!(prefix[2], (want - ours).to_string());
+        for _ in 0..20 {
+            let out = std::process::Command::new(&prefix[0])
+                .args(&prefix[1..])
+                .args(["/bin/sh", "-c", "exec /bin/sh -c 'ps -o nice= -p $$'"])
+                .output()
+                .expect("run the agent under nice(1)");
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                want.to_string()
+            );
+        }
     }
 
     // Runtime proof the Windows FFI actually works on this box (not just compiles):
