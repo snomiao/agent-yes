@@ -1,0 +1,34 @@
+# TEMPORARY diagnostic for win32-arm64 PTY spawns; removed before review.
+name: tmp-diag-arm64
+on:
+  push:
+    branches: [fix/win-arm64-pty]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: probe ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: probe
+        shell: bash
+        run: |
+          set -x
+          W="$RUNNER_TEMP/probe"; mkdir -p "$W/bin"
+          printf 'process.stdout.write("? for shortcuts\\n"); setTimeout(()=>process.exit(0),500);\n' > "$W/standin.mjs"
+          bun build --compile "$W/standin.mjs" --outfile "$(cygpath -w "$W/bin/claude.exe")"
+          for v in 0.4.11 0.6.2; do
+            mkdir -p "$W/p$v" && cp tmp-diag/probe.ts "$W/p$v/" && cd "$W/p$v"
+            echo '{"name":"p","private":true}' > package.json
+            bun add "bun-pty@$v" >/dev/null 2>&1
+            bun probe.ts "$(cygpath -w "$W/bin/claude.exe")" 2>&1 || true
+            cd - >/dev/null
+          done
