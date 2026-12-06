@@ -91,6 +91,7 @@ describe("release.yml on a push and on a dispatch", () => {
 type Step = {
   id?: string;
   name?: string;
+  if?: string;
   run?: string;
   shell?: string;
   env?: Record<string, unknown>;
@@ -457,6 +458,25 @@ describe("the stable release", () => {
       "steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-')",
     );
     for (const step of steps) expect(String(step.run ?? "")).not.toContain("--dry-run");
+    // A release the guard stopped is said in the run's summary, not silently.
+    const superseded = stepWith(steps, "GITHUB_STEP_SUMMARY");
+    expect(superseded.if).toBe("steps.publish.outputs.superseded == 'true'");
+    expect(steps.indexOf(superseded)).toBeGreaterThan(steps.indexOf(publish));
+  });
+
+  it("runs every job after publish also when the job release was skipped", async () => {
+    // On the dispatch publish_tag the job release is skipped; a job that
+    // follows publish with the implicit success() would be skipped with it.
+    const { jobs } = await workflow();
+    const after = Object.entries(jobs as Record<string, Job & { needs?: unknown }>).filter(
+      ([, job]) => ([] as unknown[]).concat(job.needs ?? []).includes("publish"),
+    );
+    expect(after.map(([name]) => name)).toEqual(["verify"]);
+    for (const [name, job] of after) {
+      expect(String(job.if), name).toMatch(
+        /^\$\{\{ !cancelled\(\) && needs\.publish\.result == 'success'/,
+      );
+    }
   });
 
   it("builds the tag itself, at the tag and with npm, when no packed run is left", async () => {
@@ -475,7 +495,11 @@ describe("the stable release", () => {
     const { jobs } = await workflow();
     const verify = jobs.verify;
     expect(verify.needs).toBe("publish");
-    expect(verify.if).toBe("needs.publish.outputs.published == 'true'");
+    // On the dispatch publish_tag the job release is skipped: without
+    // !cancelled() the implicit success() would skip verify with it.
+    expect(verify.if).toBe(
+      "${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.published == 'true' }}",
+    );
     expect(verify.permissions).toEqual({ contents: "read", actions: "read" });
     // The same job but for the job it follows: steps, runners and smoke lines.
     const beta = JSON.stringify({ ...jobs["verify-beta"], name: 0, needs: 0, if: 0 });
@@ -529,7 +553,7 @@ async function publishStep(
   const gh = `printf '%s\\n' "gh $*" >> ${quote(log)}
 q=""; prev=""; for a in "$@"; do case "$prev" in -q|--jq) q=$a ;; esac; prev=$a; done
 case "$1 $2" in
-  "run list") case "$*" in *--event*) f=${quote(path.join(dir, "new.json"))} ;; *) f=${quote(path.join(dir, "runs.json"))} ;; esac
+  "run list") case "$*" in *createdAt*) f=${quote(path.join(dir, "new.json"))} ;; *) f=${quote(path.join(dir, "runs.json"))} ;; esac
     jq -r "$q" "$f" ;;
   "api repos/snomiao/agent-yes/commits/"*) echo ${quote(TAG_SHA)} ;;
   "api repos/snomiao/agent-yes/actions/runs/"*)
@@ -644,6 +668,11 @@ describe.skipIf(process.platform === "win32" || !hasJq)(
       expect(result.status, result.stderr).toBe(0);
       expect(outputs).toEqual({ sha: TAG_SHA, run_id: "50" });
       expect(calls.some((call) => call.startsWith("gh workflow run"))).toBe(false);
+      // Dispatched runs only: pull-request runs would push the release's out
+      // of the hundred listed.
+      const list = calls.filter((call) => call.startsWith("gh run list"));
+      expect(list).toHaveLength(1);
+      expect(list[0]).toContain("--event workflow_dispatch --limit=100");
     });
 
     it("on a dispatch builds the tag when no packed run is left, and says it must be waited for", async () => {
