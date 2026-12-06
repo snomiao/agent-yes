@@ -87,7 +87,7 @@ BASE_PATH=$PATH
 
 FAILS=0
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
-report() { # PASS|FAIL|SKIP Hn text
+report() { # PASS|FAIL|SKIP|NOTE Hn text
   local verdict=$1 check=$2
   shift 2
   local text="$verdict $check $MANAGER $OS${*:+: $*}"
@@ -161,7 +161,7 @@ ay_run() {
   local first=${1%% *} found
   found=$(command -v "$first" 2>/dev/null)
   case $found in
-    "$W"/*) ;;
+    "$W"/* | "$WORK"/bin/*) ;;
     *)
       echo "--- [$name] refused: '$first' is not a command of this check's install (${found:-not found})"
       printf 'refused: %s not installed here\n' "$first" >"$W/$name.out"
@@ -317,6 +317,28 @@ else
 fi
 unset AGENT_YES_NO_UPDATE
 endsection
+
+# ---------------------------------------------------------------- no build
+# Where the platform has no build, why an agent start fails, if it does.
+if [ $HAS_BUILD = 0 ] && [ $WIN = 1 ]; then
+  section "no build for $KEY: what an agent start meets"
+  D=$(newdir diag)
+  ay_run diag-standin "$D" 60 -- claude --version
+  DIRECT=no
+  [ "$(starts "$D")" -ge 1 ] && DIRECT=yes
+  DLL=$(node "$TOOLS" find-exe "$ROOT\\.." rust_pty.dll | head -n 1)
+  DLLARCH=$( [ -n "$DLL" ] && node "$TOOLS" pe-arch "$DLL" || echo "not found")
+  SARCH=$(node "$TOOLS" pe-arch "$(wp "$WORK/bin/claude.exe")")
+  BUNARCH=$(bun -p process.arch 2>/dev/null)
+  LATEST=$(npm view agent-yes@latest version)
+  fresh diag-latest
+  install "agent-yes@$LATEST" >/dev/null
+  D=$(newdir diag)
+  AGENT_YES_NO_UPDATE=1 ay_run diag-latest "$D" 120 -- ay claude
+  BASE="exit $RC, $(starts "$D") agent start(s)$(grep -q 'PTY spawn failed' "$W/diag-latest.out" && echo ", 'PTY spawn failed'")"
+  report NOTE "no build" "$KEY: the stand-in claude.exe ($SARCH) starts when run directly: $DIRECT; bun is $BUNARCH; bun-pty's rust_pty.dll is $DLLARCH; ay claude of today's agent-yes@$LATEST here: $BASE"
+  endsection
+fi
 
 # ---------------------------------------------------------------- H5
 # h5 <name> [clear-bun-cache]
@@ -513,6 +535,8 @@ h7() {
 }
 if [ $MANAGER = pnpm ]; then
   report SKIP H7 "the check is written for bun (--omit optional) and npm (delete the platform package)"
+elif [ $HAS_BUILD = 0 ]; then
+  report SKIP H7 "no build for $KEY: every install here is one without a platform package (H1 to H5 are that case)"
 else
   h7
 fi
@@ -641,8 +665,65 @@ h9() {
   unset AGENT_YES_NO_UPDATE
   endsection
 }
+# h9c <name> <version> <port>: `ay serve` in a cmd.exe window of its own,
+# then Ctrl+C there (ctrlc.ps1). Sets C_UP, C_STOPPED, C_PROMPT, C_LAST,
+# C_ERRORS and C_SCREEN.
+h9c() {
+  local name=$1 version=$2 port=$3 i
+  C_UP=no C_STOPPED=no C_PROMPT=no C_LAST="" C_ERRORS="" C_SCREEN=""
+  section "H9 (Ctrl+C): agent-yes@$version"
+  fresh "$name"
+  export AGENT_YES_NO_UPDATE=1
+  install "agent-yes@$version" || { C_LAST="the install failed"; endsection; return; }
+  local D
+  D=$(newdir c)
+  ay_run h9c-v0 "$D" 120 -- ay --version
+  powershell -NoProfile -ExecutionPolicy Bypass -File "$(wp "$HERE/ctrlc.ps1")" -Mode start -Line "ay serve --port $port" -Dir "$(wp "$D")" -PidFile "$(wp "$W/c.pid")"
+  local cmdpid
+  cmdpid=$(tr -dc '0-9' <"$W/c.pid")
+  echo "cmd.exe window: pid $cmdpid"
+  for i in $(seq 1 90); do
+    if curl -s --max-time 2 "http://127.0.0.1:$port/" >/dev/null; then C_UP=yes; break; fi
+    sleep 1
+  done
+  if [ $C_UP = yes ]; then
+    powershell -NoProfile -ExecutionPolicy Bypass -File "$(wp "$HERE/ctrlc.ps1")" -Mode send -TargetPid "$cmdpid" -Out "$(wp "$W/c.screen")"
+    C_STOPPED=yes
+    for i in 1 2 3; do
+      curl -s --max-time 2 "http://127.0.0.1:$port/" >/dev/null && C_STOPPED=no
+      sleep 1
+    done
+    C_SCREEN=$(tr -d '\r' <"$W/c.screen" | sed '1s/^\xEF\xBB\xBF//' | sed -E 's/[A-Za-z0-9_+\/=-]{24,}/<masked>/g')
+    echo "--- the window after Ctrl+C:"
+    printf '%s\n' "$C_SCREEN"
+    printf '%s' "$C_SCREEN" | grep -q 'Terminate batch job' && C_PROMPT=yes
+    C_LAST=$(printf '%s\n' "$C_SCREEN" | grep -v '^$' | tail -n 1)
+    C_ERRORS=$(printf '%s\n' "$C_SCREEN" | grep -iE 'not recognized|cannot find|syntax of the command|unexpected' | head -n 3 | tr '\n' '|')
+  fi
+  taskkill /PID "$cmdpid" /T /F >/dev/null 2>&1
+  unset AGENT_YES_NO_UPDATE
+  endsection
+}
 if [ $WIN = 1 ] && [ $MANAGER = npm ]; then
-  report SKIP "H9 (Ctrl+C)" "Ctrl+C in cmd.exe is not scriptable on a hosted runner: no interactive console to deliver CTRL_C_EVENT to and read 'Terminate batch job (Y/N)?' from"
+  LATEST=$(npm view agent-yes@latest version)
+  h9c h9c-base "$LATEST" 18761
+  B_UP=$C_UP B_STOPPED=$C_STOPPED B_PROMPT=$C_PROMPT B_LAST=$C_LAST
+  h9c h9c-beta "$N" 18762
+  if [ $C_UP != yes ]; then
+    report FAIL "H9 (Ctrl+C)" "ay serve of $N did not answer on its port within 90 s ($C_LAST)"
+  elif [ $C_STOPPED != yes ]; then
+    report SKIP "H9 (Ctrl+C)" "Ctrl+C did not stop ay serve of $N (the event did not reach it), so nothing can be read from the window; window: $(printf '%s' "$C_SCREEN" | tail -n 3 | tr '\n' '|')"
+  elif [ "$B_UP$B_STOPPED$B_PROMPT" = yesyesyes ]; then
+    report SKIP "H9 (Ctrl+C)" "today's npm shim (agent-yes@$LATEST) also shows 'Terminate batch job (Y/N)?' in this window, so the method cannot tell; $N: prompt $C_PROMPT"
+  elif [ $C_PROMPT = yes ]; then
+    report FAIL "H9 (Ctrl+C)" "after Ctrl+C in ay serve of $N cmd.exe asks 'Terminate batch job (Y/N)?' (today's agent-yes@$LATEST: $( [ "$B_UP$B_STOPPED" = yesyes ] && echo "no such question" || echo "not measured: up $B_UP, stopped $B_STOPPED")); window ends: $(printf '%s' "$C_SCREEN" | grep -v '^$' | tail -n 3 | tr '\n' '|')"
+  elif [ -n "$C_ERRORS" ]; then
+    report FAIL "H9 (Ctrl+C)" "an error line after Ctrl+C: $C_ERRORS"
+  elif ! printf '%s' "$C_LAST" | grep -qE '^[A-Za-z]:\\.*>$'; then
+    report FAIL "H9 (Ctrl+C)" "the window did not return to the prompt; its last line: $C_LAST"
+  else
+    report PASS "H9 (Ctrl+C)" "Ctrl+C stopped ay serve of $N; no 'Terminate batch job (Y/N)?', no error line, back at the prompt ($C_LAST); today's agent-yes@$LATEST in the same window: prompt $B_PROMPT, stopped $B_STOPPED"
+  fi
   h9 h9a "$N1" 18751
   h9 h9b "$(npm view agent-yes@latest version)" 18752
 fi
