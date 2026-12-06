@@ -323,12 +323,70 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   # Started only by a dispatch with rehearse=true, from any branch:
-  # `gh workflow run release.yml --ref <branch> -f rehearse=true`. It holds no
-  # id-token, so it cannot publish to npm.
+  # `gh workflow run release.yml --ref <branch> -f rehearse=true`. It runs the
+  # publish path of the packed native release without publishing: it builds,
+  # packs, installs and proves the npm packages of the branch (rust-build.yml
+  # with `npm`, stamped <version>-rehearse.<run number>, no GitHub release),
+  # then hands that run to the script that publishes, with --dry-run. It holds
+  # no id-token, so it cannot publish to npm; no tag and no release are made.
   rehearse:
     if: github.event_name == 'workflow_dispatch' && inputs.rehearse
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: { contents: read }
+    # The build (45 min at most per target) and the npm job's proof (45 min)
+    # and install test run one after the other.
+    timeout-minutes: 150
+    permissions:
+      actions: write # to dispatch rust-build.yml and read its artifact
+      contents: read
     steps:
-      - run: echo "nothing to rehearse yet"
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+
+      - name: Rehearsal version
+        id: version
+        run: |
+          VERSION="$(node -p "require('./package.json').version")-rehearse.${GITHUB_RUN_NUMBER}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Rehearsing agent-yes@${VERSION} from ${GITHUB_REF_NAME} at ${GITHUB_SHA}"
+
+      - name: Build, pack and prove the npm packages
+        id: rust
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          BEFORE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run rust-build.yml --ref "$GITHUB_REF_NAME" \
+            --field version="$VERSION" --field upload_release=false --field npm=true
+          WANT="Build Rust Binaries $VERSION"
+          for attempt in $(seq 1 24); do
+            sleep 5
+            RUN_ID=$(gh run list --workflow=rust-build.yml --event workflow_dispatch --limit=10 \
+              --json databaseId,createdAt,displayTitle \
+              -q ".[] | select(.createdAt >= \"$BEFORE\" and .displayTitle == \"$WANT\") | .databaseId" | head -1)
+            if [ -n "$RUN_ID" ]; then
+              echo "Found run ${RUN_ID}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}"
+              echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Waiting for $WANT to appear... ($((attempt * 5))s elapsed)"
+          done
+          echo "Native binary workflow did not start within two minutes." >&2
+          exit 1
+
+      - name: Wait for the npm packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/wait-native-run.sh "${{ steps.rust.outputs.run_id }}"
+
+      - name: Publish the packed release (dry run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.rust.outputs.run_id }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bash .github/scripts/publish-packed.sh --run "$RUN_ID" --version "$VERSION" --sha "$GITHUB_SHA" --dry-run

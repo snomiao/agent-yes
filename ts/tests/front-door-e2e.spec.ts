@@ -4,14 +4,20 @@
  * release build of the runner exists (the Linux legs of the matrix build one),
  * and on Linux the entry check, which runs sampled decisions of
  * tests/fixtures/front-door/decisions.jsonl through the built entry under bun.
- * Pull request B adds the native leg (`--native <binary>`).
+ * And, with the same release build as the native command `ay`, the native leg
+ * against the JavaScript leg and the hand-back matrix (`--native <binary>`).
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { type Report, failuresOf } from "../../tests/front-door/e2e.ts";
+import {
+  type NativeReport,
+  type Report,
+  failuresOf,
+  nativeFailuresOf,
+} from "../../tests/front-door/e2e.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const RUNNER = path.join(REPO, "rs", "target", "release", "agent-yes");
@@ -30,6 +36,58 @@ describe.skipIf(!runs)("front door: end to end, JavaScript against JavaScript", 
     expect(r.error).toBeUndefined();
     expect(r.status).toBe(0);
   }, 600_000);
+});
+
+describe.skipIf(!runs || !hasRunner)("front door: end to end, the native command", () => {
+  it("passes: the native leg against the JavaScript leg, and the hand-back matrix", () => {
+    const r = spawnSync("bun", [SCRIPT, "--native", RUNNER], {
+      cwd: REPO,
+      encoding: "utf8",
+      timeout: 290_000,
+    });
+    if (r.status !== 0) console.error(r.stderr?.slice(-8000));
+    expect(r.error).toBeUndefined();
+    expect(r.status).toBe(0);
+  }, 300_000);
+});
+
+describe("front door: what fails the native comparison", () => {
+  const clean = (): NativeReport => ({
+    platform: "linux-x64",
+    bun: "1.4.0",
+    version: "1.0.0",
+    differences: [{ run: "ay claude", differences: [] }],
+    native: [{ run: "ay claude", problems: [] }],
+    control: { differences: [{ item: "5 process tree", detail: "bun stays above the agent" }] },
+    dotEnv: { reason: "env-files", probesHoldIt: [true, true] },
+    nodeEnv: { production: [], test: [] },
+    dyld: null,
+    rawVariable: { reason: "env-not-utf8", jsValue: "\ufffd\ufffd" },
+    version_: {
+      js: ["agent-yes v1.0.0 (bun) ts; agents run in rust (release)", "agent-yes v1.0.0 (bun) ts"],
+      native: ["agent-yes v1.0.0 (bun) rust (release)", "agent-yes v1.0.0 (bun) rust (release)"],
+    },
+    matrix: [{ row: "all clear", problem: null }],
+    relink: null,
+  });
+
+  it("passes a clean report", () => {
+    expect(nativeFailuresOf(clean())).toEqual([]);
+  });
+
+  it("fails on a native start that handed back, a label that differs, a matrix row", () => {
+    const r = clean();
+    r.native[0]!.problems.push("handed back (bun-env) where it should have started natively");
+    r.version_.native[0] = "agent-yes v1.0.0 (npm) rust (release)";
+    r.matrix[0]!.problem = "handed back";
+    r.dotEnv.reason = null;
+    expect(nativeFailuresOf(r)).toEqual([
+      "ay claude: item 6: handed back (bun-env) where it should have started natively",
+      "item 7: the native leg in a .env directory said null, not env-files",
+      'item 8: "agent-yes v1.0.0 (bun) ts; agents run in rust (release)" != "agent-yes v1.0.0 (npm) rust (release)"',
+      "matrix: all clear: handed back",
+    ]);
+  });
 });
 
 describe("front door: what fails the end-to-end comparison", () => {

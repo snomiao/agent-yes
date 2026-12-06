@@ -10,10 +10,17 @@ mod context;
 #[cfg(unix)]
 mod cursor_query;
 mod fifo;
+mod front_door;
+mod front_door_os;
 mod identity;
 mod idle_waiter;
 mod init_msg;
 mod installer;
+// rustify's hand-back helper v7, unchanged but for ROOT_ENV: the packer and the
+// install smoke test look for its texts in the binary. Its lines are longer
+// than rustfmt's.
+#[rustfmt::skip]
+mod js_fallback;
 mod live_output;
 mod log_files;
 mod logger;
@@ -163,29 +170,76 @@ fn warn_cwd_passthrough() {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    // Delegate management subcommands (ls/send/restart/stop/serve/…) to the JS
-    // launcher. This binary is only the agent runner; without this, a leading
-    // subcommand word would be parsed by clap as prompt text and spawn an agent.
-    // Must run before parse_args(). See cli::maybe_delegate_subcommand.
-    if let Some(code) = cli::maybe_delegate_subcommand() {
-        std::process::exit(code);
+/// Who this binary is decides everything else (docs/front-door.md, section
+/// 2): the npm command `ay` (the front door answers, starts the agent, or
+/// hands back to the package's JavaScript), a command file whose package is
+/// gone (one line, exit 127), or the plain runner (everything below, as
+/// before). Decided before the tokio runtime exists, while the process has
+/// one thread.
+fn main() -> Result<()> {
+    use front_door_os::{Checked, Role};
+    match front_door_os::role() {
+        Role::Standalone => runner_main(None),
+        Role::Orphan(orphan) => front_door_os::orphan_exit(&orphan),
+        Role::Command(command) => {
+            // A panic in the front door is a decline: the JavaScript answers.
+            let checked = js_fallback::attempt(|| {
+                Ok::<_, js_fallback::HandBack>(front_door_os::decide_and_check(&command))
+            })
+            .unwrap_or(Checked::HandBack(front_door::Reason::FrontDoorPanic));
+            match checked {
+                Checked::Answer(text) => front_door_os::answer(&command, &text),
+                Checked::Native { args, banner } => {
+                    front_door_os::start_native(&command, &banner);
+                    runner_main(Some(args))
+                }
+                Checked::HandBack(reason) => front_door_os::hand_back(&command, reason),
+            }
+        }
     }
+}
 
-    // `--cwd` reads like an agent-yes flag but isn't one — it is forwarded to the
-    // target CLI, so the agent runs wherever `ay` was invoked. Point at `cd` before
-    // that surprises anyone. Runs AFTER the subcommand delegation above, so the
-    // `--cwd` FILTER on `ay ls/status/spawn/schedule` never reaches this.
-    warn_cwd_passthrough();
+/// The agent runner. `native` is None in the Standalone role (the arguments
+/// are the process's own), and the arguments the front door parsed for a
+/// native start of the command `ay`.
+#[tokio::main]
+async fn runner_main(native: Option<cli::Args>) -> Result<()> {
+    let is_native = native.is_some();
+    let args = match native {
+        // The front door has decided: nothing here reads the process's own
+        // arguments, which are the user's and not the runner's vector.
+        Some(parsed) => cli::resolve_args(parsed, "")?,
+        None => {
+            // Delegate management subcommands (ls/send/restart/stop/serve/…) to the JS
+            // launcher. This binary is only the agent runner; without this, a leading
+            // subcommand word would be parsed by clap as prompt text and spawn an agent.
+            // Must run before parse_args(). See cli::maybe_delegate_subcommand.
+            if let Some(code) = cli::maybe_delegate_subcommand() {
+                std::process::exit(code);
+            }
 
-    // Parse CLI arguments
-    let args = cli::parse_args()?;
+            // `--cwd` reads like an agent-yes flag but isn't one — it is forwarded to the
+            // target CLI, so the agent runs wherever `ay` was invoked. Point at `cd` before
+            // that surprises anyone. Runs AFTER the subcommand delegation above, so the
+            // `--cwd` FILTER on `ay ls/status/spawn/schedule` never reaches this.
+            warn_cwd_passthrough();
+
+            // Parse CLI arguments
+            cli::parse_args()?
+        }
+    };
 
     // Initialize logging
     logger::init(args.verbose);
 
-    let install_method = detect_install_method();
+    // A native start is the command of an installed npm package: the label is
+    // what the runner of a handed-back start prints on the same machine
+    // (docs/front-door.md, 1.3 item 2), whatever the executable's own path says.
+    let install_method = if is_native {
+        "npm/bun"
+    } else {
+        detect_install_method()
+    };
     info!(
         "agent-yes v{} ({}) rust ({})",
         env!("CARGO_PKG_VERSION"),
