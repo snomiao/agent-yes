@@ -174,12 +174,10 @@ export type AgentYesConfig = {
   clis: { [key: string]: AgentCliConfig };
 };
 
-// load user config from agent-yes.config.ts if exists
-export const config = await import("../agent-yes.config.ts").then((mod) => mod.default || mod);
-export const CLIS_CONFIG = config.clis as Record<
-  keyof Awaited<typeof config>["clis"],
-  AgentCliConfig
->;
+// load user config from agent-yes.config.ts if exists (in ./clisConfig.ts,
+// which does not load the PTY module; see there)
+import { config, CLIS_CONFIG } from "./clisConfig.ts";
+export { config, CLIS_CONFIG };
 
 /**
  * Main function to run agent-cli with automatic yes/no responses
