@@ -62,6 +62,7 @@ pub const KNOWN_FLAG_NAMES: &[&str] = &[
     "y",
     "version",
     "v",
+    "worktree",
     "stream",
     "detach",
     "logfile",
