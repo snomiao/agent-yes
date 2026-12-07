@@ -1314,3 +1314,24 @@ one has overtaken needs nothing: the guard stops it.
 The updater runs in the JavaScript. An install whose `ay` cannot hand back
 never reaches it through `ay`; `agent-yes <cli>`, `cy` and the `<cli>-yes`
 commands do. The README says what such a user does.
+
+## Rolled back: `ay` is the JavaScript command again
+
+The pull request `fix(npm): ay is the JavaScript command again` undid the
+native `ay` and nothing else. `rustify.bins` is `{}` and
+`agent-yes-native` is back in `rustify.extra`, so the packed package's `ay` is
+`dist/agent-yes.js` and the runner comes from the platform package. The smoke
+lines of `rust-build.yml`'s job `npm` carry no `[native…]` or `[handback…]`
+marker (a marked line fails for a command that is not mapped), its `smoke` is
+`agent-yes --version`, and the proof runs `tests/front-door/e2e.ts` with
+`--native none`. `release.yml` changes in the step "Install from the registry
+and run" of both jobs `verify-beta` and `verify` (the stable one), which
+`ts/releaseDispatch.spec.ts` holds equal to each other and to `rust-build.yml`:
+its `EXTRA` lines lose the same markers, `ay --version` expects the
+JavaScript's version line (`ts; agents run in rust (release)`), and the
+`--run` of its `set --` line is `agent-yes --version` instead of
+`ay --version`. Nothing else of `release.yml` changes: `verify` still runs
+whenever `publish` published, and the job `retire` is untouched. What this document says about the decision, the hand-back
+and the native version line describes the Rust and the JavaScript that stay
+in the tree, not what an installed `ay` does. The release pipeline above, and
+`HOLD_PROD`, are unchanged.

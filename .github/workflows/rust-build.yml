@@ -498,16 +498,18 @@ jobs:
 
   # npm platform packages (nothing is published here). rustify's pipeline
   # packs the binaries staged above as agent-yes@<version>-<platform>
-  # packages, which the JavaScript package pulls in as optional dependencies,
-  # with `ay` mapped to the native binary through rustify's launcher (package.json
-  # `rustify.bins`; the repository's own package.json keeps `ay` the JavaScript,
-  # so a plain `npm publish` is unchanged). It then installs that release from
-  # a throwaway local registry on every platform, with bun, npm and pnpm, and
-  # runs the lines below. Runs on pull requests that touch the native paths,
-  # and on a dispatch with `npm` (rehearsals, and later the release).
+  # packages, which the JavaScript package pulls in as optional dependencies.
+  # No command is mapped to a native binary (package.json `rustify.bins` is
+  # empty): `ay` is the JavaScript command, `dist/agent-yes.js`, and the runner
+  # agent-yes-native comes from the platform package. It then installs that
+  # release from a throwaway local registry on every platform, with bun, npm
+  # and pnpm, and runs the lines below. Runs on pull requests that touch the
+  # native paths, and on a dispatch with `npm` (rehearsals, and the release).
   #
-  # The lines: `[native…]` must be answered by the binary itself and
-  # `[handback…]` handed to the JavaScript (docs/front-door.md). `ay serve
+  # The lines carry no `[native…]` or `[handback…]` marker: a marked line fails
+  # for a command that is not mapped, and every line is the JavaScript's. `ay
+  # --version` is the JavaScript's version line, whose tail names the runner of
+  # the platform package (not a download). `ay serve
   # join-secret` runs ayrs and nothing else: because the version stamped above
   # has no GitHub release, it can only pass with the binary from the platform
   # package. The room in the link is synthetic, so the runner's own room is
@@ -527,39 +529,38 @@ jobs:
       version: ${{ needs.build.outputs.npm-version }}
       npm-tag: ${{ contains(inputs.tag, '-beta.') && 'beta' || inputs.version != '' && 'rehearse' || 'latest' }}
       js-build: bun install --frozen-lockfile && bun run build
-      smoke: ay --version
+      smoke: agent-yes --version
       # The packed version <x>-ci.<n> is older than `latest`: without this the
-      # JavaScript would replace the install under test from the real registry,
-      # and no agent start would be native (rule S8).
-      # TERM: the runners have none, and rule SB2 hands an agent start back
-      # where the colour of the banner line was not measured.
+      # JavaScript would replace the install under test from the real registry.
+      # TERM: the runners have none; kept as the native package ran its lines.
       smoke-env: |
         AGENT_YES_NO_UPDATE=1
         TERM=xterm-256color
       smoke-extra: |
-        [native:linux,darwin,win32-x64] ay --version => rust (release) !> ts; agents run in
-        [native:linux,darwin,win32-x64] ay -v => agent-yes v
+        ay --version => ts; agents run in rust (release) !> downloaded on first run
+        ay -v => agent-yes v
         agent-yes --version => ts; agents run in rust (release) !> downloaded on first run
-        [handback:linux,darwin,win32-x64] ay --help => ay setup
-        [handback:linux,darwin,win32-x64] ay => ay - agent-yes CLI
-        [handback:linux,darwin,win32-x64] ay help => ay - agent-yes CLI
-        [handback:linux,darwin,win32-x64] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
-        [handback:linux,darwin,win32-x64] [127] ay --verbose qwen => [rust] Using binary
-        [handback:linux,darwin,win32-x64] ay claude -h => Usage:
-        [handback:linux,darwin,win32-x64] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
-        [native:linux,darwin] [handback:win32-x64] [127] ay qwen => rust (release)
-        [native:linux,darwin] [handback:win32-x64] ay --timeout 20s bash -- exit => rust (release)
-      # The front door's proof, on the four systems on which the binary starts
-      # an agent itself, with the binaries that are packed: the native leg
-      # against the JavaScript leg, the hand-back matrix and the relink leg of
-      # tests/front-door/e2e.ts. On darwin-arm64 the Rust tests of the front
-      # door as well (no other job builds this crate on macOS), and the one
-      # that the agent starts at its absolute nice (pty_spawner.rs
-      # nice_prefix: the macOS exec race it exists for), on pull requests
-      # only: a run that a release waits for must not hinge on a cold compile.
-      # On all four, on pull requests, the same for the TypeScript runner
-      # (ts/agentNice.bun.spec.ts: niceCommand, and spawnAgent under bun-pty);
-      # no other job runs it on macOS.
+        ay --help => ay setup
+        ay => ay - agent-yes CLI
+        ay help => ay - agent-yes CLI
+        [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
+        [127] ay --verbose qwen => [rust] Using binary
+        ay claude -h => Usage:
+        ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+        [127] ay qwen => rust (release)
+        ay --timeout 20s bash -- exit => rust (release)
+      # The front door's proof, on the four systems on which the binary would
+      # start an agent itself, with the binaries that are packed. `ay` is the
+      # JavaScript, so there is no native leg: tests/front-door/e2e.ts runs the
+      # JavaScript leg against itself with the packed runner (`--native none`),
+      # with its control, and its entry check on Linux. On darwin-arm64 the
+      # Rust tests of the front door as well (no other job builds this crate
+      # on macOS), and the one that the agent starts at its absolute nice
+      # (pty_spawner.rs nice_prefix: the macOS exec race it exists for), on
+      # pull requests only: a run that a release waits for must not hinge on a
+      # cold compile. On all four, on pull requests, the same for the
+      # TypeScript runner (ts/agentNice.bun.spec.ts: niceCommand, and
+      # spawnAgent under bun-pty); no other job runs it on macOS.
       parity-platforms: '["linux-x64","linux-arm64","darwin-arm64","darwin-x64"]'
       parity-timeout-minutes: 45
       parity: >-
@@ -569,8 +570,7 @@ jobs:
         && if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$RUSTIFY_PLATFORM" = darwin-arm64 ]; then
         (cd rs && cargo test --bin agent-yes front_door && (cargo test --bin agent-yes -- --exact pty_spawner::tests::nice_prefix_starts_the_agent_at_its_nice 2>&1 | tee /dev/stderr | grep -F 'test result: ok. 1 passed' >/dev/null)
         && cargo test --test front_door_orphan); fi
-        && bun tests/front-door/e2e.ts --native "$RUSTIFY_BIN_DIR/agent-yes-native"
-        --launcher "$(dirname "$RUSTIFY_PARITY")/../npm/launcher.cjs"
+        && bun tests/front-door/e2e.ts --native none --runner "$RUSTIFY_BIN_DIR/agent-yes-native"
 
   # The publish path of the packed release, without publishing: the script
   # the rehearsal, the native beta and the stable channel call

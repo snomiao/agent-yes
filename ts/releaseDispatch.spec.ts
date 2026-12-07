@@ -210,8 +210,8 @@ describe("the native beta, by dispatch", () => {
     const npm = YAML.parse(await readFile(".github/workflows/rust-build.yml", "utf8")).jobs.npm;
     const step = (verify.steps as Step[]).find((s) => String(s.run ?? "").includes("smoke.mjs"));
     expect(step).toBeDefined();
-    expect(npm.with.smoke).toBe("ay --version");
-    expect(step!.run).toContain('--run "ay --version"');
+    expect(npm.with.smoke).toBe("agent-yes --version");
+    expect(step!.run).toContain('--run "agent-yes --version"');
     expect(lines(step!.env?.EXTRA)).toEqual(lines(npm.with["smoke-extra"]));
     expect(lines(step!.env?.SMOKE_ENV)).toEqual(lines(npm.with["smoke-env"]));
     expect(lines(step!.env?.EXTRA).length).toBeGreaterThan(0);
@@ -331,7 +331,7 @@ describe.skipIf(process.platform === "win32").each(["verify-beta", "verify"])(
           "--dist",
           "npm-dist",
           "--run",
-          "ay --version",
+          "agent-yes --version",
           "--registry",
           registry,
           ...split(env.EXTRA).flatMap((line) => ["--also", line]),
