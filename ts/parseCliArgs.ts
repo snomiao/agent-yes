@@ -32,6 +32,10 @@ export function buildParser(argv: string[], supportedClis?: readonly string[]) {
     )
     // TODO: add a --docker option, will tell cli.ts to start docker process with tty and handles all stdio forwarding
 
+    .option("worktree", {
+      type: "string",
+      description: "Run in a named git worktree under .agent-yes/.worktrees",
+    })
     .option("stream", {
       type: "boolean",
       default: false,
@@ -401,6 +405,7 @@ export function parseCliArgs(
       if (parsedArgv._[0] && !cliName && separator !== -1) args.splice(separator, 1);
       return args;
     })(),
+    worktree: parsedArgv.worktree,
     explicitPrompt: parsedArgv.prompt,
     stream: parsedArgv.stream,
     cwd: process.cwd(),
