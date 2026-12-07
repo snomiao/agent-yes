@@ -1230,3 +1230,87 @@ own.
   the matrix), with the banner line on its stdout, and to hand back with
   `banner-stdout` elsewhere; each run logs which. The smoke lines of the two
   agent starts are `[native:linux,darwin] [handback:win32-x64]`.
+
+## The release (pull request C2)
+
+From C2 on, a stable release publishes the packed native package: the one
+the `rust-build.yml` run of the release's tag packed (job `npm`, artifact
+`npm-dist`), and not the repository's own `package.json`. `release.yml`:
+
+- job `release`: semantic-release tags the release; the job dispatches
+  `rust-build.yml` at the tag (`--ref <tag>`, `npm=true`), so that every job of
+  that run, the pack job included, checks out the tagged commit; it waits for
+  the run and gives the job `publish` the tag, its commit and the run. It
+  runs in the concurrency group `agent-yes-semantic-release-<ref>`, never
+  cancelled while active, and checks out the branch as it is when it starts:
+  a pending run that a third push cancels loses nothing, the one that stays
+  releases every commit since the last tag;
+- job `publish`: `publish-packed.sh --guard-latest` (the script the rehearsal
+  and the native beta run), which publishes the five platform builds, waits
+  until the registry serves them, and publishes the package users install,
+  unless `latest` is already newer (an older pipeline finishing last), and
+  waits until npm lists it. Then the Docker image. When the guard stops it, neither this nor the jobs
+  `retire` and `verify` run, and the run's summary says so (`superseded`).
+  The job is in no concurrency group: GitHub keeps one pending job per group,
+  and a third queued run would cancel a pending publish whose tag then never
+  reached npm. Two publishes at once are safe: a version already published is
+  done, and the job `settle-latest` keeps `latest` from staying back. A
+  prerelease of the `beta` branch is published without the guard and goes to
+  `beta`;
+- job `settle-latest`, after `publish` published a stable version: the guard
+  is a check before an act, so an older publish that passed it just before a
+  newer one went out can still take `latest` back. This job
+  (`.github/scripts/settle-latest.mjs`) reads every version npm lists and
+  moves `latest` up to the newest stable one, never down, with `NPM_TOKEN`
+  (trusted publishing does not move dist-tags). It runs in the group
+  `agent-yes-stable-latest`; the last one to run starts after every publish
+  has ended and is listed, so `latest` ends on the newest, and a pending one
+  that a newer run cancels loses nothing;
+- job `retire`, after `publish` published a stable version: the retirement of
+  `claude-yes` (`.github/scripts/retire-claude-yes.mjs`, `docs/cli-migration.md`),
+  with `continue-on-error`. It runs in the concurrency group
+  `agent-yes-stable-release`, never cancelled while active; a pending one that
+  a newer run cancels loses nothing, the newer one converges. Being its own
+  job, it can skip neither the Docker image nor `verify`;
+- job `verify`, whenever `publish` published (its output `published`, not
+  its overall result): the release installed from the real registry and run
+  on six runners, with the smoke lines of `rust-build.yml`'s job `npm`, as
+  `verify-beta` does for a native beta.
+
+**Finishing a tagged release whose pipeline failed** (a smoke runner, the
+proof on one platform, the registry's wait): open the run
+`Build Rust Binaries vX.Y.Z` and re-run its failed jobs (its artifacts live
+seven days); then
+`gh workflow run release.yml --ref main -f publish_tag=vX.Y.Z`. Without the
+first step the dispatch builds the tag again itself. A release that a newer
+one has overtaken needs nothing: the guard stops it.
+
+**Rollback**, when a native release X is bad:
+
+1. `gh variable set HOLD_PROD --body 1 --repo snomiao/agent-yes`: while the
+   decision is taken no push makes a stable release and the dispatch
+   `publish_tag` publishes nothing; both say so in a notice of their run (job
+   `held`).
+2. Wait for, or cancel, every `release.yml` run still in flight:
+   `gh run list --workflow release.yml --repo snomiao/agent-yes --status in_progress`
+   (and `--status queued`), then `gh run watch <id>` or
+   `gh run cancel <id> --repo snomiao/agent-yes`. `HOLD_PROD` holds only the
+   runs that start after it: a publish already running, or a `settle-latest`
+   already queued, would move `latest` back up to X after step 3.
+3. `npm dist-tag add agent-yes@<last good version> latest`. New installs, and
+   the updater's next check on machines that have not updated yet, get the
+   last good version. Installs already on X stay on it. The job
+   `settle-latest` would move `latest` up to X again, but it runs only after a
+   stable publish, which `HOLD_PROD` holds (step 2 saw to the runs already
+   past the hold), and the next release is newer than X.
+4. Fix forward, or merge the standing pull request that makes `ay` the
+   JavaScript command again. Either way `gh variable delete HOLD_PROD --repo snomiao/agent-yes`
+   first: clearing the variable starts no run, the merge's own push releases.
+5. `gh workflow run docker-release.yml -f version=<last good version> -f latest=true`.
+   `docker/Dockerfile.release` checks the native version line only where the
+   package has `rustify/`, so a plain version still builds.
+6. `npm deprecate agent-yes@<X> "ay does not start in this version; install agent-yes@latest"`.
+
+The updater runs in the JavaScript. An install whose `ay` cannot hand back
+never reaches it through `ay`; `agent-yes <cli>`, `cy` and the `<cli>-yes`
+commands do. The README says what such a user does.

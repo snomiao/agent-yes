@@ -1,7 +1,10 @@
+# syntax=docker/dockerfile:1
 # agent-yes, as released: one published npm version plus that version's Rust
 # binaries, ready to `ay serve --webrtc` with no first-start downloads.
 #
 #   docker build -f docker/Dockerfile.release --build-arg AY_VERSION=1.301.0 .
+#   # optional: a token for the GitHub API read of the release's digests
+#   GH_TOKEN=$(gh auth token) docker build --secret id=github_token,env=GH_TOKEN ...
 #   docker run --rm -it -v ay-home:/home/agent snomiao/agent-yes
 #
 # Unlike docker/Dockerfile (built from the checked-out source on every commit),
@@ -52,10 +55,27 @@ RUN bun add --global "agent-yes@$AY_VERSION"
 
 # The release's Rust binaries go into the package's own bin/, the first place
 # ay looks (getBinDir in ts/rustBinary.ts), so they always match the package.
-RUN case "$(uname -m)" in aarch64) arch=arm64 ;; x86_64) arch=x64 ;; esac \
+# The digests come from the GitHub API. Unauthenticated it allows 60 requests
+# an hour per address, which the shared runners of GitHub Actions exhaust (a
+# 403): docker-release.yml passes its GITHUB_TOKEN as the build secret
+# github_token, sent as a header from stdin and never stored in a layer or
+# shown in a command line. Without the secret (a build by hand) the read is
+# anonymous; either way it is retried.
+RUN --mount=type=secret,id=github_token,required=false,mode=0444 \
+    case "$(uname -m)" in aarch64) arch=arm64 ;; x86_64) arch=x64 ;; esac \
  && asset="agent-yes-linux-$arch-musl.tar.gz" \
- && digest=$(curl -fsSL "https://api.github.com/repos/snomiao/agent-yes/releases/tags/v$AY_VERSION" \
-      | jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .digest') \
+ && url="https://api.github.com/repos/snomiao/agent-yes/releases/tags/v$AY_VERSION" \
+ && release="" \
+ && for attempt in 1 2 3 4 5; do \
+      if [ -s /run/secrets/github_token ]; then \
+        release=$(printf 'Authorization: Bearer %s\n' "$(cat /run/secrets/github_token)" \
+          | curl -fsSL -H @- -H 'Accept: application/vnd.github+json' "$url") && break; \
+      else \
+        release=$(curl -fsSL -H 'Accept: application/vnd.github+json' "$url") && break; \
+      fi; \
+      release=""; echo "GitHub API read of v$AY_VERSION failed (attempt $attempt of 5)" >&2; sleep $((attempt * 15)); \
+    done \
+ && digest=$(printf '%s' "$release" | jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .digest') \
  && case "$digest" in sha256:*) ;; *) echo "no digest for $asset in v$AY_VERSION" >&2; exit 1 ;; esac \
  && curl -fsSL "https://github.com/snomiao/agent-yes/releases/download/v$AY_VERSION/$asset" -o /tmp/ay.tgz \
  && echo "${digest#sha256:}  /tmp/ay.tgz" | sha256sum -c - \
@@ -68,8 +88,14 @@ RUN nd="$BUN_INSTALL/install/global/node_modules/node-datachannel" \
  && cd "$nd" && bun "$(bun -e "console.log(require.resolve('prebuild-install/bin.js', { paths: ['$nd'] }))")" -r napi \
  && test -f "$nd/build/Release/node_datachannel.node"
 
+# The build argument BUN_VERSION is in the environment of every RUN, and the
+# native ay hands a command line back to the JavaScript when it is set (rule
+# B3, docs/front-door.md): without it here, the binary answers before anything
+# is pushed. A version without rustify/ (the plain package, which a rollback
+# rebuilds) keeps the plain check.
 RUN curl -fsSL https://claude.ai/install.sh | bash \
- && claude --version && ay --version
+ && claude --version \
+ && if [ -d "$BUN_INSTALL/install/global/node_modules/agent-yes/rustify" ]; then v=$(env -u BUN_VERSION ay --version) && echo "$v" | grep -F 'rust (release)'; else ay --version; fi
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["ay", "serve", "--webrtc"]

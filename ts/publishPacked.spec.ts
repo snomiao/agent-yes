@@ -215,6 +215,21 @@ describe.skipIf(process.platform === "win32")("publish-packed.sh", () => {
         args: ["publish", ...registry, "--provenance", "--await-platforms", "0"],
         plan: ["linux-x64", "win32-x64", "main"],
       },
+      // Until npm lists it: release.yml's settle-latest reads what npm lists.
+      {
+        tool: "await-registry.mjs",
+        args: [
+          "--dist",
+          "npm-dist",
+          "--registry",
+          "https://registry.npmjs.org",
+          "--only",
+          "main",
+          "--timeout",
+          "1800",
+        ],
+        plan: ["linux-x64", "win32-x64", "main"],
+      },
     ]);
     expect(outputs).toBe("published=true\n");
   });

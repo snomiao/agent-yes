@@ -30,17 +30,31 @@ jobs:
     # A push only: no dispatch runs semantic-release.
     if: github.event_name == 'push' && vars.HOLD_PROD != '1'
     runs-on: ubuntu-latest
-    # Retirement is a registry read/modify/write sequence. Keep every stable
-    # publisher in this group without cancelling an active run. Pending runs
-    # are not ordered; the helper also refuses a stale version.
+    # One semantic-release per branch at a time: two would analyse the same
+    # commits, and the second one's tag or version-bump push would collide.
+    # Never cancels an active run. GitHub keeps one pending job per group, so
+    # a third push cancels the pending one; that loses nothing, because the
+    # run that stays checks out the branch as it is when it starts (the
+    # checkout's ref below), not its own push's commit, and semantic-release
+    # releases every commit since the last tag. (Checking out the push's commit
+    # would not: by then the branch has the previous run's version bump, and
+    # semantic-release releases nothing from a branch behind its remote.)
+    # The publishing to npm is not in this group: the job publish.
     concurrency:
-      group: agent-yes-stable-release
+      group: agent-yes-semantic-release-${{ github.ref }}
       cancel-in-progress: false
-    # This job waits for rust-build.yml before it publishes to npm. That build
-    # usually takes ~10 min, but one target has taken 32, and a timeout here
-    # leaves a tagged GitHub release that never reaches npm or Docker. Keep
-    # the original budget plus the bounded registry retirement wait.
-    timeout-minutes: 105 # existing 75 minute budget plus replacement availability wait
+    # This job tags the release and waits for the rust-build.yml run of that
+    # tag, which builds (one target has taken 32 min), then packs, installs on
+    # six runners and proves on four (job npm). A timeout here leaves a tagged
+    # GitHub release that never reaches npm; the dispatch publish_tag finishes
+    # it (job publish).
+    timeout-minutes: 120
+    # What the job publish takes: the tag this run made (empty when it made
+    # none), its commit, and the rust-build.yml run that packed it.
+    outputs:
+      tag: ${{ steps.get_tag.outputs.tag }}
+      sha: ${{ steps.get_tag.outputs.sha }}
+      native_run: ${{ steps.trigger_rust.outputs.run_id }}
     permissions:
       contents: write # to be able to publish a GitHub release
       issues: write # to be able to comment on released issues
@@ -50,6 +64,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          # The branch as it is now, not the push's commit (the group above).
+          ref: ${{ github.ref }}
           fetch-depth: 0 # semantic-release needs full history to compute versions correctly
           # Don't bake the workflow's GITHUB_TOKEN into git's http.extraheader:
           # it overrides the RELEASE_TOKEN semantic-release embeds in the push
@@ -106,26 +122,32 @@ jobs:
       # ran for it, and npm publish pushed package.json's version as latest:
       # harmless while that version was already on npm, but it published
       # 1.302.0 over 1.302.1 after 1.302.0's own release had timed out.
+      # `sha` is the release commit that semantic-release made and tagged: the
+      # commit the native run below is made from, which publish-packed.sh
+      # compares with the run's.
       - name: Get new release tag
         id: get_tag
         run: |
           WANT="v$(node -p "require('./package.json').version")"
           if git tag --points-at HEAD | grep -qxF "$WANT"; then TAG="$WANT"; else TAG=""; fi
           echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
           echo "New release tag: ${TAG:-none (no release this run)}"
 
       # Explicitly dispatch rust-build.yml so we can track the exact run ID.
-      # (The release: published event on rust-build.yml is a backup; the dispatch here
-      #  is what release.yml actually waits for.)
+      # --ref <tag>, not main: every job of that run, the pack job of the
+      # reusable workflow included, checks out the tagged commit. npm=true:
+      # the run also packs, installs and proves the npm packages (artifact
+      # npm-dist), which the job publish publishes.
       - name: Trigger Rust build
         id: trigger_rust
         if: steps.get_tag.outputs.tag != ''
         run: |
           BEFORE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           echo "Dispatching rust-build.yml for tag ${{ steps.get_tag.outputs.tag }} (after $BEFORE)..."
-          gh workflow run rust-build.yml \
+          gh workflow run rust-build.yml --ref ${{ steps.get_tag.outputs.tag }} \
             --field tag=${{ steps.get_tag.outputs.tag }} \
-            --field upload_release=true
+            --field upload_release=true --field npm=true
           # Poll until we see the new run (created after dispatch)
           for i in $(seq 1 24); do
             sleep 5
@@ -154,38 +176,424 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Now publish to npm — binaries are guaranteed to be on the GitHub release.
-      - name: Publish agent-yes to npm
-        if: steps.get_tag.outputs.tag != ''
-        # A retry can encounter an existing version. Retirement independently
-        # proves exact replacement availability rather than trusting this result.
-        run: npm publish --access public || echo "Canonical publish failed; exact registry availability must be verified before legacy retirement"
+      # npm, the claude-yes retirement and the Docker image: the job publish.
+
+  # What HOLD_PROD=1 held: a run of the stable path that publishes nothing
+  # says so, in a notice of the run, rather than by a job that is only grey.
+  held:
+    if: >-
+      ${{ vars.HOLD_PROD == '1' && (
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_tag != '')) }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Say what is held
+        shell: bash
         env:
+          PUBLISH_TAG: ${{ inputs.publish_tag }}
+        run: |
+          if [ -n "$PUBLISH_TAG" ]; then
+            what="publish_tag ${PUBLISH_TAG} is not published"
+          else
+            what="the job release (semantic-release) does not run on this push, and nothing is published to latest"
+          fi
+          msg="HOLD_PROD=1: ${what}. To release again: gh variable delete HOLD_PROD; a tag made before the hold is finished with gh workflow run release.yml --ref main -f publish_tag=vX.Y.Z"
+          echo "::notice title=Stable release held::${msg}"
+          echo "### Stable release held" >> "$GITHUB_STEP_SUMMARY"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
+  # The stable release on npm: the packed native package that the
+  # rust-build.yml run of the tag packed, published by publish-packed.sh (the
+  # script the rehearsal and the native beta run), then the Docker image; the
+  # claude-yes retirement is the job retire. Started by a push whose job
+  # release made a tag, and by hand to finish a tagged release whose pipeline
+  # failed:
+  #   1. re-run the failed jobs of the run "Build Rust Binaries vX.Y.Z" (its
+  #      artifacts live seven days);
+  #   2. gh workflow run release.yml --ref main -f publish_tag=vX.Y.Z
+  # Without step 1 the dispatch starts a new build of the tag itself. A release
+  # that a newer one has overtaken needs nothing: the guard stops it.
+  #
+  # HOLD_PROD=1 holds this job on both paths, as it holds the job release: the
+  # dispatch publish_tag publishes nothing while it is set, and a tag the job
+  # release made before it was set waits for that dispatch. The job held says so.
+  publish:
+    needs: release
+    if: >-
+      ${{ !cancelled() && vars.HOLD_PROD != '1' && (
+      (github.event_name == 'push' && needs.release.result == 'success' && needs.release.outputs.tag != '') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_tag != '' && github.ref == 'refs/heads/main')) }}
+    runs-on: ubuntu-latest
+    # No concurrency group here. GitHub keeps one pending job per group: a
+    # third run queued behind an active one cancels the pending one, and that
+    # run's tag, already made by the job release, would never reach npm until
+    # someone dispatched publish_tag. Two publish jobs may instead run at the
+    # same time: the packer takes a version already published as done, and
+    # --guard-latest stops an older one that starts after a newer one went
+    # out. The guard is a check before an act, so an older one that passed it
+    # just before a newer one published can still take latest back: the job
+    # settle-latest, in a group, moves it up again. The claude-yes retirement
+    # has a group of its own (job retire).
+    # Up to 30 minutes until the registry serves the platform builds, up to
+    # 30 until it lists the package users install, and on a dispatch with no
+    # packed run left, the build of the tag.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: write # to read the rust-build.yml run, dispatch it, and dispatch docker-release.yml
+      id-token: write # npm trusted publishing and provenance
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      native_run: ${{ steps.run.outputs.run_id }}
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - name: The tag to publish
+        id: tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          PUBLISH_TAG: ${{ inputs.publish_tag }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            TAG=$RELEASE_TAG
+          else
+            TAG=$PUBLISH_TAG
+            if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "publish_tag must be a stable tag vX.Y.Z, not '$TAG'" >&2
+              exit 1
+            fi
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "Publishing ${TAG}"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun i
+
+      # The release's commit and the rust-build.yml run that packed it. After
+      # a push: what the job release made and waited for. On a dispatch: the
+      # newest successful run of the tag, made from its commit, whose npm-dist
+      # has not expired; when there is none, a new build of the tag.
+      - name: The packed run
+        id: run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          RELEASE_SHA: ${{ needs.release.outputs.sha }}
+          RELEASE_RUN: ${{ needs.release.outputs.native_run }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            echo "sha=${RELEASE_SHA}" >> "$GITHUB_OUTPUT"
+            echo "run_id=${RELEASE_RUN}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          WANT="Build Rust Binaries $TAG"
+          # Only dispatched runs: a release build is always one, and the
+          # pull-request runs would push it out of the hundred listed.
+          for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow=rust-build.yml --event workflow_dispatch --limit=100 \
+            --json databaseId,displayTitle,conclusion,headSha \
+            -q ".[] | select(.displayTitle == \"$WANT\" and .conclusion == \"success\" and .headSha == \"$SHA\") | .databaseId"); do
+            live=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?name=npm-dist" \
+              --jq '[.artifacts[] | select(.expired == false)] | length')
+            if [ "$live" -gt 0 ]; then
+              echo "Packed run ${id}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${id}"
+              echo "run_id=${id}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No packed run of $TAG is left: building it."
+          BEFORE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run rust-build.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" --field tag="$TAG" --field upload_release=true --field npm=true
+          for attempt in $(seq 1 24); do
+            sleep 5
+            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=rust-build.yml --event workflow_dispatch --limit=10 \
+              --json databaseId,createdAt,displayTitle \
+              -q ".[] | select(.createdAt >= \"$BEFORE\" and .displayTitle == \"$WANT\") | .databaseId" | head -1)
+            if [ -n "$RUN_ID" ]; then
+              echo "Found run ${RUN_ID}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}"
+              echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+              echo "dispatched=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Waiting for $WANT to appear... ($((attempt * 5))s elapsed)"
+          done
+          echo "Native binary workflow did not start within two minutes." >&2
+          exit 1
+
+      - name: Wait for the build of the tag
+        if: steps.run.outputs.dispatched == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/wait-native-run.sh "${{ steps.run.outputs.run_id }}"
+
+      # --guard-latest: an older pipeline finishing last must not take latest
+      # back. A prerelease of the beta branch (a tag with a -) goes to beta,
+      # never latest, and needs no guard. Without the old `|| echo`: it hid
+      # every failure, and the packer takes a version already published as
+      # done. The script writes published=true when the package users install
+      # went out, superseded=true when the guard stopped it.
+      - name: Publish agent-yes to npm
+        id: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RUN_ID: ${{ steps.run.outputs.run_id }}
+          SHA: ${{ steps.run.outputs.sha }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          if [[ $TAG == *-* ]]; then
+            bash .github/scripts/publish-packed.sh --run "$RUN_ID" --version "$VERSION" --sha "$SHA"
+          else
+            bash .github/scripts/publish-packed.sh --run "$RUN_ID" --version "$VERSION" --sha "$SHA" --guard-latest
+          fi
+
+      # The guard stopped it: nothing of this release goes out, the claude-yes
+      # retirement and the Docker image included. Said in the run's summary,
+      # not silently.
+      - name: Report a superseded release
+        if: steps.publish.outputs.superseded == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          msg="agent-yes@${VERSION} is older than latest: not published (superseded); the claude-yes retirement, the Docker image and the job verify are skipped."
+          echo "::notice::${msg}"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
 
       # The Docker image installs the version just published to npm, plus the
       # release's Rust binaries (docker-release.yml, docker/Dockerfile.release).
+      # The platform builds are served before the package goes out, so the
+      # image's wait for agent-yes@<version> is enough. !cancelled(): once
+      # published=true is written the version is on npm, and the image follows
+      # it even when the publish step then failed (its wait until npm lists the
+      # package, step 8 of publish-packed.sh, timed out).
       - name: Build the Docker release image
-        # Stable versions only: this job also releases the beta branch.
-        if: steps.get_tag.outputs.tag != '' && !contains(steps.get_tag.outputs.tag, '-')
-        run: |
-          tag="${{ steps.get_tag.outputs.tag }}"
-          gh workflow run docker-release.yml --ref "$GITHUB_REF_NAME" -f version="${tag#v}"
+        # Stable versions only: the job release also releases the beta branch.
+        if: ${{ !cancelled() && steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: gh workflow run docker-release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f version="$VERSION"
 
-      # One final compatibility release stops the old updater, then npm shows
-      # the migration notice. The helper publishes claude-yes only while no
-      # compatibility release (>= COMPAT_SINCE) exists, and deprecates only the
-      # versions not yet deprecated, so every later stable run converges or is a
-      # no-op. It runs after Docker and may fail without failing the release: a
-      # failure is a ::warning annotation, and the next stable release retries.
+  # latest on the newest stable version. publish-packed.sh's --guard-latest
+  # checks latest and then publishes with `--tag latest`; between the two, a
+  # newer pipeline can publish, and the older one then takes latest back.
+  # This job reads every version npm lists and moves latest up to the newest
+  # stable one when it is behind (never down), with NPM_TOKEN: trusted
+  # publishing covers publish only, not dist-tags.
+  #
+  # Why that settles it. Every publish that went out waits, before its job
+  # ends, until npm lists it (publish-packed.sh, step 8), and only then is its
+  # settle-latest queued. When that wait gives up (30 minutes) the step and
+  # the job fail, not pass: the job still ends only after the wait, always()
+  # below still queues its settle-latest, and the failure says the listing is
+  # late (the Docker step runs anyway, on !cancelled()). The group runs one
+  # at a time and never cancels an active one; a pending one is cancelled only
+  # by one queued after it, which runs later or is itself replaced by a later
+  # one. So the last settle-latest to run starts after every publish has ended
+  # and is listed (or its wait gave up, and the failed job says so), reads
+  # them all, and leaves latest on the newest. Losing a pending one loses nothing,
+  # unlike a group around the job publish (that would lose the publish).
+  #
+  # After a rollback (latest put back by hand on purpose), keep HOLD_PROD=1
+  # until a release newer than the bad one: this job follows only a publish,
+  # which HOLD_PROD holds, and a newer release is the newest anyway.
+  settle-latest:
+    needs: publish
+    # always(), not !cancelled(): a publish that went out still needs its
+    # latest settled when its job then failed or the run was cancelled.
+    if: ${{ always() && needs.publish.outputs.published == 'true' && !contains(needs.publish.outputs.tag, '-') }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: agent-yes-stable-latest
+      cancel-in-progress: false
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # The run's own commit: the script only reads the registry and moves a tag.
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - name: Settle latest on the newest stable version
+        run: node .github/scripts/settle-latest.mjs
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # One final compatibility release stops the old updater, then npm shows
+  # the migration notice. The helper publishes claude-yes only while no
+  # compatibility release (>= COMPAT_SINCE) exists, and deprecates only the
+  # versions not yet deprecated, so every later stable run converges or is a
+  # no-op. A job of its own after publish: it can neither skip nor fail the
+  # Docker image (dispatched by publish) or the job verify (which needs only
+  # publish), and its step may fail without failing the release: a failure is
+  # a ::warning annotation, and the next stable release retries. Never on the
+  # beta channel.
+  #
+  # The group agent-yes-stable-release keeps two retirements from writing the
+  # claude-yes packument at once, and never cancels an active one. A third
+  # run queued behind it cancels the pending retirement (that job shows as
+  # cancelled), which loses nothing: the newest run's retirement does what it
+  # would have done (the helper rereads the registry, and its agent-yes is the
+  # newest). That is why the group is here and not around the job publish.
+  # (Not the group of settle-latest: a group has one pending slot, and a
+  # settle-latest queued there would cancel a pending retirement.)
+  retire:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.outputs.published == 'true' && !contains(needs.publish.outputs.tag, '-') }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: agent-yes-stable-release
+      cancel-in-progress: false
+    # The helper's own budget is 30 minutes (the wait until agent-yes is
+    # served, publication and deprecation).
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing of the compatibility release
+    steps:
+      # The tagged commit: the helper and the compatibility release are those
+      # of the release, not of main as it is now.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.publish.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun i
       - name: Retire the claude-yes package
-        if: steps.get_tag.outputs.tag != '' && !contains(steps.get_tag.outputs.tag, '-')
         continue-on-error: true
+        timeout-minutes: 40
         run: node .github/scripts/retire-claude-yes.mjs
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # The stable release installed from the real registry and run, as
+  # verify-beta does for the native beta (the same steps and smoke lines;
+  # ts/releaseDispatch.spec.ts keeps the copies equal).
+  verify:
+    name: verify ${{ matrix.os }}
+    needs: publish
+    # Only whether the package users install went out, not whether
+    # every later step of publish passed: a failed Docker dispatch must not
+    # leave a published release unverified. !cancelled(): on the dispatch
+    # publish_tag the job release is skipped, and the implicit success() would
+    # skip this job with it.
+    if: ${{ !cancelled() && needs.publish.outputs.published == 'true' }}
+    runs-on: ${{ matrix.os }}
+    # Up to 30 minutes of waiting for the registry, then the install test.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # to download the artifact of the rust-build.yml run
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
+          - macos-15-intel
+          - windows-latest
+          - windows-11-arm
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      # Users run whatever bun and pnpm they have: the latest.
+      - uses: oven-sh/setup-bun@v2
+      - name: Install pnpm
+        shell: bash
+        run: npm install -g pnpm@latest && pnpm --version
+
+      - name: Download the packed release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.publish.outputs.native_run }}
+        run: gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name npm-dist --dir npm-dist
+
+      # The packer and smoke test of the commit that packed it, found as step
+      # 2 of publish-packed.sh finds it.
+      - name: The packer of that run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.publish.outputs.native_run }}
+        run: |
+          PACKER=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+            --jq '.referenced_workflows[] | select(.path | test("rust-npm-build")) | .sha')
+          if ! [[ $PACKER =~ ^[0-9a-f]{40}$ ]]; then
+            echo "run $RUN_ID names no single rust-npm-build.yml commit (got '${PACKER}')" >&2
+            exit 1
+          fi
+          echo "packer: snomiao/rustify@$PACKER"
+          git init -q .rustify
+          git -C .rustify fetch -q --depth 1 https://github.com/snomiao/rustify "$PACKER"
+          git -C .rustify checkout -q FETCH_HEAD
+
+      - name: Install from the registry and run
+        shell: bash
+        env:
+          REGISTRY: https://registry.npmjs.org
+          # The same lines as smoke-env and smoke-extra of rust-build.yml's
+          # job `npm`.
+          SMOKE_ENV: |
+            AGENT_YES_NO_UPDATE=1
+            TERM=xterm-256color
+          EXTRA: |
+            [native:linux,darwin,win32-x64] ay --version => rust (release) !> ts; agents run in
+            [native:linux,darwin,win32-x64] ay -v => agent-yes v
+            agent-yes --version => ts; agents run in rust (release) !> downloaded on first run
+            [handback:linux,darwin,win32-x64] ay --help => ay setup
+            [handback:linux,darwin,win32-x64] ay => ay - agent-yes CLI
+            [handback:linux,darwin,win32-x64] ay help => ay - agent-yes CLI
+            [handback:linux,darwin,win32-x64] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
+            [handback:linux,darwin,win32-x64] [127] ay --verbose qwen => [rust] Using binary
+            [handback:linux,darwin,win32-x64] ay claude -h => Usage:
+            [handback:linux,darwin,win32-x64] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+            [native:linux,darwin] [handback:win32-x64] [127] ay qwen => rust (release)
+            [native:linux,darwin] [handback:win32-x64] ay --timeout 20s bash -- exit => rust (release)
+        run: |
+          set -- --dist npm-dist --run "ay --version" --registry "$REGISTRY"
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then set -- "$@" --also "$line"; fi
+          done <<< "$EXTRA"
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then set -- "$@" --env "$line"; fi
+          done <<< "$SMOKE_ENV"
+          # npm lists a version minutes after `npm publish` returned: wait
+          # (30 minutes at most) until it serves every packed version.
+          node .rustify/templates/npm/await-registry.mjs --dist npm-dist --registry "$REGISTRY"
+          # What serves installs can still be a moment behind that.
+          passed=""
+          for attempt in 1 2 3 4 5; do
+            if node .rustify/templates/npm/smoke.mjs "$@"; then passed=1; break; fi
+            sleep 20
+          done
+          [ -n "$passed" ]
 
   # npm Trusted Publishing is bound to this workflow filename. Keep the beta
   # channel here as a parallel job so it receives the same OIDC trust as stable,
