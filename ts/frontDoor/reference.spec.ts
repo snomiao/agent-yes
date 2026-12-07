@@ -349,8 +349,8 @@ describe("front door: the tables", () => {
     expect(TABLES.clis).toHaveLength(20);
   });
 
-  it("T6 has the 43 names of docs/front-door.md", () => {
-    expect(TABLES.knownFlagNames).toHaveLength(43);
+  it("T6 has the 44 names of docs/front-door.md", () => {
+    expect(TABLES.knownFlagNames).toHaveLength(44);
   });
 
   const frontDoorRs = path.join(REPO_ROOT, "rs/src/front_door.rs");
