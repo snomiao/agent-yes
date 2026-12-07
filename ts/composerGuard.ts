@@ -260,6 +260,7 @@ type XtermLike = {
   buffer: {
     active: {
       length: number;
+      baseY: number;
       getLine(i: number):
         | {
             length: number;
@@ -284,15 +285,20 @@ type XtermLike = {
 /**
  * Read the bottom `n` rows of an xterm buffer as ComposerRows. With
  * `fromContent`, count them up from the last non-blank row (as `ay tail`
- * does), so a screen that has not filled the viewport yet keeps its top rows.
+ * does). Use `"viewport"` to trim trailing blanks and exclude scrollback.
  */
-export function rowsFromXterm(term: XtermLike, n: number, fromContent = false): ComposerRow[] {
+export function rowsFromXterm(
+  term: XtermLike,
+  n: number,
+  fromContent: boolean | "viewport" = false,
+): ComposerRow[] {
   const active = term.buffer.active;
   const blank = (i: number) => !active.getLine(i)?.translateToString(true).trim();
+  const first = fromContent === "viewport" ? active.baseY : 0;
   let end = active.length;
-  if (fromContent) while (end > 0 && blank(end - 1)) end--;
+  if (fromContent) while (end > first && blank(end - 1)) end--;
   const rows: ComposerRow[] = [];
-  for (let i = Math.max(0, end - n); i < end; i++) {
+  for (let i = Math.max(first, end - n); i < end; i++) {
     const line = active.getLine(i);
     if (!line) {
       rows.push({ text: "", cells: [] });

@@ -33,6 +33,15 @@ async function classify(frame: string, cols = 60, cli?: string) {
 
 const box = (inner: string) => `history\r\n${RULE}\r\n❯ ${inner}\x1b[0m\r\n${RULE}\r\n${FOOTER}`;
 
+it("does not revive a prompt from scrollback after the viewport is cleared", async () => {
+  const term = new Terminal({ cols: 60, rows: 8, allowProposedApi: true });
+  const frame = box("") + "\r\n".repeat(8) + "\x1b[2J\x1b[H";
+  await new Promise<void>((resolve) => term.write(frame, resolve));
+  expect(term.buffer.active.baseY).toBeGreaterThan(0);
+  expect(rowsFromXterm(term as never, 40, "viewport")).toEqual([]);
+  term.dispose();
+});
+
 describe("ownEnvelopeNonce", () => {
   const head =
     '› <ay-msg 1a2b3c4d from claude alice@box:/repo/alpha:main#1111 — reply: ay send 1111 "...">';
