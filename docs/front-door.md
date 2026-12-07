@@ -340,8 +340,8 @@ launcher's own code, and a test fails when the two differ (section 10.3), so the
 send-drain submit msgs key select spawn attach stop exit restart note todo ask answer ch channels
 term widget mint serve tray schedule remote expose callback reap gc dsh-legacy help`.
 
-**T2, manager-only subcommand words (10)**: `cli::MANAGER_SUBCOMMANDS`, `AY:rs/src/cli.rs:75-88`,
-the mirror of `AY:ts/subcommands.ts:743-756`: `fleet setup ws schedules sched cron read share
+**T2, manager-only subcommand words (11)**: `cli::MANAGER_SUBCOMMANDS`, `AY:rs/src/cli.rs:75-88`,
+the mirror of `AY:ts/subcommands.ts:743-756`: `fleet setup worktree ws schedules sched cron read share
 connect kill`.
 
 The front door uses these two constants and holds no copy. They stay in their literal form
@@ -388,11 +388,11 @@ to the first line end and `ms("")` throws (`AY:ts/parseCliArgs.ts:385-389`). Eac
 appear once: a second `--timeout` makes yargs build an array and the JavaScript throws on
 `.replace` (`AY:ts/parseCliArgs.ts:385-388`).
 
-**T6, agent-yes-known flag names (43)**:
+**T6, agent-yes-known flag names (44)**:
 `stream robust r attach foreground detach logfile prompt p verbose useskills swarmhint timeout t
 idletimeout exitonidle e idle i idleaction ia queue install continue c appendprompt stdpush ipc
 fifo auto yes y tray rust swarm experimentalswarm swarmtopic swarmlisten swarmbootstrap cli help
-version v`.
+version v worktree`.
 They are the option names and aliases the JavaScript defines (`AY:ts/parseCliArgs.ts:40-209`),
 each with its hyphens removed and in lower case. A token is *known* when it starts with `--`, is
 longer than two characters, and its name is in T6, where the name is: the text after `--` up to
@@ -510,6 +510,10 @@ line, so `ay --version` stays native in a project directory.
 | P4 | An option id seen before fails | HandBack `grammar-duplicate` |
 | P5 | The argument at `i` after the PRE forms must exist and be a CLI name (T3). This hands back flags-only starts, `ay -- prompt`, an unknown first word (the JavaScript prints `ay: unknown subcommand or CLI '<word>'.` and exits 1: `AY:ts/cli.ts:71-81`), unknown flags before the CLI name, `-h` beside other arguments | HandBack `grammar-no-cli` |
 | P6 | No argument between the CLI name and `dash` may be *known* (T6). The JavaScript prints a warning for such a flag (`AY:ts/parseCliArgs.ts:260-279`); this also hands back `--stream`, `--detach` in every spelling (`AY:ts/forkNested.ts:46-72`), `--attach`, `--tray`, `--verbose`, `--no-rust`, `--append-prompt`, `--logFile`, `--help`, `--exit-on-idle` and every `--no-` form | HandBack `grammar-known-flag` |
+
+A leading `--worktree` uses P5 to hand back so JavaScript can enter the worktree before launching.
+A `--worktree` token after the CLI name and before `--` uses P6 to preserve JavaScript's
+misplaced-option handling. Tokens after `--` are forwarded as prompt text.
 
 The forms are taken from left to right, and for one form the checks run in the order P1, P2, P3,
 P4, so every command line has one reason code.
