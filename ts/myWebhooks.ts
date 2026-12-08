@@ -761,7 +761,16 @@ export async function streamOnce(
       if (openTimeout) clearTimeout(openTimeout);
       if (ping) clearInterval(ping);
       options.signal.removeEventListener("abort", abort);
-      void frames.then(() => (error ? reject(error) : resolve({ since: cursor, reconnect })));
+      void frames.then(
+        () => (error ? reject(error) : resolve({ since: cursor, reconnect })),
+        (frameError) => reject(error ?? frameError),
+      );
+    };
+    const failFrame = (error: unknown) => {
+      finish(error);
+      try {
+        socket.close(1011, "stream callback failed");
+      } catch {}
     };
     const abort = () => {
       reconnect = false;
@@ -773,6 +782,7 @@ export async function streamOnce(
     };
     options.signal.addEventListener("abort", abort, { once: true });
     socket.addEventListener("open", () => {
+      if (settled) return;
       if (openTimeout) clearTimeout(openTimeout);
       socket.send(
         JSON.stringify({
@@ -783,6 +793,7 @@ export async function streamOnce(
       );
     });
     socket.addEventListener("message", (message) => {
+      if (settled) return;
       frames = frames.then(async () => {
         if (typeof message.data !== "string") return;
         if (message.data === "pong") return;
@@ -817,11 +828,13 @@ export async function streamOnce(
         if (options.since > 0 && first > options.since + 1)
           options.onGap(options.since + 1, first - 1);
         if (!more) {
-          cursor = Math.max(cursor, last);
-          await options.onCursor(cursor);
+          const nextCursor = Math.max(cursor, last);
+          await options.onCursor(nextCursor);
+          cursor = nextCursor;
         }
         if (more) socket.close(1000, "continue replay");
       });
+      void frames.catch(failFrame);
     });
     socket.addEventListener("close", (event) => {
       if (event.code === 4001) {

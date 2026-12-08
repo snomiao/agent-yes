@@ -40,10 +40,16 @@ class DoSql {
 
 class FakeDoState {
   readonly sockets: FakeSocket[] = [];
+  readonly alarms: number[] = [];
   readonly storage: { sql: DoSql; setAlarm: (at: number) => Promise<void> };
 
   constructor(readonly db: Database) {
-    this.storage = { sql: new DoSql(db), setAlarm: async () => {} };
+    this.storage = {
+      sql: new DoSql(db),
+      setAlarm: async (at) => {
+        this.alarms.push(at);
+      },
+    };
   }
 
   setWebSocketAutoResponse() {}
@@ -334,6 +340,24 @@ describe("account webhook backend", () => {
     expect(over.headers.get("Retry-After")).toBeTruthy();
   });
 
+  it("enforces the endpoint quota atomically across concurrent creates", async () => {
+    const f = await fixture({ WEBHOOK_MAX_ENDPOINTS: "1" });
+    const token = await addAccount(f, "concurrent-quota");
+    const responses = await Promise.all([
+      apiRequest(f, token, "", "POST", { kind: "custom", name: "first" }),
+      apiRequest(f, token, "", "POST", { kind: "custom", name: "second" }),
+    ]);
+
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 429]);
+    expect(
+      f.db
+        .query(
+          "SELECT COUNT(*) AS count FROM webhook_endpoint WHERE user_id = ? AND deleted_at IS NULL",
+        )
+        .get("concurrent-quota"),
+    ).toEqual({ count: 1 });
+  });
+
   it("deduplicates delivery GUIDs without charging quota twice", async () => {
     const f = await fixture({ WEBHOOK_MAX_EVENTS_PER_DAY: "1" });
     const token = await addAccount(f, "dedupe");
@@ -379,6 +403,85 @@ describe("account webhook backend", () => {
     expect(streamEventVisible(true, { skipBots: true }, { ...custom, sender: "ci[bot]" })).toBe(
       false,
     );
+  });
+
+  it("fans out concurrent deliveries in sequence order before external accounting finishes", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "ordered");
+    const endpoint = await createEndpoint(f, token);
+    await deliver(f, endpoint, pingPayload(), { delivery: "ordered-warmup" });
+    const entry = f.hubs.get(endpoint.id)!;
+    const socket = new FakeSocket({
+      endpointId: endpoint.id,
+      authed: true,
+      at: Date.now(),
+      all: true,
+      filter: {},
+    });
+    entry.state.sockets.push(socket);
+
+    const authDb = f.env.AUTH_DB as any;
+    const originalPrepare = authDb.prepare.bind(authDb);
+    let releaseFirst!: () => void;
+    let markFirstBlocked!: () => void;
+    const firstBlocked = new Promise<void>((resolve) => (markFirstBlocked = resolve));
+    const firstRelease = new Promise<void>((resolve) => (releaseFirst = resolve));
+    let endpointUsageCalls = 0;
+    authDb.prepare = (query: string) => {
+      const statement = originalPrepare(query);
+      if (!query.includes("INSERT INTO webhook_endpoint_daily_usage")) return statement;
+      return {
+        bind: (...values: unknown[]) => {
+          const bound = statement.bind(...values);
+          return {
+            all: async () => {
+              endpointUsageCalls++;
+              if (endpointUsageCalls === 1) {
+                markFirstBlocked();
+                await firstRelease;
+              }
+              return bound.all();
+            },
+          };
+        },
+      };
+    };
+
+    const first = deliver(f, endpoint, pingPayload(), { delivery: "ordered-two" });
+    await firstBlocked;
+    const second = deliver(f, endpoint, pingPayload(), { delivery: "ordered-three" });
+    expect((await second).status).toBe(202);
+    releaseFirst();
+    expect((await first).status).toBe(202);
+
+    expect(socket.sent.map((frame) => JSON.parse(frame).seq)).toEqual([2, 3]);
+  });
+
+  it("hides and cleans expired events while preserving the sequence high-water mark", async () => {
+    const f = await fixture({ WEBHOOK_RETENTION_DAYS: "7" });
+    const token = await addAccount(f, "retention");
+    const endpoint = await createEndpoint(f, token);
+    const old = Date.now() - 8 * 86_400_000;
+
+    await deliver(f, endpoint, pingPayload(), { delivery: "expired-replay" });
+    const entry = f.hubs.get(endpoint.id)!;
+    expect(entry.state.alarms.length).toBeGreaterThan(0);
+    entry.db.run("UPDATE events SET at = ?", [old]);
+    expect(entry.hub.replay(0, true)).toEqual({
+      events: [],
+      hello: { type: "hello", last: 1, first: 0, more: false },
+    });
+
+    await deliver(f, endpoint, pingPayload(), { delivery: "expired-log" });
+    entry.db.run("UPDATE events SET at = ?", [old]);
+    const log = await (await apiRequest(f, token, `/${endpoint.id}/log`)).json();
+    expect(log).toMatchObject({ events: [], last: 2, first: 0 });
+
+    await deliver(f, endpoint, pingPayload(), { delivery: "expired-alarm" });
+    entry.db.run("UPDATE events SET at = ?", [old]);
+    await entry.hub.alarm();
+    expect(entry.db.query("SELECT COUNT(*) AS count FROM events").get()).toEqual({ count: 0 });
+    expect(entry.hub.replay(0, true).hello).toMatchObject({ last: 3, first: 0 });
   });
 
   it("authenticates the first stream frame and rejects another account's token", async () => {

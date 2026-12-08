@@ -313,4 +313,47 @@ describe("ghwh-compatible stream client", () => {
     expect(gaps).toEqual([[2, 4]]);
     expect(cursors).toEqual([9]);
   });
+
+  it("rejects and closes when an event callback fails", async () => {
+    const socket = new FakeWebSocket();
+    const failure = new Error("synthetic spool failure");
+    const resultPromise = streamOnce(
+      streamOptions(socket, {
+        onEvent: async () => {
+          throw failure;
+        },
+      }),
+    );
+    socket.open();
+    socket.message(
+      JSON.stringify({
+        type: "event",
+        seq: 2,
+        event: { kind: "custom", action: "deploy", repo: "synthetic/repo" },
+      }),
+    );
+
+    await expect(resultPromise).rejects.toBe(failure);
+    expect(socket.closed).toEqual({ code: 1011, reason: "stream callback failed" });
+  });
+
+  it("rejects and closes without committing a cursor when its callback fails", async () => {
+    const socket = new FakeWebSocket();
+    const failure = new Error("synthetic cursor failure");
+    const attempted: number[] = [];
+    const resultPromise = streamOnce(
+      streamOptions(socket, {
+        onCursor: async (seq) => {
+          attempted.push(seq);
+          throw failure;
+        },
+      }),
+    );
+    socket.open();
+    socket.message(JSON.stringify({ type: "hello", last: 9, first: 1, more: false }));
+
+    await expect(resultPromise).rejects.toBe(failure);
+    expect(attempted).toEqual([9]);
+    expect(socket.closed).toEqual({ code: 1011, reason: "stream callback failed" });
+  });
 });

@@ -101,7 +101,7 @@ export class WebhookHub {
     const pair = new WebSocketPair();
     this.state.acceptWebSocket(pair[1]);
     pair[1].serializeAttachment({ endpointId, authed: false, at: Date.now() });
-    await this.state.storage.setAlarm(Date.now() + 5_000);
+    await this.scheduleNextAlarm();
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -146,10 +146,12 @@ export class WebhookHub {
 
   async alarm(): Promise<void> {
     const now = Date.now();
+    this.deleteExpired(now);
     for (const socket of this.state.getWebSockets()) {
       const attachment = socket.deserializeAttachment() as SocketAttachment;
       if (!attachment.authed && now - attachment.at >= 5_000) socket.close(4001, "auth timeout");
     }
+    await this.scheduleNextAlarm(now);
   }
 
   /** Replay visible rows after `since`; used by the WebSocket path and protocol tests. */
@@ -159,11 +161,13 @@ export class WebhookHub {
     filter: StreamFilter = {},
     limit = webhookQuotas(this.env).replayLimit,
   ): ReplayResult {
+    const cutoff = this.deleteExpired();
     const events: ReplayResult["events"] = [];
     let more = false;
     for (const row of this.state.storage.sql.exec<StoredEvent>(
-      "SELECT seq, delivery, at, body FROM events WHERE seq > ? ORDER BY seq",
+      "SELECT seq, delivery, at, body FROM events WHERE seq > ? AND at >= ? ORDER BY seq",
       since,
+      cutoff,
     )) {
       const event = JSON.parse(row.body) as WebhookEvent;
       if (!streamEventVisible(all, filter, event)) continue;
@@ -181,7 +185,9 @@ export class WebhookHub {
 
   last(): number {
     return this.state.storage.sql
-      .exec<{ seq: number }>("SELECT COALESCE(MAX(seq), 0) AS seq FROM events")
+      .exec<{ seq: number }>(
+        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS seq",
+      )
       .one().seq;
   }
 
@@ -225,13 +231,15 @@ export class WebhookHub {
     if (!delivery || !event || typeof event !== "object")
       return jsonResponse({ error: "invalid record" }, 400);
 
+    const now = Date.now();
+    this.deleteExpired(now);
     const duplicate = this.state.storage.sql
       .exec<{ seq: number }>("SELECT seq FROM events WHERE delivery = ?", delivery)
       .toArray()[0];
     if (duplicate) return jsonResponse({ duplicate: true, seq: duplicate.seq }, 202);
 
     const quota = webhookQuotas(this.env);
-    const day = utcDay();
+    const day = utcDay(now);
     const usage = await dbRows<{ events: number }>(
       this.env.AUTH_DB,
       `INSERT INTO webhook_daily_usage (user_id, day, events)
@@ -250,11 +258,6 @@ export class WebhookHub {
         { "Retry-After": secondsUntilTomorrow() },
       );
 
-    const now = Date.now();
-    this.state.storage.sql.exec(
-      "DELETE FROM events WHERE at < ?",
-      now - quota.retentionDays * 86_400_000,
-    );
     const inserted = this.state.storage.sql
       .exec<{ seq: number }>(
         "INSERT INTO events (delivery, at, body) VALUES (?, ?, ?) RETURNING seq",
@@ -263,14 +266,9 @@ export class WebhookHub {
         JSON.stringify(event),
       )
       .one();
-    await this.env.AUTH_DB.prepare(
-      `INSERT INTO webhook_endpoint_daily_usage (endpoint_id, day, events)
-       VALUES (?, ?, 1)
-       ON CONFLICT(endpoint_id, day) DO UPDATE SET events = events + 1`,
-    )
-      .bind(endpointId, day)
-      .all();
 
+    // Keep insertion and live fan-out in the same synchronous turn. Awaiting
+    // D1 accounting here lets a later delivery broadcast its higher seq first.
     for (const socket of this.state.getWebSockets()) {
       const attachment = socket.deserializeAttachment() as SocketAttachment;
       if (
@@ -284,18 +282,30 @@ export class WebhookHub {
         }
       }
     }
+    await Promise.all([
+      this.env.AUTH_DB.prepare(
+        `INSERT INTO webhook_endpoint_daily_usage (endpoint_id, day, events)
+         VALUES (?, ?, 1)
+         ON CONFLICT(endpoint_id, day) DO UPDATE SET events = events + 1`,
+      )
+        .bind(endpointId, day)
+        .all(),
+      this.scheduleNextAlarm(),
+    ]);
     return jsonResponse({ stored: true, seq: inserted.seq }, 202);
   }
 
   private eventsRequest(endpointId: string, url: URL): Response {
     if (!endpointId) return jsonResponse({ error: "not found" }, 404);
+    const cutoff = this.deleteExpired();
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 50));
     const since = Math.max(0, Number(url.searchParams.get("since")) || 0);
     const rows = this.state.storage.sql
       .exec<StoredEvent>(
         `SELECT seq, delivery, at, body FROM events
-          WHERE seq > ? ORDER BY seq DESC LIMIT ?`,
+          WHERE seq > ? AND at >= ? ORDER BY seq DESC LIMIT ?`,
         since,
+        cutoff,
         limit,
       )
       .toArray()
@@ -307,6 +317,32 @@ export class WebhookHub {
         event: JSON.parse(row.body),
       }));
     return jsonResponse({ events: rows, last: this.last(), first: this.first() });
+  }
+
+  /** Delete expired rows and return the cutoff used by the caller's read. */
+  private deleteExpired(now = Date.now()): number {
+    const cutoff = now - webhookQuotas(this.env).retentionDays * 86_400_000;
+    this.state.storage.sql.exec("DELETE FROM events WHERE at < ?", cutoff);
+    return cutoff;
+  }
+
+  /** Schedule the next handshake timeout or retention cleanup, whichever is first. */
+  private async scheduleNextAlarm(now = Date.now()): Promise<void> {
+    let next: number | undefined;
+    for (const socket of this.state.getWebSockets()) {
+      const attachment = socket.deserializeAttachment() as SocketAttachment;
+      if (attachment.authed) continue;
+      const timeout = attachment.at + 5_000;
+      if (timeout > now) next = next === undefined ? timeout : Math.min(next, timeout);
+    }
+    const oldest = this.state.storage.sql
+      .exec<{ at: number | null }>("SELECT MIN(at) AS at FROM events")
+      .one().at;
+    if (oldest !== null) {
+      const expiry = oldest + webhookQuotas(this.env).retentionDays * 86_400_000;
+      next = next === undefined ? expiry : Math.min(next, expiry);
+    }
+    if (next !== undefined) await this.state.storage.setAlarm(Math.max(now + 1, next));
   }
 }
 

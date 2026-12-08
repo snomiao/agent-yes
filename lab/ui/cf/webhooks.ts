@@ -182,14 +182,6 @@ async function createEndpoint(
   if (kind !== "github" && kind !== "custom")
     return jsonResponse({ error: "kind must be github or custom" }, 400);
   const quota = webhookQuotas(env);
-  const count = await dbFirst<{ count: number }>(
-    env.AUTH_DB!,
-    "SELECT COUNT(*) AS count FROM webhook_endpoint WHERE user_id = ? AND deleted_at IS NULL",
-    userId,
-  );
-  if (Number(count?.count ?? 0) >= quota.maxEndpoints)
-    return jsonResponse({ error: "endpoint quota exceeded", limit: quota.maxEndpoints }, 429);
-
   const repo = cleanRepo(input.repo);
   if (input.repo != null && !repo) return jsonResponse({ error: "invalid repository" }, 400);
   const name = cleanName(input.name, `${kind} webhook`);
@@ -197,18 +189,33 @@ async function createEndpoint(
   const id = `wh_${randomToken(18)}`;
   const salt = randomToken(18);
   const now = Date.now();
+  let inserted: Array<{ id: string }>;
   try {
-    await env
-      .AUTH_DB!.prepare(
-        `INSERT INTO webhook_endpoint
-         (id, user_id, kind, name, repo, filters, secret_salt, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(id, userId, kind, name, repo, JSON.stringify(filters), salt, now, now)
-      .all();
+    inserted = await dbRows<{ id: string }>(
+      env.AUTH_DB!,
+      `INSERT INTO webhook_endpoint
+       (id, user_id, kind, name, repo, filters, secret_salt, created_at, updated_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE (SELECT COUNT(*) FROM webhook_endpoint
+                WHERE user_id = ? AND deleted_at IS NULL) < ?
+       RETURNING id`,
+      id,
+      userId,
+      kind,
+      name,
+      repo,
+      JSON.stringify(filters),
+      salt,
+      now,
+      now,
+      userId,
+      quota.maxEndpoints,
+    );
   } catch {
     return jsonResponse({ error: "could not create endpoint" }, 500);
   }
+  if (!inserted.length)
+    return jsonResponse({ error: "endpoint quota exceeded", limit: quota.maxEndpoints }, 429);
   try {
     const secret = await deriveEndpointSecret(env.WEBHOOK_SECRET_KEY ?? "", id, salt);
     const endpoint = (await activeEndpoint(env.AUTH_DB!, id))!;
