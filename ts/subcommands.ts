@@ -1,5 +1,6 @@
 import { eventFile, readStreamSnapshot } from "./stream/state.ts";
 import { xmlAttribute, xmlText } from "./envelopeXml.ts";
+import { sendStdinLines } from "./sendStdin.ts";
 import { sendStream } from "./stream/send.ts";
 /**
  * `ay ls / read / cat / tail / head / send` subcommand implementations.
@@ -869,6 +870,8 @@ export const SEND_BODY_MAX_CHARS = 1024;
  * token appears here; the receiver's route back is its own to hold.
  */
 export function buildEnvelope(opts: {
+  remark?: string;
+  inline?: boolean;
   nonce: string;
   cli: string;
   identity: string;
@@ -883,18 +886,20 @@ export function buildEnvelope(opts: {
   const attrib = envelopeAttribution(opts.via);
   const tag = `${opts.remote ? "ay-remote-msg" : "ay-msg"}-${opts.nonce}`;
   const room = opts.remote?.room;
-  const reply = room
-    ? `ay send ${roomAliasPlaceholder(room.id)}:${room.member}:${opts.replyTarget} "..."`
-    : opts.remote
-      ? `ay send <your-remote-alias-for-${opts.remote.senderHost}>:${opts.replyTarget} "..."`
-      : `ay send ${opts.replyTarget} "..."`;
+  const reply = !opts.replyTarget
+    ? ""
+    : room
+      ? `ay send ${roomAliasPlaceholder(room.id)}:${room.member}:${opts.replyTarget} "..."`
+      : opts.remote
+        ? `ay send <your-remote-alias-for-${opts.remote.senderHost}>:${opts.replyTarget} "..."`
+        : `ay send ${opts.replyTarget} "..."`;
   if (!/^[0-9a-f]{8}$/.test(opts.nonce)) throw new Error("Invalid envelope nonce");
   const from = room
     ? `https://agent-yes.com/w/#${encodeURIComponent(room.id)}:${encodeURIComponent(String(opts.replyTarget))}`
     : `${opts.cli} ${opts.identity}`;
   return {
-    prefix: `<${tag} from="${xmlAttribute(from)}" reply='${xmlAttribute(reply, "'")}'${attrib ? ` attribution="${xmlAttribute(attrib.trim())}"` : ""}>\n`,
-    suffix: `\n</${tag}>`,
+    prefix: `<${tag} from="${xmlAttribute(from)}" reply='${xmlAttribute(reply, "'")}'${opts.remark !== undefined ? ` remark='${xmlAttribute(opts.remark, "'")}'` : ""}${attrib ? ` attribution="${xmlAttribute(attrib.trim())}"` : ""}>${opts.inline ? "" : "\n"}`,
+    suffix: `${opts.inline ? "" : "\n"}</${tag}>`,
   };
 }
 
@@ -923,20 +928,26 @@ export async function envelopeCostFor(
   body: string,
   raw: boolean,
   remote?: ResolvedRemote,
+  remark?: string,
 ): Promise<number> {
-  if (raw || isSlashCommand(body) || (remote && body === "-")) return 0;
+  if (raw || (remark === undefined && isSlashCommand(body)) || (remote && body === "-")) return 0;
   const sender = await senderContext();
-  if (!sender.agent) return 0;
+  if (!sender.agent && remark === undefined) return 0;
   const nonce = "00000000"; // 4 random bytes as hex — fixed width, so any value sizes alike
-  const identity = formatIdentity({ cwd: sender.agent.cwd, pid: sender.agent.pid });
-  const replyTarget = sender.agent.agent_id || sender.agent.pid;
+  const identity = formatIdentity({
+    cwd: sender.agent?.cwd || process.cwd(),
+    pid: sender.agent?.pid || process.pid,
+  });
+  const replyTarget = sender.agent?.agent_id || sender.agent?.pid || "";
   const { prefix, suffix } = buildEnvelope({
     nonce,
-    cli: sender.agent.cli,
+    cli: sender.agent?.cli || "shell",
     identity,
     replyTarget,
     via: sender.via,
     remote: remote && (await remoteEnvelopeRoute(remote)),
+    remark,
+    inline: !/[\r\n]/.test(body),
   });
   return prefix.length + suffix.length + xmlText(body).length - body.length;
 }
@@ -2191,6 +2202,7 @@ async function runRemoteSend(
   code: string,
   raw = false,
   fleetDelivery = false,
+  remark?: string,
 ): Promise<number> {
   const keyword = remote.keyword ?? "";
   if (!keyword) {
@@ -2221,16 +2233,26 @@ async function runRemoteSend(
   // put in the header.
   let wire = msg;
   let nonce: string | undefined;
-  if (sender.agent && msg && msg !== "-" && !isSlashCommand(msg) && !raw) {
+  if (
+    (sender.agent || remark !== undefined) &&
+    msg &&
+    (remark !== undefined || !isSlashCommand(msg)) &&
+    !raw
+  ) {
     nonce = randomBytes(4).toString("hex");
     const { prefix, suffix } = buildEnvelope({
       nonce,
-      cli: sender.agent.cli,
-      identity: formatIdentity({ cwd: sender.agent.cwd, pid: sender.agent.pid }),
-      replyTarget: sender.agent.agent_id || sender.agent.pid,
+      cli: sender.agent?.cli || "shell",
+      identity: formatIdentity({
+        cwd: sender.agent?.cwd || process.cwd(),
+        pid: sender.agent?.pid || process.pid,
+      }),
+      replyTarget: sender.agent?.agent_id || sender.agent?.pid || "",
       via: sender.via,
       // The receiver needs a route back to OUR host, not our label for theirs.
       remote: await remoteEnvelopeRoute(remote),
+      remark,
+      inline: !/[\r\n]/.test(msg),
     });
     wire = prefix + xmlText(msg) + suffix;
   }
@@ -6355,7 +6377,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
   }
 }
 
-async function cmdSend(rest: string[]): Promise<number> {
+async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
   const y = yargs(rest)
     .help(false)
     // Disable yargs' `--no-<flag>` negation: without this, `--no-wait` is parsed
@@ -6390,6 +6412,24 @@ async function cmdSend(rest: string[]): Promise<number> {
         "Stop a local target's current turn, wait for idle, then deliver; never cancel a permission/confirmation prompt",
     })
     .option("help", { alias: "h", type: "boolean", description: "Show send options" })
+    .option("stdin", {
+      type: "boolean",
+      description: "Read the body from stdin (alias for positional -); send once at EOF",
+    })
+    .option("lines", {
+      type: "boolean",
+      description:
+        "Batch stdin lines: 300ms idle debounce, 2s maximum wait; stop on queued/failed delivery",
+    })
+    .option("remark", {
+      type: "string",
+      description: "Attach a source remark as an escaped XML attribute on every message/batch",
+    })
+    .example("printf 'hello' | ay send agent-id -", "Send stdin once at EOF")
+    .example(
+      "producer | ay send agent-id --stdin --lines --remark 'Source: https://example.com/thread/123'",
+      "Stream complete lines with a source remark; flush remaining text at EOF",
+    )
     .option("all", { type: "boolean", default: false, description: "Include exited agents" })
     .option("latest", { type: "boolean", default: false, description: "Use most recent match" })
     .option("cwd", { type: "string", description: "Restrict to agents under this dir" })
@@ -6444,7 +6484,46 @@ async function cmdSend(rest: string[]): Promise<number> {
     cwdScope: typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null,
   };
   const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
-  const rawMessage = argv._.slice(1).map(String).join(" ");
+  const positionalMessage = argv._.slice(1).map(String).join(" ");
+  if (argv.stdin && positionalMessage && positionalMessage !== "-")
+    throw new Error("ay send: --stdin cannot be combined with a message argument");
+  if (argv.lines && !argv.stdin && positionalMessage !== "-")
+    throw new Error("ay send: --lines requires --stdin or positional -");
+  const remark = argv.remark;
+  if (remark !== undefined && (argv.raw || process.env.AGENT_YES_SEND_RAW === "1"))
+    throw new Error("ay send: --remark requires an XML envelope and cannot be combined with --raw");
+  const sourceMessage = argv.stdin ? "-" : positionalMessage;
+  const rawMessage =
+    inputBody !== undefined ? inputBody : sourceMessage === "-" ? "-" : sourceMessage;
+  const readInput = async (): Promise<string> => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+    const body = Buffer.concat(chunks).toString("utf8").trimEnd();
+    if (!body.trim())
+      throw new Error("ay send: refusing to send an empty message (stdin was empty).");
+    return body;
+  };
+  const streamInput = async (target: string): Promise<number> => {
+    const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
+    const remote = await resolveRemoteSpec(target);
+    const overhead = await envelopeCostFor("\n", rawFlag, remote || undefined, remark);
+    const fits = (body: string) => {
+      const text = body;
+      return (rawFlag ? text.length : xmlText(text).length) + overhead <= SEND_BODY_MAX_CHARS;
+    };
+    if (!fits(""))
+      throw new Error("ay send: --remark leaves no room for stdin within the message limit");
+    // Preserve options but pin a local fuzzy match to the resolved session.
+    const args = [...rest];
+    const index = args.indexOf(keyword!);
+    if (index !== -1) args[index] = target;
+    const code = await sendStdinLines(process.stdin, (body) => cmdSend(args, body), fits);
+    if (code)
+      process.stderr.write(
+        "ay send: stdin streaming stopped on queued or failed delivery; remaining input was not sent. Do not resend the accepted batch.\n",
+      );
+    return code;
+  };
 
   if (!keyword)
     throw new Error(
@@ -6471,12 +6550,16 @@ async function cmdSend(rest: string[]): Promise<number> {
       throw new Error(
         "ay send: --interrupt requires a local target; run ay send --interrupt on the target host",
       );
+    if (remote && rawMessage === "-" && inputBody === undefined && argv.lines)
+      return streamInput(keyword);
     if (remote)
       return runRemoteSend(
         remote,
-        rawMessage,
+        rawMessage === "-" && inputBody === undefined ? await readInput() : rawMessage,
         codeName,
         Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1",
+        false,
+        remark,
       );
   }
   const trailing = controlCodeFromName(codeName);
@@ -6525,7 +6608,10 @@ async function cmdSend(rest: string[]): Promise<number> {
   // the reachability gate first and pays its cap check afterwards.
   if (rawMessage !== "-" && record.mode !== "stream") {
     const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
-    const err = sendPayloadCapError(rawMessage.length, await envelopeCostFor(rawMessage, rawFlag));
+    const err = sendPayloadCapError(
+      rawMessage.length,
+      await envelopeCostFor(rawMessage, rawFlag, undefined, remark),
+    );
     if (err) throw new Error(err);
   }
 
@@ -6552,13 +6638,9 @@ async function cmdSend(rest: string[]): Promise<number> {
   }
 
   let body: string;
-  if (rawMessage === "-") {
-    const chunks: Buffer[] = [];
-    for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-    body = Buffer.concat(chunks).toString("utf-8").trimEnd();
-    if (body.trim() === "") {
-      throw new Error("ay send: refusing to send an empty message (stdin was empty).");
-    }
+  if (rawMessage === "-" && inputBody === undefined) {
+    if (argv.lines) return streamInput(record.agent_id || String(record.pid));
+    body = await readInput();
   } else {
     body = rawMessage;
   }
@@ -6596,7 +6678,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   // literal `/exit` command, so `ay send <pid> exit` lands as plain text and the
   // model just replies "Exiting…" while the process keeps running. Route an exact
   // exit request to a real graceful shutdown instead, recording who asked.
-  if (record.mode !== "stream" && isExitRequest(body)) {
+  if (remark === undefined && record.mode !== "stream" && isExitRequest(body)) {
     const reason = sender.agent
       ? `requested by ${sender.agent.cli} #${sender.agent.pid} @ ${shortenPath(sender.agent.cwd)}`
       : `requested via 'ay send ${keyword} exit'`;
@@ -6631,22 +6713,32 @@ async function cmdSend(rest: string[]): Promise<number> {
   let prefix = "";
   let suffix = "";
   let nonce: string | undefined;
-  if (record.mode !== "stream" && sender.agent && !isSlashCommand(body) && !raw) {
+  if (
+    (sender.agent || remark !== undefined) &&
+    (remark !== undefined || !isSlashCommand(body)) &&
+    !raw &&
+    (record.mode !== "stream" || remark !== undefined)
+  ) {
     nonce = randomBytes(4).toString("hex");
     // The standardized identity (<user>@<host>:<path>:<branch>#<pid>) names the
     // sender in one token: the branch usually carries the lane name for free
     // (worktree checkouts name their purpose), so recipients don't translate
     // cwd/pid into a role by hand. Every segment is clamped to a header-safe
     // charset in identity.ts — the open tag is not nonce-protected.
-    const identity = formatIdentity({ cwd: sender.agent.cwd, pid: sender.agent.pid });
+    const identity = formatIdentity({
+      cwd: sender.agent?.cwd || process.cwd(),
+      pid: sender.agent?.pid || process.pid,
+    });
     // How strong this attribution is, stated IN the envelope — see
     // envelopeAttribution for why the mailbox file is not enough.
     ({ prefix, suffix } = buildEnvelope({
       nonce,
-      cli: sender.agent.cli,
+      cli: sender.agent?.cli || "shell",
       identity,
-      replyTarget: replyTarget!,
+      replyTarget: replyTarget || "",
       via: sender.via,
+      remark,
+      inline: !/[\r\n]/.test(body),
     }));
     // A body that itself starts with an <ay-msg …> header is usually an agent
     // hand-wrapping what this send is about to wrap again — the recipient then
@@ -6667,7 +6759,7 @@ async function cmdSend(rest: string[]): Promise<number> {
       throw new Error("ay send: --code is not supported for stream sessions; use --interrupt");
     if (argv.noWait || process.env.AGENT_YES_SEND_NO_WAIT === "1")
       throw new Error("ay send: stream sessions require a replay receipt; omit --no-wait");
-    const receipt = await sendStream(record, body, {
+    const receipt = await sendStream(record, prefix ? prefix + xmlText(body) + suffix : body, {
       interrupt: Boolean(argv.interrupt),
       write: (payload) =>
         withIpcLock(

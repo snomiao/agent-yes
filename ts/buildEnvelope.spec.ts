@@ -10,6 +10,17 @@ const base = {
 };
 
 describe("buildEnvelope", () => {
+  it("escapes source remarks and supports inline bodies", () => {
+    const { prefix, suffix } = buildEnvelope({ ...base, remark: "Source: a'b&<c>", inline: true });
+    expect(prefix).toContain("remark='Source: a&apos;b&amp;&lt;c&gt;'");
+    expect(prefix + "hello" + suffix).not.toContain("\n");
+    expect(suffix).toBe("</ay-msg-deadbeef>");
+  });
+  it("leaves the reply empty when a shell supplies a remark", () => {
+    expect(buildEnvelope({ ...base, replyTarget: "", remark: "Source" }).prefix).toContain(
+      "reply=''",
+    );
+  });
   it("wraps a local send with a reply route that works locally", () => {
     const { prefix, suffix } = buildEnvelope(base);
     expect(prefix).toContain('<ay-msg-deadbeef from="claude alice@box:/repo/alpha:main#1111"');

@@ -4065,9 +4065,9 @@ describe("subcommands.cmdSend double-envelope warning", () => {
         const received = buf.subarray(0, n).toString();
         expect(received.startsWith(PASTE_START)).toBe(true);
         expect(received).toMatch(
-          /<ay-msg [0-9a-f]{8} from claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:\/repo\/beta#900001 — /,
+          /<ay-msg-[0-9a-f]{8} from="claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:\/repo\/beta#900001" /,
         );
-        expect(received).toContain("<ay-msg deadbeef");
+        expect(received).toContain("&lt;ay-msg deadbeef");
         fs.closeSync(rdwrFd);
       } finally {
         await rm(tmp, { recursive: true, force: true }).catch(() => null);
