@@ -371,6 +371,60 @@ describe("account webhook backend", () => {
     ).toEqual({ events: 1 });
   });
 
+  it("deduplicates concurrent delivery GUIDs after D1 accounting yields", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "concurrent-dedupe");
+    const endpoint = await createEndpoint(f, token);
+
+    const authDb = f.env.AUTH_DB as any;
+    const originalPrepare = authDb.prepare.bind(authDb);
+    let releaseFirst!: () => void;
+    let markFirstBlocked!: () => void;
+    const firstBlocked = new Promise<void>((resolve) => (markFirstBlocked = resolve));
+    const firstRelease = new Promise<void>((resolve) => (releaseFirst = resolve));
+    let dailyUsageCalls = 0;
+    authDb.prepare = (query: string) => {
+      const statement = originalPrepare(query);
+      if (!query.includes("INSERT INTO webhook_daily_usage")) return statement;
+      return {
+        bind: (...values: unknown[]) => {
+          const bound = statement.bind(...values);
+          return {
+            all: async () => {
+              dailyUsageCalls++;
+              if (dailyUsageCalls === 1) {
+                markFirstBlocked();
+                await firstRelease;
+              }
+              return bound.all();
+            },
+          };
+        },
+      };
+    };
+
+    const first = deliver(f, endpoint, pingPayload(), { delivery: "concurrent-same-guid" });
+    await firstBlocked;
+    const stored = await deliver(f, endpoint, pingPayload(), {
+      delivery: "concurrent-same-guid",
+    });
+    expect(stored.status).toBe(202);
+    expect(await stored.json()).toEqual({ stored: true, seq: 1 });
+    releaseFirst();
+
+    const duplicate = await first;
+    expect(duplicate.status).toBe(202);
+    expect(await duplicate.json()).toEqual({ duplicate: true, seq: 1 });
+    expect(
+      f.db
+        .query("SELECT events FROM webhook_daily_usage WHERE user_id = 'concurrent-dedupe'")
+        .get(),
+    ).toEqual({ events: 1 });
+    expect(f.hubs.get(endpoint.id)!.db.query("SELECT COUNT(*) AS count FROM events").get()).toEqual(
+      { count: 1 },
+    );
+  });
+
   it("replays from since with first/more, filters senders, and gates custom on all:true", async () => {
     const f = await fixture({ WEBHOOK_REPLAY_LIMIT: "1" });
     const token = await addAccount(f, "replay");

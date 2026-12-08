@@ -251,6 +251,29 @@ export class WebhookHub {
       day,
       quota.maxEventsPerDay,
     );
+
+    // D1 accounting yields control, so another request for the same delivery
+    // can insert while this request is waiting. Re-check and insert in one
+    // synchronous DO turn so the UNIQUE constraint is never the deduper.
+    const racedDuplicate = this.state.storage.sql
+      .exec<{ seq: number }>("SELECT seq FROM events WHERE delivery = ?", delivery)
+      .toArray()[0];
+    if (racedDuplicate) {
+      if (usage.length) {
+        // This request reserved one account quota unit before discovering the
+        // concurrent insert. A refund failure must not turn a duplicate into a
+        // 500; the delivery is already durably represented by racedDuplicate.
+        await this.env.AUTH_DB.prepare(
+          `UPDATE webhook_daily_usage
+              SET events = events - 1
+            WHERE user_id = ? AND day = ? AND events > 0`,
+        )
+          .bind(endpoint.user_id, day)
+          .all()
+          .catch(() => undefined);
+      }
+      return jsonResponse({ duplicate: true, seq: racedDuplicate.seq }, 202);
+    }
     if (!usage.length)
       return jsonResponse(
         { error: "daily event quota exceeded", limit: quota.maxEventsPerDay },
