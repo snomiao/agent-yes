@@ -124,7 +124,7 @@ describe("PidStore", () => {
 
       // The index points at the raw log during the run (repointed to the
       // rendered <pid>.log on clean exit via markRendered).
-      expect(rec.logFile).toContain("42.raw.log");
+      expect(path.basename(rec.logFile!)).toMatch(/^\d{8}\.\d{6}\.\d{3}Z\.raw\.log$/);
       if (isWindows) {
         expect(rec.fifoFile).toContain("agent-yes-42");
       } else {
@@ -355,8 +355,10 @@ describe("PidStore", () => {
 
     it("raw/rendered/store paths resolve under the project store dir", () => {
       expect(store.getStoreDir()).toBe(path.resolve(TEST_DIR, ".agent-yes"));
-      expect(store.getRawLogPath(42)).toBe(path.resolve(TEST_DIR, ".agent-yes", "42.raw.log"));
-      expect(store.getRenderedLogPath(42)).toBe(path.resolve(TEST_DIR, ".agent-yes", "42.log"));
+      const raw = store.getRawLogPath(42);
+      expect(path.dirname(raw)).toBe(path.resolve(TEST_DIR, ".agent-yes"));
+      expect(path.basename(raw)).toMatch(/^\d{8}\.\d{6}\.\d{3}Z\.raw\.log$/);
+      expect(store.getRenderedLogPath(42)).toBe(raw.replace(/\.raw\.log$/, ".log"));
     });
   });
 

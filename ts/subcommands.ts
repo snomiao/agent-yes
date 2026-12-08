@@ -1287,6 +1287,14 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await cmdDsh(rest);
       }
       case "gc": {
+        if (rest.includes("--compact-logs")) {
+          const { compactWorkspaceLogs } = await import("./logArchive.ts");
+          const result = await compactWorkspaceLogs(process.cwd());
+          process.stdout.write(
+            `compacted ${result.files} orphan log(s); saved ${result.savedBytes} bytes\n`,
+          );
+          return 0;
+        }
         const { gcOldBinaryDirs } = await import("./rustBinary.ts");
         const { gcLogs } = await import("./globalPidIndex.ts");
         const bins = gcOldBinaryDirs();
@@ -1487,6 +1495,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay result set '<json>'              (inside an agent) deposit your result envelope\n` +
       `  ay reap                             kill process groups leaked by dead agents\n` +
       `  ay gc                               reclaim old-version binary cache dirs + stale session logs\n` +
+      `  ay gc --compact-logs                losslessly compress orphan logs in this workspace\n` +
       `  ay dsh-legacy [args...]              launch the DeepSeek Harness terminal client (dsh-tui)\n` +
       wsLines +
       `\n` +

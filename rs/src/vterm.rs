@@ -184,6 +184,7 @@ fn osc_query_len(s: &[u8]) -> Option<usize> {
 pub struct VTermProxy {
     parser: vt100_ctt::Parser<ResponseCollector>,
     collector: ResponseCollector,
+    used_alt_screen: bool,
 }
 
 impl VTermProxy {
@@ -195,14 +196,27 @@ impl VTermProxy {
         let cols = cols.max(1);
         let collector = ResponseCollector::default();
         let parser = vt100_ctt::Parser::new_with_callbacks(rows, cols, 10000, collector.clone());
-        Self { parser, collector }
+        Self {
+            parser,
+            collector,
+            used_alt_screen: false,
+        }
     }
 
     /// Feed raw PTY output bytes into the terminal emulator.
     /// After calling this, check `take_responses()` for any terminal query
     /// responses that need to be written back to the PTY stdin.
     pub fn process(&mut self, data: &[u8]) {
-        self.parser.process(data);
+        // DECSET ends in 'h'. Inspect at each possible transition so entering
+        // and leaving the alternate screen in one read still preserves history.
+        for part in data.split_inclusive(|byte| *byte == b'h') {
+            self.parser.process(part);
+            self.used_alt_screen |= self.parser.screen().alternate_screen();
+        }
+    }
+
+    pub fn used_alt_screen(&self) -> bool {
+        self.used_alt_screen
     }
 
     /// Start the virtual cursor where the real terminal's cursor is, given as
@@ -317,6 +331,15 @@ impl VTermProxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembers_alternate_screen_across_chunks_and_same_chunk_exit() {
+        let mut vt = VTermProxy::new(24, 80);
+        vt.process(b"\x1b[?10");
+        vt.process(b"49hfirst\x1b[?1049l");
+        assert!(!vt.alternate_screen());
+        assert!(vt.used_alt_screen());
+    }
 
     #[test]
     fn test_basic_output() {

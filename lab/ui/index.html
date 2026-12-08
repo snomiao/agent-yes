@@ -5889,7 +5889,7 @@ my.translate = async (text, lang) => {
         const isPublicOrigin =
           location.hostname === "agent-yes.com" || location.hostname.endsWith(".agent-yes.com");
         const enabled =
-          isLocalhost || hasToken || (!isPublicOrigin && Object.keys(loadRooms()).length === 0);
+          !isPublicOrigin && (isLocalhost || hasToken || Object.keys(loadRooms()).length === 0);
         if (enabled && !sources.has(LOCAL)) {
           const s = {
             id: LOCAL,

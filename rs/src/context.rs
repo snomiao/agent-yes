@@ -509,34 +509,20 @@ impl AgentContext {
     /// On exit, render the full scrollback to `<pid>.log` and remove the raw
     /// byte log (which exists only for live tailing). Returns the rendered log
     /// path when it replaced the raw log, so the caller can repoint the pid
-    /// index at it. No-op (returns None, keeping the raw log) when the session
-    /// used the alternate screen — whose content the scrollback can't
-    /// reconstruct — or when the render is empty.
+    /// index at it. Alternate-screen/empty renders retain a lossless gzip replay.
     pub fn finalize_log(&mut self) -> Option<String> {
-        if self.used_alt_screen {
-            return None;
-        }
-        let raw_path = self.log_writer.raw_log_path.clone()?;
-        let raw_str = raw_path.to_string_lossy();
-        let base = raw_str.strip_suffix(".raw.log")?;
-        let rendered_path = std::path::PathBuf::from(format!("{base}.log"));
-
-        let rendered = self.vterm.dump_scrollback();
-        if rendered.trim().is_empty() {
-            return None;
-        }
-
-        // Write the rendered log first; only drop the raw log once it's durable.
-        if let Err(e) = std::fs::write(&rendered_path, rendered.as_bytes()) {
-            warn!("Failed to write rendered log {:?}: {}", rendered_path, e);
-            return None;
-        }
-        if let Err(e) = std::fs::remove_file(&raw_path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                warn!("Failed to remove raw log {:?}: {}", raw_path, e);
+        let rendered = if self.used_alt_screen {
+            self.non_tty_renderer.finalize(&self.vterm)
+        } else {
+            self.vterm.dump_scrollback()
+        };
+        match self.log_writer.finalize(&rendered, self.used_alt_screen) {
+            Ok(path) => Some(path.to_string_lossy().to_string()),
+            Err(e) => {
+                warn!("Failed to archive session log: {}", e);
+                None
             }
         }
-        Some(rendered_path.to_string_lossy().to_string())
     }
 
     /// Run the main agent loop.
@@ -1226,14 +1212,12 @@ impl AgentContext {
         self.vterm.process(output.as_bytes());
         // Latch alt-screen usage so finalize_log knows whether the rendered
         // scrollback can safely stand in for the raw byte log.
-        self.used_alt_screen |= self.vterm.alternate_screen();
+        self.used_alt_screen |= self.vterm.used_alt_screen();
 
         // In plain (non-TTY) mode, let the renderer observe the screen so it
         // can capture alt-screen contents before the agent restores the
         // normal screen on exit.
-        if self.render_plain {
-            self.non_tty_renderer.observe(&self.vterm);
-        }
+        self.non_tty_renderer.observe(&self.vterm);
 
         // Write back any terminal query responses (DSR, DA) to child process.
         // Lock once and batch all responses to keep them atomic w.r.t. other writers.
@@ -1678,14 +1662,22 @@ impl AgentContext {
                 .needs_input
                 .iter()
                 .any(|p| p.is_match(&screen));
-        // Same gate as the auto-retry: idle at the prompt, and a few quiet
-        // seconds so a line someone is typing is never typed over.
-        let at_prompt = should_fire_retry(
-            working,
-            ready,
-            self.idle_waiter.idle_time_ms(),
-            RETRY_MIN_IDLE_MS,
-        );
+        // Starting a command needs both input and output to be quiet. Once
+        // /usage is typed, only keyboard activity should postpone its Enter:
+        // an idle TUI may keep repainting the prompt and resetting output idle.
+        // Keep the same keyboard debounce and prompt/working/menu guards.
+        let idle_ms = if self
+            .quota
+            .wait
+            .as_ref()
+            .is_some_and(|w| matches!(w.usage, crate::quota_wait::UsagePhase::Typed(_)))
+        {
+            self.last_stdin_at
+                .map_or(0, |at| at.elapsed().as_millis() as u64)
+        } else {
+            self.idle_waiter.idle_time_ms()
+        };
+        let at_prompt = should_fire_retry(working, ready, idle_ms, RETRY_MIN_IDLE_MS);
         match self.quota.on_tick(Instant::now(), at_prompt) {
             QuotaAction::None => {}
             QuotaAction::TypeUsage => self.quota_write(msg_ctx, b"/usage")?,
@@ -2265,6 +2257,41 @@ mod tests {
         let mut claude = Harness::new();
         claude.screen(&quota_frame("id-1")).await;
         assert!(claude.ctx.quota.wait.is_none());
+    }
+
+    #[tokio::test]
+    async fn quota_usage_enter_survives_prompt_redraws() {
+        let mut h = Harness::with_cli("agy");
+        h.screen(&quota_frame("id-1")).await;
+        h.ctx.idle_waiter.advance(RETRY_MIN_IDLE_MS);
+        h.ctx.quota_wait_tick(&h.msg).unwrap();
+        assert_eq!(h.out.take(), "/usage");
+
+        let typed_at = Instant::now() - Duration::from_millis(RETRY_MIN_IDLE_MS + 1);
+        h.ctx.quota.wait.as_mut().unwrap().usage = crate::quota_wait::UsagePhase::Typed(typed_at);
+        h.ctx.last_stdin_at = Some(typed_at);
+        for frame in [
+            "\x1b[2J\x1b[H> /usage\r\nesc to cancel\r\n? for shortcuts",
+            "\x1b[2J\x1b[H> 2. Ask first\r\n? for shortcuts",
+            "\x1b[2J\x1b[HLoading",
+        ] {
+            h.screen(frame).await;
+            h.ctx.quota_wait_tick(&h.msg).unwrap();
+            assert_eq!(h.out.take(), "", "must still honor the screen guards");
+        }
+        // An idle TUI can repaint its prompt/footer without new keyboard input.
+        // Each visible repaint resets the output idle clock.
+        h.screen("\x1b[2J\x1b[H> /usage\r\n? for shortcuts").await;
+        h.ctx.last_stdin_at = Some(Instant::now());
+        h.ctx.quota_wait_tick(&h.msg).unwrap();
+        assert_eq!(
+            h.out.take(),
+            "",
+            "recent keyboard input still postpones Enter"
+        );
+        h.ctx.last_stdin_at = Some(typed_at);
+        h.ctx.quota_wait_tick(&h.msg).unwrap();
+        assert_eq!(h.out.take(), "\r");
     }
 
     #[tokio::test]

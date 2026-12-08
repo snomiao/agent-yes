@@ -29,8 +29,8 @@ export async function initializeLogPaths(pidStore: PidStore, pid: number): Promi
     // which is why raw logs piled up forever (nothing was ever "rendered").
     logPath: pidStore.getRenderedLogPath(pid),
     rawLogPath: pidStore.getRawLogPath(pid),
-    rawLinesLogPath: path.resolve(storeDir, `${pid}.lines.log`),
-    debuggingLogsPath: path.resolve(storeDir, `${pid}.debug.log`),
+    rawLinesLogPath: pidStore.getRawLogPath(pid).replace(/\.raw\.log$/, ".lines.log"),
+    debuggingLogsPath: pidStore.getRawLogPath(pid).replace(/\.raw\.log$/, ".debug.log"),
   };
 }
 
