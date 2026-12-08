@@ -197,6 +197,64 @@ describe("ay my webhooks", () => {
       expect(request.url).not.toContain("ayt_synthetic_cli_token");
     }
   });
+
+  it("surfaces both structured and non-JSON account API failures", async () => {
+    const structured = deps({
+      fetch: (async () =>
+        Response.json(
+          { error: "synthetic account is forbidden" },
+          { status: 403 },
+        )) as typeof fetch,
+    });
+    await expect(cmdMy(["webhooks"], structured)).rejects.toThrow("synthetic account is forbidden");
+
+    const nonJson = deps({
+      fetch: (async () => new Response("synthetic outage", { status: 503 })) as typeof fetch,
+    });
+    await expect(cmdMy(["webhooks"], nonJson)).rejects.toThrow("request failed (503)");
+  });
+
+  it("rejects unknown commands and incomplete mutations before making a request", async () => {
+    let fetched = false;
+    const d = deps({
+      fetch: (async () => {
+        fetched = true;
+        return Response.json({});
+      }) as unknown as typeof fetch,
+    });
+
+    await expect(cmdMy(["devices"], d)).rejects.toThrow(/unknown account command/i);
+    await expect(cmdMy(["webhooks", "frobnicate"], d)).rejects.toThrow(/unknown command/i);
+    await expect(cmdMy(["webhooks", "new", "invalid"], d)).rejects.toThrow(/new <github\|custom>/i);
+    await expect(cmdMy(["webhooks", "edit", endpoint.id], d)).rejects.toThrow(
+      /no changes specified/i,
+    );
+    await expect(cmdMy(["webhooks", "show"], d)).rejects.toThrow(/webhook id is required/i);
+    expect(fetched).toBe(false);
+  });
+
+  it("prints an empty endpoint list in both human and JSON modes", async () => {
+    const output = {
+      endpoints: [],
+      usage: {
+        endpoints: 0,
+        eventsToday: 0,
+        limits: { maxEndpoints: 5, maxEventsPerDay: 1_000, retentionDays: 7 },
+      },
+      experimental: true,
+      billing: false,
+    };
+    const fetchImpl = (async () => Response.json(output)) as unknown as typeof fetch;
+
+    const human = captureStdout();
+    expect(await cmdMy(["webhooks"], deps({ fetch: fetchImpl }))).toBe(0);
+    expect(human.text()).toContain("No webhook endpoints.");
+    vi.restoreAllMocks();
+
+    const json = captureStdout();
+    expect(await cmdMy(["webhooks", "ls", "--json"], deps({ fetch: fetchImpl }))).toBe(0);
+    expect(JSON.parse(json.text())).toEqual(output);
+  });
 });
 
 type FakeListener = (event: Record<string, unknown>) => void;
@@ -224,7 +282,7 @@ class FakeWebSocket {
     this.emit("open", {});
   }
 
-  message(data: string): void {
+  message(data: unknown): void {
     this.emit("message", { data });
   }
 
@@ -355,5 +413,49 @@ describe("ghwh-compatible stream client", () => {
     await expect(resultPromise).rejects.toBe(failure);
     expect(attempted).toEqual([9]);
     expect(socket.closed).toEqual({ code: 1011, reason: "stream callback failed" });
+  });
+
+  it("resets a stale cursor and reports an account-token rejection", async () => {
+    const resetSocket = new FakeWebSocket();
+    let resets = 0;
+    const resetPromise = streamOnce(
+      streamOptions(resetSocket, {
+        since: 9,
+        onReset: async () => {
+          resets += 1;
+        },
+      }),
+    );
+    resetSocket.open();
+    resetSocket.message(JSON.stringify({ type: "hello", last: 2, first: 1, more: false }));
+
+    await expect(resetPromise).resolves.toEqual({ since: 0, reconnect: true });
+    expect(resets).toBe(1);
+    expect(resetSocket.closed).toEqual({ code: 1000, reason: "sequence reset" });
+
+    const rejectedSocket = new FakeWebSocket();
+    const rejectedPromise = streamOnce(streamOptions(rejectedSocket));
+    rejectedSocket.close(4001, "synthetic rejection");
+    await expect(rejectedPromise).rejects.toThrow(/account token was rejected/i);
+  });
+
+  it("ignores non-event frames and stops an already-aborted stream", async () => {
+    const socket = new FakeWebSocket();
+    const resultPromise = streamOnce(streamOptions(socket));
+    socket.open();
+    socket.message(new Uint8Array([1, 2, 3]));
+    socket.message("pong");
+    socket.message("not JSON");
+    socket.message(JSON.stringify({ type: "synthetic-unknown-frame" }));
+    socket.close(1000, "test complete");
+    await expect(resultPromise).resolves.toEqual({ since: 0, reconnect: true });
+
+    const stoppedSocket = new FakeWebSocket();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      streamOnce(streamOptions(stoppedSocket, { signal: controller.signal })),
+    ).resolves.toEqual({ since: 0, reconnect: false });
+    expect(stoppedSocket.closed).toEqual({ code: 1000, reason: "stopped" });
   });
 });
