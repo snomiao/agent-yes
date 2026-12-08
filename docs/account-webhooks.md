@@ -9,8 +9,10 @@ Create and manage endpoints in the [webhooks page](https://agent-yes.com/webhook
 or with `ay my webhooks`. Create a separately named account token for every
 machine, then pipe each token to `ay my login` to validate it and store it in
 `~/.agent-yes/account-token` with mode 0600. `AGENT_YES_TOKEN` remains an explicit
-environment override. The stream token is sent in the first WebSocket frame,
-never in a URL.
+environment override. The stored credential is bound to the canonical API origin
+used during login and is never reused after `AGENT_YES_API_URL` changes. API
+origins must use HTTPS; HTTP is accepted only for loopback development. The
+stream token is sent in the first WebSocket frame, never in a URL.
 
 ## Account CLI
 

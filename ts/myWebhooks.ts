@@ -66,7 +66,6 @@ export interface MyWebhooksDeps {
 
 type StreamFilters = WebhookRouteFilters & { all: true };
 
-const API_DEFAULT = "https://agent-yes.com";
 const SEND_EXIT_UNREACHABLE = 3;
 
 class WebhookApiError extends Error {
@@ -85,10 +84,10 @@ class WebhookApi {
 
   constructor(
     readonly token: string,
-    origin = process.env.AGENT_YES_API_URL || API_DEFAULT,
+    origin: string,
     fetchImpl: typeof fetch = fetch,
   ) {
-    this.origin = origin.replace(/\/+$/u, "");
+    this.origin = origin;
     this.requestFetch = fetchImpl;
   }
 
@@ -118,8 +117,8 @@ class WebhookApi {
 }
 
 async function api(deps: MyWebhooksDeps): Promise<WebhookApi> {
-  const { token } = await requireAccountToken("ay my webhooks");
-  return new WebhookApi(token, process.env.AGENT_YES_API_URL || API_DEFAULT, deps.fetch);
+  const { token, origin } = await requireAccountToken("ay my webhooks");
+  return new WebhookApi(token, origin, deps.fetch);
 }
 
 function splitList(values: unknown): string[] | undefined {

@@ -109,6 +109,27 @@ describe("ay my webhooks", () => {
     expect(request?.headers.get("authorization")).toBe("Bearer ayt_synthetic_stored_webhook_token");
   });
 
+  it("does not send a stored token after the API origin changes", async () => {
+    delete process.env.AGENT_YES_TOKEN;
+    process.env.AGENT_YES_API_URL = "https://first.example.test";
+    await storeAccountToken("ayt_synthetic_origin_bound_token");
+    process.env.AGENT_YES_API_URL = "https://second.example.test";
+    let fetched = false;
+
+    await expect(
+      cmdMy(
+        ["webhooks"],
+        deps({
+          fetch: (async () => {
+            fetched = true;
+            return Response.json({});
+          }) as unknown as typeof fetch,
+        }),
+      ),
+    ).rejects.toThrow(/stored account token belongs to .*refusing to send it/i);
+    expect(fetched).toBe(false);
+  });
+
   it("supports the singular alias and prints the exact custom HMAC format", async () => {
     const stdout = captureStdout();
     let request: Request | undefined;

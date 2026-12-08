@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -58,6 +58,10 @@ function identityFetch(requests: Request[]): typeof fetch {
   }) as typeof fetch;
 }
 
+async function storedCredential() {
+  return JSON.parse(await readFile(accountTokenPath(), "utf8"));
+}
+
 describe("ay my account authentication", () => {
   it("validates a stdin token and stores it with private permissions", async () => {
     const stdout = captureStdout();
@@ -68,7 +72,11 @@ describe("ay my account authentication", () => {
     };
 
     expect(await cmdMyAccount("login", [], deps)).toBe(0);
-    expect(await readFile(accountTokenPath(), "utf8")).toBe(fileToken + "\n");
+    expect(await storedCredential()).toEqual({
+      version: 1,
+      origin: "https://account.example.test",
+      token: fileToken,
+    });
     if (process.platform !== "win32")
       expect((await stat(accountTokenPath())).mode & 0o777).toBe(0o600);
     expect(requests).toHaveLength(1);
@@ -83,6 +91,7 @@ describe("ay my account authentication", () => {
     process.env.AGENT_YES_TOKEN = environmentToken;
     expect(await resolveAccountToken()).toEqual({
       token: environmentToken,
+      origin: "https://account.example.test",
       source: "environment",
     });
 
@@ -122,6 +131,7 @@ describe("ay my account authentication", () => {
     expect(stdout.text()).toContain(
       "Signed in as Synthetic Account <account@example.test> (synthetic-account)",
     );
+    expect(stdout.text()).toContain("Account API: https://account.example.test");
     expect(stdout.text()).toContain(`Token source: ${accountTokenPath()}`);
   });
 
@@ -152,11 +162,108 @@ describe("ay my account authentication", () => {
     expect(stdout.text()).toContain(`${tokenId}  Synthetic CI runner`);
     expect(stdout.text()).not.toContain(fileToken);
     expect(await cmdMyAccount("auth", ["revoke", tokenId], { fetch: fetchImpl })).toBe(0);
-    expect(await readFile(accountTokenPath(), "utf8")).toBe(fileToken + "\n");
+    expect(await storedCredential()).toMatchObject({
+      origin: "https://account.example.test",
+      token: fileToken,
+    });
     expect(requests.map((request) => [request.method, request.url])).toEqual([
       ["GET", "https://account.example.test/api/webhooks/token"],
       ["DELETE", `https://account.example.test/api/webhooks/token/${tokenId}`],
     ]);
+  });
+
+  it("never reuses a stored credential for another API origin", async () => {
+    process.env.AGENT_YES_API_URL = "https://first.example.test";
+    await storeAccountToken(fileToken);
+    process.env.AGENT_YES_API_URL = "https://second.example.test";
+    let fetched = false;
+
+    await expect(
+      cmdMyAccount("auth", [], {
+        fetch: (async () => {
+          fetched = true;
+          return Response.json({});
+        }) as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(
+      /stored account token belongs to https:\/\/first\.example\.test.*refusing to send it to https:\/\/second\.example\.test/i,
+    );
+    expect(fetched).toBe(false);
+  });
+
+  it("requires HTTPS except for deliberate loopback development", async () => {
+    process.env.AGENT_YES_TOKEN = environmentToken;
+    process.env.AGENT_YES_API_URL = "http://api.example.test";
+    await expect(resolveAccountToken()).rejects.toThrow(/must use HTTPS/i);
+
+    process.env.AGENT_YES_API_URL = "http://127.0.0.1:8787/";
+    await expect(resolveAccountToken()).resolves.toMatchObject({
+      token: environmentToken,
+      origin: "http://127.0.0.1:8787",
+    });
+  });
+
+  it("preserves the prior credential when login receives an invalid account response", async () => {
+    await storeAccountToken(fileToken);
+    const invalidResponses = [
+      () => Response.json({}),
+      () => Response.json({ account: {} }),
+      () =>
+        Response.json({
+          account: { id: "synthetic-account", name: "Synthetic Account" },
+        }),
+      () => new Response("not JSON", { status: 200 }),
+    ];
+
+    for (const response of invalidResponses) {
+      await expect(
+        cmdMyAccount("login", ["--token", environmentToken], {
+          fetch: (async () => response()) as unknown as typeof fetch,
+        }),
+      ).rejects.toThrow(/invalid account response/i);
+      await expect(resolveAccountToken()).resolves.toMatchObject({
+        token: fileToken,
+        origin: "https://account.example.test",
+      });
+    }
+  });
+
+  it("removes a malformed stored credential even though it cannot revoke it", async () => {
+    await storeAccountToken(fileToken);
+    await writeFile(accountTokenPath(), "malformed synthetic credential\n", "utf8");
+    const stdout = captureStdout();
+    let fetched = false;
+
+    await expect(
+      cmdMyAccount("logout", [], {
+        fetch: (async () => {
+          fetched = true;
+          return new Response(null, { status: 204 });
+        }) as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/server revocation was not attempted.*cleanup completed/i);
+    expect(fetched).toBe(false);
+    expect(stdout.text()).toContain("Invalid local account credential removed");
+    await expect(readFile(accountTokenPath(), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("removes the stored credential when an invalid environment override blocks logout", async () => {
+    await storeAccountToken(fileToken);
+    process.env.AGENT_YES_TOKEN = "invalid synthetic override";
+    const stdout = captureStdout();
+    let fetched = false;
+
+    await expect(
+      cmdMyAccount("logout", [], {
+        fetch: (async () => {
+          fetched = true;
+          return new Response(null, { status: 204 });
+        }) as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/server revocation was not attempted.*AGENT_YES_TOKEN/i);
+    expect(fetched).toBe(false);
+    expect(stdout.text()).toContain("AGENT_YES_TOKEN is still set");
+    await expect(readFile(accountTokenPath(), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("returns non-zero status without an account token", async () => {

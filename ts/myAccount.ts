@@ -8,6 +8,7 @@ export type AccountTokenSource = "environment" | "file";
 
 export type ResolvedAccountToken = {
   token: string;
+  origin: string;
   source: AccountTokenSource;
   path?: string;
 };
@@ -29,6 +30,12 @@ export type AccountTokenSummary = {
 type AccountTokenList = {
   tokens: AccountTokenSummary[];
   limit: number;
+};
+
+type StoredAccountCredential = {
+  version: 1;
+  origin: string;
+  token: string;
 };
 
 export interface MyAccountDeps {
@@ -63,7 +70,31 @@ function isErrno(error: unknown, code: string): boolean {
   return Boolean(error && typeof error === "object" && "code" in error && error.code === code);
 }
 
-export async function readStoredAccountToken(): Promise<string | null> {
+function canonicalAccountOrigin(raw: string, label: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error(`${label} must be an absolute HTTPS origin`);
+  }
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash)
+    throw new Error(`${label} must contain only a scheme, host, and optional port`);
+  const hostname = url.hostname.toLowerCase();
+  const loopback =
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "[::1]" ||
+    /^127(?:\.\d{1,3}){3}$/u.test(hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
+    throw new Error(`${label} must use HTTPS (HTTP is allowed only for loopback development)`);
+  return url.origin;
+}
+
+export function accountApiOrigin(): string {
+  return canonicalAccountOrigin(process.env.AGENT_YES_API_URL || API_DEFAULT, "AGENT_YES_API_URL");
+}
+
+async function readStoredAccountCredential(): Promise<StoredAccountCredential | null> {
   const file = accountTokenPath();
   let raw: string;
   try {
@@ -72,18 +103,52 @@ export async function readStoredAccountToken(): Promise<string | null> {
     if (isErrno(error, "ENOENT")) return null;
     throw error;
   }
-  return cleanToken(raw, `stored account token in ${file}`);
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error(`stored account credential in ${file} is invalid; run \`ay my login\` again`);
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error(`stored account credential in ${file} is invalid; run \`ay my login\` again`);
+  const input = value as Record<string, unknown>;
+  if (input.version !== 1 || typeof input.origin !== "string" || typeof input.token !== "string")
+    throw new Error(`stored account credential in ${file} is invalid; run \`ay my login\` again`);
+  return {
+    version: 1,
+    origin: canonicalAccountOrigin(input.origin, `stored account origin in ${file}`),
+    token: cleanToken(input.token, `stored account token in ${file}`),
+  };
+}
+
+function assertCredentialOrigin(credential: StoredAccountCredential, currentOrigin: string): void {
+  if (credential.origin === currentOrigin) return;
+  throw new Error(
+    `stored account token belongs to ${credential.origin}; refusing to send it to ${currentOrigin}. ` +
+      "Run `ay my login` for this API origin.",
+  );
+}
+
+export async function readStoredAccountToken(): Promise<string | null> {
+  const credential = await readStoredAccountCredential();
+  if (!credential) return null;
+  assertCredentialOrigin(credential, accountApiOrigin());
+  return credential.token;
 }
 
 export async function resolveAccountToken(): Promise<ResolvedAccountToken | null> {
+  const origin = accountApiOrigin();
   const fromEnvironment = process.env.AGENT_YES_TOKEN?.trim();
   if (fromEnvironment)
     return {
       token: cleanToken(fromEnvironment, "AGENT_YES_TOKEN"),
+      origin,
       source: "environment",
     };
-  const token = await readStoredAccountToken();
-  return token ? { token, source: "file", path: accountTokenPath() } : null;
+  const credential = await readStoredAccountCredential();
+  if (!credential) return null;
+  assertCredentialOrigin(credential, origin);
+  return { token: credential.token, origin, source: "file", path: accountTokenPath() };
 }
 
 export async function requireAccountToken(command: string): Promise<ResolvedAccountToken> {
@@ -95,13 +160,22 @@ export async function requireAccountToken(command: string): Promise<ResolvedAcco
   );
 }
 
-export async function storeAccountToken(raw: string): Promise<string> {
+export async function storeAccountToken(raw: string, origin = accountApiOrigin()): Promise<string> {
   const token = cleanToken(raw);
+  const canonicalOrigin = canonicalAccountOrigin(origin, "account API origin");
   const file = accountTokenPath();
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, token + "\n", { flag: "wx", mode: 0o600 });
+    const credential: StoredAccountCredential = {
+      version: 1,
+      origin: canonicalOrigin,
+      token,
+    };
+    await writeFile(temporary, JSON.stringify(credential) + "\n", {
+      flag: "wx",
+      mode: 0o600,
+    });
     await rename(temporary, file);
     if (process.platform !== "win32") await chmod(file, 0o600);
   } finally {
@@ -122,17 +196,14 @@ export async function removeStoredAccountToken(): Promise<boolean> {
   }
 }
 
-function origin(): string {
-  return (process.env.AGENT_YES_API_URL || API_DEFAULT).replace(/\/+$/u, "");
-}
-
 async function apiRequest<T>(
   token: string,
+  origin: string,
   pathSuffix: string,
   init: RequestInit,
   fetchImpl: typeof fetch,
 ): Promise<T> {
-  const response = await fetchImpl(`${origin()}/api/webhooks${pathSuffix}`, {
+  const response = await fetchImpl(`${origin}/api/webhooks${pathSuffix}`, {
     ...init,
     headers: { Authorization: `Bearer ${token}`, ...init.headers },
   });
@@ -147,31 +218,56 @@ async function apiRequest<T>(
   return body as T;
 }
 
-async function identify(token: string, deps: MyAccountDeps): Promise<AccountIdentity> {
-  const body = await apiRequest<{ account: AccountIdentity }>(
+function validAccountIdentity(value: unknown): value is AccountIdentity {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const account = value as Record<string, unknown>;
+  return [account.id, account.name, account.email].every(
+    (field) => typeof field === "string" && field.trim().length > 0,
+  );
+}
+
+async function identify(
+  token: string,
+  origin: string,
+  deps: MyAccountDeps,
+): Promise<AccountIdentity> {
+  const body = await apiRequest<unknown>(
     token,
+    origin,
     "/account",
     { method: "GET" },
     deps.fetch ?? fetch,
   );
-  return body.account;
+  const account =
+    body && typeof body === "object" && !Array.isArray(body)
+      ? (body as Record<string, unknown>).account
+      : undefined;
+  if (!validAccountIdentity(account))
+    throw new Error("account service returned an invalid account response");
+  return account;
 }
 
-async function revoke(token: string, deps: MyAccountDeps): Promise<void> {
-  await apiRequest(token, "/token", { method: "DELETE" }, deps.fetch ?? fetch);
+async function revoke(token: string, origin: string, deps: MyAccountDeps): Promise<void> {
+  await apiRequest(token, origin, "/token", { method: "DELETE" }, deps.fetch ?? fetch);
 }
 
-async function listTokens(token: string, deps: MyAccountDeps): Promise<AccountTokenList> {
-  return apiRequest(token, "/token", { method: "GET" }, deps.fetch ?? fetch);
+async function listTokens(
+  token: string,
+  origin: string,
+  deps: MyAccountDeps,
+): Promise<AccountTokenList> {
+  return apiRequest(token, origin, "/token", { method: "GET" }, deps.fetch ?? fetch);
 }
 
 async function revokeToken(
   token: string,
+  origin: string,
   tokenId: string,
   deps: MyAccountDeps,
 ): Promise<{ revoked: true; current: boolean }> {
   return apiRequest(
     token,
+    origin,
     `/token/${encodeURIComponent(tokenId)}`,
     { method: "DELETE" },
     deps.fetch ?? fetch,
@@ -210,7 +306,7 @@ function printHelp(): void {
       "  ay my webhooks <command>      manage account webhooks and durable routes\n\n" +
       "Create a token at https://agent-yes.com/webhooks/, then prefer:\n" +
       "  printf '%s\\n' \"$TOKEN\" | ay my login\n\n" +
-      "AGENT_YES_TOKEN overrides the stored token.\n",
+      "The stored token is bound to the current API origin. AGENT_YES_TOKEN is an explicit override.\n",
   );
 }
 
@@ -247,8 +343,9 @@ async function login(rest: string[], deps: MyAccountDeps): Promise<number> {
     raw = await (deps.readStdin ?? stdinText)();
   }
   const token = cleanToken(raw);
-  const account = await identify(token, deps);
-  const file = await storeAccountToken(token);
+  const origin = accountApiOrigin();
+  const account = await identify(token, origin, deps);
+  const file = await storeAccountToken(token, origin);
   process.stdout.write(
     `Signed in as ${account.name} <${account.email}>.\nToken stored in ${file}.\n`,
   );
@@ -266,7 +363,25 @@ async function logout(rest: string[], deps: MyAccountDeps): Promise<number> {
   }
   const argv = await parser(rest, "Usage: ay my logout").parseAsync();
   if (argv._.length) throw new Error("ay my logout: unexpected positional argument");
-  const resolved = await resolveAccountToken();
+  let resolved: ResolvedAccountToken | null = null;
+  let resolutionError: unknown;
+  try {
+    resolved = await resolveAccountToken();
+  } catch (error) {
+    resolutionError = error;
+  }
+  if (resolutionError) {
+    const removed = await removeStoredAccountToken();
+    if (removed)
+      process.stdout.write("Invalid local account credential removed from this machine.\n");
+    if (process.env.AGENT_YES_TOKEN?.trim())
+      process.stdout.write("AGENT_YES_TOKEN is still set; unset it in the parent shell.\n");
+    throw new Error(
+      `server revocation was not attempted; local credential cleanup completed: ${
+        resolutionError instanceof Error ? resolutionError.message : String(resolutionError)
+      }`,
+    );
+  }
   if (!resolved) {
     await removeStoredAccountToken();
     process.stdout.write("Already signed out.\n");
@@ -275,7 +390,7 @@ async function logout(rest: string[], deps: MyAccountDeps): Promise<number> {
 
   let revokeError: unknown;
   try {
-    await revoke(resolved.token, deps);
+    await revoke(resolved.token, resolved.origin, deps);
   } catch (error) {
     if (!(error instanceof AccountApiError) || error.status !== 401) revokeError = error;
   }
@@ -320,7 +435,7 @@ async function auth(rest: string[], deps: MyAccountDeps): Promise<number> {
     return 0;
   }
   if (action === "tokens") {
-    const result = await listTokens(resolved.token, deps);
+    const result = await listTokens(resolved.token, resolved.origin, deps);
     if (argv.json) process.stdout.write(JSON.stringify(result, null, 2) + "\n");
     else {
       process.stdout.write(`Account tokens (${result.tokens.length}/${result.limit}):\n`);
@@ -336,7 +451,7 @@ async function auth(rest: string[], deps: MyAccountDeps): Promise<number> {
   }
   if (action === "revoke") {
     const tokenId = String(argv._[1]);
-    const result = await revokeToken(resolved.token, tokenId, deps);
+    const result = await revokeToken(resolved.token, resolved.origin, tokenId, deps);
     if (result.current && resolved.source === "file") await removeStoredAccountToken();
     const output = { tokenId, ...result };
     if (argv.json) process.stdout.write(JSON.stringify(output, null, 2) + "\n");
@@ -351,10 +466,11 @@ async function auth(rest: string[], deps: MyAccountDeps): Promise<number> {
     }
     return 0;
   }
-  const account = await identify(resolved.token, deps);
+  const account = await identify(resolved.token, resolved.origin, deps);
   const status = {
     signedIn: true,
     account,
+    apiOrigin: resolved.origin,
     tokenSource: resolved.source,
     ...(resolved.path ? { tokenFile: resolved.path } : {}),
   };
@@ -362,6 +478,7 @@ async function auth(rest: string[], deps: MyAccountDeps): Promise<number> {
   else
     process.stdout.write(
       `Signed in as ${account.name} <${account.email}> (${account.id}).\n` +
+        `Account API: ${resolved.origin}.\n` +
         `Token source: ${resolved.source === "environment" ? "AGENT_YES_TOKEN" : resolved.path}.\n`,
     );
   return 0;
