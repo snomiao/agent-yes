@@ -152,6 +152,8 @@ Then install this project:
 npm install agent-yes -g
 ```
 
+See [session log storage and compaction](docs/session-logs.md) for timestamped logs and lossless replay archives.
+
 ## Usage
 
 ### Pipe messages from other tools

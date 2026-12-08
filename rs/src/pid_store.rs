@@ -247,6 +247,30 @@ impl PidStore {
         }
     }
 
+    /// Update only an exact log reference; PID reuse must not repoint a newer run.
+    pub fn repoint_log(&self, raw: &Path, rendered: &Path) {
+        let Some(_lock) = acquire_lock(&self.path) else {
+            return;
+        };
+        let result = (|| -> Result<()> {
+            let mut records = self.read_all()?;
+            let mut changed = false;
+            for record in &mut records {
+                if record.log_file.as_deref().map(Path::new) == Some(raw) {
+                    record.log_file = Some(rendered.to_string_lossy().into_owned());
+                    changed = true;
+                }
+            }
+            if changed {
+                self.write_all(&records)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            warn!("Could not repoint archived log: {}", e);
+        }
+    }
+
     /// Record the child CLI's latest terminal title. Callers (context.rs's
     /// maybe_flush_title) are change-gated and rate-limited, so this can take
     /// the full lock + rewrite without hurting the steady state. Skips the
@@ -352,13 +376,7 @@ impl PidStore {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                let Some(pid_str) = name.strip_suffix(".raw.log") else {
-                    continue;
-                };
-                let Ok(pid) = pid_str.parse::<u32>() else {
+                let Some(pid) = crate::log_files::log_owner(&path) else {
                     continue;
                 };
                 if known.contains(&pid) || !is_process_alive(pid) {
@@ -747,6 +765,7 @@ fn log_siblings(log_file: Option<&str>) -> Vec<PathBuf> {
         .unwrap_or(&s);
     vec![
         PathBuf::from(format!("{base}.raw.log")),
+        PathBuf::from(format!("{base}.raw.log.gz")),
         PathBuf::from(format!("{base}.log")),
         PathBuf::from(format!("{base}.lines.log")),
         PathBuf::from(format!("{base}.debug.log")),

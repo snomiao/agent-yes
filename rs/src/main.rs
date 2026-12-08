@@ -435,6 +435,8 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
 
     // Clean up stale PID records on startup
     let pid_store = PidStore::new();
+    // Directory-based recovery also finds files whose registry rows were pruned.
+    log_files::compact_orphan_logs(cwd);
     pid_store.prune_old_logs();
     pid_store.clean_stale();
     // ...then recover any agent that a PRIOR clean_stale dropped while it was
@@ -551,14 +553,14 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         let _workdir_sampler = workdir_sampler::spawn(my_pid, agent_id);
 
         // Run the main loop
-        let exit_code = agent_ctx
+        let run_result = agent_ctx
             .run_with_fifo(
                 &mut ctx,
                 args.timeout_ms,
                 args.idle_action.as_deref(),
                 fifo_path.clone(),
             )
-            .await?;
+            .await;
 
         // Reap the agent's process group. claude has exited (or is exiting), but
         // any descendant it leaked — a `yes | cmd`, a background build, etc. —
@@ -580,6 +582,8 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         // raw byte log (kept only when the session used the alternate screen).
         // The returned path repoints the pid index from the raw log to it.
         let rendered_log = agent_ctx.finalize_log();
+        // Even an I/O error in the event loop must run finalization and cleanup.
+        let exit_code = run_result.as_ref().copied().unwrap_or(1);
 
         // Update PID store and send EXIT webhook
         let exit_reason = if agent_ctx.is_user_abort {
@@ -603,6 +607,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             &format!("{} exitCode={}", exit_reason, exit_code),
             cwd,
         );
+        run_result?;
 
         // Handle restart-without-continue (e.g., "No conversation found to continue")
         // Must be checked before normal crash restart to avoid re-adding --continue

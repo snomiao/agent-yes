@@ -1,5 +1,16 @@
-//! rustify JS fallback v7 — copy into the crate as `src/js_fallback.rs`.
-//! (v7: the package is also found from a commands directory. The npm launcher
+//! rustify JS fallback v8 — copy into the crate as `src/js_fallback.rs`.
+//! (v8: node and bun stand in for each other. An entry whose `#!` line is
+//! `#!/usr/bin/env node`, where node is not on PATH, is started with bun, as
+//! bun's own shim does on Windows; one whose line is `#!/usr/bin/env bun`,
+//! where bun is not, with node, but only where the package says it runs on
+//! node (its package.json names node in `engines`) and the entry is not
+//! TypeScript, which node does not run from inside node_modules. Where
+//! neither can take it, the binary says in one line which runtime the command needs and where
+//! to get it (`rech needs bun for serve: https://bun.sh`), exit 127 on every
+//! system, instead of env's `No such file or directory`.
+//! Every name of v7 is kept, so this file replaces a v7 one as it is. The
+//! packer looks for `RUNTIME_MARK` in a binary to learn that it does this.
+//! v7: the package is also found from a commands directory. The npm launcher
 //! (v5) keeps the commands outside the package manager's tree where it has
 //! to, as `<cache>/<package>/bin/<version>/commands-<hash>/<command>`, with a
 //! file `package-root` beside them that holds the package's directory, and
@@ -129,6 +140,12 @@ pub const RECORD_MARK: &str = "rustify: reads the package-root record of a comma
 /// More than this is not the record of a commands directory.
 const RECORD_MAX: u64 = 64 * 1024;
 
+/// A binary with this text in it starts an entry whose `#!` line names node
+/// or bun with the other runtime where the one named is missing (helper v8
+/// and later). The packer looks for it, as for `RECORD_MARK`, so the text is
+/// the same in every project and every later version: do not change it.
+pub const RUNTIME_MARK: &str = "rustify: node and bun stand in for each other";
+
 /// Directory of the npm package this binary was installed with, if any: the
 /// package the executable belongs to by its place (see `root_beside`), else
 /// the one `ROOT_ENV` names.
@@ -198,14 +215,19 @@ fn recorded_root(record: &std::path::Path) -> Option<PathBuf> {
 /// The entry is started as it was before this binary existed. On Linux and
 /// macOS, an entry with a `#!` line is started as the system starts it: with
 /// the interpreter that line names and its argument, read as that system
-/// reads them (see `shebang`), and with nothing else. `#!/usr/bin/env bun`
-/// with no bun on PATH is then reported by env, in its words and with its
-/// exit code (127), as when the command was the script itself. An entry
+/// reads them (see `shebang`), and with nothing else, with one exception:
+/// `#!/usr/bin/env bun` or `#!/usr/bin/env node` where that runtime is not on
+/// PATH. The other one then takes its place (see `stand_in`): bun for node;
+/// node for bun where the package says it runs on node and the entry is not
+/// TypeScript. Where none can, the binary says which runtime the command
+/// needs (see `needs_runtime`) and exits 127, as env does. An entry
 /// without such a line goes to bun, and to node when bun cannot be started
 /// and the entry is not TypeScript. On Windows, where nothing but the package
 /// managers' command shims reads the `#!` line, the entry is started as they
-/// start it (see `runtimes`): with the runtime that line names, and with bun
-/// where that is node and node is missing. Each is looked up in the
+/// start it (see `runtimes`): with the runtime that line names, with bun
+/// where that is node and node is missing, as bun's shim does, and with node
+/// where it is bun and bun is missing, on the terms of `stand_in` (which no
+/// shim does). Each is looked up in the
 /// directories of PATH with the extensions of PATHEXT that a program can be
 /// started from (see `find_program`; unlike a command prompt, not in the
 /// working directory first): that finds `bun.exe`, and the `bun.cmd` that
@@ -213,6 +235,8 @@ fn recorded_root(record: &std::path::Path) -> Option<PathBuf> {
 /// and exits 1, as npm's shim does from a command prompt (see
 /// `missing_runtime`).
 pub fn run(entry: &str) -> ! {
+    // The packer goes by this text (see RUNTIME_MARK).
+    std::hint::black_box(RUNTIME_MARK);
     if tracing() {
         // A closed stderr must not stop the hand-back.
         let _ = writeln!(std::io::stderr(), "{TRACE_LINE}");
@@ -247,6 +271,20 @@ pub fn run(entry: &str) -> ! {
             // writes it, and one without a slash is found in the working
             // directory, not on PATH.
             let written = OsString::from_vec(name.clone());
+            // `#!/usr/bin/env bun` (or node) where env would not find it: the
+            // other runtime, or one line that says what is missing.
+            if let Some(named) = env_runtime(name, words) {
+                let path = std::env::var_os("PATH");
+                if on_path(named, path.as_deref()).is_none() {
+                    if let Some(other) = stand_in(named, &script, runs_on_node(&root)).filter(|other| on_path(other, path.as_deref()).is_some()) {
+                        let error = command(std::ffi::OsStr::new(other), &[]).arg0(other).exec();
+                        eprintln!("cannot run {}: {other} could not be started ({error})", script.display());
+                        std::process::exit(if error.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 });
+                    }
+                    eprintln!("{}", needs_runtime(&command_name(), &args, named));
+                    std::process::exit(127);
+                }
+            }
             let program = if name.contains(&b'/') { written.clone() } else { OsString::from_vec([b"./".as_slice(), name].concat()) };
             let rest: Vec<OsString> = words.iter().cloned().map(OsString::from_vec).collect();
             // Replaces this process, so signals and the exit code need no relaying.
@@ -256,11 +294,11 @@ pub fn run(entry: &str) -> ! {
             std::process::exit(code);
         }
         let candidates = fallbacks(&script);
-        let mut last_error = None;
+        let mut errors = Vec::new();
         for name in candidates {
-            last_error = Some(command(name.as_ref(), &[]).exec());
+            errors.push(command(name.as_ref(), &[]).exec());
         }
-        not_started(&script, candidates, last_error);
+        not_started(&script, candidates, &errors, &args);
     }
     #[cfg(windows)]
     {
@@ -269,7 +307,7 @@ pub fn run(entry: &str) -> ! {
         let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| DEFAULT_PATHEXT.to_string());
         let line = interpreter(&first_line(&read_head(&script)));
         let named = line.is_some();
-        let candidates = runtimes(&script, line);
+        let candidates = runtimes(&script, line, runs_on_node(&root));
         // For each runtime tried: None when it is not on PATH.
         let mut outcomes: Vec<(&str, Option<std::io::Error>)> = Vec::new();
         for runtime in &candidates {
@@ -295,28 +333,42 @@ pub fn run(entry: &str) -> ! {
                 Err(error) => outcomes.push((&runtime[0], Some(error))),
             }
         }
+        // None of them installed, and the first is node or bun: one line
+        // that says which the command needs. Otherwise what kept each from
+        // starting.
+        let first = candidates.first().and_then(|runtime| runtime.first()).map(String::as_str).unwrap_or("bun");
+        if outcomes.iter().all(|(_, error)| error.is_none()) && matches!(first, "node" | "bun") {
+            // 127 as on Linux and macOS: the same line, the same code.
+            eprintln!("{}", needs_runtime(&command_name(), &args, first));
+            std::process::exit(127);
+        }
         eprintln!("{}", missing_runtime(&script, named, &outcomes));
         std::process::exit(1);
     }
     #[cfg(not(any(unix, windows)))]
     {
         let candidates = fallbacks(&script);
-        let mut last_error = None;
+        let mut errors = Vec::new();
         for name in candidates {
             match command(name.as_ref(), &[]).status() {
                 Ok(status) => std::process::exit(status.code().unwrap_or(1)),
-                Err(error) => last_error = Some(error),
+                Err(error) => errors.push(error),
             }
         }
-        not_started(&script, candidates, last_error);
+        not_started(&script, candidates, &errors, &args);
     }
 }
 
-/// Says that none of `tried` could be started, and ends the process (see
-/// `missing_runtime` for Windows).
+/// Says that none of `tried` could be started (`errors`, one for each), and
+/// ends the process (see `missing_runtime` for Windows). Where none of them
+/// is installed, that is the one line of `needs_runtime`, for the first.
 #[cfg_attr(windows, allow(dead_code))]
-fn not_started(script: &std::path::Path, tried: &[&str], error: Option<std::io::Error>) -> ! {
-    let reason = error.map(|e| e.to_string()).unwrap_or_default();
+fn not_started(script: &std::path::Path, tried: &[&str], errors: &[std::io::Error], args: &[OsString]) -> ! {
+    if errors.iter().all(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        eprintln!("{}", needs_runtime(&command_name(), args, tried[0]));
+        std::process::exit(127);
+    }
+    let reason = errors.last().map(|e| e.to_string()).unwrap_or_default();
     if tried == ["bun"] {
         // A TypeScript entry: node is not offered, it cannot be relied on to run it.
         eprintln!("cannot run {}: it needs bun, which could not be started ({reason}). See https://bun.sh", script.display());
@@ -324,6 +376,164 @@ fn not_started(script: &std::path::Path, tried: &[&str], error: Option<std::io::
         eprintln!("cannot run {}: none of {} could be started ({reason})", script.display(), tried.join(", "));
     }
     std::process::exit(127);
+}
+
+/// Whether node cannot run `script`: TypeScript, which node strips the types
+/// of only outside node_modules (22.18 and later), and an installed package is
+/// inside.
+fn is_typescript(script: &std::path::Path) -> bool {
+    matches!(script.extension().and_then(|e| e.to_str()), Some("ts" | "mts" | "cts" | "tsx"))
+}
+
+/// The runtime that takes the place of `named` where an entry's `#!` line
+/// names it and it is missing: bun for node (bun runs what node runs, and its
+/// shim on Windows does the same); node for bun where the package says it
+/// runs on node (`on_node`, see `runs_on_node`) and the entry is not
+/// TypeScript. A file whose line names bun may well need bun: wtx's
+/// `wtx.mjs` imports `./src/server`, which node cannot find. None for any
+/// other runtime.
+fn stand_in(named: &str, script: &std::path::Path, on_node: bool) -> Option<&'static str> {
+    match named {
+        "node" => Some("bun"),
+        "bun" if on_node && !is_typescript(script) => Some("node"),
+        _ => None,
+    }
+}
+
+/// Whether the package at `root` says its JavaScript runs on node: its
+/// package.json names node in `engines`.
+fn runs_on_node(root: &std::path::Path) -> bool {
+    std::fs::read(root.join("package.json")).is_ok_and(|json| engines_name_node(&json))
+}
+
+/// Whether the JSON text `json` is an object whose `engines` member is an
+/// object with a member `node`. Read as JSON is written (strings with their
+/// escapes, objects and arrays inside one another), without a parser: a
+/// name is compared as it is written.
+fn engines_name_node(json: &[u8]) -> bool {
+    // The containers open where the reader is: b'{' or b'['.
+    let mut open: Vec<u8> = Vec::new();
+    // Whether the next string is a member's name.
+    let mut naming = false;
+    // The last name read in the outermost object.
+    let mut outer = Vec::new();
+    // The depth of the `engines` object, while the reader is inside it.
+    let mut engines: Option<usize> = None;
+    let mut at = 0;
+    while at < json.len() {
+        match json[at] {
+            b'"' => {
+                let start = at + 1;
+                at += 1;
+                while at < json.len() && json[at] != b'"' {
+                    at += if json[at] == b'\\' { 2 } else { 1 };
+                }
+                let text = &json[start..at.min(json.len())];
+                if naming {
+                    if open.len() == 1 {
+                        outer = text.to_vec();
+                    }
+                    if engines == Some(open.len()) && text == b"node" {
+                        return true;
+                    }
+                    naming = false;
+                }
+            }
+            b'{' => {
+                if open.len() == 1 && outer == b"engines" {
+                    engines = Some(2);
+                }
+                open.push(b'{');
+                naming = true;
+            }
+            b'[' => {
+                open.push(b'[');
+                naming = false;
+            }
+            b'}' | b']' => {
+                open.pop();
+                if engines.is_some_and(|depth| open.len() < depth) {
+                    engines = None;
+                }
+                naming = false;
+            }
+            b',' => naming = open.last() == Some(&b'{'),
+            _ => {}
+        }
+        at += 1;
+    }
+    false
+}
+
+/// The runtime a `#!` line read as the kernel reads it (see `shebang`) asks
+/// env for, when that is all it does: `#!/usr/bin/env bun` or `#!/usr/bin/env
+/// node`, by env's path in full. None for a line with more in it (`-S`,
+/// `NAME=value`, an argument for the runtime, a carriage return), which is
+/// left to env.
+#[allow(dead_code)] // unused on Windows, tested everywhere
+fn env_runtime(name: &[u8], words: &[Vec<u8>]) -> Option<&'static str> {
+    if !name.starts_with(b"/") || !name.ends_with(b"/env") {
+        return None;
+    }
+    match words {
+        [runtime] if runtime == b"node" => Some("node"),
+        [runtime] if runtime == b"bun" => Some("bun"),
+        _ => None,
+    }
+}
+
+/// The file `name` is on Linux and macOS in the directories of `path` (PATH),
+/// the first that is a file someone may run, as env looks for it; None when
+/// there is none. An empty directory is the working directory; without PATH,
+/// /usr/bin and /bin.
+#[cfg(unix)]
+fn on_path(name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = path.unwrap_or_else(|| std::ffi::OsStr::new("/usr/bin:/bin"));
+    std::env::split_paths(path).map(|dir| if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir }).map(|dir| dir.join(name)).find(|file| {
+        std::fs::metadata(file).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    })
+}
+
+/// The name the command was started by, as the user typed it, without its
+/// directory or an `.exe`: `rech`. The package's own name where there is
+/// none.
+fn command_name() -> String {
+    let first = std::env::args_os().next().unwrap_or_default();
+    let path = std::path::Path::new(&first);
+    let stem = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) { path.file_stem() } else { path.file_name() };
+    match stem.map(|s| s.to_string_lossy().into_owned()) {
+        Some(name) if !name.is_empty() => name,
+        _ => "this command".to_string(),
+    }
+}
+
+/// Where to get a runtime.
+fn runtime_home(runtime: &str) -> &'static str {
+    if runtime == "node" {
+        "https://nodejs.org"
+    } else {
+        "https://bun.sh"
+    }
+}
+
+/// The one line the binary says where the runtime that the command's
+/// JavaScript needs is missing: `rech needs bun for serve: https://bun.sh`.
+/// The first argument is named when it looks like a subcommand or an
+/// option (`serve`, `--help`); anything else, which may be a value of the
+/// user's own, is not.
+pub fn needs_runtime(command: &str, args: &[OsString], runtime: &str) -> String {
+    let shown = args.first().and_then(|arg| arg.to_str()).filter(|arg| {
+        let word = arg.trim_start_matches('-');
+        arg.len() <= 40
+            && arg.len() - word.len() <= 2
+            && word.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    });
+    match shown {
+        Some(sub) => format!("{command} needs {runtime} for {sub}: {}", runtime_home(runtime)),
+        None => format!("{command} needs {runtime}: {}", runtime_home(runtime)),
+    }
 }
 
 /// Whether `ROOT_ENV` holds the directory `root`, as the npm launcher sets it
@@ -479,8 +689,7 @@ fn quiet_panics(on: bool) {
 /// The runtimes for an entry without a `#!` line: bun, and node too unless
 /// the entry is TypeScript, which node cannot be relied on to run.
 fn fallbacks(script: &std::path::Path) -> &'static [&'static str] {
-    let is_typescript = matches!(script.extension().and_then(|e| e.to_str()), Some("ts" | "mts" | "cts" | "tsx"));
-    if is_typescript {
+    if is_typescript(script) {
         &["bun"]
     } else {
         &["bun", "node"]
@@ -623,18 +832,24 @@ fn shebang(head: &[u8], split: bool) -> Shebang {
 /// this binary existed). `line` is what its `#!` line names (see
 /// `interpreter`). Measured on Windows 11 with npm 11 and bun 1.4.2: both
 /// start what the line names and nothing else, except that bun's shim starts
-/// bun when the line names node and node is not on PATH. So a line naming
-/// bun gets bun only, never node; one naming node gets node, then bun; any
-/// other gets what it names. Without a `#!` line: bun, then node unless the
-/// entry is TypeScript (see `fallbacks`).
+/// bun when the line names node and node is not on PATH. So one naming node
+/// gets node, then bun; any other gets what it names. Since v8 a line that
+/// names bun and nothing else gets node after bun where the package says it
+/// runs on node (`on_node`) and the entry is not TypeScript (see
+/// `stand_in`), which no shim does. Without a `#!` line: bun, then node
+/// unless the entry is TypeScript (see `fallbacks`).
 #[allow(dead_code)] // used on Windows, tested everywhere
-fn runtimes(script: &std::path::Path, line: Option<Vec<String>>) -> Vec<Vec<String>> {
+fn runtimes(script: &std::path::Path, line: Option<Vec<String>>, on_node: bool) -> Vec<Vec<String>> {
     match line {
         Some(command) => {
-            let node = command[0] == "node";
+            let other = match command.as_slice() {
+                [first, ..] if first == "node" => Some("bun"),
+                [only] if only == "bun" => stand_in(only, script, on_node),
+                _ => None,
+            };
             let mut list = vec![command];
-            if node {
-                list.push(vec!["bun".to_string()]);
+            if let Some(other) = other {
+                list.push(vec![other.to_string()]);
             }
             list
         }
@@ -817,7 +1032,11 @@ mod tests {
     use super::*;
 
     fn names(script: &std::path::Path) -> Vec<String> {
-        runtimes(script, interpreter(&first_line(&read_head(script)))).into_iter().map(|c| c.join(" ")).collect()
+        names_on(script, false)
+    }
+
+    fn names_on(script: &std::path::Path, on_node: bool) -> Vec<String> {
+        runtimes(script, interpreter(&first_line(&read_head(script))), on_node).into_iter().map(|c| c.join(" ")).collect()
     }
 
     /// The `#!` line as Linux (one argument) and macOS (split at blanks, `#`
@@ -1132,9 +1351,9 @@ mod tests {
         assert_eq!(reported(), expected);
     }
 
-    /// On Windows, as the shims start the entry: what the `#!` line names and
-    /// nothing else, but bun after node; without a line, bun, then node (not
-    /// for TypeScript).
+    /// On Windows, as the shims start the entry: what the `#!` line names, bun
+    /// after node, and (v8) node after bun but not for TypeScript; without a
+    /// line, bun, then node (not for TypeScript).
     #[test]
     fn the_script_decides_which_runtime_is_tried_first() {
         let dir = std::env::temp_dir().join(format!("rustify-fallback-{}", std::process::id()));
@@ -1145,10 +1364,15 @@ mod tests {
             path
         };
         assert_eq!(names(&file("a.js", "#!/usr/bin/env node\nx")), ["node", "bun"]);
-        // A line naming bun never goes to node, whatever the file is.
+        assert_eq!(names(&file("a2.js", "#!/usr/bin/env node --no-warnings\nx")), ["node --no-warnings", "bun"]);
+        // A line naming bun goes to node after it only where the package says
+        // it runs on node, and the file is not TypeScript.
         assert_eq!(names(&file("b.js", "#!/usr/bin/env bun\nx")), ["bun"]);
         assert_eq!(names(&file("b.mjs", "#!/usr/bin/env bun\r\nimport x from \"./src/server\";\r\n")), ["bun"]);
-        assert_eq!(names(&file("b2.js", "#!/usr/bin/env -S bun --smol\nx")), ["bun --smol"]);
+        assert_eq!(names_on(&file("b.js", "#!/usr/bin/env bun\nx"), true), ["bun", "node"]);
+        assert_eq!(names_on(&file("d.ts", "#!/usr/bin/env bun\nx"), true), ["bun"]);
+        // Not where the line gives bun an argument of its own.
+        assert_eq!(names_on(&file("b2.js", "#!/usr/bin/env -S bun --smol\nx"), true), ["bun --smol"]);
         assert_eq!(names(&file("c.js", "console.log(1)")), ["bun", "node"]);
         assert_eq!(names(&file("d.ts", "#!/usr/bin/env bun\nx")), ["bun"]);
         assert_eq!(names(&file("e.ts", "#!/usr/bin/env npx tsx\nx")), ["npx tsx"]);
@@ -1159,6 +1383,62 @@ mod tests {
         assert_eq!(fallbacks(&dir.join("g.js")), ["bun", "node"]);
         assert_eq!(fallbacks(&dir.join("h.mts")), ["bun"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Which runtime stands in for a missing one, and for which `#!` lines.
+    #[test]
+    fn node_and_bun_stand_in_for_each_other() {
+        let script = |name: &str| PathBuf::from(format!("/pkg/{name}"));
+        for on_node in [false, true] {
+            assert_eq!(stand_in("node", &script("cli.js"), on_node), Some("bun"));
+            assert_eq!(stand_in("node", &script("cli.ts"), on_node), Some("bun"), "bun runs TypeScript");
+            assert_eq!(stand_in("deno", &script("cli.js"), on_node), None);
+        }
+        for js in ["cli.js", "cli.mjs", "cli.cjs", "cli"] {
+            assert_eq!(stand_in("bun", &script(js), true), Some("node"), "{js}, a package that runs on node");
+            assert_eq!(stand_in("bun", &script(js), false), None, "{js}, a package that does not say so");
+        }
+        for ts in ["cli.ts", "cli.mts", "cli.cts", "cli.tsx"] {
+            assert_eq!(stand_in("bun", &script(ts), true), None, "node does not run {ts} from inside node_modules");
+        }
+        // The package says it runs on node: `engines` names node.
+        let says = |json: &str| engines_name_node(json.as_bytes());
+        assert!(says(r#"{"name":"x","engines":{"node":">=18"}}"#));
+        assert!(says("{\n  \"engines\": {\n    \"bun\": \">=1\",\n    \"node\": \">=22\"\n  }\n}\n"));
+        assert!(says(r#"{"a":[{"engines":{}}],"b":{"c":"}"},"engines":{"x":[1,{"node":0}],"node":"*"}}"#));
+        assert!(!says(r#"{"engines":{"bun":">=1.0.0"}}"#));
+        assert!(!says(r#"{"engines":{"nodes":"1","x":{"node":"1"}}}"#), "a member of a member is not one of engines");
+        assert!(!says(r#"{"x":{"engines":{"node":"1"}}}"#), "engines of a member is not the package's");
+        assert!(!says(r#"{"engines":"node"}"#));
+        assert!(!says(r#"{"name":"\"engines","description":"engines node","engines":{}}"#));
+        assert!(!says(r#"{"engines":{}, "node": "1"}"#));
+        assert!(!says(""));
+        assert!(!says("{"));
+        let words = |list: &[&str]| list.iter().map(|w| w.as_bytes().to_vec()).collect::<Vec<_>>();
+        assert_eq!(env_runtime(b"/usr/bin/env", &words(&["bun"])), Some("bun"));
+        assert_eq!(env_runtime(b"/bin/env", &words(&["node"])), Some("node"));
+        assert_eq!(env_runtime(b"/usr/bin/env", &words(&["bun\r"])), None, "a CRLF line is left to env");
+        assert_eq!(env_runtime(b"/usr/bin/env", &words(&["-S bun"])), None);
+        assert_eq!(env_runtime(b"/usr/bin/env", &words(&["-S", "bun"])), None);
+        assert_eq!(env_runtime(b"/usr/bin/env", &words(&["bun --smol"])), None);
+        assert_eq!(env_runtime(b"/usr/bin/env", &words(&["tsx"])), None);
+        assert_eq!(env_runtime(b"env", &words(&["bun"])), None, "an env found from the working directory");
+        assert_eq!(env_runtime(b"/usr/local/bin/bun", &[]), None);
+    }
+
+    /// The one line a user reads where the runtime is missing.
+    #[test]
+    fn a_missing_runtime_is_said_in_one_line() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(needs_runtime("rech", &args(&["serve", "--port", "1"]), "bun"), "rech needs bun for serve: https://bun.sh");
+        assert_eq!(needs_runtime("rech", &args(&["--help"]), "bun"), "rech needs bun for --help: https://bun.sh");
+        assert_eq!(needs_runtime("ch", &args(&["-v"]), "bun"), "ch needs bun for -v: https://bun.sh");
+        assert_eq!(needs_runtime("ay", &args(&[]), "node"), "ay needs node: https://nodejs.org");
+        // What may be a value of the user's own is not repeated.
+        for arg in ["sk-live 123", "a=b", "/home/you/secret.txt", "---x", "", &"x".repeat(41)] {
+            assert_eq!(needs_runtime("dede", &args(&[arg]), "bun"), "dede needs bun: https://bun.sh", "{arg:?}");
+        }
+        assert_eq!(needs_runtime("dede", &args(&["fill-secret:v2"]), "bun"), "dede needs bun for fill-secret:v2: https://bun.sh");
     }
 
     /// What a Windows user reads when no runtime could be started.
