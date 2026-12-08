@@ -34,6 +34,24 @@ async function classify(frame: string, cols = 60, cli?: string) {
 const box = (inner: string) => `history\r\n${RULE}\r\n❯ ${inner}\x1b[0m\r\n${RULE}\r\n${FOOTER}`;
 
 describe("ownEnvelopeNonce", () => {
+  it("recognizes XML envelopes only with their matching end id and closing tag", () => {
+    for (const tag of ["ay-msg", "ay-remote-msg"]) {
+      const rows = [
+        `› <${tag}-deadbeef from="alice" reply='ay send 1111 "..."'>`,
+        "  body",
+        `  </${tag}-deadbeef>`,
+        "",
+        "  ? for shortcuts",
+      ];
+      expect(ownEnvelopeNonce(rows, "codex")).toBe("deadbeef");
+      expect(
+        ownEnvelopeNonce(
+          rows.map((t) => t.replace(`</${tag}-deadbeef>`, `</${tag}-00000000>`)),
+          "codex",
+        ),
+      ).toBeNull();
+    }
+  });
   const head =
     '› <ay-msg 1a2b3c4d from claude alice@box:/repo/alpha:main#1111 — reply: ay send 1111 "...">';
   const lines = Array.from({ length: 20 }, (_, i) => `  - note ${i}`);
