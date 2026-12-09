@@ -152,7 +152,44 @@ Then install this project:
 npm install agent-yes -g
 ```
 
+See [session log storage and compaction](docs/session-logs.md) for timestamped logs and lossless replay archives.
+
 ## Usage
+
+### Pipe messages from other tools
+
+`ay send <agent-id> --stdin` (or `ay send <agent-id> -`) reads stdin and sends
+one message at EOF. Add `--lines` for ongoing text or JSONL output:
+
+```bash
+some-command-emits-streaming-jsonl | ay send agent-id --stdin --lines \
+  --remark 'Source: https://example.com/thread/123'
+```
+
+Complete lines are batched after 300 ms of quiet, with a maximum wait of two
+seconds while delivery is available. EOF flushes the final unterminated line.
+Batches respect the message size limit, including XML escaping and metadata;
+an oversized individual line is rejected rather than split. Delivery is
+sequential. Queued or failed delivery stops the stream with that exit status;
+remaining input is not sent. Exit 4 means the last batch was accepted, so do not
+resend it. Use a durable producer or save its output if you need resumable delivery.
+
+`--remark` adds an escaped XML attribute to each message envelope, preserving
+the body. Single-line messages can appear as
+`<ay-msg-deadbeef from="..." reply='...' remark='Source: ...'>content</ay-msg-deadbeef>`.
+It also works for sends from a shell, where `reply` is empty because there is no
+agent reply target. It cannot be combined with `--raw`.
+
+For example, a separately installed thread-watching tool can be composed through
+the shell (illustrative syntax; use that tool's own documentation):
+
+```bash
+slack-hub @userProfile watch 'https://example.com/thread/123' --filter=... \
+  | ay send agent-id --stdin --lines --remark 'Source: https://example.com/thread/123'
+```
+
+This is ordinary shell composition: agent-yes has no dependency on `slack-hub`
+or its API and treats producer output as text. See `ay send --help` for examples.
 
 ### Command Line Interface
 

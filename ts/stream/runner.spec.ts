@@ -47,10 +47,13 @@ readline.createInterface({input: process.stdin}).on('line', line => {
         exit_code: 0,
       });
       expect(await readFile(record.log_file, "utf8")).toContain("assistant: Hello.");
-      const events = await readFile(record.log_file.replace(".raw.log", ".events.jsonl"), "utf8");
+      const events = await readFile(
+        record.log_file.replace(/\.(?:raw\.)?log$/, ".events.jsonl"),
+        "utf8",
+      );
       expect(events).toContain('"type":"turn_end"');
       expect(
-        await readFile(record.log_file.replace(".raw.log", ".native.jsonl"), "utf8"),
+        await readFile(record.log_file.replace(/\.(?:raw\.)?log$/, ".native.jsonl"), "utf8"),
       ).toContain('"type":"result"');
     } finally {
       stdout.mockRestore();

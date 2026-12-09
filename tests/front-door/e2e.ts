@@ -414,10 +414,20 @@ function tagger(layout: Layout, leg: Leg, r: RunResult) {
   const pids = new Map<number, string>();
   if (r.started) pids.set(r.started, "<STARTED>");
   if (r.probe?.pid) pids.set(r.probe.pid, "<AGENT>");
+  const sessions = new Map<string, string>();
   const text = (s: string) => {
     let out = s;
     for (const [from, to] of pairs) out = out.split(from).join(to);
     out = out.replace(/\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(\.\d+)?Z?/g, "<TIME>");
+    // Each leg starts at a different time. Preserve sibling relationships and
+    // session counts while ignoring the timestamp chosen for a log filename.
+    out = out.replace(
+      /(\.agent-yes[/\\])(\d{8}\.\d{6}\.\d{3}Z)(?=\.(?:raw\.log|log|lines\.log|debug\.log|session\.json|events\.jsonl|native\.jsonl)\b)/g,
+      (_match, dir: string, stamp: string) => {
+        if (!sessions.has(stamp)) sessions.set(stamp, `<SESSION-${sessions.size + 1}>`);
+        return dir + sessions.get(stamp);
+      },
+    );
     for (const [pid, tag] of pids) out = out.replace(new RegExp(`\\b${pid}\\b`, "g"), tag);
     return out;
   };
@@ -519,8 +529,7 @@ export function compareRuns(
 const BUN_CACHES = [path.join(".bun", "install", "cache"), path.join("Library", "Caches", "bun")];
 /** By path segments: the cache, a file under it, or a directory that holds it. */
 const within = (f: string, dir: string) => f === dir || f.startsWith(dir + path.sep);
-const inBunCache = (f: string) =>
-  BUN_CACHES.some((cache) => within(f, cache) || within(cache, f));
+const inBunCache = (f: string) => BUN_CACHES.some((cache) => within(f, cache) || within(cache, f));
 function files(list: string[], tag: (s: string) => string): string {
   return list
     .filter((f) => !inBunCache(f))

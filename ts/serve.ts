@@ -4941,7 +4941,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       let msg = body.msg ?? "";
       // A message from a shared room names the room, not our alias for it, in
       // its reply hint; fill ours in (ts/roomReplyAlias.ts).
-      if (!raw && msg.startsWith("<ay-msg ") && msg.includes("<alias-for-room-")) {
+      if (!raw && /^<ay-(?:remote-)?msg(?:-[0-9a-f]{8})? /.test(msg) && /(?:<|&lt;)alias-for-room-/.test(msg)) {
         const { fillRoomAlias, roomAliases } = await import("./roomReplyAlias.ts");
         const aliases = await roomAliases();
         msg = fillRoomAlias(msg, (room) => aliases.get(room));

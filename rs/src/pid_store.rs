@@ -247,6 +247,30 @@ impl PidStore {
         }
     }
 
+    /// Update only an exact log reference; PID reuse must not repoint a newer run.
+    pub fn repoint_log(&self, raw: &Path, rendered: &Path) {
+        let Some(_lock) = acquire_lock(&self.path) else {
+            return;
+        };
+        let result = (|| -> Result<()> {
+            let mut records = self.read_all()?;
+            let mut changed = false;
+            for record in &mut records {
+                if record.log_file.as_deref().map(Path::new) == Some(raw) {
+                    record.log_file = Some(rendered.to_string_lossy().into_owned());
+                    changed = true;
+                }
+            }
+            if changed {
+                self.write_all(&records)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            warn!("Could not repoint archived log: {}", e);
+        }
+    }
+
     /// Record the child CLI's latest terminal title. Callers (context.rs's
     /// maybe_flush_title) are change-gated and rate-limited, so this can take
     /// the full lock + rewrite without hurting the steady state. Skips the
@@ -352,13 +376,7 @@ impl PidStore {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                let Some(pid_str) = name.strip_suffix(".raw.log") else {
-                    continue;
-                };
-                let Ok(pid) = pid_str.parse::<u32>() else {
+                let Some(pid) = crate::log_files::log_owner(&path) else {
                     continue;
                 };
                 if known.contains(&pid) || !is_process_alive(pid) {
@@ -639,9 +657,41 @@ pub fn render_spawn_envelope(
     reply_target: &str,
     body: &str,
 ) -> String {
-    format!(
-        "<ay-msg {nonce} from {cli} {identity} — reply: ay send {reply_target} \"...\">\n{body}\n</ay-msg {nonce}>"
-    )
+    let from = xml_attribute(&format!("{cli} {identity}"));
+    let reply = xml_attribute(&format!("ay send {reply_target} \"...\"")).replace("&quot;", "\"");
+    let body = xml_text(body);
+    assert!(
+        nonce.len() == 8 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid envelope id"
+    );
+    format!("<ay-msg-{nonce} from=\"{from}\" reply='{reply}'>\n{body}\n</ay-msg-{nonce}>")
+}
+
+pub(crate) fn xml_text(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if (c < '\u{20}' && !matches!(c, '\t' | '\n' | '\r'))
+                || matches!(c, '\u{fffe}' | '\u{ffff}')
+            {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+pub(crate) fn xml_attribute(value: &str) -> String {
+    xml_text(value)
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+        .replace('\r', "&#13;")
+        .replace('\n', "&#10;")
+        .replace('\t', "&#9;")
 }
 
 /// Wrap `body` in the nonce-tagged `<ay-msg …>` provenance envelope used for
@@ -715,6 +765,7 @@ fn log_siblings(log_file: Option<&str>) -> Vec<PathBuf> {
         .unwrap_or(&s);
     vec![
         PathBuf::from(format!("{base}.raw.log")),
+        PathBuf::from(format!("{base}.raw.log.gz")),
         PathBuf::from(format!("{base}.log")),
         PathBuf::from(format!("{base}.lines.log")),
         PathBuf::from(format!("{base}.debug.log")),
@@ -1282,9 +1333,9 @@ mod tests {
         );
         assert_eq!(
             out,
-            "<ay-msg 0a1b2c3d from claude alice@box:~/repo/alpha:main#1111 — reply: ay send ab12cd34ef56 \"...\">\n\
+            "<ay-msg-0a1b2c3d from=\"claude alice@box:~/repo/alpha:main#1111\" reply='ay send ab12cd34ef56 \"...\"'>\n\
              build the thing\n\
-             </ay-msg 0a1b2c3d>"
+             </ay-msg-0a1b2c3d>"
         );
     }
 

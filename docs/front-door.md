@@ -65,7 +65,7 @@ names in different orders). T1 and T2 are `cli::SUBCOMMANDS` and
 Citations: `AY:` is this repository (line numbers of `856f4a0`, v1.320.2; the
 files may have moved since, which is what `sources.txt` catches). `RF:` is
 rustify (`snomiao/rustify`) on `releases/v1`, `V5:` its launcher v5
-(`templates/npm/launcher.cjs`, hand-back helper v7 `templates/rust/js_fallback.rs`).
+(`templates/npm/launcher.cjs`, hand-back helper v8 `templates/rust/js_fallback.rs`).
 Section numbers 2 to 6 are on this page. Numbers 7 to 15 point into the
 phase-1 specification this page was taken from; what of it is code lives in
 `ts/ayScript.ts` and `ts/nativeMigration.ts` (7), `rs/` (8, pull request B),
@@ -136,7 +136,7 @@ Words used below:
 
 ### 2.2 The rules, in order
 
-**W1, a root by place.** Exactly as the hand-back helper v7 finds it
+**W1, a root by place.** Exactly as the hand-back helper v8 finds it
 (`V5:templates/rust/js_fallback.rs:163-180`, `root_beside`):
 
 - (a) the marker is there and `dir.parent()/package.json` is a file: the root is `dir.parent()`.
@@ -712,7 +712,7 @@ The file is only read. (The runner itself cleans it later, on both paths.)
 4. Call `js_fallback::run(entry)` with the entry of the command from `COMMANDS`:
    `dist/agent-yes.js` for `ay`.
 
-`rs/src/js_fallback.rs` is rustify's template, hand-back helper v7, copied unchanged except
+`rs/src/js_fallback.rs` is rustify's template, hand-back helper v8, copied unchanged except
 `ROOT_ENV = "AGENT_YES_PACKAGE_ROOT"`. It is declared as `#[rustfmt::skip] mod js_fallback;` in
 `rs/src/main.rs`, because the template has lines over 100 columns and
 `AY:.husky/pre-commit:33-34` runs `cargo fmt --all --check` (**UNVERIFIED** that the attribute
@@ -725,6 +725,8 @@ starts it as the system starts that line (`V5:templates/rust/js_fallback.rs:240-
 program `/usr/bin/env`, the word `bun`, the script's full path, then the arguments. bun gives the
 script's real path as `process.argv[1]`, which is what the JavaScript reads its command name from
 (`AY:ts/invokedCli.ts:20-32`): the generic manager entry, as when `ay` was a link to that file.
+
+Helper v8 adds a runtime fallback to the v7 behavior described below: when Bun is absent, a JavaScript entry may run with Node if the package declares `engines.node`. TypeScript entries still require Bun. If neither runtime is available, the helper reports the missing runtime and exits 127 on every platform. This also covers the first pnpm launch, whose `NODE_PATH` can trigger a hand-back.
 
 ### 4.2 Arguments and environment
 
@@ -748,8 +750,9 @@ loads the cwd's `.env` files itself, as before.
 are bun's, and later the runner's, because the JavaScript in turn becomes the runner
 (`AY:ts/cli.ts:322-325`). The front door relays nothing and maps nothing. If the exec itself
 fails: `cannot run <script>: its #! line names /usr/bin/env, which could not be started (<error>)`
-on stderr, exit 127 when the program was not found, else 126. If `env` finds no bun, `env` says so
-in its words and exits 127, as when the command was the script.
+on stderr, exit 127 when the program was not found, else 126. With helper v8, if Bun is absent,
+Node takes its place for this package's JavaScript entry. If both are absent, the helper
+names the required runtime and exits 127.
 
 "Same pid" holds from the moment the binary is the command. On a run that comes through the
 launcher (the first after an install, and every run of an install the launcher cannot rewire),
@@ -762,7 +765,7 @@ not end it while the child, which gets the same key press from the console, shut
 up the runtime the `#!` line names (bun) in the directories of `PATH` with those extensions of
 `PATHEXT` that a program can be started from (`.com`, `.exe`, `.bat`, `.cmd`), starts it as a
 child with inherited stdio, waits, and exits with the child's exit code, or 1 when the child has
-none. No runtime found: one line naming it, exit 1. A `bun.cmd` that would get an argument with a
+none. No runtime found: one line naming it, exit 127. A `bun.cmd` that would get an argument with a
 line break: exit 127. So on Windows every handed-back command has one more process, `ay.exe`,
 for as long as it runs, the JavaScript's own update included
 (`AY:ts/versionChecker.ts:181,202-215`). That image must never lie inside the package the update
@@ -797,8 +800,8 @@ Windows a file) is taken:
 Its directory `D` is appended to the end of `PATH` in this process's environment (`PATH` unset or
 empty becomes `/usr/bin:/bin:D`, on Windows `D`), and the hand-back goes on as in 4.1. `env`, or
 the helper's own lookup on Windows, then finds bun. Nothing found: the hand-back goes on
-unchanged and ends as today (`env: 'bun': No such file or directory`, 127; on Windows the helper's
-line, 1).
+to helper v8, which tries Node for this package's JavaScript entry. When neither runtime is
+available, it prints a missing-runtime message and exits 127.
 
 Why this way: the helper stays the unchanged template; nothing is exec'ed by a second code path;
 and the only visible change, one more directory at the end of `PATH` for the JavaScript and what
@@ -1217,7 +1220,7 @@ own.
   self-check of `delegate_to_js` in the Standalone role (8.3). Its tests build
   the layouts of 2.3 and evaluate the real probes against the tree vectors of
   `probes.json` in temporary directories.
-- `rs/src/js_fallback.rs`: rustify's hand-back helper v7, unchanged but for
+- `rs/src/js_fallback.rs`: rustify's hand-back helper v8, unchanged but for
   `ROOT_ENV = "AGENT_YES_PACKAGE_ROOT"`, declared `#[rustfmt::skip]` (which
   `cargo fmt --all --check` honours for the file).
 - `rs/tests/front_door_orphan.rs`: the built binary at a command's place

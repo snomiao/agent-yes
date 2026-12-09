@@ -79,7 +79,7 @@ fn error_id_re() -> &'static Regex {
 
 fn reply_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"reply: ay send ([0-9A-Za-z_.:-]+)").unwrap())
+    RE.get_or_init(|| Regex::new(r#"(?:reply: |reply=["'])ay send ([0-9A-Za-z_.:-]+)"#).unwrap())
 }
 
 /// Parse a compact duration: "4m56s", "64h39m28s", "143h 9m", "2d 3h", "15s".
@@ -658,6 +658,10 @@ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close\n";
         let two = format!("{text}\n<ay-msg 5e6f7a8b from x — reply: ay send 2222 \"...\">");
         assert_eq!(reply_target(&two).as_deref(), Some("2222"));
         assert_eq!(reply_target("no envelope"), None);
+        assert_eq!(
+            reply_target("<ay-msg id=\"deadbeef\" reply='ay send ab12cd34 \"...\"'>").as_deref(),
+            Some("ab12cd34")
+        );
     }
 
     #[test]

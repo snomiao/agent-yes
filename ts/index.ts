@@ -4,7 +4,7 @@ import { QueuedImmediate } from "./queuedImmediate.ts";
 import { SubagentApproval } from "./subagentApproval.ts";
 import { execaCommandSync, parseCommandString } from "execa";
 import { fromWritable } from "from-node-stream";
-import { mkdir, open, readFile, stat, unlink, writeFile } from "fs/promises";
+import { mkdir, open, readFile, stat, writeFile } from "fs/promises";
 import path from "path";
 import DIE from "phpdie";
 import sflow from "sflow";
@@ -37,12 +37,7 @@ import {
   shouldFireRetry,
 } from "./autoRetry.ts";
 import { recordInbox } from "./messageLog.ts";
-import {
-  initializeLogPaths,
-  setupDebugLogging,
-  saveLogFile,
-  saveDeprecatedLogFile,
-} from "./core/logging.ts";
+import { initializeLogPaths, setupDebugLogging, saveDeprecatedLogFile } from "./core/logging.ts";
 import { spawnAgent } from "./core/spawner.ts";
 import { resolveProgram } from "./resolveBinary.ts";
 import { AgentContext } from "./core/context.ts";
@@ -1534,16 +1529,18 @@ export default async function agentYes({
     .by(createTerminatorStream(pendingExitCode.promise))
     .to(fromWritable(process.stdout));
 
-  const renderedSaved = await saveLogFile(ctx.logPaths.logPath, xtermProxy.render());
-
-  // The raw byte log exists for live tailing during the run. Once a non-empty
-  // rendered log is durably written — and the session stayed on the normal
-  // screen buffer, so the render holds the full scrollback — the raw log is
-  // redundant: drop it and repoint the index at the rendered log. On crash /
-  // empty render / alt-screen we keep the raw log; the startup sweep prunes it.
-  if (renderedSaved && !usedAltScreen && ctx.logPaths.rawLogPath && ctx.logPaths.logPath) {
-    await unlink(ctx.logPaths.rawLogPath).catch(() => null);
-    await pidStore.markRendered(shell.pid, ctx.logPaths.logPath).catch(() => null);
+  if (ctx.logPaths.rawLogPath) {
+    try {
+      const { archiveLog } = await import("./logArchive.ts");
+      const rendered = await archiveLog(
+        ctx.logPaths.rawLogPath,
+        xtermProxy.render(),
+        usedAltScreen || xtermProxy.hasUsedAltScreen,
+      );
+      await pidStore.markRendered(shell.pid, rendered);
+    } catch (error) {
+      logger.warn("Failed to archive session log; raw replay retained:", error);
+    }
   }
 
   // and then get its exitcode
