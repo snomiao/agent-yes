@@ -26,9 +26,15 @@ export async function notifyWebhook(
   const url = webhookTemplate.replace("%s", encodeURIComponent(message));
 
   try {
-    const res = await fetch(url);
-    logger.debug(`[webhook] ${status} notified (${res.status}): ${url}`);
+    const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) {
+      logger.warn(`[webhook] Failed to notify ${status}: HTTP ${res.status}`);
+      return;
+    }
+    logger.debug(`[webhook] ${status} notified (${res.status})`);
   } catch (error) {
-    logger.warn(`[webhook] Failed to notify ${status}: ${error}`);
+    logger.warn(
+      `[webhook] Failed to notify ${status}: ${error instanceof Error ? error.name : "unknown error"}`,
+    );
   }
 }

@@ -86,7 +86,7 @@ pub fn sweep() {
             continue; // drop malformed lines
         };
         if is_alive(entry.wpid) {
-            keep.push(line.to_string()); // agent still running — keep watching it
+            keep.push(format!("{line}\n")); // agent still running — keep watching it
             continue;
         }
         // Wrapper gone — reap any survivors in its recorded group. The pgid
@@ -101,7 +101,7 @@ pub fn sweep() {
         }
     }
     let tmp = path.with_extension("jsonl.tmp");
-    if fs::write(&tmp, keep.join("\n")).is_ok() {
+    if fs::write(&tmp, keep.concat()).is_ok() {
         let _ = fs::rename(&tmp, &path);
     }
 }

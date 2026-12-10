@@ -3,7 +3,8 @@
 
 use tracing::{debug, warn};
 
-/// Fire-and-forget webhook notification. No-op if env var not set.
+/// Send a webhook in the background, waiting for EXIT because the process may end next.
+/// No-op if the environment variable is unset.
 pub fn notify(status: &str, details: &str, cwd: &str) {
     let url_template = match std::env::var("AGENT_YES_MESSAGE_WEBHOOK") {
         Ok(v) if !v.is_empty() => v,
@@ -15,12 +16,12 @@ pub fn notify(status: &str, details: &str, cwd: &str) {
     let encoded = percent_encode(&message);
     let url = url_template.replace("%s", &encoded);
 
-    debug!("Webhook notify: {} → {}", status, &url[..url.len().min(80)]);
+    debug!("Webhook notify: {}", status);
 
     // Fire in background thread via curl (handles both HTTP and HTTPS, no new deps)
-    std::thread::spawn(move || {
+    let delivery = std::thread::spawn(move || {
         let result = std::process::Command::new("curl")
-            .args(["-s", "--max-time", "10", "-o", "/dev/null", &url])
+            .args(["-s", "--fail", "--max-time", "10", "-o", "/dev/null", &url])
             .status();
         match result {
             Ok(s) if s.success() => debug!("Webhook sent ok"),
@@ -28,6 +29,9 @@ pub fn notify(status: &str, details: &str, cwd: &str) {
             Err(e) => warn!("Webhook curl failed (is curl installed?): {}", e),
         }
     });
+    if status == "EXIT" && delivery.join().is_err() {
+        warn!("Exit webhook delivery thread panicked");
+    }
 }
 
 fn hostname() -> String {
