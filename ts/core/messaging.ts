@@ -94,6 +94,16 @@ export async function sendMessage(
   logger.debug(`sent enter`);
 }
 
+/** A shutdown request only suppresses crash recovery for the PTY it targeted. */
+export function shouldHandleRobustExit(
+  robust: boolean,
+  fatal: boolean,
+  exitedPid: number,
+  shutdownPid: number | undefined,
+) {
+  return robust && (fatal || exitedPid !== shutdownPid);
+}
+
 /** Give the child two seconds to exit, including time spent waiting for input readiness. */
 export async function shutdownAgent(
   context: MessageContext,

@@ -25,7 +25,7 @@ import { logger } from "./logger.ts";
 import { createFifoStream } from "./beta/fifo.ts";
 import { PidStore } from "./pidStore.ts";
 import { TitlePublisher, TitleScanner } from "./titleScanner.ts";
-import { sendEnter, sendMessage, shutdownAgent } from "./core/messaging.ts";
+import { sendEnter, sendMessage, shouldHandleRobustExit, shutdownAgent } from "./core/messaging.ts";
 import {
   AUTO_RETRY_GIVE_UP_MS,
   AUTO_RETRY_MIN_IDLE_MS,
@@ -795,7 +795,11 @@ export default async function agentYes({
       return;
     }
 
-    if (agentCrashed && (ctx.robust || ctx.isFatal) && conf?.restoreArgs) {
+    if (
+      agentCrashed &&
+      conf?.restoreArgs &&
+      shouldHandleRobustExit(robust, ctx.isFatal, exitedPid, exiting?.shell.pid)
+    ) {
       if (!conf.restoreArgs) {
         logger.warn(
           `robust is only supported for ${Object.entries(CLIS_CONFIG)
