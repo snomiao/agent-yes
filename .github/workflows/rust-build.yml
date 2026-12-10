@@ -139,6 +139,14 @@ jobs:
             ext: ".exe"
             npm: win32-x64
 
+          # Windows ARM64, built on a Windows arm64 runner, so that the
+          # Windows tests below run on the binaries that are shipped.
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            artifact: agent-yes-win32-arm64
+            ext: ".exe"
+            npm: win32-arm64
+
     steps:
       - uses: actions/checkout@v4
         with:
@@ -405,7 +413,7 @@ jobs:
           # Each per-target dir holds its main binary ALREADY target-suffixed
           # (agent-yes-darwin-arm64 — it is also downloaded standalone) plus
           # companion bins under their plain cargo names (ayrs,
-          # ay-spawn-hidden.exe). Flattening 7 dirs meant every platform's `ayrs`
+          # ay-spawn-hidden.exe). Flattening 8 dirs meant every platform's `ayrs`
           # landed on the same path and the last write won, so this bundle shipped
           # ONE arbitrary platform's binary under a name claiming all of them.
           # Give the companions the same platform alias the main binary carries.
@@ -537,18 +545,18 @@ jobs:
         AGENT_YES_NO_UPDATE=1
         TERM=xterm-256color
       smoke-extra: |
-        [native:linux,darwin,win32-x64] ay --version => rust (release) !> ts; agents run in
-        [native:linux,darwin,win32-x64] ay -v => agent-yes v
+        [native] ay --version => rust (release) !> ts; agents run in
+        [native] ay -v => agent-yes v
         agent-yes --version => ts; agents run in rust (release) !> downloaded on first run
-        [handback:linux,darwin,win32-x64] ay --help => ay setup
-        [handback:linux,darwin,win32-x64] ay => ay - agent-yes CLI
-        [handback:linux,darwin,win32-x64] ay help => ay - agent-yes CLI
-        [handback:linux,darwin,win32-x64] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
-        [handback:linux,darwin,win32-x64] [127] ay --verbose qwen => [rust] Using binary
-        [handback:linux,darwin,win32-x64] ay claude -h => Usage:
-        [handback:linux,darwin,win32-x64] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
-        [native:linux,darwin] [handback:win32-x64] [127] ay qwen => rust (release)
-        [native:linux,darwin] [handback:win32-x64] ay --timeout 20s bash -- exit => rust (release)
+        [handback] ay --help => ay setup
+        [handback] ay => ay - agent-yes CLI
+        [handback] ay help => ay - agent-yes CLI
+        [handback] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
+        [handback] [127] ay --verbose qwen => [rust] Using binary
+        [handback] ay claude -h => Usage:
+        [handback] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+        [native:linux,darwin] [handback:win32] [127] ay qwen => rust (release)
+        [native:linux,darwin] [handback:win32] ay --timeout 20s bash -- exit => rust (release)
       # The front door's proof, on the four systems on which the binary starts
       # an agent itself, with the binaries that are packed: the native leg
       # against the JavaScript leg, the hand-back matrix and the relink leg of
