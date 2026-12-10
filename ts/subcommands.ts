@@ -3235,7 +3235,7 @@ export async function deriveLiveState(
 /**
  * When the agent last wrote stdout — the log file's mtime, falling back to
  * started_at when there's no log yet (freshly spawned). Mirrors serve.ts's
- * `last_active_at`, so the `ay ls` AGE column measures STALENESS (time since the
+ * `last_active_at`, so the `ay ls` IDLE column measures STALENESS (time since the
  * agent last produced output) rather than lifetime — matching the console's
  * left-panel age. A long-lived but quiet agent then reads as stale, not "new".
  */
