@@ -684,7 +684,6 @@ export default async function agentYes({
   });
 
   let exiting: { shell: typeof shell; done: Promise<void> } | undefined;
-  let exitNotification: Promise<void | null> | undefined;
   const pendingExitCode = Promise.withResolvers<number | null>();
 
   shell.onExit(async function onExit({ exitCode }) {
@@ -819,22 +818,18 @@ export default async function agentYes({
         } catch (error) {
           logger.warn(`[pidStore] Failed to update status for PID ${exitedPid}:`, error);
         }
-        exitNotification = notifyWebhook(
-          "EXIT",
-          `fatal exitCode=${exitCode ?? "?"}`,
-          workingDir,
-        ).catch(() => null);
+        await notifyWebhook("EXIT", `fatal exitCode=${exitCode ?? "?"}`, workingDir).catch(
+          () => null,
+        );
         return pendingExitCode.resolve(exitCode);
       }
 
       // Enforce restart limit with exponential backoff
       if (ctx.restartCount >= 10) {
         logger.error(`${cli} reached max restarts (10), giving up.`);
-        exitNotification = notifyWebhook(
-          "EXIT",
-          `max-restarts exitCode=${exitCode ?? "?"}`,
-          workingDir,
-        ).catch(() => null);
+        await notifyWebhook("EXIT", `max-restarts exitCode=${exitCode ?? "?"}`, workingDir).catch(
+          () => null,
+        );
         return pendingExitCode.resolve(exitCode);
       }
       const backoffMs = 1000 * Math.pow(2, ctx.restartCount);
@@ -926,11 +921,9 @@ export default async function agentYes({
     } catch (error) {
       logger.warn(`[pidStore] Failed to update status for PID ${exitedPid}:`, error);
     }
-    exitNotification = notifyWebhook(
-      "EXIT",
-      `${exitReason} exitCode=${exitCode ?? "?"}`,
-      workingDir,
-    ).catch(() => null);
+    await notifyWebhook("EXIT", `${exitReason} exitCode=${exitCode ?? "?"}`, workingDir).catch(
+      () => null,
+    );
     return pendingExitCode.resolve(exitCode);
   });
 
@@ -1577,7 +1570,7 @@ export default async function agentYes({
   // Final report to the parent — awaited (not fire-and-forget) so the message is
   // actually handed to `ay send` before this process goes away. Bounded by
   // deliverPing's own timeout and never throws.
-  await Promise.all([parentPingLoop.pingExit(exitCode ?? null), exitNotification]);
+  await parentPingLoop.pingExit(exitCode ?? null);
 
   // Final pidStore cleanup
   await pidStore.close();
