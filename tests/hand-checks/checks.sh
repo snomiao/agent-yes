@@ -106,6 +106,10 @@ SYS=$(uname -s)
 FIX668=1.320.5-beta.899.1 # #668: an npm update on Windows leaves no .agent-yes-<hash>
 FIX669=1.320.5-beta.899.1 # #669: Windows agent starts beside an extensionless shim (win32-arm64)
 FIX670=1.320.5-beta.900.1 # #670: agent starts are native on macOS
+# The last stable without a win32-arm64 build (it has #668 and #669): the
+# plain stable of H5's control, whose agent loop runs in the JavaScript there
+# as that of a version without a build does. Today's latest has a build.
+NOBUILD=1.324.1
 
 WORK=${HC_WORK:-${RUNNER_TEMP:-$(mktemp -d)}/hc}
 [ $WIN = 1 ] && WORK=$(cygpath -u "$WORK")
@@ -713,12 +717,11 @@ h5() {
     NOTES+="the update took $((t1 - t0)) s; "
   fi
   if [ -z "$WHY" ] && [ -n "$exc" ]; then
-    [ -n "${LATEST:-}" ] || LATEST=$(npm view agent-yes@latest version)
-    h5ctl "$LATEST" "$from"
+    h5ctl "$NOBUILD" "$from"
     if [ "$CTL_LEFT" = yes ]; then
-      report EXC "$check" "$exc. Cause: $from has no build for $KEY, so session 1's agent loop runs in the JavaScript and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames the old package away (#668 keeps bun-pty out of every process but the agent loop, and on $KEY that is exactly the process that holds it). Pre-existing on plain stable: in this job a session of plain agent-yes@$LATEST and an npm install -g beside it left the same ($CTL_NOTE). Not a deviation of the candidate; the owner accepts it or not. Otherwise as PASS: $S1NOTE; the update $from -> $to under the waiting ay, session 1 lived on and ended with 0; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
+      report EXC "$check" "$exc. Cause: $from has no build for $KEY, so session 1's agent loop runs in the JavaScript and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames the old package away (#668 keeps bun-pty out of every process but the agent loop, and on $KEY that is exactly the process that holds it). Pre-existing on plain stable: in this job a session of plain agent-yes@$NOBUILD (the last stable without a build for $KEY) and an npm install -g beside it left the same ($CTL_NOTE). Not a deviation of the candidate; the owner accepts it or not. Otherwise as PASS: $S1NOTE; the update $from -> $to under the waiting ay, session 1 lived on and ended with 0; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
     else
-      report FAIL "$check" "$exc, and plain stable does not do it: a session of plain agent-yes@$LATEST with an npm install -g beside it: $CTL_NOTE${NOTES:+ notes: $NOTES}"
+      report FAIL "$check" "$exc, and plain stable does not do it: a session of plain agent-yes@$NOBUILD (the last stable without a build for $KEY) with an npm install -g beside it: $CTL_NOTE${NOTES:+ notes: $NOTES}"
     fi
   elif [ -z "$WHY" ]; then
     report PASS "$check" "$S1NOTE; 2nd start [$(traces h5-s2)] updated $from -> $to under the waiting ay; session 1 lived on and ended with 0; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
