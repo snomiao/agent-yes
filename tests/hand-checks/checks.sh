@@ -72,6 +72,8 @@ semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 [[ $N =~ $semver && $N1 =~ $semver ]] || { echo "BETA_N and BETA_NEXT must be versions" >&2; exit 2; }
 
 HERE=$(cd "$(dirname "$0")" && pwd)
+# vge, build_for, h6_old_start_failed
+. "$HERE/rules.sh"
 WIN=0
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) WIN=1 ;; esac
 if [ $WIN = 1 ]; then
@@ -85,18 +87,12 @@ wp() { if [ $WIN = 1 ]; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
 tmo() { perl -e 'alarm shift; exec @ARGV or die "$ARGV[0]: $!\n"' "$@"; }
 OS=${HC_OS:-$(uname -s)-$(uname -m)}
 KEY=$(node -p 'process.platform + "-" + process.arch')
-# Whether the candidate has a build for this platform. Every native beta has
-# one for these five. win32-arm64 has one from the release that added its
-# build on, whose package names agent-yes-win32-arm64 among its optional
-# dependencies; in the betas before it the agent loop runs in the JavaScript.
-case $KEY in
-  linux-x64 | linux-arm64 | darwin-x64 | darwin-arm64 | win32-x64) HAS_BUILD=1 ;;
-  win32-arm64)
-    OPTDEPS=$(npm view "agent-yes@$CAND" optionalDependencies --json) || { echo "cannot read agent-yes@$CAND from the registry" >&2; exit 2; }
-    case $OPTDEPS in *"\"agent-yes-$KEY\""*) HAS_BUILD=1 ;; *) HAS_BUILD=0 ;; esac
-    ;;
-  *) HAS_BUILD=0 ;;
-esac
+# Whether the candidate has a build for this platform (rules.sh build_for).
+OPTDEPS=""
+if [ "$KEY" = win32-arm64 ]; then
+  OPTDEPS=$(npm view "agent-yes@$CAND" optionalDependencies --json) || { echo "cannot read agent-yes@$CAND from the registry" >&2; exit 2; }
+fi
+HAS_BUILD=$(build_for "$KEY" "$OPTDEPS")
 LABEL=$MANAGER
 SYS=$(uname -s)
 
@@ -117,8 +113,6 @@ rm -rf "$WORK"
 mkdir -p "$WORK/bin"
 RUN=$(wp "$HERE/run.mjs")
 TOOLS=$(wp "$HERE/tools.mjs")
-# vge A B: version A is B or later (semver precedence).
-vge() { [ "$(node "$TOOLS" vcmp "$1" "$2")" -ge 0 ]; }
 # native_starts V: an agent start of native version V is native on this
 # system (no hand-back once the home and the migration are settled).
 native_starts() {
@@ -1167,10 +1161,10 @@ h6() {
     grep -qF "Restarting with v$N1" "$W/h6-run.out" || WHY+="no 'Restarting with v$N1'; "
   fi
   local neednext=no
-  if [ $MANAGER = pnpm ] && [ $WIN = 1 ] && [ $HAS_BUILD = 0 ] && ! vge "$PLAIN" "$FIX669" &&
-    grep -qF "v$N1 runs from the next start" "$W/h6-run.out" && grep -qE 'PTY spawn failed|Failed to start' "$W/h6-run.out"; then
+  if h6_old_start_failed "$MANAGER" "$KEY" "$PLAIN" "$N1" "$W/h6-run.out"; then
     # No restart under pnpm: this start goes on in $PLAIN, which cannot
-    # start an agent on win32-arm64 (#669). The next start is N+1's.
+    # start an agent on win32-arm64 (#669), whether N+1 has a build there or
+    # not. The next start is N+1's, and is checked below.
     NOTES+="this start went on in $PLAIN (no restart under pnpm), which predates #669 and cannot start an agent on $KEY, as expected of it (exit $rc); "
     neednext=yes
   else
