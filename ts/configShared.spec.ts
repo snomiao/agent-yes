@@ -62,6 +62,20 @@ describe("configShared", () => {
     expect(clis.codex.ready?.some((regex) => regex.test("⏎ send"))).toBe(true);
   });
 
+  it("recognizes manual Claude question menus even when an answer starts with Yes", async () => {
+    const clis = await loadSharedCliDefaults(import.meta.url);
+    const option = "❯ 1. Yes, proceed";
+    const permission = option + "\n  2. No";
+    for (const cli of [clis.claude, clis.glm]) {
+      expect(cli?.enter?.some((pattern) => pattern.test(option))).toBe(true);
+      const excluded = (screen: string) =>
+        cli?.enterExclude?.some((pattern) => pattern.test(screen));
+      expect(excluded(permission)).toBe(false);
+      expect(excluded(permission + "\n  4. Chat about this")).toBe(true);
+      expect(excluded(permission + "\n❯ 5. Chat about this together")).toBe(true);
+    }
+  });
+
   it("auto-confirms opencode's Always-allow permission dialog", async () => {
     const clis = await loadSharedCliDefaults(import.meta.url);
     expect(clis.opencode).toBeDefined();

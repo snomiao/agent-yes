@@ -20,9 +20,15 @@ export interface MessageContext {
  * @param context Message context with shell and state managers
  * @param waitms Milliseconds to wait for idle before sending Enter (default: 1000)
  */
-export async function sendEnter(context: MessageContext, waitms = 1000) {
+export async function sendEnter(
+  context: MessageContext,
+  waitms = 1000,
+  signal?: AbortSignal,
+  canSend = () => true,
+) {
   const st = Date.now();
-  await context.idleWaiter.wait(waitms);
+  await context.idleWaiter.wait(waitms, signal);
+  if (signal?.aborted || !canSend()) return;
   logger.debug(`sendEnter| idleWait took ${String(Date.now() - st)}ms`);
   context.nextStdout.unready();
   context.shell.write("\r");
@@ -38,9 +44,9 @@ export async function sendEnter(context: MessageContext, waitms = 1000) {
   // Retry Enter if the CLI hasn't responded within escalating timeouts
   for (const ms of [1000, 3000]) {
     const deadline = Date.now() + ms;
-    while (!responded() && Date.now() < deadline)
+    while (!signal?.aborted && !responded() && Date.now() < deadline)
       await new Promise((r) => setTimeout(r, Math.min(100, deadline - Date.now())));
-    if (responded()) return;
+    if (signal?.aborted || responded() || !canSend()) return;
     context.shell.write("\r");
     context.idleWaiter.ping();
   }
@@ -55,25 +61,67 @@ export async function sendEnter(context: MessageContext, waitms = 1000) {
 export async function sendMessage(
   context: MessageContext,
   message: string,
-  { waitForReady = true } = {},
+  {
+    waitForReady = true,
+    signal,
+    canSend,
+  }: {
+    waitForReady?: boolean;
+    signal?: AbortSignal;
+    canSend?: () => boolean;
+  } = {},
 ) {
-  if (waitForReady) await context.stdinReady.wait();
+  if (waitForReady) await context.stdinReady.wait(signal);
+  if (signal?.aborted) return;
+  if (canSend && !canSend()) return;
   // show in-place message: write msg and move cursor back start
   logger.debug(`send  |${message}`);
   context.nextStdout.unready();
   context.shell.write(message);
   context.idleWaiter.ping(); // just sent a message, wait for echo
   logger.debug(`waiting next stdout|${message}`);
-  await Promise.race([
-    context.nextStdout.wait(),
-    new Promise<void>((resolve) =>
-      setTimeout(() => {
-        logger.warn(`nextStdout.wait() timed out after 30s for message: ${message}`);
-        resolve();
-      }, 30000),
-    ),
-  ]);
+  const echo = new AbortController();
+  const echoTimeout = setTimeout(() => echo.abort(), 30_000);
+  try {
+    await context.nextStdout.wait(signal ? AbortSignal.any([signal, echo.signal]) : echo.signal);
+    if (signal?.aborted) return;
+    if (echo.signal.aborted) logger.warn("Timed out waiting for message echo");
+  } finally {
+    clearTimeout(echoTimeout);
+  }
   logger.debug(`sending enter`);
-  await sendEnter(context, 1000);
+  await sendEnter(context, 1000, signal, canSend);
   logger.debug(`sent enter`);
+}
+
+/** Give the child two seconds to exit, including time spent waiting for input readiness. */
+export async function shutdownAgent(
+  context: MessageContext,
+  commands: readonly string[],
+  exited: Promise<unknown>,
+  kill: () => void,
+) {
+  const controller = new AbortController();
+  const deadline = Promise.withResolvers<void>();
+  const timer = setTimeout(() => {
+    controller.abort();
+    try {
+      kill();
+      deadline.resolve();
+    } catch (error) {
+      deadline.reject(error);
+    }
+  }, 2000);
+  const sendExitCommands = async () => {
+    for (const command of commands) {
+      await sendMessage(context, command, { signal: controller.signal });
+    }
+  };
+  void sendExitCommands().catch(() => logger.warn("Failed to send graceful exit commands"));
+  try {
+    await Promise.race([exited, deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
 }

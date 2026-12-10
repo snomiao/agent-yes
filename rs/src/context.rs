@@ -1403,7 +1403,9 @@ impl AgentContext {
                 let working = self.cli_config.working.iter().any(|p| p.is_match(&screen));
                 let ready = self.cli_config.ready.iter().any(|p| p.is_match(&screen));
                 let idle_ms = self.idle_waiter.idle_time_ms();
-                if !should_fire_retry(working, ready, idle_ms, RETRY_MIN_IDLE_MS) {
+                if self.auto_response_excluded(&screen)
+                    || !should_fire_retry(working, ready, idle_ms, RETRY_MIN_IDLE_MS)
+                {
                     self.auto_retry_next_at = Some(now + Duration::from_millis(500));
                 } else {
                     self.auto_retry_streak = self.auto_retry_streak.saturating_add(1);
@@ -1462,40 +1464,7 @@ impl AgentContext {
             self.check_patterns(msg_ctx).await?;
         }
 
-        // Idle screen scanner: re-check enter patterns after prolonged idle
-        // This catches prompts that appeared but were missed (e.g. after buffer clear)
-        if self.auto_yes_enabled && !self.pending_enter {
-            let idle_ms = self.idle_waiter.idle_time_ms();
-            if idle_ms >= IDLE_SCAN_INTERVAL_MS {
-                let should_scan = match self.last_idle_scan_at {
-                    Some(last) => last.elapsed().as_millis() as u64 >= IDLE_SCAN_INTERVAL_MS,
-                    None => true,
-                };
-                if should_scan {
-                    self.last_idle_scan_at = Some(Instant::now());
-                    let buffer = self.vterm.contents();
-                    let buffer_hash = hash_str(&buffer);
-                    // Skip if screen still equals the last handled action.
-                    // If it diverges, clear the suppression so identical
-                    // prompts can be re-handled after intervening output.
-                    if self.last_action_screen_hash != Some(buffer_hash) {
-                        self.last_action_screen_hash = None;
-                        for (idx, pattern) in self.cli_config.enter.iter().enumerate() {
-                            if pattern.is_match(&buffer) {
-                                debug!("Idle scan: enter pattern matched after {}ms idle", idle_ms);
-                                self.pending_enter = true;
-                                self.pending_enter_pattern = Some(idx);
-                                self.pending_enter_detected_at = Some(Instant::now());
-                                self.enter_sent_at = None;
-                                self.enter_retry_count = 0;
-                                self.last_action_screen_hash = Some(buffer_hash);
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        self.scan_idle_enter(self.idle_waiter.idle_time_ms());
 
         // Handle pending Enter with idle wait and retry logic
         if self.pending_enter {
@@ -1604,6 +1573,44 @@ impl AgentContext {
         self.enter_sent_screen_hash != Some(hash_str(&self.vterm.contents()))
     }
 
+    /// Recover enter prompts missed by the regular pass after prolonged idle.
+    fn scan_idle_enter(&mut self, idle_ms: u64) {
+        if !self.auto_yes_enabled || self.pending_enter || idle_ms < IDLE_SCAN_INTERVAL_MS {
+            return;
+        }
+        if self
+            .last_idle_scan_at
+            .is_some_and(|last| last.elapsed().as_millis() < IDLE_SCAN_INTERVAL_MS.into())
+        {
+            return;
+        }
+        self.last_idle_scan_at = Some(Instant::now());
+
+        let buffer = self.vterm.contents();
+        let buffer_hash = hash_str(&buffer);
+        if self.last_action_screen_hash == Some(buffer_hash) {
+            return;
+        }
+
+        // A later identical prompt can be handled again after intervening output.
+        self.last_action_screen_hash = None;
+        if self.auto_response_excluded(&buffer) {
+            return;
+        }
+        for (idx, pattern) in self.cli_config.enter.iter().enumerate() {
+            if pattern.is_match(&buffer) {
+                debug!("Idle scan: enter pattern matched after {}ms idle", idle_ms);
+                self.pending_enter = true;
+                self.pending_enter_pattern = Some(idx);
+                self.pending_enter_detected_at = Some(Instant::now());
+                self.enter_sent_at = None;
+                self.enter_retry_count = 0;
+                self.last_action_screen_hash = Some(buffer_hash);
+                break;
+            }
+        }
+    }
+
     /// Whether the current screen still shows the prompt that scheduled the
     /// pending Enter (the same `enter` pattern, and nothing in `enterExclude`).
     fn enter_target_on_screen(&self) -> bool {
@@ -1611,12 +1618,14 @@ impl AgentContext {
         let target = self
             .pending_enter_pattern
             .and_then(|i| self.cli_config.enter.get(i));
-        !self
-            .cli_config
+        !self.auto_response_excluded(&screen) && target.is_some_and(|p| p.is_match(&screen))
+    }
+
+    fn auto_response_excluded(&self, screen: &str) -> bool {
+        self.cli_config
             .enter_exclude
             .iter()
-            .any(|p| p.is_match(&screen))
-            && target.is_some_and(|p| p.is_match(&screen))
+            .any(|p| p.is_match(screen))
     }
 
     /// Actually send the Enter key
@@ -2021,7 +2030,6 @@ impl AgentContext {
             }
         }
 
-        // If auto-yes is disabled, don't auto-respond
         if !self.auto_yes_enabled {
             return Ok(());
         }
@@ -2037,6 +2045,11 @@ impl AgentContext {
         // suppression so that if an identical prompt later reappears (after
         // any intervening output), one-shot patterns can fire again.
         self.last_action_screen_hash = None;
+
+        // Leave manual-choice screens to the user.
+        if self.auto_response_excluded(&buffer) {
+            return Ok(());
+        }
 
         // Check typing response patterns
         for (response, patterns) in &self.cli_config.typing_respond {
@@ -2060,17 +2073,8 @@ impl AgentContext {
         }
 
         // Check enter patterns
-        let enter_excluded = self
-            .cli_config
-            .enter_exclude
-            .iter()
-            .any(|pattern| pattern.is_match(&buffer));
         for (idx, pattern) in self.cli_config.enter.iter().enumerate() {
             if pattern.is_match(&buffer) {
-                if enter_excluded {
-                    debug!("Enter pattern matched but excluded");
-                    return Ok(());
-                }
                 if !self.pending_enter {
                     debug!("Enter pattern matched, scheduling Enter after idle");
                     self.pending_enter = true;
@@ -2362,6 +2366,29 @@ mod tests {
         h.screen("\u{1b}[2J\u{1b}[H> 2. No\r\n▸ synthetic message (alt+m to send immediately)")
             .await;
         assert_eq!(h.out.take(), "");
+    }
+
+    #[tokio::test]
+    async fn manual_question_blocks_initial_delayed_and_idle_auto_enter() {
+        const PERMISSION: &str = "\x1b[2J\x1b[H❯ 1. Yes, allow once\r\n  2. No";
+        const QUESTION: &str = "\x1b[2J\x1b[H❯ 1. Yes, proceed\r\n  2. Later\r\n  3. Type something.\r\n  4. Chat about this";
+        let mut h = Harness::new();
+
+        h.screen(QUESTION).await;
+        assert!(!h.ctx.pending_enter);
+        h.ctx.scan_idle_enter(IDLE_SCAN_INTERVAL_MS);
+        assert!(!h.ctx.pending_enter, "idle scan must honor the exclusion");
+        assert_eq!(h.out.take(), "");
+
+        h.screen(PERMISSION).await;
+        assert!(
+            h.ctx.pending_enter,
+            "ordinary permissions still auto-confirm"
+        );
+        h.screen(QUESTION).await;
+        h.tick(600).await;
+        assert!(!h.ctx.pending_enter);
+        assert_eq!(h.out.take(), "", "a queued Enter must not pick an answer");
     }
 
     #[tokio::test]

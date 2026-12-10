@@ -66,6 +66,11 @@ clis:
       "\u001b[B":
         - pattern: "❯ ?No, exit"
           flags: m
+    enterExclude:
+      # A question menu can have a first option starting with "Yes" just
+      # like a permission dialog. Leave the whole question menu to the user.
+      - pattern: '^[ \t│┃]*(?:[❯›>][ \t]*)?[1-9]\d*\.[ \t]+Chat about this(?: together)?[ \t│┃]*$'
+        flags: m
     enter:
       # Trust dialog, legacy numbered layout (cursor already on Yes).
       - pattern: ' > 1\. Yes, I trust this folder'
@@ -247,6 +252,11 @@ clis:
       "\u001b[B":
         - pattern: "❯ ?No, exit"
           flags: m
+    enterExclude:
+      # A question menu can have a first option starting with "Yes" just
+      # like a permission dialog. Leave the whole question menu to the user.
+      - pattern: '^[ \t│┃]*(?:[❯›>][ \t]*)?[1-9]\d*\.[ \t]+Chat about this(?: together)?[ \t│┃]*$'
+        flags: m
     enter:
       # Trust dialog, legacy numbered layout (cursor already on Yes).
       - pattern: ' > 1\. Yes, I trust this folder'

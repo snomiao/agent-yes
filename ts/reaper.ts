@@ -98,7 +98,7 @@ export async function sweep(): Promise<void> {
   }
   try {
     const tmp = registryPath() + ".tmp";
-    await writeFile(tmp, keep.join("\n"));
+    await writeFile(tmp, keep.length ? keep.join("\n") + "\n" : "");
     await rename(tmp, registryPath());
   } catch {
     // best-effort

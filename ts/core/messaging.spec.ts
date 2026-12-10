@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IdleWaiter } from "../idleWaiter.ts";
 import { ReadyManager } from "../ReadyManager.ts";
-import { sendEnter, type MessageContext } from "./messaging.ts";
+import { sendEnter, shutdownAgent, type MessageContext } from "./messaging.ts";
 
 const PROMPT = " Do you want to proceed?\n ❯ 1. Yes\n   2. No";
 
@@ -54,4 +54,26 @@ describe("sendEnter", () => {
     await done;
     expect(writes).toEqual(["\r"]);
   });
+});
+afterEach(() => vi.useRealTimers());
+
+it("shutdown reaches its deadline even if the shell never becomes ready", async () => {
+  vi.useFakeTimers();
+  const context = {
+    shell: { write: vi.fn() },
+    idleWaiter: new IdleWaiter(),
+    stdinReady: new ReadyManager(),
+    nextStdout: new ReadyManager(),
+  };
+  const kill = vi.fn();
+  const exit = Promise.withResolvers<void>();
+
+  const shutdown = shutdownAgent(context, ["/exit"], exit.promise, kill);
+  await vi.advanceTimersByTimeAsync(2000);
+  await shutdown;
+  expect(kill).toHaveBeenCalledOnce();
+
+  context.stdinReady.ready();
+  await vi.runAllTimersAsync();
+  expect(context.shell.write).not.toHaveBeenCalled();
 });

@@ -96,6 +96,10 @@ export class XtermProxy {
     return lines.join("\n");
   }
 
+  visibleScreen(): string {
+    return this.tail(this.term.rows);
+  }
+
   /**
    * Render the full terminal buffer as plain text.
    * Equivalent to terminal-render's render().
