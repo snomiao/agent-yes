@@ -549,6 +549,15 @@ jobs:
         [handback:linux,darwin,win32-x64] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
         [native:linux,darwin] [handback:win32-x64] [127] ay qwen => rust (release)
         [native:linux,darwin] [handback:win32-x64] ay --timeout 20s bash -- exit => rust (release)
+      # On a machine with node and no bun (the launcher starts with
+      # `#!/usr/bin/env node`): the binary answers --version itself; what it
+      # hands back to dist/agent-yes.js runs on node there, as package.json's
+      # engines names node (rustify's hand-back helper v8).
+      smoke-node-only: |
+        ay --version
+        [native:linux,darwin,win32-x64] ay -v => agent-yes v
+        [handback:linux,darwin,win32-x64] ay --help => ay setup
+        [handback:linux,darwin,win32-x64] ay help => ay - agent-yes CLI
       # The front door's proof, on the four systems on which the binary starts
       # an agent itself, with the binaries that are packed: the native leg
       # against the JavaScript leg, the hand-back matrix and the relink leg of
