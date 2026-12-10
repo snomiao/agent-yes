@@ -55,9 +55,10 @@
 # One more verdict, EXC: a named exception, a deviation that this job shows
 # also on plain stable and that only the owner can accept. It is reported,
 # with its cause, and does not fail the job. There is one: H5 under npm on
-# Windows without a build (win32-arm64), where the agent loop runs in the
-# JavaScript and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames
-# the old package away. It is an EXC only when, in the same job, a session of
+# Windows where the version that runs session 1 has no build (win32-arm64
+# before its build was added), so that its agent loop runs in the JavaScript
+# and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames the old
+# package away. It is an EXC only when, in the same job, a session of
 # plain stable beside an npm install leaves the same; else it is a FAIL.
 set -uo pipefail
 
@@ -84,7 +85,18 @@ wp() { if [ $WIN = 1 ]; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
 tmo() { perl -e 'alarm shift; exec @ARGV or die "$ARGV[0]: $!\n"' "$@"; }
 OS=${HC_OS:-$(uname -s)-$(uname -m)}
 KEY=$(node -p 'process.platform + "-" + process.arch')
-case $KEY in linux-x64 | linux-arm64 | darwin-x64 | darwin-arm64 | win32-x64) HAS_BUILD=1 ;; *) HAS_BUILD=0 ;; esac
+# Whether the candidate has a build for this platform. Every native beta has
+# one for these five. win32-arm64 has one from the release that added its
+# build on, whose package names agent-yes-win32-arm64 among its optional
+# dependencies; in the betas before it the agent loop runs in the JavaScript.
+case $KEY in
+  linux-x64 | linux-arm64 | darwin-x64 | darwin-arm64 | win32-x64) HAS_BUILD=1 ;;
+  win32-arm64)
+    OPTDEPS=$(npm view "agent-yes@$CAND" optionalDependencies --json) || { echo "cannot read agent-yes@$CAND from the registry" >&2; exit 2; }
+    case $OPTDEPS in *"\"agent-yes-$KEY\""*) HAS_BUILD=1 ;; *) HAS_BUILD=0 ;; esac
+    ;;
+  *) HAS_BUILD=0 ;;
+esac
 LABEL=$MANAGER
 SYS=$(uname -s)
 
@@ -553,7 +565,7 @@ h5() {
     wait $s1pid
     local said
     said=$(grep -v '^$' "$W/h5-s1.out" | tail -n 4 | head -c 300 | tr '\n' '|')
-    if [ $WIN = 1 ] && [ $HAS_BUILD = 0 ] && ! vge "$from" "$FIX669" && grep -q 'Failed to start claude' "$W/h5-s1.out"; then
+    if [ $WIN = 1 ] && [ $fromkind = js ] && ! vge "$from" "$FIX669" && grep -q 'Failed to start claude' "$W/h5-s1.out"; then
       report N/A "$check" "$from predates #669 (agent starts on win32-arm64 work from $FIX669): its session 1 cannot start an agent here, as expected of it ($said); the update is checked from a version with #669 below"
     else
       report FAIL "$check" "session 1 on $from did not start its agent within 120 s: $said"
@@ -671,7 +683,7 @@ h5() {
     left=$(node "$TOOLS" leftovers "$root")
     if [ -n "$left" ]; then
       if vge "$from" "$FIX668"; then
-        if [ $HAS_BUILD = 0 ] && [ $MANAGER = npm ] && [ "$(only_pty_dll "$left")" = yes ]; then
+        if [ $fromkind = js ] && [ $MANAGER = npm ] && [ "$(only_pty_dll "$left")" = yes ]; then
           # Judged below against plain stable (h5ctl): a named exception
           # when plain stable leaves the same, else a FAIL.
           exc="left beside the package: $left, holding only bun-pty's rust_pty_arm64.dll"
@@ -701,9 +713,10 @@ h5() {
     NOTES+="the update took $((t1 - t0)) s; "
   fi
   if [ -z "$WHY" ] && [ -n "$exc" ]; then
+    [ -n "${LATEST:-}" ] || LATEST=$(npm view agent-yes@latest version)
     h5ctl "$LATEST" "$from"
     if [ "$CTL_LEFT" = yes ]; then
-      report EXC "$check" "$exc. Cause: there is no build for $KEY, so session 1's agent loop runs in the JavaScript and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames the old package away (#668 keeps bun-pty out of every process but the agent loop, and on $KEY that is exactly the process that holds it). Pre-existing on plain stable: in this job a session of plain agent-yes@$LATEST and an npm install -g beside it left the same ($CTL_NOTE). Not a deviation of the candidate; the owner accepts it or not. Otherwise as PASS: $S1NOTE; the update $from -> $to under the waiting ay, session 1 lived on and ended with 0; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
+      report EXC "$check" "$exc. Cause: $from has no build for $KEY, so session 1's agent loop runs in the JavaScript and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames the old package away (#668 keeps bun-pty out of every process but the agent loop, and on $KEY that is exactly the process that holds it). Pre-existing on plain stable: in this job a session of plain agent-yes@$LATEST and an npm install -g beside it left the same ($CTL_NOTE). Not a deviation of the candidate; the owner accepts it or not. Otherwise as PASS: $S1NOTE; the update $from -> $to under the waiting ay, session 1 lived on and ended with 0; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
     else
       report FAIL "$check" "$exc, and plain stable does not do it: a session of plain agent-yes@$LATEST with an npm install -g beside it: $CTL_NOTE${NOTES:+ notes: $NOTES}"
     fi
