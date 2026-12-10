@@ -23,13 +23,17 @@ import path from "path";
 import { isCommandPlace } from "./ayScript.ts";
 import { compareVersions, getInstalledPackage } from "./versionChecker.ts";
 
-// Platform/arch to binary name mapping
+// Platform/arch to binary name mapping: the name of the runner and of the
+// GitHub release archive it comes in (rust-build.yml's `artifact` of the build
+// leg whose `npm` is the key). Every platform of package.json's
+// rustify.platforms has one (ts/rustBinary.spec.ts holds the three together).
 const PLATFORM_MAP: Record<string, string> = {
   "linux-x64": "agent-yes-linux-x64-musl", // Use musl for better compatibility
   "linux-arm64": "agent-yes-linux-arm64-musl",
   "darwin-x64": "agent-yes-darwin-x64",
   "darwin-arm64": "agent-yes-darwin-arm64",
   "win32-x64": "agent-yes-win32-x64",
+  "win32-arm64": "agent-yes-win32-arm64",
 };
 
 /**
@@ -874,7 +878,7 @@ export function devBuildInfo(
  *
  * A launch that cannot get a Rust runner falls back to the TypeScript loop
  * (ts/cli.ts), and so does the answer here: on a platform no runner is built
- * for (win32-arm64 for one), where the lookup throws, and when it fails for
+ * for (freebsd-x64 for one), where the lookup throws, and when it fails for
  * any other reason. It never throws itself, since `--version` is asked on
  * exactly the machines where something is wrong. Only looks: nothing is
  * copied, downloaded or rebuilt. (`lookup` is the look, replaceable in tests.)

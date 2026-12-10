@@ -206,7 +206,7 @@ which is that link, shim or script again (2.5, and L6 in 4.7).
 | Windows, bun; the record is gone or names a directory that is gone | `<cd>\ay.exe` | as the shim gives it | not set | **Orphan**, W1c |
 | Linux, macOS; `<root>/package.json` is gone while `<root>/rustify/ay` is there (a package being replaced) | `<root>/rustify/ay` | as typed | not set | **Orphan**, W1c |
 | Runner started by the JavaScript, Linux and macOS | `<pp>/bin/agent-yes-native` | that full path (`AY:ts/execReplace.ts:49`) | not set (the hand-back removed it) | Standalone, W4 |
-| Runner started by the JavaScript, Windows | `<agent-yes cache>\bin\<version>\agent-yes-win32-x64.exe` (`AY:ts/rustBinary.ts:149-190,366-371`) | that full path | | Standalone, W4 |
+| Runner started by the JavaScript, Windows | `<agent-yes cache>\bin\<version>\agent-yes-win32-<arch>.exe` (`AY:ts/rustBinary.ts:149-190,366-371`) | that full path | | Standalone, W4 |
 | Runner from the GitHub release | `<cache>/agent-yes/bin/<version>/agent-yes-<platform>` or `<root>/bin/…` (`AY:ts/rustBinary.ts:257-274`) | that full path | | Standalone, W4 |
 | `cargo install`, a dev build | `~/.cargo/bin/agent-yes`, `rs/target/…/agent-yes` | | | Standalone, W4 |
 
@@ -854,7 +854,7 @@ and by a test:
   the entry is missing, bun reports it and exits; nothing is retried.
 - **L2** The JavaScript starts the runner by a full path that is never a command's place. Its
   candidates are fixed (`AY:ts/rustBinary.ts:372-383`): `<root>/rs/target/{release,debug}/agent-yes`,
-  `<pp>/bin/agent-yes-native` (on Windows its copy `<cache>/<version>/agent-yes-win32-x64.exe`),
+  `<pp>/bin/agent-yes-native` (on Windows its copy `<cache>/<version>/agent-yes-win32-<arch>.exe`),
   `<root>/bin/<file>`, `<cache>/<version>/<file>`. None has a `package.json` beside it, and none
   lies in a directory named `commands-…`. Section 7.3 makes this a check at run time.
 - **L3** A runner that the JavaScript starts has `argv[0]` equal to its own full path
@@ -1232,7 +1232,7 @@ own.
   macOS: the runs with a terminal and with pipes, and the all-clear row of
   the matrix), with the banner line on its stdout, and to hand back with
   `banner-stdout` elsewhere; each run logs which. The smoke lines of the two
-  agent starts are `[native:linux,darwin] [handback:win32-x64]`.
+  agent starts are `[native:linux,darwin] [handback:win32]`.
 
 ## The release (pull request C2)
 
@@ -1249,7 +1249,7 @@ the `rust-build.yml` run of the release's tag packed (job `npm`, artifact
   a pending run that a third push cancels loses nothing, the one that stays
   releases every commit since the last tag;
 - job `publish`: `publish-packed.sh --guard-latest` (the script the rehearsal
-  and the native beta run), which publishes the five platform builds, waits
+  and the native beta run), which publishes the six platform builds, waits
   until the registry serves them, and publishes the package users install,
   unless `latest` is already newer (an older pipeline finishing last), and
   waits until npm lists it. Then the Docker image. When the guard stops it, neither this nor the jobs
