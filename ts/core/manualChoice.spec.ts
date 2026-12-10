@@ -17,8 +17,11 @@ it("cancels a deferred Enter when Claude renders a manual question", async () =>
 
   const write = vi.fn();
   const idleWaiter = new IdleWaiter();
-  const idle = Promise.withResolvers<void>();
-  vi.spyOn(idleWaiter, "wait").mockReturnValue(idle.promise);
+  let finishIdle!: () => void;
+  const idle = new Promise<void>((resolve) => {
+    finishIdle = resolve;
+  });
+  vi.spyOn(idleWaiter, "wait").mockReturnValue(idle);
   const canSend = () =>
     !claude.enterExclude?.some((pattern) => pattern.test(terminal.visibleScreen()));
   try {
@@ -39,7 +42,7 @@ it("cancels a deferred Enter when Claude renders a manual question", async () =>
 
     await render("❯ 1. Yes, proceed\r\n  2. Later\r\n  3. Type something.\r\n  4. Chat about this");
     expect(canSend()).toBe(false);
-    idle.resolve();
+    finishIdle();
     await send;
     expect(write).not.toHaveBeenCalled();
   } finally {

@@ -112,16 +112,18 @@ export async function shutdownAgent(
   kill: () => void,
 ) {
   const controller = new AbortController();
-  const deadline = Promise.withResolvers<void>();
-  const timer = setTimeout(() => {
-    controller.abort();
-    try {
-      kill();
-      deadline.resolve();
-    } catch (error) {
-      deadline.reject(error);
-    }
-  }, 2000);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      try {
+        kill();
+        resolve();
+      } catch (error) {
+        reject(error);
+      }
+    }, 2000);
+  });
   const sendExitCommands = async () => {
     for (const command of commands) {
       await sendMessage(context, command, { signal: controller.signal });
@@ -129,7 +131,7 @@ export async function shutdownAgent(
   };
   void sendExitCommands().catch(() => logger.warn("Failed to send graceful exit commands"));
   try {
-    await Promise.race([exited, deadline.promise]);
+    await Promise.race([exited, deadline]);
   } finally {
     clearTimeout(timer);
     controller.abort();

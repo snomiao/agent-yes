@@ -71,9 +71,9 @@ it("shutdown reaches its deadline even if the shell never becomes ready", async 
     nextStdout: new ReadyManager(),
   };
   const kill = vi.fn();
-  const exit = Promise.withResolvers<void>();
+  const exit = new Promise<void>(() => {});
 
-  const shutdown = shutdownAgent(context, ["/exit"], exit.promise, kill);
+  const shutdown = shutdownAgent(context, ["/exit"], exit, kill);
   await vi.advanceTimersByTimeAsync(2000);
   await shutdown;
   expect(kill).toHaveBeenCalledOnce();
