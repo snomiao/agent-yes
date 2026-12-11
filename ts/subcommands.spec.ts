@@ -3421,6 +3421,36 @@ describe("subcommands.cmdRestart", () => {
     // No bare numeric pid anywhere in the hint.
     expect(`${out}${err}`).not.toMatch(/\bpid \d+/);
   });
+
+  // An in-place restart keeps the wrapper, so its pid IS stable — print it.
+  it("restartHintLines prints the stable pid for an in-place restart", async () => {
+    const mod = await loadModule();
+    const { out, err } = mod.restartHintLines("claude", "/repo/alpha", "restoreArgs", 1111);
+    expect(out).toMatch(/restarted claude in place/);
+    expect(out).toMatch(/pid 1111 unchanged/);
+    expect(err).toMatch(/ay tail -f 1111/);
+  });
+
+  // Self-restart: only a live target restarted from inside its own process
+  // tree is detached, and the detached copy (--scheduled) never re-detaches.
+  it("shouldScheduleRestart detaches only a live self-restart, once", async () => {
+    const mod = await loadModule();
+    const s = mod.shouldScheduleRestart;
+    expect(s({ scheduled: false, alive: true, callerIsDescendant: true })).toBe(true);
+    expect(s({ scheduled: true, alive: true, callerIsDescendant: true })).toBe(false);
+    expect(s({ scheduled: false, alive: false, callerIsDescendant: true })).toBe(false);
+    expect(s({ scheduled: false, alive: true, callerIsDescendant: false })).toBe(false);
+  });
+
+  it("resolveResumeArgs tags how the args were chosen", async () => {
+    const mod = await loadModule();
+    const conf = { resumeCommand: /claude --resume (\S+)/, restoreArgs: ["--continue"] } as any;
+    expect(mod.resolveResumeArgs(conf, "run claude --resume abc123", { fresh: false }).kind).toBe(
+      "printed",
+    );
+    expect(mod.resolveResumeArgs(conf, "", { fresh: false }).kind).toBe("restore");
+    expect(mod.resolveResumeArgs(conf, "", { fresh: true, prompt: "p" }).kind).toBe("fresh");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -3820,7 +3850,11 @@ describe("subcommands.resolveResumeArgs", () => {
         fresh: true,
         prompt: "do the thing",
       }),
-    ).toEqual({ args: ["do the thing"], strategy: "fresh (replay original prompt)" });
+    ).toEqual({
+      args: ["do the thing"],
+      strategy: "fresh (replay original prompt)",
+      kind: "fresh",
+    });
   });
 
   it("--fresh with no prompt yields no args", async () => {
@@ -3828,6 +3862,7 @@ describe("subcommands.resolveResumeArgs", () => {
     expect(resolveResumeArgs(undefined, "", { fresh: true })).toEqual({
       args: [],
       strategy: "fresh (no prompt)",
+      kind: "fresh",
     });
   });
 
@@ -3838,6 +3873,7 @@ describe("subcommands.resolveResumeArgs", () => {
     expect(resolveResumeArgs(conf, log, { fresh: false })).toEqual({
       args: ["--resume", "abc-123"],
       strategy: "printed resume command: --resume abc-123",
+      kind: "printed",
     });
   });
 
@@ -3853,7 +3889,7 @@ describe("subcommands.resolveResumeArgs", () => {
     const { resolveResumeArgs } = await loadModule();
     expect(
       resolveResumeArgs({ restoreArgs: ["--continue"] }, "no resume hint here", { fresh: false }),
-    ).toEqual({ args: ["--continue"], strategy: "restoreArgs (--continue)" });
+    ).toEqual({ args: ["--continue"], strategy: "restoreArgs (--continue)", kind: "restore" });
     // resumeCommand present but no match in the log → still falls back.
     expect(
       resolveResumeArgs(
@@ -3869,6 +3905,7 @@ describe("subcommands.resolveResumeArgs", () => {
     expect(resolveResumeArgs(undefined, "", { fresh: false })).toEqual({
       args: ["--continue"],
       strategy: "--continue (fallback)",
+      kind: "restore",
     });
   });
 });

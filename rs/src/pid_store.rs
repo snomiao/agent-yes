@@ -164,6 +164,34 @@ impl PidStore {
         fifo_file: Option<&str>,
         permissions: Option<AgentPermissions>,
     ) {
+        self.register_with_agent_id(
+            pid,
+            cli,
+            prompt,
+            cwd,
+            log_file,
+            fifo_file,
+            permissions,
+            None,
+        );
+    }
+
+    /// `register_full`, but re-using `agent_id` when given instead of minting
+    /// one. The wrapper's respawn loop re-registers the same pid on every
+    /// iteration; passing the first iteration's id keeps the agent addressable
+    /// by the same stable id across an in-place restart.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_with_agent_id(
+        &self,
+        pid: u32,
+        cli: &str,
+        prompt: Option<&str>,
+        cwd: &str,
+        log_file: Option<&str>,
+        fifo_file: Option<&str>,
+        permissions: Option<AgentPermissions>,
+        agent_id: Option<String>,
+    ) {
         let record = PidRecord {
             mode: None,
             pid,
@@ -183,7 +211,7 @@ impl PidStore {
             parent_pid: std::env::var("AGENT_YES_PID")
                 .ok()
                 .and_then(|s| s.parse::<u32>().ok()),
-            agent_id: Some(new_agent_id()),
+            agent_id: Some(agent_id.unwrap_or_else(new_agent_id)),
             title: None,
             permissions,
             quota_wait: None,
@@ -908,6 +936,26 @@ mod tests {
         assert_eq!(id0.len(), 12);
         assert!(id0.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(id0, id1);
+    }
+
+    #[test]
+    fn test_register_with_agent_id_keeps_the_given_id() {
+        // The respawn loop re-registers the same wrapper pid; an in-place
+        // restart must come back under the same stable id.
+        let dir = tempfile::tempdir().unwrap();
+        let store = PidStore::with_path(dir.path().join("pids.jsonl"));
+        store.register_with_agent_id(
+            1111,
+            "claude",
+            None,
+            "/repo/alpha",
+            None,
+            None,
+            None,
+            Some("abc123def456".to_string()),
+        );
+        let records = store.read_all().unwrap();
+        assert_eq!(records[0].agent_id.as_deref(), Some("abc123def456"));
     }
 
     #[test]

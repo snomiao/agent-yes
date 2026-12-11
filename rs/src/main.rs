@@ -32,6 +32,7 @@ mod queued_immediate;
 mod quota_wait;
 mod ready_manager;
 mod reaper;
+mod restart_request;
 mod running_lock;
 mod subagent_approval;
 mod supported_clis;
@@ -412,6 +413,17 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         cmd_args.extend(cli_config.restore_args.iter().cloned());
     }
 
+    // For an in-place `ay restart --foreground`: the launch argv as it was
+    // (`fresh` replays it), and the same argv WITHOUT the prompt, which a resume
+    // builds on so a resumed session isn't handed its first task a second time.
+    let initial_cmd_args = cmd_args.clone();
+    let mut resume_base: Vec<String> = Vec::new();
+    resume_base.extend(cli_config.default_args.iter().cloned());
+    resume_base.extend(args.cli_args.iter().cloned());
+    if args.skip_permissions {
+        resume_base.extend(cli_config.yes_args.iter().cloned());
+    }
+
     // Acquire run lock if --queue
     let _lock = if args.queue {
         let lock = running_lock::RunningLock::new(cwd);
@@ -472,6 +484,15 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     // Track consecutive fast failures and give up after a few rather than
     // spinning forever.
     let mut fast_failures: u32 = 0;
+
+    // In-place restart state. A marker left by a dead process that had our pid
+    // number must never trigger a respawn, so start from a clean slate. The
+    // agent id minted on the first iteration is re-used by every respawn: the
+    // wrapper (and so the pid, FIFO and terminal) is the same agent throughout.
+    restart_request::clear(pid);
+    let mut stable_agent_id: Option<String> = None;
+    let mut in_place_restart = false;
+    let mut iter_initial_input = initial_input.clone();
     const MAX_FAST_FAILURES: u32 = 3;
     const FAST_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -500,7 +521,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             term_rows,
             term_cols,
             render_plain,
-            initial_input.clone(),
+            iter_initial_input.clone(),
         );
         if let Some(p) = args.prompt.as_deref() {
             agent_ctx.set_launch_prompt(p);
@@ -533,7 +554,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             args.robust,
             args.robust && !cli_config.restore_args.is_empty(),
         );
-        pid_store.register_full(
+        pid_store.register_with_agent_id(
             pid,
             &args.cli,
             args.prompt.as_deref(),
@@ -541,6 +562,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             log_file.as_deref(),
             fifo_str.as_deref(),
             Some(permissions),
+            stable_agent_id.clone(),
         );
         webhook::notify("RUNNING", args.prompt.as_deref().unwrap_or(""), cwd);
 
@@ -548,9 +570,24 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         // stops when this iteration's loop ends.
         let my_pid = std::process::id();
         let agent_id = pid_store.find_agent(my_pid).and_then(|r| r.agent_id);
+        if stable_agent_id.is_none() {
+            stable_agent_id = agent_id.clone();
+        }
         // A crashed predecessor with our pid may have left a sample behind.
         workdir_sampler::remove_workdir(my_pid);
         let _workdir_sampler = workdir_sampler::spawn(my_pid, agent_id);
+
+        // After an in-place restart, tell the waiting `ay restart` once the
+        // respawned CLI is ready for input. Aborted with the iteration, so a CLI
+        // that dies before becoming ready never reports ready.
+        let ready_reporter = in_place_restart.then(|| {
+            let mut first_ready = agent_ctx.stdin_first_ready.clone();
+            tokio::spawn(async move {
+                first_ready.wait().await;
+                restart_request::mark_ready(pid);
+            })
+        });
+        in_place_restart = false;
 
         // Run the main loop
         let run_result = agent_ctx
@@ -568,6 +605,9 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         // core. The child's pgid survives that reparenting, so this catches them.
         // Runs on every loop exit (crash, fatal, normal, restart).
         ctx.reap_group();
+        if let Some(h) = ready_reporter {
+            h.abort();
+        }
 
         // FIFO cleanup — happens for every loop exit (crash, fatal, normal).
         if let Some(ref p) = fifo_path {
@@ -586,7 +626,16 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         let exit_code = run_result.as_ref().copied().unwrap_or(1);
 
         // Update PID store and send EXIT webhook
-        let exit_reason = if agent_ctx.is_user_abort {
+        // Consumed here (not after the status update) so the exit it asked for
+        // is recorded as a restart rather than a completion or crash.
+        let restart_req = if run_result.is_ok() {
+            restart_request::take_pending(pid)
+        } else {
+            None
+        };
+        let exit_reason = if restart_req.is_some() {
+            "restarted"
+        } else if agent_ctx.is_user_abort {
             "user_abort"
         } else if agent_ctx.is_fatal {
             "fatal"
@@ -608,6 +657,42 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             cwd,
         );
         run_result?;
+
+        // `ay restart --foreground` asked for this exit: respawn the CLI in this
+        // same wrapper (same pid, FIFO, agent id and terminal) instead of
+        // returning. Checked first: the exit it requested is not a crash, and a
+        // CLI that exits 0 would otherwise end the wrapper.
+        if let Some(req) = restart_req {
+            let default_resume = restart_request::resume_args(
+                crate::cli::is_codex_family(&args.cli),
+                if crate::cli::is_codex_family(&args.cli) {
+                    codex_sessions::get_session(cwd)
+                } else {
+                    None
+                },
+                &cli_config.restore_args,
+            );
+            cmd_args = restart_request::respawn_args(
+                &req,
+                &initial_cmd_args,
+                &resume_base,
+                &cli_config.restore_args,
+                default_resume,
+            );
+            // A resumed shell must not have its launch command typed again.
+            iter_initial_input = if req.fresh {
+                initial_input.clone()
+            } else {
+                None
+            };
+            fast_failures = 0;
+            in_place_restart = true;
+            info!(
+                "In-place restart requested; respawning {} {:?}",
+                args.cli, cmd_args
+            );
+            continue;
+        }
 
         // Handle restart-without-continue (e.g., "No conversation found to continue")
         // Must be checked before normal crash restart to avoid re-adding --continue

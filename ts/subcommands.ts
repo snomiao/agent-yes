@@ -139,6 +139,15 @@ import {
 } from "./remoteHealth.ts";
 import { isWebrtcSpec } from "./webrtcLink.ts";
 import { withIpcLock } from "./ipcLock.ts";
+import {
+  clearRestartRequest,
+  isDescendantOf,
+  readRestartRequest,
+  restartLaunchEnv,
+  supportsInPlaceRestart,
+  waitForInPlaceRestart,
+  writeRestartRequest,
+} from "./restartRequest.ts";
 import { isWithin, resolveWorkDir } from "./workDir.ts";
 import {
   bodyHash,
@@ -1485,6 +1494,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay stop <keyword>                   graceful shutdown (/exit for claude/codex)\n` +
       `  ay exit <keyword> [reason]          graceful shutdown, recording who/why (= 'ay send <kw> exit')\n` +
       `  ay restart <keyword> [--fresh]      stop (if live) + relaunch resuming the session; --fresh replays the prompt\n` +
+      `  ay restart <keyword> --foreground   restart in place: same pid, FIFO and terminal (Rust wrapper)\n` +
       `  ay kill <pid> [--dry-run]           SIGKILL an agent + its process group, like the console's\n` +
       `                                        Kill (exact pid from ay ls; never the calling shell)\n` +
       killAliasNote +
@@ -2603,18 +2613,32 @@ async function refreshRemoteSnapshot(
   return { snap, ok };
 }
 
-/** Run `ay <args…>` detached from this process (same launcher as the send drainer). */
-function spawnDetachedAy(args: string[]): number | null {
+/**
+ * Run `ay <args…>` detached from this process (same launcher as the send
+ * drainer): its own session (setsid on unix), so it outlives this process and
+ * its process group. stdout/stderr go to `logFile` when given.
+ */
+function spawnDetachedAy(args: string[], logFile?: string): number | null {
   const launcher = drainerLauncher(process.execPath, process.argv[1], ayScriptOnPath());
   if (!launcher) return null;
   const [cmd, ...pre] = launcher;
+  let fd: number | null = null;
   try {
-    const child = spawnChild(cmd!, [...pre, ...args], { detached: true, stdio: "ignore" });
+    if (logFile) {
+      mkdirSync(path.dirname(logFile), { recursive: true });
+      fd = openSync(logFile, "a");
+    }
+    const child = spawnChild(cmd!, [...pre, ...args], {
+      detached: true,
+      stdio: fd === null ? "ignore" : ["ignore", fd, fd],
+    });
     child.on("error", () => {});
     child.unref();
     return child.pid ?? null;
   } catch {
     return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
 }
 
@@ -8326,11 +8350,11 @@ export function resolveResumeArgs(
   conf: AgentCliConfig | undefined,
   logText: string,
   opts: { fresh: boolean; prompt?: string },
-): { args: string[]; strategy: string } {
+): { args: string[]; strategy: string; kind: "fresh" | "printed" | "restore" } {
   if (opts.fresh) {
     return opts.prompt
-      ? { args: [opts.prompt], strategy: "fresh (replay original prompt)" }
-      : { args: [], strategy: "fresh (no prompt)" };
+      ? { args: [opts.prompt], strategy: "fresh (replay original prompt)", kind: "fresh" }
+      : { args: [], strategy: "fresh (no prompt)", kind: "fresh" };
   }
   const re = conf?.resumeCommand;
   if (re) {
@@ -8340,14 +8364,15 @@ export function resolveResumeArgs(
     const captured = m?.[1]?.trim();
     if (captured) {
       const parts = captured.split(/\s+/).filter(Boolean);
-      if (parts.length) return { args: parts, strategy: `printed resume command: ${captured}` };
+      if (parts.length)
+        return { args: parts, strategy: `printed resume command: ${captured}`, kind: "printed" };
     }
   }
   const restore = conf?.restoreArgs;
   if (restore && restore.length) {
-    return { args: [...restore], strategy: `restoreArgs (${restore.join(" ")})` };
+    return { args: [...restore], strategy: `restoreArgs (${restore.join(" ")})`, kind: "restore" };
   }
-  return { args: ["--continue"], strategy: "--continue (fallback)" };
+  return { args: ["--continue"], strategy: "--continue (fallback)", kind: "restore" };
 }
 
 /**
@@ -8368,19 +8393,34 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
   return !isPidAlive(pid);
 }
 
-// Post-restart hint. The resumed agent's pid is NOT knowable synchronously here:
-// `proc.pid` is the `agent-yes` launcher we just spawned (a wrapper/bin shim
-// whose pid differs from the registered agent), and the resume itself bootstraps
-// through a throwaway pid that dies before the real TUI re-registers under yet
-// another pid seconds later — with a window where nothing is registered at all.
-// So any pid we print here would race and usually resolve to "no agent matched"
-// (the reported "restart not working"). The cwd is the one stable handle, and
-// `ay tail`/`ay ls` already accept a cwd substring, so we key the hint on cwd.
+// Post-restart hint. For the detached relaunch the resumed agent's pid is NOT
+// knowable synchronously here: `proc.pid` is the `agent-yes` launcher we just
+// spawned (a wrapper/bin shim whose pid differs from the registered agent), and
+// the resume itself bootstraps through a throwaway pid that dies before the
+// real TUI re-registers under yet another pid seconds later — with a window
+// where nothing is registered at all. So any pid we print there would race and
+// usually resolve to "no agent matched" (the reported "restart not working").
+// The cwd is the one stable handle, and `ay tail`/`ay ls` already accept a cwd
+// substring, so that hint keys on cwd.
+//
+// An in-place restart (`--foreground`) is different: the wrapper survives and
+// only its CLI child is respawned, so the pid is stable and is the best handle.
 export function restartHintLines(
   cli: string,
   cwd: string,
   strategy: string,
+  stablePid?: number,
 ): { out: string; err: string } {
+  if (stablePid) {
+    return {
+      out: `restarted ${cli} in place in ${shortenPath(cwd)} via ${strategy} (pid ${stablePid} unchanged)\n`,
+      err:
+        `\n` +
+        `same pid, FIFO, agent id and terminal:\n` +
+        `  ay tail -f ${stablePid}   # follow the resumed agent\n` +
+        `  ay ls                 # list all agents\n`,
+    };
+  }
   return {
     out: `restarted ${cli} in ${shortenPath(cwd)} via ${strategy}\n`,
     err:
@@ -8391,9 +8431,154 @@ export function restartHintLines(
   };
 }
 
+/**
+ * Whether `ay restart` must detach before doing anything. When the caller runs
+ * inside the target agent's own process tree (an agent restarting itself from
+ * its shell tool), the exit command typed into the agent queues behind the very
+ * tool call that is waiting for the agent to exit: a deadlock that ended in a
+ * SIGKILL after 30s. Detaching lets that tool call return first.
+ */
+export function shouldScheduleRestart(o: {
+  scheduled: boolean;
+  alive: boolean;
+  callerIsDescendant: boolean;
+}): boolean {
+  return !o.scheduled && o.alive && o.callerIsDescendant;
+}
+
+/**
+ * Wait until a live agent looks idle (its turn finished) so an exit command
+ * lands at a prompt instead of queueing behind work. Idle = the screen shows
+ * the CLI's idle prompt and no working marker, with the log quiet for a beat;
+ * for a CLI whose prompt this can't recognise, a longer quiet log. Two
+ * consecutive idle reads are required. Returns false on timeout or exit.
+ */
+async function waitForAgentIdle(record: GlobalPidRecord, timeoutMs: number): Promise<boolean> {
+  const sleep = (n: number) => new Promise((r) => setTimeout(r, n));
+  const logFile = record.log_file;
+  // Let the caller's tool call return and the CLI pick its turn back up.
+  await sleep(1500);
+  if (!logFile) {
+    await sleep(3000);
+    return isPidAlive(record.pid);
+  }
+  const cfg = (await cliDefaults())[record.cli] ?? {};
+  const start = Date.now();
+  let streak = 0;
+  while (Date.now() - start < timeoutMs) {
+    if (!isPidAlive(record.pid)) return false;
+    const mtime = await stat(logFile)
+      .then((st) => st.mtimeMs)
+      .catch(() => null);
+    const quietMs = mtime === null ? Number.POSITIVE_INFINITY : Date.now() - mtime;
+    const screen = await renderSendScreen({ ...record, log_file: logFile }).catch(() => []);
+    const state = interruptScreenState(record.cli, screen, cfg);
+    const idle = (state === "idle" && quietMs >= 1000) || (state === "unknown" && quietMs >= 5000);
+    streak = idle ? streak + 1 : 0;
+    if (streak >= 2) return true;
+    await sleep(1000);
+  }
+  return false;
+}
+
+/**
+ * `ay restart --foreground`: ask the agent's wrapper to respawn its CLI in
+ * place (see ts/restartRequest.ts), send the graceful exit, and wait for the
+ * respawned CLI to be ready. Returns "fallback" when the wrapper exited instead
+ * (it doesn't support in-place restarts), so the caller relaunches detached.
+ */
+async function restartInPlace(
+  record: GlobalPidRecord,
+  fresh: boolean,
+): Promise<number | "fallback"> {
+  const conf = (await cliDefaults())[record.cli];
+  const logText =
+    !fresh && record.log_file ? await readFile(record.log_file, "utf8").catch(() => "") : "";
+  const { args, strategy, kind } = resolveResumeArgs(conf, logText, {
+    fresh,
+    prompt: record.prompt ?? undefined,
+  });
+  const wpid = record.wrapper_pid ?? record.pid;
+  const now = Date.now();
+  await writeRestartRequest(wpid, {
+    state: "requested",
+    requested_at: now,
+    expires_at: now + 5 * 60_000,
+    fresh,
+    // A printed resume command is only knowable here (it is scraped from the
+    // log); for restoreArgs the wrapper picks its own, which for codex is the
+    // stored session id of this cwd.
+    args: kind === "printed" ? args : null,
+    requested_by: process.pid,
+  });
+  try {
+    await gracefulExitAgent(record, "restart --foreground");
+  } catch (err) {
+    await clearRestartRequest(wpid);
+    throw err;
+  }
+  process.stdout.write(`restarting pid ${record.pid} (${record.cli}) in place…\n`);
+
+  const outcome = await waitForInPlaceRestart({
+    read: () => readRestartRequest(wpid),
+    wrapperAlive: () => isPidAlive(wpid),
+    sleep: (n) => new Promise((r) => setTimeout(r, n)),
+    now: () => Date.now(),
+    // The graceful exit didn't take: kill the CLI's process group, never the
+    // wrapper — it must survive to respawn. The CLI is a session leader, so
+    // the reaper registry's pgid for this wrapper is the CLI's pid.
+    forceExit: async () => {
+      const { pgidForWrapper } = await import("./reaper.ts");
+      const pgid = await pgidForWrapper(wpid);
+      if (!pgid || pgid === wpid) return;
+      process.stderr.write(
+        `pid ${record.pid}: ${record.cli} did not exit within 30s — killing its process group ${pgid}\n`,
+      );
+      try {
+        process.kill(-pgid, "SIGKILL");
+      } catch {
+        /* already gone / not permitted */
+      }
+    },
+    consumeTimeoutMs: 30_000,
+    forceGraceMs: 5_000,
+    readyTimeoutMs: 60_000,
+  });
+  await clearRestartRequest(wpid);
+  switch (outcome) {
+    case "ready": {
+      // For a restore the wrapper chose the args (restoreArgs, or codex's stored
+      // session), so name that rather than what a detached relaunch would pass.
+      const how = kind === "restore" ? "the wrapper's resume args" : strategy;
+      const { out, err } = restartHintLines(record.cli, record.cwd, how, record.pid);
+      process.stdout.write(out);
+      process.stderr.write(err);
+      return 0;
+    }
+    case "not-ready":
+      process.stderr.write(
+        `pid ${record.pid}: ${record.cli} was respawned in place but showed no ready prompt within 60s.\n` +
+          `  check it with: ay tail ${record.pid}\n`,
+      );
+      return 1;
+    case "not-consumed":
+      process.stderr.write(
+        `pid ${record.pid}: ${record.cli} did not exit, so it was not restarted in place.\n` +
+          `  try: ay restart ${record.pid}   (stops the whole agent and relaunches it detached)\n`,
+      );
+      return 1;
+    case "wrapper-exited":
+      process.stderr.write(
+        `warning: pid ${record.pid}'s wrapper exited instead of restarting in place ` +
+          `(an agent-yes binary without --foreground support?) — relaunching detached instead\n`,
+      );
+      return "fallback";
+  }
+}
+
 async function cmdRestart(rest: string[]): Promise<number> {
   const y = yargs(rest)
-    .usage("Usage: ay restart <keyword> [--fresh]")
+    .usage("Usage: ay restart <keyword> [--fresh] [--foreground]")
     .option("latest", { type: "boolean", default: false, description: "Use most recent match" })
     .option("cwd", { type: "string", description: "Restrict to agents under this dir" })
     .option("fresh", {
@@ -8401,6 +8586,15 @@ async function cmdRestart(rest: string[]): Promise<number> {
       default: false,
       description: "Replay the original prompt instead of resuming the session",
     })
+    .option("foreground", {
+      alias: "in-place",
+      type: "boolean",
+      default: false,
+      description:
+        "Restart in place: respawn the CLI inside the same wrapper, keeping the pid, FIFO, agent id and terminal",
+    })
+    // Internal: set on the detached copy a self-restart re-spawns (see below).
+    .option("scheduled", { type: "boolean", default: false, hidden: true })
     .help(false)
     .version(false)
     .exitProcess(false);
@@ -8416,6 +8610,71 @@ async function cmdRestart(rest: string[]): Promise<number> {
   const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   const record = await resolveOne(keyword, opts);
   const fresh = Boolean(argv.fresh);
+  const foreground = Boolean(argv.foreground);
+  const scheduled = Boolean(argv.scheduled);
+  const alive = isPidAlive(record.pid);
+
+  // Restarting the agent we run inside (its own shell tool called us): detach
+  // and return now, so the tool call finishes and the agent goes idle before
+  // the detached copy types the exit command. Waiting here instead deadlocks.
+  if (alive && !scheduled) {
+    const table = await readAncestryTable();
+    const callerIsDescendant = table
+      ? await isDescendantOf(process.pid, [record.pid, record.wrapper_pid], async () => table)
+      : false;
+    if (shouldScheduleRestart({ scheduled, alive, callerIsDescendant })) {
+      const logFile = path.join(agentYesHome(), "restart", `${record.pid}.log`);
+      const child = spawnDetachedAy(
+        [
+          "restart",
+          String(record.pid),
+          "--scheduled",
+          ...(fresh ? ["--fresh"] : []),
+          ...(foreground ? ["--foreground"] : []),
+        ],
+        logFile,
+      );
+      if (!child) {
+        process.stderr.write(
+          `pid ${record.pid} is this shell's own agent, and ay restart could not detach to restart it.\n` +
+            `  run it from another terminal instead: ay restart ${record.pid}\n`,
+        );
+        return 1;
+      }
+      process.stdout.write(
+        `restart of pid ${record.pid} (${record.cli}) scheduled: this shell runs inside that agent, ` +
+          `so ay restart detached (pid ${child}) and will send the exit once the agent is idle.\n` +
+          `  progress: ${logFile}\n`,
+      );
+      return 0;
+    }
+  }
+  if (scheduled && alive) {
+    process.stdout.write(
+      `[${new Date().toISOString()}] waiting for pid ${record.pid} to go idle before restarting…\n`,
+    );
+    if (!(await waitForAgentIdle(record, 10 * 60_000)) && isPidAlive(record.pid)) {
+      process.stderr.write(
+        `pid ${record.pid} did not go idle within 10 minutes — restarting anyway\n`,
+      );
+    }
+  }
+
+  if (foreground) {
+    if (!isPidAlive(record.pid)) {
+      process.stderr.write(
+        `pid ${record.pid} is not running — nothing to restart in place; relaunching it detached\n`,
+      );
+    } else if (!supportsInPlaceRestart(record)) {
+      process.stderr.write(
+        `warning: pid ${record.pid} runs under a wrapper without in-place restart ` +
+          `(the TypeScript runtime or a stream agent) — relaunching it detached instead\n`,
+      );
+    } else {
+      const res = await restartInPlace(record, fresh);
+      if (res !== "fallback") return res;
+    }
+  }
 
   // Live agent: gracefully stop it (claude /exit / double-Ctrl+C via FIFO), then
   // wait for it to actually exit before relaunching.
@@ -8495,7 +8754,8 @@ async function cmdRestart(rest: string[]): Promise<number> {
     cwd: record.cwd,
     detached: true,
     stdio: ["ignore", "ignore", "ignore"],
-    env: record.agent_id ? { ...process.env, AGENT_YES_AGENT_ID: record.agent_id } : process.env,
+    // Not the caller's env as-is: see restartLaunchEnv (parent self-link).
+    env: restartLaunchEnv(process.env, record, isPidAlive),
   });
 
   const { out, err } = restartHintLines(record.cli, record.cwd, strategy);
