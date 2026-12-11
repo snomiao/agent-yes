@@ -45,7 +45,11 @@ pub struct Bucket {
 #[derive(Debug, Clone, Default)]
 pub struct ResSnapshot {
     /// wrapper pid → resource window (oldest first), each (unix_ms_ts, bucket).
+    /// An agent that is gone keeps its window until its newest bucket ages
+    /// out of the window span, then it is dropped.
     pub agents: HashMap<u32, Vec<(i64, Bucket)>>,
+    /// The agents alive at the last sweep, summed (rss and procs).
+    pub managed: Bucket,
     /// The unattributed (non-agent-yes) rollup at the last sweep.
     pub unattributed: Bucket,
     /// Bucket width actually in use (60 or 300), for the console's axis label.
@@ -57,9 +61,12 @@ struct SampleState {
     snap: ResSnapshot,
     /// Set once we've run the first timing pass and chosen a bucket width.
     bucket_secs: u64,
-    /// Per-pid cumulative /proc counters from the PREVIOUS sweep, keyed by root
-    /// wrapper pid → (member pid → sample). Used to compute honest CPU deltas.
-    prev: HashMap<u32, HashMap<u32, ProcSample>>,
+    /// Per-pid cumulative /proc counters from the PREVIOUS sweep (pid →
+    /// sample), used to compute honest CPU deltas.
+    prev: HashMap<u32, ProcSample>,
+    /// The roots that sweep saw. A root that was not there gets no CPU delta
+    /// for its first bucket: there is no baseline for it yet.
+    prev_roots: HashSet<u32>,
 }
 
 fn state() -> &'static Mutex<SampleState> {
@@ -186,7 +193,8 @@ fn sweep_once(st: &mut SampleState) -> std::time::Duration {
         for &m in &members {
             claimed.insert(m);
         }
-        by_root.insert(root, rollup(root, &members, st.prev.get(&root), &snap));
+        let prev = st.prev_roots.contains(&root).then_some(&st.prev);
+        by_root.insert(root, rollup(root, &members, prev, &snap));
     }
 
     // Everything not claimed by any agent root = the "unattributed" remainder.
@@ -205,31 +213,65 @@ fn sweep_once(st: &mut SampleState) -> std::time::Duration {
     let bucket_secs = st.bucket_secs.max(1);
     let max = window_len(bucket_secs);
 
-    // Persist counters FOR NEXT sweep, then append buckets using THIS sweep's data.
-    // (The CPU delta is vs the previous sweep's snapshot; we overwrite prev after.)
-    let mut next_prev: HashMap<u32, HashMap<u32, ProcSample>> = HashMap::new();
+    // Append buckets using THIS sweep's data, then keep its counters for the
+    // next sweep's deltas. Every root reads the same snapshot, so one copy
+    // serves all of them (this used to clone the whole /proc table per root).
+    let mut managed = Bucket::default();
     for &root in &roots {
         if let Some(stats) = by_root.get(&root) {
+            let bucket = bucket_from(stats);
+            managed.rss = managed.rss.saturating_add(bucket.rss);
+            managed.procs = managed.procs.saturating_add(bucket.procs);
             let series = st.snap.agents.entry(root).or_default();
-            series.push((now_ms, bucket_from(stats)));
+            series.push((now_ms, bucket));
             if series.len() > max {
                 let drain = series.len() - max;
                 series.drain(0..drain);
             }
         }
-        next_prev.insert(root, snap.clone());
     }
-    st.prev = next_prev;
+    let span_ms = (max as u64 * bucket_secs * 1000) as i64;
+    prune_stale_series(&mut st.snap.agents, now_ms, span_ms);
+    st.prev_roots = roots.iter().copied().collect();
+    st.prev = snap;
 
+    st.snap.managed = managed;
     st.snap.unattributed = bucket_from(&unattributed);
     st.snap.bucket_secs = st.bucket_secs;
 
     pass_dur
 }
 
-/// Snapshot for the serve layer. Reads the cache without forcing a sweep.
-pub fn res_snapshot() -> ResSnapshot {
-    state().lock().map(|s| s.snap.clone()).unwrap_or_default()
+/// Drop the window of every agent whose newest bucket is older than the
+/// window span: it is gone, and its window would show nothing but history.
+fn prune_stale_series(agents: &mut HashMap<u32, Vec<(i64, Bucket)>>, now_ms: i64, span_ms: i64) {
+    agents.retain(|_, series| {
+        series
+            .last()
+            .is_some_and(|(t, _)| now_ms.saturating_sub(*t) <= span_ms)
+    });
+}
+
+/// One agent's resource window and the bucket width, without a sweep. Copies
+/// only that agent's window: /api/ls asks once per row.
+pub fn res_series(pid: u32) -> Option<(u64, Vec<(i64, Bucket)>)> {
+    let st = state().lock().ok()?;
+    let series = st.snap.agents.get(&pid)?.clone();
+    Some((st.snap.bucket_secs, series))
+}
+
+/// The host-wide rollups `(bucket_secs, managed, unattributed)` of the last sweep.
+pub fn res_totals() -> (u64, Bucket, Bucket) {
+    state()
+        .lock()
+        .map(|s| {
+            (
+                s.snap.bucket_secs,
+                s.snap.managed.clone(),
+                s.snap.unattributed.clone(),
+            )
+        })
+        .unwrap_or_default()
 }
 
 /// Force one sweep now (first pass) and return the chosen bucket width. Used by
@@ -300,6 +342,27 @@ mod tests {
     fn window_width_tracks_bucket() {
         assert_eq!(window_len(BUCKET_FAST_SECS), 60);
         assert_eq!(window_len(BUCKET_SLOW_SECS), 12);
+    }
+
+    #[test]
+    fn gone_agents_are_dropped_once_their_window_ages_out() {
+        let mut agents: HashMap<u32, Vec<(i64, Bucket)>> = HashMap::new();
+        let span = 3_600_000;
+        let now = 10 * span;
+        agents.insert(
+            1111,
+            vec![
+                (now - 2 * span, Bucket::default()),
+                (now, Bucket::default()),
+            ],
+        );
+        agents.insert(2222, vec![(now - span, Bucket::default())]);
+        agents.insert(3333, vec![(now - span - 1, Bucket::default())]);
+        agents.insert(4444, Vec::new());
+        prune_stale_series(&mut agents, now, span);
+        let mut kept: Vec<u32> = agents.keys().copied().collect();
+        kept.sort();
+        assert_eq!(kept, vec![1111, 2222]);
     }
 
     #[test]

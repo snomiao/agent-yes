@@ -8,6 +8,7 @@
 // <cwd>/.agent-yes/<pid>.raw.log, and the per-pid stdin FIFOs.
 use crate::pid_store::{is_process_alive, PidRecord};
 use crate::serve::host_stats;
+use crate::serve::log_cache::{LogCache, Version};
 use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -139,10 +140,11 @@ fn last_stdin_at(pid: u32) -> Option<i64> {
 
 // ---- log-derived metadata (title / status_text), same logic as ts/serve.ts ----
 
-type MetaCache = std::sync::Mutex<std::collections::HashMap<String, (u64, i64, Option<String>)>>;
-static TITLE_CACHE: once_cell::sync::Lazy<MetaCache> = once_cell::sync::Lazy::new(Default::default);
-static STATUS_CACHE: once_cell::sync::Lazy<MetaCache> =
-    once_cell::sync::Lazy::new(Default::default);
+// Every cache below is keyed by log path and holds one (size, mtime) version
+// of that log (see serve/log_cache.rs, which also drops the entries of agents
+// nobody lists any more).
+static TITLE_CACHE: LogCache<Option<String>> = LogCache::new();
+static STATUS_CACHE: LogCache<Option<String>> = LogCache::new();
 
 fn read_file_tail(path: &str, max: u64) -> std::io::Result<(u64, i64, Vec<u8>)> {
     let mut f = std::fs::File::open(path)?;
@@ -171,20 +173,6 @@ fn file_version(path: &str) -> Option<(u64, i64)> {
     Some((meta.len(), mtime))
 }
 
-fn cache_get(cache: &MetaCache, key: &str, size: u64, mtime: i64) -> Option<Option<String>> {
-    let map = cache.lock().ok()?;
-    match map.get(key) {
-        Some((s, m, v)) if *s == size && *m == mtime => Some(v.clone()),
-        _ => None,
-    }
-}
-
-fn cache_put(cache: &MetaCache, key: &str, size: u64, mtime: i64, v: Option<String>) {
-    if let Ok(mut map) = cache.lock() {
-        map.insert(key.to_string(), (size, mtime, v));
-    }
-}
-
 fn strip_control(s: &str) -> String {
     s.chars()
         .filter(|c| {
@@ -203,8 +191,8 @@ fn log_title(log_file: Option<&str>) -> Option<String> {
     // before the 64 KB tail read turns a hit into one stat instead of one stat
     // plus 64 KB of I/O. Over a fleet-sized list that is the difference between
     // megabytes and nothing per poll tick. Same shape as log_tasks/log_badges.
-    let (size, mtime) = file_version(log_file)?;
-    if let Some(hit) = cache_get(&TITLE_CACHE, log_file, size, mtime) {
+    let version = file_version(log_file)?;
+    if let Some(hit) = TITLE_CACHE.get(log_file, version) {
         return hit;
     }
     let (size, mtime, buf) = read_file_tail(log_file, 65_536).ok()?;
@@ -223,7 +211,7 @@ fn log_title(log_file: Option<&str>) -> Option<String> {
             title = Some(capped);
         }
     }
-    cache_put(&TITLE_CACHE, log_file, size, mtime, title.clone());
+    TITLE_CACHE.put(log_file, (size, mtime), title.clone());
     title
 }
 
@@ -265,128 +253,76 @@ fn parse_status_text(lines: &[String]) -> Option<String> {
     None
 }
 
-/// Rendered-screen status text (ts/serve.ts logStatusText): replay the last
-/// 32KB of raw PTY bytes through a terminal emulator at the TS fallback
-/// geometry (200x50) and parse the spinner line from the last 40 rows.
-/// Cached per (size, mtime) so the 1s subscribe tick stays cheap.
+/// Byte window and row count of the rendered screen tail that status_text,
+/// badges and needs_input all read (ts/serve.ts logStatusText renders the
+/// last 32KB at the TS fallback geometry, 200x50, and parses its last 40 rows).
+const SCREEN_TAIL_BYTES: u64 = 32_768;
+const SCREEN_TAIL_ROWS: usize = 40;
+
+/// The last `SCREEN_TAIL_ROWS` rendered rows of a log, one render per log
+/// version. status_text, badges and needs_input each used to replay the same
+/// 32KB window on their own, so an active agent cost three replays per tick.
+static SCREEN_CACHE: LogCache<std::sync::Arc<Vec<String>>> = LogCache::new();
+
+/// Also returns the log version the rows were rendered from, which is newer
+/// than `version` when the log grew in between.
+fn screen_tail(log_file: &str, version: Version) -> Option<(Version, std::sync::Arc<Vec<String>>)> {
+    if let Some(hit) = SCREEN_CACHE.get(log_file, version) {
+        return Some((version, hit));
+    }
+    let (size, mtime, lines) = render_tail_lines(log_file, SCREEN_TAIL_BYTES, SCREEN_TAIL_ROWS)?;
+    let lines = std::sync::Arc::new(lines);
+    SCREEN_CACHE.put(log_file, (size, mtime), lines.clone());
+    Some(((size, mtime), lines))
+}
+
+/// Rendered-screen status text (ts/serve.ts logStatusText): the spinner line
+/// in the last rows of the rendered log tail. Cached per (size, mtime) so the
+/// subscribe tick stays cheap.
 fn log_status_text(log_file: Option<&str>) -> Option<String> {
     let log_file = log_file?;
     // stat-then-read, see log_title.
-    let (size, mtime) = file_version(log_file)?;
-    if let Some(hit) = cache_get(&STATUS_CACHE, log_file, size, mtime) {
+    let version = file_version(log_file)?;
+    if let Some(hit) = STATUS_CACHE.get(log_file, version) {
         return hit;
     }
-    let (size, mtime, buf) = read_file_tail(log_file, 32_768).ok()?;
-    let mut vt = crate::vterm::VTermProxy::new(50, 200);
-    vt.process(&buf);
-    let rendered = if vt.alternate_screen() {
-        vt.contents()
-    } else {
-        vt.dump_scrollback()
-    };
-    let lines: Vec<String> = rendered.lines().map(|l| l.trim_end().to_string()).collect();
-    let tail_start = lines.len().saturating_sub(40);
-    let status = parse_status_text(&lines[tail_start..]);
-    cache_put(&STATUS_CACHE, log_file, size, mtime, status.clone());
+    let (version, lines) = screen_tail(log_file, version)?;
+    let status = parse_status_text(&lines);
+    STATUS_CACHE.put(log_file, version, status.clone());
     status
 }
 
 /// Render the last `n` rows of a raw PTY log tail (ts/subcommands.ts
-/// renderLogTailLines). `max` bounds the byte window: 32KB for screen-state
-/// questions, more for the todo block, which later output often pushes up.
+/// renderLogTailLines); `n == 0` keeps every row. `max` bounds the byte
+/// window: 32KB for screen-state questions, more for the todo block, which
+/// later output often pushes up.
 fn render_tail_lines(log_file: &str, max: u64, n: usize) -> Option<(u64, i64, Vec<String>)> {
     let (size, mtime, buf) = read_file_tail(log_file, max).ok()?;
     if size == 0 {
         return None;
     }
-    let mut vt = crate::vterm::VTermProxy::new(50, 200);
-    vt.process(&buf);
-    let rendered = if vt.alternate_screen() {
-        vt.contents()
-    } else {
-        vt.dump_scrollback()
-    };
-    let mut lines: Vec<String> = rendered.lines().map(|l| l.trim_end().to_string()).collect();
+    let mut lines = crate::vterm::render_text(&buf, 50, 200);
     if n > 0 && lines.len() > n {
         lines.drain(..lines.len() - n);
     }
     Some((size, mtime, lines))
 }
 
-/// (size, mtime)-keyed cache for the JSON-valued derived fields, same
+/// (size, mtime)-keyed caches for the JSON-valued derived fields, same
 /// invalidation rule as TITLE_CACHE: recompute only when the log grew, so the
-/// 1s subscribe tick over a big fleet doesn't re-render every screen.
-type JsonCache = std::sync::Mutex<std::collections::HashMap<String, (u64, i64, Value)>>;
-static TASKS_CACHE: once_cell::sync::Lazy<JsonCache> = once_cell::sync::Lazy::new(Default::default);
-static BADGE_CACHE: once_cell::sync::Lazy<JsonCache> = once_cell::sync::Lazy::new(Default::default);
-static NI_CACHE: once_cell::sync::Lazy<JsonCache> = once_cell::sync::Lazy::new(Default::default);
-
-fn json_cached(
-    cache: &JsonCache,
-    key: &str,
-    size: u64,
-    mtime: i64,
-    compute: impl FnOnce() -> Value,
-) -> Value {
-    if let Ok(map) = cache.lock() {
-        if let Some((s, m, v)) = map.get(key) {
-            if *s == size && *m == mtime {
-                return v.clone();
-            }
-        }
-    }
-    let v = compute();
-    if let Ok(mut map) = cache.lock() {
-        map.insert(key.to_string(), (size, mtime, v.clone()));
-    }
-    v
-}
-
-fn json_cache_get(cache: &JsonCache, key: &str, size: u64, mtime: i64) -> Option<Value> {
-    let map = cache.lock().ok()?;
-    match map.get(key) {
-        Some((s, m, v)) if *s == size && *m == mtime => Some(v.clone()),
-        _ => None,
-    }
-}
-
-/// When `log_tasks` last recomputed, per log file. Separate from `TASKS_CACHE`
-/// so the cache's `(size, mtime)` contract — and the shared `json_cached`
-/// helper — stay exactly as they are.
-type StampMap = std::sync::Mutex<std::collections::HashMap<String, i64>>;
-static TASKS_STAMP: once_cell::sync::Lazy<StampMap> = once_cell::sync::Lazy::new(Default::default);
-
-/// The previously computed task count, if it was computed recently enough to
-/// keep serving. `None` means "recompute now", which is also what an entry with
-/// no recorded stamp gets — a first call always computes.
-fn tasks_recent_enough(log_file: &str) -> Option<Value> {
-    let fresh = TASKS_STAMP
-        .lock()
-        .ok()?
-        .get(log_file)
-        .is_some_and(|at| now_ms() - *at < TASKS_MAX_STALE_MS);
-    if !fresh {
-        return None;
-    }
-    // Any stored value under this key, whatever (size, mtime) produced it.
-    let map = TASKS_CACHE.lock().ok()?;
-    map.get(log_file).map(|(_, _, v)| v.clone())
-}
-
-fn stamp_tasks(log_file: &str) {
-    if let Ok(mut m) = TASKS_STAMP.lock() {
-        m.insert(log_file.to_string(), now_ms());
-    }
-}
+/// subscribe tick over a big fleet doesn't re-render every screen.
+static BADGE_CACHE: LogCache<Vec<String>> = LogCache::new();
+static NI_CACHE: LogCache<Value> = LogCache::new();
+/// The task count, and when it was computed (see TASKS_MAX_STALE_MS).
+static TASKS_CACHE: LogCache<(Value, i64)> = LogCache::new();
 
 /// Longest a task count may be served after the log has already moved on.
 ///
 /// The `(size, mtime)` key alone is the right invalidation rule for the cheap
 /// derived fields, but it has a pathology on the expensive one: an ACTIVE agent
 /// appends every tick, so its key changes every tick and `log_tasks` — the
-/// heaviest item in `with_meta`, a 256KB terminal replay plus a scrollback dump
-/// bounded only by the emulator's 10k-row history — recomputes on every poll,
-/// for every viewer.
+/// heaviest item in `with_meta`, a 256KB terminal replay whose text can run to
+/// the emulator's 10k-row history — recomputes on every poll, for every viewer.
 ///
 /// Task counts do not move at that rate. They change when a task transitions,
 /// not when a character is printed, so serving a slightly stale count between
@@ -402,46 +338,45 @@ fn log_tasks(log_file: Option<&str>) -> Value {
     let Some(log_file) = log_file else {
         return Value::Null;
     };
-    let Some((size, mtime)) = file_version(log_file) else {
+    let Some(version) = file_version(log_file) else {
         return Value::Null;
     };
-    if let Some(v) = json_cache_get(&TASKS_CACHE, log_file, size, mtime) {
+    if let Some((v, _)) = TASKS_CACHE.get(log_file, version) {
         return v;
     }
-    // Key miss, i.e. the log grew. Recompute at most every TASKS_MAX_STALE_MS.
-    if let Some(v) = tasks_recent_enough(log_file) {
-        return v;
+    // Key miss, i.e. the log grew. Recompute at most every TASKS_MAX_STALE_MS,
+    // timed from the last real render rather than from the last call.
+    if let Some((v, at)) = TASKS_CACHE.get_any(log_file) {
+        if now_ms() - at < TASKS_MAX_STALE_MS {
+            return v;
+        }
     }
     let Some((size, mtime, lines)) = render_tail_lines(log_file, 256 * 1024, 0) else {
         return Value::Null;
     };
-    // Stamped on the compute path only, so the staleness clock measures time
-    // between real renders rather than time between calls.
-    stamp_tasks(log_file);
-    json_cached(&TASKS_CACHE, log_file, size, mtime, || {
-        crate::serve::meta::parse_task_counts(&lines)
-            .map(|t| json!({ "done": t.done, "total": t.total }))
-            .unwrap_or(Value::Null)
-    })
+    let v = crate::serve::meta::parse_task_counts(&lines)
+        .map(|t| json!({ "done": t.done, "total": t.total }))
+        .unwrap_or(Value::Null);
+    TASKS_CACHE.put(log_file, (size, mtime), (v.clone(), now_ms()));
+    v
 }
 
 fn log_badges(log_file: Option<&str>) -> Vec<String> {
     let Some(log_file) = log_file else {
         return vec![];
     };
-    let Some((size, mtime)) = file_version(log_file) else {
+    let Some(version) = file_version(log_file) else {
         return vec![];
     };
-    if let Some(v) = json_cache_get(&BADGE_CACHE, log_file, size, mtime) {
-        return serde_json::from_value(v).unwrap_or_default();
+    if let Some(v) = BADGE_CACHE.get(log_file, version) {
+        return v;
     }
-    let Some((size, mtime, lines)) = render_tail_lines(log_file, 32_768, 40) else {
+    let Some((version, lines)) = screen_tail(log_file, version) else {
         return vec![];
     };
-    let v = json_cached(&BADGE_CACHE, log_file, size, mtime, || {
-        json!(crate::serve::meta::match_badges(&lines))
-    });
-    serde_json::from_value(v).unwrap_or_default()
+    let badges = crate::serve::meta::match_badges(&lines);
+    BADGE_CACHE.put(log_file, version, badges.clone());
+    badges
 }
 
 /// The CLI's needsInput/working patterns, compiled once per CLI name. Falls
@@ -471,20 +406,20 @@ fn log_needs_input(log_file: Option<&str>, cli: &str) -> Value {
     if pats.0.is_empty() {
         return Value::Null;
     }
-    let Some((size, mtime)) = file_version(log_file) else {
+    let Some(version) = file_version(log_file) else {
         return Value::Null;
     };
-    if let Some(v) = json_cache_get(&NI_CACHE, log_file, size, mtime) {
+    if let Some(v) = NI_CACHE.get(log_file, version) {
         return v;
     }
-    let Some((size, mtime, lines)) = render_tail_lines(log_file, 32_768, 40) else {
+    let Some((version, lines)) = screen_tail(log_file, version) else {
         return Value::Null;
     };
-    json_cached(&NI_CACHE, log_file, size, mtime, || {
-        crate::serve::meta::classify_needs_input(&lines, &pats.0, &pats.1)
-            .map(Value::String)
-            .unwrap_or(Value::Null)
-    })
+    let v = crate::serve::meta::classify_needs_input(&lines, &pats.0, &pats.1)
+        .map(Value::String)
+        .unwrap_or(Value::Null);
+    NI_CACHE.put(log_file, version, v.clone());
+    v
 }
 
 /// Git snapshot for the list — served ONLY from cache. A miss returns the stale
@@ -500,12 +435,10 @@ fn log_needs_input(log_file: Option<&str>, cli: &str) -> Value {
 /// status cache by ROOT — as the TS daemon does — collapses the N agents that
 /// share a worktree into ONE `git status` instead of N racing forks.
 fn git_root(cwd: &str) -> Option<String> {
-    type Cell = std::sync::Mutex<std::collections::HashMap<String, Option<String>>>;
-    static ROOTS: once_cell::sync::Lazy<Cell> = once_cell::sync::Lazy::new(Default::default);
-    if let Ok(map) = ROOTS.lock() {
-        if let Some(v) = map.get(cwd) {
-            return v.clone();
-        }
+    // Version-less: a cwd's root never changes, only idle cwds are dropped.
+    static ROOTS: LogCache<Option<String>> = LogCache::new();
+    if let Some(v) = ROOTS.get(cwd, (0, 0)) {
+        return v;
     }
     let root = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -515,9 +448,7 @@ fn git_root(cwd: &str) -> Option<String> {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty());
-    if let Ok(mut map) = ROOTS.lock() {
-        map.insert(cwd.to_string(), root.clone());
-    }
+    ROOTS.put(cwd, (0, 0), root.clone());
     root
 }
 
@@ -528,8 +459,8 @@ fn git_status(cwd: Option<&str>) -> Value {
     }; // not a repo
     let cwd = cwd.as_str();
     const GIT_TTL_MS: i64 = 10_000;
-    type Cell = std::sync::Mutex<std::collections::HashMap<String, (i64, Value)>>;
-    static CACHE: once_cell::sync::Lazy<Cell> = once_cell::sync::Lazy::new(Default::default);
+    // (when it was taken, snapshot) per repo root.
+    static CACHE: LogCache<(i64, Value)> = LogCache::new();
     // Repo roots already being refreshed, so N agents sharing a root fork once.
     type Flight = std::sync::Mutex<std::collections::HashSet<String>>;
     static INFLIGHT: once_cell::sync::Lazy<Flight> = once_cell::sync::Lazy::new(Default::default);
@@ -537,11 +468,9 @@ fn git_status(cwd: Option<&str>) -> Value {
     let now = now_ms();
     let mut stale = Value::Null;
     let mut fresh = false;
-    if let Ok(map) = CACHE.lock() {
-        if let Some((ts, v)) = map.get(cwd) {
-            stale = v.clone();
-            fresh = now - *ts < GIT_TTL_MS;
-        }
+    if let Some((ts, v)) = CACHE.get_any(cwd) {
+        stale = v;
+        fresh = now - ts < GIT_TTL_MS;
     }
     if fresh {
         return stale;
@@ -565,9 +494,7 @@ fn git_status(cwd: Option<&str>) -> Value {
                 // Not a repo / git missing: null, same as the TS daemon.
                 _ => Value::Null,
             };
-            if let Ok(mut map) = CACHE.lock() {
-                map.insert(cwd.clone(), (now_ms(), v));
-            }
+            CACHE.put(&cwd, (0, 0), (now_ms(), v));
             if let Ok(mut s) = INFLIGHT.lock() {
                 s.remove(&cwd);
             }
@@ -724,21 +651,16 @@ fn read_text(kw: &str, mode: &str, n: usize) -> Result<String, String> {
     let (_, _, buf) =
         read_file_tail(&log, READ_MAX_BYTES).map_err(|e| format!("pid {}: {e}", r.pid))?;
     let (cols, rows) = crate::serve::nego::read_ptysize(r.pid).unwrap_or((200, 50));
-    let mut vt = crate::vterm::VTermProxy::new(
+    let lines = crate::vterm::render_text(
+        &buf,
         rows.min(u16::MAX as u32) as u16,
         cols.min(u16::MAX as u32) as u16,
     );
-    vt.process(&buf);
-    let rendered = if vt.alternate_screen() {
-        vt.contents()
-    } else {
-        vt.dump_scrollback()
-    };
-    Ok(slice_lines(&rendered, mode, n))
+    Ok(slice_lines(&lines, mode, n))
 }
 
-fn slice_lines(rendered: &str, mode: &str, n: usize) -> String {
-    let mut lines: Vec<&str> = rendered.lines().map(|l| l.trim_end()).collect();
+fn slice_lines<S: AsRef<str>>(rendered: &[S], mode: &str, n: usize) -> String {
+    let mut lines: Vec<&str> = rendered.iter().map(|l| l.as_ref().trim_end()).collect();
     while lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
     }
@@ -1398,15 +1320,7 @@ fn host_info() -> Value {
     // Managed vs unattributed resource split, from the background sampler, for
     // the room header line ("2.3G/9.6G of 36G"). Degrades to zeros before the
     // sampler's first pass.
-    let snap = crate::serve::sampler::res_snapshot();
-    let mut managed_rss: u64 = 0;
-    let mut managed_procs: usize = 0;
-    for (_pid, series) in &snap.agents {
-        if let Some((_, last)) = series.last() {
-            managed_rss = managed_rss.saturating_add(last.rss);
-            managed_procs = managed_procs.saturating_add(last.procs);
-        }
-    }
+    let (bucket_secs, managed, unattributed) = crate::serve::sampler::res_totals();
     json!({
         "host": hostname(),
         "platform": std::env::consts::OS,
@@ -1416,11 +1330,11 @@ fn host_info() -> Value {
         "mem": { "total": mem.total, "free": mem.free, "available": mem.available },
         "uptime": host_stats::uptime_secs(),
         "resources": {
-            "bucket_secs": snap.bucket_secs,
-            "managed_rss": managed_rss,
-            "managed_procs": managed_procs,
-            "unattributed_rss": snap.unattributed.rss,
-            "unattributed_procs": snap.unattributed.procs,
+            "bucket_secs": bucket_secs,
+            "managed_rss": managed.rss,
+            "managed_procs": managed.procs,
+            "unattributed_rss": unattributed.rss,
+            "unattributed_procs": unattributed.procs,
         },
         "caps": { "send": true, "kill": false, "spawn": false, "spawnHook": false, "provision": false },
     })
@@ -1429,10 +1343,8 @@ fn host_info() -> Value {
 /// The per-agent resource window for the console heatmap, keyed by wrapper pid.
 /// Null when the sampler has not yet recorded this agent.
 fn res_field(pid: u32) -> Value {
-    let snap = crate::serve::sampler::res_snapshot();
-    let bucket_secs = snap.bucket_secs;
-    match snap.agents.get(&pid) {
-        Some(series) => {
+    match crate::serve::sampler::res_series(pid) {
+        Some((bucket_secs, series)) => {
             let t: Vec<i64> = series.iter().map(|(t, _)| *t).collect();
             let cpu: Vec<f64> = series.iter().map(|(_, b)| b.cpu_seconds).collect();
             let rss: Vec<u64> = series.iter().map(|(_, b)| b.rss).collect();
@@ -1896,6 +1808,116 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
 mod tests {
     use super::*;
 
+    /// A synthetic agent log: transcript lines that scroll off, a todo block
+    /// that later output pushes far up, a spinner block redrawn in place, and
+    /// optionally a numbered menu or a switch to the alternate screen.
+    fn synthetic_log(frames: usize, menu: bool, alt: bool) -> Vec<u8> {
+        let mut out = String::new();
+        out.push_str("\x1b]0;synthetic task\x07");
+        out.push_str(
+            "  ⎿  ☒ parse the config\r\n     ◼ render the list\r\n     ☐ write the tests\r\n",
+        );
+        for i in 0..frames {
+            if i > 0 {
+                out.push_str("\x1b[3A\r");
+            }
+            if i % 2 == 0 {
+                out.push_str(&format!(
+                    "\x1b[2K\x1b[36m●\x1b[0m step {i}: index the alpha module\r\n"
+                ));
+            }
+            out.push_str(&format!(
+                "\x1b[2K✻ Compiling… ({i}s · esc to interrupt)\r\n"
+            ));
+            out.push_str("\x1b[2K  ? for shortcuts · 2 shells · 1 monitor\r\n\x1b[2K> \r\n");
+        }
+        if menu {
+            // The spinner block gives way to the menu.
+            out.push_str("\x1b[3A\r\x1b[JDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n");
+        }
+        if alt {
+            out.push_str("\x1b[?1049h\x1b[2J");
+            for i in 0..50 {
+                out.push_str(&format!(
+                    "\x1b[{};1H\x1b[2Kalt row {i}\x1b[45;1H✢ Drawing ({i}s)",
+                    i % 40 + 1
+                ));
+            }
+        }
+        out.into_bytes()
+    }
+
+    #[test]
+    fn screen_fields_render_like_the_cell_replay() {
+        // Every field the list derives from the rendered log must come out the
+        // same as from the replay that kept its whole history as cells.
+        let dir = tempfile::tempdir().unwrap();
+        let cases = [
+            ("short", synthetic_log(20, false, false)),
+            ("scrolled", synthetic_log(3_000, false, false)),
+            ("menu", synthetic_log(1_500, true, false)),
+            ("alt", synthetic_log(1_000, false, true)),
+        ];
+        let pats = cli_patterns("claude");
+        for (name, data) in cases {
+            let path = dir.path().join(format!("{name}.raw.log"));
+            std::fs::write(&path, &data).unwrap();
+            let log = path.to_str().unwrap();
+            let legacy = |window: usize, rows: usize| {
+                let buf = &data[data.len().saturating_sub(window)..];
+                let lines = crate::vterm::render_text_with_cells(buf, 50, 200);
+                let skip = if rows > 0 {
+                    lines.len().saturating_sub(rows)
+                } else {
+                    0
+                };
+                lines[skip..].to_vec()
+            };
+            let screen = legacy(32_768, 40);
+            assert_eq!(
+                log_status_text(Some(log)),
+                parse_status_text(&screen),
+                "{name}"
+            );
+            assert_eq!(
+                log_badges(Some(log)),
+                crate::serve::meta::match_badges(&screen),
+                "{name}"
+            );
+            assert_eq!(
+                log_needs_input(Some(log), "claude"),
+                crate::serve::meta::classify_needs_input(&screen, &pats.0, &pats.1)
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+                "{name}"
+            );
+            assert_eq!(
+                log_tasks(Some(log)),
+                crate::serve::meta::parse_task_counts(&legacy(256 * 1024, 0))
+                    .map(|t| json!({ "done": t.done, "total": t.total }))
+                    .unwrap_or(Value::Null),
+                "{name}"
+            );
+            assert_eq!(
+                render_tail_lines(log, 4 * 1024 * 1024, 0).unwrap().2,
+                legacy(4 * 1024 * 1024, 0),
+                "{name}"
+            );
+        }
+        // The fixtures do exercise what they are meant to.
+        let log = dir.path().join("menu.raw.log");
+        assert!(log_needs_input(log.to_str(), "claude").is_string());
+        let log = dir.path().join("scrolled.raw.log");
+        assert_eq!(
+            log_status_text(log.to_str()).as_deref(),
+            Some("✻ Compiling… (2999s · esc to interrupt)")
+        );
+        assert_eq!(
+            log_badges(log.to_str()),
+            vec!["shells:2 shells", "monitors:1 monitor"]
+        );
+    }
+
     #[test]
     fn parse_status_text_spinner_and_hints() {
         let lines = vec![
@@ -2007,14 +2029,15 @@ mod tests {
 
     #[test]
     fn read_slices_rendered_lines_like_the_ts_daemon() {
-        let screen = "one\ntwo  \nthree\nfour\n\n\n";
+        let screen: Vec<&str> = "one\ntwo  \nthree\nfour\n\n\n".lines().collect();
+        let screen = &screen[..];
         assert_eq!(slice_lines(screen, "tail", 2), "three\nfour");
         assert_eq!(slice_lines(screen, "head", 2), "one\ntwo");
         assert_eq!(slice_lines(screen, "cat", 1), "one\ntwo\nthree\nfour");
         // n past either end clamps instead of panicking
         assert_eq!(slice_lines(screen, "tail", 99), "one\ntwo\nthree\nfour");
         assert_eq!(slice_lines(screen, "head", 99), "one\ntwo\nthree\nfour");
-        assert_eq!(slice_lines("", "tail", 5), "");
+        assert_eq!(slice_lines::<&str>(&[], "tail", 5), "");
     }
 
     #[test]

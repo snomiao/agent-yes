@@ -260,6 +260,16 @@ pub async fn schedule_nego(pid: u32) {
                 tokio::time::sleep(Duration::from_millis(NEGO_SWEEP_MS)).await;
                 let pids: Vec<u32> = STATE.lock().await.applied.keys().copied().collect();
                 for pid in pids {
+                    // A dead agent has no size left to negotiate. Its entry
+                    // never reached the withdraw path below (that needs a
+                    // live tty), so it stayed here, re-forking `ps` for it
+                    // every sweep for as long as the daemon ran.
+                    if !crate::pid_store::is_process_alive(pid) {
+                        let mut st = STATE.lock().await;
+                        st.applied.remove(&pid);
+                        st.caps_gone_at.remove(&pid);
+                        continue;
+                    }
                     schedule_nego_inner(pid).await;
                 }
             }
@@ -405,6 +415,12 @@ pub async fn presence_post(body: &Value) -> Result<(), (u16, String)> {
     let sane = cap.and_then(|(c, r)| sanitize_cap(c, r));
     let mut withdraw_prev: Option<u32> = None;
     let mut st = STATE.lock().await;
+    // Expire entries here too, not only on GET /api/presence: a viewer that
+    // only ever POSTs (the terminal widget mints a new viewer id per mount)
+    // would otherwise leave one entry per closed tab for good.
+    let now = now_ms();
+    st.presence
+        .retain(|v, e| v == &viewer || now - e.ts <= PRESENCE_TTL_MS);
     let prev_agent: Option<u32> = st.presence.get(&viewer).and_then(|e| e.agent.parse().ok());
     match agent {
         None => {
