@@ -44,6 +44,8 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 /tmp
 TODO.md
 package-lock.json
+yarn.lock
+pnpm-lock.yaml
 tests/ui-test/screenshots/
 
 # generated: deploy copies lab/ui/index.html here
