@@ -7,9 +7,21 @@ describe("send stdin command interface", () => {
     try {
       expect(await runSubcommand(["bun", "cli.js", "send", "--help"])).toBe(0);
       const help = out.mock.calls.map(([text]) => String(text)).join("");
-      for (const term of ["--stdin", "--lines", "--remark", "EOF", "producer |"])
+      for (const term of [
+        "--stdin",
+        "--lines",
+        "--remark",
+        "--reply",
+        "EOF",
+        "producer |",
+        "Keyword '.'",
+        "AGENT_YES_PID",
+        "ay send .",
+      ])
         expect(help).toContain(term);
-    } finally { out.mockRestore(); }
+    } finally {
+      out.mockRestore();
+    }
   });
   it.each([
     [["target", "body", "--stdin"], "cannot be combined with a message"],
@@ -20,6 +32,8 @@ describe("send stdin command interface", () => {
     try {
       expect(await runSubcommand(["bun", "cli.js", "send", ...args])).toBe(1);
       expect(err.mock.calls.map(([text]) => String(text)).join("")).toContain(message);
-    } finally { err.mockRestore(); }
+    } finally {
+      err.mockRestore();
+    }
   });
 });

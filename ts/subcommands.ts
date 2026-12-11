@@ -1,6 +1,8 @@
 import { eventFile, readStreamSnapshot } from "./stream/state.ts";
 import { xmlAttribute, xmlText } from "./envelopeXml.ts";
 import { sendStdinLines } from "./sendStdin.ts";
+import { withReply } from "./sendReply.ts";
+import { isSelfSendKeyword, resolveSelfRecord } from "./sendSelf.ts";
 import { sendStream } from "./stream/send.ts";
 /**
  * `ay ls / read / cat / tail / head / send` subcommand implementations.
@@ -1481,7 +1483,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay hist [-n 6] [--all] [--json]     past agent conversations (claude/codex\n` +
       `                                        transcripts, incl. exited sessions);\n` +
       `                                        this cwd unless --all\n` +
-      `  ay send <keyword> <msg>             send a message (keyword '.' = agent in this cwd)\n` +
+      `  ay send <keyword> <msg>             send a message (keyword '.' = the agent you are running in)\n` +
       `  ay msgs [keyword] [--in|--out]      inter-agent message log (sent + received)\n` +
       `  ay ch mk|join|send|read|tail <topic>  local-first E2E channels: AI ↔ humans on a topic (ay ch help)\n` +
       `  ay term embed <pid>                 <script> to embed a live read-only agent terminal in a page (ay term help)\n` +
@@ -5763,8 +5765,12 @@ async function cmdSpawn(rest: string[]): Promise<number> {
 async function enforceSendGuards(
   record: GlobalPidRecord,
   force: boolean,
+  // `ay send .` targets the caller's own agent by AGENT_YES_PID — deliberate,
+  // not a fuzzy match — so the self-send and recency checks do not apply.
+  self = false,
 ): Promise<{ key: string; agent: GlobalPidRecord | null; via: SenderVia }> {
   const sender = await senderContext();
+  if (self) return sender;
 
   // Self-send guard: an agent firing at its own pid is almost always a loop.
   if (sender.agent && sender.agent.pid === record.pid && !force) {
@@ -6427,6 +6433,8 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
     .parserConfiguration({ "boolean-negation": false })
     .usage(
       "Usage: ay send <keyword> <msg|-> [options]\n\n" +
+        "Keyword '.' is the agent this command runs inside (resolved from AGENT_YES_PID\n" +
+        "only; exit 1 when unset) — e.g. pipe an event stream into yourself.\n\n" +
         "Busy targets receive input without waiting for idle using native Enter input.\n" +
         "Explicit --code=alt-m requests immediate send and may interrupt work.\n" +
         "Existing drafts are protected and may defer delivery.\n\n" +
@@ -6464,10 +6472,19 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
       type: "string",
       description: "Attach a source remark as an escaped XML attribute on every message/batch",
     })
+    .option("reply", {
+      type: "string",
+      description:
+        "Append a final '(reply: <text>)' line to every message/batch. {field} is filled from JSON-object stdin lines (one line per distinct fill per batch; unknown placeholders stay literal)",
+    })
     .example("printf 'hello' | ay send agent-id -", "Send stdin once at EOF")
     .example(
       "producer | ay send agent-id --stdin --lines --remark 'Source: https://example.com/thread/123'",
       "Stream complete lines with a source remark; flush remaining text at EOF",
+    )
+    .example(
+      "chat-tool tail -f room | ay send . --lines --reply='answer with: chat-tool say --to {from} \"…\"' -",
+      "Inside an agent: feed a chat stream into yourself, with a reply hint per batch",
     )
     .option("all", { type: "boolean", default: false, description: "Include exited agents" })
     .option("latest", { type: "boolean", default: false, description: "Use most recent match" })
@@ -6531,6 +6548,8 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
   const remark = argv.remark;
   if (remark !== undefined && (argv.raw || process.env.AGENT_YES_SEND_RAW === "1"))
     throw new Error("ay send: --remark requires an XML envelope and cannot be combined with --raw");
+  const reply = argv.reply;
+  const self = isSelfSendKeyword(keyword);
   const sourceMessage = argv.stdin ? "-" : positionalMessage;
   const rawMessage =
     inputBody !== undefined ? inputBody : sourceMessage === "-" ? "-" : sourceMessage;
@@ -6547,14 +6566,17 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
     const remote = await resolveRemoteSpec(target);
     const overhead = await envelopeCostFor("\n", rawFlag, remote || undefined, remark);
     const fits = (body: string) => {
-      const text = body;
+      // Measure what the inner send will transmit: the batch plus its --reply footer.
+      const text = withReply(body, reply);
       return (rawFlag ? text.length : xmlText(text).length) + overhead <= SEND_BODY_MAX_CHARS;
     };
     if (!fits(""))
       throw new Error("ay send: --remark leaves no room for stdin within the message limit");
     // Preserve options but pin a local fuzzy match to the resolved session.
+    // `.` is already exact (AGENT_YES_PID) and must stay `.` so every batch
+    // keeps its self-target semantics.
     const args = [...rest];
-    const index = args.indexOf(keyword!);
+    const index = self ? -1 : args.indexOf(keyword!);
     if (index !== -1) args[index] = target;
     const code = await sendStdinLines(process.stdin, (body) => cmdSend(args, body), fits);
     if (code)
@@ -6581,7 +6603,7 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
   }
 
   const codeName = argv.code.toLowerCase();
-  {
+  if (!self) {
     const remote = await resolveRemoteSpec(keyword);
     // --raw / AGENT_YES_SEND_RAW means "deliver verbatim"; it has to be honoured
     // on this path too, now that the remote path wraps at all.
@@ -6594,7 +6616,10 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
     if (remote)
       return runRemoteSend(
         remote,
-        rawMessage === "-" && inputBody === undefined ? await readInput() : rawMessage,
+        withReply(
+          rawMessage === "-" && inputBody === undefined ? await readInput() : rawMessage,
+          reply,
+        ),
         codeName,
         Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1",
         false,
@@ -6603,7 +6628,12 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
   }
   const trailing = controlCodeFromName(codeName);
 
-  const record = await resolveOne(keyword, opts);
+  const record = self
+    ? resolveSelfRecord(
+        process.env.AGENT_YES_PID,
+        await listRecords(undefined, { ...opts, cwdScope: null }),
+      )
+    : await resolveOne(keyword, opts);
 
   // Misdelivery guard: when the keyword isn't a plain pid (an exact identity),
   // it resolved by cwd/cli/prompt substring — which can silently land on an
@@ -6647,9 +6677,10 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
   // the reachability gate first and pays its cap check afterwards.
   if (rawMessage !== "-" && record.mode !== "stream") {
     const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
+    const sent = withReply(rawMessage, reply);
     const err = sendPayloadCapError(
-      rawMessage.length,
-      await envelopeCostFor(rawMessage, rawFlag, undefined, remark),
+      sent.length,
+      await envelopeCostFor(sent, rawFlag, undefined, remark),
     );
     if (err) throw new Error(err);
   }
@@ -6711,7 +6742,7 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
   // Who's sending, and have they actually looked at this target recently?
   const force = Boolean(argv.force) || process.env.AGENT_YES_FORCE_SEND === "1";
   const raw = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
-  const sender = await enforceSendGuards(record, force);
+  const sender = await enforceSendGuards(record, force, self);
 
   // A bare "exit" / "/exit" isn't a prompt to type — claude only honours the
   // literal `/exit` command, so `ay send <pid> exit` lands as plain text and the
@@ -6727,6 +6758,9 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
     );
     return 0;
   }
+  // --reply footer: added after the exit check so it never changes how the
+  // body is classified, and before the envelope/cap checks so they count it.
+  body = withReply(body, reply);
 
   // When an agent sends, prefix one line so the recipient knows who pinged it
   // and exactly how to reply. Reply to the sender's stable agent_id, NOT its pid:

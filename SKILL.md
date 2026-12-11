@@ -109,6 +109,19 @@ Messages persist per project at `<cwd>/.agent-yes/ch-<id>.jsonl`. `send`/`read`/
 are pure-local; run `ay ch sync` (foreground or backgrounded) to actually deliver over
 the mesh — it coordinates through the replica file, so no daemon or IPC is needed.
 
+### Feed a stream into yourself
+
+To feed any line-oriented stream into the agent you are running inside, pipe it to
+`ay send .` (`.` = this agent, resolved from `AGENT_YES_PID` only; exits 1 outside an
+agent). `--lines` batches lines; `--reply <text>` appends a final `(reply: <text>)`
+line per message/batch, filling `{field}` placeholders from JSON-object lines (one
+reply line per distinct fill; unknown placeholders stay literal):
+
+```bash
+lichat tail -f <channel> | ay send . --lines --reply="answer with: lichat say \"…\"" -
+some-producer --jsonl | ay send . --lines --reply="reply to {from} about message {id}" -
+```
+
 ### Browser library
 
 ```ts

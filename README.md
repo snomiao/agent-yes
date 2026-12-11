@@ -191,6 +191,31 @@ slack-hub @userProfile watch 'https://example.com/thread/123' --filter=... \
 This is ordinary shell composition: agent-yes has no dependency on `slack-hub`
 or its API and treats producer output as text. See `ay send --help` for examples.
 
+#### Feed a stream into yourself: `ay send .` and `--reply`
+
+Inside an agent launched by ay, the keyword `.` means "the agent this command
+runs inside". It is resolved from `AGENT_YES_PID` only — never from the cwd or a
+fuzzy match — and `ay send .` exits 1 with
+`ay send .: not inside an ay agent (AGENT_YES_PID unset)` outside an agent.
+The self-send and "tailed recently" guards do not apply to `.`, since the target
+is exact. (Other commands such as `ay tail .` keep `.` = "the agent in this cwd".)
+
+`--reply <text>` appends a human-readable final line, `(reply: <text>)`, to
+every delivered message or `--lines` batch, telling the receiving agent how to
+answer. When a stdin line is a JSON object, `{field}` placeholders are filled
+from that line's top-level fields (`{id}`, `{from}`, …); unknown placeholders
+and lines that are not JSON objects are left as-is. A batch gets one footer,
+with one `(reply: …)` line per distinct filled instruction (so identical fills
+collapse to one line). The footer counts toward the message size limit.
+
+For example, an agent can run a chat tool's follower in the background and
+receive each burst of new messages as a prompt (`lichat tail` comes from a
+separate chat tool; any line-oriented producer works):
+
+```bash
+lichat tail -f <channel> | ay send . --lines --reply="answer with: lichat say \"…\"" -
+```
+
 ### Command Line Interface
 
 `ay <harness>` is the canonical interface. Put agent-yes options before the
