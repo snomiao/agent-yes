@@ -191,9 +191,9 @@
     "typecheck": "tsrs --noEmit",
     "typecheck:tsgo": "tsgo --noEmit",
     "fmt": "oxlint --fix --fix-suggestions && oxfmt",
-    "verify-deps": "node ./scripts/verify-deps.js",
+    "verify-deps": "bun ./scripts/verify-deps.js",
     "_prepack": "bun run build",
-    "prepublishOnly": "bun run build && npm run verify-deps",
+    "prepublishOnly": "bun run build && bun run verify-deps",
     "prepare": "husky",
     "test": "vitest run",
     "test:bun": "bun test --timeout 30000 .bun.",
@@ -269,6 +269,7 @@
   "engines": {
     "node": ">=22.0.0"
   },
+  "packageManager": "bun@1.4.2",
   "rustify": {
     "mode": "hybrid",
     "bins": {

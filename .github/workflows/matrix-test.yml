@@ -42,13 +42,7 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Install dependencies (Node)
-        if: matrix.runtime == 'node'
-        # npm 10 (bundled with node 20/22) crashes on some freshly-published
-        # peer metadata ("Cannot read properties of null (reading 'edgesOut')"
-        # in arborist's #loadPeerSet — hit live 2026-07-21 via a dep's peer
-        # set; npm 11 and bun resolve the same tree fine). Pin npm ≥11.
-        #
+      - name: Install dependencies
         # Run under bash, not the Windows default pwsh: oxmgr's postinstall
         # (pulled in via codehost) extracts its zip by spawning Windows
         # PowerShell 5.1 (`powershell Expand-Archive`). Launched from pwsh 7 it
@@ -59,12 +53,7 @@ jobs:
         shell: bash
         run: |
           unset PSModulePath
-          npm install -g npm@^11
-          npm install
-
-      - name: Install dependencies (Bun)
-        if: matrix.runtime == 'bun'
-        run: bun install
+          bun install --frozen-lockfile
 
       - name: Install Rust toolchain
         if: runner.os != 'Windows'
@@ -106,17 +95,12 @@ jobs:
           (cd rs && cargo test --release --bin agent-yes -- --exact pty_spawner::tests::nice_prefix_starts_the_agent_at_its_nice 2>&1 | tee /dev/stderr | grep -F 'test result: ok. 1 passed' >/dev/null)
           bun test --timeout 30000 ts/agentNice.bun.spec.ts
 
-      - name: Build (Node)
-        if: matrix.runtime == 'node'
-        run: npm run build
-
-      - name: Build (Bun)
-        if: matrix.runtime == 'bun'
+      - name: Build
         run: bun run build
 
       - name: Run tests (Node)
         if: matrix.runtime == 'node'
-        run: npm test
+        run: node node_modules/vitest/vitest.mjs run
 
       - name: Run tests (Bun)
         if: matrix.runtime == 'bun'
