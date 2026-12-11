@@ -2,7 +2,7 @@
 
 ![Scripted 10-second demo: ay claude automatically confirms a folder-trust prompt, then ay ls lists the running agent.](docs/readme-demo.gif)
 
-*Scripted with synthetic data; no live agent session is recorded.*
+_Scripted with synthetic data; no live agent session is recorded._
 
 Drive Claude Code, Codex, Copilot, Cursor, Qwen, and other agent harnesses through one command: **`ay <harness>`**.
 
@@ -338,6 +338,16 @@ link, secret or token.
 `~/.agent-yes/pids.jsonl` and a per-pid FIFO at `~/.agent-yes/fifo/<pid>.stdin`,
 so subcommands work whether the target agent is the TS or Rust runtime.
 Detailed reference (Japanese): [`docs/cy-subcommands.md`](./docs/cy-subcommands.md).
+
+### Account webhooks (`ay my webhooks`) — Experimental
+
+agent-yes.com can receive signed GitHub or custom JSON webhooks for your account
+and replay them to an authenticated agent without opening a local port. Create a
+CLI token on the [webhooks page](https://agent-yes.com/webhooks/), keep it in
+`AGENT_YES_TOKEN`, then use `ay my webhooks new`, `subscribe`, `route`, `log`,
+and the other CRUD commands. The experiment is free, with configurable account
+abuse limits and no anonymous stream. See [Account webhooks](docs/account-webhooks.md)
+for signature formats, replay semantics, filters, and durable routing.
 
 ### Share this machine (`ay share`)
 

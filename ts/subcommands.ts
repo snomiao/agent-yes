@@ -150,6 +150,11 @@ import {
 } from "./restartRequest.ts";
 import { isWithin, resolveWorkDir } from "./workDir.ts";
 import {
+  parseWebhookRouteReceipt,
+  writeWebhookRouteReceipt,
+  type WebhookRouteReceiptRef,
+} from "./webhookRouteReceipt.ts";
+import {
   bodyHash,
   classifyComposer,
   BOXED_COMPOSER_CLIS,
@@ -768,6 +773,7 @@ const MANAGER_SUBCOMMANDS = new Set([
   "schedules",
   "sched",
   "cron",
+  "my",
   // prompt-word verbs
   "read",
   "share",
@@ -1173,6 +1179,10 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await cmdExit(rest);
       case "restart":
         return await cmdRestart(rest);
+      case "my": {
+        const { cmdMy } = await import("./myWebhooks.ts");
+        return await cmdMy(rest, { send: cmdSend, restart: cmdRestart, listRecords });
+      }
       case "kill":
         return await (await import("./cmdKill.ts")).cmdKill(rest);
       case "note":
@@ -1500,6 +1510,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       killAliasNote +
       `  ay status <keyword>                 agent status snapshot\n` +
       `  ay notify watch --unread            get notified when sub-agents finish/stuck/crash (writes to inbox)\n` +
+      `  ay my webhooks <command>             manage account webhooks and durable agent routes\n` +
       `  ay whoami [--json]                  (inside an agent) your own registry identity + reply address\n` +
       `  ay result <keyword> [--wait]        pull an agent's structured result envelope\n` +
       `  ay result set '<json>'              (inside an agent) deposit your result envelope\n` +
@@ -6396,6 +6407,8 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
       }
       if (result) {
         const d = result as Awaited<ReturnType<typeof deliverBody>>;
+        if (msg.webhookRouteReceipt && d.submission !== "not-submitted")
+          await writeWebhookRouteReceipt(msg.webhookRouteReceipt);
         if (dupKey) delivered.set(dupKey, Date.now());
         await recordMessage({
           at: Date.now(),
@@ -6498,6 +6511,11 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
       description:
         "Send the body verbatim: omit the <ay-msg …> attribution wrapper that agent senders add by default (also: AGENT_YES_SEND_RAW=1)",
     })
+    .option("route-receipt", {
+      type: "string",
+      hidden: true,
+      description: "Internal durable webhook route receipt",
+    })
     .version(false)
     // An UNKNOWN flag must be an error, never a silent reinterpretation of the
     // message. yargs otherwise swallows `--body-file /tmp/x` as an ad-hoc option
@@ -6581,6 +6599,9 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
   }
 
   const codeName = argv.code.toLowerCase();
+  const webhookRouteReceipt: WebhookRouteReceiptRef | undefined = argv.routeReceipt
+    ? parseWebhookRouteReceipt(argv.routeReceipt)
+    : undefined;
   {
     const remote = await resolveRemoteSpec(keyword);
     // --raw / AGENT_YES_SEND_RAW means "deliver verbatim"; it has to be honoured
@@ -6589,6 +6610,8 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
       throw new Error(
         "ay send: --interrupt requires a local target; run ay send --interrupt on the target host",
       );
+    if (remote && webhookRouteReceipt)
+      throw new Error("ay send: webhook route receipts require a local target");
     if (remote && rawMessage === "-" && inputBody === undefined && argv.lines)
       return streamInput(keyword);
     if (remote)
@@ -6953,6 +6976,7 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
             interrupt,
             identity,
             record: mailBase,
+            webhookRouteReceipt,
           });
           parked = true;
         };
@@ -6996,6 +7020,8 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
           screen: lastScreen,
           submission: receipt.submission,
         } = await deliverBody(record, fifoPath, fullBody, trailing, identity, canConfirm));
+        if (webhookRouteReceipt && receipt.submission !== "not-submitted")
+          await writeWebhookRouteReceipt(webhookRouteReceipt);
         if (dedupeKey) await noteRecentSend(record.pid, dedupeKey, body, "sent");
       },
       (why) =>
