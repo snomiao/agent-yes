@@ -53,7 +53,10 @@ esac
 # unchanged code. Run vitest with a real Node, or stop and say so; never relax
 # the threshold.
 real_node=""
-for n in $(which -a node 2>/dev/null) /opt/homebrew/bin/node /usr/local/bin/node; do
+OLD_IFS=$IFS
+IFS='
+'
+for n in $(which -a node 2>/dev/null; printf '%s\n%s\n' /opt/homebrew/bin/node /usr/local/bin/node); do
   [ -x "$n" ] || continue
   # bun's shim answers `-p`; a real Node has no process.versions.bun.
   if [ "$("$n" -p 'process.versions.bun ? "bun" : "node"' 2>/dev/null)" = "node" ]; then
@@ -61,6 +64,7 @@ for n in $(which -a node 2>/dev/null) /opt/homebrew/bin/node /usr/local/bin/node
     break
   fi
 done
+IFS=$OLD_IFS
 if [ -z "$real_node" ]; then
   echo "[pre-push] coverage needs Node, found bun at $(command -v node || echo 'no node on PATH')." >&2
   echo "[pre-push] put a real Node (22) first on PATH and push again." >&2

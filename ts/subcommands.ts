@@ -7949,11 +7949,17 @@ async function cmdAttach(rest: string[]): Promise<number> {
     .option("all", { type: "boolean", default: false, description: "Include exited agents" })
     .option("latest", { type: "boolean", default: false, description: "Use most recent match" })
     .option("cwd", { type: "string", description: "Restrict to agents under this dir" })
+    .option("verbose", {
+      type: "boolean",
+      default: false,
+      description: "Log attach resize diagnostics to stderr",
+    })
     .help(false)
     .version(false)
     .exitProcess(false);
 
   const argv = await y.parseAsync();
+  const verbose = Boolean(argv.verbose) || Boolean(process.env.VERBOSE);
   const opts: CommonOpts = {
     all: argv.all,
     active: false,
@@ -8010,176 +8016,48 @@ async function cmdAttach(rest: string[]): Promise<number> {
     /* log unreadable — show nothing */
   }
 
-  process.stderr.write(
-    `[attaching to pid ${record.pid}: ${record.cli} in ${shortenPath(record.cwd)}]\n` +
-      `[detach: ${escapeName}]\n`,
-  );
-  if (replay) {
-    process.stdout.write(replay);
-    if (!replay.endsWith("\n")) process.stdout.write("\n");
-  }
-
-  // 2. Push local winsize → ~/.agent-yes/winsize/<pid>, signal SIGWINCH so
-  //    the agent resizes its inner PTY before we start forwarding bytes.
+  // 2. Prepare winsize reporting before printing replay so verbose diagnostics
+  //    never interleave with the replayed terminal screen.
   const ayHome = process.env.AGENT_YES_HOME ?? path.join(homedir(), ".agent-yes");
   const winsizeDir = path.join(ayHome, "winsize");
   await mkdir(winsizeDir, { recursive: true });
   const winsizePath = path.join(winsizeDir, String(record.pid));
 
-  // Prefer reporting our terminal as a size CAP to the local `ay serve` daemon (3d):
-  // it negotiates the shared PTY as the min across ALL viewers (this attach + web
-  // console + widgets), so attaching a wide terminal no longer raw-clobbers a phone
-  // viewer's small grid (last-writer-wins). Falls back to a direct winsize write when
-  // no daemon is running — then this attach is the sole authority and drives it itself.
   const { resolveDaemonHttpBase, loadTokenReadOnly } = await import("./serve.ts");
   const daemonBase = await resolveDaemonHttpBase().catch(() => null);
-  // The token may legitimately be "" — a localhost daemon started without a
-  // .serve-token accepts an empty token as master. Gate cap mode on the BASE alone,
-  // exactly like `ay widget ls` (which discovers the same daemon and works with ""):
-  // requiring a non-null token here is what wrongly dropped attach to the direct path.
   const daemonToken = daemonBase ? ((await loadTokenReadOnly().catch(() => null)) ?? "") : "";
-  const capViewer = `attach:${process.pid}`;
-  let capMode = !!daemonBase;
-  // Announce the resolved path up front so a "nothing happened" run is diagnosable
-  // (grocy: attach silently did nothing — the discovery/branch was invisible).
-  process.stderr.write(
-    `[ay-attach] pid=${record.pid} daemon=${daemonBase ?? "none"} ` +
-      `token=${daemonToken ? "yes" : "empty"} mode=${capMode ? "cap" : "direct"}\n`,
-  );
+  const { createAttachResizeController } = await import("./attachResize.ts");
+  const resizeCtrl = createAttachResizeController({
+    pid: record.pid,
+    winsizePath,
+    daemonBase,
+    daemonToken,
+    capViewer: `attach:${process.pid}`,
+    verbose,
+    getSize: () => ({
+      cols: process.stdout.columns ?? 0,
+      rows: process.stdout.rows ?? 0,
+    }),
+  });
 
-  const writeWinsizeDirect = async (cols: number, rows: number) => {
-    try {
-      await writeFile(winsizePath, `${cols} ${rows} ${Date.now()}\n`);
-      process.stderr.write(`[api/resize] pid=${record.pid} ${cols}x${rows} src=ay-attach-direct\n`);
-      try {
-        process.kill(record.pid, "SIGWINCH");
-      } catch {
-        /* agent died — handled by alive check */
-      }
-    } catch {
-      /* ignore */
-    }
-  };
-  let sizeWarned = false;
-  const sendResize = async () => {
-    const cols = process.stdout.columns ?? 0;
-    const rows = process.stdout.rows ?? 0;
-    // Size not ready yet (a freshly-allocated pty — e.g. under script(1) — reports
-    // 0×0 for a beat): skip rather than drive the agent to 0×0. Trace it ONCE so a
-    // genuinely size-less terminal reads as "skipped: no size", not silence.
-    if (cols < 1 || rows < 1) {
-      if (!sizeWarned) {
-        sizeWarned = true;
-        process.stderr.write(
-          `[ay-attach] pid=${record.pid} terminal size unavailable (${cols}x${rows}) — not reporting yet\n`,
-        );
-      }
-      return;
-    }
-    // Cap path: POST /api/resize (cap-report; the daemon publishCap+scheduleNego's it).
-    // "" is a valid token (a localhost daemon without .serve-token accepts it as
-    // master) — gate on the daemon BASE, not the token, or a tokenless daemon wrongly
-    // falls to the direct path (the token was the reason cap mode never fired).
-    if (capMode && daemonBase) {
-      try {
-        const res = await fetch(
-          `${daemonBase}/api/resize/${encodeURIComponent(String(record.pid))}?token=${encodeURIComponent(daemonToken)}`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ cols, rows, viewer: capViewer }),
-          },
-        );
-        if (res.ok) {
-          process.stderr.write(
-            `[api/resize] pid=${record.pid} ${cols}x${rows} src=ay-attach-cap\n`,
-          );
-          return;
-        }
-      } catch {
-        /* daemon vanished mid-session — fall through to the direct write */
-      }
-      capMode = false; // stop retrying the daemon; drive the winsize ourselves
-    }
-    await writeWinsizeDirect(cols, rows);
-  };
+  process.stderr.write(
+    `[attaching to pid ${record.pid}: ${record.cli} in ${shortenPath(record.cwd)}]\n` +
+      `[detach: ${escapeName}]\n`,
+  );
+  resizeCtrl.logMode();
+  if (replay) {
+    process.stdout.write(replay);
+    if (!replay.endsWith("\n")) process.stdout.write("\n");
+  }
+
   // Some ptys report 0×0 for a beat after allocation and — because the size was
   // correct from creation — never fire a 'resize', so a single initial send would
-  // skip on 0×0 and then never retry (grocy: attach silently did nothing, winsize
-  // untouched). Poll briefly for a real size before the first report.
+  // skip on 0×0 and then never retry. Poll briefly for a real size before the first report.
   for (let i = 0; i < 15 && (!process.stdout.columns || !process.stdout.rows); i++)
     await new Promise((r) => setTimeout(r, 100));
-  // Windows: ConPTY only ever emits DIFFS against its own model of the screen,
-  // so our terminal must hold exactly that screen before we start relaying
-  // bytes — the text snapshot printed above is not it. A size CHANGE makes
-  // ConPTY repaint the whole viewport with absolute addressing, which is the
-  // one way to get in sync; a same-size report repaints nothing. So nudge the
-  // PTY one row short, let the 250 ms poll apply it, then report the real
-  // size. (Observed without this: typed characters doubled, the remote prompt
-  // repeated down the screen.)
-  if (process.platform === "win32" && !capMode) {
-    const cols = process.stdout.columns ?? 0;
-    const rows = process.stdout.rows ?? 0;
-    if (cols > 0 && rows > 1) {
-      await writeWinsizeDirect(cols, rows - 1);
-      await new Promise((r) => setTimeout(r, 400));
-    }
-  }
-  await sendResize();
-  // A one-shot cap fades on the daemon's ~12s TTL, so renew it while attached (cap
-  // mode only — a direct winsize write persists and needs no heartbeat).
-  const capHeartbeat = capMode
-    ? setInterval(() => {
-        if (capMode) void sendResize();
-      }, 5000)
-    : null;
-  // The direct winsize file is ignored by the agent once it is 30 s old
-  // (rs/src/pty_spawner.rs WINSIZE_STALE_MS — so a dead attach cannot pin the
-  // size forever). On Windows the agent polls that file every 250 ms, so a
-  // one-shot write meant the PTY silently snapped back to the agent's own
-  // console size 30 s into every session: the remote shell got a resize, redrew
-  // its prompt, and from then on every ConPTY diff targeted a geometry this
-  // terminal did not have. Keep the file fresh while attached — timestamp only,
-  // no SIGWINCH, so an unchanged size never triggers a redraw.
-  const directHeartbeat = !capMode
-    ? setInterval(() => {
-        const cols = process.stdout.columns ?? 0;
-        const rows = process.stdout.rows ?? 0;
-        if (cols > 0 && rows > 0)
-          void writeFile(winsizePath, `${cols} ${rows} ${Date.now()}\n`).catch(() => {});
-      }, 10_000)
-    : null;
-  // Release the cap promptly on detach (don't wait out the TTL) so the agent
-  // re-negotiates back to the remaining viewers / its real tty immediately.
-  const withdrawAttachCap = async () => {
-    if (capHeartbeat) clearInterval(capHeartbeat);
-    if (directHeartbeat) clearInterval(directHeartbeat);
-    // Direct mode: drop our size override now rather than letting it age out,
-    // so the agent returns to its own console size at once.
-    if (!capMode) {
-      await rm(winsizePath, { force: true }).catch(() => {});
-      try {
-        process.kill(record.pid, "SIGWINCH");
-      } catch {
-        /* agent gone, or no SIGWINCH on this platform — the poll/TTL handles it */
-      }
-    }
-    if (!daemonBase) return; // "" token is valid — gate on the base, not the token
-    try {
-      // Withdraw by reporting presence for THIS pid with NO cap: the daemon then
-      // withdrawCap()s our entry and re-negotiates. `agent:null` does NOT work here —
-      // the daemon keys that withdraw off an in-memory presence entry we never created
-      // (our cap was published via /api/resize, not /api/presence), so it'd no-op and
-      // the cap would linger a full TTL.
-      await fetch(`${daemonBase}/api/presence?token=${encodeURIComponent(daemonToken)}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ viewer: capViewer, agent: record.pid }),
-      });
-    } catch {
-      /* daemon gone — its TTL will prune our cap */
-    }
-  };
+  await resizeCtrl.nudgeWin32DirectIfNeeded();
+  await resizeCtrl.sendResize();
+  resizeCtrl.startHeartbeat();
   await new Promise((r) => setTimeout(r, 50)); // let agent redraw
 
   // 3. Raw TTY so per-keystroke bytes flow through unchanged.
@@ -8194,7 +8072,7 @@ async function cmdAttach(rest: string[]): Promise<number> {
   process.stdin.resume();
 
   const onResize = () => {
-    void sendResize();
+    void resizeCtrl.sendResize();
   };
   process.stdout.on("resize", onResize);
 
@@ -8253,7 +8131,7 @@ async function cmdAttach(rest: string[]): Promise<number> {
     if (aliveCheck) clearInterval(aliveCheck);
     process.off("SIGTERM", onSignalExit);
     process.off("SIGHUP", onSignalExit);
-    void withdrawAttachCap(); // release our size cap so the PTY re-negotiates without us
+    void resizeCtrl.withdraw(); // release our size cap so the PTY re-negotiates without us
     watcher.close();
     process.stdout.removeListener("resize", onResize);
     process.stdin.removeListener("data", onStdinData);
