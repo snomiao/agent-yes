@@ -343,11 +343,12 @@ Detailed reference (Japanese): [`docs/cy-subcommands.md`](./docs/cy-subcommands.
 
 agent-yes.com can receive signed GitHub or custom JSON webhooks for your account
 and replay them to an authenticated agent without opening a local port. Create a
-CLI token on the [webhooks page](https://agent-yes.com/webhooks/), keep it in
-`AGENT_YES_TOKEN`, then use `ay my webhooks new`, `subscribe`, `route`, `log`,
-and the other CRUD commands. The experiment is free, with configurable account
-abuse limits and no anonymous stream. See [Account webhooks](docs/account-webhooks.md)
-for signature formats, replay semantics, filters, and durable routing.
+named CLI token for each machine on the [webhooks page](https://agent-yes.com/webhooks/),
+keep it in the private token file with `ay my login` (`AGENT_YES_TOKEN` is an override),
+then use `ay my webhooks new`, `subscribe`, `route`, `log`, and the other CRUD
+commands. The experiment is free, with configurable account abuse limits and no
+anonymous stream. See [Account webhooks](docs/account-webhooks.md) for login,
+signature formats, replay semantics, filters, and durable routing.
 
 ### Share this machine (`ay share`)
 

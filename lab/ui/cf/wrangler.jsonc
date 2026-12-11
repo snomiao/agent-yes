@@ -11,6 +11,7 @@
     "BETTER_AUTH_URL": "https://agent-yes.com",
     // Free experimental plan. These are abuse limits, not billing entitlements.
     "WEBHOOK_MAX_ENDPOINTS": "5",
+    "WEBHOOK_MAX_TOKENS": "20",
     "WEBHOOK_MAX_EVENTS_PER_DAY": "1000",
     "WEBHOOK_RETENTION_DAYS": "7",
     "WEBHOOK_REPLAY_LIMIT": "500",
@@ -110,6 +111,7 @@
         "BETTER_AUTH_URL": "https://agent-yes-signal-staging.preview.workers.dev",
         "AUTH_ALLOW_PREVIEW_ORIGIN": "1",
         "WEBHOOK_MAX_ENDPOINTS": "5",
+        "WEBHOOK_MAX_TOKENS": "20",
         "WEBHOOK_MAX_EVENTS_PER_DAY": "1000",
         "WEBHOOK_RETENTION_DAYS": "7",
         "WEBHOOK_REPLAY_LIMIT": "500",
