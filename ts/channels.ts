@@ -455,12 +455,14 @@ async function runMesh(
   // proven share stack so the mesh peer stays isomorphic (the browser injects its
   // own globals).
   const { importRTC, getIceServers } = await import("./share.ts");
+  const { getInstalledPackage } = await import("./versionChecker.ts");
   const rtc = await importRTC();
   const seen = new Set((await readOps(cwd, entry.channelId)).map((o) => o.id));
   const peer = new ChannelPeer({
     room: entry.room,
     sighost: entry.sighost,
     s: entry.s,
+    ver: getInstalledPackage().version,
     rtc,
     iceServers: getIceServers,
     store: nodeStore(cwd, entry.channelId),

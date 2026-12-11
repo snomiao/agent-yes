@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { outdatedReason } from "../lab/ui/cf/roomRouting.ts";
+import { getInstalledPackage } from "./versionChecker.ts";
 import { probeWebrtcRoom } from "./webrtcRemote.ts";
 
 // `ay ls --hosts` against a fake signaling server on loopback (webrtcRemote
@@ -94,6 +96,26 @@ describe("probeWebrtcRoom", () => {
     expect(p).toMatchObject({ members: [], phase: "rejected", roster: false });
     expect(p.error).toContain("forbidden");
     expect(p.error).not.toContain(SECRET);
+  });
+
+  it("says its agent-yes version in the hello, and keeps each member's from the roster", async () => {
+    let hello: any = null;
+    const link = signaling((ws, m) => {
+      hello = m;
+      welcome({ hostPresent: true, hosts: [{ peer: "h-beta", name: "beta", ver: "1.0.0" }] })(ws);
+    });
+    const p = await probeWebrtcRoom(link, { timeoutMs: 1000, graceMs: 100 });
+    expect(hello).toMatchObject({ type: "hello", role: "client", v: 2, multi: true });
+    expect(hello.ver).toBe(getInstalledPackage().version);
+    expect(hello.web).toBeUndefined(); // the minimum applies to the CLI
+    expect(p.members[0]!.member).toEqual({ peer: "h-beta", name: "beta", ver: "1.0.0" });
+  });
+
+  it("a join refused for this agent-yes's version is `rejected`, with the reason", async () => {
+    const link = signaling((ws) => ws.close(1008, outdatedReason("1.0.0", "9.0.0")));
+    const p = await probeWebrtcRoom(link, { timeoutMs: 10_000, graceMs: 3000 });
+    expect(p).toMatchObject({ members: [], phase: "rejected", roster: false });
+    expect(p.error).toContain("agent-yes 9.0.0+ required, got 1.0.0");
   });
 
   it("an older server (no roster) whose host never offers is a room-level failure", async () => {

@@ -10,6 +10,15 @@
   "vars": { "BETTER_AUTH_URL": "https://agent-yes.com" },
   // OAuth credentials and BETTER_AUTH_SECRET are Worker secrets, never vars
   // or committed files. Apply the checked-in migration before first use.
+  //
+  // MIN_AY_VERSION: the oldest agent-yes a signaling room admits (see
+  // roomRouting.ts). Unset, as now, every member is admitted. Set, an older
+  // host or `ay` viewer, or one too old to report its version, is refused with
+  // a reason that says how to update; web pages (the console) are not held to
+  // it. Raise it after publishing a fix and deprecating the old range on npm,
+  // either in "vars" with a deploy:
+  //   "MIN_AY_VERSION": "1.330.0",
+  // or without one: `wrangler secret put MIN_AY_VERSION` (not both).
   "d1_databases": [
     {
       "binding": "AUTH_DB",

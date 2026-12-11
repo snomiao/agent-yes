@@ -660,7 +660,7 @@ async fn connect_relay(
     let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel::<Message>();
     let (data_tx, mut data_rx) = mpsc::channel::<Message>(64);
     let _ = ctl_tx.send(Message::Text(
-        json!({ "t": "hello", "key": key, "port": port, "v": 1 })
+        json!({ "t": "hello", "key": key, "port": port, "v": 1, "ver": env!("CARGO_PKG_VERSION") })
             .to_string()
             .into(),
     ));

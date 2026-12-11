@@ -303,14 +303,18 @@ per member of a room with several hosts (`<alias>:<member>`, the address
 `ay send` takes):
 
 ```text
-HOST         KIND    STATE    AGENTS  VERSION  OS            HOSTNAME  PEER    NOTE
-local        local   online   4       1.2.3    darwin/arm64  alpha     -
-build        http    online   2       1.2.3    linux/x64     build01   -
-fleet        webrtc  online   3       -        -             -         -       3 members: 1 online, 1 offline, 1 self
-fleet:alpha  member  self     4       1.2.3    darwin/arm64  alpha     h-1111  this machine (agents under local)
-fleet:beta   member  online   3       1.2.3    linux/x64     beta      h-2222
-fleet:gamma  member  offline  -       -        -             -         h-3333  no answer (offline or asleep)
+HOST         KIND    STATE    AGENTS  VERSION        OS            HOSTNAME  PEER    NOTE
+local        local   online   4       1.2.3          darwin/arm64  alpha     -
+build        http    online   2       1.2.3          linux/x64     build01   -
+fleet        webrtc  online   3       -              -             -         -       3 members: 1 online, 1 offline, 1 self
+fleet:alpha  member  self     4       1.2.3          darwin/arm64  alpha     h-1111  this machine (agents under local)
+fleet:beta   member  online   3       1.2.3          linux/x64     beta      h-2222
+fleet:gamma  member  offline  -       1.1.0 (older)  -             -         h-3333  no answer (offline or asleep)
 ```
+
+VERSION is the agent-yes a machine runs: what it answers itself, or for a room
+member that does not answer, the version it gave when it joined the room. One
+older than this machine's is marked `(older)` (`"older": true` in `--json`).
 
 It probes live, so every remote gets a deadline: `--timeout` (seconds, default 30) bounds the wait for a remote's first answer. Http remotes are capped at 8s
 and room members at the 25s WebRTC connect timeout, as in plain `ay ls`. Once
