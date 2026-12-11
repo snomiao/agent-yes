@@ -6356,7 +6356,8 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         (msg.record as { from?: { agent_id?: string; pid?: number } | null }).from,
       );
       const msgBody = (msg.record as { body?: string }).body ?? "";
-      const dupKey = from && msgBody ? `${from}|${bodyHash(msgBody)}` : null;
+      const dupKey =
+        from && msgBody && msg.dedupe !== false ? `${from}|${bodyHash(msgBody)}` : null;
       const prev = dupKey ? delivered.get(dupKey) : undefined;
       if (prev !== undefined && msg.queuedAt - prev <= DUPLICATE_WINDOW_MS) {
         await retirePending(
@@ -6416,7 +6417,49 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
   }
 }
 
-async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
+/**
+ * Deliver an `ay send --lines` stream batch by batch. A parked or CLI-queued
+ * batch (exit 4) is accepted, not a failure: it waits in the target's pending
+ * queue and every later batch parks behind it, so the stream keeps going and
+ * order is kept. Anything else nonzero (unreachable, error) stops the stream,
+ * and the nonzero exit lets the producer see SIGPIPE.
+ */
+export async function streamSendBatches(
+  source: AsyncIterable<Uint8Array | string>,
+  send: (body: string) => Promise<number>,
+  fits: (body: string) => boolean,
+  timing?: { debounceMs?: number; maxWaitMs?: number },
+): Promise<number> {
+  let queued = 0;
+  const code = await sendStdinLines(
+    source,
+    async (body) => {
+      const rc = await send(body);
+      if (rc !== SEND_EXIT_QUEUED) return rc;
+      queued++;
+      return 0;
+    },
+    fits,
+    timing,
+  );
+  if (code) {
+    process.stderr.write(
+      `ay send: stdin streaming stopped: a batch failed (exit ${code}); remaining input was not sent.` +
+        (queued
+          ? ` ${queued} earlier batch(es) were queued and will still be delivered; do not resend them.`
+          : "") +
+        "\n",
+    );
+    return code;
+  }
+  return queued ? SEND_EXIT_QUEUED : 0;
+}
+
+async function cmdSend(
+  rest: string[],
+  inputBody?: string,
+  internal: { stream?: boolean } = {},
+): Promise<number> {
   const y = yargs(rest)
     .help(false)
     // Disable yargs' `--no-<flag>` negation: without this, `--no-wait` is parsed
@@ -6435,7 +6478,11 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
         "submitted: either the CLI queued it, or its input box held someone's draft and\n" +
         "the message was parked for delivery once the box is empty — do not resend;\n" +
         "an identical resend from the same agent within 60s is dropped as a DUPLICATE),\n" +
-        "1 everything else.",
+        "1 everything else.\n\n" +
+        "`-`/--stdin waits for EOF. For a producer that never ends (a tail, a watcher,\n" +
+        "an event subscription) add --lines: batches stream as they arrive, a busy\n" +
+        "target parks them in order (exit 4 does not stop the stream), and only a\n" +
+        "failed delivery stops it.",
     )
     .option("code", {
       type: "string",
@@ -6458,7 +6505,7 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
     .option("lines", {
       type: "boolean",
       description:
-        "Batch stdin lines: 300ms idle debounce, 2s maximum wait; stop on queued/failed delivery",
+        "Stream stdin lines in batches (300ms idle debounce, 2s maximum wait) for never-ending producers; busy targets queue batches in order; stop only on failed delivery",
     })
     .option("remark", {
       type: "string",
@@ -6468,6 +6515,10 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
     .example(
       "producer | ay send agent-id --stdin --lines --remark 'Source: https://example.com/thread/123'",
       "Stream complete lines with a source remark; flush remaining text at EOF",
+    )
+    .example(
+      "ghwh tail --repo owner/name --text | ay send . --stdin --lines --remark 'Source: GitHub events'",
+      "Subscribe an agent to a never-ending event stream",
     )
     .option("all", { type: "boolean", default: false, description: "Include exited agents" })
     .option("latest", { type: "boolean", default: false, description: "Use most recent match" })
@@ -6556,12 +6607,7 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
     const args = [...rest];
     const index = args.indexOf(keyword!);
     if (index !== -1) args[index] = target;
-    const code = await sendStdinLines(process.stdin, (body) => cmdSend(args, body), fits);
-    if (code)
-      process.stderr.write(
-        "ay send: stdin streaming stopped on queued or failed delivery; remaining input was not sent. Do not resend the accepted batch.\n",
-      );
-    return code;
+    return streamSendBatches(process.stdin, (body) => cmdSend(args, body, { stream: true }), fits);
   };
 
   if (!keyword)
@@ -6937,7 +6983,8 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
         // Dedupe at the sink: the same agent re-sending the same body within a
         // minute (it read rc=4 QUEUED as a failure) is dropped, not typed or
         // parked twice. --force and human (shell) senders are exempt.
-        const dedupeKey = force || !body ? null : senderKey(mailBase.from);
+        // A --lines stream is exempt too: identical batches are separate events.
+        const dedupeKey = force || !body || internal.stream ? null : senderKey(mailBase.from);
         if (dedupeKey) {
           duplicateOf = await findRecentDuplicate(record.pid, dedupeKey, body);
           if (duplicateOf) return;
@@ -6953,6 +7000,7 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
             interrupt,
             identity,
             record: mailBase,
+            ...(internal.stream ? { dedupe: false } : {}),
           });
           parked = true;
         };

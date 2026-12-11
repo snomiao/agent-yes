@@ -2,7 +2,7 @@
 
 ![Scripted 10-second demo: ay claude automatically confirms a folder-trust prompt, then ay ls lists the running agent.](docs/readme-demo.gif)
 
-*Scripted with synthetic data; no live agent session is recorded.*
+_Scripted with synthetic data; no live agent session is recorded._
 
 Drive Claude Code, Codex, Copilot, Cursor, Qwen, and other agent harnesses through one command: **`ay <harness>`**.
 
@@ -159,7 +159,9 @@ See [session log storage and compaction](docs/session-logs.md) for timestamped l
 ### Pipe messages from other tools
 
 `ay send <agent-id> --stdin` (or `ay send <agent-id> -`) reads stdin and sends
-one message at EOF. Add `--lines` for ongoing text or JSONL output:
+one message at EOF, so it never sends anything for a producer that does not
+exit. Add `--lines` for ongoing text or JSONL output (tails, watchers, event
+subscriptions):
 
 ```bash
 some-command-emits-streaming-jsonl | ay send agent-id --stdin --lines \
@@ -170,9 +172,21 @@ Complete lines are batched after 300 ms of quiet, with a maximum wait of two
 seconds while delivery is available. EOF flushes the final unterminated line.
 Batches respect the message size limit, including XML escaping and metadata;
 an oversized individual line is rejected rather than split. Delivery is
-sequential. Queued or failed delivery stops the stream with that exit status;
-remaining input is not sent. Exit 4 means the last batch was accepted, so do not
-resend it. Use a durable producer or save its output if you need resumable delivery.
+sequential. When the target is busy or its input box holds a draft, a batch is
+parked in its pending queue and the stream keeps going; later batches park
+behind it and are delivered in order. Identical batches are separate events and
+are never dropped as duplicate resends. A failed delivery (unreachable target,
+error) stops the stream with that exit status and the remaining input is not
+sent, so the producer sees SIGPIPE. At EOF the exit status is 0, or 4 if any
+batch was still queued (accepted; do not resend). Use a durable producer or
+save its output if you need resumable delivery.
+
+A long-running subscription, for example GitHub events for a repository:
+
+```bash
+ghwh tail --repo owner/name --text \
+  | ay send . --stdin --lines --remark 'Source: GitHub events'
+```
 
 `--remark` adds an escaped XML attribute to each message envelope, preserving
 the body. Single-line messages can appear as
