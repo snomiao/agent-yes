@@ -191,6 +191,10 @@ async fn run(env_room: Option<String>) -> anyhow::Result<()> {
             // nothing inside it will ever cap its log (see serve/log_gc.rs).
             serve::log_gc::spawn();
 
+            // Return the heap that glibc's per-thread arenas keep after a
+            // burst of renders (see serve/heap_trim.rs). No-op off glibc.
+            serve::heap_trim::spawn();
+
             // --port and --webrtc are independent transports over the SAME API
             // surface; running both is the normal local+remote setup.
             //

@@ -75,12 +75,32 @@ fn hub() -> &'static Hub {
     HUB.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Hand a datagram to the agent's subscribers. The hub holds a channel only
+/// while someone follows that agent: a channel nobody listens to is dropped
+/// here, and a datagram for an agent nobody follows creates nothing. (Every
+/// pid that ever published used to keep a 256-slot channel for the life of
+/// the daemon.)
 #[cfg(unix)]
-fn sender(pid: u32) -> tokio::sync::broadcast::Sender<LiveChunk> {
-    let mut h = hub().lock().expect("live output hub poisoned");
+fn dispatch(hub: &Hub, pid: u32, chunk: LiveChunk) {
+    let mut h = hub.lock().expect("live output hub poisoned");
+    let Some(tx) = h.get(&pid) else { return };
+    if tx.send(chunk).is_err() {
+        // Err means no receiver is left.
+        h.remove(&pid);
+    }
+}
+
+/// A receiver for the agent's datagrams. Subscribing under the hub lock means
+/// `dispatch` can never drop a channel between its creation and this
+/// receiver. Channels whose followers have all gone are swept here too, so an
+/// agent that stopped printing does not keep its channel either.
+#[cfg(unix)]
+fn subscribe_in(hub: &Hub, pid: u32) -> tokio::sync::broadcast::Receiver<LiveChunk> {
+    let mut h = hub.lock().expect("live output hub poisoned");
+    h.retain(|_, tx| tx.receiver_count() > 0);
     h.entry(pid)
         .or_insert_with(|| tokio::sync::broadcast::channel(256).0)
-        .clone()
+        .subscribe()
 }
 
 /// Start the daemon-side socket once and subscribe to one agent's output.
@@ -109,16 +129,47 @@ pub fn subscribe(pid: u32) -> tokio::sync::broadcast::Receiver<LiveChunk> {
                 let Some((pid, chunk)) = decode_frame(&buf[..n]) else {
                     continue;
                 };
-                let _ = sender(pid).send(chunk);
+                dispatch(hub(), pid, chunk);
             }
         });
     });
-    sender(pid).subscribe()
+    subscribe_in(hub(), pid)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn hub_keeps_channels_only_while_followed() {
+        let hub: Hub = Mutex::new(HashMap::new());
+        let chunk = |end: u64| LiveChunk {
+            end_offset: end,
+            data: b"x".to_vec(),
+        };
+        // Nobody follows pid 1111: its output creates nothing.
+        dispatch(&hub, 1111, chunk(1));
+        assert!(hub.lock().unwrap().is_empty());
+
+        let mut rx = subscribe_in(&hub, 2222);
+        dispatch(&hub, 2222, chunk(1));
+        assert_eq!(rx.try_recv().unwrap().end_offset, 1);
+        assert_eq!(hub.lock().unwrap().len(), 1);
+
+        // The follower leaves: the next datagram drops the channel.
+        drop(rx);
+        dispatch(&hub, 2222, chunk(2));
+        assert!(hub.lock().unwrap().is_empty());
+
+        // A follower that left an agent which then went quiet is swept by the
+        // next subscribe, to any agent.
+        drop(subscribe_in(&hub, 3333));
+        let _rx = subscribe_in(&hub, 4444);
+        let h = hub.lock().unwrap();
+        assert!(!h.contains_key(&3333));
+        assert!(h.contains_key(&4444));
+    }
 
     #[test]
     fn frame_round_trip() {
