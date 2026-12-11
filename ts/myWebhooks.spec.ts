@@ -316,7 +316,7 @@ function streamOptions(
   };
 }
 
-describe("ghwh-compatible stream client", () => {
+describe("gh-live-compatible stream client", () => {
   it("sends auth in the first frame, opts into all kinds, and follows hello.more", async () => {
     const socket = new FakeWebSocket();
     const seen: number[] = [];

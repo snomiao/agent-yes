@@ -34,7 +34,7 @@ rejected by an endpoint filter does not consume retention storage and cannot be
 replayed later if the filter changes. Subscriber-only filters such as
 `--not-sender` and `--skip-bots` do not remove stored events.
 
-The WebSocket at `<endpoint base>/github/stream` follows the ghwh protocol. Send
+The WebSocket at `<endpoint base>/github/stream` follows the gh-live protocol. Send
 `{auth,since,all}` first. Replay frames are `event{seq,event}` followed by
 `hello{last,first,more}`. Use `hello.first` to detect retention gaps and reconnect
 from the last received sequence while `hello.more` is true. Endpoint IDs and hub

@@ -17,7 +17,7 @@ import {
   type WebhookKind,
 } from "./webhook-shared";
 // Wrangler bundles this dev dependency into the Worker; it is not part of the shipped CLI.
-import { matches, summarize, verifyGithubSignature, type Filter } from "ghwh/events";
+import { matches, summarize, verifyGithubSignature, type Filter } from "gh-live/events";
 
 export interface WebhooksEnv extends AuthEnv, WebhookHubEnv {
   WEBHOOK_HUB: DurableObjectNamespace;
@@ -515,7 +515,7 @@ function parseEndpointRoute(
   pathname: string,
 ): { id: string; action: WebhookKind | "stream" | "mcp" } | null {
   const parts = pathname.split("/").filter(Boolean);
-  // Canonical ghwh-compatible layout: <base>/github, <base>/github/stream, <base>/mcp.
+  // Canonical gh-live-compatible layout: <base>/github, <base>/github/stream, <base>/mcp.
   if (parts[0] === "api" && parts[1] === "webhook" && ID_RE.test(parts[2] ?? "")) {
     if (parts[3] === "github" && parts[4] === "stream" && parts.length === 5)
       return { id: parts[2]!, action: "stream" };

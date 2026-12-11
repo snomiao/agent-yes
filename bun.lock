@@ -37,7 +37,7 @@
         "@xterm/addon-fit": "^0.11.0",
         "@xterm/xterm": "^6.0.0",
         "codehost": "^0.39.0",
-        "ghwh": "^0.2.1",
+        "gh-live": "^0.3.0",
         "html2canvas-pro": "^2.3.1",
         "husky": "^9.1.7",
         "liagent": "github:snolab/liagent#v0.1.2",
@@ -1009,17 +1009,19 @@
 
     "get-tsconfig": ["get-tsconfig@4.13.6", "", { "dependencies": { "resolve-pkg-maps": "^1.0.0" } }, "sha512-shZT/QMiSHc/YBLxxOkMtgSid5HFoauqCE3/exfsEcwg1WkeqjG+V40yBbBrsD+jW2HDXcs28xOfcbm2jI8Ddw=="],
 
-    "ghwh": ["ghwh@0.2.1", "", { "optionalDependencies": { "ghwh-darwin-arm64": "npm:ghwh@0.2.1-darwin-arm64", "ghwh-darwin-x64": "npm:ghwh@0.2.1-darwin-x64", "ghwh-linux-arm64": "npm:ghwh@0.2.1-linux-arm64", "ghwh-linux-x64": "npm:ghwh@0.2.1-linux-x64", "ghwh-win32-x64": "npm:ghwh@0.2.1-win32-x64" }, "bin": { "ghwh": "bin/ghwh.mjs" } }, "sha512-59QY/KyHByEr2iCkIIwn+Go917uPDO/aakysRDTSp3RjF38YSrbvOxn77qoJGJ6oJB20jkbNLfav7UePi+xAKA=="],
+    "gh-live": ["gh-live@0.3.0", "", { "optionalDependencies": { "gh-live-darwin-arm64": "npm:gh-live@0.3.0-darwin-arm64", "gh-live-darwin-x64": "npm:gh-live@0.3.0-darwin-x64", "gh-live-linux-arm64": "npm:gh-live@0.3.0-linux-arm64", "gh-live-linux-x64": "npm:gh-live@0.3.0-linux-x64", "gh-live-win32-arm64": "npm:gh-live@0.3.0-win32-arm64", "gh-live-win32-x64": "npm:gh-live@0.3.0-win32-x64" }, "hasInstallScript": true, "bin": { "ghwh": "rustify/ghwh", "gh-live": "rustify/gh-live" } }, "sha512-pmEI8FlBoAmGsrk3fKhYZzOvGg0fEKqtijNQEGdcDDhszFAsU0V6ZWzQK6c5NUQOr4ooh0u5q3ZdIFm8cVLiWg=="],
 
-    "ghwh-darwin-arm64": ["ghwh@0.2.1-darwin-arm64", "", { "os": "darwin", "cpu": "arm64" }, "sha512-6Cy46ZpOTrT3R+ImIy0xlavY0OmjShnHmfUAZ+vuMq9hrB57Y4dk4Cs5svAWytpMt8W/0C64SxPMJCymyzS5+Q=="],
+    "gh-live-darwin-arm64": ["gh-live@0.3.0-darwin-arm64", "", { "os": "darwin", "cpu": "arm64" }, "sha512-c/C0o72dymgPJdFuEdcY662C+jaW74M6QU2+vH/BJ9D57hfIJAMKxa32P5WfwTlo/qX+k4AIp1ZYI+b4bT2/uw=="],
 
-    "ghwh-darwin-x64": ["ghwh@0.2.1-darwin-x64", "", { "os": "darwin", "cpu": "x64" }, "sha512-BmEtU6yWcnQHzje8cbhKZJXDwrqRwOfEy/R6l9WKJskOqIdUA6zzQipkBy3AOKUjEPI80iChYhz0VQUOt0O3tA=="],
+    "gh-live-darwin-x64": ["gh-live@0.3.0-darwin-x64", "", { "os": "darwin", "cpu": "x64" }, "sha512-KqMRV2uKIATJUEH71ZehcBgoXMRmFDFauWVkKxOFVsGBC+tMApKtK5YvD5oKraQ+XCmUF/Chb4Vm9EDuv3TJKg=="],
 
-    "ghwh-linux-arm64": ["ghwh@0.2.1-linux-arm64", "", { "os": "linux", "cpu": "arm64" }, "sha512-e1ubrpcaric3sWMqmI47RDegR0dWUBYBgrAwsC9/bKZUfoCrFfDUjHDqbHqWYFMoQPjNLmcyrNBKgwjwSuqUBQ=="],
+    "gh-live-linux-arm64": ["gh-live@0.3.0-linux-arm64", "", { "os": [ "linux", "android", ], "cpu": "arm64" }, "sha512-0wcDr3yE7rGNBV0iMWJ1MkQFvPNvpCEiQTzgsIzzrb/fLwy4GIdjkaUxkO1jwKQsWAdIzHL1sNtsIZkKT/7bng=="],
 
-    "ghwh-linux-x64": ["ghwh@0.2.1-linux-x64", "", { "os": "linux", "cpu": "x64" }, "sha512-VqoH9J9U4I73Gr7nIgxQy4SOP+e4Kdz2n1CekGWu57o6tZgKatGom389NFnTqvyAR7v7AN6ayFiGkID++5bzeA=="],
+    "gh-live-linux-x64": ["gh-live@0.3.0-linux-x64", "", { "os": [ "linux", "android", ], "cpu": "x64" }, "sha512-uJg422Y1PFPFJYT08eijJaVXHTKyjFKBW1ej9/y4o5JRwW69hSBE/g1dSvbeVV6GVw7JmVSuc8UaAwPpGSAlpw=="],
 
-    "ghwh-win32-x64": ["ghwh@0.2.1-win32-x64", "", { "os": "win32", "cpu": "x64" }, "sha512-3EvICHONF/pItjcXdXwijobc7IpEKMmog7iGNyJsM+DKmC8Smx4at9UqYSp6E6k+QmnGTDSDK42sRJFw8EPpGw=="],
+    "gh-live-win32-arm64": ["gh-live@0.3.0-win32-arm64", "", { "os": "win32", "cpu": "arm64" }, "sha512-n9AIqCfWbKTrgrVbC9I1Xrw1HHcc9ubu/ZxLCx9Nhle9DbG+lHOo2lHr2PgJrsSztCfB4J2l0k0ZyOMJb0iCgQ=="],
+
+    "gh-live-win32-x64": ["gh-live@0.3.0-win32-x64", "", { "os": "win32", "cpu": "x64" }, "sha512-Ts7dC3HIaRsPD8SVRRlLxydN8pDtMJrMLg2EI2XhWMLtOImAoZXsJNJjSxUVy9Zw5j3Qoh5qKwO0bB7dg06J9g=="],
 
     "git-log-parser": ["git-log-parser@1.2.1", "", { "dependencies": { "argv-formatter": "~1.0.0", "spawn-error-forwarder": "~1.0.0", "split2": "~1.0.0", "stream-combiner2": "~1.1.1", "through2": "~2.0.0", "traverse": "0.6.8" } }, "sha512-PI+sPDvHXNPl5WNOErAK05s3j0lgwUzMN6o8cyQrDaKfT3qd7TmNJKeXX+SknI5I0QhG5fVPAEwSY4tRGDtYoQ=="],
 

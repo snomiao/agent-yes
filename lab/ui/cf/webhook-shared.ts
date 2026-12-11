@@ -1,4 +1,4 @@
-import { isClassic, matches, type Filter, type HookEvent } from "ghwh/events";
+import { isClassic, matches, type Filter, type HookEvent } from "gh-live/events";
 
 export type WebhookKind = "github" | "custom";
 
@@ -130,17 +130,17 @@ export function cleanFilter(value: unknown): StreamFilter {
   };
 }
 
-/** ghwh visibility plus optional server-side filters used by ay subscribers. */
+/** gh-live visibility plus optional server-side filters used by ay subscribers. */
 export function streamEventVisible(
   all: boolean,
   filter: StreamFilter,
   event: WebhookEvent,
 ): boolean {
   if (!all && (event.kind === "custom" || !isClassic(event))) return false;
-  const hasGhwhFilter = Boolean(
+  const hasGhLiveFilter = Boolean(
     filter.repos?.length || filter.kinds?.length || filter.actions?.length,
   );
-  if (hasGhwhFilter && !matches(filter, event as HookEvent)) return false;
+  if (hasGhLiveFilter && !matches(filter, event as HookEvent)) return false;
   const sender = event.sender.toLowerCase();
   if (filter.notSenders?.some((candidate) => candidate.toLowerCase() === sender)) return false;
   if (filter.skipBots && sender.endsWith("[bot]")) return false;
