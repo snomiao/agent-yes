@@ -5330,6 +5330,20 @@ async function renderComposerRows(
   const geom = (await readAgentPtysize(record)) ?? undefined;
   const key = `${geom?.cols}x${geom?.rows}:${record.cli}:${windows.join()}`;
   const ruled = BOXED_COMPOSER_CLIS.has(record.cli);
+  const hasBox = (rows: ReturnType<typeof rowsFromXterm>) =>
+    composerBoxed(
+      rows.map((row) => row.text),
+      record.cli,
+      ruled,
+    );
+  const readRows = (term: ComposerTerm["term"]) => {
+    const tail = rowsFromXterm(term as never, 40, fromContent);
+    if (fromContent || !ruled || hasBox(tail)) return tail;
+    // An otherwise blank viewport can put the real box above the usual tail.
+    // Require a complete live box before taking that wider reading.
+    const viewport = rowsFromXterm(term as never, 40, "viewport");
+    return hasBox(viewport) ? viewport : tail;
+  };
   try {
     const { size } = await stat(logPath);
     if (size === 0) return null;
@@ -5346,16 +5360,9 @@ async function renderComposerRows(
         await new Promise<void>((resolve) => ct!.term.write(delta, resolve));
         ct.offset += delta.length;
       }
-      rows = rowsFromXterm(ct.term as never, 40, fromContent);
+      rows = readRows(ct.term);
       next = ct.whole ? windows.length : ct.window + 1;
-      if (
-        composerBoxed(
-          rows.map((r) => r.text),
-          record.cli,
-          ruled,
-        )
-      )
-        next = windows.length;
+      if (hasBox(rows)) next = windows.length;
     }
     for (let w = next; w < windows.length; w++) {
       const from = Math.max(0, size - windows[w]!);
@@ -5378,16 +5385,8 @@ async function renderComposerRows(
       });
       if (composerTerms.size > COMPOSER_TERMS_MAX)
         dropComposerTerm(composerTerms.keys().next().value!); // oldest first
-      rows = rowsFromXterm(term as never, 40, fromContent);
-      if (
-        from === 0 ||
-        composerBoxed(
-          rows.map((r) => r.text),
-          record.cli,
-          ruled,
-        )
-      )
-        break;
+      rows = readRows(term);
+      if (from === 0 || hasBox(rows)) break;
     }
     return rows ?? [];
   } catch (e) {
@@ -6226,9 +6225,11 @@ async function interruptPermissionPrompt(record: GlobalPidRecord): Promise<boole
 }
 
 // Drainer pacing: poll the parked target with a φ backoff from 500 ms up to 5 s,
-// reset after every delivery. Worst case a message waits PENDING_MAX_AGE_MS.
+// reset after every delivery. The drainer releases ownership after a stall,
+// while pending messages keep their original expiration.
 const DRAIN_POLL_BASE_MS = 500;
 const DRAIN_POLL_CAP_MS = 5000;
+const DRAIN_IDLE_TIMEOUT_MS = 2 * 60_000;
 
 function drainerLockPath(pid: number): string {
   return path.join(agentYesHome(), "pending", `${pid}.drainer`);
@@ -6296,10 +6297,13 @@ function pidAlive(pid: number): boolean {
 /**
  * `ay send-drain <pid>` — deliver the messages `ay send` parked for <pid>
  * because its composer held a draft. Runs until the queue is empty, the target
- * exits, or every message expired. One drainer per target (a pid file under
- * pending/); a second one exits at once. Normally started by `ay send` itself.
+ * exits, or delivery stops making progress. A stalled drainer leaves pending
+ * messages on disk so the next send can start a fresh drainer.
  */
-async function cmdSendDrain(rest: string[]): Promise<number> {
+export async function cmdSendDrain(
+  rest: string[],
+  idleTimeoutMs = DRAIN_IDLE_TIMEOUT_MS,
+): Promise<number> {
   const pid = Number(rest[0]);
   if (!Number.isInteger(pid) || pid <= 0) throw new Error("usage: ay send-drain <pid>");
   const lockFile = drainerLockPath(pid);
@@ -6314,6 +6318,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
   if ((await liveDrainer(pid)) !== process.pid) return 0;
   try {
     let attempt = 0;
+    let idleDeadline = performance.now() + idleTimeoutMs;
     // sender + body hash → when this drainer delivered it: a second parked copy
     // of the same message from the same agent within the window is dropped.
     const delivered = new Map<string, number>();
@@ -6351,6 +6356,12 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         } as MessageRecord);
         if (gone) return 1;
         continue;
+      }
+      if (performance.now() >= idleDeadline) {
+        process.stderr.write(
+          `ay send-drain: no delivery progress for pid ${pid}; pending messages remain queued.\n`,
+        );
+        return 1;
       }
       const from = senderKey(
         (msg.record as { from?: { agent_id?: string; pid?: number } | null }).from,
@@ -6404,12 +6415,16 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           submission: d.submission,
         } as MessageRecord);
         attempt = 0;
+        idleDeadline = performance.now() + idleTimeoutMs;
         continue;
       }
       attempt++;
-      await new Promise((r) =>
-        setTimeout(r, Math.min(DRAIN_POLL_CAP_MS, DRAIN_POLL_BASE_MS * 1.618 ** (attempt - 1))),
+      const delay = Math.min(
+        Math.max(0, idleDeadline - performance.now()),
+        DRAIN_POLL_CAP_MS,
+        DRAIN_POLL_BASE_MS * 1.618 ** (attempt - 1),
       );
+      await new Promise((r) => setTimeout(r, delay));
     }
   } finally {
     if ((await liveDrainer(pid)) === process.pid) await rm(lockFile, { force: true });
@@ -7030,6 +7045,9 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
         `you sent this exact message to pid ${record.pid} ${ago}s ago and it was ${dup.outcome}`,
       ) + "\n",
     );
+    if (dup.outcome === "queued" && (await listPending(record.pid)).length) {
+      await ensureSendDrainer(record.pid);
+    }
     return dup.outcome === "queued" ? SEND_EXIT_QUEUED : 0;
   }
   if (parked) {
