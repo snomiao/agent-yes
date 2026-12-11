@@ -15,7 +15,7 @@ jobs:
         runtime: [node, bun]
         include:
           - runtime: node
-            runtime-version: "20"
+            runtime-version: "22"
           - runtime: bun
             runtime-version: "latest"
 
