@@ -9,8 +9,13 @@
 //! public surface for tooling / future callers; not all are wired up today.
 #![allow(dead_code)]
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use tracing::debug;
+
+/// Rows of history a `VTermProxy` keeps above its screen. `render_text` keeps
+/// the same number, so both drop exactly the same oldest rows.
+pub const SCROLLBACK_ROWS: usize = 10_000;
 
 /// Collects terminal query responses (DSR, DA, etc.) via vt100 callbacks.
 #[derive(Clone, Default)]
@@ -195,7 +200,8 @@ impl VTermProxy {
         let rows = rows.max(1);
         let cols = cols.max(1);
         let collector = ResponseCollector::default();
-        let parser = vt100_ctt::Parser::new_with_callbacks(rows, cols, 10000, collector.clone());
+        let parser =
+            vt100_ctt::Parser::new_with_callbacks(rows, cols, SCROLLBACK_ROWS, collector.clone());
         Self {
             parser,
             collector,
@@ -325,6 +331,212 @@ impl VTermProxy {
         let rows = rows.max(1);
         let cols = cols.max(1);
         self.parser.screen_mut().set_size(rows, cols);
+    }
+}
+
+/// The rendered text of a raw PTY byte stream: the rows a fresh `rows`×`cols`
+/// terminal shows after replaying `data`, one right-trimmed `String` per row.
+/// On the alternate screen that is the live screen; otherwise it is the whole
+/// normal-buffer history (the last `SCROLLBACK_ROWS` rows that scrolled off,
+/// then the screen) without its trailing blank rows.
+///
+/// The result is exactly what this replay produces:
+///
+/// ```ignore
+/// let mut vt = VTermProxy::new(rows, cols);
+/// vt.process(data);
+/// let text = if vt.alternate_screen() { vt.contents() } else { vt.dump_scrollback() };
+/// text.lines().map(|l| l.trim_end().to_string()).collect::<Vec<_>>()
+/// ```
+///
+/// but it does not keep the history as terminal cells. vt100 stores each row
+/// as `cols` cells of 32 bytes, so a 200-column row costs 6.4 KB however
+/// little text it holds, and a replay that scrolls 10 000 rows holds about
+/// 64 MB until it is dropped. The serve daemon replays log tails for every
+/// agent on every list tick, and that churn is what its memory grew from.
+/// Here the parser keeps only a short window of history, and each row is
+/// copied out as text as it scrolls off. The cells alive at any time stay
+/// around two screens, whatever the input.
+pub fn render_text(data: &[u8], rows: u16, cols: u16) -> Vec<String> {
+    let mut replay = TextReplay::new(rows, cols);
+    replay.feed(data);
+    if replay.lost_count {
+        return render_text_with_cells(data, rows, cols);
+    }
+    replay.finish()
+}
+
+/// `render_text` the way it used to be done: keep the whole history as cells.
+/// The fallback for a replay that lost count, and the reference its tests
+/// compare against.
+pub(crate) fn render_text_with_cells(data: &[u8], rows: u16, cols: u16) -> Vec<String> {
+    let mut vt = VTermProxy::new(rows, cols);
+    vt.process(data);
+    let text = if vt.alternate_screen() {
+        vt.contents()
+    } else {
+        vt.dump_scrollback()
+    };
+    text.lines().map(|l| l.trim_end().to_string()).collect()
+}
+
+/// Bytes after which a replay step ends, so that one step can never scroll
+/// more rows into history than the parser's window holds (each byte moves at
+/// most one row; see `TextReplay::feed`).
+const STEP_BYTES: usize = 48;
+
+/// The replay behind `render_text`.
+///
+/// vt100 has no hook for a row leaving the screen, so the replay counts them
+/// itself. Between steps it sets the normal buffer's scrollback offset to 1;
+/// every row the parser then pushes into history moves that offset up by one
+/// (`Grid::scroll_up`), so after the step `offset - 1` is the number of rows
+/// that scrolled off, and they are the newest ones in history. The window is
+/// sized so a step can never fill it: the count is exact and no row is
+/// dropped from the parser's history before it has been copied out.
+///
+/// Three things reset or bypass that counter, and each happens only on the
+/// final byte of an escape sequence, so the replay runs those bytes as steps
+/// of their own: entering the alternate screen (`CSI ? 47/1047/1049 h` zeroes
+/// the offset), leaving it (`… l`, after which the counter has to be re-armed),
+/// and a full reset (`ESC c` replaces the whole screen, history included).
+/// `CSI n S` can scroll up to a screenful in one byte, which the window is
+/// also sized for.
+struct TextReplay {
+    parser: vt100_ctt::Parser,
+    rows: u16,
+    cols: u16,
+    /// Rows the parser keeps as history (cells). Small; see `STEP_BYTES`.
+    window: usize,
+    /// Rows the parser held in its history after the last step.
+    held: usize,
+    /// Text of every row that scrolled off since the last reset, oldest first,
+    /// capped like the parser history a `VTermProxy` keeps.
+    history: VecDeque<String>,
+    /// Set if a step ever scrolled more rows than the counter can tell apart.
+    /// Cannot happen with the window sized below; kept as a safety net so a
+    /// vt100 change degrades to the slow replay instead of to wrong text.
+    lost_count: bool,
+}
+
+impl TextReplay {
+    fn new(rows: u16, cols: u16) -> Self {
+        let rows = rows.max(1);
+        let cols = cols.max(1);
+        let window = STEP_BYTES.max(usize::from(rows)) + 2;
+        Self {
+            parser: vt100_ctt::Parser::new(rows, cols, window),
+            rows,
+            cols,
+            window,
+            held: 0,
+            history: VecDeque::new(),
+            lost_count: false,
+        }
+    }
+
+    fn feed(&mut self, data: &[u8]) {
+        // Ordinary bytes go in runs of up to STEP_BYTES: a line feed, or a
+        // printed character wrapping off the last row, scrolls one row at most.
+        // The final bytes that can do more than that run alone: 'h'/'l' can
+        // enter or leave the alternate screen, 'c' can be a full reset, and 'S'
+        // can scroll a screenful at once.
+        let mut rest = data;
+        while !rest.is_empty() {
+            let run = rest
+                .iter()
+                .take(STEP_BYTES)
+                .position(|b| matches!(b, b'h' | b'l' | b'c' | b'S'))
+                .unwrap_or(rest.len().min(STEP_BYTES));
+            let len = if run == 0 { 1 } else { run };
+            self.step(&rest[..len]);
+            rest = &rest[len..];
+        }
+    }
+
+    fn step(&mut self, bytes: &[u8]) {
+        let alt_before = self.parser.screen().alternate_screen();
+        let armed = !alt_before && self.held > 0;
+        if armed {
+            self.parser.screen_mut().set_scrollback(1);
+        }
+        self.parser.process(bytes);
+        let screen = self.parser.screen_mut();
+        if screen.alternate_screen() {
+            // The normal buffer's history cannot change while the alternate
+            // screen is up, and a step that switches to it is that one byte.
+            return;
+        }
+        let offset = screen.scrollback();
+        screen.set_scrollback(usize::MAX);
+        let held = screen.scrollback();
+        if held < self.held {
+            // History only ever shrinks on a full reset (ESC c), which also
+            // empties it in the legacy replay.
+            self.history.clear();
+            self.held = 0;
+        }
+        // Rows that scrolled off during the step. An armed counter started at
+        // 1; an unarmed one only when history was empty, so everything in it
+        // is new. Either reading at the window size may hide more rows than
+        // it shows (see `lost_count`).
+        let (scrolled, ambiguous) = if alt_before || held == 0 {
+            (0, false)
+        } else if armed {
+            (offset.saturating_sub(1), offset >= self.window)
+        } else {
+            (held, held >= self.window)
+        };
+        if ambiguous {
+            self.lost_count = true;
+        }
+        // Copy the rows that just scrolled off, oldest first: with the view
+        // scrolled back `left` rows its top row is the oldest one not yet read.
+        let mut left = scrolled;
+        while left > 0 {
+            screen.set_scrollback(left);
+            let take = left.min(usize::from(self.rows));
+            for row in screen.rows(0, self.cols).take(take) {
+                self.history.push_back(row);
+                if self.history.len() > SCROLLBACK_ROWS {
+                    self.history.pop_front();
+                }
+            }
+            left -= take;
+        }
+        self.held = held;
+    }
+
+    fn finish(mut self) -> Vec<String> {
+        let screen = self.parser.screen_mut();
+        if screen.alternate_screen() {
+            return screen
+                .contents()
+                .lines()
+                .map(|l| l.trim_end().to_string())
+                .collect();
+        }
+        screen.set_scrollback(0);
+        let mut lines: Vec<String> =
+            Vec::with_capacity(self.history.len() + usize::from(self.rows));
+        lines.extend(self.history.drain(..));
+        lines.extend(screen.rows(0, self.cols));
+        // Same trim as `dump_scrollback`: drop trailing blank rows, keep one.
+        while lines.len() > 1 && lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        // `dump_scrollback` joins the rows with '\n' and its callers split the
+        // text back with `str::lines`. No row holds a '\n', so that round trip
+        // returns every row unchanged, except that a lone empty row comes back
+        // as no rows at all.
+        if lines.len() == 1 && lines[0].is_empty() {
+            return Vec::new();
+        }
+        for line in &mut lines {
+            let kept = line.trim_end().len();
+            line.truncate(kept);
+        }
+        lines
     }
 }
 
@@ -636,5 +848,254 @@ mod tests {
         assert!(vt.alternate_screen());
         vt.process(b"\x1b[?1049l"); // leave alternate screen
         assert!(!vt.alternate_screen());
+    }
+
+    // ---- render_text vs the cell-backed replay ---------------------------
+
+    /// `render_text` must return exactly what the cell-backed replay returns.
+    fn assert_same_render(data: &[u8], rows: u16, cols: u16) {
+        let old = render_text_with_cells(data, rows, cols);
+        let mut replay = TextReplay::new(rows, cols);
+        replay.feed(data);
+        assert!(
+            !replay.lost_count,
+            "the replay lost count of scrolled rows ({rows}x{cols}, {} bytes)",
+            data.len()
+        );
+        let new = replay.finish();
+        if old != new {
+            let at = old.iter().zip(&new).position(|(a, b)| a != b);
+            panic!(
+                "render mismatch ({rows}x{cols}, {} bytes): {} vs {} rows, first difference at {at:?}\nold tail: {:?}\nnew tail: {:?}",
+                data.len(),
+                old.len(),
+                new.len(),
+                &old[old.len().saturating_sub(5)..],
+                &new[new.len().saturating_sub(5)..],
+            );
+        }
+    }
+
+    /// A Claude-style inline TUI: transcript lines scroll off the top while a
+    /// spinner block at the bottom is redrawn in place.
+    fn inline_tui(frames: usize) -> Vec<u8> {
+        let mut out = String::new();
+        let spin = ['✶', '✻', '✢', '✳', '✽', '·'];
+        for i in 0..frames {
+            if i > 0 {
+                out.push_str("\x1b[4A\r");
+            }
+            if i % 3 == 0 {
+                out.push_str(&format!(
+                    "\x1b[2K\x1b[32m●\x1b[0m step {i}: compile the cache module\r\n"
+                ));
+            }
+            if i % 17 == 0 {
+                out.push_str("\x1b[2K  ⎿  ☒ parse the config\r\n");
+                out.push_str("\x1b[2K     ◼ render the list\r\n");
+                out.push_str("\x1b[2K     ☐ write the tests\r\n");
+            }
+            out.push_str(&format!(
+                "\x1b[2K{} Thinking… ({i}s · esc to interrupt)\r\n",
+                spin[i % spin.len()]
+            ));
+            out.push_str(
+                "\x1b[2K╭────────────╮\r\n\x1b[2K│ >          │\r\n\x1b[2K╰────────────╯\r\n",
+            );
+        }
+        out.into_bytes()
+    }
+
+    #[test]
+    fn render_text_matches_on_a_scrolling_spinner_tui() {
+        let data = inline_tui(400);
+        assert_same_render(&data, 50, 200);
+        assert_same_render(&data, 24, 80);
+        // Status/badge windows start mid-stream, often mid-sequence.
+        for cut in [1, 7, 4096, data.len() - 32_768.min(data.len() - 1)] {
+            assert_same_render(&data[cut..], 50, 200);
+        }
+        let lines = render_text(&data, 50, 200);
+        assert!(lines.iter().any(|l| l.starts_with("● step 0:")));
+        assert!(lines.iter().any(|l| l.contains("Thinking… (399s")));
+    }
+
+    #[test]
+    fn render_text_matches_on_the_alternate_screen() {
+        let mut data = b"before\r\n".repeat(80);
+        data.extend_from_slice(b"\x1b[?1049h\x1b[2J");
+        for i in 0..200 {
+            data.extend_from_slice(
+                format!(
+                    "\x1b[?2026h\x1b[{};1H\x1b[2Kframe {i}\x1b[48;1H✻ Working ({i}s)\x1b[?2026l",
+                    i % 40 + 1
+                )
+                .as_bytes(),
+            );
+        }
+        assert_same_render(&data, 50, 200);
+        assert_eq!(
+            render_text(&data, 50, 200).last().unwrap(),
+            "✻ Working (199s)"
+        );
+        // Leaving it again puts the scrolled-off normal-buffer rows back.
+        data.extend_from_slice(b"\x1b[?1049lafter\r\n");
+        assert_same_render(&data, 50, 200);
+        // Toggling inside one write, and the 47/1047 forms.
+        let mut flips = Vec::new();
+        for i in 0..120 {
+            flips.extend_from_slice(
+                format!("row {i}\r\n\x1b[?47hx\x1b[?47l\x1b[?1047hy\x1b[?1047l").as_bytes(),
+            );
+        }
+        assert_same_render(&flips, 10, 40);
+    }
+
+    #[test]
+    fn render_text_matches_past_the_scrollback_cap() {
+        let mut data = Vec::new();
+        for i in 0..(SCROLLBACK_ROWS + 300) {
+            data.extend_from_slice(format!("line {i}\r\n").as_bytes());
+        }
+        assert_same_render(&data, 50, 200);
+        let lines = render_text(&data, 50, 200);
+        assert_eq!(lines.len(), SCROLLBACK_ROWS + 49);
+        assert_eq!(lines[0], "line 251");
+    }
+
+    #[test]
+    fn render_text_matches_on_resets_scroll_regions_and_bulk_scrolls() {
+        let cases: Vec<Vec<u8>> = vec![
+            // full reset drops the history
+            [
+                b"a\r\n".repeat(120),
+                b"\x1bcfresh\r\n".to_vec(),
+                b"b\r\n".repeat(70),
+            ]
+            .concat(),
+            // reset while on the alternate screen
+            [b"a\r\n".repeat(90), b"\x1b[?1049hzzz\x1bcafter".to_vec()].concat(),
+            // CSI n S, bounded by the screen height, in one byte
+            [
+                b"x\r\n".repeat(30),
+                b"\x1b[999Sy\x1b[5S\x1b[S".to_vec(),
+                b"z\r\n".repeat(30),
+            ]
+            .concat(),
+            // scroll regions keep rows out of history
+            [
+                b"\x1b[2;8r\x1b[8;1H".to_vec(),
+                b"r\n".repeat(50),
+                b"\x1b[r\x1b[10;1H".to_vec(),
+                b"n\n".repeat(30),
+            ]
+            .concat(),
+            // wrapping off the last row scrolls too; wide characters
+            "界".repeat(3000).into_bytes(),
+            "x".repeat(20_000).into_bytes(),
+            // trailing blank rows: cleared screen, blank lines, nothing at all
+            [b"text\r\n".repeat(60), b"\x1b[2J".to_vec()].concat(),
+            [b"text\r\n".to_vec(), b"\r\n".repeat(500)].concat(),
+            b"   \r\n\r\n".to_vec(),
+            b"\r\n\r\n".to_vec(),
+            Vec::new(),
+            // ESC c / CSI ... S / h / l split across steps and sequences
+            b"\x1b".to_vec(),
+            [
+                b"q\n".repeat(64),
+                b"\x1b[".to_vec(),
+                b"12".to_vec(),
+                b"S".to_vec(),
+            ]
+            .concat(),
+        ];
+        for (i, data) in cases.iter().enumerate() {
+            for (rows, cols) in [(50, 200), (5, 10), (2, 3), (60, 30)] {
+                let result = std::panic::catch_unwind(|| assert_same_render(data, rows, cols));
+                assert!(result.is_ok(), "case {i} at {rows}x{cols}");
+            }
+        }
+    }
+
+    #[test]
+    fn render_text_matches_on_random_terminal_noise() {
+        // Deterministic soup of the tokens TUIs emit, weighted toward the ones
+        // that scroll, switch screens or reset.
+        let tokens: &[&[u8]] = &[
+            b"\n",
+            b"\r\n",
+            b"\r",
+            b"\x0b",
+            b"\x0c",
+            b"\x08",
+            b"\t",
+            b"word ",
+            b"h",
+            b"l",
+            b"c",
+            b"S",
+            "界".as_bytes(),
+            "✻ ".as_bytes(),
+            b"\x1b[2K",
+            b"\x1b[J",
+            b"\x1b[2J",
+            b"\x1b[H",
+            b"\x1b[3A",
+            b"\x1b[12;4H",
+            b"\x1b[S",
+            b"\x1b[7S",
+            b"\x1b[60S",
+            b"\x1b[T",
+            b"\x1b[2L",
+            b"\x1b[3M",
+            b"\x1b[?1049h",
+            b"\x1b[?1049l",
+            b"\x1b[?47h",
+            b"\x1b[?47l",
+            b"\x1bc",
+            b"\x1bM",
+            b"\x1b7",
+            b"\x1b8",
+            b"\x1b[3;9r",
+            b"\x1b[r",
+            b"\x1b[31m",
+            b"\x1b[0m",
+            b"\x1b[?6n",
+            b"\x1b]0;title\x07",
+            b"\x1b[",
+            b"\x1b",
+        ];
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..150 {
+            let mut data = Vec::new();
+            let len = 50 + (next() % 1500) as usize;
+            for _ in 0..len {
+                let t = tokens[(next() % tokens.len() as u64) as usize];
+                // Newlines dominate real output: weight them up so history fills.
+                if next() % 3 == 0 {
+                    data.extend_from_slice(b"\r\n");
+                }
+                data.extend_from_slice(t);
+            }
+            let (rows, cols) = [(50, 200), (8, 20), (3, 5), (24, 80)][round % 4];
+            let result = std::panic::catch_unwind(|| assert_same_render(&data, rows, cols));
+            assert!(result.is_ok(), "round {round} at {rows}x{cols}");
+        }
+    }
+
+    #[test]
+    fn render_text_keeps_few_rows_of_cells() {
+        // The point of TextReplay: history lives in the parser only as a short
+        // window, never as SCROLLBACK_ROWS rows of cells.
+        let replay = TextReplay::new(50, 200);
+        assert!(replay.window <= 64, "window {}", replay.window);
+        let replay = TextReplay::new(200, 80);
+        assert_eq!(replay.window, 202);
     }
 }
