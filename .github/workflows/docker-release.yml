@@ -33,29 +33,20 @@ jobs:
     permissions:
       contents: read
     steps:
+      # First: the next step runs a script of this repository.
+      - uses: actions/checkout@v4
+
       - name: Check the version
         env:
           VERSION: ${{ inputs.version }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release version: $VERSION"; exit 1; }
-          # The Dockerfile installs this version from npm: wait until it is there.
-          # release.yml dispatches this right after `npm publish`, and npm lists a
-          # version only once it has scanned it: "typically around five minutes",
-          # "up to 15 minutes or more" (GitHub changelog 2026-07-28, "npm
-          # publish-time malware scanning and dual-use metadata"). Measured from
-          # the dispatch it took 4 to 11 minutes for 1.304.0 to 1.320.1, and the
-          # 5 minute wait this had gave up on 34 of those 39 releases.
-          deadline=$(( SECONDS + 1800 ))
-          until npm view "agent-yes@$VERSION" version >/dev/null 2>&1; do
-            if (( SECONDS >= deadline )); then
-              echo "agent-yes@$VERSION is not on npm after 30 minutes"
-              exit 1
-            fi
-            sleep 10
-          done
-          echo "agent-yes@$VERSION is on npm after ${SECONDS}s"
-
-      - uses: actions/checkout@v4
+          # The Dockerfile installs this version from npm, and release.yml
+          # dispatches this right after `npm publish`. Wait until npm serves the
+          # version, listed and its tarball answered, for 30 minutes at most.
+          # The script says why that takes minutes, and how it keeps to its
+          # time whatever the registry does.
+          node .github/scripts/await-npm-release.mjs agent-yes "$VERSION"
 
       - uses: docker/setup-qemu-action@v3
 
