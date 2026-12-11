@@ -178,6 +178,9 @@ fn warn_cwd_passthrough() {
 /// before). Decided before the tokio runtime exists, while the process has
 /// one thread.
 fn main() -> Result<()> {
+    // Both rustls providers are compiled in (by different dependencies), so rustls cannot
+    // choose one itself and panics on the first TLS connection. Pick ring, once, up front.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     use front_door_os::{Checked, Role};
     match front_door_os::role() {
         Role::Standalone => runner_main(None),

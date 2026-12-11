@@ -106,6 +106,9 @@ enum ServeAction {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Both rustls providers are compiled in (by different dependencies), so rustls cannot
+    // choose one itself and panics on the first TLS connection. Pick ring, once, up front.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     // Read the room link out of the environment BEFORE the runtime starts any
     // thread (removing an env var is only sound single-threaded), so no agent
     // or shell this daemon spawns inherits it. It arrives in the env rather
