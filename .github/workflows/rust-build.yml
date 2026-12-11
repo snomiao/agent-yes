@@ -315,12 +315,13 @@ jobs:
           cargo test --release --target ${{ matrix.target }} --bin ayrs serve::token
           cargo test --release --target ${{ matrix.target }} --bin ayrs serve::room_member
 
-      # The room claim, and the serve-token checks made while waiting for it
-      # (share.rs claim_tests). Linux only: the tests park on a `sleep` child.
-      - name: Test room claim and token checks (Linux)
+      # Exercise room claims and daemon startup over loopback TLS on Linux.
+      - name: Test room claim and TLS startup (Linux)
         if: github.event_name == 'pull_request' && matrix.target == 'x86_64-unknown-linux-gnu'
         working-directory: rs
-        run: cargo test --release --target ${{ matrix.target }} --bin ayrs serve::share::claim_tests
+        run: |
+          cargo test --release --target ${{ matrix.target }} --bin ayrs serve::share::claim_tests
+          cargo test --release --target ${{ matrix.target }} --test serve_log_secrets
 
       # The native front door (docs/front-door.md): its decisions against the
       # fixture, the role on built layouts, the real probes, and the built
