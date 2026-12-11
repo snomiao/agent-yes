@@ -934,7 +934,7 @@ describe("subcommands.cmdLs human table", () => {
     } finally {
       cap.restore();
     }
-    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+COST\s+CWD\s+NOTE\/PROMPT/);
+    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+IDLE\s+COST\s+CWD\s+NOTE\/PROMPT/);
     expect(cap.text).toMatch(new RegExp(`${process.pid}\\s`));
     expect(cap.text).toMatch(/claude/);
     expect(cap.text).toMatch(/table format test/);
@@ -1003,7 +1003,7 @@ describe("subcommands.cmdLs human table", () => {
     }
   });
 
-  it("--local forces the rich local-only table (AGE column, no HOST column)", async () => {
+  it("--local forces the rich local-only table (IDLE column, no HOST column)", async () => {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     await appendGlobalPid({
@@ -1024,9 +1024,9 @@ describe("subcommands.cmdLs human table", () => {
     } finally {
       cap.restore();
     }
-    // The local table has an AGE column under NOTE/PROMPT; the aggregated remote
-    // table has a HOST column and no AGE. --local must pick the former.
-    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+COST\s+CWD\s+NOTE\/PROMPT/);
+    // The local table has an IDLE column under NOTE/PROMPT; the aggregated remote
+    // table has a HOST column and no COST. --local must pick the former.
+    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+IDLE\s+COST\s+CWD\s+NOTE\/PROMPT/);
     expect(cap.text).not.toMatch(/^HOST\s/m);
     expect(cap.text).toMatch(new RegExp(`${process.pid}\\s`));
   });

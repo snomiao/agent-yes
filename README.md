@@ -2,7 +2,7 @@
 
 ![Scripted 10-second demo: ay claude automatically confirms a folder-trust prompt, then ay ls lists the running agent.](docs/readme-demo.gif)
 
-*Scripted with synthetic data; no live agent session is recorded.*
+_Scripted with synthetic data; no live agent session is recorded._
 
 Drive Claude Code, Codex, Copilot, Cursor, Qwen, and other agent harnesses through one command: **`ay <harness>`**.
 
@@ -265,6 +265,7 @@ running on the machine — both TS- and Rust-spawned ones:
 ay ls                                  # list all running agents
 ay ls codex                            # filter (matches pid, cwd, cli, or prompt)
 ay ls --hosts                          # list machines instead: local, remotes, room members
+ay ls --idle-over 7d                   # only agents with no activity for 7 days (stop candidates)
 ay tail <keyword>                      # render last 96 lines via @xterm/headless
 ay cat <keyword>                       # full rendered log
 ay read <keyword>                      # same, with pagination (--last/--range/…)
@@ -274,6 +275,14 @@ ay send <keyword> "" --code=ctrl-c     # send a Ctrl+C
 ay attach <keyword>                    # interactive attach (detach: Ctrl-\)
 ay stop <keyword>                      # graceful shutdown (claude/codex: /exit)
 ```
+
+The `IDLE` column is the time since the agent last did something: its last
+output (terminal queries such as an idle TUI's cursor polls do not count) or the
+last keystroke typed at its terminal. `ay ls --json` carries the same clock as
+`last_active` (ISO time) and `idle_for_s` on every row. `--idle-over <dur>`
+(`90m`, `3h`, `7d`; a bare number is seconds) keeps only live agents idle at
+least that long, so idle lanes can be found and stopped to free memory; `ay ps`
+shows how much each one holds.
 
 `ay send` writes to busy agents without waiting for idle, using native Enter
 delivery (including the CLI's own queue). Existing drafts and active typing

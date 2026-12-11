@@ -1,4 +1,5 @@
 import { eventFile, readStreamSnapshot } from "./stream/state.ts";
+import { filterIdleOver, idleFields, parseIdleOver, pickLastActive } from "./lsIdle.ts";
 import { xmlAttribute, xmlText } from "./envelopeXml.ts";
 import { sendStdinLines } from "./sendStdin.ts";
 import { sendStream } from "./stream/send.ts";
@@ -1905,7 +1906,7 @@ async function remotePost(
 
 async function runRemoteLs(
   remote: ResolvedRemote,
-  opts: { all: boolean; active: boolean },
+  opts: { all: boolean; active: boolean; idleOverMs?: number | null },
 ): Promise<number> {
   const params = new URLSearchParams();
   if (remote.keyword) params.set("keyword", remote.keyword);
@@ -1916,7 +1917,7 @@ async function runRemoteLs(
     process.stderr.write(`remote error ${res.status}: ${await res.text()}\n`);
     return 1;
   }
-  const records = (await res.json()) as any[];
+  const fetched = (await res.json()) as any[];
   // A direct `ay ls <alias>` is the freshest data there is — fold it into the
   // cached-first fleet listing's snapshot for that alias (no keyword filter,
   // or the cache would hold a subset and print it as the whole machine).
@@ -1924,9 +1925,20 @@ async function runRemoteLs(
     const now = Date.now();
     const prev = await readRemoteSnapshot(remote.label);
     await writeRemoteSnapshot(
-      noteSnapshotResult(prev, remote.label, { ok: true, records }, now),
+      noteSnapshotResult(prev, remote.label, { ok: true, records: fetched }, now),
     ).catch(() => {});
   }
+  const idleNow = Date.now();
+  const records =
+    opts.idleOverMs == null
+      ? fetched
+      : filterIdleOver(
+          fetched,
+          opts.idleOverMs,
+          idleNow,
+          (r) => r.last_active_at,
+          (r) => r.status === "stopped" || r.status === "exited",
+        );
   if (records.length === 0) {
     process.stderr.write(
       remote.keyword
@@ -1936,20 +1948,24 @@ async function runRemoteLs(
     return 0;
   }
   process.stderr.write(`[remote ${remote.label}]\n`);
+  const idleOf = (r: any) =>
+    typeof r.last_active_at === "number" ? humanizeAge(idleNow - r.last_active_at) : "-";
   const termWidth = (process.stdout as any).columns ?? 120;
   const widths = {
     pid: Math.max(3, ...records.map((r: any) => String(r.pid).length)),
     cli: Math.max(3, ...records.map((r: any) => String(r.cli).length)),
     status: Math.max(6, ...records.map((r: any) => String(r.status).length)),
+    idle: Math.max(4, ...records.map((r: any) => idleOf(r).length)),
     cwd: Math.max(3, ...records.map((r: any) => String(r.cwd).length)),
   };
-  const fixedWidth = widths.pid + widths.cli + widths.status + widths.cwd + 4 * 2;
+  const fixedWidth = widths.pid + widths.cli + widths.status + widths.idle + widths.cwd + 5 * 2;
   const promptBudget = Math.max(20, termWidth - fixedWidth - 1);
   const header =
     [
       "PID".padEnd(widths.pid),
       "CLI".padEnd(widths.cli),
       "STATUS".padEnd(widths.status),
+      "IDLE".padEnd(widths.idle),
       "CWD".padEnd(widths.cwd),
       "PROMPT",
     ].join("  ") + "\n";
@@ -1961,6 +1977,7 @@ async function runRemoteLs(
         String(r.pid).padEnd(widths.pid),
         String(r.cli).padEnd(widths.cli),
         String(r.status).padEnd(widths.status),
+        idleOf(r).padEnd(widths.idle),
         String(r.cwd).padEnd(widths.cwd),
         label,
       ].join("  ") + "\n",
@@ -2696,6 +2713,8 @@ async function runAllRemotesLs(opts: {
   /** Per-remote budget for a foreground refresh. */
   timeoutMs: number;
   json: boolean;
+  /** `--idle-over`: keep only rows idle at least this long; null = no filter. */
+  idleOverMs?: number | null;
 }): Promise<number> {
   const remotes = await readRemotes();
   const localOpts: CommonOpts = {
@@ -2834,6 +2853,22 @@ async function runAllRemotesLs(opts: {
   }
   for (const s of sections)
     byHost.push({ host: s.alias, records: s.snap?.records ?? [], cached: !s.live });
+  // `last_active` / `idle_for_s` on every row (remote rows derive them from the
+  // `last_active_at` their /api/ls already carries), then the --idle-over filter.
+  const idleNow = Date.now();
+  const withIdle = (records: any[]): any[] => {
+    const out = records.map((r) => ({ ...r, ...idleFields(r.last_active_at, idleNow) }));
+    return opts.idleOverMs == null
+      ? out
+      : filterIdleOver(
+          out,
+          opts.idleOverMs,
+          idleNow,
+          (r) => r.last_active_at,
+          (r) => r.status === "stopped" || r.status === "exited",
+        );
+  };
+  for (const h of byHost) h.records = withIdle(h.records);
 
   if (opts.json) {
     // Aggregated shape (only when remotes are asked for — plain `ay ls --json`
@@ -2846,6 +2881,7 @@ async function runAllRemotesLs(opts: {
           s.alias,
           {
             ...jsonRemote(s.snap, healthNow),
+            records: byHost.find((h) => h.host === s.alias)?.records ?? [],
             live: s.live,
             refreshing: s.refreshing,
             failure: s.failure,
@@ -2885,7 +2921,7 @@ async function runAllRemotesLs(opts: {
   const anyCached = sections.some((s) => !s.live);
   const footer = () => {
     if (rows.some((r) => r.cached))
-      process.stderr.write(`* = from cache (AGE is real; STATUS may have changed since)\n`);
+      process.stderr.write(`* = from cache (IDLE is real; STATUS may have changed since)\n`);
     if (anyCached)
       process.stderr.write(
         `ay ls --waitFor=all   # block until fresh data from every local+remote machine\n`,
@@ -2907,7 +2943,7 @@ async function runAllRemotesLs(opts: {
   const cliW = Math.max(3, ...rows.map((r) => String(r.rec.cli).length));
   const statusOf = (r: HostedRow) => String(r.rec.status) + (r.cached ? "*" : "");
   const statusW = Math.max(6, ...rows.map((r) => statusOf(r).length));
-  const ageW = Math.max(3, ...rows.map((r) => ageOf(r.rec).length));
+  const ageW = Math.max(4, ...rows.map((r) => ageOf(r.rec).length));
   const cwdW = Math.max(3, ...rows.map((r) => cwdLabel(r.rec).length));
   const promptBudget = Math.max(
     20,
@@ -2920,7 +2956,7 @@ async function runAllRemotesLs(opts: {
       "PID".padEnd(pidW),
       "CLI".padEnd(cliW),
       "STATUS".padEnd(statusW),
-      "AGE".padEnd(ageW),
+      "IDLE".padEnd(ageW),
       "CWD".padEnd(cwdW),
       "PROMPT",
     ].join("  ") + "\n",
@@ -3223,15 +3259,23 @@ export async function deriveLiveState(
 /**
  * When the agent last wrote stdout — the log file's mtime, falling back to
  * started_at when there's no log yet (freshly spawned). Mirrors serve.ts's
- * `last_active_at`, so the `ay ls` AGE column measures STALENESS (time since the
+ * `last_active_at`, so the `ay ls` IDLE column measures STALENESS (time since the
  * agent last produced output) rather than lifetime — matching the console's
  * left-panel age. A long-lived but quiet agent then reads as stale, not "new".
  */
 async function deriveLastActiveAt(r: GlobalPidRecord): Promise<number> {
-  if (!r.log_file) return r.started_at;
-  return stat(r.log_file)
-    .then((s) => s.mtimeMs)
-    .catch(() => r.started_at);
+  // Stream-mode agents write their event file, not a PTY log.
+  const file = r.mode === "stream" ? eventFile(r) : r.log_file;
+  const [outputAt, stdinAt] = await Promise.all([
+    file
+      ? stat(file)
+          .then((s) => s.mtimeMs)
+          .catch(() => null)
+      : Promise.resolve(null),
+    // The user's last keystroke at the agent's terminal counts as activity too.
+    lastStdinAt(r.pid),
+  ]);
+  return pickLastActive(r.started_at, outputAt, stdinAt);
 }
 
 // Git dirty/sync counts for one repo, in the shape serve.ts's /api/ls returns
@@ -3388,6 +3432,12 @@ async function cmdLs(rest: string[]): Promise<number> {
       description: "Only show agents with an alive process",
     })
     .option("json", { type: "boolean", default: false, description: "Output as JSON array" })
+    .option("idle-over", {
+      type: "string",
+      description:
+        "Only agents idle for at least this long (e.g. 90m, 3h, 7d; a bare number is seconds): " +
+        "no output and no keystroke since. Lists candidates to stop. Stopped agents are left out",
+    })
     .option("watch", {
       alias: "w",
       type: "boolean",
@@ -3458,6 +3508,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     .example("ay ls --json", "machine-readable output")
     .example("ay ls --watch", "stream state transitions for a whole fan-out as NDJSON")
     .example("ay ls myrepo", "filter by cwd/prompt keyword")
+    .example("ay ls --idle-over 7d", "agents with no activity for a week (candidates to stop)")
     .help(false)
     .version(false)
     .exitProcess(false);
@@ -3470,6 +3521,20 @@ async function cmdLs(rest: string[]): Promise<number> {
   }
 
   const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
+  let idleOverMs: number | null = null;
+  if (argv["idle-over"] !== undefined) {
+    idleOverMs = parseIdleOver(argv["idle-over"]);
+    if (idleOverMs === null) {
+      process.stderr.write(
+        `ay ls: --idle-over wants a duration like 90m, 3h or 7d, got "${String(argv["idle-over"])}"\n`,
+      );
+      return 2;
+    }
+    if (argv.hosts || argv.watch) {
+      process.stderr.write("ay ls: --idle-over does not combine with --hosts or --watch\n");
+      return 2;
+    }
+  }
   // `--hosts` lists machines, not agents. Decided before anything below dials
   // a remote (a keyword naming one, the fleet view), so plain `ay ls` is untouched.
   if (argv.hosts)
@@ -3488,7 +3553,7 @@ async function cmdLs(rest: string[]): Promise<number> {
   // remote, regardless of the local/all-remotes default below.
   if (keyword) {
     const remote = await resolveRemoteSpec(keyword);
-    if (remote) return runRemoteLs(remote, { all: argv.all, active: argv.active });
+    if (remote) return runRemoteLs(remote, { all: argv.all, active: argv.active, idleOverMs });
   }
   const opts: CommonOpts = {
     all: argv.all,
@@ -3643,11 +3708,29 @@ async function cmdLs(rest: string[]): Promise<number> {
         waitFor,
         timeoutMs: Math.max(1, Number(argv.timeout) || 30) * 1000,
         json: opts.json,
+        idleOverMs,
       });
     }
   }
 
-  const records = await listRecords(keyword, opts);
+  const now = Date.now();
+  let records = await listRecords(keyword, opts);
+  // One stat per agent, shared by --idle-over, the JSON fields and the IDLE column.
+  const lastActive = new Map<number, number>(
+    await Promise.all(records.map(async (r) => [r.pid, await deriveLastActiveAt(r)] as const)),
+  );
+  if (idleOverMs !== null) {
+    const live = new Map(
+      await Promise.all(records.map(async (r) => [r.pid, await deriveLiveStatus(r)] as const)),
+    );
+    records = filterIdleOver(
+      records,
+      idleOverMs,
+      now,
+      (r) => lastActive.get(r.pid),
+      (r) => live.get(r.pid) === "exited",
+    );
+  }
 
   if (opts.json) {
     // Enrich each record with the live computed `state` (incl. needs_input) and
@@ -3658,6 +3741,7 @@ async function cmdLs(rest: string[]): Promise<number> {
       records.map(async (r) => ({
         ...r,
         ...(await deriveLiveState(r)),
+        ...idleFields(lastActive.get(r.pid), now),
         ...(r.mode === "stream" ? { cost_usd: (await readStreamSnapshot(r)).costUsd ?? null } : {}),
       })),
     );
@@ -3667,7 +3751,11 @@ async function cmdLs(rest: string[]): Promise<number> {
 
   if (records.length === 0) {
     process.stderr.write(
-      keyword ? `no running agents matched "${keyword}"\n` : "no running agents\n",
+      idleOverMs !== null
+        ? `no running agents idle for ${humanizeAge(idleOverMs)} or more\n`
+        : keyword
+          ? `no running agents matched "${keyword}"\n`
+          : "no running agents\n",
     );
     return 0;
   }
@@ -3677,13 +3765,9 @@ async function cmdLs(rest: string[]): Promise<number> {
   // context and users on narrow ones don't get an awkwardly-wrapped table.
   const termWidth = (process.stdout as any).columns ?? 120;
 
-  // AGE is time since last stdout (staleness), not lifetime — same signal the
-  // console's left panel shows. Precomputed here (one stat() per agent) so the
-  // width pass and the row pass agree without stat()ing twice.
-  const now = Date.now();
-  const lastActive = new Map<number, number>(
-    await Promise.all(records.map(async (r) => [r.pid, await deriveLastActiveAt(r)] as const)),
-  );
+  // IDLE is time since the last output or keystroke (staleness), not lifetime —
+  // same signal the console's left panel shows. `lastActive` is precomputed
+  // above so the width pass and the row pass agree without stat()ing twice.
   const ageOf = (r: GlobalPidRecord) => humanizeAge(now - (lastActive.get(r.pid) ?? r.started_at));
 
   const rawCwds = records.map((r) => cwdLabel(r));
@@ -3702,7 +3786,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     pid: Math.max(3, ...records.map((r) => String(r.pid).length)),
     cli: Math.max(3, ...records.map((r) => r.cli.length)),
     status: Math.max(6, ...records.map((r) => r.status.length)),
-    age: Math.max(3, ...records.map((r) => ageOf(r).length)),
+    age: Math.max(4, ...records.map((r) => ageOf(r).length)),
     cwd: Math.max(3, ...rawCwds.map((c) => c.length)),
   };
   const fixedWidth =
@@ -3789,7 +3873,7 @@ async function cmdLs(rest: string[]): Promise<number> {
       "PID".padEnd(widths.pid),
       "CLI".padEnd(widths.cli),
       "STATUS".padEnd(widths.status),
-      "AGE".padEnd(widths.age),
+      "IDLE".padEnd(widths.age),
       "COST".padEnd(widths.cost),
       "CWD".padEnd(widths.cwd),
       "NOTE/PROMPT",

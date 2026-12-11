@@ -107,7 +107,7 @@ export function isStale(
   return age < 0 || age >= freshMs;
 }
 
-/** "0s", "42s", "3m", "5h", "2d" — the table's AGE column vocabulary. */
+/** "0s", "42s", "3m", "5h", "2d" — the table's IDLE column vocabulary. */
 export function humanizeAge(ms: number): string {
   if (ms < 1000) return "0s";
   const s = Math.floor(ms / 1000);
