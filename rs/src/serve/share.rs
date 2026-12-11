@@ -1439,7 +1439,7 @@ async fn connect_once(
     let (mut sink, mut stream) = ws.split();
 
     let auth_token = e2e::derive_auth_token(secret, &room.room, &room.host)?;
-    let mut hello = json!({"type": "hello", "role": "host", "v": 2, "token": auth_token});
+    let mut hello = json!({"type": "hello", "role": "host", "v": 2, "ver": env!("CARGO_PKG_VERSION"), "token": auth_token});
     if let Some(m) = member {
         // One member of a room that may have several hosts. A signaling
         // server without multi-host rooms ignores these fields.

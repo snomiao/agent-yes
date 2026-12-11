@@ -41,6 +41,10 @@
       // am I actually running?" — including an offline-cached PWA shell —
       // from the devtools console or the left-panel header.
       window.AY_BUILD = /^__/.test("__AY_BUILD__") ? "dev" : "__AY_BUILD__";
+      // The agent-yes release this deploy was built from (package.json, also
+      // stamped by build-assets.sh); "" when served raw, i.e. unknown. rtc.js
+      // sends it in the room hello, and hosts older than it are marked.
+      window.AY_VERSION = /^__/.test("__AY_VERSION__") ? "" : "__AY_VERSION__";
       console.log("agent-yes console build:", window.AY_BUILD);
       if ("serviceWorker" in navigator) {
         addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
@@ -696,6 +700,19 @@
         border: 1px solid currentColor;
         opacity: 0.85;
       }
+      /* A share-room machine's agent-yes version on its peer header; amber when
+         it is older than the room's newest or this console's build. */
+      .ghead .gver {
+        font-family: var(--mono);
+        font-size: 10px;
+        opacity: 0.6;
+        flex: none;
+      }
+      .ghead .gver.old {
+        color: var(--amber);
+        opacity: 1;
+        cursor: help;
+      }
       .sub {
         color: var(--muted);
         font-size: 12.5px;
@@ -864,6 +881,18 @@
       }
       .rooms .res.warn {
         color: var(--amber);
+      }
+      /* The room's agent-yes version(s), amber when a machine in it is old. */
+      .rooms .ver {
+        font-family: var(--mono);
+        font-size: 10.5px;
+        color: var(--muted);
+        white-space: nowrap;
+        flex: none;
+      }
+      .rooms .ver.old {
+        color: var(--amber);
+        cursor: help;
       }
       .rooms .rx {
         color: var(--muted);
@@ -2671,6 +2700,8 @@
         memPct,
         resLabel,
         roomFailHint,
+        hostVersionMark,
+        roomVersionMark,
         badgesFor,
         advanceStdinFlashes,
         focusSummary,
@@ -6189,13 +6220,33 @@ my.translate = async (text, lang) => {
         return bytes + "B";
       }
 
+      // A share-room machine's agent-yes version: its own /api/version once
+      // connected, else what it reported to the room (the roster). "" if neither.
+      function sourceVersion(s) {
+        if (s?.version) return s.version;
+        const root = s?.parent ? sources.get(s.parent) : s;
+        const peer = s?.member || s?.client?.member;
+        return root?.client?.roster?.find((h) => h.peer === peer)?.ver || "";
+      }
+      // The version on a share-room machine's header, amber when it is older
+      // than the newest machine in its room or than this console's own build.
+      function verTagHtml(src) {
+        const s = sources.get(src);
+        if (!s || s.kind !== "rtc") return "";
+        const room = roomSources(s.room || s.id).map(sourceVersion);
+        const m = hostVersionMark(sourceVersion(s), room, window.AY_VERSION || "");
+        return m
+          ? `<span class="gver${m.old ? " old" : ""}" title="${esc(m.tip)}">v${esc(m.label)}</span>`
+          : "";
+      }
+
       function headerHtml(r) {
         const icon = r.kind === "room" ? "▤" : "▣";
         // Peer headers carry their host's connection type (lan/wan/relay), so a
         // mixed room shows at a glance which hosts are local vs reached over WAN.
         const ctag =
           r.kind === "peer"
-            ? connTagHtml(hostKinds.get((r.room || "") + " " + (r.host || "")))
+            ? connTagHtml(hostKinds.get((r.room || "") + " " + (r.host || ""))) + verTagHtml(r.src)
             : "";
         const resSuffix = r.kind === "room" ? resLineHtml() : "";
         return `<div class="ghead g-${r.kind}">${r.branch ? `<span class="tbranch">${esc(r.branch)}</span>` : ""}<span class="gicon">${icon}</span><span class="glabel">${esc(r.label || "")}${resSuffix}</span>${ctag}<span class="gkind">${r.kind}</span></div>`;
@@ -8506,8 +8557,10 @@ my.translate = async (text, lang) => {
           // there would look successful while silently dropping every key. Keep
           // the legacy request/response path until the host advertises support.
           c.fastInput = false;
+          s.version = ""; // this member's own, read below (the roster's until then)
           try {
             const version = await s.tx.fetchJSON("/api/version");
+            if (typeof version?.version === "string") s.version = version.version;
             c.fastInput = Array.isArray(version?.features)
               ? version.features.includes("rtc-stdin-v1")
               : false;
@@ -8845,6 +8898,20 @@ my.translate = async (text, lang) => {
         return `<span class="res${warn ? " warn" : ""}" title="${esc(tip + multi)}">${esc(label)}</span>`;
       }
 
+      // The room row's agent-yes version chip: one version, or the range when
+      // its machines differ; amber when one is older than the newest machine
+      // in the room or than this console's build (console-logic.js).
+      function verChipHtml(name) {
+        const hosts = roomSources(name).map((s) => ({
+          name: hostStats.get(s.id)?.host || s.deviceLabel || s.member || s.id,
+          ver: sourceVersion(s),
+        }));
+        const m = roomVersionMark(hosts, window.AY_VERSION || "");
+        return m
+          ? `<span class="ver${m.old ? " old" : ""}" title="${esc(m.tip)}">v${esc(m.label)}</span>`
+          : "";
+      }
+
       function renderRooms() {
         const r = loadRooms();
         const names = Object.keys(r).sort((a, b) => r[b].ts - r[a].ts);
@@ -8863,6 +8930,7 @@ my.translate = async (text, lang) => {
             ].join(", ") || n,
           )}</span>
           <span class="rhost">${esc(r[n].host)}</span>
+          ${verChipHtml(n)}
           ${resChipHtml(n)}
           ${syncSignedIn ? `<label><input type="checkbox" data-sync="${esc(n)}" ${r[n].sync === true ? "checked" : ""}> Sync</label>` : ""}
           <span class="rx" data-del="${esc(n)}" title="forget">✕</span></div>`,

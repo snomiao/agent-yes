@@ -19,6 +19,20 @@
 //   the longest-present one, exactly as before.
 //
 // Host frames carry `from` so a viewer can tell the members apart.
+//
+// Versions (rustify docs/updates.md, "Peer levels"). A hello may carry `ver`,
+// the agent-yes version of the program saying it; a web page sends its build's
+// version when it knows it. The roster and host-join pass a member's on, so a
+// viewer can show it and mark an old one.
+//
+// MIN_AY_VERSION (a Worker variable, see worker.ts) is the oldest agent-yes a
+// room admits. Unset, every hello is admitted as before. Set, a hello that is
+// older, or that has no `ver` (every agent-yes before this field), is refused
+// with a reason that names the version and how to update. Web pages say
+// `web: true` and are not held to it: the console is deployed with this Worker
+// (or served by an `ay serve`, which the minimum covers when it hosts), so a
+// minimum raised past the deployed console would lock everyone out of it. Like
+// the protocol pin, this keeps out honest, outdated peers; it is not auth.
 
 export type Attach = {
   authed: boolean;
@@ -33,6 +47,8 @@ export type Attach = {
   since?: number;
   /** Older client: the one host it was handed to. */
   host?: string;
+  /** The agent-yes version its hello reported, when it sent one. */
+  ver?: string;
 };
 
 export type Sock<S> = { s: S; a: Attach | null };
@@ -54,14 +70,83 @@ export type HelloResult<S> = { effects: Effect<S>[]; store?: Partial<Stored> };
 const NAME_MAX = 64;
 const HOST_ID = /^[A-Za-z0-9_-]{1,32}$/;
 
+/**
+ * Close code for a HOST refused for its version. Not 1008: a host reads 1008
+ * as a room pinned to another generation and rotates to a fresh room
+ * (ts/share.ts, rs/src/serve/share.rs), which would be refused as well and
+ * lose its link. On any other code it reconnects, and gets in once updated.
+ * A viewer is refused with 1008, whose reason the console and `ay` show.
+ */
+export const OUTDATED_HOST = 4426;
+
+const VER_MAX = 32;
+const VERSION = /^v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/** A hello's `ver` as kept and passed on: short, from a safe alphabet, else "". */
+export function cleanVersion(raw: unknown): string {
+  const v = typeof raw === "string" ? raw.trim() : "";
+  return v.length <= VER_MAX && /^[0-9A-Za-z.+-]+$/.test(v) ? v : "";
+}
+
+/** -1, 0 or 1; null when either is not a version. A prerelease sorts below its release. */
+export function compareVersions(a: string, b: string): number | null {
+  const x = VERSION.exec(a);
+  const y = VERSION.exec(b);
+  if (!x || !y) return null;
+  for (let i = 1; i <= 3; i++) {
+    const d = Number(x[i]) - Number(y[i]);
+    if (d) return Math.sign(d);
+  }
+  if (!x[4] || !y[4]) return x[4] ? -1 : y[4] ? 1 : 0;
+  const p = x[4].split(".");
+  const q = y[4].split(".");
+  for (let i = 0; i < Math.max(p.length, q.length); i++) {
+    const s = p[i];
+    const t = q[i];
+    if (s === undefined) return -1;
+    if (t === undefined) return 1;
+    const sn = /^\d+$/.test(s);
+    const tn = /^\d+$/.test(t);
+    if (sn && tn && Number(s) !== Number(t)) return Math.sign(Number(s) - Number(t));
+    if (sn !== tn) return sn ? -1 : 1;
+    if (!sn && s !== t) return s < t ? -1 : 1;
+  }
+  return 0;
+}
+
+/** The minimum a Worker variable sets: a version, or "" (off) when unset or not one. */
+export function minVersion(raw: unknown): string {
+  const v = cleanVersion(raw);
+  return compareVersions(v, v) === null ? "" : v;
+}
+
+/**
+ * The close reason for a hello older than `min` (or with no version). A close
+ * reason holds 123 bytes, so the update hint shrinks to fit; with the versions
+ * cut to 20 characters, at least `bun add -g agent-yes@latest` always does.
+ */
+export function outdatedReason(ver: string, min: string): string {
+  const cut = (v: string) => v.slice(0, 20);
+  const head = `agent-yes ${cut(min)}+ required, got ${cut(ver) || "none"}.`;
+  const bun = "bun add -g agent-yes@latest";
+  const how = `${bun} / npm i -g agent-yes@latest`;
+  for (const tail of [` Restart to update, or: ${how}`, ` Update: ${how}`])
+    if (head.length + tail.length <= 123) return head + tail;
+  return `${head} Update: ${bun}`;
+}
+
 const isHost = (a: Attach | null | undefined): a is Attach => !!a?.authed && a.role === "host";
 const isClient = (a: Attach | null | undefined): a is Attach => !!a?.authed && a.role === "client";
 
+export type RosterEntry = { peer: string; name: string; ver?: string };
+
 /** The member list a multi-host client sees, one entry per peer id. */
-export function hostRoster<S>(socks: Sock<S>[]): { peer: string; name: string }[] {
-  const seen = new Map<string, string>();
-  for (const { a } of socks) if (isHost(a) && a.peer) seen.set(a.peer, a.name ?? "");
-  return [...seen].map(([peer, name]) => ({ peer, name }));
+export function hostRoster<S>(socks: Sock<S>[]): RosterEntry[] {
+  const seen = new Map<string, RosterEntry>();
+  for (const { a } of socks)
+    if (isHost(a) && a.peer)
+      seen.set(a.peer, { peer: a.peer, name: a.name ?? "", ...(a.ver ? { ver: a.ver } : {}) });
+  return [...seen.values()];
 }
 
 /** The host an older (single-host) client is handed to: the longest-present one. */
@@ -79,9 +164,11 @@ export function onHello<S>(
   socks: Sock<S>[],
   now: number,
   uuid: () => string,
+  /** MIN_AY_VERSION, raw from the Worker's environment. */
+  minAyVersion?: string,
 ): HelloResult<S> {
-  const reject = (reason: string): HelloResult<S> => ({
-    effects: [{ kind: "close", to: self, code: 1008, reason }],
+  const reject = (reason: string, code = 1008): HelloResult<S> => ({
+    effects: [{ kind: "close", to: self, code, reason }],
   });
   const role: "host" | "client" = msg.role === "host" ? "host" : "client";
   const token = String(msg.token ?? "");
@@ -89,6 +176,12 @@ export function onHello<S>(
   const mesh = msg.mesh === true;
   const multi = !mesh && msg.multi === true;
   const hostToken = typeof msg.hostToken === "string" ? msg.hostToken : "";
+  const ver = cleanVersion(msg.ver);
+  // Before anything else, so a refused hello can neither open the room nor
+  // replace a member that is in it.
+  const min = minVersion(minAyVersion);
+  if (min && msg.web !== true && !((compareVersions(ver, min) ?? -1) >= 0))
+    return reject(outdatedReason(ver, min), role === "host" ? OUTDATED_HOST : 1008);
   const store: Partial<Stored> = {};
   if (stored.token === undefined) {
     // Opening the room: a star room must be opened by its host; a mesh room
@@ -122,6 +215,7 @@ export function onHello<S>(
   const attach: Attach = { authed: true, role, peer, mesh, since: now };
   if (multi) attach.multi = true;
   if (name) attach.name = name;
+  if (ver) attach.ver = ver;
 
   // A member re-saying hello (its periodic refresh, or a restart) replaces
   // its own previous socket instead of becoming a second member.
@@ -163,7 +257,11 @@ export function onHello<S>(
       // viewer already connected to it ignores.
       for (const o of others)
         if (isClient(o.a) && o.a.multi)
-          effects.push({ kind: "send", to: o.s, msg: { type: "host-join", peer, name } });
+          effects.push({
+            kind: "send",
+            to: o.s,
+            msg: { type: "host-join", peer, name, ...(ver ? { ver } : {}) },
+          });
     }
     return { effects, store };
   }
