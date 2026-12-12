@@ -1204,8 +1204,10 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
           "hello-fifo",
           "--force",
         ]);
-        expect(code).toBe(1); // Bytes written, but no destination log proves submission.
-        expect(stdout.join("")).toMatch(/NOT SUBMITTED/);
+        // Bytes written, but no destination log can prove submission: a distinct
+        // retryable status, not "sent" and not the "still in input" failure (1).
+        expect(code).toBe(5);
+        expect(stdout.join("")).toMatch(/UNCONFIRMED/);
       } finally {
         process.stdout.write = orig;
         if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
@@ -4088,7 +4090,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
             '<ay-msg deadbeef from claude #900001 @ /repo/beta — reply: ay send 900001 "...">hi</ay-msg deadbeef>',
             "--force",
           ]);
-          expect(code).toBe(1); // This FIFO fixture has no destination log.
+          expect(code).toBe(5); // This FIFO fixture has no destination log: UNCONFIRMED.
           expect(stderr.join("")).toMatch(/DOUBLE wrapper/);
         } finally {
           process.stderr.write = origErr;
@@ -4171,7 +4173,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
           "plain body, quoting <ay-msg deadbeef …> mid-text is fine",
           "--force",
         ]);
-        expect(code).toBe(1); // This FIFO fixture has no destination log.
+        expect(code).toBe(5); // This FIFO fixture has no destination log: UNCONFIRMED.
         expect(stderr.join("")).not.toMatch(/DOUBLE wrapper/);
       } finally {
         process.stderr.write = origErr;
@@ -4245,7 +4247,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
           "hello from crm",
           "--force",
         ]);
-        expect(code).toBe(1); // This FIFO fixture has no destination log.
+        expect(code).toBe(5); // This FIFO fixture has no destination log: UNCONFIRMED.
       } finally {
         process.stdout.write = origOut;
         if (savedAyPid === undefined) delete process.env.AGENT_YES_PID;
