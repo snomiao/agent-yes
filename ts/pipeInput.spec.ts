@@ -17,6 +17,7 @@ import {
   isForegroundProcess,
   openControllingTty,
   parseStdinEnv,
+  runPipePump,
   promptViaArgv,
   sanitizeControls,
   truncateToFit,
@@ -336,7 +337,7 @@ describe("controlling terminal", () => {
 
 describe("streaming after the first batch", () => {
   it("oversize lines are truncated and the stream continues (oversize: truncate)", async () => {
-    const fits = await createFits(300, "Source: stdin");
+    const fits = await createFits("Source: stdin", { limit: 300 });
     const sent: string[] = [];
     const code = await sendStdinLines(
       (async function* () {
@@ -387,5 +388,104 @@ describe("streaming after the first batch", () => {
         (b) => b.length <= 10,
       ),
     ).rejects.toThrow(/exceeds the message limit/);
+  });
+});
+
+describe("the pump", () => {
+  const fitsAll = () => true;
+  const quick = { settleMs: 0, debounceMs: 10, maxWaitMs: 40 };
+
+  it("holds the data until the gate opens, then delivers carry-over first, in order", async () => {
+    const input = new PassThrough();
+    const source = new PipeSource(decodeStdin(input));
+    input.write("later\n");
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const sent: string[] = [];
+    const run = runPipePump({
+      source,
+      carry: "carried\n",
+      gate,
+      fits: fitsAll,
+      signal: new AbortController().signal,
+      deliver: async (body) => (sent.push(body), 0),
+      ...quick,
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(sent).toEqual([]); // nothing is delivered before the agent is ready
+    open();
+    await new Promise((r) => setTimeout(r, 60));
+    input.end();
+    expect(await run).toEqual({ code: 0 });
+    expect(sent.join("")).toBe("carried\nlater\n");
+  });
+
+  it("a finite pipe flushes at EOF and the pump simply ends", async () => {
+    const input = new PassThrough();
+    input.end("a\nb");
+    const sent: string[] = [];
+    const result = await runPipePump({
+      source: new PipeSource(decodeStdin(input)),
+      carry: "",
+      gate: Promise.resolve(),
+      fits: fitsAll,
+      signal: new AbortController().signal,
+      deliver: async (body) => (sent.push(body), 0),
+      ...quick,
+    });
+    expect(result).toEqual({ code: 0 });
+    expect(sent.join("")).toBe("a\nb");
+  });
+
+  it("a failed delivery stops the stream and reports it", async () => {
+    const input = new PassThrough();
+    input.write("one\n");
+    const result = await runPipePump({
+      source: new PipeSource(decodeStdin(input)),
+      carry: "",
+      gate: Promise.resolve(),
+      fits: fitsAll,
+      signal: new AbortController().signal,
+      deliver: async () => 1,
+      ...quick,
+    });
+    expect(result.code).toBe(1);
+    expect(result.reason).toMatch(/delivery/);
+    input.destroy();
+  });
+
+  it("agent_exit_closes_producer: aborting stops reading and releases the pipe", async () => {
+    const input = new PassThrough();
+    const controller = new AbortController();
+    const run = runPipePump({
+      source: new PipeSource(decodeStdin(input), () => input.destroy()),
+      carry: "",
+      gate: new Promise(() => {}), // the agent never became ready
+      fits: fitsAll,
+      signal: controller.signal,
+      deliver: async () => 0,
+      ...quick,
+    });
+    controller.abort();
+    expect(await run).toEqual({ code: 0 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(input.destroyed).toBe(true); // the producer would now see EPIPE
+  });
+
+  it("an oversize line is truncated and the stream continues", async () => {
+    const input = new PassThrough();
+    input.end("x".repeat(500) + "\nok\n");
+    const sent: string[] = [];
+    const result = await runPipePump({
+      source: new PipeSource(decodeStdin(input)),
+      carry: "",
+      gate: Promise.resolve(),
+      fits: (b) => b.length <= 100,
+      signal: new AbortController().signal,
+      deliver: async (body) => (sent.push(body), 0),
+      ...quick,
+    });
+    expect(result.code).toBe(0);
+    expect(sent.join("")).toMatch(/^x+\.\.\.\[\+\d+ chars truncated\]\nok\n$/);
   });
 });

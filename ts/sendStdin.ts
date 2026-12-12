@@ -1,5 +1,5 @@
 import { StringDecoder } from "node:string_decoder";
-import { truncateToFit, truncationKeep } from "./pipeInput.ts";
+import { truncateToFit, truncationKeep } from "./pipeText.ts";
 
 /** Bounded, sequential delivery. Never split a JSONL record between messages. */
 export async function sendStdinLines(

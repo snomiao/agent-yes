@@ -2,6 +2,7 @@ import { eventFile, readStreamSnapshot } from "./stream/state.ts";
 import { addVersions } from "./agentVersions.ts";
 import { xmlAttribute, xmlText } from "./envelopeXml.ts";
 import { sendStdinLines } from "./sendStdin.ts";
+import { decodeStdin, sanitizeControls } from "./pipeText.ts";
 import { sendStream } from "./stream/send.ts";
 /**
  * `ay ls / read / cat / tail / head / send` subcommand implementations.
@@ -964,6 +965,19 @@ export async function envelopeCostFor(
     inline: !/[\r\n]/.test(body),
   });
   return prefix.length + suffix.length + xmlText(body).length - body.length;
+}
+
+/**
+ * Whether one stdin batch fits a single message: its XML-escaped length plus the
+ * fixed envelope overhead stays within {@link SEND_BODY_MAX_CHARS}. The same
+ * check backs `ay send --stdin --lines` and the pipe pump of `producer | ay <cli>`.
+ */
+export function stdinBodyFits(
+  overhead: number,
+  raw: boolean,
+  limit = SEND_BODY_MAX_CHARS,
+): (body: string) => boolean {
+  return (body) => (raw ? body.length : xmlText(body).length) + overhead <= limit;
 }
 
 export function sendPayloadCapError(bodyLen: number, envelopeLen: number): string | null {
@@ -6546,6 +6560,11 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
       type: "string",
       description: "Attach a source remark as an escaped XML attribute on every message/batch",
     })
+    .option("source", {
+      type: "string",
+      description:
+        "Internal (used by `producer | ay <cli> ...`): the text comes from a pipe, not from an agent. Implies --force; sends as origin 'shell' without process-ancestry attribution, never dedupes, sanitises control characters, truncates over-long lines instead of failing, and defaults --remark to 'Source: <label>'",
+    })
     .example("printf 'hello' | ay send agent-id -", "Send stdin once at EOF")
     .example(
       "producer | ay send agent-id --stdin --lines --remark 'Source: https://example.com/thread/123'",
@@ -6610,7 +6629,15 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
     throw new Error("ay send: --stdin cannot be combined with a message argument");
   if (argv.lines && !argv.stdin && positionalMessage !== "-")
     throw new Error("ay send: --lines requires --stdin or positional -");
-  const remark = argv.remark;
+  // --source: the body is piped-in text, not an agent's words (see ts/pipeInput.ts).
+  const source = typeof argv.source === "string" ? argv.source.trim() : undefined;
+  if (argv.source !== undefined && !source)
+    throw new Error("ay send: --source needs a label, e.g. --source stdin");
+  // Skip process-ancestry attribution: an ay that carries piped text is itself
+  // inside the receiving agent's process tree, and the text must not be labelled
+  // as that agent's own words.
+  if (source) _senderVia = Promise.resolve({ agent: null, via: "observed" });
+  const remark = argv.remark ?? (source ? `Source: ${source}` : undefined);
   if (remark !== undefined && (argv.raw || process.env.AGENT_YES_SEND_RAW === "1"))
     throw new Error("ay send: --remark requires an XML envelope and cannot be combined with --raw");
   const sourceMessage = argv.stdin ? "-" : positionalMessage;
@@ -6619,7 +6646,8 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
   const readInput = async (): Promise<string> => {
     const chunks: Buffer[] = [];
     for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-    const body = Buffer.concat(chunks).toString("utf8").trimEnd();
+    const text = Buffer.concat(chunks).toString("utf8").trimEnd();
+    const body = source ? sanitizeControls(text.replace(/\r\n?/g, "\n")) : text;
     if (!body.trim())
       throw new Error("ay send: refusing to send an empty message (stdin was empty).");
     return body;
@@ -6628,17 +6656,22 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
     const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
     const remote = await resolveRemoteSpec(target);
     const overhead = await envelopeCostFor("\n", rawFlag, remote || undefined, remark);
-    const fits = (body: string) => {
-      const text = body;
-      return (rawFlag ? text.length : xmlText(text).length) + overhead <= SEND_BODY_MAX_CHARS;
-    };
+    const fits = stdinBodyFits(overhead, rawFlag);
     if (!fits(""))
       throw new Error("ay send: --remark leaves no room for stdin within the message limit");
     // Preserve options but pin a local fuzzy match to the resolved session.
     const args = [...rest];
     const index = args.indexOf(keyword!);
     if (index !== -1) args[index] = target;
-    const code = await sendStdinLines(process.stdin, (body) => cmdSend(args, body), fits);
+    const code = await sendStdinLines(
+      // --source text is untrusted: decode, normalise line ends and neutralise
+      // control characters before it is measured, and cut an over-long line
+      // rather than abort a never-ending feed.
+      source ? decodeStdin(process.stdin) : process.stdin,
+      (body) => cmdSend(args, body),
+      fits,
+      source ? { oversize: "truncate" } : undefined,
+    );
     if (code)
       process.stderr.write(
         "ay send: stdin streaming stopped on queued or failed delivery; remaining input was not sent. Do not resend the accepted batch.\n",
@@ -6791,7 +6824,8 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
   }
 
   // Who's sending, and have they actually looked at this target recently?
-  const force = Boolean(argv.force) || process.env.AGENT_YES_FORCE_SEND === "1";
+  const force =
+    Boolean(argv.force) || process.env.AGENT_YES_FORCE_SEND === "1" || source !== undefined;
   const raw = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
   const sender = await enforceSendGuards(record, force);
 
