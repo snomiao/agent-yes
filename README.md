@@ -265,6 +265,7 @@ running on the machine — both TS- and Rust-spawned ones:
 ay ls                                  # list all running agents
 ay ls codex                            # filter (matches pid, cwd, cli, or prompt)
 ay ls --hosts                          # list machines instead: local, remotes, room members
+ay ls --versions                       # add WRAP (agent-yes build each wrapper runs) and VER (the CLI's own version)
 ay tail <keyword>                      # render last 96 lines via @xterm/headless
 ay cat <keyword>                       # full rendered log
 ay read <keyword>                      # same, with pagination (--last/--range/…)

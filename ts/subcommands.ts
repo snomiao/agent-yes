@@ -1,4 +1,5 @@
 import { eventFile, readStreamSnapshot } from "./stream/state.ts";
+import { addVersions } from "./agentVersions.ts";
 import { xmlAttribute, xmlText } from "./envelopeXml.ts";
 import { sendStdinLines } from "./sendStdin.ts";
 import { sendStream } from "./stream/send.ts";
@@ -1467,6 +1468,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
       `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
       `  ay ls --hosts [--json]              list machines instead: local, each remote, each room\n` +
+      `  ay ls --versions                    add WRAP (agent-yes build each wrapper runs) and VER (CLI version)\n` +
       `                                        member — online/offline, agents, version, OS\n` +
       `  ay ps [keyword]                     per-agent CPU/RSS, rolled up over each\n` +
       `                                        agent's whole process tree, + box vitals\n` +
@@ -2717,6 +2719,7 @@ async function runAllRemotesLs(opts: {
   /** Per-remote budget for a foreground refresh. */
   timeoutMs: number;
   json: boolean;
+  versions?: boolean;
 }): Promise<number> {
   const remotes = await readRemotes();
   const localOpts: CommonOpts = {
@@ -2851,7 +2854,10 @@ async function runAllRemotesLs(opts: {
         };
       }),
     );
-    byHost.push({ host: "local", records: enriched });
+    byHost.push({
+      host: "local",
+      records: opts.versions ? await addVersions(enriched) : enriched,
+    });
   }
   for (const s of sections)
     byHost.push({ host: s.alias, records: s.snap?.records ?? [], cached: !s.live });
@@ -2926,13 +2932,26 @@ async function runAllRemotesLs(opts: {
   const hostW = Math.max(4, ...rows.map((r) => r.host.length));
   const pidW = Math.max(3, ...rows.map((r) => String(r.rec.pid).length));
   const cliW = Math.max(3, ...rows.map((r) => String(r.rec.cli).length));
+  const wrapOf = (rec: any) => String(rec.wrapper_version ?? "-");
+  const verOf = (rec: any) => String(rec.cli_version ?? "-");
+  const wrapW = opts.versions ? Math.max(4, ...rows.map((r) => wrapOf(r.rec).length)) : 0;
+  const verW = opts.versions ? Math.max(3, ...rows.map((r) => verOf(r.rec).length)) : 0;
   const statusOf = (r: HostedRow) => String(r.rec.status) + (r.cached ? "*" : "");
   const statusW = Math.max(6, ...rows.map((r) => statusOf(r).length));
   const ageW = Math.max(3, ...rows.map((r) => ageOf(r.rec).length));
   const cwdW = Math.max(3, ...rows.map((r) => cwdLabel(r.rec).length));
   const promptBudget = Math.max(
     20,
-    termWidth - hostW - pidW - cliW - statusW - ageW - cwdW - 6 * 2 - 1,
+    termWidth -
+      hostW -
+      pidW -
+      cliW -
+      statusW -
+      ageW -
+      cwdW -
+      6 * 2 -
+      1 -
+      (opts.versions ? wrapW + verW + 4 : 0),
   );
 
   process.stdout.write(
@@ -2940,6 +2959,7 @@ async function runAllRemotesLs(opts: {
       "HOST".padEnd(hostW),
       "PID".padEnd(pidW),
       "CLI".padEnd(cliW),
+      ...(opts.versions ? ["WRAP".padEnd(wrapW), "VER".padEnd(verW)] : []),
       "STATUS".padEnd(statusW),
       "AGE".padEnd(ageW),
       "CWD".padEnd(cwdW),
@@ -2967,6 +2987,7 @@ async function runAllRemotesLs(opts: {
         host.padEnd(hostW),
         String(rec.pid).padEnd(pidW),
         String(rec.cli).padEnd(cliW),
+        ...(opts.versions ? [wrapOf(rec).padEnd(wrapW), verOf(rec).padEnd(verW)] : []),
         statusOf(row).padEnd(statusW),
         ageOf(rec).padEnd(ageW),
         cwdLabel(rec).padEnd(cwdW),
@@ -3441,6 +3462,14 @@ async function cmdLs(rest: string[]): Promise<number> {
       description:
         "Only this machine's agents — skip configured remotes (the pre-default behaviour)",
     })
+    .option("versions", {
+      type: "boolean",
+      default: false,
+      description:
+        "Add WRAP (the agent-yes build each wrapper is running) and VER (the agent CLI's own " +
+        "version) columns; --json gets wrapper_version / cli_version. Read from the running " +
+        "process and the session banner, so a wrapper older than your current ay shows up",
+    })
     .option("waitFor", {
       type: "string",
       description:
@@ -3664,6 +3693,7 @@ async function cmdLs(rest: string[]): Promise<number> {
         waitFor,
         timeoutMs: Math.max(1, Number(argv.timeout) || 30) * 1000,
         json: opts.json,
+        versions: argv.versions === true,
       });
     }
   }
@@ -3682,7 +3712,10 @@ async function cmdLs(rest: string[]): Promise<number> {
         ...(r.mode === "stream" ? { cost_usd: (await readStreamSnapshot(r)).costUsd ?? null } : {}),
       })),
     );
-    await writeStdoutFlushed(JSON.stringify(enriched, null, 2) + "\n");
+    await writeStdoutFlushed(
+      JSON.stringify(argv.versions === true ? await addVersions(enriched) : enriched, null, 2) +
+        "\n",
+    );
     return 0;
   }
 
@@ -3718,7 +3751,15 @@ async function cmdLs(rest: string[]): Promise<number> {
   );
   const costOf = (r: GlobalPidRecord) =>
     costs.get(r.pid) === undefined ? "-" : `$${costs.get(r.pid)!.toFixed(4)}`;
+  const showVersions = argv.versions === true;
+  const versionsByPid = new Map(
+    showVersions ? (await addVersions(records)).map((r) => [r.pid, r] as const) : [],
+  );
+  const wrapOf = (r: GlobalPidRecord) => versionsByPid.get(r.pid)?.wrapper_version ?? "-";
+  const verOf = (r: GlobalPidRecord) => versionsByPid.get(r.pid)?.cli_version ?? "-";
   const widths = {
+    wrap: showVersions ? Math.max(4, ...records.map((r) => wrapOf(r).length)) : 0,
+    ver: showVersions ? Math.max(3, ...records.map((r) => verOf(r).length)) : 0,
     cost: Math.max(4, ...records.map((r) => costOf(r).length)),
     pid: Math.max(3, ...records.map((r) => String(r.pid).length)),
     cli: Math.max(3, ...records.map((r) => r.cli.length)),
@@ -3727,7 +3768,14 @@ async function cmdLs(rest: string[]): Promise<number> {
     cwd: Math.max(3, ...rawCwds.map((c) => c.length)),
   };
   const fixedWidth =
-    widths.pid + widths.cli + widths.status + widths.age + widths.cwd + widths.cost + 6 * 2; // 6 separators of "  "
+    widths.pid +
+    widths.cli +
+    widths.status +
+    widths.age +
+    widths.cwd +
+    widths.cost +
+    6 * 2 + // 6 separators of "  "
+    (showVersions ? widths.wrap + widths.ver + 4 : 0);
   const promptBudget = Math.max(20, termWidth - fixedWidth - 1);
 
   // Reorder into the agent>subagent forest: a nested `ay` launched from inside
@@ -3791,6 +3839,8 @@ async function cmdLs(rest: string[]): Promise<number> {
       return {
         pid: String(r.pid),
         cli: r.cli,
+        wrap: wrapOf(r),
+        ver: verOf(r),
         status: displayStatus,
         age: ageOf(r),
         cost: costOf(r),
@@ -3809,6 +3859,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     [
       "PID".padEnd(widths.pid),
       "CLI".padEnd(widths.cli),
+      ...(showVersions ? ["WRAP".padEnd(widths.wrap), "VER".padEnd(widths.ver)] : []),
       "STATUS".padEnd(widths.status),
       "AGE".padEnd(widths.age),
       "COST".padEnd(widths.cost),
@@ -3822,6 +3873,7 @@ async function cmdLs(rest: string[]): Promise<number> {
       [
         r.pid.padEnd(widths.pid),
         r.cli.padEnd(widths.cli),
+        ...(showVersions ? [r.wrap.padEnd(widths.wrap), r.ver.padEnd(widths.ver)] : []),
         r.status.padEnd(widths.status),
         r.age.padEnd(widths.age),
         r.cost.padEnd(widths.cost),
