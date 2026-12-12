@@ -1,0 +1,64 @@
+import { mkdir, mkdtemp, open, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { resolveLiveLogPath, withLiveLogPath } from "./liveLogPath.ts";
+
+const dirs: string[] = [];
+const tmp = async () => {
+  const d = await mkdtemp(path.join(tmpdir(), "ay-livelog-"));
+  dirs.push(d);
+  return d;
+};
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+
+describe("resolveLiveLogPath", () => {
+  it("returns the recorded path when it exists", async () => {
+    const d = await tmp();
+    const log = path.join(d, "123.raw.log");
+    await writeFile(log, "x");
+    expect(await resolveLiveLogPath(log, [123], path.join(d, "proc"))).toBe(log);
+  });
+
+  it("finds the writer's descriptor when the path was unlinked", async () => {
+    const d = await tmp();
+    const log = path.join(d, "123.raw.log");
+    const fdDir = path.join(d, "proc", "123", "fd");
+    await mkdir(fdDir, { recursive: true });
+    await symlink("/dev/null", path.join(fdDir, "1"));
+    await symlink(`${log} (deleted)`, path.join(fdDir, "12"));
+    expect(await resolveLiveLogPath(log, [null, 123], path.join(d, "proc"))).toBe(
+      path.join(fdDir, "12"),
+    );
+  });
+
+  it("returns null when neither the path nor a descriptor exists", async () => {
+    const d = await tmp();
+    expect(await resolveLiveLogPath(path.join(d, "9.raw.log"), [9], path.join(d, "proc"))).toBe(
+      null,
+    );
+    expect(await resolveLiveLogPath(null, [9])).toBe(null);
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "reads an unlinked log through this process's real /proc fd",
+    async () => {
+      const d = await tmp();
+      const log = path.join(d, `${process.pid}.raw.log`);
+      const fh = await open(log, "a");
+      try {
+        await fh.write("before ");
+        await unlink(log);
+        await fh.write("after-unlink");
+        const rec = await withLiveLogPath({ pid: process.pid, log_file: log });
+        expect(rec.log_file).toMatch(/^\/proc\/\d+\/fd\/\d+$/);
+        const { readFile } = await import("node:fs/promises");
+        expect(await readFile(rec.log_file!, "utf8")).toBe("before after-unlink");
+      } finally {
+        await fh.close();
+      }
+    },
+  );
+});

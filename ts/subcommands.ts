@@ -20,6 +20,7 @@ import { randomBytes } from "crypto";
 import { interruptBeforeSend, interruptScreenState } from "./interruptSend.ts";
 import {
   closeSync,
+  existsSync,
   constants as fsConstants,
   mkdirSync,
   openSync,
@@ -141,6 +142,7 @@ import {
 } from "./remoteHealth.ts";
 import { isWebrtcSpec } from "./webrtcLink.ts";
 import { withIpcLock } from "./ipcLock.ts";
+import { withLiveLogPath } from "./liveLogPath.ts";
 import {
   clearRestartRequest,
   isDescendantOf,
@@ -6144,6 +6146,21 @@ async function renderSendScreen(
 
 export const SEND_EXIT_QUEUED = 4;
 
+/**
+ * `ay send` exit status when the body was written to the target's input but
+ * there is no readable screen to confirm it was submitted (no log recorded, or
+ * the log is gone and no live descriptor for it was found). Distinct from 1
+ * (evidence says our text is still sitting in the input box, or the send
+ * failed) so a caller that needs at-least-once delivery knows this one is
+ * unverified, not refused: check the target (ay tail) or resend.
+ */
+export const SEND_EXIT_UNCONFIRMED = 5;
+
+/** Whether `ay send` could have confirmed a submit: a log that is readable now. */
+export function sendEvidenceAvailable(logFile: string | null | undefined): boolean {
+  return Boolean(logFile) && existsSync(logFile!);
+}
+
 /** Retry only Enter, never the body. Three attempts, phi delay capped at 400ms. */
 export async function submitAndConfirm(
   record: GlobalPidRecord,
@@ -6444,7 +6461,8 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         );
         continue;
       }
-      const record = (await readGlobalPids()).find((r) => r.pid === pid);
+      const found = (await readGlobalPids()).find((r) => r.pid === pid);
+      const record = found && (await withLiveLogPath(found));
       if (record && !isSlashCommand(msgBody) && !isExitRequest(msgBody)) {
         const { waitForUsagePace } = await import("./usagePace.ts");
         await waitForUsagePace(record.cwd, record.cli, () => pidAlive(pid));
@@ -6517,7 +6535,8 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
         "submitted: either the CLI queued it, or its input box held someone's draft and\n" +
         "the message was parked for delivery once the box is empty — do not resend;\n" +
         "an identical resend from the same agent within 60s is dropped as a DUPLICATE),\n" +
-        "1 everything else.",
+        "5 UNCONFIRMED (written to the input, but no readable log to verify the submit;\n" +
+        "check with ay tail or resend), 1 everything else.",
     )
     .option("code", {
       type: "string",
@@ -6685,7 +6704,10 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
   }
   const trailing = controlCodeFromName(codeName);
 
-  const record = await resolveOne(keyword, opts);
+  // Read the PTY log through the writer's open descriptor when its path was
+  // unlinked under a long-running agent; otherwise the draft check and the
+  // submit confirmation see nothing and report a delivered message as failed.
+  const record = await withLiveLogPath(await resolveOne(keyword, opts));
 
   // Misdelivery guard: when the keyword isn't a plain pid (an exact identity),
   // it resolved by cwd/cli/prompt substring — which can silently land on an
@@ -7141,12 +7163,16 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
   }
   const { submission } = receipt;
   const payload = body + trailing;
+  const unverifiable =
+    !confirmed && submission !== "queued" && !sendEvidenceAvailable(record.log_file);
   const status =
     submission === "queued"
       ? "QUEUED"
       : confirmed
         ? "sent"
-        : "NOT SUBMITTED (NOT confirmed: our message remains in input or destination evidence is unavailable)";
+        : unverifiable
+          ? `UNCONFIRMED (written to input, but no readable log for pid ${record.pid} to verify the submit; exit ${SEND_EXIT_UNCONFIRMED})`
+          : "NOT SUBMITTED (NOT confirmed: our message may remain in input)";
   process.stdout.write(
     `${status} to pid ${record.pid} (${record.cli}): ${truncate(payload, 80)}\n`,
   );
@@ -7234,7 +7260,13 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
     const tip = stopTipForCli(record.cli, record.pid);
     if (tip) process.stderr.write(tip);
   }
-  return submission === "queued" ? SEND_EXIT_QUEUED : confirmed ? 0 : 1;
+  return submission === "queued"
+    ? SEND_EXIT_QUEUED
+    : confirmed
+      ? 0
+      : unverifiable
+        ? SEND_EXIT_UNCONFIRMED
+        : 1;
 }
 
 // ---------------------------------------------------------------------------
