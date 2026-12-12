@@ -19,6 +19,9 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, error, info, warn};
 
+/// Minimum gap between pattern checks driven by PTY output.
+const PATTERN_CHECK_MIN_GAP: Duration = Duration::from_millis(20);
+
 const HEARTBEAT_INTERVAL_MS: u64 = 50; // Check frequently for Enter timing and patterns
                                        // Min gap between "user is typing" activity-file writes. Small enough that the
                                        // badge/backoff sees typing within a fraction of a second, large enough that a
@@ -292,6 +295,8 @@ pub struct AgentContext {
     // — heartbeat_check() can call check_patterns() every 50ms for no_eol
     // CLIs, so re-running all regexes on an unchanged screen is wasteful.
     last_checked_screen_hash: Option<u64>,
+    /// When check_patterns last ran from handle_output (see its throttle).
+    last_output_check_at: Option<Instant>,
 
     // typingRespond resend: when the key was sent, on which screen, and how
     // many times it has been resent for that screen (see heartbeat_check).
@@ -475,6 +480,7 @@ impl AgentContext {
             non_tty_renderer: crate::non_tty_renderer::NonTtyRenderer::new(),
             last_action_screen_hash: None,
             last_checked_screen_hash: None,
+            last_output_check_at: None,
             used_alt_screen: false,
             pid,
             title_scanner: crate::title_scanner::TitleScanner::new(),
@@ -1188,23 +1194,29 @@ impl AgentContext {
         // If the channel is full (~10MB buffered), drop the output —
         // agent operation is more important than display completeness.
         if !self.render_plain {
-            match stdout_tx.try_send(output.to_string()) {
-                Ok(_) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    self.stdout_drop_count += 1;
-                    // Warn on first drop, then every 100 drops to avoid log spam
-                    if self.stdout_drop_count == 1 || self.stdout_drop_count % 100 == 0 {
-                        // debug, not warn: this is display backpressure, and a
-                        // log line here lands in the very terminal that is
-                        // too slow to drain, garbling the TUI further.
-                        debug!(
-                            "stdout channel full, dropped output ({} total drops)",
-                            self.stdout_drop_count
-                        );
+            let relay = crate::terminal_relay::for_terminal(output);
+            if relay.is_empty() {
+                // Nothing the real terminal needs (an empty sync frame, or a
+                // cursor query the vterm already answers).
+            } else {
+                match stdout_tx.try_send(relay.into_owned()) {
+                    Ok(_) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        self.stdout_drop_count += 1;
+                        // Warn on first drop, then every 100 drops to avoid log spam
+                        if self.stdout_drop_count == 1 || self.stdout_drop_count % 100 == 0 {
+                            // debug, not warn: this is display backpressure, and a
+                            // log line here lands in the very terminal that is
+                            // too slow to drain, garbling the TUI further.
+                            debug!(
+                                "stdout channel full, dropped output ({} total drops)",
+                                self.stdout_drop_count
+                            );
+                        }
                     }
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    // Channel closed, receiver gone — nothing to do
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        // Channel closed, receiver gone — nothing to do
+                    }
                 }
             }
         }
@@ -1279,8 +1291,20 @@ impl AgentContext {
             self.panic_esc_sent_at = None;
         }
 
-        // Check patterns
-        self.check_patterns(msg_ctx).await?;
+        // Check patterns. A chatty TUI (codex repaints in hundreds of tiny
+        // frames) would otherwise render the whole screen and run every regex
+        // per chunk. Within PATTERN_CHECK_MIN_GAP of the last check, defer
+        // instead: clearing the checked-hash makes the 50ms heartbeat re-run it.
+        let now = Instant::now();
+        if self
+            .last_output_check_at
+            .is_some_and(|t| now.duration_since(t) < PATTERN_CHECK_MIN_GAP)
+        {
+            self.last_checked_screen_hash = None;
+        } else {
+            self.last_output_check_at = Some(now);
+            self.check_patterns(msg_ctx).await?;
+        }
 
         Ok(())
     }

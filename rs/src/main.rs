@@ -16,6 +16,7 @@ mod identity;
 mod idle_waiter;
 mod init_msg;
 mod installer;
+mod terminal_relay;
 // rustify's hand-back helper v7, unchanged but for ROOT_ENV: the packer and the
 // install smoke test look for its texts in the binary. Its lines are longer
 // than rustfmt's.
