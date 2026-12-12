@@ -1557,6 +1557,9 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay [agent-yes options] <claude|codex|...> [harness options] -- [prompt]\n` +
       `  ay claude -- "fix the bug in auth.ts"\n` +
       `  ay --stream claude "task"           use the Claude stream JSON protocol\n` +
+      `  producer | ay codex explain these   piped text reaches the agent with the prompt; lines that\n` +
+      `                                        arrive later stream in as messages; you can still type\n` +
+      `                                        (AGENT_YES_STDIN=raw keeps the old raw bytes, =off ignores the pipe)\n` +
       `  ay --detach claude -- "…"           start it in the background and return at once\n` +
       `                                        (e.g. over ssh); prints its pid + how to drive it\n` +
       `  Legacy cy / <harness>-yes aliases are deprecated; use ay <harness>.\n` +

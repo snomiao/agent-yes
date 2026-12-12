@@ -145,6 +145,12 @@ await checkAndAutoUpdate();
 
 logger.info(versionString());
 
+// Piped stdin (`producer | ay codex "prompt"`): NOTHING in this launcher may read
+// stdin — not here, not in the update check, not before `execReplace` or the
+// spawn below. The Rust wrapper (or ts/index.ts under --no-rust) owns fd 0 and
+// decides, from fstat, how the piped text reaches the agent (ts/pipeInput.ts).
+// Looking at it only via fstat is fine; consuming bytes loses the first batch.
+
 // Parse CLI arguments (no choices validation — SUPPORTED_CLIS loaded lazily below)
 const config = parseCliArgs(process.argv);
 const { loadCascadingConfig } = await import("./configLoader.ts");

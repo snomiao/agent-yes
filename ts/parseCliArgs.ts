@@ -27,6 +27,10 @@ export function buildParser(argv: string[], supportedClis?: readonly string[]) {
       "Run Claude with a 30 seconds idle timeout (will type /exit when timeout), everything after `--` will be treated as the prompt",
     )
     .example(
+      'gh-live tail --since=-30m | $0 codex "explain these events"',
+      "Pipe text in: it reaches the agent with the prompt in one first message, later lines stream in as messages, and you can still type to the agent (AGENT_YES_STDIN=raw keeps the old raw-bytes behaviour, AGENT_YES_STDIN=off ignores the pipe)",
+    )
+    .example(
       "$0 claude --stdpush",
       "Run Claude with external stdin input enabled via --append-prompt",
     )
