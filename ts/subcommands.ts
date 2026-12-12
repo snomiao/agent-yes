@@ -100,6 +100,7 @@ import {
   type StoredResult,
 } from "./resultEnvelope.ts";
 import { loadSharedCliDefaults } from "./configShared.ts";
+import { readWindowsAgentProcesses, recoveredWindowsCli } from "./recoverWindowsAgent.ts";
 import { invokedCliName } from "./invokedCli.ts";
 import type { AgentCliConfig } from "./index.ts";
 import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
@@ -1629,6 +1630,26 @@ export async function listRecords(
   }
   if (opts.active) {
     records = records.filter((r) => isPidAlive(r.pid));
+  }
+  if (process.platform === "win32") {
+    const candidates = records.filter(
+      (r) => r.cli === "unknown" && r.status !== "exited" && r.log_file && !r.wrapper_pid,
+    );
+    if (candidates.length) {
+      const processes = await readWindowsAgentProcesses(candidates.map((r) => r.pid));
+      const defaults = await cliDefaults();
+      for (const record of candidates) {
+        const cli = recoveredWindowsCli(
+          record,
+          processes,
+          (name) => Object.hasOwn(defaults, name) && isAgentSendTarget(name, defaults),
+        );
+        if (cli) {
+          record.cli = cli;
+          record.fifo_file ??= defaultFifoPath(record.pid);
+        }
+      }
+    }
   }
   records = await withWorkDirs(records);
   if (opts.cwdScope) {
