@@ -16,6 +16,12 @@
  * `AGENT_YES_STDIN=raw` restores the old raw-bytes behaviour, `off` ignores the
  * pipe. MIRRORED in rs/src/pipe_input.rs (the Rust runtime): the golden cases in
  * tests/fixtures/pipe-input/ pin both to the same bytes.
+ *
+ * The launcher (ts/cli.ts) must not read stdin: not in the update check, not
+ * before `execReplace`, not before the spawn. It may only `fstat` it. The Rust
+ * wrapper (or ts/index.ts under --no-rust) owns fd 0, and consuming bytes
+ * earlier would lose the first batch. (This note lives here, not in ts/cli.ts,
+ * because the front door pins that file's bytes: tests/fixtures/front-door.)
  */
 import { execFileSync } from "node:child_process";
 import { closeSync, fstatSync, openSync, type Stats } from "node:fs";
