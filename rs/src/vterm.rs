@@ -215,6 +215,12 @@ impl VTermProxy {
     pub fn process(&mut self, data: &[u8]) {
         // DECSET ends in 'h'. Inspect at each possible transition so entering
         // and leaving the alternate screen in one read still preserves history.
+        // Only a DECSET (`ESC[?…h`) can switch screens, so a chunk without
+        // `ESC[?` needs one parser call, not one per `h` in its text.
+        if !data.windows(3).any(|w| w == b"\x1b[?") {
+            self.parser.process(data);
+            return;
+        }
         for part in data.split_inclusive(|byte| *byte == b'h') {
             self.parser.process(part);
             self.used_alt_screen |= self.parser.screen().alternate_screen();
