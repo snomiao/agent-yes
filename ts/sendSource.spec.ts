@@ -96,7 +96,7 @@ describe("ay send --source (text piped in by `producer | ay <cli>`)", () => {
       Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
       const err = capture(process.stderr);
       const out = capture(process.stdout);
-      let code: number;
+      let code: number | null;
       try {
         const sent = run([
           String(process.pid),
