@@ -43,6 +43,11 @@ pub const DEFAULT_GRACE_MS: u64 = 1000;
 /// The first batch's size cap, in UTF-16 code units (the unit
 /// `SEND_BODY_MAX_CHARS` is counted in).
 pub const INITIAL_CAP: usize = 16384;
+/// The shortest grace the collector applies, whatever was asked for: long
+/// enough for the reader thread to deliver bytes already in the pipe, too short
+/// to notice.
+const MIN_GRACE_MS: u64 = 60;
+
 /// Idle time after a whole line that ends the first batch.
 pub const IDLE_MS: u64 = 300;
 /// Longest the first batch may collect after its first byte.
@@ -724,6 +729,12 @@ pub fn collect_first_batch(
 ) -> Collected {
     let t0 = std::time::Instant::now();
     let clock = || t0.elapsed().as_millis() as u64;
+    // Bytes that were already waiting in the pipe must be seen even when the
+    // grace is zero (a nested spawn): give the reader thread a moment to start.
+    let cfg = BatchConfig {
+        grace_ms: cfg.grace_ms.max(MIN_GRACE_MS),
+        ..cfg
+    };
     let mut machine = FirstBatch::new(clock(), cfg);
     loop {
         let deadline = machine.next_deadline().unwrap_or(0);
