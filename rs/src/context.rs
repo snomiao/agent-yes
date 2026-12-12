@@ -14,6 +14,8 @@ use crate::vterm::VTermProxy;
 use anyhow::Result;
 use crossterm::terminal;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
@@ -419,6 +421,22 @@ pub struct AgentContext {
 
     /// Bracketed-paste state of the input channel (see paste_scan.rs).
     paste_scan: crate::paste_scan::PasteScan,
+
+    /// Piped stdin in message mode (pipe_input.rs): fd 0 is a pipe whose text
+    /// goes to the agent as messages, so it is never read as keystrokes. The
+    /// user's keys come from `tty` instead; without one the run is pipe-only.
+    pipe_mode: bool,
+    tty: Option<crate::pipe_input::TtyHandle>,
+}
+
+/// Sets a stop flag when dropped, so a helper thread polling it ends with the
+/// run however the run ends (including an early `?` return).
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 impl AgentContext {
@@ -497,7 +515,16 @@ impl AgentContext {
             unresponsive: false,
             initial_input,
             paste_scan: crate::paste_scan::PasteScan::default(),
+            pipe_mode: false,
+            tty: None,
         }
+    }
+
+    /// Switch to piped-stdin message mode: do not read fd 0; read keystrokes
+    /// from `tty` (the controlling terminal) when there is one.
+    pub fn set_pipe_input(&mut self, tty: Option<crate::pipe_input::TtyHandle>) {
+        self.pipe_mode = true;
+        self.tty = tty;
     }
 
     /// The launch prompt, for the quota wait: a cap hit right after start
@@ -663,48 +690,81 @@ impl AgentContext {
             let _ = stdin_tx.try_send(chunk);
         }
 
-        // Spawn stdin reader task
-        let stdin_handle = tokio::spawn({
-            let stdin_tx = stdin_tx.clone();
-            async move {
-                // Only a human attached to a terminal "types"; a piped/headless
-                // run's stdin is the fed prompt, not interactive input, so don't
-                // let it light the typing badge. FIFO/`ay send` input arrives on
-                // a different reader and is never stamped here.
-                let is_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+        // Ends the terminal reader thread when this run ends, by any path.
+        let input_stop = Arc::new(AtomicBool::new(false));
+        let _input_stop_guard = StopOnDrop(input_stop.clone());
+
+        // Keystrokes from the controlling terminal, when fd 0 is a pipe that
+        // carries messages instead (pipe_input.rs). Same channel as fd 0 would
+        // feed, so Ctrl+C, Ctrl+Y, /auto and the typing badge work as usual.
+        #[cfg(unix)]
+        if self.pipe_mode {
+            if let Some(tty) = self.tty.clone() {
                 let my_pid = std::process::id();
                 let mut last_touch: Option<Instant> = None;
-                let mut stdin = tokio::io::stdin();
-                let mut buf = [0u8; 1024];
-                loop {
-                    match stdin.read(&mut buf).await {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            if is_tty {
-                                // Throttle: the first keystroke after a pause
-                                // stamps immediately (badge lights at once); a
-                                // fast burst coalesces to one write per window.
-                                let now = Instant::now();
-                                let due = last_touch.is_none_or(|t| {
-                                    now.duration_since(t)
-                                        >= Duration::from_millis(STDIN_ACTIVITY_THROTTLE_MS)
-                                });
-                                if due {
-                                    crate::fifo::touch_stdin_activity(my_pid);
-                                    last_touch = Some(now);
+                crate::pipe_input::spawn_tty_reader(
+                    tty,
+                    stdin_tx.clone(),
+                    input_stop.clone(),
+                    move || {
+                        let now = Instant::now();
+                        let due = last_touch.is_none_or(|t| {
+                            now.duration_since(t)
+                                >= Duration::from_millis(STDIN_ACTIVITY_THROTTLE_MS)
+                        });
+                        if due {
+                            crate::fifo::touch_stdin_activity(my_pid);
+                            last_touch = Some(now);
+                        }
+                    },
+                );
+            }
+        }
+
+        // Spawn stdin reader task (not in message mode: fd 0 is the pipe).
+        let stdin_handle = (!self.pipe_mode).then(|| {
+            tokio::spawn({
+                let stdin_tx = stdin_tx.clone();
+                async move {
+                    // Only a human attached to a terminal "types"; a piped/headless
+                    // run's stdin is the fed prompt, not interactive input, so don't
+                    // let it light the typing badge. FIFO/`ay send` input arrives on
+                    // a different reader and is never stamped here.
+                    let is_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+                    let my_pid = std::process::id();
+                    let mut last_touch: Option<Instant> = None;
+                    let mut stdin = tokio::io::stdin();
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        match stdin.read(&mut buf).await {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                if is_tty {
+                                    // Throttle: the first keystroke after a pause
+                                    // stamps immediately (badge lights at once); a
+                                    // fast burst coalesces to one write per window.
+                                    let now = Instant::now();
+                                    let due = last_touch.is_none_or(|t| {
+                                        now.duration_since(t)
+                                            >= Duration::from_millis(STDIN_ACTIVITY_THROTTLE_MS)
+                                    });
+                                    if due {
+                                        crate::fifo::touch_stdin_activity(my_pid);
+                                        last_touch = Some(now);
+                                    }
+                                }
+                                if stdin_tx.send(buf[..n].to_vec()).await.is_err() {
+                                    break;
                                 }
                             }
-                            if stdin_tx.send(buf[..n].to_vec()).await.is_err() {
+                            Err(e) => {
+                                error!("stdin read error: {}", e);
                                 break;
                             }
                         }
-                        Err(e) => {
-                            error!("stdin read error: {}", e);
-                            break;
-                        }
                     }
                 }
-            }
+            })
         });
 
         // Spawn FIFO reader thread (if a FIFO was created for this agent).
@@ -745,7 +805,11 @@ impl AgentContext {
         #[cfg(windows)]
         let saved_console_in_mode = crate::pty_spawner::enable_vt_input();
         // Set terminal to raw mode for proper signal handling.
-        let _raw_mode = terminal::enable_raw_mode();
+        // Not for a pipe-only run (piped stdin, no terminal to read keys from):
+        // raw mode would reach for /dev/tty, and from a background job that
+        // stops the whole job.
+        let raw_mode_on = !(self.pipe_mode && self.tty.is_none());
+        let _raw_mode = raw_mode_on.then(terminal::enable_raw_mode);
 
         // Watch channel for terminal resize events (SIGWINCH → child PTY).
         // watch semantics: sender never blocks, receiver always sees the latest value.
@@ -1125,7 +1189,9 @@ impl AgentContext {
         }
 
         // Restore terminal mode
-        let _ = terminal::disable_raw_mode();
+        if raw_mode_on {
+            let _ = terminal::disable_raw_mode();
+        }
         // disable_raw_mode only ORs crossterm's own bits back — put the input
         // mode back exactly as we found it (clears VT input if we enabled it).
         #[cfg(windows)]
@@ -1134,7 +1200,9 @@ impl AgentContext {
         }
 
         // Cancel stdin reader and stdout writer
-        stdin_handle.abort();
+        if let Some(h) = stdin_handle {
+            h.abort();
+        }
         // FIFO reader thread will exit on its own when the channel closes
         // (we already dropped our extra sender clone). Just join briefly.
         if let Some(h) = fifo_handle {

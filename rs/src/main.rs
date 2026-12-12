@@ -29,6 +29,7 @@ mod messaging;
 mod non_tty_renderer;
 mod paste_scan;
 mod pid_store;
+mod pipe_input;
 mod pty_spawner;
 mod queued_immediate;
 mod quota_wait;
@@ -277,7 +278,12 @@ async fn runner_main(native: Option<cli::Args>) -> Result<()> {
     }
 
     // Run the agent
-    let exit_code = run_agent(args, &cwd).await?;
+    let result = run_agent(args, &cwd).await;
+    // The terminal is restored by now: stop streaming piped input (the producer
+    // gets SIGPIPE when this process ends) and say why it stopped, if it did.
+    pipe_input::shutdown();
+    pipe_input::report_at_exit();
+    let exit_code = result?;
 
     std::process::exit(exit_code);
 }
@@ -316,6 +322,12 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             return Ok(127);
         }
     }
+
+    // `producer | ay <harness> "prompt"`: when stdin is a pipe or a file, take it
+    // over now, before anything else can read it (see pipe_input.rs). The first
+    // batch of piped lines is composed into the prompt below; the rest streams
+    // as messages once the agent is ready. None for every other stdin.
+    let pipe = pipe_input::start(&cli_config.prompt_arg);
 
     // Build command arguments in the SAME order the TypeScript runtime builds
     // them (ts/index.ts): default_args first, then user cli_args, then the
@@ -359,6 +371,14 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             None => raw.clone(),
         }
     });
+
+    // Piped text joins the prompt AFTER the provenance wrapping above, so the
+    // wrapper is not applied to it twice; `args.prompt` stays the raw
+    // command-line prompt, so the registry never holds piped data.
+    let delivered_prompt = match &pipe {
+        Some(session) => session.compose(delivered_prompt),
+        None => delivered_prompt,
+    };
 
     // Add prompt based on promptArg configuration.
     //
@@ -593,6 +613,22 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         });
         in_place_restart = false;
 
+        // Stream the rest of a pipe once the agent can take messages: first
+        // ready, registered above, plus a short settle (the same pattern as
+        // the shell's typed prompt). Started once; a respawn keeps the stream.
+        let pump_gate = pipe.as_ref().filter(|p| p.has_pump()).map(|p| {
+            let mut first_ready = agent_ctx.stdin_first_ready.clone();
+            let starter = p.pump_handle();
+            tokio::spawn(async move {
+                first_ready.wait().await;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                starter.start();
+            })
+        });
+        if let Some(session) = &pipe {
+            agent_ctx.set_pipe_input(session.tty.clone());
+        }
+
         // Run the main loop
         let run_result = agent_ctx
             .run_with_fifo(
@@ -610,6 +646,9 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         // Runs on every loop exit (crash, fatal, normal, restart).
         ctx.reap_group();
         if let Some(h) = ready_reporter {
+            h.abort();
+        }
+        if let Some(h) = pump_gate {
             h.abort();
         }
 

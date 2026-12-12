@@ -171,6 +171,7 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
 }
 
 /// The JS launcher this binary may start, resolved to a full path.
+#[derive(Clone)]
 pub(crate) struct JsLauncher {
     /// The file to start.
     pub target: std::path::PathBuf,
