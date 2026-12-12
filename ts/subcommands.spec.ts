@@ -5062,6 +5062,65 @@ describe("drainerLauncher", () => {
   });
 });
 
+describe("send-drain recovery", () => {
+  it.skipIf(process.platform === "win32")(
+    "releases a stalled drainer and delivers the same parked message when the prompt is visible",
+    async () => {
+      const { cmdSendDrain } = await loadModule();
+      const { enqueuePending, listPending, readPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer.raw.log");
+      await writeFile(fifo, "");
+      // A partial redraw shows the background-agent footer but no composer.
+      await writeFile(log, "  ← 2 agents · ↓ to manage");
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      });
+      const message = await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const name = `${message.id}.json`;
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        expect(await cmdSendDrain([String(pid)], 100)).toBe(1);
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringContaining("pending messages remain queued"),
+        );
+      } finally {
+        stderr.mockRestore();
+      }
+      await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await listPending(pid)).toEqual([name]);
+      expect(await readPending(pid, name)).toEqual(message);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+
+      appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      expect(await cmdSendDrain([String(pid)], 1000)).toBe(0);
+      expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+      expect(await listPending(pid)).toEqual([]);
+      await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+});
+
 describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () => {
   // A renderer that addresses rows absolutely and re-emits only the rows that
   // changed: the full frame (both rules, the empty prompt) is drawn once, then
