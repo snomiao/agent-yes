@@ -1443,6 +1443,12 @@ impl AgentContext {
                 let idle_ms = self.idle_waiter.idle_time_ms();
                 if self.auto_response_excluded(&screen)
                     || !should_fire_retry(working, ready, idle_ms, RETRY_MIN_IDLE_MS)
+                    || !crate::usage_monitor::retry_allowed(
+                        &self.cwd,
+                        &self.cli,
+                        self.last_stdin_at
+                            .map_or(u64::MAX, |at| at.elapsed().as_millis() as u64),
+                    )
                 {
                     self.auto_retry_next_at = Some(now + Duration::from_millis(500));
                 } else {
@@ -1989,7 +1995,12 @@ impl AgentContext {
                     );
                     self.publish_quota_wait();
                 }
-                ScreenEvent::UsageRead => self.publish_quota_wait(),
+                ScreenEvent::UsageRead => {
+                    self.publish_quota_wait();
+                    if let Some(wait) = self.quota.wait.as_ref() {
+                        crate::usage_monitor::cache_agy(&self.cwd, self.pid, &wait.limits);
+                    }
+                }
             }
         }
 

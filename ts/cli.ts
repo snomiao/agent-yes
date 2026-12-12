@@ -6,6 +6,7 @@
 import "./cwdGuard.ts";
 import { argv } from "process";
 import { spawn } from "child_process";
+import { resolve } from "node:path";
 import { parseCliArgs } from "./parseCliArgs.ts";
 import { invokedCliName, legacyAliasNotice } from "./invokedCli.ts";
 import { logger } from "./logger.ts";
@@ -241,6 +242,7 @@ if (streamLaunch) {
     console.log(`  ay tail ${record.pid}\n  ay send ${record.pid} "message"`);
     process.exit(0);
   }
+  await (await import("./usageCli.ts")).prepareUsage(config.cwd, config.cli);
   process.exit(
     await runStream({
       ...config,
@@ -276,6 +278,8 @@ if (config.useRust) {
   }
 
   if (rustBinary) {
+    process.env.AGENT_YES_USAGE_RUNTIME = process.execPath;
+    if (process.argv[1]) process.env.AGENT_YES_USAGE_ENTRY = resolve(process.argv[1]);
     const { SUPPORTED_CLIS } = await import("./SUPPORTED_CLIS.ts");
     const rustArgs = buildRustArgs(process.argv, config.cli, SUPPORTED_CLIS);
 
@@ -464,6 +468,7 @@ if (config.verbose) {
 }
 
 const { default: cliYes } = await import("./index.ts");
+await (await import("./usageCli.ts")).prepareUsage(config.cwd, config.cli);
 const { exitCode } = await cliYes({ ...config, autoYes: config.autoYes });
 
 console.log("exiting process");

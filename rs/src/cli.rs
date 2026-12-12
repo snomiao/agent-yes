@@ -24,6 +24,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "ls-refresh",
     "list",
     "ps",
+    "usage",
     "status",
     "whoami",
     "result",

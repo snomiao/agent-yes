@@ -39,6 +39,7 @@ mod subagent_approval;
 mod supported_clis;
 mod swarm;
 mod title_scanner;
+mod usage_monitor;
 mod utils;
 mod vterm;
 mod webhook;
@@ -287,6 +288,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     use crate::pty_spawner::spawn_agent;
 
     let cli_config = get_runtime_cli_config(&args.cli)?;
+    usage_monitor::prepare(cwd, &args.cli)?;
 
     // Wrap the initial spawn prompt in the same nonce-tagged `<ay-msg …>`
     // provenance envelope that `ay send` applies, when this agent was spawned BY

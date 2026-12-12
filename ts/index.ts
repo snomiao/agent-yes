@@ -47,6 +47,7 @@ import { notifyWebhook } from "./webhookNotifier.ts";
 import { readGlobalPids } from "./globalPidIndex.ts";
 import * as reaper from "./reaper.ts";
 import { derivePermissions } from "./agentPermissions.ts";
+import { usageRetryAllowed } from "./usagePace.ts";
 
 export { removeControlCharacters };
 export { AgentContext };
@@ -1018,7 +1019,8 @@ export default async function agentYes({
           const idleMs = ctx.idleWaiter.idleTimeMs();
           if (
             !autoResponseAllowed() ||
-            !shouldFireRetry(working, readyNow, idleMs, AUTO_RETRY_MIN_IDLE_MS)
+            !shouldFireRetry(working, readyNow, idleMs, AUTO_RETRY_MIN_IDLE_MS) ||
+            !usageRetryAllowed(workingDir, cli, idleMs)
           ) {
             retryNextAt = now + 500; // busy / not at prompt / still active — re-check shortly
           } else {

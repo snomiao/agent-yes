@@ -705,6 +705,7 @@ const SUBCOMMANDS = new Set([
   "ls-refresh",
   "list",
   "ps",
+  "usage",
   "status",
   "whoami",
   "result",
@@ -1130,6 +1131,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
       // rolled up per process tree with box vitals. See ts/cmdPs.ts.
       case "ps":
         return await (await import("./cmdPs.ts")).cmdPs(rest);
+      case "usage":
+        return await (await import("./usageCli.ts")).cmdUsage(rest);
       case "status":
         return await cmdStatus(rest);
       case "whoami":
@@ -1470,6 +1473,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `                                        member — online/offline, agents, version, OS\n` +
       `  ay ps [keyword]                     per-agent CPU/RSS, rolled up over each\n` +
       `                                        agent's whole process tree, + box vitals\n` +
+      `  ay usage [--json]                   workspace token/quota observations\n` +
+      `  ay usage pace [adaptive|manual|off]  control admission pacing in this workspace\n` +
       `  ay tail [-f] [-n N] <keyword>       last N lines (96), -f to follow\n` +
       `  ay tail <keyword> --until TEXT      block until TEXT is printed, then exit 0\n` +
       `      [--timeout 10m] [-q] [--regex]    (1 = agent exited without it, 2 = no match,\n` +
@@ -6388,6 +6393,10 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         continue;
       }
       const record = (await readGlobalPids()).find((r) => r.pid === pid);
+      if (record && !isSlashCommand(msgBody) && !isExitRequest(msgBody)) {
+        const { waitForUsagePace } = await import("./usagePace.ts");
+        await waitForUsagePace(record.cwd, record.cli, () => pidAlive(pid));
+      }
       let result: Awaited<ReturnType<typeof deliverBody>> | null = null;
       // A draft nobody touches (unchanged at 1/2/4/8 s) is submitted for its
       // owner here too, so a message parked behind it is not stuck forever.
@@ -6747,6 +6756,11 @@ async function cmdSend(rest: string[], inputBody?: string): Promise<number> {
       `pid ${record.pid} (${record.cli}): exit requested — sent ${strategy} (${reason})\n`,
     );
     return 0;
+  }
+
+  if (!isSlashCommand(body) && !isExitRequest(body)) {
+    const { waitForUsagePace } = await import("./usagePace.ts");
+    await waitForUsagePace(record.cwd, record.cli, () => pidAlive(record.pid));
   }
 
   // When an agent sends, prefix one line so the recipient knows who pinged it
