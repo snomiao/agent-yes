@@ -80,7 +80,21 @@ const HOST_ID = /^[A-Za-z0-9_-]{1,32}$/;
 export const OUTDATED_HOST = 4426;
 
 const VER_MAX = 32;
-const VERSION = /^v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const VERSION =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const NUMERIC = /^\d+$/;
+const ZERO_PADDED = /^0\d+$/;
+
+function parseVersion(version: string) {
+  const match = VERSION.exec(version);
+  if (match?.[4]?.split(".").some((id) => ZERO_PADDED.test(id))) return null;
+  return match;
+}
+
+// Numeric identifiers are unbounded in SemVer. Compare digit strings exactly.
+function compareNumbers(a: string, b: string): number {
+  return Math.sign(a.length - b.length) || (a < b ? -1 : a > b ? 1 : 0);
+}
 
 /** A hello's `ver` as kept and passed on: short, from a safe alphabet, else "". */
 export function cleanVersion(raw: unknown): string {
@@ -90,12 +104,12 @@ export function cleanVersion(raw: unknown): string {
 
 /** -1, 0 or 1; null when either is not a version. A prerelease sorts below its release. */
 export function compareVersions(a: string, b: string): number | null {
-  const x = VERSION.exec(a);
-  const y = VERSION.exec(b);
+  const x = parseVersion(a);
+  const y = parseVersion(b);
   if (!x || !y) return null;
   for (let i = 1; i <= 3; i++) {
-    const d = Number(x[i]) - Number(y[i]);
-    if (d) return Math.sign(d);
+    const d = compareNumbers(x[i]!, y[i]!);
+    if (d) return d;
   }
   if (!x[4] || !y[4]) return x[4] ? -1 : y[4] ? 1 : 0;
   const p = x[4].split(".");
@@ -105,9 +119,9 @@ export function compareVersions(a: string, b: string): number | null {
     const t = q[i];
     if (s === undefined) return -1;
     if (t === undefined) return 1;
-    const sn = /^\d+$/.test(s);
-    const tn = /^\d+$/.test(t);
-    if (sn && tn && Number(s) !== Number(t)) return Math.sign(Number(s) - Number(t));
+    const sn = NUMERIC.test(s);
+    const tn = NUMERIC.test(t);
+    if (sn && tn && s !== t) return compareNumbers(s, t);
     if (sn !== tn) return sn ? -1 : 1;
     if (!sn && s !== t) return s < t ? -1 : 1;
   }
@@ -117,7 +131,7 @@ export function compareVersions(a: string, b: string): number | null {
 /** The minimum a Worker variable sets: a version, or "" (off) when unset or not one. */
 export function minVersion(raw: unknown): string {
   const v = cleanVersion(raw);
-  return compareVersions(v, v) === null ? "" : v;
+  return parseVersion(v) ? v : "";
 }
 
 /**
@@ -165,7 +179,7 @@ export function onHello<S>(
   now: number,
   uuid: () => string,
   /** MIN_AY_VERSION, raw from the Worker's environment. */
-  minAyVersion?: string,
+  minAyVersion?: unknown,
 ): HelloResult<S> {
   const reject = (reason: string, code = 1008): HelloResult<S> => ({
     effects: [{ kind: "close", to: self, code, reason }],

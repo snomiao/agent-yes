@@ -257,7 +257,7 @@ export default {
  * example in wrangler.jsonc.
  */
 interface RoomEnv {
-  MIN_AY_VERSION?: string;
+  MIN_AY_VERSION?: unknown;
 }
 
 // Say once per isolate that a MIN_AY_VERSION which is not a version is ignored.
@@ -325,9 +325,10 @@ export class Room {
         hostToken: await st.get<string>("hostToken"),
       };
       const min = this.env.MIN_AY_VERSION;
-      if (min?.trim() && !minVersion(min) && !warnedMinVersion) {
+      const configured = min != null && (typeof min !== "string" || min.trim() !== "");
+      if (configured && !minVersion(min) && !warnedMinVersion) {
         warnedMinVersion = true;
-        console.warn(`MIN_AY_VERSION ${JSON.stringify(min)} is not a version; no minimum applies`);
+        console.warn("MIN_AY_VERSION is not a version; no minimum applies");
       }
       const { effects, store } = onHello(
         ws,
