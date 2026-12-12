@@ -269,7 +269,21 @@ export function parseCliArgs(
   // Extract cli args and dash prompt (same logic as cli.ts:76-91)
   const optionalIndex = (e: number) => (0 <= e ? e : undefined);
   const rawArgs = argv.slice(2);
-  const cliArgIndex = optionalIndex(rawArgs.indexOf(String(parsedArgv._[0])));
+  // `ay --cli codex explain all`: the CLI came from the flag, so the first bare
+  // word is already part of the prompt, not the CLI's name. Without this the
+  // first word was dropped (`ay codex explain all` and `ay --cli codex explain all`
+  // must read the same).
+  const cliByFlag = !cliName && typeof (parsedArgv as { cli?: unknown }).cli === "string";
+  const afterCliFlag = (() => {
+    if (!cliByFlag) return 0;
+    const at = rawArgs.findIndex((a) => a === "--cli" || a.startsWith("--cli="));
+    if (at < 0) return 0;
+    return rawArgs[at]!.includes("=") ? at + 1 : at + 2;
+  })();
+  const cliArgIndex = optionalIndex(rawArgs.indexOf(String(parsedArgv._[0]), afterCliFlag));
+  // Where the wrapped CLI's own arguments start: after the CLI name, or at the
+  // first bare word when the CLI came from `--cli`.
+  const afterCliName = (cliArgIndex ?? 0) + (cliByFlag ? 0 : 1);
   const dashIndex = optionalIndex(rawArgs.indexOf("--"));
 
   // Reconstruct what yargs consumed vs what it didn't
@@ -299,7 +313,7 @@ export function parseCliArgs(
       // flags must stay reachable), but a flag that agent-yes also defines is a
       // likely misplacement — `ay claude --timeout=30s` would silently drop the
       // timeout (#349) — so warn on those without changing what's forwarded.
-      const allAfterCli = rawArgs.slice((cliArgIndex ?? 0) + 1, dashIndex ?? undefined);
+      const allAfterCli = rawArgs.slice(afterCliName, dashIndex ?? undefined);
       const misplaced = allAfterCli.filter((arg) => {
         const [flag] = arg.split("=");
         return (
@@ -395,7 +409,7 @@ export function parseCliArgs(
     nativeArgs: (() => {
       const args =
         parsedArgv._[0] && !cliName
-          ? rawArgs.slice((cliArgIndex ?? 0) + 1)
+          ? rawArgs.slice(afterCliName)
           : [
               ...cliArgsForSpawn,
               ...positionalPromptWords,
