@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       publish_tag:
-        description: "Finish the npm publish of this stable tag (vX.Y.Z)"
+        description: "Publish this tag (vX.Y.Z) to npm; dispatch it on the tag: --ref vX.Y.Z"
         type: string
         default: ""
 
@@ -46,11 +46,12 @@ jobs:
     # This job tags the release and waits for the rust-build.yml run of that
     # tag, which builds (one target has taken 32 min), then packs, installs on
     # six runners and proves on four (job npm). A timeout here leaves a tagged
-    # GitHub release that never reaches npm; the dispatch publish_tag finishes
-    # it (job publish).
+    # GitHub release that never reaches npm; the dispatch publish_tag on the
+    # tag finishes it (job publish).
     timeout-minutes: 120
-    # What the job publish takes: the tag this run made (empty when it made
-    # none), its commit, and the rust-build.yml run that packed it.
+    # What the job publish-on-tag takes: the tag this run made (empty when it
+    # made none) and its commit. The rust-build.yml run that packed it, which
+    # the job publish of the run of the tag finds again by its commit.
     outputs:
       tag: ${{ steps.get_tag.outputs.tag }}
       sha: ${{ steps.get_tag.outputs.sha }}
@@ -176,7 +177,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # npm, the claude-yes retirement and the Docker image: the job publish.
+      # npm, the claude-yes retirement and the Docker image: the job publish,
+      # in a run of the tag (job publish-on-tag).
 
   # What HOLD_PROD=1 held: a run of the stable path that publishes nothing
   # says so, in a notice of the run, rather than by a job that is only grey.
@@ -198,32 +200,90 @@ jobs:
           else
             what="the job release (semantic-release) does not run on this push, and nothing is published to latest"
           fi
-          msg="HOLD_PROD=1: ${what}. To release again: gh variable delete HOLD_PROD; a tag made before the hold is finished with gh workflow run release.yml --ref main -f publish_tag=vX.Y.Z"
+          msg="HOLD_PROD=1: ${what}. To release again: gh variable delete HOLD_PROD; a tag made before the hold is finished with gh workflow run release.yml --ref vX.Y.Z -f publish_tag=vX.Y.Z"
           echo "::notice title=Stable release held::${msg}"
           echo "### Stable release held" >> "$GITHUB_STEP_SUMMARY"
           echo "$msg" >> "$GITHUB_STEP_SUMMARY"
 
+  # npm provenance names the commit of the run that publishes (github.sha).
+  # A push's run is at the push's commit, and the release is the commit that
+  # semantic-release made after it and tagged: the commit rust-build.yml built
+  # and packed. Published from the push's run, 1.326.0 attested 2a5b5e8, two
+  # commits before its tag (3db45cc), and every release named a commit whose
+  # source was not the one built. So a push publishes nothing itself: this job
+  # dispatches release.yml on the tag (`--ref <tag>`, input publish_tag), a run
+  # whose commit is the tag's, where the job publish publishes what the build
+  # of that same commit packed; and it waits for that run, so that this run
+  # still fails when the release did not reach npm. When it fails before the
+  # run started, finish the release by hand (job publish).
+  publish-on-tag:
+    needs: release
+    if: ${{ vars.HOLD_PROD != '1' && github.event_name == 'push' && needs.release.outputs.tag != '' }}
+    runs-on: ubuntu-latest
+    # The run of the tag: its job publish (120 minutes at most), then verify
+    # (60) and the retirement (45), side by side.
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: write # to dispatch release.yml on the tag and watch that run
+    steps:
+      - name: Publish the tag from a run of the tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+          SHA: ${{ needs.release.outputs.sha }}
+        run: |
+          BEFORE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f publish_tag="$TAG"
+          RUN_ID=""
+          for attempt in $(seq 1 24); do
+            sleep 5
+            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=release.yml --event workflow_dispatch --limit=20 \
+              --json databaseId,createdAt,headBranch,headSha \
+              -q ".[] | select(.createdAt >= \"$BEFORE\" and .headBranch == \"$TAG\" and .headSha == \"$SHA\") | .databaseId" | head -1)
+            if [ -n "$RUN_ID" ]; then break; fi
+            echo "Waiting for the run of $TAG to appear... ($((attempt * 5))s elapsed)"
+          done
+          if [ -z "$RUN_ID" ]; then
+            echo "The run of $TAG did not start within two minutes. Finish it with: gh workflow run release.yml --ref $TAG -f publish_tag=$TAG" >&2
+            exit 1
+          fi
+          URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}"
+          echo "Publishing $TAG in $URL"
+          echo "$TAG is published by the run of the tag: $URL" >> "$GITHUB_STEP_SUMMARY"
+          # A failed read is retried at the next poll; the job's timeout bounds it.
+          while :; do
+            sleep 60
+            STATE=$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json status,conclusion --jq '.status + " " + .conclusion') || continue
+            case "$STATE" in
+              "completed success") echo "The run of $TAG succeeded: $URL"; exit 0 ;;
+              completed\ *) echo "The run of $TAG concluded ${STATE#completed }: $URL" >&2; exit 1 ;;
+            esac
+          done
+
   # The stable release on npm: the packed native package that the
   # rust-build.yml run of the tag packed, published by publish-packed.sh (the
   # script the rehearsal and the native beta run), then the Docker image; the
-  # claude-yes retirement is the job retire. Started by a push whose job
-  # release made a tag, and by hand to finish a tagged release whose pipeline
-  # failed:
+  # claude-yes retirement is the job retire. Only ever in a run of the tag
+  # itself, dispatched on it, so that the commit npm provenance names (the
+  # run's github.sha) is the tag's, the one that was built and packed. The job
+  # publish-on-tag starts that run after a push whose job release made a tag;
+  # start it by hand to finish a tagged release whose pipeline failed:
   #   1. re-run the failed jobs of the run "Build Rust Binaries vX.Y.Z" (its
   #      artifacts live seven days);
-  #   2. gh workflow run release.yml --ref main -f publish_tag=vX.Y.Z
+  #   2. gh workflow run release.yml --ref vX.Y.Z -f publish_tag=vX.Y.Z
   # Without step 1 the dispatch starts a new build of the tag itself. A release
-  # that a newer one has overtaken needs nothing: the guard stops it.
+  # that a newer one has overtaken needs nothing: the guard stops it. A
+  # dispatch on any other ref (main) fails at its first step, before anything
+  # is published, and says how to dispatch it.
   #
-  # HOLD_PROD=1 holds this job on both paths, as it holds the job release: the
-  # dispatch publish_tag publishes nothing while it is set, and a tag the job
-  # release made before it was set waits for that dispatch. The job held says so.
+  # HOLD_PROD=1 holds this job, as it holds the jobs release and
+  # publish-on-tag: the dispatch publish_tag publishes nothing while it is set,
+  # and a tag the job release made before it was set waits for that dispatch.
+  # The job held says so.
   publish:
-    needs: release
-    if: >-
-      ${{ !cancelled() && vars.HOLD_PROD != '1' && (
-      (github.event_name == 'push' && needs.release.result == 'success' && needs.release.outputs.tag != '') ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish_tag != '' && github.ref == 'refs/heads/main')) }}
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_tag != '' && vars.HOLD_PROD != '1'
     runs-on: ubuntu-latest
     # No concurrency group here. GitHub keeps one pending job per group: a
     # third run queued behind an active one cancels the pending one, and that
@@ -236,8 +296,8 @@ jobs:
     # settle-latest, in a group, moves it up again. The claude-yes retirement
     # has a group of its own (job retire).
     # Up to 30 minutes until the registry serves the platform builds, up to
-    # 30 until it lists the package users install, and on a dispatch with no
-    # packed run left, the build of the tag.
+    # 30 until it lists the package users install, and with no packed run
+    # left, the build of the tag.
     timeout-minutes: 120
     permissions:
       contents: read
@@ -249,29 +309,33 @@ jobs:
       native_run: ${{ steps.run.outputs.run_id }}
       published: ${{ steps.publish.outputs.published }}
     steps:
+      # A release tag of main (vX.Y.Z) or of the beta branch (vX.Y.Z-beta.N),
+      # and this run's own ref: in a run of any other ref (main) github.sha,
+      # the commit provenance would name, is not the tag's.
       - name: The tag to publish
         id: tag
         shell: bash
         env:
-          RELEASE_TAG: ${{ needs.release.outputs.tag }}
           PUBLISH_TAG: ${{ inputs.publish_tag }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            TAG=$RELEASE_TAG
-          else
-            TAG=$PUBLISH_TAG
-            if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "publish_tag must be a stable tag vX.Y.Z, not '$TAG'" >&2
-              exit 1
-            fi
+          TAG=$PUBLISH_TAG
+          if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
+            echo "publish_tag must be a release tag vX.Y.Z or vX.Y.Z-beta.N, not '$TAG'" >&2
+            exit 1
+          fi
+          if [[ $GITHUB_REF != "refs/tags/$TAG" ]]; then
+            echo "this run is on $GITHUB_REF; dispatch it on the tag: gh workflow run release.yml --ref $TAG -f publish_tag=$TAG" >&2
+            exit 1
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-          echo "Publishing ${TAG}"
+          echo "Publishing ${TAG} at ${GITHUB_SHA}"
 
+      # The run's own commit, the tag's: the scripts and the final claude-yes
+      # compatibility release are those of the release, not of main as it is now.
       - uses: actions/checkout@v5
         with:
-          ref: ${{ steps.tag.outputs.tag }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -280,25 +344,19 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun i
 
-      # The release's commit and the rust-build.yml run that packed it. After
-      # a push: what the job release made and waited for. On a dispatch: the
-      # newest successful run of the tag, made from its commit, whose npm-dist
-      # has not expired; when there is none, a new build of the tag.
+      # The rust-build.yml run that packed this run's commit: the newest
+      # successful run of the tag made from it whose npm-dist has not expired
+      # (after a push, the one the job release waited for); when there is
+      # none, a new build of the tag. Its commit is checked against this one
+      # here and again by publish-packed.sh.
       - name: The packed run
         id: run
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
-          RELEASE_SHA: ${{ needs.release.outputs.sha }}
-          RELEASE_RUN: ${{ needs.release.outputs.native_run }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            echo "sha=${RELEASE_SHA}" >> "$GITHUB_OUTPUT"
-            echo "run_id=${RELEASE_RUN}" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          SHA=$GITHUB_SHA
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           WANT="Build Rust Binaries $TAG"
           # Only dispatched runs: a release build is always one, and the
@@ -381,14 +439,16 @@ jobs:
       # image's wait for agent-yes@<version> is enough. !cancelled(): once
       # published=true is written the version is on npm, and the image follows
       # it even when the publish step then failed (its wait until npm lists the
-      # package, step 8 of publish-packed.sh, timed out).
+      # package, step 8 of publish-packed.sh, timed out). docker-release.yml of
+      # main, as when this job ran in the run of the push to main: this run is
+      # on the tag.
       - name: Build the Docker release image
         # Stable versions only: the job release also releases the beta branch.
         if: ${{ !cancelled() && steps.publish.outputs.published == 'true' && !contains(steps.tag.outputs.tag, '-') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.tag.outputs.version }}
-        run: gh workflow run docker-release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f version="$VERSION"
+        run: gh workflow run docker-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f version="$VERSION"
 
   # latest on the newest stable version. publish-packed.sh's --guard-latest
   # checks latest and then publishes with `--tag latest`; between the two, a
@@ -498,9 +558,9 @@ jobs:
     needs: publish
     # Only whether the package users install went out, not whether
     # every later step of publish passed: a failed Docker dispatch must not
-    # leave a published release unverified. !cancelled(): on the dispatch
-    # publish_tag the job release is skipped, and the implicit success() would
-    # skip this job with it.
+    # leave a published release unverified. !cancelled(): the implicit
+    # success() would skip this job when the job publish failed after it
+    # published.
     if: ${{ !cancelled() && needs.publish.outputs.published == 'true' }}
     runs-on: ${{ matrix.os }}
     # Up to 30 minutes of waiting for the registry, then the install test.
