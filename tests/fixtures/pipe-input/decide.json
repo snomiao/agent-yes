@@ -1,0 +1,391 @@
+[
+  {
+    "name": "a terminal keeps today's behaviour",
+    "input": {
+      "kind": "tty",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "legacy"
+    }
+  },
+  {
+    "name": "/dev/null keeps today's behaviour",
+    "input": {
+      "kind": "null",
+      "env": "off",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "legacy"
+    }
+  },
+  {
+    "name": "a closed stdin keeps today's behaviour",
+    "input": {
+      "kind": "closed",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "legacy"
+    }
+  },
+  {
+    "name": "a pipe is message mode",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "message",
+      "compose": true,
+      "graceMs": 1000,
+      "capUnits": 16384
+    }
+  },
+  {
+    "name": "a file is message mode",
+    "input": {
+      "kind": "file",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "message",
+      "compose": true,
+      "graceMs": 1000,
+      "capUnits": 16384
+    }
+  },
+  {
+    "name": "last-arg composes",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "last-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "message",
+      "compose": true,
+      "graceMs": 1000,
+      "capUnits": 16384
+    }
+  },
+  {
+    "name": "--flag composes",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "--prompt",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "message",
+      "compose": true,
+      "graceMs": 1000,
+      "capUnits": 16384
+    }
+  },
+  {
+    "name": "-i is not argv-delivered",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "-i",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "message",
+      "compose": false,
+      "graceMs": 1000,
+      "capUnits": 16384
+    }
+  },
+  {
+    "name": "an unknown prompt style streams everything",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "stdin",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "message",
+      "compose": false,
+      "graceMs": 1000,
+      "capUnits": 16384
+    }
+  },
+  {
+    "name": "a shell harness keeps raw bytes",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "typed",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "legacy"
+    }
+  },
+  {
+    "name": "AGENT_YES_STDIN=raw is the old behaviour",
+    "input": {
+      "kind": "pipe",
+      "env": "raw",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "legacy"
+    }
+  },
+  {
+    "name": "AGENT_YES_STDIN=off ignores the pipe",
+    "input": {
+      "kind": "pipe",
+      "env": "off",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "off"
+    }
+  },
+  {
+    "name": "windows keeps raw bytes",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": true,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "legacy"
+    }
+  },
+  {
+    "name": "windows ignores off too",
+    "input": {
+      "kind": "pipe",
+      "env": "off",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": true,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "legacy"
+    }
+  },
+  {
+    "name": "windows ignores raw too",
+    "input": {
+      "kind": "pipe",
+      "env": "raw",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": true,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "legacy"
+    }
+  },
+  {
+    "name": "stream keeps raw bytes",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": true,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "legacy"
+    }
+  },
+  {
+    "name": "swarm keeps raw bytes",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": true
+    },
+    "expected": {
+      "mode": "legacy"
+    }
+  },
+  {
+    "name": "a nested spawn is never delayed",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": true,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "message",
+      "compose": true,
+      "graceMs": 0,
+      "capUnits": 16384
+    }
+  },
+  {
+    "name": "a nested spawn ignores the grace knob",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": true,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false,
+      "graceMs": 500
+    },
+    "expected": {
+      "mode": "message",
+      "compose": true,
+      "graceMs": 0,
+      "capUnits": 16384
+    }
+  },
+  {
+    "name": "no terminal watching: no delay",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": false,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "message",
+      "compose": true,
+      "graceMs": 0,
+      "capUnits": 16384
+    }
+  },
+  {
+    "name": "no terminal watching, grace asked for explicitly",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": false,
+      "windows": false,
+      "stream": false,
+      "swarm": false,
+      "graceMs": 700
+    },
+    "expected": {
+      "mode": "message",
+      "compose": true,
+      "graceMs": 700,
+      "capUnits": 16384
+    }
+  },
+  {
+    "name": "the test knobs apply",
+    "input": {
+      "kind": "pipe",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false,
+      "graceMs": 50,
+      "capUnits": 99
+    },
+    "expected": {
+      "mode": "message",
+      "compose": true,
+      "graceMs": 50,
+      "capUnits": 99
+    }
+  }
+]

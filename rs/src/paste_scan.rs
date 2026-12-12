@@ -6,12 +6,20 @@
 //! a paste is message content, not the user pressing Ctrl+C or Ctrl+Y: without
 //! this a message could abort or reconfigure the agent it is meant to inform.
 
+use std::time::{Duration, Instant};
+
+/// A paste that stays open this long without any input is taken to be lost (a
+/// truncated paste, a split read): its state is dropped, so a stray
+/// `ESC[200~` cannot leave Ctrl+C, Ctrl+Y and `/auto` dead for the rest of the run.
+pub const PASTE_IDLE_RESET: Duration = Duration::from_secs(1);
+
 /// Tracks bracketed-paste state across input chunks, so text inside a paste is
 /// never read as a control key.
 #[derive(Debug, Default)]
 pub struct PasteScan {
     in_paste: bool,
     matched: usize,
+    last_input: Option<Instant>,
 }
 
 /// What [`PasteScan::scan`] found outside any paste.
@@ -28,6 +36,21 @@ const PASTE_END: &[u8] = b"\x1b[201~";
 
 impl PasteScan {
     pub fn scan(&mut self, data: &[u8]) -> Scan {
+        self.scan_at(data, Instant::now())
+    }
+
+    /// [`PasteScan::scan`] with the clock injected: an open paste, or a marker
+    /// half-matched, is forgotten when the previous chunk is older than
+    /// [`PASTE_IDLE_RESET`].
+    pub fn scan_at(&mut self, data: &[u8], now: Instant) -> Scan {
+        if self
+            .last_input
+            .is_some_and(|t| now.saturating_duration_since(t) >= PASTE_IDLE_RESET)
+        {
+            self.in_paste = false;
+            self.matched = 0;
+        }
+        self.last_input = Some(now);
         let mut out = Scan::default();
         for &b in data {
             let was_in_paste = self.in_paste;
@@ -106,6 +129,38 @@ mod tests {
         let found = scan.scan(b"\x1b[200x\x03\x1b\x1b[200~\x03\x1b[201~");
         // The first Ctrl+C is outside (the marker broke off); the second is inside.
         assert_eq!(found.ctrl_c, 1);
+    }
+
+    #[test]
+    fn a_paste_left_open_is_forgotten_after_an_idle_gap() {
+        let mut scan = PasteScan::default();
+        let t0 = Instant::now();
+        // A paste that never ends swallows the next Ctrl+C while input keeps coming...
+        assert_eq!(scan.scan_at(b"\x1b[200~abc", t0).ctrl_c, 0);
+        assert_eq!(
+            scan.scan_at(b"\x03", t0 + Duration::from_millis(900))
+                .ctrl_c,
+            0
+        );
+        // ...but after a quiet second the state is dropped and Ctrl+C counts again.
+        let later = t0 + Duration::from_millis(900) + PASTE_IDLE_RESET;
+        assert_eq!(scan.scan_at(b"\x03", later).ctrl_c, 1);
+    }
+
+    #[test]
+    fn a_long_paste_with_steady_input_is_not_reset() {
+        let mut scan = PasteScan::default();
+        let t0 = Instant::now();
+        scan.scan_at(b"\x1b[200~", t0);
+        for i in 1..=5 {
+            let at = t0 + Duration::from_millis(600 * i);
+            assert_eq!(scan.scan_at(b"\x03", at).ctrl_c, 0);
+        }
+        assert_eq!(
+            scan.scan_at(b"\x1b[201~\x03", t0 + Duration::from_secs(4))
+                .ctrl_c,
+            1
+        );
     }
 
     #[test]

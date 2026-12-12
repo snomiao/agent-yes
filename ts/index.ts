@@ -58,13 +58,18 @@ import {
   decideStdin,
   decodeStdin,
   envNumber,
+  flattenForTyping,
+  PUMP_EXIT_QUEUED,
+  releaseStdinToDevNull,
+  waitWhileDraft,
+  isInteractive,
+  isNestedPid,
   openControllingTty,
   parseStdinEnv,
   runPipePump,
   STDIN_REMARK_PLAIN,
   type PumpResult,
 } from "./pipeInput.ts";
-import { closeSync } from "node:fs";
 import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
 
 export { removeControlCharacters };
@@ -313,7 +318,8 @@ export default async function agentYes({
     kind: classifyStdin(),
     env: parseStdinEnv(process.env.AGENT_YES_STDIN),
     promptArg: conf.promptArg,
-    nested: Boolean((env ?? process.env).AGENT_YES_PID),
+    nested: isNestedPid((env ?? process.env).AGENT_YES_PID),
+    interactive: isInteractive(),
     windows: process.platform === "win32",
     stream: false, // --stream never reaches here (ts/cli.ts runs the stream runner)
     swarm: false, // --swarm is Rust-only
@@ -321,13 +327,7 @@ export default async function agentYes({
     capUnits: envNumber(process.env.AGENT_YES_STDIN_CAP),
   });
   if (verbose) logger.debug(`[stdin] plan: ${JSON.stringify(stdinPlan)}`);
-  if (stdinPlan.mode === "off") {
-    try {
-      closeSync(0); // leave the pipe unread: the producer gets EPIPE
-    } catch {
-      // already closed
-    }
-  }
+  if (stdinPlan.mode === "off") releaseStdinToDevNull(); // the producer gets EPIPE
   const pipeInput = stdinPlan.mode === "message" ? stdinPlan : undefined;
   // Piped text: start reading now so the first batch collects while we start up.
   const pipeSource = pipeInput
@@ -1346,7 +1346,13 @@ export default async function agentYes({
       deliver: async (body) => {
         // Straight to the agent's input, downstream of the Ctrl+C/Ctrl+Y//auto
         // interpreter: piped text is never read as a control key.
-        const text = render({ body, remark: STDIN_REMARK_PLAIN });
+        // A harness without bracketed paste types the text: every line break
+        // would be an Enter and submit that line on its own, outside the envelope.
+        const typed = !cliConf.bracketedPaste;
+        const text = render({
+          body: typed ? flattenForTyping(body) : body,
+          remark: STDIN_REMARK_PLAIN,
+        });
         const payload = shouldFramePaste({
           supported: Boolean(cliConf.bracketedPaste),
           body: text,
@@ -1356,6 +1362,27 @@ export default async function agentYes({
           : text;
         await ctx.stdinReady.wait(pumpStop.signal);
         if (pumpStop.signal.aborted) return 1;
+        // Never type into the user's own half-written message (the check
+        // `ay send` makes): wait for the box to be free, give up after a while.
+        const clear = await waitWhileDraft({
+          hasDraft: async () => {
+            try {
+              const mine = (await readGlobalPids({ liveOnly: true })).find(
+                (r) => r.pid === shell.pid,
+              );
+              if (!mine) return false;
+              const { readComposerState } = await import("./subcommands.ts");
+              // Like `ay send`: a draft, or a box that holds one out of sight, parks it.
+              const { kind } = await readComposerState(mine);
+              return kind === "draft" || kind === "hidden";
+            } catch {
+              return false; // cannot see the box: deliver, as `ay send` does
+            }
+          },
+          signal: pumpStop.signal,
+        });
+        if (pumpStop.signal.aborted) return 1;
+        if (!clear) return PUMP_EXIT_QUEUED;
         ctx.nextStdout.unready();
         shell.write(payload);
         ctx.idleWaiter.ping();
