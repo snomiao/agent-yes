@@ -622,9 +622,20 @@ impl AgentContext {
         let stdout_handle = tokio::spawn(async move {
             use tokio::io::AsyncWriteExt;
             let mut stdout = tokio::io::stdout();
-            while let Some(data) = stdout_rx.recv().await {
+            while let Some(first) = stdout_rx.recv().await {
+                // Coalesce everything already queued into one write + one
+                // flush: on a slow consumer (busy Windows console) a
+                // per-chunk flush syscall is what let the backlog grow
+                // until the channel filled and output was dropped.
+                let mut batch = first;
+                while batch.len() < 256 * 1024 {
+                    match stdout_rx.try_recv() {
+                        Ok(more) => batch.push_str(&more),
+                        Err(_) => break,
+                    }
+                }
                 // Best-effort write — if stdout is broken, just stop
-                if stdout.write_all(data.as_bytes()).await.is_err() {
+                if stdout.write_all(batch.as_bytes()).await.is_err() {
                     break;
                 }
                 let _ = stdout.flush().await;
@@ -1183,7 +1194,10 @@ impl AgentContext {
                     self.stdout_drop_count += 1;
                     // Warn on first drop, then every 100 drops to avoid log spam
                     if self.stdout_drop_count == 1 || self.stdout_drop_count % 100 == 0 {
-                        warn!(
+                        // debug, not warn: this is display backpressure, and a
+                        // log line here lands in the very terminal that is
+                        // too slow to drain, garbling the TUI further.
+                        debug!(
                             "stdout channel full, dropped output ({} total drops)",
                             self.stdout_drop_count
                         );
