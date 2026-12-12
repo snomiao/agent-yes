@@ -973,10 +973,14 @@ fn exit_code_of(status: std::process::ExitStatus) -> i32 {
 /// the child block when it is busy delivering, so a busy agent stops the reads,
 /// the pipe fills and the producer blocks: nothing is dropped.
 ///
-/// Exit codes of the child: 0 at EOF is done; 4 (queued) before EOF restarts it
-/// (at most [`MAX_RESTARTS`] times, `restart_delay` apart) because a queued
-/// delivery used to stop `--lines`; 4 at EOF is the last batch parked, which is
-/// not an error; anything else is a failure and stops the reading.
+/// Exit codes of the child: 0 at EOF is done; 4 (queued) at EOF is the last
+/// batch parked (earlier ones may be too), which is not an error; anything else
+/// is a failure and stops the reading.
+///
+/// Current `ay send --lines` keeps streaming past a queued batch and reports 4
+/// only at EOF, so it never exits 4 before EOF. Older launchers stopped the
+/// stream on the first queued batch, so a 4 before EOF still restarts the
+/// child (at most [`MAX_RESTARTS`] times, `restart_delay` apart); never at EOF.
 pub fn run_pump(
     mut input: PumpInput,
     spawn: &mut dyn FnMut() -> std::io::Result<std::process::Child>,
