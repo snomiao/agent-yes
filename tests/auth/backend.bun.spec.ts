@@ -61,16 +61,29 @@ const request = (path: string, body?: unknown, origin = "https://agent-yes.com")
   );
 
 describe("Google auth backend", () => {
-  it("pins the production origin and only permits explicit local preview origins", () => {
+  it("pins production and requires an explicit flag for a workers.dev preview origin", () => {
     expect(authOrigin({})).toBe("https://agent-yes.com");
     expect(authOrigin({ BETTER_AUTH_URL: "http://localhost:8787" })).toBe("http://localhost:8787");
+    expect(
+      authOrigin({
+        BETTER_AUTH_URL: "https://agent-yes-signal-staging.synthetic.workers.dev",
+        AUTH_ALLOW_PREVIEW_ORIGIN: "1",
+      }),
+    ).toBe("https://agent-yes-signal-staging.synthetic.workers.dev");
     for (const url of [
       "https://evil.example",
       "https://s.agent-yes.com",
+      "https://agent-yes-signal-staging.synthetic.workers.dev",
       "https://agent-yes.com/auth",
       "https://user:password@agent-yes.com",
     ])
       expect(() => authOrigin({ BETTER_AUTH_URL: url })).toThrow();
+    expect(() =>
+      authOrigin({
+        BETTER_AUTH_URL: "https://evil.example",
+        AUTH_ALLOW_PREVIEW_ORIGIN: "1",
+      }),
+    ).toThrow();
   });
 
   it("uses a migration matching the installed Better Auth schema", async () => {
@@ -122,19 +135,40 @@ describe("Google auth backend", () => {
     const { env } = await fixture();
     const ctx = await betterAuth(authOptions(env)).$context;
     const rooms: string[] = [];
-    const bindings = { ...env, DEVICE_SIGNAL: {
-      idFromName: (id: string) => id,
-      get: (id: string) => ({ fetch: () => { rooms.push(id); return new Response("paired"); } }),
-    } } as unknown as Parameters<typeof signal>[1];
-    const pair = (cookie = "", origin = "https://agent-yes.com") => signal(new Request(
-      "https://agent-yes.com/api/device-pair?account=other", {headers:{Origin:origin, Upgrade:"websocket", Cookie:cookie}}),bindings);
+    const bindings = {
+      ...env,
+      DEVICE_SIGNAL: {
+        idFromName: (id: string) => id,
+        get: (id: string) => ({
+          fetch: () => {
+            rooms.push(id);
+            return new Response("paired");
+          },
+        }),
+      },
+    } as unknown as Parameters<typeof signal>[1];
+    const pair = (cookie = "", origin = "https://agent-yes.com") =>
+      signal(
+        new Request("https://agent-yes.com/api/device-pair?account=other", {
+          headers: { Origin: origin, Upgrade: "websocket", Cookie: cookie },
+        }),
+        bindings,
+      );
     expect((await pair()).status).toBe(401);
-    for (const label of ["first","second"]) {
-      const user = await ctx.internalAdapter.createUser({name:label, email:label+"@example.com", emailVerified:true},
-        {method:"oauth",oauth:{providerId:"google"}});
+    for (const label of ["first", "second"]) {
+      const user = await ctx.internalAdapter.createUser(
+        { name: label, email: label + "@example.com", emailVerified: true },
+        { method: "oauth", oauth: { providerId: "google" } },
+      );
       const session = await ctx.internalAdapter.createSession(user.id);
-      const cookie = (await serializeSignedCookie(ctx.authCookies.sessionToken.name,session.token,env.BETTER_AUTH_SECRET!)).split(";")[0]!;
-      expect((await pair(cookie,"https://other.example")).status).toBe(403);
+      const cookie = (
+        await serializeSignedCookie(
+          ctx.authCookies.sessionToken.name,
+          session.token,
+          env.BETTER_AUTH_SECRET!,
+        )
+      ).split(";")[0]!;
+      expect((await pair(cookie, "https://other.example")).status).toBe(403);
       expect((await pair(cookie)).status).toBe(200);
       expect(rooms.at(-1)).toBe(user.id);
     }

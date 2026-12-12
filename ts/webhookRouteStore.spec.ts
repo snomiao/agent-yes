@@ -1,0 +1,203 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  WebhookRouteStore,
+  acquireWebhookRouteLock,
+  webhookPointer,
+  webhookRouteId,
+  type WebhookRouteConfig,
+} from "./webhookRouteStore.ts";
+import { writeWebhookRouteReceipt } from "./webhookRouteReceipt.ts";
+
+let root: string;
+let savedHome: string | undefined;
+
+const config: WebhookRouteConfig = {
+  selector: "wh_example1234567890",
+  target: "test-lane",
+  wake: true,
+  apiUrl: "https://example.test",
+  filters: { kinds: ["review", "pr"], notSenders: ["self"] },
+};
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), "ay-webhook-route-"));
+  savedHome = process.env.AGENT_YES_HOME;
+  process.env.AGENT_YES_HOME = root;
+});
+
+afterEach(async () => {
+  if (savedHome === undefined) delete process.env.AGENT_YES_HOME;
+  else process.env.AGENT_YES_HOME = savedHome;
+  await rm(root, { recursive: true, force: true });
+});
+
+async function open() {
+  return WebhookRouteStore.open(webhookRouteId(config));
+}
+
+describe("durable webhook route spool", () => {
+  it("replays a crash after spool and delivers the event exactly once after restart", async () => {
+    let store = await open();
+    await store.spool("wh_endpoint", 41, {
+      kind: "pr",
+      action: "opened",
+      repo: "example/repo",
+      number: 7,
+    });
+
+    // Simulate the append landing but the fetched cursor write not landing.
+    await writeFile(
+      path.join(store.dir, "state.json"),
+      JSON.stringify({ version: 1, fetched: { wh_endpoint: 0 }, delivered: 0 }),
+    );
+    store = await open();
+    const replay = await store.spool("wh_endpoint", 41, {
+      kind: "pr",
+      action: "opened",
+      repo: "example/repo",
+      number: 7,
+    });
+    expect(replay.added).toBe(false);
+    expect(store.events()).toHaveLength(1);
+    expect(store.fetched("wh_endpoint")).toBe(41);
+
+    const { batch, send } = await store.prepareDelivery("test-lane", 1_000);
+    expect(send).toBe(true);
+    await writeWebhookRouteReceipt(store.receiptRef(batch!));
+
+    // Simulate another crash after send wrote its receipt but before the route
+    // could move delivered. Restart reconciles the receipt without a second send.
+    store = await open();
+    const resumed = await store.prepareDelivery("test-lane", 2_000);
+    expect(resumed.send).toBe(false);
+    expect(resumed.batch).toBeUndefined();
+    expect(store.delivered()).toBe(1);
+    expect(store.pending()).toEqual([]);
+  });
+
+  it("keeps a busy target's event past parked-send expiry and retries from the spool", async () => {
+    const store = await open();
+    await store.spool("wh_endpoint", 1, { kind: "issue", action: "opened" });
+    const first = await store.prepareDelivery("busy", 10_000, 1_000);
+    expect(first.send).toBe(true);
+
+    const parked = await store.prepareDelivery("busy", 10_999, 1_000);
+    expect(parked.send).toBe(false);
+    expect(parked.batch?.batchId).toBe(first.batch?.batchId);
+    expect(store.pending()).toHaveLength(1);
+
+    const retry = await store.prepareDelivery("busy", 11_001, 1_000);
+    expect(retry.send).toBe(true);
+    expect(retry.batch?.batchId).not.toBe(first.batch?.batchId);
+    expect(store.pending()).toHaveLength(1);
+    await writeWebhookRouteReceipt(store.receiptRef(retry.batch!));
+    expect(await store.commitReceipt(retry.batch)).toBe(true);
+    expect(store.pending()).toEqual([]);
+  });
+
+  it("stores a 50 KB custom payload while keeping its wake pointer below 1024 chars", async () => {
+    const store = await open();
+    const body = "x".repeat(50 * 1024);
+    await store.spool("wh_endpoint", 2, {
+      kind: "custom",
+      action: "deploy",
+      repo: "example/repo",
+      body,
+    });
+    const { batch } = await store.prepareDelivery("test-lane");
+    const pointer = webhookPointer(store.routeId, batch!, store.events());
+    expect(pointer.length).toBeLessThan(1_024);
+    expect(pointer).toContain("show-event");
+
+    const reopened = await open();
+    expect(reopened.event(1)?.event.body).toBe(body);
+    const raw = await readFile(path.join(store.dir, "events.jsonl"), "utf8");
+    expect(raw).toContain(body);
+  });
+
+  it("continues from fetched after restart and spools every later server event", async () => {
+    let store = await open();
+    await store.spool("wh_endpoint", 8, { kind: "pr", action: "opened" });
+    await store.advanceFetched("wh_endpoint", 12); // hello.more=false skipped filtered rows 9..12
+    store = await open();
+    expect(store.fetched("wh_endpoint")).toBe(12);
+    await store.spool("wh_endpoint", 13, { kind: "review", action: "submitted" });
+    await store.spool("wh_endpoint", 14, { kind: "push", action: "pushed" });
+    expect(store.events().map((row) => row.serverSeq)).toEqual([8, 13, 14]);
+    expect(store.fetched("wh_endpoint")).toBe(14);
+  });
+
+  it("collapses a backlog into one batch pointer", async () => {
+    const store = await open();
+    for (let seq = 1; seq <= 7; seq++)
+      await store.spool("wh_endpoint", seq, { kind: "comment", action: "created" });
+    const { batch } = await store.prepareDelivery("test-lane");
+    expect(batch).toMatchObject({ fromSeq: 1, toSeq: 7, count: 7 });
+    const pointer = webhookPointer(store.routeId, batch!, store.events());
+    expect(pointer).toBe(
+      `7 new webhook events seq 1–7: ay my webhooks inbox ${store.routeId} --since 0`,
+    );
+  });
+
+  it("allows only one acting consumer for a route, including across reopen", async () => {
+    const routeId = webhookRouteId(config);
+    const release = await acquireWebhookRouteLock(routeId);
+    await expect(acquireWebhookRouteLock(routeId)).rejects.toThrow(/already has a consumer/);
+    await release();
+    const releaseAfterRestart = await acquireWebhookRouteLock(routeId);
+    await releaseAfterRestart();
+  });
+
+  it("never prunes an undelivered event, but applies retention after delivery", async () => {
+    let store = await open();
+    await store.spool("wh_endpoint", 1, { kind: "custom", action: "received", body: "keep me" }, 1);
+    expect(await store.pruneDelivered(1, 3 * 86_400_000)).toBe(0);
+    expect(store.events()).toHaveLength(1);
+    const { batch } = await store.prepareDelivery("test-lane");
+    await writeWebhookRouteReceipt(store.receiptRef(batch!));
+    await store.commitReceipt(batch);
+    expect(await store.pruneDelivered(1, 3 * 86_400_000)).toBe(1);
+    expect(store.events()).toEqual([]);
+
+    store = await open();
+    const next = await store.spool(
+      "wh_endpoint",
+      2,
+      { kind: "custom", action: "received", body: "new after retention" },
+      3 * 86_400_000 + 1,
+    );
+    expect(next.row.seq).toBe(2);
+    expect(store.pending().map((row) => row.seq)).toEqual([2]);
+  });
+
+  it("releases compaction handles so a pruned route directory can be removed", async () => {
+    const store = await open();
+    await store.spool(
+      "wh_endpoint",
+      1,
+      { kind: "custom", action: "received", body: "remove after delivery" },
+      1,
+    );
+    const { batch } = await store.prepareDelivery("test-lane");
+    await writeWebhookRouteReceipt(store.receiptRef(batch!));
+    await store.commitReceipt(batch);
+    expect(await store.pruneDelivered(1, 3 * 86_400_000)).toBe(1);
+
+    // Keep `store` alive while removing its directory. JsonlStore owns no
+    // persistent handle, so this must work on Windows as well as POSIX.
+    await rm(store.dir, { recursive: true, force: true });
+    expect(store.events()).toEqual([]);
+  });
+
+  it("uses a stable route id independent of filter ordering", () => {
+    expect(
+      webhookRouteId({
+        ...config,
+        filters: { notSenders: ["self"], kinds: ["pr", "review"] },
+      }),
+    ).toBe(webhookRouteId(config));
+  });
+});

@@ -341,6 +341,16 @@ link, secret or token.
 so subcommands work whether the target agent is the TS or Rust runtime.
 Detailed reference (Japanese): [`docs/cy-subcommands.md`](./docs/cy-subcommands.md).
 
+### Account webhooks (`ay my webhooks`) — Experimental
+
+agent-yes.com can receive signed GitHub or custom JSON webhooks for your account
+and replay them to an authenticated agent without opening a local port. Create a
+CLI token on the [webhooks page](https://agent-yes.com/webhooks/), keep it in
+`AGENT_YES_TOKEN`, then use `ay my webhooks new`, `subscribe`, `route`, `log`,
+and the other CRUD commands. The experiment is free, with configurable account
+abuse limits and no anonymous stream. See [Account webhooks](docs/account-webhooks.md)
+for signature formats, replay semantics, filters, and durable routing.
+
 ### Share this machine (`ay share`)
 
 `ay share` makes this machine's agents reachable with one URL: open it in a

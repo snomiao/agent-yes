@@ -1,0 +1,136 @@
+name: Deploy account webhooks staging
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "lab/ui/**"
+      - ".github/workflows/deploy-webhooks-staging.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-account-webhooks-staging
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-staging:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Diagnose Cloudflare token scope
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 0beef4cd2d2da6befa47d8d149d6e157
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify=$(curl --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/user/tokens/verify")
+          jq -c '{token_id: .result.id, token_status: .result.status, success: .success}' <<<"$verify"
+
+          d1_body=$(mktemp)
+          trap 'rm -f "$d1_body"' EXIT
+          d1_status=$(curl --silent --show-error \
+            --output "$d1_body" \
+            --write-out "%{http_code}" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database?per_page=1")
+          d1_error_codes=$(jq -c '[.errors[]?.code]' "$d1_body")
+          printf 'd1_http_status=%s d1_error_codes=%s\n' "$d1_status" "$d1_error_codes"
+
+      - name: Resolve isolated staging resources
+        id: staging
+        working-directory: lab/ui/cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 0beef4cd2d2da6befa47d8d149d6e157
+        shell: bash
+        run: |
+          set -euo pipefail
+          database=agent-yes-accounts-staging
+          databases=$(npx --yes wrangler@4 d1 list --json)
+          database_id=$(jq -r --arg name "$database" '[.[] | select(.name == $name)][0] | .uuid // .id // empty' <<<"$databases")
+          if [ -z "$database_id" ]; then
+            npx --yes wrangler@4 d1 create "$database"
+            databases=$(npx --yes wrangler@4 d1 list --json)
+            database_id=$(jq -r --arg name "$database" '[.[] | select(.name == $name)][0] | .uuid // .id // empty' <<<"$databases")
+          fi
+          if [ -z "$database_id" ]; then
+            echo "Could not create or resolve D1 database $database." >&2
+            exit 1
+          fi
+
+          subdomain=$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" \
+            | jq -r '.result.subdomain // empty')
+          if [ -z "$subdomain" ]; then
+            echo "Could not resolve the account workers.dev subdomain." >&2
+            exit 1
+          fi
+          origin="https://agent-yes-signal-staging.$subdomain.workers.dev"
+
+          cp wrangler.jsonc wrangler.staging.generated.jsonc
+          sed -i \
+            -e "s/00000000-0000-0000-0000-000000000000/$database_id/" \
+            -e "s#https://agent-yes-signal-staging.preview.workers.dev#$origin#" \
+            wrangler.staging.generated.jsonc
+          echo "database-id=$database_id" >> "$GITHUB_OUTPUT"
+          echo "origin=$origin" >> "$GITHUB_OUTPUT"
+
+      - name: Apply staging D1 migrations and seed the smoke endpoint
+        working-directory: lab/ui/cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          config=wrangler.staging.generated.jsonc
+          npx --yes wrangler@4 d1 migrations apply agent-yes-accounts-staging --remote --env staging --config "$config"
+          npx --yes wrangler@4 d1 execute agent-yes-accounts-staging --remote --env staging --config "$config" --yes --command \
+            "INSERT OR IGNORE INTO auth_user (id,name,email,emailVerified,createdAt,updatedAt) VALUES ('staging-smoke','Staging Smoke','staging-smoke@example.test',1,0,0); INSERT OR IGNORE INTO webhook_endpoint (id,user_id,kind,name,repo,filters,secret_salt,created_at,updated_at) VALUES ('wh_staging_smoke0001','staging-smoke','custom','Staging smoke endpoint',NULL,'{}','synthetic-staging-smoke-salt',0,0);"
+
+      # A first deploy creates the isolated Worker so the next step can run the
+      # exact same fail-closed secret-list/put helper as production. Webhook
+      # routes degrade to 503 until the secret is attached by that helper.
+      - name: Bootstrap the isolated staging Worker
+        working-directory: lab/ui/cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4 deploy --env staging --config wrangler.staging.generated.jsonc
+
+      - name: Ensure the staging signing secret exists
+        working-directory: lab/ui/cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: bash ./ensure-webhook-secret.sh --env staging --config wrangler.staging.generated.jsonc
+
+      - name: Deploy the staging Worker and UI
+        working-directory: lab/ui/cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4 deploy --env staging --config wrangler.staging.generated.jsonc
+
+      - name: Smoke-test staging
+        working-directory: lab/ui/cf
+        run: bun ./smoke-webhooks-staging.ts "${{ steps.staging.outputs.origin }}"
+
+      - name: Publish staging URL
+        run: |
+          echo "## Account webhooks staging" >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ steps.staging.outputs.origin }}/webhooks/" >> "$GITHUB_STEP_SUMMARY"

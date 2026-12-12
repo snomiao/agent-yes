@@ -347,6 +347,8 @@ export interface PendingSend {
   identity: string;
   /** The mailbox record to append once the outcome is known. */
   record: Record<string, unknown>;
+  /** Private route batch receipt, written only after this parked send is delivered. */
+  webhookRouteReceipt?: { routeId: string; batchId: string };
 }
 
 /** How long a parked message waits for the composer before it is given up. */

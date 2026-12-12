@@ -1,0 +1,409 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { lock } from "proper-lockfile";
+import { agentYesHome } from "./agentYesHome.ts";
+import { JsonlStore, type JsonlDoc } from "./JsonlStore.ts";
+import { readWebhookRouteReceipt, type WebhookRouteReceiptRef } from "./webhookRouteReceipt.ts";
+
+export interface WebhookEventValue {
+  kind: string;
+  action: string;
+  repo?: string;
+  sender?: string;
+  number?: number;
+  [key: string]: unknown;
+}
+
+export interface WebhookSpoolEvent extends JsonlDoc {
+  /** Monotonic sequence local to this route, used by inbox/show-event. */
+  seq: number;
+  endpointId: string;
+  serverSeq: number;
+  receivedAt: number;
+  event: WebhookEventValue;
+}
+
+export interface WebhookRouteFilters {
+  repos?: string[];
+  kinds?: string[];
+  actions?: string[];
+  notSenders?: string[];
+  skipBots?: boolean;
+}
+
+export interface WebhookRouteConfig {
+  selector: string;
+  target: string;
+  wake: boolean;
+  apiUrl: string;
+  filters: WebhookRouteFilters;
+}
+
+export interface WebhookRouteMeta extends WebhookRouteConfig {
+  routeId: string;
+  endpointIds: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WebhookRouteBatch {
+  batchId: string;
+  fromSeq: number;
+  toSeq: number;
+  count: number;
+  target: string;
+  attemptedAt: number;
+}
+
+interface WebhookRouteState {
+  version: 1;
+  /** Last server sequence durably spooled (or safely skipped by filtering), per endpoint. */
+  fetched: Record<string, number>;
+  /** Highest local sequence ever assigned; retention must never make it restart. */
+  lastSeq: number;
+  /** Last contiguous local spool sequence whose pointer reached the target CLI. */
+  delivered: number;
+  inFlight?: WebhookRouteBatch;
+}
+
+const ROUTE_ID_RE = /^route_[a-f0-9]{16}$/u;
+
+export function assertWebhookRouteId(routeId: string): void {
+  if (!ROUTE_ID_RE.test(routeId)) throw new Error(`invalid webhook route id: ${routeId}`);
+}
+
+function canonicalConfig(config: WebhookRouteConfig): WebhookRouteConfig {
+  const sort = (values: string[] | undefined) =>
+    values
+      ?.map((value) => value.trim())
+      .filter(Boolean)
+      .sort() || undefined;
+  return {
+    selector: config.selector.trim(),
+    target: config.target.trim(),
+    wake: config.wake,
+    apiUrl: config.apiUrl.replace(/\/+$/u, ""),
+    filters: {
+      repos: sort(config.filters.repos),
+      kinds: sort(config.filters.kinds),
+      actions: sort(config.filters.actions),
+      notSenders: sort(config.filters.notSenders),
+      skipBots: config.filters.skipBots || undefined,
+    },
+  };
+}
+
+/** A route definition has one stable identity, so restarts reopen the same spool. */
+export function webhookRouteId(config: WebhookRouteConfig): string {
+  return `route_${createHash("sha256")
+    .update(JSON.stringify(canonicalConfig(config)))
+    .digest("hex")
+    .slice(0, 16)}`;
+}
+
+export function webhookRouteDir(routeId: string): string {
+  assertWebhookRouteId(routeId);
+  return path.join(agentYesHome(), "webhooks", routeId);
+}
+
+function defaultState(): WebhookRouteState {
+  return { version: 1, fetched: {}, lastSeq: 0, delivered: 0 };
+}
+
+async function atomicJson(file: string, value: unknown): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(tmp, JSON.stringify(value) + "\n", { mode: 0o600 });
+  await rename(tmp, file);
+}
+
+export class WebhookRouteStore {
+  readonly routeId: string;
+  readonly dir: string;
+  private readonly jsonl: JsonlStore<Omit<WebhookSpoolEvent, "_id">>;
+  private readonly stateFile: string;
+  private readonly metaFile: string;
+  private state: WebhookRouteState = defaultState();
+
+  private constructor(routeId: string) {
+    assertWebhookRouteId(routeId);
+    this.routeId = routeId;
+    this.dir = webhookRouteDir(routeId);
+    this.stateFile = path.join(this.dir, "state.json");
+    this.metaFile = path.join(this.dir, "route.json");
+    this.jsonl = new JsonlStore<Omit<WebhookSpoolEvent, "_id">>(
+      path.join(this.dir, "events.jsonl"),
+    );
+  }
+
+  static async open(routeId: string): Promise<WebhookRouteStore> {
+    const store = new WebhookRouteStore(routeId);
+    await mkdir(store.dir, { recursive: true, mode: 0o700 });
+    await store.jsonl.load();
+    store.state = await store.readState();
+    return store;
+  }
+
+  private async readState(): Promise<WebhookRouteState> {
+    const raw = await readFile(this.stateFile, "utf8").catch(() => null);
+    if (raw) {
+      try {
+        const state = JSON.parse(raw) as Partial<WebhookRouteState>;
+        if (
+          state.version === 1 &&
+          state.fetched &&
+          typeof state.fetched === "object" &&
+          Number.isSafeInteger(state.delivered) &&
+          state.delivered! >= 0
+        ) {
+          return {
+            version: 1,
+            fetched: Object.fromEntries(
+              Object.entries(state.fetched).filter(
+                ([, value]) => Number.isSafeInteger(value) && value >= 0,
+              ),
+            ),
+            lastSeq: Math.max(
+              Number.isSafeInteger(state.lastSeq) && state.lastSeq! >= 0 ? state.lastSeq! : 0,
+              state.delivered!,
+              ...this.events().map((row) => row.seq),
+            ),
+            delivered: state.delivered!,
+            inFlight: validBatch(state.inFlight) ? state.inFlight : undefined,
+          };
+        }
+      } catch {
+        // Recover safe lower bounds from the append-only spool below.
+      }
+    }
+    const recovered = defaultState();
+    for (const row of this.events()) {
+      recovered.lastSeq = Math.max(recovered.lastSeq, row.seq);
+      recovered.fetched[row.endpointId] = Math.max(
+        recovered.fetched[row.endpointId] ?? 0,
+        row.serverSeq,
+      );
+    }
+    return recovered;
+  }
+
+  private async saveState(): Promise<void> {
+    await atomicJson(this.stateFile, this.state);
+  }
+
+  async writeMeta(config: WebhookRouteConfig, endpointIds: string[]): Promise<WebhookRouteMeta> {
+    const previous = await this.readMeta();
+    const now = Date.now();
+    const meta: WebhookRouteMeta = {
+      ...canonicalConfig(config),
+      routeId: this.routeId,
+      endpointIds: [...new Set(endpointIds)].sort(),
+      createdAt: previous?.createdAt ?? now,
+      updatedAt: now,
+    };
+    await atomicJson(this.metaFile, meta);
+    return meta;
+  }
+
+  async readMeta(): Promise<WebhookRouteMeta | null> {
+    const raw = await readFile(this.metaFile, "utf8").catch(() => null);
+    if (!raw) return null;
+    try {
+      const meta = JSON.parse(raw) as WebhookRouteMeta;
+      return meta.routeId === this.routeId ? meta : null;
+    } catch {
+      return null;
+    }
+  }
+
+  events(): WebhookSpoolEvent[] {
+    return (this.jsonl.getAll() as WebhookSpoolEvent[]).sort((a, b) => a.seq - b.seq);
+  }
+
+  event(seq: number): WebhookSpoolEvent | null {
+    return this.events().find((row) => row.seq === seq) ?? null;
+  }
+
+  fetched(endpointId: string): number {
+    return this.state.fetched[endpointId] ?? 0;
+  }
+
+  delivered(): number {
+    return this.state.delivered;
+  }
+
+  /**
+   * Append first, then advance fetched. A crash between those writes replays the
+   * server event; `_id` makes that replay idempotent and no event is skipped.
+   */
+  async spool(
+    endpointId: string,
+    serverSeq: number,
+    event: WebhookEventValue,
+    receivedAt = Date.now(),
+  ): Promise<{ row: WebhookSpoolEvent; added: boolean }> {
+    if (!Number.isSafeInteger(serverSeq) || serverSeq <= 0)
+      throw new Error(`invalid webhook server sequence: ${serverSeq}`);
+    const id = `${endpointId}:${serverSeq}`;
+    const existing = this.jsonl.getById(id) as WebhookSpoolEvent | undefined;
+    if (existing) {
+      await this.advanceFetched(endpointId, serverSeq);
+      return { row: existing, added: false };
+    }
+    const seq = this.state.lastSeq + 1;
+    const row = (await this.jsonl.append({
+      _id: id,
+      seq,
+      endpointId,
+      serverSeq,
+      receivedAt,
+      event,
+    })) as WebhookSpoolEvent;
+    this.state.lastSeq = seq;
+    await this.advanceFetched(endpointId, serverSeq);
+    return { row, added: true };
+  }
+
+  /** Advance over filtered rows only after hello says replay is complete. */
+  async advanceFetched(endpointId: string, serverSeq: number): Promise<void> {
+    const next = Math.max(this.fetched(endpointId), Math.max(0, Math.floor(serverSeq)));
+    if (next === this.fetched(endpointId)) return;
+    this.state.fetched[endpointId] = next;
+    await this.saveState();
+  }
+
+  async resetFetched(endpointId: string): Promise<void> {
+    this.state.fetched[endpointId] = 0;
+    await this.saveState();
+  }
+
+  pending(): WebhookSpoolEvent[] {
+    return this.events().filter((row) => row.seq > this.state.delivered);
+  }
+
+  inFlight(): WebhookRouteBatch | undefined {
+    return this.state.inFlight;
+  }
+
+  /**
+   * Reconcile a prior attempt with its send receipt, or form one new contiguous
+   * backlog batch. An unreceipted parked attempt is left alone until it expires.
+   */
+  async prepareDelivery(
+    target: string,
+    now = Date.now(),
+    parkExpiryMs = 24 * 60 * 60 * 1_000,
+  ): Promise<{ batch?: WebhookRouteBatch; send: boolean }> {
+    const existing = this.state.inFlight;
+    if (existing) {
+      if (await this.commitReceipt(existing)) return { send: false };
+      if (now - existing.attemptedAt < parkExpiryMs) return { batch: existing, send: false };
+      delete this.state.inFlight;
+      await this.saveState();
+    }
+    const pending = this.pending();
+    if (!pending.length) return { send: false };
+    const batch: WebhookRouteBatch = {
+      batchId: randomBytes(12).toString("hex"),
+      fromSeq: pending[0]!.seq,
+      toSeq: pending[pending.length - 1]!.seq,
+      count: pending.length,
+      target,
+      attemptedAt: now,
+    };
+    this.state.inFlight = batch;
+    await this.saveState();
+    return { batch, send: true };
+  }
+
+  receiptRef(batch: WebhookRouteBatch): WebhookRouteReceiptRef {
+    return { routeId: this.routeId, batchId: batch.batchId };
+  }
+
+  async commitReceipt(batch = this.state.inFlight): Promise<boolean> {
+    if (!batch || this.state.inFlight?.batchId !== batch.batchId) return false;
+    if (!(await readWebhookRouteReceipt(this.receiptRef(batch)))) return false;
+    this.state.delivered = Math.max(this.state.delivered, batch.toSeq);
+    delete this.state.inFlight;
+    await this.saveState();
+    return true;
+  }
+
+  /** Cancel an attempt that provably never reached `ay send` or was unreachable. */
+  async abandonDelivery(batch: WebhookRouteBatch): Promise<void> {
+    if (this.state.inFlight?.batchId !== batch.batchId) return;
+    delete this.state.inFlight;
+    await this.saveState();
+  }
+
+  /** Delivered rows age out; undelivered rows are never removed. */
+  async pruneDelivered(retentionDays: number, now = Date.now()): Promise<number> {
+    const cutoff = now - Math.max(1, retentionDays) * 86_400_000;
+    const removable = this.events().filter(
+      (row) => row.seq <= this.state.delivered && row.receivedAt < cutoff,
+    );
+    for (const row of removable) await this.jsonl.deleteById(row._id);
+    if (removable.length) await this.jsonl.compact();
+    return removable.length;
+  }
+}
+
+function validBatch(value: unknown): value is WebhookRouteBatch {
+  if (!value || typeof value !== "object") return false;
+  const batch = value as Partial<WebhookRouteBatch>;
+  return (
+    typeof batch.batchId === "string" &&
+    /^[a-f0-9]{24}$/u.test(batch.batchId) &&
+    Number.isSafeInteger(batch.fromSeq) &&
+    Number.isSafeInteger(batch.toSeq) &&
+    Number.isSafeInteger(batch.count) &&
+    typeof batch.target === "string" &&
+    typeof batch.attemptedAt === "number"
+  );
+}
+
+/** One live actor per route; independent read-only inbox commands do not take it. */
+export async function acquireWebhookRouteLock(routeId: string): Promise<() => Promise<void>> {
+  const dir = webhookRouteDir(routeId);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const lockTarget = path.join(dir, "consumer");
+  try {
+    return await lock(lockTarget, {
+      realpath: false,
+      lockfilePath: `${lockTarget}.lock`,
+      stale: 30_000,
+      update: 10_000,
+      retries: 0,
+    });
+  } catch {
+    throw new Error(
+      `webhook route ${routeId} already has a consumer; one route may deliver each event only once`,
+    );
+  }
+}
+
+export function webhookPointer(
+  routeId: string,
+  batch: WebhookRouteBatch,
+  events: WebhookSpoolEvent[],
+): string {
+  const rows = events.filter((row) => row.seq >= batch.fromSeq && row.seq <= batch.toSeq);
+  let pointer: string;
+  if (rows.length === 1) {
+    const row = rows[0]!;
+    const ev = row.event;
+    const where = [ev.repo, typeof ev.number === "number" ? `#${ev.number}` : ""]
+      .filter(Boolean)
+      .join("");
+    pointer =
+      `webhook ${ev.kind}${where ? ` ${where}` : ""} (${ev.action}) seq ${row.seq}: ` +
+      `details: ay my webhooks show-event ${routeId} ${row.seq}`;
+  } else {
+    pointer =
+      `${rows.length} new webhook events seq ${batch.fromSeq}–${batch.toSeq}: ` +
+      `ay my webhooks inbox ${routeId} --since ${batch.fromSeq - 1}`;
+  }
+  // Leave room below ay send's hard cap even if future envelope behavior changes.
+  return pointer.length <= 900 ? pointer : pointer.slice(0, 897) + "…";
+}

@@ -2103,6 +2103,10 @@
 {"id":"B-e62d2e74cb","command":"ay","args":["cron","x"],"probes":{},"outcome":"handback","reason":"subcommand"}
 {"id":"B-b7402e5817","command":"ay","args":["-y","cron"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"B-3049f8c6a3","command":"ay","args":["--timeout","5s","cron"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
+{"id":"B-f98d75b429","command":"ay","args":["my"],"probes":{},"outcome":"handback","reason":"subcommand"}
+{"id":"B-0277e39541","command":"ay","args":["my","x"],"probes":{},"outcome":"handback","reason":"subcommand"}
+{"id":"B-4e0e946d13","command":"ay","args":["-y","my"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
+{"id":"B-f71bd7dd83","command":"ay","args":["--timeout","5s","my"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"B-67094a5c9b","command":"ay","args":["read"],"probes":{},"outcome":"handback","reason":"subcommand"}
 {"id":"B-77dc773dcc","command":"ay","args":["read","x"],"probes":{},"outcome":"handback","reason":"subcommand"}
 {"id":"B-10c4a39920","command":"ay","args":["share"],"probes":{},"outcome":"handback","reason":"subcommand"}
