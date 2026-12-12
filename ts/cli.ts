@@ -6,6 +6,7 @@
 import "./cwdGuard.ts";
 import { argv } from "process";
 import { spawn } from "child_process";
+import { resolve } from "node:path";
 import { parseCliArgs } from "./parseCliArgs.ts";
 import { invokedCliName, legacyAliasNotice } from "./invokedCli.ts";
 import { logger } from "./logger.ts";
@@ -224,6 +225,9 @@ if (!config.showVersion && !config.appendPrompt && !config.tray) {
   await warnIfCwdOccupied(process.argv);
 }
 
+process.env.AGENT_YES_USAGE_RUNTIME = process.execPath;
+if (process.argv[1]) process.env.AGENT_YES_USAGE_ENTRY = resolve(process.argv[1]);
+
 // Native stream launches bypass PTY prompt/envelope construction entirely.
 if (streamLaunch) {
   const { runStream } = await import("./stream/runner.ts");
@@ -241,6 +245,7 @@ if (streamLaunch) {
     console.log(`  ay tail ${record.pid}\n  ay send ${record.pid} "message"`);
     process.exit(0);
   }
+  await (await import("./usageCli.ts")).prepareUsage(config.cwd, config.cli);
   process.exit(
     await runStream({
       ...config,
@@ -464,6 +469,7 @@ if (config.verbose) {
 }
 
 const { default: cliYes } = await import("./index.ts");
+await (await import("./usageCli.ts")).prepareUsage(config.cwd, config.cli);
 const { exitCode } = await cliYes({ ...config, autoYes: config.autoYes });
 
 console.log("exiting process");
