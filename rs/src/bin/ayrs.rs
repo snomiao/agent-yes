@@ -106,6 +106,10 @@ enum ServeAction {
 }
 
 fn main() -> anyhow::Result<()> {
+    // WebRTC and HTTP dependencies can enable both rustls providers. Choose
+    // one before WebSocket clients build their default TLS configuration.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     // Read the room link out of the environment BEFORE the runtime starts any
     // thread (removing an env var is only sound single-threaded), so no agent
     // or shell this daemon spawns inherits it. It arrives in the env rather

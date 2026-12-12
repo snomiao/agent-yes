@@ -87,3 +87,68 @@ fn piped_serve_output_carries_neither_the_token_nor_the_room_secret() {
     assert!(body.contains("\"room\":\""), "{body}");
     assert!(!body.contains(&secret), "{body}");
 }
+
+#[test]
+fn serve_starts_a_tls_handshake_with_the_default_crypto_provider() {
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    // IPv6 loopback uses wss in the share client, whereas localhost and
+    // 127.* deliberately use plain ws. The fixture only reads the TLS record.
+    let listener = TcpListener::bind("[::1]:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let secret = format!("e1.{}", "5e".repeat(32));
+    let room = format!(
+        "webrtc://rtlstest:{secret}@{}",
+        listener.local_addr().unwrap()
+    );
+    let mut daemon = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_ayrs"))
+            .args(["serve", "--webrtc", &room])
+            .env("HOME", tmp.path())
+            .env("AGENT_YES_HOME", tmp.path().join("state"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut connection = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => panic!("no TLS connection from ayrs: {err}"),
+        }
+    };
+    connection.set_nonblocking(false).unwrap();
+    connection
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut record_type = [0];
+    if let Err(err) = connection.read_exact(&mut record_type) {
+        // Socket EOF can arrive just before the daemon exits.
+        let exit_deadline = Instant::now() + Duration::from_secs(1);
+        while daemon.0.try_wait().unwrap().is_none() && Instant::now() < exit_deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if daemon.0.try_wait().unwrap().is_some() {
+            let mut stderr = String::new();
+            daemon
+                .0
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut stderr)
+                .unwrap();
+            panic!("ayrs exited before TLS ClientHello: {stderr}");
+        }
+        panic!("no TLS ClientHello from ayrs: {err}");
+    }
+    assert_eq!(record_type, [22], "first TLS record must be a handshake");
+}
