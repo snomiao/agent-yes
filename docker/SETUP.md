@@ -27,7 +27,7 @@ source $HOME/.cargo/env
 npm i -g \
     @anthropic-ai/claude-code \
     @qwen-code/qwen-code \
-    @vibe-kit/grok-cli \
+    @xai-official/grok \
     @openai/codex \
     @github/copilot \
     @augmentcode/auggie \
@@ -96,8 +96,8 @@ npm i -g @qwen-code/qwen-code
 #### Grok CLI
 
 ```bash
-npm i -g @vibe-kit/grok-cli
-# Requires: GROQ_API_KEY
+npm i -g @xai-official/grok
+# Requires: a one-time `grok login` (device code)
 ```
 
 #### Codex (OpenAI)
@@ -134,7 +134,7 @@ npm i -g opencode-ai
 npm i -g \
     @anthropic-ai/claude-code \
     @qwen-code/qwen-code \
-    @vibe-kit/grok-cli \
+    @xai-official/grok \
     @openai/codex \
     @github/copilot \
     @augmentcode/auggie \
@@ -182,8 +182,7 @@ export ANTHROPIC_API_KEY="your-anthropic-key-here"
 # Qwen Code
 export QWEN_API_KEY="your-qwen-key-here"
 
-# Grok CLI
-export GROQ_API_KEY="your-groq-key-here"
+# Grok CLI: no API key variable; run `grok login` once in the container
 
 # OpenAI (for Codex and OpenCode AI)
 export OPENAI_API_KEY="your-openai-key-here"

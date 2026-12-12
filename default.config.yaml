@@ -592,13 +592,46 @@ clis:
       npm: "npm install -g @qwen-code/qwen-code@latest"
     version: qwen --version
 
+  # xAI's official Grok CLI ("Grok Build TUI", npm @xai-official/grok).
+  # The prompt is the positional [PROMPT]...; --always-approve skips ordinary
+  # permission prompts (deny rules / hooks still apply); -c continues the most
+  # recent session for this cwd. Esc never cancels a running turn (Ctrl+C does).
   grok:
+    promptArg: last-arg
     install:
-      npm: "npm install -g @vibe-kit/grok-cli@latest"
+      npm: "npm install -g @xai-official/grok@latest"
+    help: https://www.npmjs.com/package/@xai-official/grok
+    yesArgs:
+      - --always-approve
+    restoreArgs:
+      - -c
+    # Footer under the `│ ❯` prompt box, captured live on grok 1.0.92-1.0.100:
+    #   idle, empty box:  "Shift+Tab:mode │ Ctrl+x:shortcuts"
+    #   idle, a draft:    "Enter:send │ Alt+Enter:newline │ Shift+Tab:mode │ Ctrl+x:shortcuts"
+    #   session starting: "Shift+Tab:mode │ Ctrl+;:queue │ Ctrl+x:shortcuts"
+    #   turn running:     "… │ Ctrl+c:cancel │ …" ("Enter:queue" with a draft),
+    #                     and the spinner row ends in "[stop]".
     ready:
-      - "^  │ ❯ +"
-    enter:
-      - "^   1. Yes"
+      - pattern: '^\s*Shift\+Tab:mode\s+│\s+Ctrl\+x:shortcuts\s*$'
+        flags: m
+      - pattern: '^\s*Enter:send\s+│.*Ctrl\+x:shortcuts\s*$'
+        flags: m
+    working:
+      - 'Ctrl\+c:cancel'
+      - 'Ctrl\+;:queue'
+      - '\[stop\]'
+    typingRespond:
+      # First launch in a new folder: "Do you trust the contents of this
+      # directory?" with "Yes, proceed  y" / "No, quit  n". The options are
+      # hotkeys, not a list with a cursor, so Enter does not answer it; `y` does.
+      # Send `y` then Backspace: grok can take over a second to redraw after
+      # accepting `y` (seen on a CPU-starved host), which trips the 1 s
+      # typingRespond resend. A resent `y` then lands in the prompt box once the
+      # dialog is gone; the trailing Backspace erases it again. In the dialog
+      # itself Backspace is a no-op.
+      "y\x7f":
+        - 'Do you trust the contents of this directory\?'
+    enter: []
 
   copilot:
     promptArg: -i
