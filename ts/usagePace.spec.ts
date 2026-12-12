@@ -13,7 +13,7 @@ import {
   validatePolicy,
   waitForUsagePace,
 } from "./usagePace.ts";
-import { ingestUsage, type UsageSnapshot } from "./usageStore.ts";
+import { ingestUsage, collectUsage, type UsageSnapshot } from "./usageStore.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -157,6 +157,32 @@ describe("workspace admission pacing", () => {
       expect((await claimUsagePace(cwd, "codex")).waitMs).toBe(0);
       await waitForUsagePace(cwd, "codex", () => true);
       expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("usage pace:"));
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("leaves empty workspaces untouched and avoids mkdir on non-existent cwds", async () => {
+    const { existsSync } = await import("node:fs");
+    const cwd = await mkdtemp(path.join(tmpdir(), "ay-pace-empty-"));
+    const home = path.join(cwd, "home");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("CODEX_HOME", path.join(cwd, "codex"));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(cwd, "claude"));
+    vi.stubEnv("GEMINI_CLI_HOME", path.join(cwd, "gemini"));
+    try {
+      expect(await collectUsage(cwd, home)).toEqual([]);
+      await publishUsagePace(cwd);
+      expect(await claimUsagePace(cwd, "claude")).toEqual({
+        waitMs: 0,
+        reason: "no pacing active",
+      });
+      expect(existsSync(path.join(cwd, ".agent-yes", "usage"))).toBe(false);
+      expect(await claimUsagePace(path.join(cwd, "missing", "nested"), "claude")).toEqual({
+        waitMs: 0,
+        reason: "no pacing active",
+      });
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

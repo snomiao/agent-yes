@@ -34,15 +34,17 @@ fn supported(cli: &str) -> bool {
 }
 
 pub fn prepare(cwd: &str, cli: &str) -> anyhow::Result<()> {
+    // Strip launcher vars immediately so they never leak into the spawned CLI.
+    let runtime = std::env::var("AGENT_YES_USAGE_RUNTIME").ok();
+    let entry = std::env::var("AGENT_YES_USAGE_ENTRY").ok();
+    std::env::remove_var("AGENT_YES_USAGE_RUNTIME");
+    std::env::remove_var("AGENT_YES_USAGE_ENTRY");
     if !supported(cli) {
         return Ok(());
     }
     // Supplied by the JS launcher, including detached and exec-replaced runs.
     // A standalone native binary has no JS collectors to invoke.
-    let (Ok(runtime), Ok(entry)) = (
-        std::env::var("AGENT_YES_USAGE_RUNTIME"),
-        std::env::var("AGENT_YES_USAGE_ENTRY"),
-    ) else {
+    let (Some(runtime), Some(entry)) = (runtime, entry) else {
         return Ok(());
     };
     let command = || {
@@ -141,13 +143,18 @@ mod tests {
         assert!(value["quotas"][1]["resetsAt"].is_null());
     }
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn prepare_returns_ok_when_unsupported_or_env_missing() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
+        std::env::set_var("AGENT_YES_USAGE_RUNTIME", "bun");
+        std::env::set_var("AGENT_YES_USAGE_ENTRY", "dist/agent-yes.js");
         assert!(prepare(cwd, "bash").is_ok());
-        std::env::remove_var("AGENT_YES_USAGE_RUNTIME");
-        std::env::remove_var("AGENT_YES_USAGE_ENTRY");
+        assert!(std::env::var_os("AGENT_YES_USAGE_RUNTIME").is_none());
+        assert!(std::env::var_os("AGENT_YES_USAGE_ENTRY").is_none());
         assert!(prepare(cwd, "codex").is_ok());
     }
 

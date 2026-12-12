@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import { lock } from "proper-lockfile";
@@ -137,7 +137,13 @@ export async function publishUsagePace(cwd: string): Promise<void> {
   const policy = await readPacePolicy(cwd),
     all = await readUsage(cwd),
     now = Date.now();
-  await mkdir(usageDir(cwd), { recursive: true });
+  const dir = usageDir(cwd);
+  const dirExists = await stat(dir).then(
+    () => true,
+    () => false,
+  );
+  if (!dirExists && all.length === 0 && policy.minIntervalMs === 0) return;
+  await mkdir(dir, { recursive: true });
   for (const provider of PROVIDERS) {
     const scope = await providerScope(provider);
     const snapshots = all.filter((s) => s.provider === provider && s.scope === scope);
@@ -178,8 +184,13 @@ export async function claimUsagePace(
 ): Promise<{ waitMs: number; reason: string }> {
   const provider = usageProvider(cli);
   if (!provider) return { waitMs: 0, reason: "provider not monitored" };
-  const scope = await providerScope(provider);
   const dir = usageDir(cwd);
+  const dirExists = await stat(dir).then(
+    () => true,
+    () => false,
+  );
+  if (!dirExists) return { waitMs: 0, reason: "no pacing active" };
+  const scope = await providerScope(provider);
   await mkdir(dir, { recursive: true });
   const file = path.join(dir, `pace-${provider}-${scope}.json`);
   const release = await lock(file, {

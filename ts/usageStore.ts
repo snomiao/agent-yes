@@ -254,6 +254,15 @@ async function save(file: string, snapshot: UsageSnapshot): Promise<void> {
 /** Passive, per-workspace collection; never writes commands into an agent. */
 export async function collectUsage(cwd: string, home = homedir()): Promise<UsageSnapshot[]> {
   cwd = path.resolve(cwd);
+  const discovered: Array<{ provider: UsageProvider; scope: string; source: string }> = [];
+  for (const provider of PROVIDERS) {
+    const root = providerRoot(provider, home);
+    const list = await sources(cwd, provider, root);
+    if (!list.length) continue;
+    const scope = await providerScope(provider, root);
+    for (const source of list) discovered.push({ provider, scope, source });
+  }
+  if (!discovered.length) return readUsage(cwd);
   const dir = usageDir(cwd);
   await mkdir(dir, { recursive: true });
   const release = await lock(path.join(dir, "collector"), {
@@ -262,49 +271,45 @@ export async function collectUsage(cwd: string, home = homedir()): Promise<Usage
   }).catch(() => null);
   if (!release) return readUsage(cwd);
   try {
-    for (const provider of PROVIDERS) {
-      const root = providerRoot(provider, home),
-        scope = await providerScope(provider, root);
-      for (const source of await sources(cwd, provider, root)) {
-        const info = await stat(source).catch(() => null);
-        if (!info?.isFile() || info.size > 128 * 1024 * 1024) continue;
-        const file = path.join(dir, provider, hash(`${scope}:${source}`) + ".json");
-        const fingerprint = `${info.size}:${info.mtimeMs}`;
-        if ((await json(file))?.fingerprint === fingerprint) continue;
-        const records: Json[] = [];
-        let partial = false;
-        if (source.endsWith(".json")) {
-          const value = await json(source);
-          if (!value) continue;
-          records.push(value, ...(Array.isArray(value.messages) ? value.messages : []));
-        } else {
-          // Reading backwards skips a partially-written final line. Bound scans
-          // independently of token totals and label truncated history explicitly.
-          for await (const line of readLinesBackward(source)) {
-            try {
-              records.push(JSON.parse(line.text));
-            } catch {}
-            if (records.length >= 50000) {
-              partial = true;
-              break;
-            }
+    for (const { provider, scope, source } of discovered) {
+      const info = await stat(source).catch(() => null);
+      if (!info?.isFile() || info.size > 128 * 1024 * 1024) continue;
+      const file = path.join(dir, provider, hash(`${scope}:${source}`) + ".json");
+      const fingerprint = `${info.size}:${info.mtimeMs}`;
+      if ((await json(file))?.fingerprint === fingerprint) continue;
+      const records: Json[] = [];
+      let partial = false;
+      if (source.endsWith(".json")) {
+        const value = await json(source);
+        if (!value) continue;
+        records.push(value, ...(Array.isArray(value.messages) ? value.messages : []));
+      } else {
+        // Reading backwards skips a partially-written final line. Bound scans
+        // independently of token totals and label truncated history explicitly.
+        for await (const line of readLinesBackward(source)) {
+          try {
+            records.push(JSON.parse(line.text));
+          } catch {}
+          if (records.length >= 50000) {
+            partial = true;
+            break;
           }
-          records.reverse();
         }
-        const parsed = parseUsage(provider, records, info.mtimeMs);
-        if (!parsed.observedAt) continue;
-        if (parsed.sessionId === "unknown") parsed.sessionId = path.basename(source);
-        await save(file, {
-          version: 1,
-          provider,
-          scope,
-          ...parsed,
-          collectedAt: Date.now(),
-          source,
-          fingerprint,
-          partial,
-        });
+        records.reverse();
       }
+      const parsed = parseUsage(provider, records, info.mtimeMs);
+      if (!parsed.observedAt) continue;
+      if (parsed.sessionId === "unknown") parsed.sessionId = path.basename(source);
+      await save(file, {
+        version: 1,
+        provider,
+        scope,
+        ...parsed,
+        collectedAt: Date.now(),
+        source,
+        fingerprint,
+        partial,
+      });
     }
   } finally {
     await release();

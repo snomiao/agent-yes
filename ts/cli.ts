@@ -225,9 +225,6 @@ if (!config.showVersion && !config.appendPrompt && !config.tray) {
   await warnIfCwdOccupied(process.argv);
 }
 
-process.env.AGENT_YES_USAGE_RUNTIME = process.execPath;
-if (process.argv[1]) process.env.AGENT_YES_USAGE_ENTRY = resolve(process.argv[1]);
-
 // Native stream launches bypass PTY prompt/envelope construction entirely.
 if (streamLaunch) {
   const { runStream } = await import("./stream/runner.ts");
@@ -281,6 +278,8 @@ if (config.useRust) {
   }
 
   if (rustBinary) {
+    process.env.AGENT_YES_USAGE_RUNTIME = process.execPath;
+    if (process.argv[1]) process.env.AGENT_YES_USAGE_ENTRY = resolve(process.argv[1]);
     const { SUPPORTED_CLIS } = await import("./SUPPORTED_CLIS.ts");
     const rustArgs = buildRustArgs(process.argv, config.cli, SUPPORTED_CLIS);
 
