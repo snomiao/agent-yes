@@ -27,6 +27,7 @@ mod log_files;
 mod logger;
 mod messaging;
 mod non_tty_renderer;
+mod paste_scan;
 mod pid_store;
 mod pty_spawner;
 mod queued_immediate;

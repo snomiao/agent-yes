@@ -416,6 +416,9 @@ pub struct AgentContext {
     // is first ready, then the session stays live. None for every other CLI
     // (they receive the prompt via argv instead). See run_with_fifo.
     initial_input: Option<String>,
+
+    /// Bracketed-paste state of the input channel (see paste_scan.rs).
+    paste_scan: crate::paste_scan::PasteScan,
 }
 
 impl AgentContext {
@@ -493,6 +496,7 @@ impl AgentContext {
             watchdog_stalled: false,
             unresponsive: false,
             initial_input,
+            paste_scan: crate::paste_scan::PasteScan::default(),
         }
     }
 
@@ -943,8 +947,13 @@ impl AgentContext {
 
                 // Stdin data
                 Some(data) = stdin_rx.recv() => {
+                    // Keys count as controls only OUTSIDE a bracketed paste: an
+                    // `ay send` message arrives as one paste, and a 0x03, a 0x19
+                    // or a `/auto` line inside it is message content (see
+                    // paste_scan.rs).
+                    let scan = self.paste_scan.scan(&data);
                     // Check for Ctrl+C
-                    if data.contains(&0x03) {
+                    if scan.ctrl_c > 0 {
                         // Only abort if stdin not ready (still loading)
                         if !self.stdin_ready.is_ready().await {
                             info!("User aborted: SIGINT");
@@ -960,7 +969,7 @@ impl AgentContext {
                             // can arrive coalesced in a single read, and one
                             // timestamp per chunk would never reach the threshold.
                             let now = Instant::now();
-                            let presses = data.iter().filter(|&&b| b == 0x03).count().max(1);
+                            let presses = scan.ctrl_c.max(1);
                             for _ in 0..presses {
                                 self.ctrl_c_times.push(now);
                             }
@@ -1006,13 +1015,16 @@ impl AgentContext {
                         }
                     }
                     // Check for Ctrl+Y (toggle auto-yes)
-                    else if data.contains(&0x19) {
+                    else if scan.ctrl_y {
                         self.toggle_auto_yes().await;
                     }
                     // Text input: accumulate line buffer for /auto detection
-                    else if let Ok(text) = String::from_utf8(data.clone()) {
-                        self.stdin_line_buffer.push_str(&text);
-                        let has_enter = text.contains('\r') || text.contains('\n');
+                    else if let Ok(_text) = String::from_utf8(data.clone()) {
+                        // Only what was typed counts toward a `/auto` line; a
+                        // pasted message is forwarded but never parsed.
+                        let typed = String::from_utf8_lossy(&scan.outside).into_owned();
+                        self.stdin_line_buffer.push_str(&typed);
+                        let has_enter = typed.contains('\r') || typed.contains('\n');
                         let is_auto_cmd = has_enter && self.stdin_line_buffer.trim() == "/auto";
                         if has_enter {
                             self.stdin_line_buffer.clear();
