@@ -46,6 +46,12 @@ At startup, `cy` checks `IsTerminal::is_terminal(&io::stdout())` once and stores
 the result as `stdout_is_tty: bool` in `AgentContext`. The check is on **stdout
 only**; stdin TTY status is independent (already handled separately for input).
 
+A piped stdin (`producer | ay codex "…"`) therefore changes nothing here: the
+piped text is delivered to the agent as messages, keystrokes come from the
+controlling terminal (`/dev/tty`) when there is one, and stdout is rendered as
+TTY or plain text exactly as before. See "Start an agent from a pipe" in the
+README.
+
 The `--force-tty` and `--no-tty` flags override the detection (see
 [Configuration](#configuration)).
 

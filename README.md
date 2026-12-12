@@ -94,7 +94,8 @@ suppress automatic approval.
 - **Interactive Control**: You can still queue more prompts or cancel executing tasks with `ESC` or `Ctrl+C`
 - **Crash Recovery**: Automatically restarts crashed processes (where supported)
 - **Idle Detection**: Optional auto-exit when the AI becomes idle
-- **Named Pipe Input (Linux)**: On Linux systems, automatically creates a FIFO (named pipe) at `/tmp/agent-yes-YYYYMMDDHHMMSSXXX.stdin` for additional input streams
+- **Named Pipe Input**: Each agent gets a FIFO (named pipe) for additional input streams: `ay send` writes to it. Linux and macOS under the Rust runtime, a named pipe on Windows; the TypeScript runtime has none on macOS (see [Named Pipe Input](#named-pipe-input))
+- **Piped Input**: `producer | ay codex "prompt"` hands the piped text to the agent with the prompt and keeps streaming new lines as messages, while you can still type (see [Start an agent from a pipe](#start-an-agent-from-a-pipe-producer--ay-harness-prompt))
 - **Isolated Processes**: Each `ay <cli>` is an independent wrapper — no central daemon owns the agents. They coordinate through files (`pids.jsonl` index, per-pid FIFO for stdin, per-cwd `.raw.log` for output), so one process crashing (even `ay serve`) never takes down the others. See [docs/architecture.md](docs/architecture.md#process-model--ipc).
 - **Workspace Usage and Logs**: `ay usage` caches Claude, Codex, and Gemini observations in `./.agent-yes`; `ay usage pace` controls new-work admission. Session logs use atomic UTC timestamp names, render on exit, and retain lossless compressed replay when needed. See [workspace usage and logs](docs/workspace-usage-and-logs.md).
 
@@ -191,6 +192,89 @@ slack-hub @userProfile watch 'https://example.com/thread/123' --filter=... \
 
 This is ordinary shell composition: agent-yes has no dependency on `slack-hub`
 or its API and treats producer output as text. See `ay send --help` for examples.
+
+#### Start an agent from a pipe (`producer | ay <harness> "prompt"`)
+
+The same idea works when you start the agent: pipe text into `ay` and it reaches
+the agent as messages, together with the prompt you give on the command line.
+No flag is needed.
+
+```bash
+# A finite pipe: the prompt and the whole file arrive as the agent's first turn.
+cat build.log | ay codex "find the root cause"
+
+# A never-ending pipe: later lines keep arriving as messages while the agent runs.
+gh-live tail --since=-30m | ay codex "explain these events"
+
+# The prompt words do not need quotes: they are joined with single spaces.
+gh-live tail --since=-30m | ay codex explain all those msgs
+```
+
+What the agent sees:
+
+- **First turn.** The prompt, a blank line, then the piped text inside an
+  envelope: `<ay-msg-1a2b3c4d from="shell …" reply='' remark='Source: stdin (complete)'>…</ay-msg-1a2b3c4d>`.
+  `ay` waits up to one second for the first byte, then collects whole lines
+  until the pipe goes quiet for 300 ms, two seconds have passed since the first
+  byte, EOF, or 16 KiB of text, whichever is first. A silent pipe costs at most
+  that one second; the agent then starts with the command-line prompt alone and
+  the pipe is streamed afterwards. With no prompt words, the envelope alone is
+  the prompt. The data is untrusted input, so it always sits inside the
+  nonce-protected envelope, XML-escaped; `ay ls` shows only the command-line
+  prompt, never the piped text.
+- **Later lines.** Everything after the first batch is delivered like
+  `ay send --stdin --lines`: batched after 300 ms of quiet or two seconds at
+  most, one message of up to 1,024 characters (envelope included) at a time,
+  `remark='Source: stdin'`, in order. If the agent is busy, delivery waits, the
+  pipe fills up and the producer blocks; nothing is dropped. A single line that
+  cannot fit one message is cut and ends with `...[+N chars truncated]`, so one
+  long record does not stop a never-ending feed. Control characters in the
+  text (ESC, NUL, DEL, C1) are shown as `\x1b`-style escapes, so piped text can
+  neither end the paste early nor act as Ctrl+C, Ctrl+Y or `/auto`.
+- **The pipe ends.** At EOF the last batch is flushed and that is all: the
+  session stays interactive and `ay` exits when the agent does. There is no EOF
+  message. When the agent exits first, `ay` closes its end of the pipe, so the
+  producer gets SIGPIPE/EPIPE and stops.
+- **Typing still works.** Because stdin is the pipe, keystrokes are read from
+  the controlling terminal (`/dev/tty`), in raw mode, so you can type to the
+  agent, interrupt it with Ctrl+C and toggle auto-yes with Ctrl+Y while text
+  streams in. Without a controlling terminal (ssh without `-t`, cron, CI) or in
+  a background job (`producer | ay codex &`) `ay` runs pipe-only and never
+  touches the terminal. On Windows piped stdin keeps the old behaviour.
+- **No flag, one knob.** `AGENT_YES_STDIN=auto` is the default. Set
+  `AGENT_YES_STDIN=raw` to forward the piped bytes to the agent as keystrokes,
+  as `ay` did before (`echo y | ay claude`), or `AGENT_YES_STDIN=off` to leave
+  the pipe unread. Shell harnesses (`ay bash`) and `--stream` always keep the
+  raw behaviour, because an envelope typed into a shell, or into a JSON stream,
+  is useless. A stdin that is `/dev/null` or closed (schedulers, `nohup`) is
+  untouched.
+
+Things to know:
+
+- The first batch travels in the agent's command line (up to 16 KiB), which
+  other local users can see with `ps`; command-line prompts already had that
+  exposure.
+- This changes what `... | ay <harness>` does. It used to type the piped bytes
+  into the agent; use `AGENT_YES_STDIN=raw` for scripts that relied on that.
+- Harnesses that take their prompt another way (`agy` uses `-i`) get the whole
+  pipe as messages after they are ready, instead of in the first turn.
+- Under the Rust runtime, lines after the first batch are delivered by the JS
+  launcher (`ay send --source stdin`); a standalone Rust install without it gets
+  the first batch only, plus one warning.
+- Started from inside another agent (for example from its shell tool) with a
+  non-terminal stdout, `ay` detaches the new agent into the background and does
+  not carry the pipe, so the piped text is not delivered. Add `--attach`
+  (`producer | ay --attach codex "prompt"`) to keep it in the foreground; a nested
+  start never waits for the pipe's first byte, so only text already in the pipe
+  joins the first turn and the rest streams in afterwards.
+- A bare word after a flag-like token is taken as that flag's value:
+  `ay codex --full-auto explain all` sends the prompt `all`. Quote the prompt or
+  put it after `--` (`ay codex --full-auto -- explain all`).
+
+`ay send --source <label>` is the delivery mode behind this (the pump runs it
+for you): the text is sent as origin `shell` without process-ancestry
+attribution, never deduplicated, sanitised, truncated per line, with the remark
+`Source: <label>`.
 
 ### Command Line Interface
 
@@ -705,16 +789,16 @@ harness continues to determine model behavior, tool capabilities, and authentica
 
 ## Advanced Features
 
-### Named Pipe Input (Linux Only)
+### Named Pipe Input
 
-On Linux systems, `agent-yes` automatically creates a named pipe (FIFO) for additional input streams. This allows you to send input to the CLI from multiple sources simultaneously.
+`agent-yes` creates a named pipe (FIFO) for each agent for additional input streams. This allows you to send input to the CLI from multiple sources simultaneously. The Rust runtime (the default) does this on Linux, macOS and Windows (a `\\.\pipe\agent-yes-<pid>` pipe); the TypeScript runtime (`--no-rust`) on Linux and Windows.
 
 **How it works:**
 
-- When started on Linux, a FIFO is created at `/tmp/agent-yes-YYYYMMDDHHMMSSXXX.stdin`
+- A FIFO is created at `$AGENT_YES_HOME/fifo/<pid>.stdin` (the console output may show an older `/tmp/agent-yes-YYYYMMDDHHMMSSXXX.stdin` style path)
 - The FIFO path is displayed in the console output
-- You can write to this FIFO from another terminal or script
-- Input from both the FIFO and standard stdin are merged together
+- You can write to this FIFO from another terminal or script (`ay send` does exactly that)
+- Input from both the FIFO and your keystrokes are merged together. When `ay` itself is started with piped stdin (`producer | ay codex`), the piped text is not part of this: it is delivered as messages (see [Start an agent from a pipe](#start-an-agent-from-a-pipe-producer--ay-harness-prompt)) and keystrokes come from the terminal
 
 **Example usage:**
 
