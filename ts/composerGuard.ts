@@ -347,6 +347,9 @@ export interface PendingSend {
   identity: string;
   /** The mailbox record to append once the outcome is known. */
   record: Record<string, unknown>;
+  /** False for `ay send --lines` batches: a stream may legitimately repeat a
+   *  batch verbatim, so the drainer must not drop it as a resend. */
+  dedupe?: boolean;
 }
 
 /** How long a parked message waits for the composer before it is given up. */
@@ -364,8 +367,18 @@ export async function listPending(pid: number): Promise<string[]> {
 export async function enqueuePending(p: Omit<PendingSend, "id">): Promise<PendingSend> {
   const dir = pendingDir(p.pid);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  // Sortable name keeps delivery in send order: zero-padded ms, then random.
-  const id = `${String(p.queuedAt).padStart(15, "0")}-${randomBytes(4).toString("hex")}`;
+  // Sortable name keeps delivery in send order: zero-padded ms, then a sequence
+  // number for messages parked in the same millisecond (a streamed --lines
+  // producer can park several back to back; the random suffix alone would order
+  // those by chance), then random. Callers enqueue under the input lock, so the
+  // directory listing below is stable.
+  const ms = String(p.queuedAt).padStart(15, "0");
+  let seq = 0;
+  for (const name of await listPending(p.pid)) {
+    const m = /^(\d{15})-(\d{4})-/.exec(name);
+    if (m?.[1] === ms) seq = Math.max(seq, Number(m[2]) + 1);
+  }
+  const id = `${ms}-${String(seq).padStart(4, "0")}-${randomBytes(4).toString("hex")}`;
   const full: PendingSend = { ...p, id };
   const tmp = path.join(dir, `.${id}.tmp`);
   await writeFile(tmp, JSON.stringify(full), { mode: 0o600 });
