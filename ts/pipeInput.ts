@@ -518,8 +518,9 @@ export function openControllingTty(
   foreground: () => boolean | undefined = isForegroundProcess,
   interactive: () => boolean = isInteractive,
   warn: (line: string) => void = (line) => process.stderr.write(line),
+  platform: NodeJS.Platform = process.platform,
 ): ControllingTty | undefined {
-  if (process.platform === "win32") return undefined;
+  if (platform === "win32") return undefined;
   if (!interactive()) return undefined;
   const fg = foreground();
   if (fg === undefined) {

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   FirstBatch,
@@ -389,14 +390,24 @@ describe("controlling terminal", () => {
     expect(isForegroundOutput("  500  612\n")).toBe(false);
     expect(isForegroundOutput("  500   -1\n")).toBe(false);
     expect(isForegroundOutput("garbage")).toBeUndefined();
-    expect(isForegroundProcess(1, () => "7 7")).toBe(true);
-    expect(isForegroundProcess(1, () => "7 8")).toBe(false);
+    // Every reader is injected: the real /proc reader would answer on Linux
+    // (for the test process's own pid) and never reach the stubbed ps.
+    const noProc = () => undefined;
+    expect(isForegroundProcess(1, () => "7 7", noProc)).toBe(true);
+    expect(isForegroundProcess(1, () => "7 8", noProc)).toBe(false);
     expect(
-      isForegroundProcess(1, () => {
-        throw new Error("no ps");
-      }),
+      isForegroundProcess(
+        1,
+        () => {
+          throw new Error("no ps");
+        },
+        noProc,
+      ),
     ).toBeUndefined();
   });
+  // The platform is injected (the last argument), so these run the same on
+  // every OS; the real /dev/tty is never opened here.
+  const posix = "linux";
   it("runs pipe-only when the process is not in the foreground or that is unknown", () => {
     const quiet = () => {};
     expect(
@@ -404,6 +415,7 @@ describe("controlling terminal", () => {
         () => false,
         () => true,
         quiet,
+        posix,
       ),
     ).toBeUndefined();
     expect(
@@ -411,6 +423,7 @@ describe("controlling terminal", () => {
         () => undefined,
         () => true,
         quiet,
+        posix,
       ),
     ).toBeUndefined();
   });
@@ -420,6 +433,7 @@ describe("controlling terminal", () => {
       () => undefined,
       () => true,
       (l) => lines.push(l),
+      posix,
     );
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/typing to the agent is disabled/);
@@ -427,6 +441,7 @@ describe("controlling terminal", () => {
       () => false,
       () => true,
       (l) => lines.push(l),
+      posix,
     );
     expect(lines).toHaveLength(1);
   });
@@ -440,9 +455,27 @@ describe("controlling terminal", () => {
         return true;
       },
       () => false,
+      () => {},
+      posix,
     );
     expect(got).toBeUndefined();
     expect(asked).toBe(false);
+  });
+  it("on Windows there is no /dev/tty: pipe-only, silently, without even asking", () => {
+    let asked = false;
+    const lines: string[] = [];
+    const got = openControllingTty(
+      () => {
+        asked = true;
+        return undefined;
+      },
+      () => true,
+      (l) => lines.push(l),
+      "win32",
+    );
+    expect(got).toBeUndefined();
+    expect(asked).toBe(false);
+    expect(lines).toEqual([]);
   });
   it("reads the foreground state from /proc/<pid>/stat, without ps", () => {
     // pid (comm) state ppid pgrp session tty_nr tpgid ...
@@ -697,17 +730,22 @@ describe("the first prompt and the size cap", () => {
   });
 });
 
-describe("AGENT_YES_STDIN=off", () => {
+// POSIX only: /dev/null does not exist on Windows (the function reports
+// undefined there, and Windows has no message mode to release in any case).
+describe.skipIf(process.platform === "win32")("AGENT_YES_STDIN=off", () => {
   it("re-points fd 0 at /dev/null instead of leaving it free for the next open()", async () => {
     const { spawnSync } = await import("node:child_process");
     const script = `
       import { fstatSync } from "node:fs";
-      import { releaseStdinToDevNull } from ${JSON.stringify(new URL("./pipeInput.ts", import.meta.url).pathname)};
+      import { releaseStdinToDevNull } from ${JSON.stringify(fileURLToPath(new URL("./pipeInput.ts", import.meta.url)))};
       const fd = releaseStdinToDevNull();
       console.log(JSON.stringify({ fd, device: fstatSync(0).isCharacterDevice() }));
     `;
     // stdin is a pipe here, as in `producer | ay ...`.
     const out = spawnSync("bun", ["-e", script], { input: "piped text\n", encoding: "utf8" });
+    // Check the child first: an empty stdout would only say "bad JSON".
+    expect(out.error).toBeUndefined();
+    expect(out.status, out.stderr).toBe(0);
     expect(JSON.parse(out.stdout.trim())).toEqual({ fd: 0, device: true });
   });
 });
