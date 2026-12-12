@@ -596,13 +596,24 @@ impl AgentContext {
         #[cfg(unix)]
         let early_input = {
             static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if !self.render_plain
-                && std::io::IsTerminal::is_terminal(&std::io::stdin())
-                && std::io::IsTerminal::is_terminal(&std::io::stdout())
-                && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
-            {
+            // The terminal is fd 0, or, when fd 0 is a pipe of messages, the
+            // controlling terminal opened for keystrokes (pipe_input.rs): the
+            // reply must come back through the handle the key reader will use.
+            let query_fd: Option<std::os::fd::RawFd> = if self.pipe_mode {
+                use std::os::fd::AsRawFd;
+                self.tty.as_ref().map(|t| t.as_raw_fd())
+            } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                Some(0)
+            } else {
+                None
+            };
+            if let Some(query_fd) = query_fd.filter(|_| {
+                !self.render_plain
+                    && std::io::IsTerminal::is_terminal(&std::io::stdout())
+                    && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            }) {
                 let (pos, keys) = crate::cursor_query::query(
-                    0,
+                    query_fd,
                     &mut std::io::stdout(),
                     // crossterm's wait: long enough for a reply over a slow
                     // SSH/VPN link, which would otherwise reach the child late.
