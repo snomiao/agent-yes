@@ -1,0 +1,42 @@
+[
+  {
+    "name": "prompt then envelope",
+    "nonce": "0a1b2c3d",
+    "identity": "user@host:/work",
+    "prompt": "explain all those msgs",
+    "batch": "event one\nevent two\n",
+    "complete": true,
+    "capUnits": 16384,
+    "expected": "explain all those msgs\n\n<ay-msg-0a1b2c3d from=\"shell user@host:/work\" reply='' remark='Source: stdin (complete)'>\nevent one\nevent two\n\n</ay-msg-0a1b2c3d>"
+  },
+  {
+    "name": "no prompt: envelope alone",
+    "nonce": "0a1b2c3d",
+    "identity": "user@host:/work",
+    "prompt": null,
+    "batch": "event one\n",
+    "complete": false,
+    "capUnits": 16384,
+    "expected": "<ay-msg-0a1b2c3d from=\"shell user@host:/work\" reply='' remark='Source: stdin (stream continues)'>\nevent one\n\n</ay-msg-0a1b2c3d>"
+  },
+  {
+    "name": "slash command stays on line 1",
+    "nonce": "0a1b2c3d",
+    "identity": "user@host:/work",
+    "prompt": "/review",
+    "batch": "diff line\n",
+    "complete": true,
+    "capUnits": 16384,
+    "expected": "/review\n\n<ay-msg-0a1b2c3d from=\"shell user@host:/work\" reply='' remark='Source: stdin (complete)'>\ndiff line\n\n</ay-msg-0a1b2c3d>"
+  },
+  {
+    "name": "first line over the cap is truncated",
+    "nonce": "0a1b2c3d",
+    "identity": "user@host:/work",
+    "prompt": "summarize",
+    "batch": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n",
+    "complete": false,
+    "capUnits": 250,
+    "expected": "summarize\n\n<ay-msg-0a1b2c3d from=\"shell user@host:/work\" reply='' remark='Source: stdin (stream continues)'>\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy...[+293 chars truncated]\n\n</ay-msg-0a1b2c3d>"
+  }
+]

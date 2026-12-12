@@ -1,0 +1,391 @@
+import { readFileSync } from "node:fs";
+import { PassThrough } from "node:stream";
+import { describe, expect, it } from "vitest";
+import {
+  FirstBatch,
+  PipeSource,
+  StdinTextDecoder,
+  classifyStat,
+  classifyStdin,
+  collectFirstBatch,
+  composePrompt,
+  createEnvelopeRenderer,
+  createFits,
+  decideStdin,
+  decodeStdin,
+  isForegroundOutput,
+  isForegroundProcess,
+  openControllingTty,
+  parseStdinEnv,
+  promptViaArgv,
+  sanitizeControls,
+  truncateToFit,
+  type DecideInput,
+} from "./pipeInput.ts";
+import { sendStdinLines } from "./sendStdin.ts";
+
+const fixture = (name: string) =>
+  JSON.parse(
+    readFileSync(new URL(`../tests/fixtures/pipe-input/${name}`, import.meta.url), "utf8"),
+  );
+
+describe("golden envelope fixture (shared with the Rust runtime)", () => {
+  const cases = fixture("envelope.json") as Array<{
+    name: string;
+    nonce: string;
+    identity: string;
+    remark: string;
+    body: string;
+    expected: string;
+    raw?: string;
+    chunksHex?: string[];
+    maxTransmitted?: number;
+  }>;
+  for (const c of cases) {
+    it(`envelope_matches_golden_fixture: ${c.name}`, async () => {
+      const render = await createEnvelopeRenderer(c.identity);
+      let body = c.body;
+      if (c.chunksHex) {
+        let decoded = "";
+        for await (const text of decodeStdin(
+          (async function* () {
+            for (const hex of c.chunksHex!) yield Buffer.from(hex, "hex");
+          })(),
+        ))
+          decoded += text;
+        body = decoded;
+        expect(body).toBe(c.body);
+      } else if (c.raw !== undefined) {
+        body = sanitizeControls(c.raw);
+        if (c.maxTransmitted !== undefined) {
+          const limit = c.maxTransmitted;
+          body = truncateToFit(
+            body,
+            (b) => render({ body: b, nonce: "00000000", remark: c.remark }).length <= limit,
+          );
+        }
+        expect(body).toBe(c.body);
+      }
+      expect(render({ body, nonce: c.nonce, remark: c.remark })).toBe(c.expected);
+    });
+  }
+  it("compose cases match", async () => {
+    for (const c of fixture("compose.json")) {
+      const render = await createEnvelopeRenderer(c.identity);
+      expect(
+        composePrompt({
+          prompt: c.prompt ?? undefined,
+          batch: c.batch,
+          complete: c.complete,
+          capUnits: c.capUnits,
+          render: (o) => render({ ...o, nonce: c.nonce }),
+        }),
+        c.name,
+      ).toBe(c.expected);
+    }
+  });
+});
+
+describe("text handling", () => {
+  it("utf8_split_across_chunks", () => {
+    const d = new StdinTextDecoder();
+    const bytes = Buffer.from("aé中\n");
+    const out = Array.from(bytes, (_, i) => d.write(bytes.subarray(i, i + 1))).join("");
+    expect(out + d.end()).toBe("aé中\n");
+  });
+  it("invalid utf8 becomes U+FFFD", () => {
+    const d = new StdinTextDecoder();
+    expect(d.write(Buffer.from([0x61, 0xff, 0x62])) + d.end()).toBe("a�b");
+  });
+  it("crlf_normalised", () => {
+    const d = new StdinTextDecoder();
+    expect(d.write("a\r\nb\rc\r")).toBe("a\nb\nc\n");
+    expect(d.write("\nd\r\n")).toBe("d\n"); // CR at a chunk end, LF at the next start
+  });
+  it("controls_sanitised_esc_nul_c1", () => {
+    expect(sanitizeControls("a\u001b[201~\u0000\u007f\u0085\u009f\tb\n")).toBe(
+      "a\\x1b[201~\\x00\\x7f\\x85\\x9f\tb\n",
+    );
+    expect(sanitizeControls("plain\ttext\n")).toBe("plain\ttext\n");
+  });
+  it("truncate_marker_exact_and_no_surrogate_split", () => {
+    const fits = (b: string) => b.length <= 30;
+    const out = truncateToFit("0123456789".repeat(5) + "\n", fits);
+    expect(out).toBe("01234...[+45 chars truncated]\n");
+    expect(fits(out)).toBe(true);
+    const emoji = "\u{1F600}".repeat(40) + "\n";
+    for (let limit = 30; limit < 40; limit++) {
+      const cut = truncateToFit(emoji, (b) => b.length <= limit);
+      const kept = cut.slice(0, cut.indexOf("..."));
+      expect(kept.length % 2).toBe(0);
+      expect(cut.length).toBeLessThanOrEqual(limit);
+      expect([...kept].every((ch) => ch === "\u{1F600}")).toBe(true);
+    }
+    expect(truncateToFit("short\n", fits)).toBe("short\n");
+  });
+  it("counts an already dropped head in the marker", () => {
+    expect(truncateToFit("ab\n", () => true, 5)).toBe("ab...[+5 chars truncated]\n");
+  });
+});
+
+describe("first batch state machine", () => {
+  const opts = { graceMs: 1000 };
+  it("first_batch_ends_at_eof", () => {
+    const b = new FirstBatch(0, opts);
+    expect(b.feed(10, { type: "chunk", text: "a\nb" })).toBeUndefined();
+    expect(b.feed(20, { type: "eof" })).toEqual({
+      reason: "eof",
+      batch: "a\nb",
+      carry: "",
+      eof: true,
+    });
+  });
+  it("first_batch_ends_after_300ms_idle_with_whole_line", () => {
+    const b = new FirstBatch(0, opts);
+    b.feed(10, { type: "chunk", text: "a\npart" });
+    expect(b.nextDeadline()).toBe(310);
+    expect(b.feed(309, { type: "tick" })).toBeUndefined();
+    expect(b.feed(310, { type: "tick" })).toEqual({
+      reason: "idle",
+      batch: "a\n",
+      carry: "part",
+      eof: false,
+    });
+  });
+  it("first_batch_partial_line_does_not_count_as_idle", () => {
+    const b = new FirstBatch(0, opts);
+    b.feed(10, { type: "chunk", text: "no newline yet" });
+    expect(b.nextDeadline()).toBe(2010); // only the maximum wait applies
+    expect(b.feed(500, { type: "tick" })).toBeUndefined();
+    expect(b.feed(2010, { type: "tick" })).toEqual({
+      reason: "max-wait",
+      batch: "",
+      carry: "no newline yet",
+      eof: false,
+    });
+  });
+  it("first_batch_ends_at_2s_max_wait", () => {
+    const b = new FirstBatch(0, opts);
+    let t = 5;
+    let done;
+    b.feed(t, { type: "chunk", text: "x\n" });
+    for (t = 100; t < 2005 && !done; t += 100) done = b.feed(t, { type: "chunk", text: "x\n" });
+    expect(done).toBeUndefined(); // a steady producer keeps the idle timer fresh
+    expect(b.nextDeadline()).toBe(2005);
+    expect(b.feed(2005, { type: "tick" })?.reason).toBe("max-wait");
+  });
+  it("first_batch_ends_at_cap_and_carries_over_the_line", () => {
+    const b = new FirstBatch(0, { graceMs: 1000, capUnits: 10 });
+    const done = b.feed(1, { type: "chunk", text: "aaaa\nbbbb\ncccc\nd" });
+    expect(done).toEqual({ reason: "cap", batch: "aaaa\nbbbb\n", carry: "cccc\nd", eof: false });
+  });
+  it("a first line over the cap is still the batch", () => {
+    const b = new FirstBatch(0, { graceMs: 1000, capUnits: 4 });
+    expect(b.feed(1, { type: "chunk", text: "abcdefgh\nnext\n" })).toEqual({
+      reason: "cap",
+      batch: "abcdefgh\n",
+      carry: "next\n",
+      eof: false,
+    });
+  });
+  it("first_batch_grace_expiry_means_prompt_only", () => {
+    const b = new FirstBatch(100, opts);
+    expect(b.nextDeadline()).toBe(1100);
+    expect(b.feed(1099, { type: "tick" })).toBeUndefined();
+    expect(b.feed(1100, { type: "tick" })).toEqual({
+      reason: "grace",
+      batch: "",
+      carry: "",
+      eof: false,
+    });
+  });
+  it("first_batch_grace_zero_when_nested", () => {
+    const b = new FirstBatch(50, { graceMs: 0 });
+    expect(b.nextDeadline()).toBe(50);
+    expect(b.feed(50, { type: "tick" })?.reason).toBe("grace");
+  });
+  it("an unterminated final line joins the batch at EOF", () => {
+    const b = new FirstBatch(0, opts);
+    expect(b.feed(1, { type: "chunk", text: "tail" })).toBeUndefined();
+    expect(b.feed(2, { type: "eof" })).toEqual({
+      reason: "eof",
+      batch: "tail",
+      carry: "",
+      eof: true,
+    });
+  });
+  it("empty input at EOF is an empty finished batch", () => {
+    const b = new FirstBatch(0, opts);
+    expect(b.feed(5, { type: "eof" })).toEqual({ reason: "eof", batch: "", carry: "", eof: true });
+  });
+  it("ignores events once finished", () => {
+    const b = new FirstBatch(0, opts);
+    b.feed(1, { type: "eof" });
+    expect(b.feed(2, { type: "chunk", text: "late\n" })).toBeUndefined();
+    expect(b.nextDeadline()).toBeUndefined();
+  });
+});
+
+describe("collectFirstBatch (real timers, fake pipe)", () => {
+  const source = (input: PassThrough) => new PipeSource(decodeStdin(input));
+  it("a finite pipe: collects until EOF and hands nothing to the carry-over", async () => {
+    const input = new PassThrough();
+    input.end("one\ntwo\n");
+    const done = await collectFirstBatch(source(input), { graceMs: 500 });
+    expect(done).toMatchObject({ reason: "eof", batch: "one\ntwo\n", carry: "", eof: true });
+  });
+  it("an open pipe that goes quiet ends on the idle debounce", async () => {
+    const input = new PassThrough();
+    input.write("one\n");
+    const src = source(input);
+    const done = await collectFirstBatch(src, { graceMs: 500, idleMs: 30 });
+    expect(done).toMatchObject({ reason: "idle", batch: "one\n", eof: false });
+    input.write("two\n");
+    input.end();
+    const rest: string[] = [];
+    for await (const chunk of src.rest(done.carry)) rest.push(chunk);
+    expect(rest.join("")).toBe("two\n");
+  });
+  it("a silent pipe falls back to the command-line prompt after the grace period", async () => {
+    const input = new PassThrough();
+    const done = await collectFirstBatch(source(input), { graceMs: 20 });
+    expect(done).toMatchObject({ reason: "grace", batch: "", carry: "" });
+    input.destroy();
+  });
+});
+
+describe("classifying stdin and deciding the mode", () => {
+  const base: DecideInput = {
+    kind: "pipe",
+    env: "auto",
+    promptArg: "first-arg",
+    nested: false,
+    windows: false,
+    stream: false,
+    swarm: false,
+  };
+  it("classifier_pipe_file_null_closed_tty", () => {
+    const stat = (k: "fifo" | "file" | "char" | "socket") =>
+      ({
+        isFIFO: () => k === "fifo",
+        isFile: () => k === "file",
+        isSocket: () => k === "socket",
+        isCharacterDevice: () => k === "char",
+      }) as never;
+    expect(classifyStat(stat("fifo"), false)).toBe("pipe");
+    expect(classifyStat(stat("socket"), false)).toBe("pipe");
+    expect(classifyStat(stat("file"), false)).toBe("file");
+    expect(classifyStat(stat("char"), false)).toBe("null");
+    expect(classifyStat(stat("char"), true)).toBe("tty");
+    expect(classifyStat(undefined, false)).toBe("closed");
+    expect(classifyStdin(987654)).toBe("closed"); // EBADF
+  });
+  it("decide_truth_table", () => {
+    const plan = (o: Partial<DecideInput>) => decideStdin({ ...base, ...o });
+    expect(plan({ kind: "tty" })).toMatchObject({ mode: "legacy" });
+    expect(plan({ kind: "null" })).toMatchObject({ mode: "legacy" });
+    expect(plan({ kind: "closed" })).toMatchObject({ mode: "legacy" });
+    expect(plan({})).toEqual({ mode: "message", compose: true, graceMs: 1000, capUnits: 16384 });
+    expect(plan({ kind: "file" })).toMatchObject({ mode: "message", compose: true });
+    expect(plan({ promptArg: "last-arg" })).toMatchObject({ compose: true });
+    expect(plan({ promptArg: "--prompt" })).toMatchObject({ compose: true });
+    expect(plan({ promptArg: "-i" })).toMatchObject({ mode: "message", compose: false });
+    expect(plan({ promptArg: undefined })).toMatchObject({ mode: "message", compose: false });
+    expect(plan({ promptArg: "typed" })).toMatchObject({ mode: "legacy", why: "shell harness" });
+    expect(plan({ env: "raw" })).toMatchObject({ mode: "legacy" });
+    expect(plan({ env: "off" })).toEqual({ mode: "off" });
+    expect(plan({ windows: true })).toMatchObject({ mode: "legacy", why: "windows" });
+    expect(plan({ stream: true })).toMatchObject({ mode: "legacy", why: "stream" });
+    expect(plan({ swarm: true })).toMatchObject({ mode: "legacy", why: "swarm" });
+    expect(plan({ nested: true })).toMatchObject({ mode: "message", graceMs: 0 });
+    expect(plan({ graceMs: 5, capUnits: 9 })).toMatchObject({ graceMs: 5, capUnits: 9 });
+    // off and raw win over a null stdin only when stdin is a pipe or file.
+    expect(plan({ kind: "null", env: "off" })).toMatchObject({ mode: "legacy" });
+  });
+  it("parses AGENT_YES_STDIN", () => {
+    expect(parseStdinEnv(undefined)).toBe("auto");
+    expect(parseStdinEnv(" RAW ")).toBe("raw");
+    expect(parseStdinEnv("off")).toBe("off");
+    expect(parseStdinEnv("nonsense")).toBe("auto");
+  });
+  it("knows which harnesses take the prompt on the command line", () => {
+    for (const a of ["first-arg", "last-arg", "--prompt"]) expect(promptViaArgv(a)).toBe(true);
+    for (const a of ["typed", "-i", undefined]) expect(promptViaArgv(a)).toBe(false);
+  });
+});
+
+describe("controlling terminal", () => {
+  it("reads the foreground state from ps output", () => {
+    expect(isForegroundOutput("  500  500\n")).toBe(true);
+    expect(isForegroundOutput("  500  612\n")).toBe(false);
+    expect(isForegroundOutput("  500   -1\n")).toBe(false);
+    expect(isForegroundOutput("garbage")).toBeUndefined();
+    expect(isForegroundProcess(1, () => "7 7")).toBe(true);
+    expect(isForegroundProcess(1, () => "7 8")).toBe(false);
+    expect(
+      isForegroundProcess(1, () => {
+        throw new Error("no ps");
+      }),
+    ).toBeUndefined();
+  });
+  it("runs pipe-only when the process is not in the foreground or that is unknown", () => {
+    expect(openControllingTty(() => false)).toBeUndefined();
+    expect(openControllingTty(() => undefined)).toBeUndefined();
+  });
+});
+
+describe("streaming after the first batch", () => {
+  it("oversize lines are truncated and the stream continues (oversize: truncate)", async () => {
+    const fits = await createFits(300, "Source: stdin");
+    const sent: string[] = [];
+    const code = await sendStdinLines(
+      (async function* () {
+        yield "short one\n";
+        yield "L".repeat(2000) + "\n";
+        yield "short two\n";
+      })(),
+      async (body) => {
+        sent.push(body);
+        return 0;
+      },
+      fits,
+      { oversize: "truncate", debounceMs: 5, maxWaitMs: 20 },
+    );
+    expect(code).toBe(0);
+    const all = sent.join("");
+    expect(all).toContain("short one\n");
+    expect(all).toContain("short two\n");
+    expect(all).toMatch(/L+\.\.\.\[\+\d+ chars truncated\]\n/);
+    for (const body of sent) expect(fits(body)).toBe(true);
+  });
+  it("a never-ending unterminated line is bounded in memory and marked when it ends", async () => {
+    const fits = (b: string) => b.length <= 40;
+    const sent: string[] = [];
+    await sendStdinLines(
+      (async function* () {
+        for (let i = 0; i < 10; i++) yield "z".repeat(30);
+        yield "\nnext\n";
+      })(),
+      async (body) => {
+        sent.push(body);
+        return 0;
+      },
+      fits,
+      { oversize: "truncate", debounceMs: 5, maxWaitMs: 20 },
+    );
+    const all = sent.join("");
+    expect(all).toMatch(/^z+\.\.\.\[\+\d+ chars truncated\]\nnext\n$/);
+    expect(Number(/\+(\d+) chars/.exec(all)![1]) + all.indexOf("...")).toBe(300);
+  });
+  it("by default an oversize line still fails the stream", async () => {
+    await expect(
+      sendStdinLines(
+        (async function* () {
+          yield "x".repeat(50) + "\n";
+        })(),
+        async () => 0,
+        (b) => b.length <= 10,
+      ),
+    ).rejects.toThrow(/exceeds the message limit/);
+  });
+});
