@@ -46,6 +46,8 @@ type Run = {
   argv: string[];
   stdin: string;
   dir: string;
+  /** Start to `stopWhen`: what the test measures, not the time the teardown takes. */
+  readyMs: number;
 };
 
 async function run(opts: {
@@ -59,7 +61,7 @@ async function run(opts: {
   producer?: (
     write: (text: string) => void,
     end: () => void,
-    waitFor: (ok: (log: string) => boolean) => Promise<void>,
+    waitFor: (ok: (log: string) => boolean, what?: string) => Promise<void>,
   ) => Promise<void>;
   stdio0?: "pipe" | "ignore";
   env?: Record<string, string>;
@@ -86,6 +88,7 @@ async function run(opts: {
     ...opts.env,
   };
   delete env.AGENT_YES_PID;
+  const startedAt = Date.now();
   const proc = spawn(
     "bun",
     [path.resolve("ts/cli.ts"), "--no-rust", "--no-robust", "--no-swarm-hint", ...opts.args],
@@ -97,12 +100,25 @@ async function run(opts: {
   proc.stdin?.on("error", () => {}); // EPIPE when the agent is gone
   const exited = new Promise<number | null>((resolve) => proc.on("close", resolve));
   const timeout = setTimeout(() => proc.kill("SIGKILL"), 30000);
-  const waitFor = async (ok: (log: string) => boolean) => {
+  // A readiness check that never matched is a FAILURE, named after the event
+  // and carrying the child's state: a silent return would let the test go on
+  // and fail later on an empty probe log, far from the cause.
+  const waitFor = async (ok: (log: string) => boolean, what: string = ok.toString()) => {
     const until = Date.now() + 20000;
     while (Date.now() < until) {
       if (ok(await readFile(probe, "utf8"))) return;
       await new Promise((r) => setTimeout(r, 50));
     }
+    const status = proc.exitCode ?? proc.signalCode ?? "still running";
+    const seen = await readFile(probe, "utf8");
+    proc.kill("SIGKILL");
+    clearTimeout(timeout);
+    await rm(dir, { recursive: true, force: true });
+    throw new Error(
+      `never saw ${what} within 20 s (child: ${status})\n` +
+        `probe log: ${JSON.stringify(seen.slice(-1500))}\n` +
+        `child output: ${JSON.stringify(output.slice(-1500))}`,
+    );
   };
   if (opts.producer && proc.stdin)
     await opts.producer(
@@ -111,12 +127,18 @@ async function run(opts: {
       waitFor,
     );
   if (opts.stopWhen) await waitFor(opts.stopWhen);
+  const readyMs = Date.now() - startedAt;
   // The window in which anything that must NOT arrive would have arrived.
   if (opts.settleMs) await sleep(opts.settleMs);
   // End the session the way a user would: type to the agent. With no controlling
   // terminal the agent cannot be typed to, so end it with a signal instead.
   proc.kill("SIGTERM");
+  // On Linux the FIFO's cleanup handler (ts/beta/fifo.ts) takes SIGTERM without
+  // exiting, so the session would only end with the agent (20 s). Do not wait
+  // for that: escalate, so a test costs what it measures.
+  const escalate = setTimeout(() => proc.kill("SIGKILL"), 3000);
   const code = await exited;
+  clearTimeout(escalate);
   clearTimeout(timeout);
   const log = await readFile(probe, "utf8");
   const lines = log.split("\n").filter(Boolean);
@@ -126,7 +148,7 @@ async function run(opts: {
     .filter((l) => l.startsWith("STDIN "))
     .map((l) => JSON.parse(l.slice(6)) as string)
     .join("");
-  return { code, output, log, argv, stdin, dir };
+  return { code, output, log, argv, stdin, dir, readyMs };
 }
 
 const cleanup = (r: Run) => rm(r.dir, { recursive: true, force: true });
@@ -448,7 +470,6 @@ describe.skipIf(process.platform === "win32")("piped stdin under the TypeScript 
   }, 40000);
 
   it("/dev/null stdin is unchanged: the prompt only, and no wait for input", async () => {
-    const started = Date.now();
     const r = await run({
       args: ["codex", "prompt"],
       stdio0: "ignore",
@@ -456,7 +477,7 @@ describe.skipIf(process.platform === "win32")("piped stdin under the TypeScript 
     });
     try {
       expect(r.argv[0]).toBe("prompt");
-      expect(Date.now() - started).toBeLessThan(15000);
+      expect(r.readyMs).toBeLessThan(15000);
     } finally {
       await cleanup(r);
     }
@@ -477,18 +498,27 @@ cmd, steps, probe = sys.argv[1], sys.argv[2:], os.environ["PROBE_LOG"]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp("sh", ["sh", "-c", cmd])
+screen = b""  # what the terminal showed, for a failure report
 def pump(t):
+    global screen
     end = time.time() + t
     while time.time() < end:
         if select.select([fd], [], [], 0.05)[0]:
             try:
-                if not os.read(fd, 4096): return
+                data = os.read(fd, 4096)
             except OSError: return
+            if not data: return
+            screen = (screen + data)[-1500:]
 def until(text, limit=30):
     end = time.time() + limit
     while time.time() < end:
         if text in open(probe).read(): return
         pump(0.1)
+    # A readiness check that never matched is a failure, named after the event.
+    sys.stderr.write("never saw " + repr(text) + " within " + str(limit) + " s\\nterminal: " + repr(screen) + "\\n")
+    try: os.kill(pid, 9)
+    except OSError: pass
+    sys.exit(3)
 until("ARGV")
 pump(1.5)  # the agent is past raw mode and has seen the ready cue
 for step in steps:
@@ -532,6 +562,10 @@ async function runInPty(
   const log = await readFile(probe, "utf8");
   await rm(dir, { recursive: true, force: true });
   expect(result.error).toBeUndefined();
+  expect(
+    result.status,
+    `pty driver: ${result.stderr}\nprobe log: ${JSON.stringify(log.slice(-1500))}`,
+  ).toBe(0);
   return log;
 }
 
