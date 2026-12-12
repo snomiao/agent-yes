@@ -6,6 +6,9 @@ import { readGh } from "./gh-read.mjs";
 const shaPattern = /^[0-9a-f]{40}$/i;
 const versionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const manifests = ["package.json", "rs/Cargo.toml"];
+// The release commit also brings the lock's own entry up to the new version
+// (.releaserc.json: cargo update --workspace). Read only when it changed.
+const lockfile = "rs/Cargo.lock";
 const fail = (message) => {
   throw new Error(message);
 };
@@ -39,10 +42,34 @@ function cargoVersion(bytes) {
   const end = next ? start + next.index : text.length;
   const versions = [...text.slice(start, end).matchAll(/^version = "([^"\r\n]+)"(?=\r?$)/gm)];
   if (versions.length !== 1 || !versionPattern.test(versions[0][1])) return null;
+  const names = [...text.slice(start, end).matchAll(/^name = "([^"\r\n]+)"(?=\r?$)/gm)];
+  if (names.length !== 1) return null;
   const offset = start + versions[0].index + 'version = "'.length;
   return {
+    name: names[0][1],
     version: versions[0][1],
     normalized: text.slice(0, offset) + "<VERSION>" + text.slice(offset + versions[0][1].length),
+  };
+}
+// The version of the crate's own entry in Cargo.lock (exactly one [[package]]
+// of that name, with no source: not a registry or git crate), and the whole
+// lock with that version masked, so that any other change, of a dependency's
+// version or checksum included, compares unequal.
+function lockVersion(bytes, name) {
+  const text = decode(bytes);
+  if (text === null) return null;
+  const headers = [...text.matchAll(/^\[\[package\]\]\r?\nname = "([^"\r\n]+)"\r?\n/gm)];
+  const own = headers.filter((entry) => entry[1] === name);
+  if (own.length !== 1) return null;
+  const start = own[0].index + own[0][0].length;
+  const next = /^\[\[/m.exec(text.slice(start));
+  const block = text.slice(start, next ? start + next.index : text.length);
+  const version = /^version = "([^"\r\n]+)"(?:\r?\n|$)/.exec(block);
+  if (!version || !versionPattern.test(version[1]) || /^source = /m.test(block)) return null;
+  const offset = start + 'version = "'.length;
+  return {
+    version: version[1],
+    normalized: text.slice(0, offset) + "<VERSION>" + text.slice(offset + version[1].length),
   };
 }
 function packageVersion(bytes) {
@@ -158,7 +185,7 @@ function guard(repository, source) {
   if (
     !files.every((entry) =>
       [entry.filename, entry.previous_filename].every(
-        (name) => name === undefined || manifests.includes(name),
+        (name) => name === undefined || manifests.includes(name) || name === lockfile,
       ),
     )
   )
@@ -182,6 +209,23 @@ function guard(repository, source) {
     beforeCargo.normalized !== afterCargo.normalized
   )
     return skip("main includes changes beyond matching package release versions");
+  if (files.some((entry) => [entry.filename, entry.previous_filename].includes(lockfile))) {
+    const beforeLockBytes = content(repository, source, lockfile),
+      afterLockBytes = content(repository, head, lockfile);
+    if (beforeLockBytes === null || afterLockBytes === null)
+      return skip("manifest content is incomplete", true);
+    const beforeLock = lockVersion(beforeLockBytes, beforeCargo.name),
+      afterLock = lockVersion(afterLockBytes, afterCargo.name);
+    if (
+      !beforeLock ||
+      !afterLock ||
+      beforeCargo.name !== afterCargo.name ||
+      beforeLock.version !== beforeCargo.version ||
+      afterLock.version !== afterCargo.version ||
+      beforeLock.normalized !== afterLock.normalized
+    )
+      return skip("main includes lock changes beyond the release version");
+  }
   appendFileSync(process.env.GITHUB_OUTPUT, "proceed=true\n");
 }
 try {

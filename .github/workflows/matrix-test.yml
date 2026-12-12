@@ -65,10 +65,15 @@ jobs:
         with:
           workspaces: rs
 
+      # --locked: rs/Cargo.lock is committed, and a change to the dependencies
+      # must come with it. Only here: the release builds stamp a version into
+      # rs/Cargo.toml (rust-build.yml), which changes the lock's own entry,
+      # and the release commit brings the lock up to date itself
+      # (.releaserc.json, cargo update --workspace).
       - name: Build Rust binary (for [rs] e2e tests)
         if: runner.os != 'Windows'
         working-directory: rs
-        run: cargo build --release
+        run: cargo build --release --locked
 
       # The native front door (docs/front-door.md): its decisions against
       # tests/fixtures/front-door/decisions.jsonl, the probe vectors, the role
