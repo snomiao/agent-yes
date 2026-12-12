@@ -37,15 +37,9 @@ pub fn query(
             if left.is_zero() {
                 break;
             }
-            let mut pfd = libc::pollfd {
-                fd: input,
-                events: libc::POLLIN,
-                revents: 0,
-            };
             // Round up so a wait doesn't end just short of the deadline.
             let ms = left.as_nanos().div_ceil(1_000_000) as libc::c_int;
-            // SAFETY: a single valid pollfd.
-            let ready = unsafe { libc::poll(&mut pfd, 1, ms) };
+            let ready = wait_readable(input, ms);
             if ready == 0 || (ready < 0 && interrupted()) {
                 continue; // timed out (the deadline check decides) or a signal, e.g. SIGWINCH
             }
@@ -67,6 +61,38 @@ pub fn query(
     // SAFETY: restores the settings make_raw saved for this fd.
     unsafe { libc::tcsetattr(input, libc::TCSANOW, &saved) };
     (pos, other)
+}
+
+/// Wait up to `ms` milliseconds for `fd` to become readable: 1 when it is, 0 on
+/// timeout, -1 on error (see `errno`).
+///
+/// `select(2)`, not `poll(2)`: on macOS `poll` does not work on a descriptor
+/// opened from `/dev/tty` (it reports POLLNVAL at once, "ready", and the read
+/// that follows then blocks with no timeout), and the controlling terminal is
+/// exactly what is opened when stdin is a pipe. `select` works on both.
+pub fn wait_readable(fd: RawFd, ms: libc::c_int) -> libc::c_int {
+    if fd < 0 || fd as usize >= libc::FD_SETSIZE {
+        return -1;
+    }
+    let ms = ms.max(0);
+    let mut tv = libc::timeval {
+        tv_sec: (ms / 1000) as libc::time_t,
+        tv_usec: ((ms % 1000) * 1000) as libc::suseconds_t,
+    };
+    // SAFETY: one valid descriptor below FD_SETSIZE in a zeroed set; the other
+    // sets are null; `tv` outlives the call.
+    unsafe {
+        let mut set: libc::fd_set = std::mem::zeroed();
+        libc::FD_ZERO(&mut set);
+        libc::FD_SET(fd, &mut set);
+        libc::select(
+            fd + 1,
+            &mut set,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut tv,
+        )
+    }
 }
 
 fn interrupted() -> bool {
@@ -204,6 +230,18 @@ mod tests {
         assert_eq!(other, b"ab\x1b[A");
         assert!(started.elapsed() >= Duration::from_millis(300));
         term.join().unwrap();
+    }
+
+    #[test]
+    fn wait_readable_times_out_then_sees_data() {
+        let (mut master, slave) = pty();
+        let started = Instant::now();
+        assert_eq!(wait_readable(slave.as_raw_fd(), 150), 0);
+        assert!(started.elapsed() >= Duration::from_millis(140));
+        // A cooked terminal makes a whole line readable, not a single key.
+        master.write_all(b"k\n").unwrap();
+        assert_eq!(wait_readable(slave.as_raw_fd(), 2000), 1);
+        assert_eq!(wait_readable(-1, 10), -1);
     }
 
     #[test]

@@ -1201,13 +1201,9 @@ pub fn spawn_tty_reader(
         let fd = tty.as_raw_fd();
         let mut buf = [0u8; 1024];
         while !stop.load(Ordering::Relaxed) {
-            let mut pfd = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one valid pollfd.
-            let ready = unsafe { libc::poll(&mut pfd, 1, POLL_MS) };
+            // select, not poll: poll does not work on a /dev/tty descriptor on
+            // macOS (it reports POLLNVAL at once and the read then blocks).
+            let ready = crate::cursor_query::wait_readable(fd, POLL_MS);
             if ready == 0 {
                 continue;
             }

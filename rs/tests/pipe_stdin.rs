@@ -738,6 +738,16 @@ fn pty() -> (File, OwnedFd) {
 /// terminal. A thread answers the wrapper's cursor query and keeps draining
 /// the terminal so the wrapper never blocks on output.
 fn run_on_pty(rig: &Rig, script: &str) -> (Child, File, Arc<Mutex<Vec<u8>>>) {
+    run_on_pty_with(rig, script, true)
+}
+
+/// As `run_on_pty`; `answer_cursor_query: false` plays a terminal that never
+/// replies to the cursor position query (many multiplexers and bridges).
+fn run_on_pty_with(
+    rig: &Rig,
+    script: &str,
+    answer_cursor_query: bool,
+) -> (Child, File, Arc<Mutex<Vec<u8>>>) {
     let (term, slave) = pty();
     let mut cmd = Command::new("sh");
     cmd.args(["-c", script]);
@@ -773,7 +783,7 @@ fn run_on_pty(rig: &Rig, script: &str) -> (Child, File, Arc<Mutex<Vec<u8>>>) {
             let mut seen = sink.lock().unwrap();
             seen.extend_from_slice(&buf[..n]);
             // The cursor position query: answer "row 1, column 1".
-            if buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
+            if answer_cursor_query && buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
                 let _ = answer.write_all(b"\x1b[1;1R");
             }
         }
@@ -849,4 +859,27 @@ fn background_job_does_not_open_tty() {
     let _ = shell.wait();
     // SAFETY: cleaning up the background pipeline we started.
     unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
+}
+
+/// Regression: poll(2) does not work on a /dev/tty descriptor on macOS (it
+/// says "ready" at once), so the cursor query over the controlling terminal
+/// blocked in read() with no timeout when the terminal never replied, and the
+/// wrapper's main loop (ready detection, streaming, exit) never started until
+/// a key was pressed.
+#[cfg_attr(tarpaulin, ignore)]
+#[test]
+fn silent_terminal_does_not_stall_streaming() {
+    let Some(rig) = Rig::new() else { return };
+    let (mut child, _term, _screen) = run_on_pty_with(
+        &rig,
+        "(printf 'first\\n'; sleep 4; printf 'second\\n'; sleep 20) | \"$AY\" --robust false codex hello",
+        false,
+    );
+    // No key is ever typed: the second line must still reach the agent.
+    let log = rig.wait("the streamed line", Duration::from_secs(40), |l| {
+        l.contains("second")
+    });
+    assert!(rig.stdin_seen(&log).contains("second"), "{log}");
+    let _ = child.kill();
+    let _ = child.wait();
 }
