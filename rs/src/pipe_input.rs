@@ -1283,6 +1283,13 @@ impl PipeSession {
     }
 }
 
+/// `AGENT_YES_STDIN=raw` while fd 0 is a pipe or a file: its bytes are
+/// keystrokes (the behaviour before message mode existed).
+pub fn raw_pipe_requested() -> bool {
+    matches!(classify_fd(0), StdinKind::Pipe | StdinKind::File)
+        && parse_env_mode(std::env::var(ENV_MODE).ok().as_deref()) == EnvMode::Raw
+}
+
 fn env_u64(name: &str) -> Option<u64> {
     std::env::var(name).ok().and_then(|v| v.trim().parse().ok())
 }

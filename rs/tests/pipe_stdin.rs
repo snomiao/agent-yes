@@ -495,6 +495,24 @@ fn env_raw_keeps_raw_bytes_and_env_off_ignores_stdin() {
 
 #[cfg_attr(tarpaulin, ignore)]
 #[test]
+fn env_raw_keeps_bytes_that_arrive_before_the_agent_is_ready() {
+    let Some(rig) = Rig::new() else { return };
+    let mut cmd = rig.command(&[&["--robust", "false"], PROMPT].concat());
+    cmd.env("AGENT_YES_STDIN", "raw");
+    let mut child = rig.spawn(cmd, Stdio::piped());
+    let mut stdin = child.stdin.take().unwrap();
+    // Written at once, long before the harness has drawn its ready cue.
+    stdin.write_all(b"early\r").unwrap();
+    drop(stdin);
+    let log = rig.wait("the early bytes", Duration::from_secs(30), |l| {
+        l.contains("early")
+    });
+    assert!(!rig.stdin_seen(&log).contains("<ay-msg-"));
+    stop(&mut child);
+}
+
+#[cfg_attr(tarpaulin, ignore)]
+#[test]
 fn shell_harness_keeps_raw_bytes() {
     let Some(rig) = Rig::new() else { return };
     // A fake shell: prints a prompt, records what it is typed.

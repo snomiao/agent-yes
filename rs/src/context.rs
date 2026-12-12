@@ -427,7 +427,16 @@ pub struct AgentContext {
     /// user's keys come from `tty` instead; without one the run is pipe-only.
     pipe_mode: bool,
     tty: Option<crate::pipe_input::TtyHandle>,
+
+    /// `AGENT_YES_STDIN=raw` with a piped fd 0: keys that arrive before the
+    /// agent is ready wait here instead of being dropped, so
+    /// `echo y | AGENT_YES_STDIN=raw ay claude` is not lost to a startup race.
+    queue_until_ready: bool,
+    queued_input: Vec<u8>,
 }
+
+/// The most input held back before the agent is ready.
+const QUEUED_INPUT_MAX: usize = 1 << 20;
 
 /// Sets a stop flag when dropped, so a helper thread polling it ends with the
 /// run however the run ends (including an early `?` return).
@@ -517,6 +526,8 @@ impl AgentContext {
             paste_scan: crate::paste_scan::PasteScan::default(),
             pipe_mode: false,
             tty: None,
+            queue_until_ready: false,
+            queued_input: Vec::new(),
         }
     }
 
@@ -700,6 +711,8 @@ impl AgentContext {
         for chunk in early_input {
             let _ = stdin_tx.try_send(chunk);
         }
+
+        self.queue_until_ready = !self.pipe_mode && crate::pipe_input::raw_pipe_requested();
 
         // Ends the terminal reader thread when this run ends, by any path.
         let input_stop = Arc::new(AtomicBool::new(false));
@@ -989,6 +1002,24 @@ impl AgentContext {
                 _ = heartbeat.tick() => {
                     self.heartbeat_check(&mut msg_ctx).await?;
 
+                    // Input held back before the agent was ready goes in now.
+                    if !self.queued_input.is_empty()
+                        && should_forward_stdin(
+                            self.stdin_ready.is_ready().await,
+                            self.auto_yes_enabled,
+                            self.menu_on_screen,
+                        )
+                    {
+                        let held = std::mem::take(&mut self.queued_input);
+                        {
+                            let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
+                            w.write_all(&held)?;
+                            w.flush()?;
+                        }
+                        self.idle_waiter.ping();
+                        self.mark_stdin_sent();
+                    }
+
                     // No-output watchdog escalated: Esc didn't unstick a stalled
                     // stream. Exit non-zero (not fatal/abort) so a --robust parent
                     // restarts the CLI with its --continue restore args.
@@ -1130,6 +1161,10 @@ impl AgentContext {
                             }
                             self.idle_waiter.ping();
                             self.mark_stdin_sent();
+                        } else if self.queue_until_ready
+                            && self.queued_input.len() + data.len() <= QUEUED_INPUT_MAX
+                        {
+                            self.queued_input.extend_from_slice(&data);
                         }
                     }
                 }
