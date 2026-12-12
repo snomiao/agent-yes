@@ -346,6 +346,15 @@ pub struct CliArgs {
 #[command(name = "agent-yes")]
 #[command(version = crate::build_info::VERSION)]
 #[command(about = "Meta-harness for driving and coordinating agent harnesses")]
+#[command(after_help = "\
+Piped input:
+  gh-live tail | ay codex explain all those msgs
+  cat notes.txt | ay claude \"summarize\"
+    The prompt words and the first piped lines reach the agent together; later
+    lines follow as messages while it runs. At the end of the pipe the session
+    stays interactive, and you can type to the agent as usual.
+    AGENT_YES_STDIN=raw sends piped bytes as keystrokes (the old behaviour);
+    AGENT_YES_STDIN=off ignores the pipe.")]
 pub(crate) struct Args {
     /// CLI tool to use (claude, codex, copilot, cursor, grok, qwen, auggie)
     #[arg(long, default_value = "claude")]
