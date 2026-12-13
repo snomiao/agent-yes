@@ -866,6 +866,13 @@ export const SEND_BODY_MAX_CHARS = 1024;
  * Shared by the real construction and by `envelopeCostFor` so the two cannot
  * drift — a marker in one and not the other would under-count the cap.
  */
+/** Format an instant as UTC ISO-8601 seconds (`YYYY-MM-DDTHH:MM:SSZ`) for `<ay-msg t="...">`. */
+export function formatEnvelopeTime(at: Date | number | string = new Date()): string {
+  if (typeof at === "string") return at;
+  const d = at instanceof Date ? at : new Date(at);
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
 /**
  * Build the `<ay-msg …>` envelope for one send.
  *
@@ -891,6 +898,7 @@ export function buildEnvelope(opts: {
   identity: string;
   replyTarget: string | number;
   via: SenderVia;
+  at?: Date | number | string;
   /** Set when the message crossed a host boundary; the sender's own label for
    * the far side is deliberately NOT used — it is meaningless to the receiver.
    * `room`: the message went through a shared room this machine hosts in, as
@@ -911,8 +919,9 @@ export function buildEnvelope(opts: {
   const from = room
     ? `https://agent-yes.com/w/#${encodeURIComponent(room.id)}:${encodeURIComponent(String(opts.replyTarget))}`
     : `${opts.cli} ${opts.identity}`;
+  const t = formatEnvelopeTime(opts.at);
   return {
-    prefix: `<${tag} from="${xmlAttribute(from)}" reply='${xmlAttribute(reply, "'")}'${opts.remark !== undefined ? ` remark='${xmlAttribute(opts.remark, "'")}'` : ""}${attrib ? ` attribution="${xmlAttribute(attrib.trim())}"` : ""}>${opts.inline ? "" : "\n"}`,
+    prefix: `<${tag} from="${xmlAttribute(from)}" t="${xmlAttribute(t)}" reply='${xmlAttribute(reply, "'")}'${opts.remark !== undefined ? ` remark='${xmlAttribute(opts.remark, "'")}'` : ""}${attrib ? ` attribution="${xmlAttribute(attrib.trim())}"` : ""}>${opts.inline ? "" : "\n"}`,
     suffix: `${opts.inline ? "" : "\n"}</${tag}>`,
   };
 }
