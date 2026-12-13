@@ -609,6 +609,11 @@ mod windows_impl {
         let slots =
             (std::mem::size_of_val(buf)).saturating_sub(offset) / std::mem::size_of::<usize>();
         let count = (in_list as usize).min(slots);
+        if count == 0 {
+            // `buf` may be shorter than `offset`; offsetting its pointer past
+            // the end would be UB even for an empty slice.
+            return &[];
+        }
         // SAFETY: `offset` is a multiple of usize's alignment (the field is a
         // usize array) and `count` slots after it lie inside `buf`.
         unsafe {
