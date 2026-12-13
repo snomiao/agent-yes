@@ -100,6 +100,7 @@ rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
 webrtc = "0.17.2"
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 hkdf = "0.13.0"
 sha2 = "0.11.0"
 aes-gcm = "0.11.0"
