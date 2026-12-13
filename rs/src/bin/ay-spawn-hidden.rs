@@ -479,6 +479,16 @@ mod windows_impl {
         }
     }
 
+    /// Closes a Win32 handle when dropped, so early returns don't leak it.
+    struct OwnedHandle(HANDLE);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
     fn run_managed(cmdline: &str) -> i32 {
         let mut cmdline_w = to_wide(cmdline);
 
@@ -493,11 +503,15 @@ mod windows_impl {
                 eprintln!("CreateJobObjectW failed: {}", GetLastError());
                 return 3;
             }
+            // Closed on every return; declared first so it drops last (after
+            // the process handles), and only once the child has exited on
+            // the success path. Closing it earlier would kill a live child.
+            let job = OwnedHandle(job);
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags =
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
             if SetInformationJobObject(
-                job,
+                job.0,
                 JobObjectExtendedLimitInformation,
                 &info as *const _ as *const _,
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -543,30 +557,31 @@ mod windows_impl {
                 eprintln!("CreateProcessW failed ({}): {}", GetLastError(), cmdline);
                 return 3;
             }
+            let process = OwnedHandle(pi.hProcess);
+            let thread = OwnedHandle(pi.hThread);
 
-            if AssignProcessToJobObject(job, pi.hProcess) == 0 {
+            if AssignProcessToJobObject(job.0, process.0) == 0 {
                 // Don't leak a running-but-unmanaged child: kill it and fail.
                 let err = GetLastError();
-                windows_sys::Win32::System::Threading::TerminateProcess(pi.hProcess, 1);
+                windows_sys::Win32::System::Threading::TerminateProcess(process.0, 1);
                 eprintln!("AssignProcessToJobObject failed: {}", err);
                 return 3;
             }
 
             // 4) Let it run, then mirror its lifetime exactly.
-            ResumeThread(pi.hThread);
-            CloseHandle(pi.hThread);
+            ResumeThread(thread.0);
+            drop(thread);
 
-            if WaitForSingleObject(pi.hProcess, INFINITE) == WAIT_FAILED {
+            if WaitForSingleObject(process.0, INFINITE) == WAIT_FAILED {
                 eprintln!("WaitForSingleObject failed: {}", GetLastError());
                 return 3;
             }
 
             let mut code: u32 = 0;
-            let got = GetExitCodeProcess(pi.hProcess, &mut code);
-            CloseHandle(pi.hProcess);
-            // Keep `job` alive until here; dropping it now is fine since the child
-            // has already exited. (Closing it earlier would kill a live child.)
-            CloseHandle(job);
+            let got = GetExitCodeProcess(process.0, &mut code);
+            // The child has exited, so closing the job now is safe.
+            drop(process);
+            drop(job);
 
             if got == 0 {
                 eprintln!("GetExitCodeProcess failed: {}", GetLastError());
@@ -584,6 +599,20 @@ mod windows_impl {
             h
         } else {
             fallback
+        }
+    }
+
+    /// The process ids a `JOBOBJECT_BASIC_PROCESS_ID_LIST` stored in `buf`
+    /// claims, clamped to the slots the buffer actually holds.
+    fn job_id_slice(buf: &[usize], in_list: u32) -> &[usize] {
+        let offset = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
+        let slots =
+            (std::mem::size_of_val(buf)).saturating_sub(offset) / std::mem::size_of::<usize>();
+        let count = (in_list as usize).min(slots);
+        // SAFETY: `offset` is a multiple of usize's alignment (the field is a
+        // usize array) and `count` slots after it lie inside `buf`.
+        unsafe {
+            std::slice::from_raw_parts(buf.as_ptr().cast::<u8>().add(offset).cast::<usize>(), count)
         }
     }
 
@@ -609,22 +638,28 @@ mod windows_impl {
                     (buf.len() * std::mem::size_of::<usize>()) as u32,
                     ptr::null_mut(),
                 );
-                let list = &*(buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST);
-                let short = list.NumberOfProcessIdsInList < list.NumberOfAssignedProcesses;
-                if (ok == 0 && GetLastError() == ERROR_MORE_DATA) || (ok != 0 && short) {
+                if ok == 0 {
+                    // Only a too-small buffer is worth a retry; the header is
+                    // not meaningful after any other failure.
+                    if GetLastError() == ERROR_MORE_DATA && cap < 1 << 16 {
+                        cap *= 4;
+                        continue;
+                    }
+                    return false;
+                }
+                // Read the header through raw pointers and size the id slice
+                // from the buffer we own, not from the struct's `[usize; 1]`.
+                let head = buf.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
+                let assigned = ptr::addr_of!((*head).NumberOfAssignedProcesses).read_unaligned();
+                let in_list = ptr::addr_of!((*head).NumberOfProcessIdsInList).read_unaligned();
+                if in_list < assigned {
                     if cap >= 1 << 16 {
                         return false;
                     }
                     cap *= 4;
                     continue;
                 }
-                if ok == 0 {
-                    return false;
-                }
-                let ids = std::slice::from_raw_parts(
-                    list.ProcessIdList.as_ptr(),
-                    list.NumberOfProcessIdsInList as usize,
-                );
+                let ids = job_id_slice(&buf, in_list);
                 return ids.contains(&(pid as usize));
             }
         }
@@ -774,6 +809,19 @@ mod windows_impl {
 
         fn strings(v: &[&str]) -> Vec<String> {
             v.iter().map(|s| s.to_string()).collect()
+        }
+
+        #[test]
+        fn a_job_id_list_is_read_only_within_its_buffer() {
+            let offset = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
+                / std::mem::size_of::<usize>();
+            let mut buf = vec![0usize; offset + 3];
+            buf[offset..].copy_from_slice(&[1111, 2222, 3333]);
+            assert_eq!(job_id_slice(&buf, 2), &[1111, 2222]);
+            // A count larger than the buffer is clamped, never read past it.
+            assert_eq!(job_id_slice(&buf, u32::MAX), &[1111, 2222, 3333]);
+            assert!(job_id_slice(&buf[..offset], 5).is_empty());
+            assert!(job_id_slice(&[], 5).is_empty());
         }
 
         #[test]

@@ -584,8 +584,8 @@ impl PtyContext {
     /// Ask the child to stop (SIGTERM, to its own pid); false when there is none.
     pub fn terminate(&self) -> bool {
         #[cfg(unix)]
-        if let Some(pid) = self.child.process_id() {
-            return unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0;
+        if let Some(pid) = self.child.process_id().and_then(signalable_pid) {
+            return unsafe { libc::kill(pid, libc::SIGTERM) } == 0;
         }
         false
     }
@@ -606,15 +606,18 @@ impl PtyContext {
     /// processes outside this agent's session.
     pub fn reap_group(&self) {
         #[cfg(unix)]
-        if let Some(pid) = self.child.process_id() {
-            let pid = pid as i32;
+        if let Some(pid) = self.child.process_id().and_then(signalable_pid) {
             // Resolve the child's group; fall back to its pid (== pgid for a
             // session leader) if it has already exited and getpgid fails.
             let pgid = unsafe { libc::getpgid(pid) };
             let target = if pgid > 0 { pgid } else { pid };
-            // Negative target == "every process in group `target`".
-            unsafe {
-                libc::kill(-target, libc::SIGKILL);
+            // Negative target == "every process in group `target`", and
+            // `kill(-1, ..)` would hit every process this user owns, so a
+            // group of 0 or 1 is never signalled.
+            if target > 1 {
+                unsafe {
+                    libc::kill(-target, libc::SIGKILL);
+                }
             }
         }
     }
@@ -915,8 +918,26 @@ pub fn extract_valid_utf8(bytes: &[u8]) -> (&str, &[u8]) {
     }
 }
 
+/// `pid` as a `pid_t` that names exactly one ordinary process: not 0 (our own
+/// group), not 1 (init), and not a `u32` that wraps negative (a group, or -1
+/// for every process we may signal).
+#[cfg(unix)]
+fn signalable_pid(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|p| *p > 1)
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn only_a_single_ordinary_pid_is_signalled() {
+        assert_eq!(super::signalable_pid(0), None);
+        assert_eq!(super::signalable_pid(1), None);
+        assert_eq!(super::signalable_pid(u32::MAX), None);
+        assert_eq!(super::signalable_pid(1 << 31), None);
+        assert_eq!(super::signalable_pid(1111), Some(1111));
+    }
+
     use super::*;
     use std::sync::Mutex;
 

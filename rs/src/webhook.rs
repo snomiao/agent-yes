@@ -38,17 +38,26 @@ fn hostname() -> String {
     #[cfg(unix)]
     {
         let mut buf = [0u8; 256];
-        unsafe {
-            libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len());
+        let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+        if rc != 0 {
+            return "unknown".to_string();
         }
-        std::str::from_utf8(&buf)
-            .unwrap_or("unknown")
-            .trim_matches('\0')
-            .to_string()
+        hostname_from_buf(&buf)
     }
     #[cfg(not(unix))]
     {
         std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".to_string())
+    }
+}
+
+/// The name `gethostname` wrote into `buf`: the bytes up to the first NUL,
+/// or "unknown" when that is empty or not UTF-8.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn hostname_from_buf(buf: &[u8]) -> String {
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    match std::str::from_utf8(&buf[..end]) {
+        Ok(name) if !name.is_empty() => name.to_string(),
+        _ => "unknown".to_string(),
     }
 }
 
@@ -71,6 +80,17 @@ fn percent_encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hostname_stops_at_its_first_nul() {
+        let mut buf = [0u8; 16];
+        buf[..5].copy_from_slice(b"alpha");
+        buf[6..9].copy_from_slice(b"xyz"); // junk after the terminator
+        assert_eq!(hostname_from_buf(&buf), "alpha");
+        assert_eq!(hostname_from_buf(b"beta"), "beta"); // no NUL at all
+        assert_eq!(hostname_from_buf(&[0u8; 8]), "unknown");
+        assert_eq!(hostname_from_buf(&[0xff, 0xfe, 0]), "unknown");
+    }
 
     #[test]
     fn test_percent_encode_plain() {

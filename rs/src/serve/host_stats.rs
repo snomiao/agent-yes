@@ -158,7 +158,15 @@ mod imp {
                 available: 0,
             };
         }
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+        let raw_page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if raw_page <= 0 {
+            return MemStats {
+                total,
+                free: 0,
+                available: 0,
+            };
+        }
+        let page = raw_page as u64;
         // free_count / inactive_count are natural_t (u32) page counts.
         let free = (st.free_count as u64).saturating_mul(page);
         let available =
