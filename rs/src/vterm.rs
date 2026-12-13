@@ -218,12 +218,33 @@ impl VTermProxy {
         // Only a DECSET (`ESC[?…h`) can switch screens, so a chunk without
         // `ESC[?` needs one parser call, not one per `h` in its text.
         if !data.windows(3).any(|w| w == b"\x1b[?") {
-            self.parser.process(data);
+            self.feed(data);
             return;
         }
         for part in data.split_inclusive(|byte| *byte == b'h') {
-            self.parser.process(part);
+            self.feed(part);
             self.used_alt_screen |= self.parser.screen().alternate_screen();
+        }
+    }
+
+    /// Run one chunk through the parser without letting a parser panic kill
+    /// the wrapper. vt100-ctt can index one past the row end when a wide
+    /// character sits in the last column (`row.rs` `clear_wide`), which aborts
+    /// the whole process and takes the agent's session with it. On a panic the
+    /// parser state may be half-updated, so start a fresh screen of the same
+    /// size; the agent's next redraw repopulates it.
+    fn feed(&mut self, data: &[u8]) {
+        let parser = &mut self.parser;
+        let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.process(data)));
+        if fed.is_err() {
+            let (rows, cols) = self.parser.screen().size();
+            tracing::warn!("vt100 parser panicked; resetting the virtual screen ({rows}x{cols})");
+            self.parser = vt100_ctt::Parser::new_with_callbacks(
+                rows,
+                cols,
+                SCROLLBACK_ROWS,
+                self.collector.clone(),
+            );
         }
     }
 
