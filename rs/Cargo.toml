@@ -161,3 +161,4 @@ strip = true
 # PTY tests under tarpaulin coverage runs.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tarpaulin)'] }
+unsafe_op_in_unsafe_fn = "deny"

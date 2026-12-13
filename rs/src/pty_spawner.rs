@@ -210,7 +210,13 @@ fn expand_env_vars(raw: &str, unresolved: &mut bool) -> String {
 #[cfg(unix)]
 fn ioctl_terminal_size() -> Option<(u16, u16)> {
     use std::os::unix::io::AsRawFd;
-    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: stdout fd is passed with a properly initialized winsize out-pointer.
     if unsafe { libc::ioctl(std::io::stdout().as_raw_fd(), libc::TIOCGWINSZ, &mut size) } == 0
         && size.ws_col > 0
         && size.ws_row > 0
@@ -265,6 +271,7 @@ pub fn enable_vt_input() -> Option<u32> {
         GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_INPUT,
         STD_INPUT_HANDLE,
     };
+    // SAFETY: Win32 console queries on STD_INPUT_HANDLE with a local u32 out-param.
     unsafe {
         let h = GetStdHandle(STD_INPUT_HANDLE);
         if h == INVALID_HANDLE_VALUE || h.is_null() {
@@ -288,6 +295,7 @@ pub fn enable_vt_input() -> Option<u32> {
 pub fn restore_console_input_mode(mode: u32) {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Console::{GetStdHandle, SetConsoleMode, STD_INPUT_HANDLE};
+    // SAFETY: Win32 console restore on STD_INPUT_HANDLE using previously saved flags.
     unsafe {
         let h = GetStdHandle(STD_INPUT_HANDLE);
         if h != INVALID_HANDLE_VALUE && !h.is_null() {
@@ -415,11 +423,13 @@ const NICE_PROGRAMS: [&str; 2] = ["/usr/bin/nice", "/bin/nice"];
 fn own_nice() -> Option<i32> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     unsafe fn errno_ptr() -> *mut libc::c_int {
-        libc::__error()
+        // SAFETY: __error returns this thread's errno pointer on Darwin.
+        unsafe { libc::__error() }
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     unsafe fn errno_ptr() -> *mut libc::c_int {
-        libc::__errno_location()
+        // SAFETY: __errno_location returns this thread's errno pointer on Linux/Android.
+        unsafe { libc::__errno_location() }
     }
     #[cfg(not(any(
         target_os = "macos",
@@ -430,6 +440,7 @@ fn own_nice() -> Option<i32> {
     unsafe fn errno_ptr() -> *mut libc::c_int {
         std::ptr::null_mut()
     }
+    // SAFETY: errno_ptr() is non-null checked before dereferencing; getpriority is plain libc.
     unsafe {
         let errno = errno_ptr();
         if errno.is_null() {
@@ -490,10 +501,12 @@ fn deprioritize_pid(pid: u32, nice: i32) {
         return;
     }
     #[cfg(unix)]
+    // SAFETY: best-effort scheduling hint on a spawned child pid.
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, pid, nice);
     }
     #[cfg(windows)]
+    // SAFETY: opens the process with PROCESS_SET_INFORMATION, updates priority, and closes the handle.
     unsafe {
         use windows_sys::Win32::Foundation::{CloseHandle, FALSE};
         use windows_sys::Win32::System::Threading::{
@@ -900,7 +913,8 @@ pub fn extract_valid_utf8(bytes: &[u8]) -> (&str, &[u8]) {
         Ok(s) => (s, &[]),
         Err(e) => {
             let valid_up_to = e.valid_up_to();
-            let valid_str = unsafe { std::str::from_utf8_unchecked(&bytes[..valid_up_to]) };
+            let valid_str = std::str::from_utf8(&bytes[..valid_up_to])
+                .expect("valid_up_to guarantees valid UTF-8");
             match e.error_len() {
                 // Incomplete sequence at end — return as leftover for next read
                 None => (valid_str, &bytes[valid_up_to..]),
