@@ -854,12 +854,20 @@ fn keep_record(r: &PidRecord) -> bool {
 }
 
 pub fn is_process_alive(pid: u32) -> bool {
+    // pid 0 is no single process (on Unix `kill(0, 0)` asks about our own
+    // group, which always "exists"); a u32 above i32::MAX would wrap negative.
     #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as libc::pid_t, 0) == 0
+    {
+        let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0) else {
+            return false;
+        };
+        unsafe { libc::kill(pid, 0) == 0 }
     }
     #[cfg(windows)]
     unsafe {
+        if pid == 0 {
+            return false;
+        }
         use windows_sys::Win32::Foundation::{CloseHandle, FALSE, STILL_ACTIVE};
         use windows_sys::Win32::System::Threading::{
             GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -891,6 +899,15 @@ pub fn is_process_alive(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pid_that_names_no_single_process_is_not_alive() {
+        assert!(!is_process_alive(0));
+        assert!(!is_process_alive(u32::MAX));
+        #[cfg(unix)]
+        assert!(!is_process_alive(1 << 31));
+        assert!(is_process_alive(std::process::id()));
+    }
 
     #[test]
     fn test_new_agent_id_adopts_injected_env() {

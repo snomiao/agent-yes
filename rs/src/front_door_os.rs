@@ -771,8 +771,13 @@ impl Probes for RealProbes {
 fn process_alive(pid: i64) -> bool {
     #[cfg(unix)]
     {
+        // 0, negative and out-of-range pids name a group or every process,
+        // not one process, so they would always look alive.
+        let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0) else {
+            return false;
+        };
         // SAFETY: signal 0 only asks whether the process exists.
-        if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+        if unsafe { libc::kill(pid, 0) } == 0 {
             return true;
         }
         std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
@@ -1338,6 +1343,15 @@ pub fn delegate_target(
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pid_that_names_no_single_process_is_not_alive() {
+        assert!(!process_alive(0));
+        assert!(!process_alive(-1));
+        assert!(!process_alive(i64::from(i32::MAX) + 1));
+        assert!(process_alive(i64::from(std::process::id())));
+    }
 
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()

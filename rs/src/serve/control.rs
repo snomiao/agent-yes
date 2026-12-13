@@ -177,11 +177,12 @@ fn spawn_detached(
     {
         use std::os::unix::process::CommandExt;
         // pid-report pipe: the grandchild writes its pid back to the daemon.
-        let mut fds = [0i32; 2];
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let (rd, wr) = (fds[0], fds[1]);
+        // Owned so every early return closes both ends; close-on-exec so a
+        // concurrent spawn on another runtime thread can't inherit `wr` and
+        // keep the read below from ever seeing EOF.
+        use std::os::fd::AsRawFd;
+        let (rd_fd, wr_fd) = cloexec_pipe()?;
+        let (rd, wr) = (rd_fd.as_raw_fd(), wr_fd.as_raw_fd());
         unsafe {
             cmd.pre_exec(move || {
                 // Intermediate: a new session + process group, so a later
@@ -216,9 +217,7 @@ fn spawn_detached(
             });
         }
         let mut child = cmd.spawn()?;
-        unsafe {
-            libc::close(wr);
-        }
+        drop(wr_fd);
         // The grandchild writes its pid before it execs, so this returns in
         // microseconds — or EOFs if the fork chain died, which surfaces as a
         // spawn error below.
@@ -240,9 +239,7 @@ fn spawn_detached(
                 break; // EOF (0) or a real error
             }
         }
-        unsafe {
-            libc::close(rd);
-        }
+        drop(rd_fd);
         // Reap the intermediate (it exited the moment it forked).
         let _ = child.wait();
         if got != pid_buf.len() {
@@ -257,6 +254,32 @@ fn spawn_detached(
     {
         return Ok(cmd.spawn()?.id());
     }
+}
+
+/// A pipe whose two ends are owned (closed on drop) and close-on-exec.
+#[cfg(unix)]
+fn cloexec_pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut fds = [0 as libc::c_int; 2];
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call above just created these two descriptors.
+    let ends = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        use std::os::fd::AsRawFd;
+        for fd in [&ends.0, &ends.1] {
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(ends)
 }
 
 /// Launch a detached agent that outlives this daemon: through
@@ -1097,6 +1120,17 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_pid_report_pipe_is_close_on_exec() {
+        use std::os::fd::AsRawFd;
+        let (rd, wr) = cloexec_pipe().unwrap();
+        for fd in [rd.as_raw_fd(), wr.as_raw_fd()] {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert!(flags != -1 && flags & libc::FD_CLOEXEC != 0);
+        }
+    }
 
     #[test]
     fn the_ay_command_is_its_own_agent_launcher() {
