@@ -183,6 +183,9 @@ fn spawn_detached(
         use std::os::fd::AsRawFd;
         let (rd_fd, wr_fd) = cloexec_pipe()?;
         let (rd, wr) = (rd_fd.as_raw_fd(), wr_fd.as_raw_fd());
+        // SAFETY: the hook runs in the forked child before exec and only makes
+        // async-signal-safe calls (setsid, fork, getpid, write, close, _exit);
+        // `rd`/`wr` stay open in the parent until spawn() has returned.
         unsafe {
             cmd.pre_exec(move || {
                 // Intermediate: a new session + process group, so a later
@@ -224,6 +227,8 @@ fn spawn_detached(
         let mut pid_buf = [0u8; std::mem::size_of::<libc::pid_t>()];
         let mut got = 0usize;
         while got < pid_buf.len() {
+            // SAFETY: `rd` is open (owned by `rd_fd`) and the pointer/length
+            // name the unfilled tail of `pid_buf`.
             let n = unsafe {
                 libc::read(
                     rd,
@@ -821,14 +826,23 @@ pub fn kill(body: &str) -> super::api::ApiResponse {
         let pgid = rec
             .wrapper_pid
             .filter(|p| *p > 1)
-            .map(|p| unsafe { libc::getpgid(p as i32) });
+            .and_then(|p| libc::pid_t::try_from(p).ok())
+            // SAFETY: getpgid only reads the process table.
+            .map(|p| unsafe { libc::getpgid(p) });
         if let Some(g) = pgid.filter(|g| *g > 1) {
+            // SAFETY: plain syscall; `g > 1` keeps it to that one group.
             if unsafe { libc::kill(-g, libc::SIGKILL) } == 0 {
                 killed.push(format!("group {g}"));
             }
         }
         let mut sig = |target: u32, label: String| {
-            if target > 1 && unsafe { libc::kill(target as i32, libc::SIGKILL) } == 0 {
+            // A u32 above i32::MAX would wrap to a negative pid_t, which names
+            // a group (or, as -1, every process this user owns).
+            let Some(target) = libc::pid_t::try_from(target).ok().filter(|t| *t > 1) else {
+                return;
+            };
+            // SAFETY: plain syscall to one positive pid.
+            if unsafe { libc::kill(target, libc::SIGKILL) } == 0 {
                 killed.push(label);
             }
         };

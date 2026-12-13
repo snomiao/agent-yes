@@ -315,6 +315,26 @@ jobs:
           cargo test --release --target ${{ matrix.target }} --bin ayrs serve::token
           cargo test --release --target ${{ matrix.target }} --bin ayrs serve::room_member
 
+      # Guards around unsafe signal, liveness, pipe and hostname calls: never
+      # signal pid 0/1 or a wrapped pid, report such pids dead, keep the
+      # pid-report pipe close-on-exec. Most are Unix-only, and the macOS
+      # targets here are cross-built, so they run on the native Linux leg.
+      # --exact with the count: a filter that matches nothing would pass.
+      - name: Test unsafe call guards (Unix)
+        if: github.event_name == 'pull_request' && matrix.target == 'x86_64-unknown-linux-gnu'
+        working-directory: rs
+        shell: bash
+        run: |
+          cargo test --release --target ${{ matrix.target }} --bin agent-yes -- --exact \
+            pty_spawner::tests::only_a_single_ordinary_pid_is_signalled \
+            pid_store::tests::a_pid_that_names_no_single_process_is_not_alive \
+            front_door_os::tests::a_pid_that_names_no_single_process_is_not_alive \
+            identity::tests::a_hostname_stops_at_its_first_nul \
+            2>&1 | tee /dev/stderr | grep -F 'test result: ok. 4 passed' >/dev/null
+          cargo test --release --target ${{ matrix.target }} --bin ayrs -- --exact \
+            serve::control::tests::the_pid_report_pipe_is_close_on_exec \
+            2>&1 | tee /dev/stderr | grep -F 'test result: ok. 1 passed' >/dev/null
+
       # The room claim, and the serve-token checks made while waiting for it
       # (share.rs claim_tests). Linux only: the tests park on a `sleep` child.
       - name: Test room claim and token checks (Linux)

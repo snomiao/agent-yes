@@ -821,7 +821,7 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         write_native_unit()?;
-        let uid = unsafe { libc::getuid() };
+        let uid = crate::serve::current_uid();
         run(
             "launchctl",
             &["bootstrap", &format!("gui/{uid}"), &path.to_string_lossy()],
@@ -899,7 +899,7 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
 fn uninstall_quiet() -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let uid = unsafe { libc::getuid() };
+        let uid = crate::serve::current_uid();
         let _ = Command::new("launchctl")
             .args(["bootout", &format!("gui/{uid}/{LABEL}")])
             .output();
@@ -1022,7 +1022,7 @@ pub fn restart() -> Result<()> {
     {
         let path = unit_path()?;
         ensure_installed(&path)?;
-        let uid = unsafe { libc::getuid() };
+        let uid = crate::serve::current_uid();
         let (prog, args) = restart_argv(uid);
         // A plist can exist without ever having been bootstrapped (hand-copied,
         // or a `bootout` that left the file); kickstart then fails with "Could
@@ -1098,7 +1098,7 @@ pub fn status() -> Result<()> {
     );
     #[cfg(target_os = "macos")]
     {
-        let uid = unsafe { libc::getuid() };
+        let uid = crate::serve::current_uid();
         match run("launchctl", &["print", &format!("gui/{uid}/{LABEL}")]) {
             Ok(s) => {
                 for line in s.lines() {

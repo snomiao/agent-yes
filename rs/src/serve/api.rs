@@ -1261,19 +1261,13 @@ async fn handle_send(body: &str) -> ApiResponse {
 fn hostname() -> String {
     #[cfg(unix)]
     {
-        let mut buf = [0u8; 256];
-        unsafe {
-            if libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) == 0 {
-                if let Some(end) = buf.iter().position(|&b| b == 0) {
-                    if let Ok(s) = std::str::from_utf8(&buf[..end]) {
-                        // Keep the FULL hostname (e.g. "tak.local") — the TS
-                        // daemon reports os.hostname() verbatim, and the console
-                        // dedupes agents by host label; a stripped domain would
-                        // make the same machine look like two hosts.
-                        return s.to_string();
-                    }
-                }
-            }
+        // Keep the FULL hostname (e.g. "tak.local") — the TS daemon reports
+        // os.hostname() verbatim, and the console dedupes agents by host
+        // label; a stripped domain would make the same machine look like two
+        // hosts.
+        let name = crate::identity::raw_hostname();
+        if !name.is_empty() {
+            return name;
         }
     }
     std::env::var("COMPUTERNAME")
@@ -1307,6 +1301,7 @@ fn host_info() -> Value {
     // Only getloadavg (unix) writes into it; stays all-zero elsewhere.
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut loadavg = [0f64; 3];
+    // SAFETY: getloadavg writes at most 3 doubles, the array's length.
     #[cfg(unix)]
     unsafe {
         libc::getloadavg(loadavg.as_mut_ptr(), 3);
