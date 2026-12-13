@@ -674,7 +674,7 @@ fn is_slash_command(body: &str) -> bool {
 }
 
 /// Render the `<ay-msg …>` envelope around `body` for a parent identified by
-/// (`cli`, `identity`, `reply_target`). Byte-for-byte the shape `buildEnvelope`
+/// (`cli`, `identity`, `reply_target`, `at`). Byte-for-byte the shape `buildEnvelope`
 /// in ts/subcommands.ts produces for a plain local send (no attribution
 /// suffix, no `via remote`), so a receiver sees ONE envelope grammar whichever
 /// runtime spawned it or sent to it. Pure, so the layout is unit-testable.
@@ -683,16 +683,20 @@ pub fn render_spawn_envelope(
     cli: &str,
     identity: &str,
     reply_target: &str,
+    at: &str,
     body: &str,
 ) -> String {
     let from = xml_attribute(&format!("{cli} {identity}"));
+    let at = xml_attribute(at);
     let reply = xml_attribute(&format!("ay send {reply_target} \"...\"")).replace("&quot;", "\"");
     let body = xml_text(body);
     assert!(
         nonce.len() == 8 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid envelope id"
     );
-    format!("<ay-msg-{nonce} from=\"{from}\" reply='{reply}'>\n{body}\n</ay-msg-{nonce}>")
+    format!(
+        "<ay-msg-{nonce} from=\"{from}\" t=\"{at}\" reply='{reply}'>\n{body}\n</ay-msg-{nonce}>"
+    )
 }
 
 pub(crate) fn xml_text(value: &str) -> String {
@@ -769,7 +773,8 @@ pub fn wrap_spawn_prompt(body: &str) -> String {
         .agent_id
         .clone()
         .unwrap_or_else(|| parent.pid.to_string());
-    render_spawn_envelope(&nonce, &parent.cli, &identity, &reply_target, body)
+    let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    render_spawn_envelope(&nonce, &parent.cli, &identity, &reply_target, &at, body)
 }
 
 fn log_retention_ms() -> i64 {
@@ -1395,14 +1400,28 @@ mod tests {
             "claude",
             "alice@box:~/repo/alpha:main#1111",
             "ab12cd34ef56",
+            "2026-01-02T03:04:05Z",
             "build the thing",
         );
         assert_eq!(
             out,
-            "<ay-msg-0a1b2c3d from=\"claude alice@box:~/repo/alpha:main#1111\" reply='ay send ab12cd34ef56 \"...\"'>\n\
+            "<ay-msg-0a1b2c3d from=\"claude alice@box:~/repo/alpha:main#1111\" t=\"2026-01-02T03:04:05Z\" reply='ay send ab12cd34ef56 \"...\"'>\n\
              build the thing\n\
              </ay-msg-0a1b2c3d>"
         );
+    }
+
+    #[test]
+    fn spawn_envelope_escapes_timestamp_attribute() {
+        let out = render_spawn_envelope(
+            "0a1b2c3d",
+            "claude",
+            "alice@box:~/repo/alpha:main#1111",
+            "ab12cd34ef56",
+            "a&\"b",
+            "hi",
+        );
+        assert!(out.contains(" t=\"a&amp;&quot;b\" "));
     }
 
     #[test]
