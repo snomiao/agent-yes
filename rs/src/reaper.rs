@@ -36,6 +36,7 @@ fn is_alive(pid: i32) -> bool {
     }
     // kill(pid, 0) probes existence: 0 == alive & signalable; EPERM == alive but
     // owned by another user; ESRCH == gone.
+    // SAFETY: signal 0 delivers nothing; `pid > 1` names one process.
     let rc = unsafe { libc::kill(pid, 0) };
     rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
@@ -95,6 +96,7 @@ pub fn sweep() {
         // signal every process the user owns.
         #[cfg(unix)]
         if entry.pgid > 1 {
+            // SAFETY: plain syscall; the guard above keeps the target a group.
             unsafe {
                 libc::kill(-entry.pgid, libc::SIGKILL);
             }
