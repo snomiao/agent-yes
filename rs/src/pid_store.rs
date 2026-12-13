@@ -1365,6 +1365,7 @@ mod tests {
         };
         let times = [tv, tv];
         let c = CString::new(lock_dir.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` is NUL-terminated and `times` holds 2 initialized timevals.
         unsafe {
             libc::utimes(c.as_ptr(), times.as_ptr());
         }

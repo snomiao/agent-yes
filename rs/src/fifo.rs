@@ -124,6 +124,7 @@ pub fn create_fifo(path: &Path) -> std::io::Result<()> {
     let cpath = CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     // mode 0600 — same as $HOME/.ssh defaults; only the owner can write.
+    // SAFETY: `cpath` is a valid NUL-terminated path string created above.
     let rc = unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) };
     if rc != 0 {
         return Err(std::io::Error::last_os_error());
