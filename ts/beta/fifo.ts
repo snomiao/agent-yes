@@ -1,9 +1,8 @@
 import { execaSync } from "execa";
-import { fromReadable } from "from-node-stream";
-import { closeSync, constants, createReadStream, mkdirSync, openSync } from "fs";
+import { closeSync, constants, mkdirSync, openSync, readSync } from "fs";
 import { unlink } from "fs/promises";
 import { dirname } from "path";
-import sflow from "sflow";
+import { StringDecoder } from "string_decoder";
 import { logger } from "../logger.ts";
 import { createServer } from "net";
 
@@ -124,6 +123,61 @@ async function createWindowsNamedPipe(
 }
 
 /**
+ * Read a non-blocking FIFO descriptor as a stream of strings, by polling.
+ *
+ * `fs.createReadStream` on an O_NONBLOCK descriptor is not usable here: an empty
+ * FIFO answers read() with EAGAIN, which bun (Linux) and node both surface as a
+ * stream error that closes the stream on the spot. The stream then ends at once
+ * and, merged into the keyboard stream, takes keystrokes down with it (`ay`
+ * on Linux stopped forwarding typed and piped input). EAGAIN here only means
+ * "nothing yet", so it is retried on the next tick.
+ *
+ * The descriptor is closed by `stop()`; the stream ends then.
+ */
+export function pollFifoStream(
+  fd: number,
+  pollMs = 25,
+): { stream: ReadableStream<string>; stop: () => void } {
+  let stop = () => {};
+  const stream = new ReadableStream<string>({
+    start(controller) {
+      const decoder = new StringDecoder("utf8");
+      const buffer = Buffer.alloc(65536);
+      let stopped = false;
+      const timer = setInterval(() => {
+        try {
+          for (;;) {
+            const n = readSync(fd, buffer, 0, buffer.length, null);
+            if (n === 0) return; // no writer at the moment: nothing yet
+            const text = decoder.write(buffer.subarray(0, n));
+            if (text) controller.enqueue(text);
+            if (n < buffer.length) return;
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "EAGAIN") return; // empty
+          stop(); // closed under us, or a real error: end the stream
+        }
+      }, pollMs);
+      timer.unref?.();
+      stop = () => {
+        if (stopped) return;
+        stopped = true;
+        clearInterval(timer);
+        try {
+          controller.close();
+        } catch {
+          /* already closed */
+        }
+      };
+    },
+    cancel() {
+      stop();
+    },
+  });
+  return { stream, stop: () => stop() };
+}
+
+/**
  * Creates a Linux FIFO for IPC (original implementation)
  */
 async function createLinuxFifo(
@@ -131,7 +185,7 @@ async function createLinuxFifo(
   customPath?: string,
 ): Promise<(AsyncDisposable & { stream: ReadableStream<string> }) | null> {
   let fifoPath: string | null = null;
-  let fifoStream: ReturnType<typeof createReadStream> | null = null;
+  let stopReading: (() => void) | null = null;
 
   logger.debug(`[${cli}-yes] Creating Linux FIFO with customPath: ${customPath}`);
 
@@ -182,7 +236,13 @@ async function createLinuxFifo(
     // so that external writers closing does not deliver EOF to the reader.
     try {
       const readFd = openSync(fifoPath, constants.O_RDONLY | constants.O_NONBLOCK);
-      fifoStream = createReadStream("", { fd: readFd, autoClose: true });
+      const polled = pollFifoStream(readFd);
+      stopReading = () => {
+        polled.stop();
+        try {
+          closeSync(readFd);
+        } catch {}
+      };
 
       // Keep write-end open in this process. O_NONBLOCK succeeds immediately because
       // the read-end is already open above.
@@ -195,9 +255,9 @@ async function createLinuxFifo(
         try {
           closeSync(dummyWriteFd);
         } catch {}
-        if (fifoStream) {
+        if (stopReading) {
           try {
-            fifoStream.close();
+            stopReading();
             logger.debug(`[${cli}-yes] Closed FIFO stream`);
           } catch (error) {
             logger.debug(`[${cli}-yes] Error closing FIFO stream:`, { error });
@@ -222,7 +282,7 @@ async function createLinuxFifo(
       });
 
       return {
-        stream: sflow(fromReadable(fifoStream)).map((buffer) => buffer.toString()),
+        stream: polled.stream,
         [Symbol.asyncDispose]: cleanupFifo,
       };
     } catch (error) {

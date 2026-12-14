@@ -1,11 +1,25 @@
 import { StringDecoder } from "node:string_decoder";
+import { truncateToFit, truncationKeep } from "./pipeText.ts";
 
 /** Bounded, sequential delivery. Never split a JSONL record between messages. */
 export async function sendStdinLines(
   source: AsyncIterable<Uint8Array | string>,
   send: (body: string) => Promise<number>,
   fits: (body: string) => boolean,
-  { debounceMs = 300, maxWaitMs = 2000 } = {},
+  {
+    debounceMs = 300,
+    maxWaitMs = 2000,
+    oversize = "throw",
+  }: {
+    debounceMs?: number;
+    maxWaitMs?: number;
+    /**
+     * A line that cannot fit one message: "throw" (default) fails the stream;
+     * "truncate" cuts it to fit and ends it with `...[+N chars truncated]`, so a
+     * never-ending feed survives one long record.
+     */
+    oversize?: "throw" | "truncate";
+  } = {},
 ): Promise<number> {
   const iterator = source[Symbol.asyncIterator]();
   const decoder = new StringDecoder("utf8");
@@ -13,15 +27,21 @@ export async function sendStdinLines(
     batch = "";
   let first = 0,
     last = 0;
+  // Characters already discarded from the line being read (truncate mode only).
+  let dropped = 0;
   let pending: ReturnType<typeof iterator.next> | undefined;
   const flush = async () => {
     const body = batch;
     batch = "";
     return body.trim() ? send(body) : 0;
   };
+  const tooLong = () =>
+    new Error("ay send: stdin line exceeds the message limit; send a file path instead");
   const line = async (value: string) => {
-    if (!fits(value))
-      throw new Error("ay send: stdin line exceeds the message limit; send a file path instead");
+    if (oversize === "truncate") {
+      value = truncateToFit(value, fits, dropped);
+      dropped = 0;
+    } else if (!fits(value)) throw tooLong();
     if (batch && !fits(batch + value)) {
       const code = await flush();
       if (code) return code;
@@ -68,8 +88,13 @@ export async function sendStdinLines(
           if (code) return code;
         }
       }
-      if (!fits(partial))
-        throw new Error("ay send: stdin line exceeds the message limit; send a file path instead");
+      if (!fits(partial)) {
+        if (oversize !== "truncate") throw tooLong();
+        // Keep only a prefix that can still be sent; count the rest for the marker.
+        const keep = Math.max(0, truncationKeep(partial, "", fits, dropped));
+        dropped += partial.length - keep;
+        partial = partial.slice(0, keep);
+      }
       if (result.done) {
         if (partial) {
           const code = await line(partial);

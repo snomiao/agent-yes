@@ -699,6 +699,42 @@ pub fn render_spawn_envelope(
     )
 }
 
+/// An attribute value for the given quote character, the way TS `xmlAttribute`
+/// (ts/envelopeXml.ts) writes it: only the quote that delimits the attribute is
+/// escaped, so `from="…"` keeps a `'` and `remark='…'` keeps a `"` as written.
+fn xml_attribute_quoted(value: &str, quote: char) -> String {
+    xml_text(value)
+        .replace(quote, if quote == '"' { "&quot;" } else { "&apos;" })
+        .replace('\r', "&#13;")
+        .replace('\n', "&#10;")
+        .replace('\t', "&#9;")
+}
+
+/// The `<ay-msg …>` envelope around text that was piped into `ay`: sender
+/// `shell <identity>`, no reply route (`reply=''`: there is nobody to answer),
+/// and a `remark` saying where the text came from. Byte-identical to what TS
+/// `buildEnvelope` produces for that sender (golden cases in
+/// tests/fixtures/pipe-input/envelope.json): a body without a line break is
+/// written inline, any other body sits on its own lines. The nonce is the
+/// caller's, minted after the body is final so the body cannot contain it.
+pub fn render_stdin_envelope(nonce: &str, identity: &str, remark: &str, body: &str) -> String {
+    assert!(
+        nonce.len() == 8 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid envelope id"
+    );
+    let from = xml_attribute_quoted(&format!("shell {identity}"), '"');
+    let remark = xml_attribute_quoted(remark, '\'');
+    let nl = if body.contains(['\r', '\n']) {
+        "\n"
+    } else {
+        ""
+    };
+    let body = xml_text(body);
+    format!(
+        "<ay-msg-{nonce} from=\"{from}\" reply='' remark='{remark}'>{nl}{body}{nl}</ay-msg-{nonce}>"
+    )
+}
+
 pub(crate) fn xml_text(value: &str) -> String {
     value
         .chars()
