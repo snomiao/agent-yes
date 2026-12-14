@@ -1,6 +1,7 @@
 mod agent_permissions;
 mod build_info;
 mod cli;
+mod codex_restart;
 mod codex_sessions;
 mod config;
 mod config_loader;
@@ -498,6 +499,14 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     let mut stable_agent_id: Option<String> = None;
     let mut in_place_restart = false;
     let mut iter_initial_input = initial_input.clone();
+    let mut keyboard = None;
+    let mut resuming: Option<codex_restart::Restart> = None;
+    let codex_scope = if cli::is_codex_family(&args.cli) {
+        codex_restart::home(&cli_config, cwd)
+            .and_then(|home| Some((home.clone(), home.canonicalize().ok()?)))
+    } else {
+        None
+    };
     const MAX_FAST_FAILURES: u32 = 3;
     const FAST_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -505,7 +514,23 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         let iter_start = std::time::Instant::now();
 
         // Spawn the agent process
-        let mut ctx = spawn_agent(&args.cli, &cmd_args, &cli_config, cwd, args.verbose).await?;
+        let mut ctx = match spawn_agent(
+            &args.cli,
+            &cmd_args,
+            &cli_config,
+            cwd,
+            args.verbose,
+            codex_scope.as_ref().filter(|_| resuming.is_some()),
+        )
+        .await
+        {
+            Ok(ctx) => ctx,
+            Err(_) if resuming.is_some() => {
+                resuming.as_mut().unwrap().failed();
+                return Ok(1);
+            }
+            Err(e) => return Err(e),
+        };
 
         // Record (wrapper pid, agent pgid) so a later sweep reaps this agent's
         // process group if WE die before running reap_group (e.g. SIGKILL).
@@ -528,7 +553,14 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             render_plain,
             iter_initial_input.clone(),
         );
-        if let Some(p) = args.prompt.as_deref() {
+        let launch_prompt = if resuming.is_none() {
+            args.prompt.as_deref()
+        } else {
+            None
+        };
+        agent_ctx.codex_scope = codex_scope.clone();
+        agent_ctx.resumed = resuming.take();
+        if let Some(p) = launch_prompt {
             agent_ctx.set_launch_prompt(p);
         }
 
@@ -562,14 +594,14 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         pid_store.register_with_agent_id(
             pid,
             &args.cli,
-            args.prompt.as_deref(),
+            launch_prompt,
             cwd,
             log_file.as_deref(),
             fifo_str.as_deref(),
             Some(permissions),
             stable_agent_id.clone(),
         );
-        webhook::notify("RUNNING", args.prompt.as_deref().unwrap_or(""), cwd);
+        webhook::notify("RUNNING", launch_prompt.unwrap_or(""), cwd);
 
         // Sample where the agent's shells actually work (workdir_sampler.rs);
         // stops when this iteration's loop ends.
@@ -601,6 +633,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
                 args.timeout_ms,
                 args.idle_action.as_deref(),
                 fifo_path.clone(),
+                &mut keyboard,
             )
             .await;
 
@@ -633,24 +666,12 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         // Update PID store and send EXIT webhook
         // Consumed here (not after the status update) so the exit it asked for
         // is recorded as a restart rather than a completion or crash.
-        let restart_req = if run_result.is_ok() && agent_ctx.submitted_restart {
-            // Use this process's captured identity, never the per-cwd cache:
-            // another running session may have overwritten that cache.
-            if let Some(id) = agent_ctx.codex_session_id.clone() {
-                Some(restart_request::RestartRequest {
-                    args: Some(restart_request::submitted_resume_args(&resume_base, id)),
-                    ..Default::default()
-                })
-            } else {
-                eprintln!("{}", restart_request::RESUME_UNAVAILABLE);
-                None
-            }
-        } else if run_result.is_ok() {
+        let restart_req = if run_result.is_ok() {
             restart_request::take_pending(pid)
         } else {
             None
         };
-        let exit_reason = if restart_req.is_some() {
+        let exit_reason = if restart_req.is_some() || agent_ctx.codex_restart.is_some() {
             "restarted"
         } else if agent_ctx.is_user_abort {
             "user_abort"
@@ -673,6 +694,33 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             &format!("{} exitCode={}", exit_reason, exit_code),
             cwd,
         );
+        if let Some(mut request) = agent_ctx.codex_restart.take() {
+            if run_result.is_ok() && exit_code == 0 && !agent_ctx.is_user_abort {
+                if let Ok(id) = request.prepare() {
+                    cmd_args = codex_restart::resume_args(&resume_base, &id);
+                    iter_initial_input = None;
+                    fast_failures = 0;
+                    eprintln!("ay: resuming Codex thread {id}");
+                    resuming = Some(request);
+                    continue;
+                }
+            }
+            request.failed();
+            return Ok(1);
+        }
+        // A failed explicit resume must never fall through to the fresh or
+        // robust startup paths, even if the child exited successfully.
+        if let Some(mut r) = agent_ctx.resumed.take() {
+            if !agent_ctx.is_user_abort
+                && (!agent_ctx.resume_ready
+                    || exit_code != 0
+                    || run_result.is_err()
+                    || agent_ctx.should_restart_without_continue)
+            {
+                r.failed();
+                return Ok(exit_code.max(1));
+            }
+        }
         run_result?;
 
         // `ay restart --foreground` asked for this exit: respawn the CLI in this
@@ -692,11 +740,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             cmd_args = restart_request::respawn_args(
                 &req,
                 &initial_cmd_args,
-                if agent_ctx.submitted_restart {
-                    &[]
-                } else {
-                    &resume_base
-                },
+                &resume_base,
                 &cli_config.restore_args,
                 default_resume,
             );
@@ -713,11 +757,6 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
                 args.cli, cmd_args
             );
             continue;
-        }
-
-        if agent_ctx.submitted_restart {
-            // Missing identity must not fall through to crash replay.
-            return Ok(exit_code);
         }
 
         // Handle restart-without-continue (e.g., "No conversation found to continue")

@@ -112,6 +112,9 @@ Learn more: https://www.anthropic.com/claude-code
 
 ### Codex
 
+Type `/restart` at an empty Codex prompt under `ay` to resume the same
+thread without replaying the startup task. See [restart records and recovery](docs/codex-session-restore.md#restart-the-active-thread).
+
 ```bash
 # Install Codex CLI (if available)
 # Check Microsoft's documentation for installation instructions
@@ -899,11 +902,3 @@ a live agent already working there, and keeps the primary checkout clean via
 Git's local exclude file. Removal requires a clean, idle worktree whose commits
 are merged into the invoking checkout. Dependencies are installed manually; see
 [managed worktrees](docs/worktrees.md) for watcher exclusions and safety checks.
-
-### Restart the current Codex conversation
-
-Submit `/restart` in a Codex session wrapped by ay to reopen its captured
-conversation in the same terminal. The initial prompt is not submitted again.
-If Codex has not announced a session ID, ay reports that conversation resume is
-unavailable and exits without replaying the initial prompt. This uses the current
-process's announcement rather than a directory-wide cached conversation.

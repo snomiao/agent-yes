@@ -1,9 +1,5 @@
-import {
-  SubmittedRestart,
-  announcedCodexSession,
-  RESUME_UNAVAILABLE,
-  submittedResumeArgs,
-} from "./submittedRestart.ts";
+import { homedir as codexUserHome } from "node:os";
+import { CodexRestart, RestartKeys } from "./resume/codexRestart.ts";
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
 import { randomBytes } from "node:crypto";
 import { QueuedImmediate } from "./queuedImmediate.ts";
@@ -17,6 +13,7 @@ import sflow from "sflow";
 import { XtermProxy } from "./xterm-proxy.ts";
 import { agentYesHome } from "./agentYesHome.ts";
 import {
+  extractSessionId,
   getSessionForCwd,
   isCodexFamily,
   storeSessionForCwd,
@@ -323,6 +320,9 @@ export default async function agentYes({
     cliArgs = [...cliArgs, ...cliConf.yesArgs];
   }
 
+  // Capture launch flags before adding a task, --continue or any injected text.
+  const restartBase = [...cliArgs];
+
   // The AGENT_YES_PID we INHERITED is the wrapper pid of the agent that spawned
   // us — see the ptyEnv block below, which reads the same value before re-stamping
   // it with our own pid. Resolved here (before any prompt decoration) because the
@@ -470,11 +470,6 @@ export default async function agentYes({
     }
   }
 
-  const submittedRestartInput = new SubmittedRestart();
-  let submittedRestart = false;
-  let currentCodexSession: string | undefined;
-  const restartBaseArgs = [...cliArgs];
-
   // If possible pass prompt via cli args, its usually faster than stdin
   if (prompt && cliConf.promptArg) {
     if (cliConf.promptArg === "first-arg") {
@@ -560,6 +555,17 @@ export default async function agentYes({
     env: ptyEnv,
   };
 
+  const restartKeys = new RestartKeys();
+  const localRestart =
+    isCodexFamily(cli) && process.stdin.isTTY
+      ? new CodexRestart(
+          path.resolve(
+            workingDir,
+            ptyEnv.CODEX_HOME || path.join(ptyEnv.HOME || codexUserHome(), ".codex"),
+          ),
+          agentYesHome(),
+        )
+      : undefined;
   let shell = spawnAgent({
     cli,
     cliConf,
@@ -584,7 +590,6 @@ export default async function agentYes({
   // node-pty emits 'data' events eagerly — if no listener is attached, events are lost.
   let modeFilter = new ConptyModeFilter();
   let modeFilterPid = shell.pid;
-  let sessionAnnouncement = "";
   function onData(data: string, final = false) {
     if (modeFilterPid !== shell.pid) {
       modeFilter = new ConptyModeFilter();
@@ -594,11 +599,7 @@ export default async function agentYes({
       data = modeFilter.feed(data) + (final ? modeFilter.finish() : "");
     if (!data) return;
     const currentPid = shell.pid;
-    if (isCodexFamily(cli)) {
-      sessionAnnouncement = (sessionAnnouncement + data).slice(-8192);
-      currentCodexSession =
-        announcedCodexSession(sessionAnnouncement, submittedRestart) ?? currentCodexSession;
-    }
+    localRestart?.observe(data, cliConf.ready);
     xtermProxy.write(data);
     globalAgentRegistry.appendStdout(currentPid, data);
     const title = titleScanner.feed(data);
@@ -727,18 +728,34 @@ export default async function agentYes({
     const intentionalExit = exitCode === 130 || exitCode === 143 || userSentCtrlC;
     const agentCrashed = exitCode !== 0 && !intentionalExit;
 
-    if (submittedRestart && !currentCodexSession) {
-      logger.error(RESUME_UNAVAILABLE);
-      await pidStore.updateStatus(exitedPid, "exited", {
-        exitReason: "resume-unavailable",
-        exitCode,
-      });
-      return pendingExitCode.resolve(exitCode);
-    }
-
     // Handle restart without continue args (e.g., "No conversation found to continue")
     // logger.debug(``, { shouldRestartWithoutContinue, robust })
-    if (ctx.shouldRestartWithoutContinue) {
+    let exactResume: string[] | undefined;
+    if (localRestart?.pending) {
+      try {
+        if (exitCode === 0) exactResume = localRestart.prepare(restartBase);
+      } catch {
+        /* handled below */
+      }
+      if (!exactResume) {
+        localRestart.failed();
+        await pidStore
+          .updateStatus(exitedPid, "exited", { exitReason: "normal", exitCode: 1 })
+          .catch(() => {});
+        return pendingExitCode.resolve(1);
+      }
+    } else if (
+      localRestart?.resuming &&
+      !intentionalExit &&
+      (!localRestart.ready || exitCode !== 0 || ctx.shouldRestartWithoutContinue)
+    ) {
+      localRestart.failed();
+      await pidStore
+        .updateStatus(exitedPid, "exited", { exitReason: "crash", exitCode: exitCode || 1 })
+        .catch(() => {});
+      return pendingExitCode.resolve(exitCode || 1);
+    }
+    if (exactResume || ctx.shouldRestartWithoutContinue) {
       // Update status (non-blocking)
       try {
         await pidStore.updateStatus(exitedPid, "exited", {
@@ -751,40 +768,55 @@ export default async function agentYes({
       ctx.shouldRestartWithoutContinue = false; // reset flag
       ctx.isFatal = false; // reset fatal flag to allow restart
 
-      // Enforce restart limit with exponential backoff
-      if (ctx.restartCount >= 10) {
-        logger.error(`${cli} reached max restarts (10), giving up.`);
-        return pendingExitCode.resolve(exitCode);
+      // Only automatic recovery attempts need crash-loop backoff.
+      if (!exactResume) {
+        if (ctx.restartCount >= 10) {
+          logger.error(`${cli} reached max restarts (10), giving up.`);
+          return pendingExitCode.resolve(exitCode);
+        }
+        const backoffMs = 1000 * Math.pow(2, ctx.restartCount);
+        logger.info(`Restart ${ctx.restartCount + 1}/10, waiting ${backoffMs}ms before restart...`);
+        await sleep(backoffMs);
+        ctx.restartCount++;
       }
-      const backoffMs = 1000 * Math.pow(2, ctx.restartCount);
-      logger.info(`Restart ${ctx.restartCount + 1}/10, waiting ${backoffMs}ms before restart...`);
-      await sleep(backoffMs);
-      ctx.restartCount++;
 
       // Restart without continue args - use original cliArgs without restoreArgs
       const cliCommand = cliConf?.binary || cli;
       let [bin, ...args] = [
         ...parseCommandString(cliCommand),
-        ...cliArgs.filter((arg) => !["--continue", "--resume"].includes(arg)),
+        ...(exactResume ?? cliArgs.filter((arg) => !["--continue", "--resume"].includes(arg))),
       ];
-      logger.info(`Restarting ${cli} ${JSON.stringify([bin, ...args])}`);
+      logger.info(`Restarting ${cli}`);
 
       const restartPtyOptions = {
-        name: ptyEnv.TERM,
+        name: ptyOptions.name,
         ...getTerminalDimensions(),
         cwd: cwd ?? process.cwd(),
         env: ptyEnv,
       };
       // Resolve via PATH so a cwd entry named like the CLI can't shadow it (#138).
-      shell = pty.spawn(resolveProgram(bin!, ptyEnv.PATH), args, restartPtyOptions);
+      try {
+        if (exactResume)
+          restartPtyOptions.env = { ...ptyEnv, CODEX_HOME: localRestart!.checkScope() };
+        shell = pty.spawn(resolveProgram(bin!, ptyEnv.PATH), args, restartPtyOptions);
+      } catch (error) {
+        if (!exactResume) throw error;
+        localRestart!.failed();
+        return pendingExitCode.resolve(1);
+      }
       shellWrite = (data: string) => shell.write(data);
+      ctx.shell = shell;
+      shell.onData(onData);
+      shell.onExit(onExit);
       // Register process in pidStore (non-blocking)
       try {
         await pidStore.registerProcess({
           pid: shell.pid,
           cli,
-          args,
-          prompt: originalPrompt,
+          args: exactResume ? [] : args,
+          wrapperPid: process.pid,
+          parentPid,
+          prompt: exactResume ? undefined : originalPrompt,
           cwd: workingDir,
         });
       } catch (error) {
@@ -794,8 +826,6 @@ export default async function agentYes({
       // fresh pgid; without this the reaper would track the old (now-dead) group
       // and the live one would leak if we're SIGKILLed. Mirrors the Rust loop.
       reaper.register(process.pid, shell.pid).catch(() => {});
-      // Update context with new shell
-      ctx.shell = shell;
       // Register new agent in registry (non-blocking)
       try {
         globalAgentRegistry.register(shell.pid, {
@@ -803,15 +833,13 @@ export default async function agentYes({
           context: ctx,
           cwd: workingDir,
           cli,
-          prompt: originalPrompt,
+          prompt: exactResume ? undefined : originalPrompt,
           startTime: Date.now(),
           stdoutBuffer: [],
         });
       } catch (error) {
         logger.warn(`[agentRegistry] Failed to register restarted agent ${shell.pid}:`, error);
       }
-      shell.onData(onData);
-      shell.onExit(onExit);
       // Re-mark stdin ready for manual mode after restart
       if ((cliConf.ready && cliConf.ready.length === 0) || !ctx.autoYesEnabled) {
         ctx.stdinReady.ready();
@@ -821,12 +849,11 @@ export default async function agentYes({
     }
 
     if (
-      submittedRestart ||
-      (agentCrashed &&
-        conf?.restoreArgs &&
-        shouldHandleRobustExit(robust, ctx.isFatal, exitedPid, exiting?.shell.pid))
+      agentCrashed &&
+      conf?.restoreArgs &&
+      shouldHandleRobustExit(robust, ctx.isFatal, exitedPid, exiting?.shell.pid)
     ) {
-      if (!conf.restoreArgs && !submittedRestart) {
+      if (!conf.restoreArgs) {
         logger.warn(
           `robust is only supported for ${Object.entries(CLIS_CONFIG)
             .filter(([_, v]) => v.restoreArgs)
@@ -859,11 +886,9 @@ export default async function agentYes({
         );
         return pendingExitCode.resolve(exitCode);
       }
-      const backoffMs = submittedRestart ? 0 : 1000 * Math.pow(2, ctx.restartCount);
+      const backoffMs = 1000 * Math.pow(2, ctx.restartCount);
       logger.info(
-        submittedRestart
-          ? "ay /restart: reopening the captured Codex conversation without replaying the original prompt."
-          : `${cli} crashed (exit code: ${exitCode}), restart ${ctx.restartCount + 1}/10 in ${backoffMs}ms...`,
+        `${cli} crashed (exit code: ${exitCode}), restart ${ctx.restartCount + 1}/10 in ${backoffMs}ms...`,
       );
       await sleep(backoffMs);
       ctx.restartCount++;
@@ -879,18 +904,12 @@ export default async function agentYes({
       }
 
       // For codex, try to use stored session ID for this directory
-      let restoreArgs = conf.restoreArgs ?? [];
-      const requestedRestart = submittedRestart;
-      submittedRestart = false;
+      let restoreArgs = conf.restoreArgs;
       if (isCodexFamily(cli)) {
-        const storedSessionId = requestedRestart
-          ? currentCodexSession
-          : await getSessionForCwd(workingDir);
+        const storedSessionId = await getSessionForCwd(workingDir);
         if (storedSessionId) {
           // Use specific session ID instead of --last
-          restoreArgs = requestedRestart
-            ? submittedResumeArgs(restartBaseArgs, storedSessionId)
-            : ["resume", storedSessionId];
+          restoreArgs = ["resume", storedSessionId];
           logger.debug(`restore|using stored session ID: ${storedSessionId}`);
         } else {
           logger.debug(`restore|no stored session, using default restore args`);
@@ -898,23 +917,14 @@ export default async function agentYes({
       }
 
       const restorePtyOptions = {
-        name: ptyEnv.TERM,
+        name: ptyOptions.name,
         ...getTerminalDimensions(),
         cwd: cwd ?? process.cwd(),
         env: ptyEnv,
       };
       // Resolve via PATH so a cwd entry named like the CLI can't shadow it (#138).
-      const [restoreBin, ...restorePrefix] = parseCommandString(cliConf.binary || cli);
-      shell = pty.spawn(
-        resolveProgram(restoreBin!, ptyEnv.PATH),
-        [...restorePrefix, ...restoreArgs],
-        restorePtyOptions,
-      );
+      shell = pty.spawn(resolveProgram(cli, ptyEnv.PATH), restoreArgs, restorePtyOptions);
       shellWrite = (data: string) => shell.write(data);
-      // Resume can print immediately; attach before asynchronous registry writes.
-      ctx.shell = shell;
-      shell.onData(onData);
-      shell.onExit(onExit);
       // Register process in pidStore (non-blocking)
       try {
         await pidStore.registerProcess({
@@ -946,6 +956,8 @@ export default async function agentYes({
       } catch (error) {
         logger.warn(`[agentRegistry] Failed to register restored agent ${shell.pid}:`, error);
       }
+      shell.onData(onData);
+      shell.onExit(onExit);
       // Re-mark stdin ready for manual mode after restart
       if ((cliConf.ready && cliConf.ready.length === 0) || !ctx.autoYesEnabled) {
         ctx.stdinReady.ready();
@@ -1157,8 +1169,8 @@ export default async function agentYes({
         }
 
         // session ID capture for codex
-        if (isCodexFamily(cli)) {
-          const sessionId = announcedCodexSession(line);
+        if (isCodexFamily(cli) && !localRestart?.pending && !localRestart?.resuming) {
+          const sessionId = extractSessionId(line);
           if (sessionId) {
             logger.debug(`heartbeat|session|captured session ID: ${sessionId}`);
             await storeSessionForCwd(workingDir, sessionId);
@@ -1178,7 +1190,7 @@ export default async function agentYes({
 
   // Clear heartbeat on exit
   const cleanupHeartbeat = () => clearInterval(heartbeatInterval);
-  pendingExitCode.promise.finally(cleanupHeartbeat);
+  void pendingExitCode.promise.then(cleanupHeartbeat);
 
   // Report to whoever spawned us when this agent settles idle (done), parks on a
   // question (stuck), or exits. `<ay-init-msg>` asks the AGENT to do this; this
@@ -1237,6 +1249,15 @@ export default async function agentYes({
         // Handle data events
         const dataHandler = (chunk: Buffer) => {
           try {
+            if (localRestart) {
+              const keys = restartKeys.feed(chunk.toString("latin1"));
+              if (keys === null) {
+                if (localRestart.start()) shell.write("/quit\r");
+                return;
+              }
+              if (!keys) return;
+              chunk = Buffer.from(keys, "latin1");
+            }
             controller.enqueue(chunk);
           } catch {
             // Ignore enqueue errors (stream may be closed)
@@ -1389,7 +1410,7 @@ export default async function agentYes({
 
     .onStart(async function promptOnStart() {
       // send prompt when start
-      logger.debug("Sending prompt message: " + JSON.stringify(prompt));
+      if (prompt) logger.debug("Sending initial prompt");
       if (prompt) await sendMessage(ctx.messageContext, prompt);
     })
 
@@ -1401,13 +1422,7 @@ export default async function agentYes({
           // picker) must receive keys, not hold them until force-ready.
           if (!ctx.menuOnScreen.isReady)
             await Promise.race([ctx.stdinReady.wait(), ctx.menuOnScreen.wait()]);
-          if (isCodexFamily(cli) && submittedRestartInput.feed(data)) {
-            submittedRestart = true;
-            sessionAnnouncement = "";
-            shell.write("\x15/exit\r");
-          } else {
-            shell.write(data);
-          }
+          shell.write(data);
           // Forwarded user input counts as activity too (mirrors the Rust
           // runtime's ping on stdin forward) — the auto-retry idle gate below
           // must not fire while the user is actively typing.
@@ -1563,8 +1578,8 @@ export default async function agentYes({
             }
 
             // session ID capture for codex
-            if (isCodexFamily(cli)) {
-              const sessionId = announcedCodexSession(line);
+            if (isCodexFamily(cli) && !localRestart?.pending && !localRestart?.resuming) {
+              const sessionId = extractSessionId(line);
               if (sessionId) {
                 logger.debug(`session|captured session ID: ${sessionId}`);
                 await storeSessionForCwd(workingDir, sessionId);

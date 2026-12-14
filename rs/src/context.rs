@@ -349,11 +349,12 @@ pub struct AgentContext {
     // Stdin line accumulator for /auto command detection
     stdin_line_buffer: String,
 
-    // Process-local identity; a directory-wide cache may belong to a peer.
-    pub codex_session_id: Option<String>,
-    pub submitted_restart: bool,
-    restart_input: crate::restart_request::SubmittedRestart,
-    restart_output: String,
+    // Stop scanning for codex session ID after first one is found
+    codex_session_found: bool,
+    pub codex_restart: Option<crate::codex_restart::Restart>,
+    pub codex_scope: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    pub resumed: Option<crate::codex_restart::Restart>,
+    pub resume_ready: bool,
 
     // True once the session ever switched to the alternate screen buffer.
     // dump_scrollback() reconstructs only the normal buffer, so when this is
@@ -478,10 +479,11 @@ impl AgentContext {
             log_writer: LogWriter::new(pid, &cwd),
             cwd,
             stdin_line_buffer: String::new(),
-            codex_session_id: None,
-            submitted_restart: false,
-            restart_input: Default::default(),
-            restart_output: String::new(),
+            codex_session_found: false,
+            codex_restart: None,
+            codex_scope: None,
+            resumed: None,
+            resume_ready: false,
             render_plain,
             non_tty_renderer: crate::non_tty_renderer::NonTtyRenderer::new(),
             last_action_screen_hash: None,
@@ -549,7 +551,8 @@ impl AgentContext {
         timeout_ms: Option<u64>,
         idle_action: Option<&str>,
     ) -> Result<i32> {
-        self.run_with_fifo(pty, timeout_ms, idle_action, None).await
+        self.run_with_fifo(pty, timeout_ms, idle_action, None, &mut None)
+            .await
     }
 
     /// Run with an optional FIFO whose bytes are forwarded into the same
@@ -560,6 +563,7 @@ impl AgentContext {
         timeout_ms: Option<u64>,
         idle_action: Option<&str>,
         fifo_path: Option<std::path::PathBuf>,
+        keyboard: &mut Option<mpsc::Receiver<Vec<u8>>>,
     ) -> Result<i32> {
         // Start the vterm where the real cursor is, so the child's first
         // cursor query gets a true answer (see VTermProxy::seed_cursor). Asked
@@ -654,63 +658,70 @@ impl AgentContext {
             }
         });
 
-        // Channel for stdin data — both the user's stdin AND the FIFO reader
-        // converge here, so /auto detection, Ctrl+C handling, and PTY forwarding
-        // work the same regardless of input origin.
-        let (stdin_tx, mut stdin_rx) = mpsc::channel::<Vec<u8>>(100);
-        // Keys typed while the cursor query above waited go first, as typed.
-        // The channel is empty and holds 100: only some 50 Ctrl+C/Ctrl+Y
-        // presses during the wait could overflow it.
-        for chunk in early_input {
-            let _ = stdin_tx.try_send(chunk);
-        }
+        // One reader for the wrapper lifetime. Cancelling a pending Tokio
+        // stdin read on each respawn can steal the next iteration's first key.
+        // Keep the FIFO separate so IPC and pasted records cannot restart us.
+        let mut keys = crate::codex_restart::Keys::default();
+        let local_codex = crate::cli::is_codex_family(&self.cli)
+            && std::io::IsTerminal::is_terminal(&std::io::stdin());
+        let keyboard = keyboard.get_or_insert_with(|| {
+            let (stdin_tx, stdin_rx) = mpsc::channel::<Vec<u8>>(100);
+            // Keys typed while the cursor query above waited go first, as typed.
+            // The channel is empty and holds 100: only some 50 Ctrl+C/Ctrl+Y
+            // presses during the wait could overflow it.
+            for chunk in early_input {
+                let _ = stdin_tx.try_send(chunk);
+            }
 
-        // Spawn stdin reader task
-        let stdin_handle = tokio::spawn({
-            let stdin_tx = stdin_tx.clone();
-            async move {
-                // Only a human attached to a terminal "types"; a piped/headless
-                // run's stdin is the fed prompt, not interactive input, so don't
-                // let it light the typing badge. FIFO/`ay send` input arrives on
-                // a different reader and is never stamped here.
-                let is_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
-                let my_pid = std::process::id();
-                let mut last_touch: Option<Instant> = None;
-                let mut stdin = tokio::io::stdin();
-                let mut buf = [0u8; 1024];
-                loop {
-                    match stdin.read(&mut buf).await {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            if is_tty {
-                                // Throttle: the first keystroke after a pause
-                                // stamps immediately (badge lights at once); a
-                                // fast burst coalesces to one write per window.
-                                let now = Instant::now();
-                                let due = last_touch.is_none_or(|t| {
-                                    now.duration_since(t)
-                                        >= Duration::from_millis(STDIN_ACTIVITY_THROTTLE_MS)
-                                });
-                                if due {
-                                    crate::fifo::touch_stdin_activity(my_pid);
-                                    last_touch = Some(now);
+            // Spawn stdin reader task
+            tokio::spawn({
+                let stdin_tx = stdin_tx.clone();
+                async move {
+                    // Only a human attached to a terminal "types"; a piped/headless
+                    // run's stdin is the fed prompt, not interactive input, so don't
+                    // let it light the typing badge. FIFO/`ay send` input arrives on
+                    // a different reader and is never stamped here.
+                    let is_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+                    let my_pid = std::process::id();
+                    let mut last_touch: Option<Instant> = None;
+                    let mut stdin = tokio::io::stdin();
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        match stdin.read(&mut buf).await {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                if is_tty {
+                                    // Throttle: the first keystroke after a pause
+                                    // stamps immediately (badge lights at once); a
+                                    // fast burst coalesces to one write per window.
+                                    let now = Instant::now();
+                                    let due = last_touch.is_none_or(|t| {
+                                        now.duration_since(t)
+                                            >= Duration::from_millis(STDIN_ACTIVITY_THROTTLE_MS)
+                                    });
+                                    if due {
+                                        crate::fifo::touch_stdin_activity(my_pid);
+                                        last_touch = Some(now);
+                                    }
+                                }
+                                if stdin_tx.send(buf[..n].to_vec()).await.is_err() {
+                                    break;
                                 }
                             }
-                            if stdin_tx.send(buf[..n].to_vec()).await.is_err() {
+                            Err(e) => {
+                                error!("stdin read error: {}", e);
                                 break;
                             }
                         }
-                        Err(e) => {
-                            error!("stdin read error: {}", e);
-                            break;
-                        }
                     }
                 }
-            }
-        });
+            });
 
+            stdin_rx
+        });
+        let (stdin_tx, mut fifo_rx) = mpsc::channel::<Vec<u8>>(100);
         // Spawn FIFO reader thread (if a FIFO was created for this agent).
-        // Forwards into the same stdin_tx as user keystrokes, so /auto
+        // Both readers share the handler below, so /auto
         // detection, Ctrl+C handling, and stdin_ready gating apply identically.
         let fifo_handle: Option<std::thread::JoinHandle<()>> = if let Some(ref path) = fifo_path {
             #[cfg(any(unix, windows))]
@@ -948,10 +959,37 @@ impl AgentContext {
                 }
 
                 // Stdin data
-                Some(data) = stdin_rx.recv() => {
+                Some((data, local)) = async {
+                    tokio::select! {
+                        Some(data) = keyboard.recv() => Some((data,true)),
+                        Some(data) = fifo_rx.recv() => Some((data,false)),
+                        else => None,
+                    }
+                } => {
+                    let data = if local && local_codex {
+                        match keys.feed(&data) {
+                            Some(bytes) if bytes.is_empty() => continue,
+                            Some(bytes) => bytes,
+                            None => {
+                                self.stdin_line_buffer.clear();
+                                if self.codex_restart.is_some() { continue; }
+                                let request = self.codex_scope.as_ref().and_then(|(home, original)| crate::codex_restart::Restart::start(home, original).ok());
+                                let Some(request) = request else {
+                                    eprintln!("\r\nay: /restart cancelled. Check the original CODEX_HOME and restart log permissions. Codex is still running.\r");
+                                    continue;
+                                };
+                                self.codex_restart = Some(request);
+                                eprintln!("\r\nay: /restart requested. Waiting for Codex to report its thread UUID.\r");
+                                let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
+                                w.write_all(b"/quit\r")?;
+                                w.flush()?;
+                                continue;
+                            }
+                        }
+                    } else { data };
+
                     // Check for Ctrl+C
                     if data.contains(&0x03) {
-                        self.restart_input = Default::default();
                         // Only abort if stdin not ready (still loading)
                         if !self.stdin_ready.is_ready().await {
                             info!("User aborted: SIGINT");
@@ -1014,7 +1052,6 @@ impl AgentContext {
                     }
                     // Check for Ctrl+Y (toggle auto-yes)
                     else if data.contains(&0x19) {
-                        self.restart_input = Default::default();
                         self.toggle_auto_yes().await;
                     }
                     // Text input: accumulate line buffer for /auto detection
@@ -1027,7 +1064,6 @@ impl AgentContext {
                         }
 
                         if is_auto_cmd {
-                            self.restart_input = Default::default();
                             self.toggle_auto_yes().await;
                             // Send Ctrl+U to clear the typed /auto from the shell line
                             let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
@@ -1042,20 +1078,9 @@ impl AgentContext {
                             self.auto_yes_enabled,
                             self.menu_on_screen,
                         ) {
-                            let restart = crate::cli::is_codex_family(&self.cli)
-                                && self.restart_input.feed(&data);
-                            if restart {
-                                self.submitted_restart = true;
-                                self.restart_output.clear();
-                            }
                             {
                                 let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
-                                if restart {
-                                    // Clear any already-forwarded command before submitting /exit.
-                                    w.write_all(b"\x15/exit\r")?;
-                                } else {
-                                    w.write_all(&data)?;
-                                }
+                                w.write_all(&data)?;
                                 w.flush()?;
                             }
                             if self.cli_config.quota_wait {
@@ -1070,6 +1095,12 @@ impl AgentContext {
                 // Process-exit/liveness housekeeping. PTY output itself has an
                 // event-driven arm below, so it no longer waits for this tick.
                 _ = sleep_ms(10) => {
+                    if self.codex_restart.as_ref().is_some_and(|r| r.requested.elapsed() > Duration::from_secs(15)) {
+                        if let Some(mut request) = self.codex_restart.take() {
+                            let _ = request.event("cancelled");
+                            eprintln!("\ray: Codex did not exit. Restart cancelled. Clear the input and retry /restart.\r");
+                        }
+                    }
                     // Check if process has exited
                     if let Ok(Some(status)) = pty.try_wait() {
                         let code = status.exit_code() as i32;
@@ -1132,6 +1163,18 @@ impl AgentContext {
             }
         }
 
+        // The exit status and the final bytes arrive on different threads.
+        // Bound the drain in case a descendant inherited the PTY.
+        if self.codex_restart.is_some() {
+            let _ = tokio::time::timeout(Duration::from_millis(500), async {
+                while let Some(chunk) = pty.recv_output().await {
+                    self.codex_restart.as_mut().unwrap().observe(&chunk);
+                    self.log_writer.write(&chunk);
+                    let _ = stdout_tx.send(chunk).await;
+                }
+            })
+            .await;
+        }
         // Restore terminal mode
         let _ = terminal::disable_raw_mode();
         // disable_raw_mode only ORs crossterm's own bits back — put the input
@@ -1141,8 +1184,8 @@ impl AgentContext {
             crate::pty_spawner::restore_console_input_mode(mode);
         }
 
-        // Cancel stdin reader and stdout writer
-        stdin_handle.abort();
+        // The keyboard reader stays with the wrapper across respawns.
+
         // FIFO reader thread will exit on its own when the channel closes
         // (we already dropped our extra sender clone). Just join briefly.
         if let Some(h) = fifo_handle {
@@ -1251,6 +1294,9 @@ impl AgentContext {
             }
         }
 
+        if let Some(r) = &mut self.codex_restart {
+            r.observe(output);
+        }
         // Update buffers
         self.output_buffer.push_str(output);
 
@@ -1279,24 +1325,16 @@ impl AgentContext {
             w.flush()?;
         }
 
-        if self.submitted_restart {
-            self.restart_output.push_str(output);
-        }
-        // Prefer this process's disconnect announcement over an earlier banner.
-        if crate::cli::is_codex_family(&self.cli) {
-            if let Some(session_id) = crate::restart_request::announced_codex_session(
-                if self.submitted_restart {
-                    &self.restart_output
-                } else {
-                    &self.output_buffer
-                },
-                self.submitted_restart,
-            ) {
-                if self.codex_session_id.as_deref() != Some(&session_id) {
-                    codex_sessions::store_session(&self.cwd, &session_id);
-                    self.codex_session_id = Some(session_id.clone());
-                    debug!("Stored codex session ID: {}", session_id);
-                }
+        // Extract and store codex session ID (once per session)
+        if crate::cli::is_codex_family(&self.cli)
+            && self.codex_restart.is_none()
+            && self.resumed.is_none()
+            && !self.codex_session_found
+        {
+            if let Some(session_id) = codex_sessions::extract_session_id(output) {
+                codex_sessions::store_session(&self.cwd, &session_id);
+                self.codex_session_found = true;
+                debug!("Stored codex session ID: {}", session_id);
             }
         }
 
@@ -2102,6 +2140,10 @@ impl AgentContext {
         // Check ready patterns
         for pattern in &self.cli_config.ready {
             if pattern.is_match(&buffer) {
+                if let Some(r) = self.resumed.as_mut().filter(|_| !self.resume_ready) {
+                    self.resume_ready = true;
+                    let _ = r.event("ready");
+                }
                 if !self.stdin_ready.is_ready().await {
                     debug!("Ready pattern matched");
                     self.stdin_ready.ready().await;
