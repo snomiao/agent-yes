@@ -3,6 +3,7 @@ import path from "node:path";
 import yargs from "yargs";
 import { collectUsage, ingestUsage, PROVIDERS, type UsageProvider } from "./usageStore.ts";
 import {
+  DEFAULT_PACE,
   publishUsagePace,
   readPacePolicy,
   setPacePolicy,
@@ -31,9 +32,11 @@ export function startUsageMonitor(cwd: string, cli: string, parent = process.pid
 }
 export async function prepareUsage(cwd: string, cli: string): Promise<void> {
   if (!usageProvider(cli)) return;
+  startUsageMonitor(cwd, cli);
+  const policy = await readPacePolicy(cwd).catch(() => DEFAULT_PACE);
+  if (policy.mode === "off") return;
   await collectUsage(cwd);
   await publishUsagePace(cwd);
-  startUsageMonitor(cwd, cli);
   await waitForUsagePace(cwd, cli);
 }
 export async function cmdUsage(args: string[]): Promise<number> {
@@ -74,6 +77,8 @@ export async function cmdUsage(args: string[]): Promise<number> {
   if (verb === "ingest" || verb === "wait") {
     if (!PROVIDERS.includes(provider)) throw new Error("Provider must be claude, codex, or gemini");
     if (verb === "wait") {
+      const policy = await readPacePolicy(cwd);
+      if (policy.mode === "off") return 0;
       await collectUsage(cwd);
       await publishUsagePace(cwd);
       await waitForUsagePace(cwd, provider);
