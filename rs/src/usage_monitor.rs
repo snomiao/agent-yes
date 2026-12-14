@@ -33,6 +33,22 @@ fn supported(cli: &str) -> bool {
     matches!(cli, "claude" | "codex" | "gemini")
 }
 
+/// Workspace admission pacing is opt-in via `<cwd>/.agent-yes/usage/policy.json`.
+/// Missing, unreadable, or `"off"` policies must never stall agent startup.
+fn pacing_enabled(cwd: &str) -> bool {
+    let path = Path::new(cwd)
+        .join(".agent-yes")
+        .join("usage")
+        .join("policy.json");
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    matches!(value["mode"].as_str(), Some("adaptive" | "manual"))
+}
+
 pub fn prepare(cwd: &str, cli: &str) -> anyhow::Result<()> {
     // Strip launcher vars immediately so they never leak into the spawned CLI.
     let runtime = std::env::var("AGENT_YES_USAGE_RUNTIME").ok();
@@ -60,7 +76,7 @@ pub fn prepare(cwd: &str, cli: &str) -> anyhow::Result<()> {
         }
         cmd
     };
-    command()
+    if let Err(error) = command()
         .args([
             "watch",
             "--quiet",
@@ -71,12 +87,25 @@ pub fn prepare(cwd: &str, cli: &str) -> anyhow::Result<()> {
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()?;
-    let status = command()
-        .args(["wait", cli, "--cwd", cwd])
-        .stdout(Stdio::null())
-        .status()?;
-    anyhow::ensure!(status.success(), "Workspace usage pacing check failed");
+        .spawn()
+    {
+        tracing::warn!("Could not start workspace usage watch: {error}");
+    }
+    if pacing_enabled(cwd) {
+        match command()
+            .args(["wait", cli, "--cwd", cwd])
+            .stdout(Stdio::null())
+            .status()
+        {
+            Ok(status) if status.success() => {}
+            Ok(status) => tracing::warn!(
+                "Workspace usage pacing check exited with {status}; continuing startup"
+            ),
+            Err(error) => {
+                tracing::warn!("Workspace usage pacing check failed to launch: {error}");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -206,5 +235,52 @@ mod tests {
         )
         .unwrap();
         assert!(!retry_allowed(cwd, "codex", 5000));
+    }
+
+    #[test]
+    fn pacing_enabled_is_opt_in() {
+        let dir = tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        assert!(!pacing_enabled(cwd));
+
+        let usage_dir = dir.path().join(".agent-yes/usage");
+        fs::create_dir_all(&usage_dir).unwrap();
+        let policy = usage_dir.join("policy.json");
+
+        fs::write(&policy, "{not json").unwrap();
+        assert!(!pacing_enabled(cwd));
+
+        fs::write(&policy, r#"{"mode":"off"}"#).unwrap();
+        assert!(!pacing_enabled(cwd));
+
+        fs::write(&policy, r#"{"mode":"adaptive"}"#).unwrap();
+        assert!(pacing_enabled(cwd));
+
+        fs::write(&policy, r#"{"mode":"manual"}"#).unwrap();
+        assert!(pacing_enabled(cwd));
+    }
+
+    #[test]
+    fn prepare_skips_blocking_when_pacing_disabled_and_is_nonfatal_on_launch_error() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+
+        std::env::set_var(
+            "AGENT_YES_USAGE_RUNTIME",
+            "nonexistent-ay-usage-runtime-bin",
+        );
+        std::env::set_var("AGENT_YES_USAGE_ENTRY", "dist/agent-yes.js");
+        assert!(prepare(cwd, "codex").is_ok());
+
+        let usage_dir = dir.path().join(".agent-yes/usage");
+        fs::create_dir_all(&usage_dir).unwrap();
+        fs::write(usage_dir.join("policy.json"), r#"{"mode":"adaptive"}"#).unwrap();
+        std::env::set_var(
+            "AGENT_YES_USAGE_RUNTIME",
+            "nonexistent-ay-usage-runtime-bin",
+        );
+        std::env::set_var("AGENT_YES_USAGE_ENTRY", "dist/agent-yes.js");
+        assert!(prepare(cwd, "codex").is_ok());
     }
 }

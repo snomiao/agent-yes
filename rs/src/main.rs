@@ -288,7 +288,9 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     use crate::pty_spawner::spawn_agent;
 
     let cli_config = get_runtime_cli_config(&args.cli)?;
-    usage_monitor::prepare(cwd, &args.cli)?;
+    if let Err(error) = usage_monitor::prepare(cwd, &args.cli) {
+        tracing::warn!("Workspace usage monitor setup failed: {error}");
+    }
 
     // Wrap the initial spawn prompt in the same nonce-tagged `<ay-msg …>`
     // provenance envelope that `ay send` applies, when this agent was spawned BY

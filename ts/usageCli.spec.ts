@@ -47,7 +47,7 @@ describe("ay usage CLI", () => {
     try {
       expect(await cmdUsage(["pace", "--cwd", dir])).toBe(0);
       expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toEqual({
-        mode: "adaptive",
+        mode: "off",
         minIntervalMs: 0,
         staleMs: 300_000,
       });
@@ -125,6 +125,36 @@ describe("ay usage CLI", () => {
       startUsageMonitor(dir, "bash");
       await prepareUsage(dir, "bash");
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("cmdUsage wait and prepareUsage return immediately with a fresh 100% snapshot when pacing is off", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-usage-default-off-"));
+    const home = path.join(dir, "home");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("CODEX_HOME", path.join(dir, "codex"));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, "claude"));
+    vi.stubEnv("GEMINI_CLI_HOME", path.join(dir, "gemini"));
+    const prevArgv1 = process.argv[1];
+    process.argv[1] = "";
+    try {
+      await ingestUsage(dir, "codex", {
+        type: "event_msg",
+        timestamp: new Date().toISOString(),
+        payload: {
+          type: "token_count",
+          info: { total_token_usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } },
+          rate_limits: {
+            primary: { used_percent: 100, resets_at: Math.floor((Date.now() + 300_000) / 1000) },
+          },
+        },
+      });
+      expect(await cmdUsage(["wait", "codex", "--cwd", dir])).toBe(0);
+      await prepareUsage(dir, "codex");
+    } finally {
+      process.argv[1] = prevArgv1!;
       await rm(dir, { recursive: true, force: true });
     }
   });
