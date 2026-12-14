@@ -633,7 +633,19 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         // Update PID store and send EXIT webhook
         // Consumed here (not after the status update) so the exit it asked for
         // is recorded as a restart rather than a completion or crash.
-        let restart_req = if run_result.is_ok() {
+        let restart_req = if run_result.is_ok() && agent_ctx.submitted_restart {
+            // Use this process's captured identity, never the per-cwd cache:
+            // another running session may have overwritten that cache.
+            if let Some(id) = agent_ctx.codex_session_id.clone() {
+                Some(restart_request::RestartRequest {
+                    args: Some(restart_request::submitted_resume_args(&resume_base, id)),
+                    ..Default::default()
+                })
+            } else {
+                eprintln!("{}", restart_request::RESUME_UNAVAILABLE);
+                None
+            }
+        } else if run_result.is_ok() {
             restart_request::take_pending(pid)
         } else {
             None
@@ -680,7 +692,11 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             cmd_args = restart_request::respawn_args(
                 &req,
                 &initial_cmd_args,
-                &resume_base,
+                if agent_ctx.submitted_restart {
+                    &[]
+                } else {
+                    &resume_base
+                },
                 &cli_config.restore_args,
                 default_resume,
             );
@@ -697,6 +713,11 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
                 args.cli, cmd_args
             );
             continue;
+        }
+
+        if agent_ctx.submitted_restart {
+            // Missing identity must not fall through to crash replay.
+            return Ok(exit_code);
         }
 
         // Handle restart-without-continue (e.g., "No conversation found to continue")

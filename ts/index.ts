@@ -1,3 +1,9 @@
+import {
+  SubmittedRestart,
+  announcedCodexSession,
+  RESUME_UNAVAILABLE,
+  submittedResumeArgs,
+} from "./submittedRestart.ts";
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
 import { randomBytes } from "node:crypto";
 import { QueuedImmediate } from "./queuedImmediate.ts";
@@ -11,7 +17,6 @@ import sflow from "sflow";
 import { XtermProxy } from "./xterm-proxy.ts";
 import { agentYesHome } from "./agentYesHome.ts";
 import {
-  extractSessionId,
   getSessionForCwd,
   isCodexFamily,
   storeSessionForCwd,
@@ -465,6 +470,11 @@ export default async function agentYes({
     }
   }
 
+  const submittedRestartInput = new SubmittedRestart();
+  let submittedRestart = false;
+  let currentCodexSession: string | undefined;
+  const restartBaseArgs = [...cliArgs];
+
   // If possible pass prompt via cli args, its usually faster than stdin
   if (prompt && cliConf.promptArg) {
     if (cliConf.promptArg === "first-arg") {
@@ -574,6 +584,7 @@ export default async function agentYes({
   // node-pty emits 'data' events eagerly — if no listener is attached, events are lost.
   let modeFilter = new ConptyModeFilter();
   let modeFilterPid = shell.pid;
+  let sessionAnnouncement = "";
   function onData(data: string, final = false) {
     if (modeFilterPid !== shell.pid) {
       modeFilter = new ConptyModeFilter();
@@ -583,6 +594,11 @@ export default async function agentYes({
       data = modeFilter.feed(data) + (final ? modeFilter.finish() : "");
     if (!data) return;
     const currentPid = shell.pid;
+    if (isCodexFamily(cli)) {
+      sessionAnnouncement = (sessionAnnouncement + data).slice(-8192);
+      currentCodexSession =
+        announcedCodexSession(sessionAnnouncement, submittedRestart) ?? currentCodexSession;
+    }
     xtermProxy.write(data);
     globalAgentRegistry.appendStdout(currentPid, data);
     const title = titleScanner.feed(data);
@@ -711,6 +727,15 @@ export default async function agentYes({
     const intentionalExit = exitCode === 130 || exitCode === 143 || userSentCtrlC;
     const agentCrashed = exitCode !== 0 && !intentionalExit;
 
+    if (submittedRestart && !currentCodexSession) {
+      logger.error(RESUME_UNAVAILABLE);
+      await pidStore.updateStatus(exitedPid, "exited", {
+        exitReason: "resume-unavailable",
+        exitCode,
+      });
+      return pendingExitCode.resolve(exitCode);
+    }
+
     // Handle restart without continue args (e.g., "No conversation found to continue")
     // logger.debug(``, { shouldRestartWithoutContinue, robust })
     if (ctx.shouldRestartWithoutContinue) {
@@ -796,11 +821,12 @@ export default async function agentYes({
     }
 
     if (
-      agentCrashed &&
-      conf?.restoreArgs &&
-      shouldHandleRobustExit(robust, ctx.isFatal, exitedPid, exiting?.shell.pid)
+      submittedRestart ||
+      (agentCrashed &&
+        conf?.restoreArgs &&
+        shouldHandleRobustExit(robust, ctx.isFatal, exitedPid, exiting?.shell.pid))
     ) {
-      if (!conf.restoreArgs) {
+      if (!conf.restoreArgs && !submittedRestart) {
         logger.warn(
           `robust is only supported for ${Object.entries(CLIS_CONFIG)
             .filter(([_, v]) => v.restoreArgs)
@@ -833,9 +859,11 @@ export default async function agentYes({
         );
         return pendingExitCode.resolve(exitCode);
       }
-      const backoffMs = 1000 * Math.pow(2, ctx.restartCount);
+      const backoffMs = submittedRestart ? 0 : 1000 * Math.pow(2, ctx.restartCount);
       logger.info(
-        `${cli} crashed (exit code: ${exitCode}), restart ${ctx.restartCount + 1}/10 in ${backoffMs}ms...`,
+        submittedRestart
+          ? "ay /restart: reopening the captured Codex conversation without replaying the original prompt."
+          : `${cli} crashed (exit code: ${exitCode}), restart ${ctx.restartCount + 1}/10 in ${backoffMs}ms...`,
       );
       await sleep(backoffMs);
       ctx.restartCount++;
@@ -851,12 +879,18 @@ export default async function agentYes({
       }
 
       // For codex, try to use stored session ID for this directory
-      let restoreArgs = conf.restoreArgs;
+      let restoreArgs = conf.restoreArgs ?? [];
+      const requestedRestart = submittedRestart;
+      submittedRestart = false;
       if (isCodexFamily(cli)) {
-        const storedSessionId = await getSessionForCwd(workingDir);
+        const storedSessionId = requestedRestart
+          ? currentCodexSession
+          : await getSessionForCwd(workingDir);
         if (storedSessionId) {
           // Use specific session ID instead of --last
-          restoreArgs = ["resume", storedSessionId];
+          restoreArgs = requestedRestart
+            ? submittedResumeArgs(restartBaseArgs, storedSessionId)
+            : ["resume", storedSessionId];
           logger.debug(`restore|using stored session ID: ${storedSessionId}`);
         } else {
           logger.debug(`restore|no stored session, using default restore args`);
@@ -870,8 +904,17 @@ export default async function agentYes({
         env: ptyEnv,
       };
       // Resolve via PATH so a cwd entry named like the CLI can't shadow it (#138).
-      shell = pty.spawn(resolveProgram(cli, ptyEnv.PATH), restoreArgs, restorePtyOptions);
+      const [restoreBin, ...restorePrefix] = parseCommandString(cliConf.binary || cli);
+      shell = pty.spawn(
+        resolveProgram(restoreBin!, ptyEnv.PATH),
+        [...restorePrefix, ...restoreArgs],
+        restorePtyOptions,
+      );
       shellWrite = (data: string) => shell.write(data);
+      // Resume can print immediately; attach before asynchronous registry writes.
+      ctx.shell = shell;
+      shell.onData(onData);
+      shell.onExit(onExit);
       // Register process in pidStore (non-blocking)
       try {
         await pidStore.registerProcess({
@@ -903,8 +946,6 @@ export default async function agentYes({
       } catch (error) {
         logger.warn(`[agentRegistry] Failed to register restored agent ${shell.pid}:`, error);
       }
-      shell.onData(onData);
-      shell.onExit(onExit);
       // Re-mark stdin ready for manual mode after restart
       if ((cliConf.ready && cliConf.ready.length === 0) || !ctx.autoYesEnabled) {
         ctx.stdinReady.ready();
@@ -1117,7 +1158,7 @@ export default async function agentYes({
 
         // session ID capture for codex
         if (isCodexFamily(cli)) {
-          const sessionId = extractSessionId(line);
+          const sessionId = announcedCodexSession(line);
           if (sessionId) {
             logger.debug(`heartbeat|session|captured session ID: ${sessionId}`);
             await storeSessionForCwd(workingDir, sessionId);
@@ -1137,7 +1178,7 @@ export default async function agentYes({
 
   // Clear heartbeat on exit
   const cleanupHeartbeat = () => clearInterval(heartbeatInterval);
-  shell.onExit(cleanupHeartbeat);
+  pendingExitCode.promise.finally(cleanupHeartbeat);
 
   // Report to whoever spawned us when this agent settles idle (done), parks on a
   // question (stuck), or exits. `<ay-init-msg>` asks the AGENT to do this; this
@@ -1360,7 +1401,13 @@ export default async function agentYes({
           // picker) must receive keys, not hold them until force-ready.
           if (!ctx.menuOnScreen.isReady)
             await Promise.race([ctx.stdinReady.wait(), ctx.menuOnScreen.wait()]);
-          shell.write(data);
+          if (isCodexFamily(cli) && submittedRestartInput.feed(data)) {
+            submittedRestart = true;
+            sessionAnnouncement = "";
+            shell.write("\x15/exit\r");
+          } else {
+            shell.write(data);
+          }
           // Forwarded user input counts as activity too (mirrors the Rust
           // runtime's ping on stdin forward) — the auto-retry idle gate below
           // must not fire while the user is actively typing.
@@ -1517,7 +1564,7 @@ export default async function agentYes({
 
             // session ID capture for codex
             if (isCodexFamily(cli)) {
-              const sessionId = extractSessionId(line);
+              const sessionId = announcedCodexSession(line);
               if (sessionId) {
                 logger.debug(`session|captured session ID: ${sessionId}`);
                 await storeSessionForCwd(workingDir, sessionId);

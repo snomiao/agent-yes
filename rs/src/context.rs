@@ -349,8 +349,11 @@ pub struct AgentContext {
     // Stdin line accumulator for /auto command detection
     stdin_line_buffer: String,
 
-    // Stop scanning for codex session ID after first one is found
-    codex_session_found: bool,
+    // Process-local identity; a directory-wide cache may belong to a peer.
+    pub codex_session_id: Option<String>,
+    pub submitted_restart: bool,
+    restart_input: crate::restart_request::SubmittedRestart,
+    restart_output: String,
 
     // True once the session ever switched to the alternate screen buffer.
     // dump_scrollback() reconstructs only the normal buffer, so when this is
@@ -475,7 +478,10 @@ impl AgentContext {
             log_writer: LogWriter::new(pid, &cwd),
             cwd,
             stdin_line_buffer: String::new(),
-            codex_session_found: false,
+            codex_session_id: None,
+            submitted_restart: false,
+            restart_input: Default::default(),
+            restart_output: String::new(),
             render_plain,
             non_tty_renderer: crate::non_tty_renderer::NonTtyRenderer::new(),
             last_action_screen_hash: None,
@@ -945,6 +951,7 @@ impl AgentContext {
                 Some(data) = stdin_rx.recv() => {
                     // Check for Ctrl+C
                     if data.contains(&0x03) {
+                        self.restart_input = Default::default();
                         // Only abort if stdin not ready (still loading)
                         if !self.stdin_ready.is_ready().await {
                             info!("User aborted: SIGINT");
@@ -1007,6 +1014,7 @@ impl AgentContext {
                     }
                     // Check for Ctrl+Y (toggle auto-yes)
                     else if data.contains(&0x19) {
+                        self.restart_input = Default::default();
                         self.toggle_auto_yes().await;
                     }
                     // Text input: accumulate line buffer for /auto detection
@@ -1019,6 +1027,7 @@ impl AgentContext {
                         }
 
                         if is_auto_cmd {
+                            self.restart_input = Default::default();
                             self.toggle_auto_yes().await;
                             // Send Ctrl+U to clear the typed /auto from the shell line
                             let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
@@ -1033,9 +1042,20 @@ impl AgentContext {
                             self.auto_yes_enabled,
                             self.menu_on_screen,
                         ) {
+                            let restart = crate::cli::is_codex_family(&self.cli)
+                                && self.restart_input.feed(&data);
+                            if restart {
+                                self.submitted_restart = true;
+                                self.restart_output.clear();
+                            }
                             {
                                 let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
-                                w.write_all(&data)?;
+                                if restart {
+                                    // Clear any already-forwarded command before submitting /exit.
+                                    w.write_all(b"\x15/exit\r")?;
+                                } else {
+                                    w.write_all(&data)?;
+                                }
                                 w.flush()?;
                             }
                             if self.cli_config.quota_wait {
@@ -1259,12 +1279,24 @@ impl AgentContext {
             w.flush()?;
         }
 
-        // Extract and store codex session ID (once per session)
-        if crate::cli::is_codex_family(&self.cli) && !self.codex_session_found {
-            if let Some(session_id) = codex_sessions::extract_session_id(output) {
-                codex_sessions::store_session(&self.cwd, &session_id);
-                self.codex_session_found = true;
-                debug!("Stored codex session ID: {}", session_id);
+        if self.submitted_restart {
+            self.restart_output.push_str(output);
+        }
+        // Prefer this process's disconnect announcement over an earlier banner.
+        if crate::cli::is_codex_family(&self.cli) {
+            if let Some(session_id) = crate::restart_request::announced_codex_session(
+                if self.submitted_restart {
+                    &self.restart_output
+                } else {
+                    &self.output_buffer
+                },
+                self.submitted_restart,
+            ) {
+                if self.codex_session_id.as_deref() != Some(&session_id) {
+                    codex_sessions::store_session(&self.cwd, &session_id);
+                    self.codex_session_id = Some(session_id.clone());
+                    debug!("Stored codex session ID: {}", session_id);
+                }
             }
         }
 
