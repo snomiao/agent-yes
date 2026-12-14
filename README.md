@@ -112,6 +112,9 @@ Learn more: https://www.anthropic.com/claude-code
 
 ### Codex
 
+Type `/restart` at an empty Codex prompt under `ay` to resume the same
+thread without replaying the startup task. See [restart records and recovery](docs/codex-session-restore.md#restart-the-active-thread).
+
 ```bash
 # Install Codex CLI (if available)
 # Check Microsoft's documentation for installation instructions

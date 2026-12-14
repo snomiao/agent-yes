@@ -176,7 +176,7 @@ fn is_native_windows_exe(program: &str) -> bool {
 /// callers can choose to skip the assignment rather than emit a blank value.
 /// `${VAR:-default}` falls back to `default` when VAR is unset/empty (and never
 /// marks the entry unresolved) — used for overridable defaults like the model.
-fn expand_env_vars(raw: &str, unresolved: &mut bool) -> String {
+pub(crate) fn expand_env_vars(raw: &str, unresolved: &mut bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(start) = rest.find("${") {
@@ -657,6 +657,7 @@ pub async fn spawn_agent(
     config: &CliConfig,
     cwd: &str,
     verbose: bool,
+    resume_scope: Option<&(std::path::PathBuf, std::path::PathBuf)>,
 ) -> Result<PtyContext> {
     let pty_system = native_pty_system();
 
@@ -787,14 +788,17 @@ pub async fn spawn_agent(
     }
 
     if verbose {
-        debug!(
-            "Spawning {} with args: {:?} in directory: {}",
-            binary, args, cwd
-        );
+        debug!("Spawning {} ({} arguments)", cli, args.len());
     }
 
     info!("Starting {} agent in {}...", cli, cwd);
 
+    // Check again at spawn. Passing the resolved path keeps a later change
+    // to the original symlink from redirecting the resumed child.
+    if let Some((home, original)) = resume_scope {
+        anyhow::ensure!(home.canonicalize()? == *original, "Codex home changed");
+        cmd.env("CODEX_HOME", original);
+    }
     // Spawn the child
     let child = slave.spawn_command(cmd)?;
 
