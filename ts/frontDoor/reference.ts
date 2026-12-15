@@ -522,6 +522,49 @@ export function isNativeSubcommand(args: string[]): boolean {
     const first = firstPositional(rest, ["--code", "--remark", "--cwd"]);
     return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
   }
+  if (cmd === "serve") {
+    const first = rest[0];
+    if (first === "logs" || first === "healthcheck" || first === "start" || first === "stop") {
+      return false;
+    }
+    const hasPort = rest.some((a) => a === "--port" || a.startsWith("--port="));
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]!;
+      if (
+        a === "--no-rust" ||
+        a === "--share" ||
+        a === "-d" ||
+        a === "--daemon" ||
+        a === "--local" ||
+        a === "--tls-cert" ||
+        a === "--tls-key" ||
+        a === "--takeover" ||
+        a === "--allow-spawn" ||
+        a === "--json" ||
+        a === "--show" ||
+        a.startsWith("--share=") ||
+        a.startsWith("--tls-cert=") ||
+        a.startsWith("--tls-key=")
+      ) {
+        return false;
+      }
+      if ((a === "--http" || a.startsWith("--http=")) && !hasPort) {
+        return false;
+      }
+      if (a === "--host") {
+        const val = rest[i + 1];
+        if (!hasPort || (val !== "127.0.0.1" && val !== "localhost" && val !== "::1")) {
+          return false;
+        }
+      } else if (a.startsWith("--host=")) {
+        const val = a.slice("--host=".length);
+        if (!hasPort || (val !== "127.0.0.1" && val !== "localhost" && val !== "::1")) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
   return false;
 }
 
