@@ -5372,3 +5372,100 @@ describe("subcommands quota-wait state", () => {
     );
   });
 });
+
+describe("subcommands.cmdReply", () => {
+  const envKey = "AGENT_YES_PID";
+  let savedEnv: string | undefined;
+  let stderr: string[];
+  let origErr: typeof process.stderr.write;
+
+  beforeEach(() => {
+    savedEnv = process.env[envKey];
+    delete process.env[envKey];
+    stderr = [];
+    origErr = process.stderr.write.bind(process.stderr);
+    (process.stderr as any).write = (s: any) => {
+      stderr.push(String(s));
+      return true;
+    };
+  });
+  afterEach(() => {
+    process.stderr.write = origErr;
+    if (savedEnv === undefined) delete process.env[envKey];
+    else process.env[envKey] = savedEnv;
+  });
+
+  it("is a manager subcommand (so `cy reply to the email` still reaches the agent)", async () => {
+    const mod = await loadModule();
+    expect(mod.isSubcommand("reply", true)).toBe(true);
+    expect(mod.isSubcommand("reply", false)).toBe(false);
+  });
+
+  it("rejects a missing or malformed nonce", async () => {
+    const { runSubcommand } = await loadModule();
+    expect(await runSubcommand(["bun", "cli.js", "reply"])).toBe(1);
+    expect(await runSubcommand(["bun", "cli.js", "reply", "not-a-nonce", "hi"])).toBe(1);
+    expect(stderr.join("")).toMatch(/not a message nonce/);
+  });
+
+  it("--help prints usage and exits 0", async () => {
+    const { runSubcommand } = await loadModule();
+    const out: string[] = [];
+    const orig = process.stdout.write.bind(process.stdout);
+    (process.stdout as any).write = (s: any) => (out.push(String(s)), true);
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "reply", "--help"])).toBe(0);
+    } finally {
+      process.stdout.write = orig;
+    }
+    expect(out.join("")).toMatch(/Usage: ay reply <nonce>/);
+  });
+
+  it("refuses outside an agent", async () => {
+    const { runSubcommand } = await loadModule();
+    expect(await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "hi"])).toBe(1);
+    expect(stderr.join("")).toMatch(/run it from inside an agent/);
+  });
+
+  it("explains an unknown nonce, and routes a known one to the sender from the inbox", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const { recordInbox } = await import("./messageLog.ts");
+    const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-"));
+    try {
+      await appendGlobalPid({
+        pid: process.pid,
+        cli: "codex",
+        prompt: null,
+        cwd,
+        log_file: null,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+        wrapper_pid: 515151,
+        parent_pid: null,
+        agent_id: "aaaa0000cccc",
+      });
+      process.env[envKey] = "515151";
+      expect(await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "hi"])).toBe(1);
+      expect(stderr.join("")).toMatch(/no message 3f9a1c2e was delivered to you/);
+
+      await recordInbox({
+        at: Date.now(),
+        nonce: "3f9a1c2e",
+        from: { pid: 999991, cli: "claude", cwd: "/repo/alpha", agent_id: "pe000000bbbb" },
+        to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+        body: "please review",
+        wrapped: true,
+      });
+      stderr.length = 0;
+      await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "--no-wait", "done"]);
+      // The route was chosen from the inbox record; delivery itself fails here
+      // because no such agent is registered — which is exactly what we stub.
+      expect(stderr.join("")).toMatch(/answering message 3f9a1c2e → pe000000bbbb/);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+});

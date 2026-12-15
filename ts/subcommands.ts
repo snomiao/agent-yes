@@ -58,6 +58,7 @@ import {
   senderLabel,
   type ObservedSender,
 } from "./messageLog.ts";
+import { isNonce, resolveReplyRoute } from "./replyRoute.ts";
 import { badgeLabel, matchBadges, TYPING_BADGE } from "./badges.ts";
 import {
   classifyNeedsInput,
@@ -773,6 +774,7 @@ const MANAGER_SUBCOMMANDS = new Set([
   "cron",
   // prompt-word verbs
   "read",
+  "reply",
   "share",
   "connect",
   "kill",
@@ -1173,6 +1175,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await cmdLsRefresh(rest);
       case "msgs":
         return await cmdMsgs(rest);
+      case "reply":
+        return await cmdReply(rest);
       case "key":
         return await cmdKey(rest);
       case "select":
@@ -1500,6 +1504,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `                                        this cwd unless --all\n` +
       `  ay send <keyword> <msg>             send a message (keyword '.' = agent in this cwd)\n` +
       `  ay msgs [keyword] [--in|--out]      inter-agent message log (sent + received)\n` +
+      `  ay reply <nonce> <msg|->            answer the <ay-msg-NONCE> you received (route from your inbox)\n` +
       `  ay ch mk|join|send|read|tail <topic>  local-first E2E channels: AI ↔ humans on a topic (ay ch help)\n` +
       `  ay term embed <pid>                 <script> to embed a live read-only agent terminal in a page (ay term help)\n` +
       `  ay widget ls | read selection|dom   read an opted-in page widget's context (selection/DOM) (ay widget help)\n` +
@@ -7302,6 +7307,48 @@ async function cmdSend(
 interface DirectedMessage {
   dir: "in" | "out";
   rec: MessageRecord;
+}
+
+/**
+ * `ay reply <nonce> <msg|-> [ay send options]` — answer a message you received.
+ *
+ * The route comes from the delivery record in YOUR inbox, not from the envelope's
+ * `reply=` text, so it works the same for a local sender and for one on another
+ * host, and needs nothing but the nonce printed in the envelope tag. The reply is
+ * an ordinary `ay send` to the resolved target (same wrapping, queueing and exit
+ * codes). Agent-only: the inbox is looked up under the calling agent's identity.
+ */
+async function cmdReply(rest: string[]): Promise<number> {
+  const nonce = rest[0];
+  if (!nonce || nonce === "--help" || nonce === "-h") {
+    process.stdout.write(
+      "Usage: ay reply <nonce> <msg|-> [ay send options]\n\n" +
+        "Answer the message whose envelope tag is <ay-msg-NONCE …> (or <ay-remote-msg-NONCE …>).\n" +
+        "The sender is looked up in your own inbox; options after the nonce are `ay send`'s.\n",
+    );
+    return nonce ? 0 : 1;
+  }
+  if (!isNonce(nonce)) {
+    process.stderr.write(
+      `ay reply: '${nonce}' is not a message nonce (8 hex chars from <ay-msg-NONCE …>)\n`,
+    );
+    return 1;
+  }
+  const { agent } = await senderContext();
+  if (!agent) {
+    process.stderr.write(
+      "ay reply: run it from inside an agent (your inbox is found through your agent identity); " +
+        "from a plain shell use `ay send <target> …`\n",
+    );
+    return 1;
+  }
+  const route = resolveReplyRoute(await readMailbox(agent.cwd, "inbox"), agent, nonce);
+  if (!route.ok) {
+    process.stderr.write(`ay reply: ${route.error}\n`);
+    return 1;
+  }
+  process.stderr.write(`ay reply: answering message ${nonce} → ${route.target}\n`);
+  return await cmdSend([route.target, ...rest.slice(1)]);
 }
 
 /**
