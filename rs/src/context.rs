@@ -2433,6 +2433,7 @@ mod tests {
         h.tick(1200).await;
         assert_eq!(h.out.take(), "", "no Enter or repeated approval");
         h.screen("\x1b[2J\x1b[H> ").await;
+        h.tick(30).await;
         h.screen(card).await;
         assert_eq!(h.out.take(), "\x0b");
     }

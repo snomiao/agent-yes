@@ -122,6 +122,16 @@ fn invoked_cli_name(exe_base: &str) -> Option<String> {
     }
 }
 
+/// Whether the current executable was invoked as a generic manager entry
+/// (`ay`/`agent-yes`/etc.) rather than a CLI-bound alias (`cy`/`claude-yes`).
+pub fn is_manager_invocation() -> bool {
+    let exe_base = env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_default();
+    invoked_cli_name(&exe_base).is_none()
+}
+
 /// Pure decision: should an invocation named `exe_base` with leading user arg
 /// `first_arg` delegate to the JS launcher? Split out from
 /// [`maybe_delegate_subcommand`] (which reads process globals) so it's testable.

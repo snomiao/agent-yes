@@ -365,8 +365,165 @@ export function versionLine(p: Probes): string {
   return `agent-yes v${p.version} (${p.installLabel}) rust (${p.build})\n`;
 }
 
-/** Subcommands handled natively by the Rust front door. */
-export const NATIVE_SUBCOMMANDS = new Set(["usage", "reap", "whoami"]);
+/** Whether a positional token looks like a static remote spec. */
+function looksLikeRemoteToken(token: string): boolean {
+  return (
+    token.startsWith("http://") ||
+    token.startsWith("https://") ||
+    token.startsWith("webrtc://") ||
+    token.includes("@") ||
+    token.includes(":")
+  );
+}
+
+function firstPositional(rest: string[], valueFlags: readonly string[]): string | undefined {
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    if (a === "--") return rest[i + 1];
+    if (valueFlags.includes(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) return a;
+  }
+  return undefined;
+}
+
+/**
+ * Whether `args` is a subcommand invocation handled natively by the Rust front
+ * door. Mirrors `is_native_subcommand` in `rs/src/front_door.rs`.
+ */
+export function isNativeSubcommand(args: string[]): boolean {
+  const cmd = args[0];
+  if (cmd === undefined) return false;
+  const rest = args.slice(1);
+  if (cmd === "usage" || cmd === "reap" || cmd === "whoami" || cmd === "kill") return true;
+  if (cmd === "ls" || cmd === "list") {
+    return !rest.some(
+      (a) =>
+        a === "-w" ||
+        a === "--watch" ||
+        a === "--hosts" ||
+        a === "--all-remotes" ||
+        a === "--all-hosts" ||
+        a === "--waitFor" ||
+        a === "--wait-for" ||
+        a === "--remote" ||
+        a === "--versions" ||
+        a === "--interval" ||
+        a === "--timeout" ||
+        a === "--grace" ||
+        a.startsWith("--waitFor=") ||
+        a.startsWith("--wait-for=") ||
+        a.startsWith("--remote=") ||
+        a.startsWith("--interval=") ||
+        a.startsWith("--timeout=") ||
+        a.startsWith("--grace=") ||
+        (!a.startsWith("-") && looksLikeRemoteToken(a)),
+    );
+  }
+  if (cmd === "ps") {
+    return !rest.some((a) => a === "--procs" || a === "--remote" || a.startsWith("--remote="));
+  }
+  if (cmd === "status") {
+    return !rest.some(
+      (a) =>
+        a === "-w" ||
+        a === "--watch" ||
+        a === "--wait" ||
+        a === "--wait-idle" ||
+        a === "--timeout" ||
+        a === "--interval" ||
+        a === "--remote" ||
+        a.startsWith("--timeout=") ||
+        a.startsWith("--interval=") ||
+        a.startsWith("--remote=") ||
+        (!a.startsWith("-") && looksLikeRemoteToken(a)),
+    );
+  }
+  if (cmd === "cat" || cmd === "read" || cmd === "tail" || cmd === "head") {
+    return !rest.some(
+      (a) =>
+        a === "-f" ||
+        a === "--follow" ||
+        a === "--until" ||
+        a === "--fail-on" ||
+        a === "--count" ||
+        a === "--regex" ||
+        a === "-i" ||
+        a === "--ignore-case" ||
+        a === "--timeout" ||
+        a === "--match-backlog" ||
+        a === "-q" ||
+        a === "--quiet" ||
+        a === "--reconnect-timeout" ||
+        a === "--remote" ||
+        a.startsWith("--until=") ||
+        a.startsWith("--fail-on=") ||
+        a.startsWith("--count=") ||
+        a.startsWith("--timeout=") ||
+        a.startsWith("--reconnect-timeout=") ||
+        a.startsWith("--remote=") ||
+        (!a.startsWith("-") && looksLikeRemoteToken(a)),
+    );
+  }
+  if (cmd === "result") {
+    if (rest[0] === "set") return false;
+    return !rest.some(
+      (a) =>
+        a === "--wait" ||
+        a === "--timeout" ||
+        a === "--interval" ||
+        a === "--remote" ||
+        a.startsWith("--timeout=") ||
+        a.startsWith("--interval=") ||
+        a.startsWith("--remote=") ||
+        (!a.startsWith("-") && looksLikeRemoteToken(a)),
+    );
+  }
+  if (cmd === "note") {
+    return !rest.some(
+      (a) =>
+        a === "--remote" ||
+        a.startsWith("--remote=") ||
+        (!a.startsWith("-") && looksLikeRemoteToken(a)),
+    );
+  }
+  const hasRemote = rest.some((a) => a === "--remote" || a.startsWith("--remote="));
+  if (cmd === "stop") {
+    const first = firstPositional(rest, ["--method", "--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
+  }
+  if (cmd === "exit") {
+    const first = firstPositional(rest, ["--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
+  }
+  if (cmd === "msgs") {
+    const first = firstPositional(rest, ["-n", "--n", "--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
+  }
+  if (cmd === "key") {
+    const first = firstPositional(rest, ["--pace", "--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
+  }
+  if (cmd === "restart") {
+    const first = firstPositional(rest, ["--cwd"]);
+    return (
+      !hasRemote &&
+      !rest.includes("--scheduled") &&
+      !(first !== undefined && looksLikeRemoteToken(first))
+    );
+  }
+  if (cmd === "submit") {
+    const first = firstPositional(rest, ["--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
+  }
+  if (cmd === "send") {
+    const first = firstPositional(rest, ["--code", "--remark", "--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
+  }
+  return false;
+}
 
 /**
  * The front door's decision for the npm command `ay` (docs/front-door.md,
@@ -394,7 +551,7 @@ export function decide(command: "ay", args: string[], probes: Probes): Decision 
   const managerCommands = !invokedCliName(argv);
   if (args.length === 1 && (args[0] === "-h" || args[0] === "--help")) return back("help");
   if (isBareManagerInvocation(argv, managerCommands)) return back("bare");
-  if (args[0] !== undefined && NATIVE_SUBCOMMANDS.has(args[0])) {
+  if (isNativeSubcommand(args)) {
     const guard = guards(probes);
     if (guard) return back(guard);
     return { outcome: "native", runnerArgs: [...args] };
@@ -623,7 +780,7 @@ export function unsound(
   if (decision.outcome === "answer") {
     return o.version ? null : "answered the version line, but the launcher would not";
   }
-  if (args[0] !== undefined && NATIVE_SUBCOMMANDS.has(args[0]) && !o.version) {
+  if (isNativeSubcommand(args) && !o.version) {
     const same =
       decision.runnerArgs.length === args.length &&
       decision.runnerArgs.every((a, i) => a === args[i]);
