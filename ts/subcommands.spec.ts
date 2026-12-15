@@ -5372,3 +5372,215 @@ describe("subcommands quota-wait state", () => {
     );
   });
 });
+
+describe("agy subagent focus and composer guard", () => {
+  const RULE = "─".repeat(40);
+  const rec = (over: any = {}) => ({
+    pid: process.pid,
+    cli: "agy",
+    prompt: null,
+    cwd: "/repo/alpha",
+    log_file: null,
+    fifo_file: null,
+    status: "active",
+    exit_code: null,
+    exit_reason: null,
+    started_at: Date.now(),
+    ...over,
+  });
+
+  it("detects focused subagent and background-task rows below the agy composer", async () => {
+    const { hasAgyFocusedSubagentRow } = await loadModule();
+    expect(
+      hasAgyFocusedSubagentRow([
+        RULE,
+        ">",
+        RULE,
+        "> ● Agent(self: Worker) running step 1",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(true);
+    expect(
+      hasAgyFocusedSubagentRow([
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Worker) running step 1",
+        "> ● [12:00:00] task build",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(true);
+    expect(
+      hasAgyFocusedSubagentRow([
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Worker) running step 1",
+        "  ● [12:00:00] task build",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(false);
+    expect(hasAgyFocusedSubagentRow([RULE, "> normal draft text", RULE, "? for shortcuts"])).toBe(
+      false,
+    );
+  });
+
+  it("detects the agy subagent detail viewer overlay without confusing the normal composer", async () => {
+    const { isAgySubagentViewer } = await loadModule();
+    expect(
+      isAgySubagentViewer([
+        "Agent(self: Worker)",
+        RULE,
+        "Running checks...",
+        RULE,
+        "↑/↓ scroll · shift+k kill · esc back",
+      ]),
+    ).toBe(true);
+    expect(
+      isAgySubagentViewer([
+        "Agent(self: Worker)",
+        RULE,
+        "Finished.",
+        RULE,
+        "shift+k kill · esc back",
+      ]),
+    ).toBe(true);
+    expect(
+      isAgySubagentViewer([
+        "Agent(self: Worker)",
+        RULE,
+        "Finished.",
+        RULE,
+        "↑/↓ scroll · esc back",
+      ]),
+    ).toBe(true);
+    expect(
+      isAgySubagentViewer([
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Worker) running",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(false);
+    expect(isAgySubagentViewer([RULE, "> shift+k kill · esc back", RULE, "? for shortcuts"])).toBe(
+      false,
+    );
+  });
+
+  it("ignores focused subagent rows in agy composer prompt and box detection", async () => {
+    const { composerBoxed, composerPromptRow } = await import("./composerGuard.ts");
+    const { inspectSubmission } = await loadModule();
+    const screen = [
+      RULE,
+      "> normal draft text",
+      RULE,
+      "> ● Agent(self: Worker) running",
+      RULE,
+      "? for shortcuts",
+    ];
+    expect(composerPromptRow(screen, "agy")).toBe(1);
+    expect(composerBoxed(screen, "agy")).toBe(true);
+    expect(inspectSubmission(screen, "normal draft text", "agy")).toMatchObject({
+      submission: "not-submitted",
+      composerVisible: true,
+      inComposer: true,
+    });
+  });
+
+  it("exits the agy subagent viewer with Esc and moves focus back to the composer with Up", async () => {
+    const { ensureAgyComposerFocus } = await loadModule();
+    const frames = [
+      ["Agent(self: Worker)", RULE, "Running...", RULE, "shift+k kill · esc back"],
+      [
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Helper)",
+        "> ● Agent(self: Worker)",
+        RULE,
+        "? for shortcuts",
+      ],
+      [
+        RULE,
+        ">",
+        RULE,
+        "> ● Agent(self: Helper)",
+        "  ● Agent(self: Worker)",
+        RULE,
+        "? for shortcuts",
+      ],
+      [
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Helper)",
+        "  ● Agent(self: Worker)",
+        RULE,
+        "? for shortcuts",
+      ],
+    ];
+    let idx = 0;
+    const writes: string[] = [];
+    const sleeps: number[] = [];
+
+    const changed = await ensureAgyComposerFocus(rec(), "/tmp/fake.fifo", {
+      readRows: async () => frames[Math.min(idx++, frames.length - 1)]!,
+      write: async (data) => {
+        writes.push(data);
+      },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    expect(changed).toBe(true);
+    expect(writes).toEqual(["\x1b", "\x1b[A", "\x1b[A"]);
+    expect(sleeps).toEqual([120, 100, 100]);
+  });
+
+  it("bounds Up presses and no-ops when composer is already focused or CLI is not agy", async () => {
+    const { ensureAgyComposerFocus } = await loadModule();
+    const stuckScreen = [RULE, ">", RULE, "> ● Agent(self: Worker)", RULE, "? for shortcuts"];
+    const writes: string[] = [];
+
+    const changed = await ensureAgyComposerFocus(rec(), "/tmp/fake.fifo", {
+      readRows: async () => stuckScreen,
+      write: async (data) => {
+        writes.push(data);
+      },
+      sleep: async () => {},
+      maxUpPresses: 3,
+    });
+    expect(changed).toBe(true);
+    expect(writes).toEqual(["\x1b[A", "\x1b[A", "\x1b[A"]);
+
+    const idleWrites: string[] = [];
+    const normalScreen = [RULE, ">", RULE, "  ● Agent(self: Worker)", RULE, "? for shortcuts"];
+    expect(
+      await ensureAgyComposerFocus(rec(), "/tmp/fake.fifo", {
+        readRows: async () => normalScreen,
+        write: async (data) => {
+          idleWrites.push(data);
+        },
+        sleep: async () => {},
+      }),
+    ).toBe(false);
+    expect(idleWrites).toEqual([]);
+
+    expect(
+      await ensureAgyComposerFocus(rec({ cli: "claude" }), "/tmp/fake.fifo", {
+        readRows: async () => stuckScreen,
+        write: async (data) => {
+          idleWrites.push(data);
+        },
+        sleep: async () => {},
+      }),
+    ).toBe(false);
+    expect(idleWrites).toEqual([]);
+  });
+});

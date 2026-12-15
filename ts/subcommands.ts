@@ -157,6 +157,8 @@ import {
   BOXED_COMPOSER_CLIS,
   composerBoxed,
   composerPromptRow,
+  hasAgyFocusedSubagentRow,
+  isAgySubagentViewer,
   ownEnvelopeNonce,
   stripPromptGlyph,
   DUPLICATE_WINDOW_MS,
@@ -5580,7 +5582,10 @@ export async function submitStableDraft(
     if ((await composerFingerprint(record)) !== base) return false;
   }
   if (!record.fifo_file) return false;
-  await withIpcLock(record.pid, () => writeToIpc(record.fifo_file!, "\r"));
+  await withIpcLock(record.pid, async () => {
+    if (record.cli === "agy") await ensureAgyComposerFocus(record, record.fifo_file!);
+    await writeToIpc(record.fifo_file!, "\r");
+  });
   for (let i = 0; i < 5; i++) {
     await sleep(500);
     if ((await readComposerState(record)).kind === "empty") return true;
@@ -6153,6 +6158,70 @@ async function renderSendScreen(
 
 export const SEND_EXIT_QUEUED = 4;
 
+export { hasAgyFocusedSubagentRow, isAgySubagentViewer };
+
+const AGY_UNFOCUS_MAX_UP_PRESSES = 12;
+const AGY_UNFOCUS_SETTLE_MS = 100;
+const AGY_VIEWER_EXIT_SETTLE_MS = 120;
+
+/**
+ * Ensure an `agy` target has focus in its composer input box rather than in
+ * the subagent/background-task list below the composer or inside the subagent
+ * detail overlay. Otherwise pressing Enter opens/peeks the focused subagent
+ * instead of submitting the prompt.
+ */
+export async function ensureAgyComposerFocus(
+  record: GlobalPidRecord,
+  fifoPath: string,
+  opts: {
+    readRows?: () => Promise<string[] | null>;
+    write?: (data: string) => Promise<void>;
+    sleep?: (ms: number) => Promise<void>;
+    maxUpPresses?: number;
+    upSettleMs?: number;
+    escSettleMs?: number;
+  } = {},
+): Promise<boolean> {
+  if (record.cli !== "agy") return false;
+  const readRows =
+    opts.readRows ??
+    (async () => {
+      if (!record.log_file) return null;
+      const rows = await renderComposerRows({ ...record, log_file: record.log_file }).catch(
+        () => null,
+      );
+      return rows ? rows.map((r) => r.text) : null;
+    });
+  const write = opts.write ?? ((data: string) => writeToIpc(fifoPath, data));
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const maxUpPresses = opts.maxUpPresses ?? AGY_UNFOCUS_MAX_UP_PRESSES;
+  const upSettleMs = opts.upSettleMs ?? AGY_UNFOCUS_SETTLE_MS;
+  const escSettleMs = opts.escSettleMs ?? AGY_VIEWER_EXIT_SETTLE_MS;
+
+  let rows = await readRows();
+  if (!rows || rows.length === 0) return false;
+
+  let changed = false;
+  if (isAgySubagentViewer(rows)) {
+    // Safe: `esc back` is captured by the subagent detail viewer, not generation cancel.
+    await write("\x1b");
+    changed = true;
+    await sleep(escSettleMs);
+    rows = await readRows();
+    if (!rows || rows.length === 0) return changed;
+  }
+
+  for (let i = 0; i < maxUpPresses && hasAgyFocusedSubagentRow(rows); i++) {
+    await write("\x1b[A");
+    changed = true;
+    await sleep(upSettleMs);
+    rows = await readRows();
+    if (!rows || rows.length === 0) break;
+  }
+
+  return changed;
+}
+
 /** Retry only Enter, never the body. Three attempts, phi delay capped at 400ms. */
 export async function submitAndConfirm(
   record: GlobalPidRecord,
@@ -6205,6 +6274,9 @@ export async function submitAndConfirm(
       )
         break;
     }
+    if (record.cli === "agy" && isSubmitCode(trailing)) {
+      await ensureAgyComposerFocus(record, fifoPath);
+    }
     await writeToIpc(fifoPath, trailing);
     await waitForLogQuiet(logFile, SEND_CONFIRM_QUIET_MS, SEND_CONFIRM_MAX_MS);
     screen = await renderSendScreen(target, geometry);
@@ -6248,6 +6320,9 @@ async function deliverBody(
   submission: "submitted" | "queued" | "not-submitted" | "unchecked";
 }> {
   if (fullBody && trailing) {
+    if (record.cli === "agy") {
+      await ensureAgyComposerFocus(record, fifoPath);
+    }
     const beforePaste =
       canConfirm && record.log_file
         ? await renderSendScreen(
@@ -6261,9 +6336,15 @@ async function deliverBody(
       // can take longer than any fixed guess, and sending Enter mid-paste gets
       // swallowed by the CLI's bracketed-paste handling instead of submitting.
       await waitForLogQuiet(record.log_file, SEND_SETTLE_QUIET_MS, SEND_SETTLE_MAX_MS);
+      if (record.cli === "agy" && isSubmitCode(trailing)) {
+        await ensureAgyComposerFocus(record, fifoPath);
+      }
       return submitAndConfirm(record, fifoPath, trailing, identity, beforePaste);
     }
     await new Promise((r) => setTimeout(r, 200));
+    if (record.cli === "agy" && isSubmitCode(trailing)) {
+      await ensureAgyComposerFocus(record, fifoPath);
+    }
     await writeToIpc(fifoPath, trailing);
   } else {
     await writeToIpc(fifoPath, fullBody + trailing);
@@ -6467,6 +6548,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         await withIpcLock(pid, async () => {
           // Re-check under the lock, right before the write.
           if (await isUserTyping(pid)) return;
+          if (record.cli === "agy") await ensureAgyComposerFocus(record, msg.fifoPath);
           // Only a positive reading releases a parked message: an unreadable
           // screen or one without a composer (a menu) waits for the next poll.
           const composer = await readComposerState(record);
@@ -7110,6 +7192,7 @@ async function cmdSend(
           if (!parkReason && (await listPending(record.pid)).length)
             parkReason = "earlier messages to this agent are still queued";
           if (!parkReason) {
+            if (record.cli === "agy") await ensureAgyComposerFocus(record, fifoPath);
             const composer = await readComposerState(record);
             if (composer.kind === "draft")
               parkReason = `its input box holds a draft (${composer.chars} chars)`;

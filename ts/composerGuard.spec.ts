@@ -7,6 +7,7 @@ import {
   claimPending,
   classifyComposer,
   composerBoxed,
+  composerPromptRow,
   isKnownComposerHint,
   ownEnvelopeNonce,
   DUPLICATE_WINDOW_MS,
@@ -291,6 +292,20 @@ describe("agy's ASCII `>` prompt", () => {
   it("does not take a past agy turn for the box when the box is off screen", () => {
     // A partial redraw left only the transcript, the task list and the footer.
     expect(composerBoxed([...turn, "", ...TASKS.filter((t) => t !== RULE)], "agy")).toBe(false);
+  });
+
+  it("ignores a focused agy subagent row below the composer box", () => {
+    const focused = [
+      RULE,
+      ">",
+      RULE,
+      "> ● Agent(self: Worker) running",
+      "  ● [12:00:00] task",
+      RULE,
+      "? for shortcuts",
+    ];
+    expect(composerPromptRow(focused, "agy")).toBe(1);
+    expect(composerBoxed(focused, "agy")).toBe(true);
   });
 });
 
