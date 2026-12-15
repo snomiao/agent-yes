@@ -3515,11 +3515,64 @@ describe("subcommands.listRecords merges per-cwd TS file with global", () => {
 describe("subcommands.resolveReadWindow", () => {
   const total = 100;
 
-  it("defaults: tail = last 96, head = first 96, cat = all", async () => {
+  it("defaults: tail = last 16 (without input box), head = first 96, cat = all", async () => {
     const { resolveReadWindow } = await loadModule();
-    expect(resolveReadWindow({ total: 200, mode: "tail" })).toEqual({ start: 104, end: 200 });
+    expect(resolveReadWindow({ total: 200, mode: "tail" })).toEqual({ start: 184, end: 200 });
     expect(resolveReadWindow({ total: 200, mode: "head" })).toEqual({ start: 0, end: 96 });
     expect(resolveReadWindow({ total: 200, mode: "cat" })).toEqual({ start: 0, end: 200 });
+  });
+
+  it("smart tail default: 16 lines without input box, or 10 lines above input box preserving subagent rows", async () => {
+    const { defaultTailSlice, resolveReadWindow } = await loadModule();
+
+    // 1. No input box -> last 16 lines
+    const plain = Array.from({ length: 40 }, (_, i) => `log line ${i + 1}`);
+    const plainRes = defaultTailSlice(plain);
+    expect(plainRes.start).toBe(24);
+    expect(plainRes.lines).toHaveLength(16);
+    expect(plainRes.lines[0]).toBe("log line 25");
+    expect(plainRes.lines[plainRes.lines.length - 1]).toBe("log line 40");
+
+    // 2. Boxed composer with subagent rows below -> starts 10 lines above the top rule
+    //    and preserves ALL subagent/footer rows through the end (ignoring `> ● ...` as composer top)
+    const boxed = [
+      ...Array.from({ length: 30 }, (_, i) => `output ${i + 1}`),
+      "────────────────────────────────────────", // index 30 (composer top)
+      "> ",
+      "────────────────────────────────────────",
+      "> ● Agent(Researcher) running...",
+      "  ● Agent(Builder) running...",
+      "  ● Agent(Tester) running...",
+      "  ● Agent(Reviewer) idle",
+      "  Auto mode · 4 agents",
+    ];
+    const boxedRes = defaultTailSlice(boxed);
+    expect(boxedRes.start).toBe(20);
+    expect(boxedRes.lines[0]).toBe("output 21");
+    expect(boxedRes.lines[boxedRes.lines.length - 1]).toBe("  Auto mode · 4 agents");
+    expect(boxedRes.lines.some((l) => l.includes("> ● Agent(Researcher)"))).toBe(true);
+    expect(boxedRes.lines.some((l) => l.includes("● Agent(Reviewer)"))).toBe(true);
+
+    expect(resolveReadWindow({ total: boxed.length, lines: boxed, mode: "tail" })).toEqual({
+      start: 20,
+      end: boxed.length,
+    });
+    // Explicit -n 50 bypasses smart default
+    expect(resolveReadWindow({ total: boxed.length, lines: boxed, mode: "tail", n: 50 })).toEqual({
+      start: 0,
+      end: boxed.length,
+    });
+
+    // 3. Standalone unboxed prompt row (e.g. codex `›`)
+    const unboxed = [
+      ...Array.from({ length: 30 }, (_, i) => `step ${i + 1}`),
+      "› next prompt",
+      "  ⏎ send · 80% context left",
+    ];
+    const unboxedRes = defaultTailSlice(unboxed);
+    expect(unboxedRes.start).toBe(20);
+    expect(unboxedRes.lines[0]).toBe("step 21");
+    expect(unboxedRes.lines[unboxedRes.lines.length - 1]).toBe("  ⏎ send · 80% context left");
   });
 
   it("respects -n for tail/head; cat ignores -n (stays whole)", async () => {

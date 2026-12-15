@@ -46,6 +46,10 @@ pub enum ReadMode {
 const IDLE_THRESHOLD_MS: i64 = 60_000;
 const TYPING_WINDOW_MS: i64 = 3_000;
 const READ_PAGE_DEFAULT: usize = 96;
+const TAIL_DEFAULT_LINES: usize = 16;
+const TAIL_CONTEXT_ABOVE_COMPOSER: usize = 10;
+const TAIL_BOXED_SEARCH_ROWS: usize = 40;
+const TAIL_PROMPT_SEARCH_ROWS: usize = 20;
 const MAX_RENDER_BYTES: u64 = 64 * 1024 * 1024;
 const SCREEN_TAIL_BYTES: u64 = 32_768;
 const SCREEN_TAIL_ROWS: usize = 40;
@@ -2171,7 +2175,7 @@ const READ_HELP: &str = "\
 Usage: ay read/cat/tail/head <keyword...> [options]
 
 Pagination (static read; render the log once, window the rendered lines):
-  -n N                        number of lines (default: 96 for tail/head)
+  -n N                        number of lines (tail default: 16, or 10 above input box; head default: 96)
   --last N | --head N         last / first N lines
   --range A:B                 lines A..B (1-indexed, inclusive)
   --before-line L [--limit N] the page of N lines ending just above line L
@@ -2195,6 +2199,7 @@ pub struct ReadWindow {
 #[derive(Debug, Default)]
 pub struct WindowOpts<'a> {
     pub total: usize,
+    pub lines: Option<&'a [String]>,
     pub mode: Option<ReadMode>,
     pub n: Option<usize>,
     pub last: Option<usize>,
@@ -2202,6 +2207,111 @@ pub struct WindowOpts<'a> {
     pub range: Option<&'a str>,
     pub before_line: Option<usize>,
     pub limit: Option<usize>,
+}
+
+fn is_composer_top_rule(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let rest = trimmed
+        .strip_prefix('╭')
+        .or_else(|| trimmed.strip_prefix('┌'))
+        .unwrap_or(trimmed);
+    rest.chars().take(3).filter(|&c| c == '─' || c == '━').count() == 3
+}
+
+fn is_subagent_bullet(c: char) -> bool {
+    matches!(
+        c,
+        '●' | '○'
+            | '◉'
+            | '◎'
+            | '✓'
+            | '✔'
+            | '✗'
+            | '✘'
+            | '✕'
+            | '✖'
+            | '◐'
+            | '◑'
+            | '◒'
+            | '◓'
+            | '◆'
+            | '◇'
+            | '▪'
+            | '▫'
+            | '\u{2800}'..='\u{28FF}'
+    )
+}
+
+fn is_composer_prompt_row(line: &str) -> bool {
+    let mut s = line.trim_start();
+    if let Some(after_border) = s.strip_prefix('│') {
+        s = after_border.trim_start();
+    }
+    let Some(first) = s.chars().next() else {
+        return false;
+    };
+    if !matches!(first, '>' | '❯' | '›') {
+        return false;
+    }
+    let rest = &s[first.len_utf8()..];
+    if let Some(next) = rest.chars().next() {
+        if !next.is_whitespace() {
+            return false;
+        }
+    }
+    let after = rest.trim_start();
+    if let Some(ch) = after.chars().next() {
+        if is_subagent_bullet(ch) {
+            return false;
+        }
+    }
+    true
+}
+
+fn find_input_box_top(lines: &[String]) -> Option<usize> {
+    let mut bottom = lines.len();
+    while bottom > 0 && lines[bottom - 1].trim().is_empty() {
+        bottom -= 1;
+    }
+    if bottom == 0 {
+        return None;
+    }
+
+    // 1. Boxed composer (agy / claude / gemini): last top-border rule directly
+    //    above a prompt row (`>` / `❯` / `›`, excluding subagent rows like `> ● ...`).
+    if bottom >= 2 {
+        let search_start = bottom.saturating_sub(TAIL_BOXED_SEARCH_ROWS);
+        for i in (search_start..bottom - 1).rev() {
+            if is_composer_top_rule(&lines[i]) && is_composer_prompt_row(&lines[i + 1]) {
+                return Some(i);
+            }
+        }
+    }
+
+    // 2. Standalone unboxed prompt row (e.g. codex `›` or plain `❯`/`>`)
+    //    in the bottom region.
+    let search_start = bottom.saturating_sub(TAIL_PROMPT_SEARCH_ROWS);
+    for i in (search_start..bottom).rev() {
+        if is_composer_prompt_row(&lines[i]) {
+            return Some(i);
+        }
+    }
+
+    None
+}
+
+/// Compute the smart default slice for `ay tail` when no explicit window flag
+/// (`-n` / `--last` / `--head` / `--range` / `--before-line`) is provided:
+/// - If an input box / composer is detected near the bottom, start 10 lines
+///   above its top row through the very last line (preserving all subagent and
+///   footer rows below the composer).
+/// - Otherwise, return the last 16 lines.
+pub fn default_tail_slice(lines: &[String]) -> (usize, &[String]) {
+    let start = match find_input_box_top(lines) {
+        Some(top) => top.saturating_sub(TAIL_CONTEXT_ABOVE_COMPOSER),
+        None => lines.len().saturating_sub(TAIL_DEFAULT_LINES),
+    };
+    (start, &lines[start..])
 }
 
 /// Resolve `[start, end)` (0-indexed half-open) into rendered lines.
@@ -2252,9 +2362,21 @@ pub fn resolve_read_window(opts: &WindowOpts<'_>) -> ReadWindow {
             start: 0,
             end: clamp(n.unwrap_or(READ_PAGE_DEFAULT)),
         },
-        ReadMode::Tail => ReadWindow {
-            start: clamp(total.saturating_sub(n.unwrap_or(READ_PAGE_DEFAULT))),
-            end: total,
+        ReadMode::Tail => match n {
+            Some(count) => ReadWindow {
+                start: clamp(total.saturating_sub(count)),
+                end: total,
+            },
+            None => {
+                let start = match opts.lines {
+                    Some(lines) => default_tail_slice(lines).0,
+                    None => clamp(total.saturating_sub(TAIL_DEFAULT_LINES)),
+                };
+                ReadWindow {
+                    start: clamp(start),
+                    end: total,
+                }
+            }
         },
         ReadMode::Cat => ReadWindow {
             start: 0,
@@ -2516,6 +2638,7 @@ pub fn run_read(mode: ReadMode, args: &[String]) -> CliOutcome {
     let total = all_lines.len();
     let win = resolve_read_window(&WindowOpts {
         total,
+        lines: Some(&all_lines),
         mode: Some(mode),
         n,
         last,
@@ -3024,7 +3147,7 @@ mod tests {
                 end: 104
             }
         );
-        // tail default (96 lines)
+        // tail default (16 lines when no input box is present)
         assert_eq!(
             resolve_read_window(&WindowOpts {
                 total: 150,
@@ -3032,9 +3155,31 @@ mod tests {
                 ..Default::default()
             }),
             ReadWindow {
-                start: 54,
+                start: 134,
                 end: 150
             }
+        );
+        // tail explicit -n 50 still returns last 50 lines
+        assert_eq!(
+            resolve_read_window(&WindowOpts {
+                total: 150,
+                mode: Some(ReadMode::Tail),
+                n: Some(50),
+                ..Default::default()
+            }),
+            ReadWindow {
+                start: 100,
+                end: 150
+            }
+        );
+        // head default still 96 lines
+        assert_eq!(
+            resolve_read_window(&WindowOpts {
+                total: 150,
+                mode: Some(ReadMode::Head),
+                ..Default::default()
+            }),
+            ReadWindow { start: 0, end: 96 }
         );
         // head with -n 10
         assert_eq!(
@@ -3055,6 +3200,78 @@ mod tests {
             }),
             ReadWindow { start: 0, end: 150 }
         );
+    }
+
+    #[test]
+    fn default_tail_slice_smart_window() {
+        // 1. No input box -> last 16 lines
+        let plain: Vec<String> = (1..=40).map(|i| format!("log line {i}")).collect();
+        let (start, slice) = default_tail_slice(&plain);
+        assert_eq!(start, 24);
+        assert_eq!(slice.len(), 16);
+        assert_eq!(slice.first().map(String::as_str), Some("log line 25"));
+        assert_eq!(slice.last().map(String::as_str), Some("log line 40"));
+
+        // 2. Boxed composer with subagent rows below -> starts 10 lines above
+        //    the top rule and preserves ALL subagent/footer rows through the end,
+        //    never mistaking `> ● Agent(...)` below the composer for the composer top.
+        let mut boxed: Vec<String> = (1..=30).map(|i| format!("output {i}")).collect();
+        let composer_top = boxed.len(); // index 30
+        boxed.push("────────────────────────────────────────".to_string());
+        boxed.push("> ".to_string());
+        boxed.push("────────────────────────────────────────".to_string());
+        boxed.push("> ● Agent(Researcher) running...".to_string());
+        boxed.push("  ● Agent(Builder) running...".to_string());
+        boxed.push("  ● Agent(Tester) running...".to_string());
+        boxed.push("  ● Agent(Reviewer) idle".to_string());
+        boxed.push("  Auto mode · 4 agents".to_string());
+
+        let (start, slice) = default_tail_slice(&boxed);
+        assert_eq!(start, composer_top - 10);
+        assert_eq!(slice.first().map(String::as_str), Some("output 21"));
+        assert_eq!(slice.last().map(String::as_str), Some("  Auto mode · 4 agents"));
+        assert!(slice.iter().any(|l| l.contains("> ● Agent(Researcher)")));
+        assert!(slice.iter().any(|l| l.contains("● Agent(Reviewer)")));
+
+        // resolve_read_window integrates default_tail_slice when no explicit flag is set,
+        // and explicit -n 50 bypasses it.
+        let win_default = resolve_read_window(&WindowOpts {
+            total: boxed.len(),
+            lines: Some(&boxed),
+            mode: Some(ReadMode::Tail),
+            ..Default::default()
+        });
+        assert_eq!(
+            win_default,
+            ReadWindow {
+                start: composer_top - 10,
+                end: boxed.len()
+            }
+        );
+        let win_explicit = resolve_read_window(&WindowOpts {
+            total: boxed.len(),
+            lines: Some(&boxed),
+            mode: Some(ReadMode::Tail),
+            n: Some(50),
+            ..Default::default()
+        });
+        assert_eq!(
+            win_explicit,
+            ReadWindow {
+                start: 0,
+                end: boxed.len()
+            }
+        );
+
+        // 3. Standalone unboxed prompt row (e.g. codex `›`) -> starts 10 lines above it
+        let mut unboxed: Vec<String> = (1..=30).map(|i| format!("step {i}")).collect();
+        let prompt_idx = unboxed.len(); // index 30
+        unboxed.push("› next prompt".to_string());
+        unboxed.push("  ⏎ send · 80% context left".to_string());
+        let (start, slice) = default_tail_slice(&unboxed);
+        assert_eq!(start, prompt_idx - 10);
+        assert_eq!(slice.first().map(String::as_str), Some("step 21"));
+        assert_eq!(slice.last().map(String::as_str), Some("  ⏎ send · 80% context left"));
     }
 
     #[test]

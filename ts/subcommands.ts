@@ -1486,7 +1486,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `                                        agent's whole process tree, + box vitals\n` +
       `  ay usage [--json]                   workspace token/quota observations\n` +
       `  ay usage pace [adaptive|manual|off]  control admission pacing in this workspace\n` +
-      `  ay tail [-f] [-n N] <keyword>       last N lines (96), -f to follow\n` +
+      `  ay tail [-f] [-n N] <keyword>       smart tail (16 lines, or 10 above input box), -f to follow\n` +
       `  ay tail <keyword> --until TEXT      block until TEXT is printed, then exit 0\n` +
       `      [--timeout 10m] [-q] [--regex]    (1 = agent exited without it, 2 = no match,\n` +
       `      [--fail-on TEXT] [--count N]       3 = --fail-on hit first)\n` +
@@ -2014,6 +2014,7 @@ async function runRemoteRead(
   reconnectTimeoutMs = 120_000,
   _plain = false,
   until?: UntilWait,
+  smartDefaultTail = false,
 ): Promise<number> {
   const keyword = remote.keyword ?? "";
   if (!keyword) {
@@ -2247,6 +2248,10 @@ async function runRemoteRead(
       return 1;
     }
     text = await renderRawLog(new TextEncoder().encode(raw), { mode, n });
+  }
+  if (smartDefaultTail && mode === "tail") {
+    const lines = text.replace(/\n$/, "").split("\n");
+    text = defaultTailSlice(lines).lines.join("\n");
   }
   process.stderr.write(`[remote ${remote.label}  ${keyword}]\n`);
   process.stdout.write(text);
@@ -4042,7 +4047,10 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
       default: false,
       description: "With --until, print only the matching line (no streamed output)",
     })
-    .option("n", { type: "number", description: "Number of lines (default: 96 for tail/head)" })
+    .option("n", {
+      type: "number",
+      description: "Number of lines (tail default: 16, or 10 above input box; head default: 96)",
+    })
     .option("last", { type: "number", description: "Show the last N rendered lines" })
     .option("head", { type: "number", description: "Show the first N rendered lines" })
     .option("range", {
@@ -4133,16 +4141,21 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
   if (keyword) {
     const remote = await resolveRemoteSpec(keyword);
     const nFlag2 = argv.n;
-    const n2 =
-      nFlag2 !== undefined && Number.isFinite(nFlag2) && nFlag2 > 0
-        ? Math.floor(nFlag2)
-        : mode === "cat"
-          ? 0
-          : 96;
+    const explicitN2 = nFlag2 !== undefined && Number.isFinite(nFlag2) && nFlag2 > 0;
+    const n2 = explicitN2 ? Math.floor(nFlag2) : mode === "cat" ? 0 : 96;
     const reconnectTimeoutMs = ((argv["reconnect-timeout"] as number) ?? 120) * 1000;
     if (remote) {
       if (untilMatch === null)
-        return runRemoteRead(remote, mode, argv.follow, n2, reconnectTimeoutMs, plain);
+        return runRemoteRead(
+          remote,
+          mode,
+          argv.follow,
+          n2,
+          reconnectTimeoutMs,
+          plain,
+          undefined,
+          mode === "tail" && !argv.follow && !explicitN2,
+        );
       // A remote wait follows the server's SSE stream instead of a local log, but
       // reports the same exit codes. `--until` implies -f here too.
       return runRemoteRead(remote, mode, true, n2, reconnectTimeoutMs, plain, {
@@ -4284,6 +4297,7 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
   const total = allLines.length;
   const win = resolveReadWindow({
     total,
+    lines: allLines,
     mode,
     n: argv.n,
     last: argv.last,
@@ -5071,6 +5085,71 @@ export interface ReadWindow {
 }
 
 export const READ_PAGE_DEFAULT = 96;
+export const TAIL_DEFAULT_LINES = 16;
+export const TAIL_CONTEXT_ABOVE_COMPOSER = 10;
+const TAIL_BOXED_SEARCH_ROWS = 40;
+const TAIL_PROMPT_SEARCH_ROWS = 20;
+
+const COMPOSER_TOP_RULE_RE = /^\s*(?:[╭┌])?[─━]{3,}/u;
+const COMPOSER_PROMPT_ROW_RE = /^\s*(?:│\s*)?[❯›>](?:$|\s(.*)$)/u;
+const SUBAGENT_BULLET_RE = /^[●○◉◎✓✔✗✘✕✖◐◑◒◓◆◇▪▫\u2800-\u28FF]/u;
+
+function isComposerTopRule(line: string): boolean {
+  return COMPOSER_TOP_RULE_RE.test(line);
+}
+
+function isComposerPromptRow(line: string): boolean {
+  const m = COMPOSER_PROMPT_ROW_RE.exec(line);
+  if (!m) return false;
+  const after = (m[1] ?? "").trimStart();
+  if (!after) return true;
+  return !SUBAGENT_BULLET_RE.test(after);
+}
+
+function findInputBoxTop(lines: readonly string[]): number | null {
+  let bottom = lines.length;
+  while (bottom > 0 && lines[bottom - 1]!.trim() === "") bottom--;
+  if (bottom === 0) return null;
+
+  // 1. Boxed composer (agy / claude / gemini): last top-border rule directly
+  //    above a prompt row (`>` / `❯` / `›`, excluding subagent rows like `> ● ...`).
+  if (bottom >= 2) {
+    const searchStart = Math.max(0, bottom - TAIL_BOXED_SEARCH_ROWS);
+    for (let i = bottom - 2; i >= searchStart; i--) {
+      if (isComposerTopRule(lines[i]!) && isComposerPromptRow(lines[i + 1]!)) {
+        return i;
+      }
+    }
+  }
+
+  // 2. Standalone unboxed prompt row (e.g. codex `›` or plain `❯`/`>`)
+  //    in the bottom region.
+  const searchStart = Math.max(0, bottom - TAIL_PROMPT_SEARCH_ROWS);
+  for (let i = bottom - 1; i >= searchStart; i--) {
+    if (isComposerPromptRow(lines[i]!)) {
+      return i;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Compute the smart default slice for `ay tail` when no explicit window flag
+ * (`-n` / `--last` / `--head` / `--range` / `--before-line`) is provided:
+ * - If an input box / composer is detected near the bottom, start 10 lines
+ *   above its top row through the very last line (preserving all subagent and
+ *   footer rows below the composer).
+ * - Otherwise, return the last 16 lines.
+ */
+export function defaultTailSlice(lines: readonly string[]): { start: number; lines: string[] } {
+  const top = findInputBoxTop(lines);
+  const start =
+    top !== null
+      ? Math.max(0, top - TAIL_CONTEXT_ABOVE_COMPOSER)
+      : Math.max(0, lines.length - TAIL_DEFAULT_LINES);
+  return { start, lines: lines.slice(start) };
+}
 
 /**
  * Resolve which rendered lines to show. Precedence (first match wins):
@@ -5078,11 +5157,13 @@ export const READ_PAGE_DEFAULT = 96;
  *   2. `beforeLine` (+limit)— the page of `limit` lines ending just ABOVE line L
  *                             (the pagination cursor `ay read` prints in its footer)
  *   3. `head` / `last`      — explicit first/last N rendered lines
- *   4. mode preset + `-n`   — tail/head default to the last/first N (96); cat = all
+ *   4. mode preset + `-n`   — tail defaults to smart window (16 lines, or 10 above input box);
+ *                             head defaults to first 96; cat = all
  * Indices are clamped to `[0, total]`; an empty / non-matching `range` falls through.
  */
 export function resolveReadWindow(opts: {
   total: number;
+  lines?: readonly string[];
   mode: "cat" | "tail" | "head";
   n?: number;
   last?: number;
@@ -5119,7 +5200,13 @@ export function resolveReadWindow(opts: {
 
   const n = pos(opts.n);
   if (opts.mode === "head") return { start: 0, end: clamp(n ?? READ_PAGE_DEFAULT) };
-  if (opts.mode === "tail") return { start: clamp(total - (n ?? READ_PAGE_DEFAULT)), end: total };
+  if (opts.mode === "tail") {
+    if (n != null) return { start: clamp(total - n), end: total };
+    const start = opts.lines
+      ? defaultTailSlice(opts.lines).start
+      : clamp(total - TAIL_DEFAULT_LINES);
+    return { start: clamp(start), end: total };
+  }
   return { start: 0, end: total }; // cat / read: whole log
 }
 
