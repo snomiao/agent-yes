@@ -1,6 +1,7 @@
 use agent_yes::{
-    agent_permissions, build_info, cli_read, config_loader, fifo, identity, live_output, log_files,
-    pid_store, reaper, running_lock, supported_clis, usage, utils, vterm, whoami, workdir_sampler,
+    agent_permissions, build_info, cli_control, cli_read, config_loader, fifo, identity,
+    live_output, log_files, pid_store, reaper, running_lock, supported_clis, usage, utils, vterm,
+    whoami, workdir_sampler,
 };
 
 mod cli;
@@ -193,7 +194,9 @@ fn main() -> Result<()> {
                         Some("usage") => cli_read::CliOutcome::Exit(usage::cli::run_usage(&args[1..])),
                         Some("reap") => cli_read::CliOutcome::Exit(reaper::run_reap(&args[1..])),
                         Some("whoami") => cli_read::CliOutcome::Exit(whoami::run_whoami(&args[1..])),
-                        _ => cli_read::dispatch(&args).unwrap_or(cli_read::CliOutcome::HandBack),
+                        _ => cli_read::dispatch(&args)
+                            .or_else(|| cli_control::dispatch(&args))
+                            .unwrap_or(cli_read::CliOutcome::HandBack),
                     };
                     match outcome {
                         cli_read::CliOutcome::Exit(code) => {
@@ -238,8 +241,8 @@ async fn runner_main(native: Option<cli::Args>) -> Result<()> {
                     std::process::exit(code);
                 }
                 Some(first) if first != "read" || cli::is_manager_invocation() => {
-                    if let Some(cli_read::CliOutcome::Exit(code)) =
-                        cli_read::dispatch(&raw_args[1..])
+                    if let Some(cli_read::CliOutcome::Exit(code)) = cli_read::dispatch(&raw_args[1..])
+                        .or_else(|| cli_control::dispatch(&raw_args[1..]))
                     {
                         std::process::exit(code);
                     }

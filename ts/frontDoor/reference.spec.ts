@@ -282,7 +282,7 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude"], { killSwitch: true, homeKnown: false, pkg: "git" }, "kill-switch"],
   [["--help"], { update: "check-due" }, "help"],
   [["-h"], {}, "help"],
-  [["send"], { homeKnown: false }, "subcommand"],
+  [["serve"], { homeKnown: false }, "subcommand"],
   [["--verbose", "claude"], { envUtf8: false }, "grammar-no-cli"],
   // A version request: the guards and A1's side condition, and no state rule.
   [["--version"], {}, ANSWER],

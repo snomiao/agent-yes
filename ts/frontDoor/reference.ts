@@ -376,6 +376,19 @@ function looksLikeRemoteToken(token: string): boolean {
   );
 }
 
+function firstPositional(rest: string[], valueFlags: readonly string[]): string | undefined {
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    if (a === "--") return rest[i + 1];
+    if (valueFlags.includes(a)) {
+      i++;
+      continue;
+    }
+    if (!a.startsWith("-")) return a;
+  }
+  return undefined;
+}
+
 /**
  * Whether `args` is a subcommand invocation handled natively by the Rust front
  * door. Mirrors `is_native_subcommand` in `rs/src/front_door.rs`.
@@ -384,7 +397,7 @@ export function isNativeSubcommand(args: string[]): boolean {
   const cmd = args[0];
   if (cmd === undefined) return false;
   const rest = args.slice(1);
-  if (cmd === "usage" || cmd === "reap" || cmd === "whoami") return true;
+  if (cmd === "usage" || cmd === "reap" || cmd === "whoami" || cmd === "kill") return true;
   if (cmd === "ls" || cmd === "list") {
     return !rest.some(
       (a) =>
@@ -475,6 +488,39 @@ export function isNativeSubcommand(args: string[]): boolean {
         a.startsWith("--remote=") ||
         (!a.startsWith("-") && looksLikeRemoteToken(a)),
     );
+  }
+  const hasRemote = rest.some((a) => a === "--remote" || a.startsWith("--remote="));
+  if (cmd === "stop") {
+    const first = firstPositional(rest, ["--method", "--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
+  }
+  if (cmd === "exit") {
+    const first = firstPositional(rest, ["--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
+  }
+  if (cmd === "msgs") {
+    const first = firstPositional(rest, ["-n", "--n", "--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
+  }
+  if (cmd === "key") {
+    const first = firstPositional(rest, ["--pace", "--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
+  }
+  if (cmd === "restart") {
+    const first = firstPositional(rest, ["--cwd"]);
+    return (
+      !hasRemote &&
+      !rest.includes("--scheduled") &&
+      !(first !== undefined && looksLikeRemoteToken(first))
+    );
+  }
+  if (cmd === "submit") {
+    const first = firstPositional(rest, ["--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
+  }
+  if (cmd === "send") {
+    const first = firstPositional(rest, ["--code", "--remark", "--cwd"]);
+    return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
   }
   return false;
 }
