@@ -1,6 +1,6 @@
 [package]
 name = "agent-yes"
-version = "1.331.0"
+version = "1.332.0"
 edition = "2021"
 description = "A meta-harness for driving and coordinating agent harnesses"
 authors = ["snomiao"]
