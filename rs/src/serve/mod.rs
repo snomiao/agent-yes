@@ -13,6 +13,7 @@ pub(crate) fn current_uid() -> libc::uid_t {
 
 pub mod agent_share;
 pub mod api;
+pub mod cli;
 pub mod control;
 pub mod discover;
 pub mod e2e;

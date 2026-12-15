@@ -1,7 +1,7 @@
 use agent_yes::{
     agent_permissions, build_info, cli_control, cli_read, config_loader, fifo, identity,
-    live_output, log_files, pid_store, reaper, running_lock, supported_clis, usage, utils, vterm,
-    whoami, workdir_sampler,
+    live_output, log_files, pid_store, reaper, running_lock, serve, supported_clis, usage, utils,
+    vterm, whoami, workdir_sampler,
 };
 
 mod cli;
@@ -175,7 +175,20 @@ fn warn_cwd_passthrough() {
 fn main() -> Result<()> {
     use front_door_os::{Checked, Role};
     match front_door_os::role() {
-        Role::Standalone => runner_main(None),
+        Role::Standalone => {
+            // Handle `agent-yes serve ...` before `runner_main` starts its
+            // tokio runtime so env vars can be cleaned single-threaded and
+            // `serve::cli` owns its own runtime.
+            let raw_args: Vec<String> = std::env::args().collect();
+            if raw_args.get(1).map(String::as_str) == Some("serve") {
+                if let cli_read::CliOutcome::Exit(code) =
+                    serve::cli::dispatch_ay_serve(&raw_args[2..], None)
+                {
+                    std::process::exit(code);
+                }
+            }
+            runner_main(None)
+        }
         Role::Orphan(orphan) => front_door_os::orphan_exit(&orphan),
         Role::Command(command) => {
             // A panic in the front door is a decline: the JavaScript answers.
@@ -194,6 +207,10 @@ fn main() -> Result<()> {
                         Some("usage") => cli_read::CliOutcome::Exit(usage::cli::run_usage(&args[1..])),
                         Some("reap") => cli_read::CliOutcome::Exit(reaper::run_reap(&args[1..])),
                         Some("whoami") => cli_read::CliOutcome::Exit(whoami::run_whoami(&args[1..])),
+                        Some("serve") => {
+                            let ui_dir = command.root.join("lab").join("ui");
+                            serve::cli::dispatch_ay_serve(&args[1..], Some(&ui_dir))
+                        }
                         _ => cli_read::dispatch(&args)
                             .or_else(|| cli_control::dispatch(&args))
                             .unwrap_or(cli_read::CliOutcome::HandBack),
