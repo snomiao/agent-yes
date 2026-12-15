@@ -172,6 +172,12 @@ some-command-emits-streaming-jsonl | ay send agent-id --stdin --lines \
   --remark 'Source: https://example.com/thread/123'
 ```
 
+Use `producer | ay send @myself --stdin` to stream to the current agent.
+The target is the registered agent id from `ay whoami`. Outside an agent session
+the command fails without falling back to a directory match. In PowerShell,
+quote `'@myself'`. Use `ay send @myself -` or `ay send @myself --stdin --lines=false`
+to send one message at EOF.
+
 Complete lines are batched after 300 ms of quiet, with a maximum wait of two
 seconds while delivery is available. EOF flushes the final unterminated line.
 Batches respect the message size limit, including XML escaping and metadata;

@@ -6546,10 +6546,23 @@ export async function streamSendBatches(
   return queued ? SEND_EXIT_QUEUED : 0;
 }
 
+/** Only the explicit @myself --stdin shorthand opts into streaming by default. */
+export function resolveSendInput(
+  selector: string | undefined,
+  stdin?: boolean,
+  lines?: boolean,
+  sender?: { agent_id?: string | null } | null,
+) {
+  if (selector !== "@myself") return { keyword: selector, lines: lines ?? false };
+  if (!sender?.agent_id || !isAgentIdShaped(sender.agent_id))
+    throw new Error("ay send: @myself requires a registered agent-yes session with an agent id");
+  return { keyword: sender.agent_id, lines: lines ?? !!stdin };
+}
+
 async function cmdSend(
   rest: string[],
   inputBody?: string,
-  internal: { stream?: boolean } = {},
+  internal: { stream?: boolean; target?: string } = {},
 ): Promise<number> {
   const y = yargs(rest)
     .help(false)
@@ -6570,7 +6583,7 @@ async function cmdSend(
         "the message was parked for delivery once the box is empty — do not resend;\n" +
         "an identical resend from the same agent within 60s is dropped as a DUPLICATE),\n" +
         "1 everything else.\n\n" +
-        "`-`/--stdin waits for EOF. For a producer that never ends (a tail, a watcher,\n" +
+        "Stdin normally waits for EOF. For a producer that never ends (a tail, a watcher,\n" +
         "an event subscription) add --lines: batches stream as they arrive, a busy\n" +
         "target parks them in order (exit 4 does not stop the stream), and only a\n" +
         "failed delivery stops it.",
@@ -6591,7 +6604,7 @@ async function cmdSend(
     .option("help", { alias: "h", type: "boolean", description: "Show send options" })
     .option("stdin", {
       type: "boolean",
-      description: "Read the body from stdin (alias for positional -); send once at EOF",
+      description: "Read stdin once at EOF, except @myself --stdin streams by default",
     })
     .option("lines", {
       type: "boolean",
@@ -6602,6 +6615,7 @@ async function cmdSend(
       type: "string",
       description: "Attach a source remark as an escaped XML attribute on every message/batch",
     })
+    .example("producer | ay send @myself --stdin", "Stream to this agent by its registered id")
     .example("printf 'hello' | ay send agent-id -", "Send stdin once at EOF")
     .example(
       "producer | ay send agent-id --stdin --lines --remark 'Source: https://example.com/thread/123'",
@@ -6664,11 +6678,18 @@ async function cmdSend(
     latest: argv.latest,
     cwdScope: typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null,
   };
-  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
+  const selector = argv._[0] !== undefined ? String(argv._[0]) : undefined;
+  const self = selector === "@myself";
+  const { keyword, lines } = resolveSendInput(
+    self ? selector : internal.target ?? selector,
+    argv.stdin,
+    argv.lines,
+    self ? await resolveSender() : null,
+  );
   const positionalMessage = argv._.slice(1).map(String).join(" ");
   if (argv.stdin && positionalMessage && positionalMessage !== "-")
     throw new Error("ay send: --stdin cannot be combined with a message argument");
-  if (argv.lines && !argv.stdin && positionalMessage !== "-")
+  if (lines && !argv.stdin && positionalMessage !== "-")
     throw new Error("ay send: --lines requires --stdin or positional -");
   const remark = argv.remark;
   if (remark !== undefined && (argv.raw || process.env.AGENT_YES_SEND_RAW === "1"))
@@ -6686,7 +6707,7 @@ async function cmdSend(
   };
   const streamInput = async (target: string): Promise<number> => {
     const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
-    const remote = await resolveRemoteSpec(target);
+    const remote = self ? undefined : await resolveRemoteSpec(target);
     const overhead = await envelopeCostFor("\n", rawFlag, remote || undefined, remark);
     const fits = (body: string) => {
       const text = body;
@@ -6695,10 +6716,11 @@ async function cmdSend(
     if (!fits(""))
       throw new Error("ay send: --remark leaves no room for stdin within the message limit");
     // Preserve options but pin a local fuzzy match to the resolved session.
-    const args = [...rest];
-    const index = args.indexOf(keyword!);
-    if (index !== -1) args[index] = target;
-    return streamSendBatches(process.stdin, (body) => cmdSend(args, body, { stream: true }), fits);
+    return streamSendBatches(
+      process.stdin,
+      (body) => cmdSend(rest, body, { stream: true, target }),
+      fits,
+    );
   };
 
   if (!keyword)
@@ -6719,14 +6741,14 @@ async function cmdSend(
 
   const codeName = argv.code.toLowerCase();
   {
-    const remote = await resolveRemoteSpec(keyword);
+    const remote = self ? undefined : await resolveRemoteSpec(keyword);
     // --raw / AGENT_YES_SEND_RAW means "deliver verbatim"; it has to be honoured
     // on this path too, now that the remote path wraps at all.
     if (remote && argv.interrupt)
       throw new Error(
         "ay send: --interrupt requires a local target; run ay send --interrupt on the target host",
       );
-    if (remote && rawMessage === "-" && inputBody === undefined && argv.lines)
+    if (remote && rawMessage === "-" && inputBody === undefined && lines)
       return streamInput(keyword);
     if (remote)
       return runRemoteSend(
@@ -6740,7 +6762,10 @@ async function cmdSend(
   }
   const trailing = controlCodeFromName(codeName);
 
-  const record = await resolveOne(keyword, opts);
+  // Recheck the pinned sender against live records for every batch, even with --all.
+  const record = await resolveOne(keyword, self ? { ...opts, all: false } : opts);
+  if (self && (record.agent_id !== keyword || (internal.target && internal.target !== keyword)))
+    throw new Error("ay send: @myself session changed; refusing delivery");
 
   // Misdelivery guard: when the keyword isn't a plain pid (an exact identity),
   // it resolved by cwd/cli/prompt substring — which can silently land on an
@@ -6815,7 +6840,7 @@ async function cmdSend(
 
   let body: string;
   if (rawMessage === "-" && inputBody === undefined) {
-    if (argv.lines) return streamInput(record.agent_id || String(record.pid));
+    if (lines) return streamInput(record.agent_id || String(record.pid));
     body = await readInput();
   } else {
     body = rawMessage;
