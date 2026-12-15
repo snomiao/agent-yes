@@ -8082,6 +8082,34 @@ async function cmdExit(rest: string[]): Promise<number> {
 // ay attach
 // ---------------------------------------------------------------------------
 
+/**
+ * Render the initial screen snapshot for `ay attach` at the attach terminal's
+ * geometry so wrapped lines match the user's viewport rather than defaulting to
+ * 200 columns.
+ */
+export async function renderAttachReplay(
+  buf: Uint8Array,
+  size: { cols?: number; rows?: number },
+): Promise<string> {
+  const cols = size.cols && size.cols > 0 ? Math.floor(size.cols) : undefined;
+  const rows = size.rows && size.rows > 0 ? Math.floor(size.rows) : 50;
+  return await renderRawLog(buf, { mode: "tail", n: rows, cols, rows });
+}
+
+/**
+ * Format the initial attach replay payload for stdout. On a TTY, clear the
+ * screen and home the cursor before writing so prior scrollback and attach
+ * banners never bleed into TUI rows, and omit the trailing newline that would
+ * scroll the top line off or desync relative cursor diffs.
+ */
+export function formatAttachReplayOutput(replay: string, isTTY: boolean): string {
+  if (isTTY) {
+    return `\x1b[2J\x1b[H${replay}`;
+  }
+  if (!replay) return "";
+  return replay.endsWith("\n") ? replay : `${replay}\n`;
+}
+
 async function cmdAttach(rest: string[]): Promise<number> {
   const y = yargs(rest)
     .usage("Usage: ay attach <keyword> [--escape ctrl-\\]")
@@ -8135,6 +8163,15 @@ async function cmdAttach(rest: string[]): Promise<number> {
   const fifoPath = record.fifo_file;
   const logPath = record.log_file;
 
+  // Some ptys report 0×0 for a beat after allocation and — because the size was
+  // correct from creation — never fire a 'resize', so a single initial send would
+  // skip on 0×0 and then never retry. Poll briefly for a real size before replay
+  // and the first resize report.
+  if (process.stdout.isTTY) {
+    for (let i = 0; i < 15 && (!process.stdout.columns || !process.stdout.rows); i++)
+      await new Promise((r) => setTimeout(r, 100));
+  }
+
   // 1. Replay the current screen via @xterm/headless so the user sees a
   //    coherent snapshot instead of half-frame ANSI garbage. Cap input bytes
   //    so multi-MB logs don't stall the attach.
@@ -8150,8 +8187,10 @@ async function cmdAttach(rest: string[]): Promise<number> {
       try {
         const buf = Buffer.alloc(initialOffset - readStart);
         await fh.read(buf, 0, buf.length, readStart);
-        const rows = process.stdout.rows ?? 50;
-        replay = await renderRawLog(buf, { mode: "tail", n: rows });
+        replay = await renderAttachReplay(buf, {
+          cols: process.stdout.columns,
+          rows: process.stdout.rows,
+        });
       } finally {
         await fh.close();
       }
@@ -8189,17 +8228,12 @@ async function cmdAttach(rest: string[]): Promise<number> {
       `[detach: ${escapeName}]\n`,
   );
   resizeCtrl.logMode();
-  if (replay) {
-    process.stdout.write(replay);
-    if (!replay.endsWith("\n")) process.stdout.write("\n");
+  const replayOutput = formatAttachReplayOutput(replay, Boolean(process.stdout.isTTY));
+  if (replayOutput) {
+    process.stdout.write(replayOutput);
   }
 
-  // Some ptys report 0×0 for a beat after allocation and — because the size was
-  // correct from creation — never fire a 'resize', so a single initial send would
-  // skip on 0×0 and then never retry. Poll briefly for a real size before the first report.
-  for (let i = 0; i < 15 && (!process.stdout.columns || !process.stdout.rows); i++)
-    await new Promise((r) => setTimeout(r, 100));
-  await resizeCtrl.nudgeWin32DirectIfNeeded();
+  await resizeCtrl.nudgeForRedraw();
   await resizeCtrl.sendResize();
   resizeCtrl.startHeartbeat();
   await new Promise((r) => setTimeout(r, 50)); // let agent redraw

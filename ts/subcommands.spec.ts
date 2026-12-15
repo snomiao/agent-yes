@@ -5372,3 +5372,27 @@ describe("subcommands quota-wait state", () => {
     );
   });
 });
+
+describe("ay attach replay formatting", () => {
+  it("renders initial attach replay at the terminal's cols and rows", async () => {
+    const { renderAttachReplay } = await loadModule();
+    const longLine = "A".repeat(45);
+    const buf = new TextEncoder().encode(`${longLine}\r\n`);
+
+    const wrapped = await renderAttachReplay(buf, { cols: 20, rows: 10 });
+    const lines = wrapped.split("\n");
+    expect(lines).toEqual(["A".repeat(20), "A".repeat(20), "A".repeat(5)]);
+
+    const tailed = await renderAttachReplay(buf, { cols: 20, rows: 2 });
+    expect(tailed.split("\n")).toEqual(["A".repeat(20), "A".repeat(5)]);
+  });
+
+  it("clears screen and homes cursor on TTY without appending an extra newline", async () => {
+    const { formatAttachReplayOutput } = await loadModule();
+    expect(formatAttachReplayOutput("line1\nline2", true)).toBe("\x1b[2J\x1b[Hline1\nline2");
+    expect(formatAttachReplayOutput("", true)).toBe("\x1b[2J\x1b[H");
+    expect(formatAttachReplayOutput("line1\nline2", false)).toBe("line1\nline2\n");
+    expect(formatAttachReplayOutput("line1\n", false)).toBe("line1\n");
+    expect(formatAttachReplayOutput("", false)).toBe("");
+  });
+});
