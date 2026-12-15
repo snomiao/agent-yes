@@ -657,6 +657,111 @@ fn banner_measured(platform: Platform, kind: StdoutKind) -> bool {
         .any(|(system, kinds)| *system == platform.name() && kinds.contains(&kind.name()))
 }
 
+/// Whether a positional token looks like a static remote spec (`http://`,
+/// `https://`, `webrtc://`, `token@host`, or `host:kw`).
+fn looks_like_remote_token(token: &str) -> bool {
+    token.starts_with("http://")
+        || token.starts_with("https://")
+        || token.starts_with("webrtc://")
+        || token.contains('@')
+        || token.contains(':')
+}
+
+/// Whether `args` is a subcommand invocation handled natively by Rust.
+///
+/// Mirrors `isNativeSubcommand` in `ts/frontDoor/reference.ts`:
+/// - `usage`, `reap`, `whoami`: always native.
+/// - Tier 1 read-only local subcommands (`ls`/`list`, `ps`, `status`,
+///   `cat`/`read`/`tail`/`head`, `result`, `note`): native unless static
+///   remote, streaming, wait, or unported flags/specs are present. Runtime
+///   remote aliases (from `remotes.yaml`) or interactive TTY pickers still
+///   hand back cleanly via `cli_read::CliOutcome::HandBack`.
+pub fn is_native_subcommand(args: &[String]) -> bool {
+    let Some(cmd) = args.first().map(String::as_str) else {
+        return false;
+    };
+    let rest = &args[1..];
+    match cmd {
+        "usage" | "reap" | "whoami" => true,
+        "ls" | "list" => !rest.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "-w" | "--watch"
+                    | "--hosts"
+                    | "--all-remotes"
+                    | "--all-hosts"
+                    | "--waitFor"
+                    | "--wait-for"
+                    | "--remote"
+                    | "--versions"
+                    | "--interval"
+                    | "--timeout"
+                    | "--grace"
+            ) || a.starts_with("--waitFor=")
+                || a.starts_with("--wait-for=")
+                || a.starts_with("--remote=")
+                || a.starts_with("--interval=")
+                || a.starts_with("--timeout=")
+                || a.starts_with("--grace=")
+                || (!a.starts_with('-') && looks_like_remote_token(a))
+        }),
+        "ps" => !rest.iter().any(|a| {
+            matches!(a.as_str(), "--procs" | "--remote") || a.starts_with("--remote=")
+        }),
+        "status" => !rest.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "-w" | "--watch" | "--wait" | "--wait-idle" | "--timeout" | "--interval" | "--remote"
+            ) || a.starts_with("--timeout=")
+                || a.starts_with("--interval=")
+                || a.starts_with("--remote=")
+                || (!a.starts_with('-') && looks_like_remote_token(a))
+        }),
+        "cat" | "read" | "tail" | "head" => !rest.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "-f" | "--follow"
+                    | "--until"
+                    | "--fail-on"
+                    | "--count"
+                    | "--regex"
+                    | "-i"
+                    | "--ignore-case"
+                    | "--timeout"
+                    | "--match-backlog"
+                    | "-q"
+                    | "--quiet"
+                    | "--reconnect-timeout"
+                    | "--remote"
+            ) || a.starts_with("--until=")
+                || a.starts_with("--fail-on=")
+                || a.starts_with("--count=")
+                || a.starts_with("--timeout=")
+                || a.starts_with("--reconnect-timeout=")
+                || a.starts_with("--remote=")
+                || (!a.starts_with('-') && looks_like_remote_token(a))
+        }),
+        "result" => {
+            if rest.first().map(String::as_str) == Some("set") {
+                return false;
+            }
+            !rest.iter().any(|a| {
+                matches!(a.as_str(), "--wait" | "--timeout" | "--interval" | "--remote")
+                    || a.starts_with("--timeout=")
+                    || a.starts_with("--interval=")
+                    || a.starts_with("--remote=")
+                    || (!a.starts_with('-') && looks_like_remote_token(a))
+            })
+        }
+        "note" => !rest.iter().any(|a| {
+            a == "--remote"
+                || a.starts_with("--remote=")
+                || (!a.starts_with('-') && looks_like_remote_token(a))
+        }),
+        _ => false,
+    }
+}
+
 /// The front door's decision for the npm command `command` (`ay`), the
 /// user's arguments `args` (argv[1..]) and what the probes answer
 /// (docs/front-door.md, "The rules, in evaluation order").
@@ -694,7 +799,7 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     if args.is_empty() {
         return Back(Reason::Bare);
     }
-    if matches!(args[0].as_str(), "usage" | "reap" | "whoami") {
+    if is_native_subcommand(&args) {
         if let Some(reason) = guards(probes) {
             return Back(reason);
         }

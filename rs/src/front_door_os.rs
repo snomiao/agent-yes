@@ -1048,12 +1048,7 @@ fn check(outcome: Outcome, probes: &dyn Probes) -> Checked {
     match outcome {
         Outcome::Answer(text) => Checked::Answer(text),
         Outcome::HandBack(reason) => Checked::HandBack(reason),
-        Outcome::Native(vector)
-            if matches!(
-                vector.first().map(String::as_str),
-                Some("usage" | "reap" | "whoami")
-            ) =>
-        {
+        Outcome::Native(vector) if fd::is_native_subcommand(&vector) => {
             Checked::NativeSubcommand(vector)
         }
         Outcome::Native(vector) => match runner_accepts(&vector) {
