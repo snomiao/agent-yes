@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveSendInput, runSubcommand } from "./subcommands.ts";
+import { assertSelfDelivery, resolveSendInput, runSubcommand } from "./subcommands.ts";
 
 describe("send stdin command interface", () => {
+  it("only explicitly addresses the same registered wrapper across batches", () => {
+    const sender = { pid: 21, agent_id: "abc123def456" };
+    expect(() => assertSelfDelivery(sender, { ...sender })).not.toThrow();
+    expect(() => assertSelfDelivery(null, sender)).toThrow(/session changed/);
+    expect(() => assertSelfDelivery(sender, { ...sender, pid: 22 })).toThrow(/session changed/);
+    expect(() => assertSelfDelivery(sender, { ...sender, agent_id: "def456abc123" })).toThrow(/session changed/);
+  });
   it("streams only the explicit self shorthand by default", () => {
     const sender = { agent_id: "abc123def456" };
     const keyword = sender.agent_id;
