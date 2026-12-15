@@ -40,6 +40,7 @@ mod subagent_approval;
 mod supported_clis;
 mod swarm;
 mod title_scanner;
+mod usage;
 mod usage_monitor;
 mod utils;
 mod vterm;
@@ -197,6 +198,11 @@ fn main() -> Result<()> {
                     front_door_os::start_native(&command, &banner);
                     runner_main(Some(args))
                 }
+                Checked::NativeUsage(args) => {
+                    front_door_os::forget_launcher_env(&command);
+                    let code = usage::cli::run_usage(&args[1..]);
+                    std::process::exit(code);
+                }
                 Checked::HandBack(reason) => front_door_os::hand_back(&command, reason),
             }
         }
@@ -214,6 +220,13 @@ async fn runner_main(native: Option<cli::Args>) -> Result<()> {
         // arguments, which are the user's and not the runner's vector.
         Some(parsed) => cli::resolve_args(parsed, "")?,
         None => {
+            // Native `usage` subcommand runs directly in Rust without delegating to JS.
+            let raw_args: Vec<String> = std::env::args().collect();
+            if raw_args.get(1).map(String::as_str) == Some("usage") {
+                let code = usage::cli::run_usage(&raw_args[2..]);
+                std::process::exit(code);
+            }
+
             // Delegate management subcommands (ls/send/restart/stop/serve/…) to the JS
             // launcher. This binary is only the agent runner; without this, a leading
             // subcommand word would be parsed by clap as prompt text and spawn an agent.

@@ -391,6 +391,11 @@ export function decide(command: "ay", args: string[], probes: Probes): Decision 
   const managerCommands = !invokedCliName(argv);
   if (args.length === 1 && (args[0] === "-h" || args[0] === "--help")) return back("help");
   if (isBareManagerInvocation(argv, managerCommands)) return back("bare");
+  if (args[0] === "usage") {
+    const guard = guards(probes);
+    if (guard) return back(guard);
+    return { outcome: "native", runnerArgs: [...args] };
+  }
   if (isSubcommand(args[0], managerCommands)) return back("subcommand");
   if (args.some(actsAnywhere)) return back("token-anywhere");
   if (detectCwdPassthrough(argv) !== null) return back("cwd-flag");
@@ -614,6 +619,14 @@ export function unsound(
   const o = oracle(command, args, probes);
   if (decision.outcome === "answer") {
     return o.version ? null : "answered the version line, but the launcher would not";
+  }
+  if (args[0] === "usage" && !o.version) {
+    const same =
+      decision.runnerArgs.length === args.length &&
+      decision.runnerArgs.every((a, i) => a === args[i]);
+    return same
+      ? null
+      : `usage runnerArgs ${JSON.stringify(decision.runnerArgs)} differ from ${JSON.stringify(args)}`;
   }
   const cli = grammarCli(args);
   const problems = launcherObjections(o, cli);

@@ -1024,6 +1024,7 @@ pub enum Checked {
         args: crate::cli::Args,
         banner: String,
     },
+    NativeUsage(Vec<String>),
     HandBack(Reason),
 }
 
@@ -1047,6 +1048,9 @@ fn check(outcome: Outcome, probes: &dyn Probes) -> Checked {
     match outcome {
         Outcome::Answer(text) => Checked::Answer(text),
         Outcome::HandBack(reason) => Checked::HandBack(reason),
+        Outcome::Native(vector) if vector.first().map(String::as_str) == Some("usage") => {
+            Checked::NativeUsage(vector)
+        }
         Outcome::Native(vector) => match runner_accepts(&vector) {
             None => Checked::HandBack(Reason::RunnerUsage),
             Some(args) => Checked::Native {
