@@ -63,6 +63,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isNativeSubcommand } from "../../ts/frontDoor/reference.ts";
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(HERE, "..", "..");
@@ -626,7 +627,10 @@ export async function entryCheck(log: (s: string) => void): Promise<string[]> {
       .slice(1)
       .map((l) => JSON.parse(l) as FixtureLine)
       .filter((c) => Object.keys(c.probes).length === 0);
-    const natives = lines.filter((c) => c.outcome === "native");
+    // Exclude native Rust subcommands: the native front door handles them
+    // in-process, whereas the JS entry (dist/agent-yes.js) runs subcommands
+    // in TypeScript rather than spawning the Rust runner.
+    const natives = lines.filter((c) => c.outcome === "native" && !isNativeSubcommand(c.args));
     const chosen = new Map<string, FixtureLine>();
     for (const c of sample(natives, 300)) chosen.set(c.id, c);
     for (const c of natives.filter((c) => c.id.startsWith("E-"))) chosen.set(c.id, c);
