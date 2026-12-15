@@ -1288,7 +1288,7 @@ function matrixRows(): MatrixRow[] {
     },
     { state: "ay --help", code: "help", args: ["--help"] },
     { state: "ay", code: "bare", args: [] },
-    { state: "ay ls", code: "subcommand", args: ["ls"] },
+    { state: "ay serve", code: "subcommand", args: ["serve"] },
     { state: "ay claude -- --rust", code: "token-anywhere", args: ["claude", "--", "--rust"] },
     { state: "ay --cwd /x claude", code: "cwd-flag", args: ["--cwd", "/x", "claude"] },
     { state: "ay claude help", code: "trailing-help", args: ["claude", "help"] },
