@@ -366,7 +366,7 @@ export function versionLine(p: Probes): string {
 }
 
 /** Subcommands handled natively by the Rust front door. */
-const NATIVE_SUBCOMMANDS = new Set(["usage", "reap", "whoami"]);
+export const NATIVE_SUBCOMMANDS = new Set(["usage", "reap", "whoami"]);
 
 /**
  * The front door's decision for the npm command `ay` (docs/front-door.md,
