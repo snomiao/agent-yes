@@ -63,6 +63,35 @@ impl LogWriter {
         }
     }
 
+    /// Open an existing raw log file in append mode (used by hot-upgrade adopt
+    /// mode so post-execve output continues appending to the same session log).
+    pub fn open_append(path: PathBuf) -> Self {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let file = match fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                warn!("Failed to open session log {:?} for append: {}", path, e);
+                None
+            }
+        };
+        let written = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        Self {
+            state: Arc::new(Mutex::new(WriterState { file, written })),
+            raw_log_path: Some(path),
+        }
+    }
+
+    /// Flush buffered log bytes to disk (called before in-place `execve()`).
+    pub fn flush(&self) {
+        if let Ok(mut g) = self.state.lock() {
+            if let Some(f) = g.file.as_mut() {
+                let _ = f.flush();
+            }
+        }
+    }
+
     pub fn write(&self, data: &str) -> Option<u64> {
         let Ok(mut g) = self.state.lock() else {
             return None;

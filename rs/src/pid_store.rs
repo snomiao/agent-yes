@@ -275,6 +275,83 @@ impl PidStore {
         }
     }
 
+    /// Update an adopted agent's record in place after a hot-upgrade `execve()`,
+    /// preserving `agent_id`, `started_at`, `wrapper_pid`, and `parent_pid`
+    /// without ever transitioning the row to `exited`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_adopted(
+        &self,
+        pid: u32,
+        cli: &str,
+        prompt: Option<&str>,
+        cwd: &str,
+        log_file: Option<&str>,
+        fifo_file: Option<&str>,
+        agent_id: Option<String>,
+        started_at: i64,
+        parent_pid: Option<u32>,
+    ) {
+        let _lock = acquire_lock(&self.path);
+        let result = (|| -> Result<()> {
+            let mut records = self.read_all()?;
+            if let Some(existing) = records
+                .iter_mut()
+                .rev()
+                .find(|r| r.status != "exited" && (r.wrapper_pid == Some(pid) || r.pid == pid))
+            {
+                existing.pid = pid;
+                existing.wrapper_pid = Some(pid);
+                existing.cli = cli.to_string();
+                existing.cwd = cwd.to_string();
+                if let Some(p) = prompt {
+                    existing.prompt = Some(p.to_string());
+                }
+                if let Some(lf) = log_file {
+                    existing.log_file = Some(lf.to_string());
+                }
+                if let Some(ff) = fifo_file {
+                    existing.fifo_file = Some(ff.to_string());
+                }
+                if existing.agent_id.is_none() {
+                    existing.agent_id = agent_id;
+                }
+                if existing.parent_pid.is_none() {
+                    existing.parent_pid = parent_pid;
+                }
+                existing.started_at = started_at;
+                existing.status = "active".to_string();
+                existing.exit_code = None;
+                existing.exit_reason = None;
+                self.write_all(&records)
+            } else {
+                let record = PidRecord {
+                    mode: None,
+                    pid,
+                    cli: cli.to_string(),
+                    prompt: prompt.map(|s| s.to_string()),
+                    cwd: cwd.to_string(),
+                    log_file: log_file.map(|s| s.to_string()),
+                    fifo_file: fifo_file.map(|s| s.to_string()),
+                    status: "active".to_string(),
+                    unresponsive: false,
+                    exit_code: None,
+                    exit_reason: None,
+                    started_at,
+                    wrapper_pid: Some(pid),
+                    parent_pid,
+                    agent_id: Some(agent_id.unwrap_or_else(new_agent_id)),
+                    title: None,
+                    permissions: None,
+                    quota_wait: None,
+                };
+                self.append(&record)
+            }
+        })();
+        if let Err(e) = result {
+            warn!("PidStore: failed to update adopted record: {}", e);
+        }
+    }
+
     /// Update only an exact log reference; PID reuse must not repoint a newer run.
     pub fn repoint_log(&self, raw: &Path, rendered: &Path) {
         let Some(_lock) = acquire_lock(&self.path) else {
