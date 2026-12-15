@@ -1,0 +1,22 @@
+//! Shared library crate for `agent-yes` and `ayrs` binaries.
+//!
+//! Exposes core process-registry, IPC, log, terminal, configuration, identity,
+//! reaper, usage, whoami, and serve modules without duplicate compilation.
+
+pub mod agent_permissions;
+pub mod build_info;
+pub mod config_loader;
+pub mod fifo;
+pub mod identity;
+pub mod live_output;
+pub mod log_files;
+pub mod pid_store;
+pub mod reaper;
+pub mod running_lock;
+pub mod serve;
+pub mod supported_clis;
+pub mod usage;
+pub mod utils;
+pub mod vterm;
+pub mod whoami;
+pub mod workdir_sampler;

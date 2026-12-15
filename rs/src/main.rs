@@ -1,19 +1,19 @@
-mod agent_permissions;
-mod build_info;
+use agent_yes::{
+    agent_permissions, build_info, config_loader, fifo, identity, live_output, log_files,
+    pid_store, reaper, running_lock, supported_clis, usage, utils, vterm, whoami, workdir_sampler,
+};
+
 mod cli;
 mod codex_restart;
 mod codex_sessions;
 mod config;
-mod config_loader;
 #[cfg(any(windows, test))]
 mod conpty_mode_filter;
 mod context;
 #[cfg(unix)]
 mod cursor_query;
-mod fifo;
 mod front_door;
 mod front_door_os;
-mod identity;
 mod idle_waiter;
 mod init_msg;
 mod installer;
@@ -23,29 +23,19 @@ mod terminal_relay;
 // than rustfmt's.
 #[rustfmt::skip]
 mod js_fallback;
-mod live_output;
-mod log_files;
 mod logger;
 mod messaging;
 mod non_tty_renderer;
-mod pid_store;
 mod pty_spawner;
 mod queued_immediate;
 mod quota_wait;
 mod ready_manager;
-mod reaper;
 mod restart_request;
-mod running_lock;
 mod subagent_approval;
-mod supported_clis;
 mod swarm;
 mod title_scanner;
-mod usage;
 mod usage_monitor;
-mod utils;
-mod vterm;
 mod webhook;
-mod workdir_sampler;
 
 use anyhow::Result;
 use cli::CliArgs;
@@ -198,9 +188,14 @@ fn main() -> Result<()> {
                     front_door_os::start_native(&command, &banner);
                     runner_main(Some(args))
                 }
-                Checked::NativeUsage(args) => {
+                Checked::NativeSubcommand(args) => {
                     front_door_os::forget_launcher_env(&command);
-                    let code = usage::cli::run_usage(&args[1..]);
+                    let code = match args.first().map(String::as_str) {
+                        Some("usage") => usage::cli::run_usage(&args[1..]),
+                        Some("reap") => reaper::run_reap(&args[1..]),
+                        Some("whoami") => whoami::run_whoami(&args[1..]),
+                        _ => unreachable!(),
+                    };
                     std::process::exit(code);
                 }
                 Checked::HandBack(reason) => front_door_os::hand_back(&command, reason),
@@ -220,11 +215,22 @@ async fn runner_main(native: Option<cli::Args>) -> Result<()> {
         // arguments, which are the user's and not the runner's vector.
         Some(parsed) => cli::resolve_args(parsed, "")?,
         None => {
-            // Native `usage` subcommand runs directly in Rust without delegating to JS.
+            // Native subcommands run directly in Rust without delegating to JS.
             let raw_args: Vec<String> = std::env::args().collect();
-            if raw_args.get(1).map(String::as_str) == Some("usage") {
-                let code = usage::cli::run_usage(&raw_args[2..]);
-                std::process::exit(code);
+            match raw_args.get(1).map(String::as_str) {
+                Some("usage") => {
+                    let code = usage::cli::run_usage(&raw_args[2..]);
+                    std::process::exit(code);
+                }
+                Some("reap") => {
+                    let code = reaper::run_reap(&raw_args[2..]);
+                    std::process::exit(code);
+                }
+                Some("whoami") => {
+                    let code = whoami::run_whoami(&raw_args[2..]);
+                    std::process::exit(code);
+                }
+                _ => {}
             }
 
             // Delegate management subcommands (ls/send/restart/stop/serve/…) to the JS

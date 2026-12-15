@@ -20,8 +20,8 @@ use tracing::warn;
 /// `COMPACT_KEEP_BYTES`, which stays comfortably above the render window so no
 /// visible output is lost. Compaction runs in-process under the writer's own
 /// lock, so nothing else appends to the file while it happens.
-pub(crate) const COMPACT_KEEP_BYTES: u64 = 80 * 1024 * 1024;
-pub(crate) const COMPACT_TRIGGER_BYTES: u64 = 160 * 1024 * 1024;
+pub const COMPACT_KEEP_BYTES: u64 = 80 * 1024 * 1024;
+pub const COMPACT_TRIGGER_BYTES: u64 = 160 * 1024 * 1024;
 
 struct WriterState {
     file: Option<fs::File>,
@@ -257,7 +257,7 @@ pub fn compact_orphan_logs(cwd: &str) {
 /// is crash-atomicity: a kill mid-rewrite can leave a duplicated-then-stale tail,
 /// which is harmless for an ephemeral render log (deleted on clean exit; resume
 /// falls back to `--continue`) and self-heals on the next compaction.
-pub(crate) fn compact_tail(path: &Path, keep: u64) -> std::io::Result<u64> {
+pub fn compact_tail(path: &Path, keep: u64) -> std::io::Result<u64> {
     let len = fs::metadata(path)?.len();
     if len <= keep {
         return Ok(len);
@@ -297,7 +297,7 @@ pub fn project_log_dir(cwd: &str) -> Option<PathBuf> {
 /// log_files is compiled into both the main crate and the standalone `ayrs`
 /// binary, so every module that touches the var can share one lock.
 #[cfg(test)]
-pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn ensure_project_gitignore(dir: &Path) -> std::io::Result<()> {
     let path = dir.join(".gitignore");

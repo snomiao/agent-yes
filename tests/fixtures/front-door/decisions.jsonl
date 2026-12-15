@@ -1924,8 +1924,8 @@
 {"id":"B-612a9a7e77","command":"ay","args":["status","x"],"probes":{},"outcome":"handback","reason":"subcommand"}
 {"id":"B-2edcd56880","command":"ay","args":["-y","status"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"B-bdf2271d0c","command":"ay","args":["--timeout","5s","status"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
-{"id":"B-2e854a891b","command":"ay","args":["whoami"],"probes":{},"outcome":"handback","reason":"subcommand"}
-{"id":"B-f1ce5de4f3","command":"ay","args":["whoami","x"],"probes":{},"outcome":"handback","reason":"subcommand"}
+{"id":"B-2e854a891b","command":"ay","args":["whoami"],"probes":{},"outcome":"native","runnerArgs":["whoami"]}
+{"id":"B-f1ce5de4f3","command":"ay","args":["whoami","x"],"probes":{},"outcome":"native","runnerArgs":["whoami","x"]}
 {"id":"B-89bcd8d772","command":"ay","args":["-y","whoami"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"B-c649d6a4b6","command":"ay","args":["--timeout","5s","whoami"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"B-1f8d6b57f1","command":"ay","args":["result"],"probes":{},"outcome":"handback","reason":"subcommand"}
@@ -2064,8 +2064,8 @@
 {"id":"B-52936aa443","command":"ay","args":["callback","x"],"probes":{},"outcome":"handback","reason":"subcommand"}
 {"id":"B-c33e65fc2c","command":"ay","args":["-y","callback"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"B-2069bb292b","command":"ay","args":["--timeout","5s","callback"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
-{"id":"B-562b84c254","command":"ay","args":["reap"],"probes":{},"outcome":"handback","reason":"subcommand"}
-{"id":"B-3c44f23f25","command":"ay","args":["reap","x"],"probes":{},"outcome":"handback","reason":"subcommand"}
+{"id":"B-562b84c254","command":"ay","args":["reap"],"probes":{},"outcome":"native","runnerArgs":["reap"]}
+{"id":"B-3c44f23f25","command":"ay","args":["reap","x"],"probes":{},"outcome":"native","runnerArgs":["reap","x"]}
 {"id":"B-5ade45f74d","command":"ay","args":["-y","reap"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"B-16d28d9b47","command":"ay","args":["--timeout","5s","reap"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"B-97822a57ea","command":"ay","args":["gc"],"probes":{},"outcome":"handback","reason":"subcommand"}

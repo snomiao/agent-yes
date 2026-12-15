@@ -557,7 +557,7 @@ impl PidStore {
 
     /// Every known record, last-line-per-pid merged. `pub(crate)` so the
     /// init-msg wrapper can resolve "who spawned me" without a second reader.
-    pub(crate) fn read_all(&self) -> Result<Vec<PidRecord>> {
+    pub fn read_all(&self) -> Result<Vec<PidRecord>> {
         if !self.path.exists() {
             return Ok(vec![]);
         }
@@ -602,7 +602,7 @@ impl PidStore {
 
 /// RAII guard for the registry lock. Releases (`rmdir`) on drop so every exit
 /// path — including `?` early returns and panics — frees the lock.
-pub(crate) struct RegistryLock {
+pub struct RegistryLock {
     dir: PathBuf,
 }
 
@@ -636,7 +636,7 @@ fn lock_is_stale(dir: &Path) -> bool {
 /// takes over a lock dir older than `LOCK_STALE_MS` (a crashed holder). Returns
 /// `None` if it can't be acquired in time; callers then proceed best-effort
 /// (matching the pre-lock behavior) rather than dropping the write entirely.
-pub(crate) fn acquire_lock(path: &Path) -> Option<RegistryLock> {
+pub fn acquire_lock(path: &Path) -> Option<RegistryLock> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -699,7 +699,7 @@ pub fn render_spawn_envelope(
     )
 }
 
-pub(crate) fn xml_text(value: &str) -> String {
+pub fn xml_text(value: &str) -> String {
     value
         .chars()
         .map(|c| {
@@ -717,7 +717,7 @@ pub(crate) fn xml_text(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-pub(crate) fn xml_attribute(value: &str) -> String {
+pub fn xml_attribute(value: &str) -> String {
     xml_text(value)
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
