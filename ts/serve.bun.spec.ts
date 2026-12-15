@@ -304,6 +304,15 @@ describe("runManagerCmd", () => {
     expect(Date.now() - t0).toBeLessThan(5_000);
   });
 
+  it("returns once the command exits even if a daemon it started holds stdout", async () => {
+    // `oxmgr list` / `pm2 jlist` cold-starting their daemon: the client exits 0,
+    // the daemon inherits the pipe and never closes it.
+    const t0 = Date.now();
+    const r = await runManagerCmd(["sh", "-c", "echo '[]'; sleep 30 &"], { capture: true });
+    expect(r).toEqual({ code: 0, stdout: "[]\n", timedOut: false });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
   it("reports a spawn failure as exit 1", async () => {
     const r = await runManagerCmd(["/nonexistent/oxmgr-binary", "status"]);
     expect(r).toEqual({ code: 1, stdout: "", timedOut: false });

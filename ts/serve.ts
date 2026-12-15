@@ -113,6 +113,7 @@ import {
   allowsSkipPermissions,
 } from "./workspaceConfig.ts";
 import { resolveWorkDir } from "./workDir.ts";
+import { readUntilExit } from "./readUntilExit.ts";
 
 const DEFAULT_PORT = 0;
 const PORTLESS_APP_NAME = "agent-yes";
@@ -1270,8 +1271,10 @@ export async function runManagerCmd(
   } catch {
     return { code: 1, stdout: "", timedOut: false };
   }
+  // Bounded by the child's exit, not EOF: a client that cold-starts its daemon
+  // (`oxmgr list`, `pm2 jlist`) leaves the daemon holding this pipe forever.
   const text = opts.capture
-    ? new Response(p.stdout as ReadableStream).text().catch(() => "")
+    ? readUntilExit(p.stdout as ReadableStream<Uint8Array>, p.exited)
     : Promise.resolve("");
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<"timeout">((r) => {
@@ -4941,7 +4944,11 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       let msg = body.msg ?? "";
       // A message from a shared room names the room, not our alias for it, in
       // its reply hint; fill ours in (ts/roomReplyAlias.ts).
-      if (!raw && /^<ay-(?:remote-)?msg(?:-[0-9a-f]{8})? /.test(msg) && /(?:<|&lt;)alias-for-room-/.test(msg)) {
+      if (
+        !raw &&
+        /^<ay-(?:remote-)?msg(?:-[0-9a-f]{8})? /.test(msg) &&
+        /(?:<|&lt;)alias-for-room-/.test(msg)
+      ) {
         const { fillRoomAlias, roomAliases } = await import("./roomReplyAlias.ts");
         const aliases = await roomAliases();
         msg = fillRoomAlias(msg, (room) => aliases.get(room));

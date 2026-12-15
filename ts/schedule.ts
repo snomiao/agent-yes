@@ -10,6 +10,7 @@ import { ensureBootAutostart } from "./oxmgrService.ts";
 import { ensureNodeRuntime, liveEnv, resolveOxmgrBin } from "./nodeRuntime.ts";
 import { ayScriptOnPath } from "./ayScript.ts";
 import { nativeRoot, staleScheduleLines, type StoredSchedule } from "./nativeMigration.ts";
+import { readUntilExit } from "./readUntilExit.ts";
 
 // `ay schedule` — run an agent on a recurring schedule via oxmgr's cron support.
 // A scheduled job runs once immediately AND on every cron tick (with
@@ -101,7 +102,8 @@ async function run(cmd: string[], capture = false): Promise<{ code: number; out:
     stderr: capture ? "pipe" : "inherit",
     env: liveEnv(),
   });
-  const out = capture ? await new Response(p.stdout).text() : "";
+  // Until exit, not EOF: an `oxmgr` that cold-starts its daemon hands it this pipe.
+  const out = capture ? await readUntilExit(p.stdout as ReadableStream<Uint8Array>, p.exited) : "";
   return { code: (await p.exited) ?? 1, out };
 }
 
