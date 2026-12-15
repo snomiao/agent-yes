@@ -694,6 +694,12 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     if args.is_empty() {
         return Back(Reason::Bare);
     }
+    if matches!(args[0].as_str(), "usage" | "reap" | "whoami") {
+        if let Some(reason) = guards(probes) {
+            return Back(reason);
+        }
+        return Outcome::Native(args);
+    }
     if crate::cli::is_subcommand(&args[0], true) {
         return Back(Reason::Subcommand);
     }
