@@ -224,8 +224,47 @@ pub fn spawn_fifo_reader(
     path: PathBuf,
     tx: tokio::sync::mpsc::Sender<Vec<u8>>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let (handle, _fd) = spawn_fifo_reader_with_fd(path, tx)?;
+    Ok(handle)
+}
+
+/// Same as [`spawn_fifo_reader`], also returning the raw `O_RDWR` keepalive fd
+/// so hot-upgrade can clear `FD_CLOEXEC` and hand it across `execve()`.
+#[cfg(unix)]
+pub fn spawn_fifo_reader_with_fd(
+    path: PathBuf,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+) -> std::io::Result<(std::thread::JoinHandle<()>, i32)> {
+    use std::os::unix::io::AsRawFd;
     let file = open_for_reading(&path)?;
-    let handle = std::thread::spawn(move || {
+    let fd = file.as_raw_fd();
+    let handle = spawn_fifo_reader_from_file(file, path, tx);
+    Ok((handle, fd))
+}
+
+/// Adopt an inherited `O_RDWR` FIFO fd after hot-upgrade `execve()`, re-setting
+/// `FD_CLOEXEC` and resuming the reader thread without reopening or unlinking.
+#[cfg(unix)]
+pub fn spawn_fifo_reader_from_fd(
+    fd: i32,
+    path: PathBuf,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    use std::os::unix::io::FromRawFd;
+    crate::hot_upgrade::set_cloexec(fd)?;
+    // SAFETY: `fd` was inherited from the pre-execve wrapper via HandoffState
+    // and is exclusively owned by this adopted reader.
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    Ok(spawn_fifo_reader_from_file(file, path, tx))
+}
+
+#[cfg(unix)]
+fn spawn_fifo_reader_from_file(
+    file: std::fs::File,
+    path: PathBuf,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
         use std::io::Read;
         let mut reader = file;
         let mut buf = [0u8; 4096];
@@ -247,8 +286,7 @@ pub fn spawn_fifo_reader(
                 }
             }
         }
-    });
-    Ok(handle)
+    })
 }
 
 /// Windows counterpart: a server-side Win32 named pipe. The thread runs its

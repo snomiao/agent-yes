@@ -420,6 +420,22 @@ pub struct AgentContext {
     // is first ready, then the session stays live. None for every other CLI
     // (they receive the prompt via argv instead). See run_with_fifo.
     initial_input: Option<String>,
+    /// True once the initial prompt/input has been delivered (or none was configured).
+    /// Preserved across hot-upgrade `execve()` so the initial prompt is never re-sent.
+    init_msg_sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+
+    // Identity & geometry preserved across hot-upgrade `execve()`.
+    cols: u16,
+    rows: u16,
+    agent_id: Option<String>,
+    started_at_ms: i64,
+    prompt: Option<String>,
+    spawner_id: Option<String>,
+    spawner_pid: Option<u32>,
+    parent_pid: Option<u32>,
+    parent_agent_id: Option<String>,
+    fifo_keepalive_fd: Option<i32>,
+    restored_quota_wait_until_ms: Option<i64>,
 }
 
 impl AgentContext {
@@ -500,8 +516,201 @@ impl AgentContext {
             poke_unresponsive: false,
             watchdog_stalled: false,
             unresponsive: false,
+            init_msg_sent: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                initial_input.is_none(),
+            )),
             initial_input,
+            cols: term_cols,
+            rows: term_rows,
+            agent_id: None,
+            started_at_ms: chrono::Utc::now().timestamp_millis(),
+            prompt: None,
+            spawner_id: None,
+            spawner_pid: None,
+            parent_pid: None,
+            parent_agent_id: None,
+            fifo_keepalive_fd: None,
+            restored_quota_wait_until_ms: None,
         }
+    }
+
+    /// Record agent identity metadata so a `SIGUSR2` hot-upgrade can serialize
+    /// it into [`crate::hot_upgrade::HandoffState`].
+    pub fn set_identity(
+        &mut self,
+        agent_id: Option<String>,
+        started_at_ms: i64,
+        prompt: Option<String>,
+        parent_pid: Option<u32>,
+        parent_agent_id: Option<String>,
+    ) {
+        self.agent_id = agent_id;
+        self.started_at_ms = started_at_ms;
+        self.prompt = prompt;
+        self.parent_pid = parent_pid;
+        self.spawner_pid = parent_pid;
+        self.parent_agent_id = parent_agent_id.clone();
+        self.spawner_id = parent_agent_id;
+    }
+
+    /// Restore runtime state, identity, append-mode log writer, and rehydrated
+    /// vterm screen from a [`crate::hot_upgrade::HandoffState`] after `execve()`.
+    pub async fn restore_from_handoff(&mut self, state: &crate::hot_upgrade::HandoffState) {
+        self.agent_id = state.agent_id.clone();
+        self.started_at_ms = state.started_at;
+        self.prompt = state.prompt.clone();
+        self.spawner_id = state.spawner_id.clone();
+        self.spawner_pid = state.spawner_pid;
+        self.parent_pid = state.parent_pid;
+        self.parent_agent_id = state.parent_agent_id.clone();
+        self.cols = state.cols.max(1);
+        self.rows = state.rows.max(1);
+        self.auto_yes_enabled = state.auto_yes;
+        self.verbose = state.verbose;
+        self.render_plain = state.non_tty;
+        self.fifo_keepalive_fd = state.fifo_keepalive_fd;
+        self.restored_quota_wait_until_ms = state.quota_wait_until_ms;
+        self.subagent_approval
+            .restore_last_card(state.last_approval_card.clone());
+
+        self.init_msg_sent
+            .store(state.init_msg_sent, std::sync::atomic::Ordering::Relaxed);
+        if state.init_msg_sent {
+            self.initial_input = None;
+        }
+        if state.is_ready {
+            self.stdin_ready.ready().await;
+            self.stdin_first_ready.ready().await;
+        }
+
+        // Rehydrate vterm at the preserved geometry from the tail of the raw log,
+        // then open the same log file in append mode.
+        self.vterm = VTermProxy::new(self.rows, self.cols);
+        if let Some(ref log_path) = state.log_file {
+            let path = std::path::PathBuf::from(log_path);
+            if let Ok(mut file) = std::fs::File::open(&path) {
+                use std::io::{Read, Seek, SeekFrom};
+                const MAX_REHYDRATE_BYTES: u64 = 256 * 1024;
+                if let Ok(meta) = file.metadata() {
+                    let len = meta.len();
+                    if len > MAX_REHYDRATE_BYTES {
+                        let _ = file.seek(SeekFrom::End(-(MAX_REHYDRATE_BYTES as i64)));
+                    }
+                }
+                let mut buf = Vec::new();
+                if file.read_to_end(&mut buf).is_ok() {
+                    self.vterm.process(&buf);
+                }
+            }
+            self.log_writer = LogWriter::open_append(path);
+        }
+    }
+
+    /// Handle `SIGUSR2` by flushing logs, persisting [`crate::hot_upgrade::HandoffState`],
+    /// clearing `FD_CLOEXEC` on the PTY master fd (and FIFO keepalive fd), and
+    /// replacing the current process in-place via `execve()`.
+    ///
+    /// If `execve()` fails, restores `FD_CLOEXEC`, removes the temporary handoff
+    /// file, and returns so the wrapper continues running undisturbed.
+    #[cfg(unix)]
+    async fn handle_sigusr2_hot_upgrade(
+        &self,
+        pty: &PtyContext,
+        timeout_ms: Option<u64>,
+        fifo_path: Option<&std::path::Path>,
+    ) {
+        let Some(master_fd) = pty.master_raw_fd() else {
+            warn!("SIGUSR2 hot-upgrade ignored: PTY master has no raw fd");
+            return;
+        };
+        let Some(child_pid) = pty.child.process_id() else {
+            warn!("SIGUSR2 hot-upgrade ignored: child has no PID");
+            return;
+        };
+        let exe = match crate::hot_upgrade::resolve_upgrade_exe() {
+            Ok(p) => p,
+            Err(e) => {
+                error!("SIGUSR2 hot-upgrade failed to resolve target exe: {}", e);
+                return;
+            }
+        };
+
+        self.log_writer.flush();
+
+        let quota_wait_until_ms = self
+            .quota
+            .wait
+            .as_ref()
+            .map(|w| w.reset_unix_ms)
+            .or(self.restored_quota_wait_until_ms);
+
+        let state = crate::hot_upgrade::HandoffState {
+            version: crate::hot_upgrade::HANDOFF_STATE_VERSION,
+            agent_id: self.agent_id.clone(),
+            pid: self.pid,
+            wrapper_pid: self.pid,
+            child_pid,
+            spawner_id: self.spawner_id.clone(),
+            spawner_pid: self.spawner_pid,
+            parent_pid: self.parent_pid,
+            parent_agent_id: self.parent_agent_id.clone(),
+            cli: self.cli.clone(),
+            cwd: self.cwd.clone(),
+            prompt: self.prompt.clone(),
+            started_at: self.started_at_ms,
+            log_file: self.raw_log_path(),
+            fifo_file: fifo_path.map(|p| p.to_string_lossy().to_string()),
+            cols: self.cols,
+            rows: self.rows,
+            init_msg_sent: self.init_msg_sent.load(std::sync::atomic::Ordering::Relaxed),
+            is_ready: self.stdin_ready.is_ready().await,
+            last_approval_card: self.subagent_approval.last_card().map(str::to_string),
+            quota_wait_until_ms,
+            auto_yes: self.auto_yes_enabled,
+            idle_exit: timeout_ms,
+            verbose: self.verbose,
+            non_tty: self.render_plain,
+            fifo_keepalive_fd: self.fifo_keepalive_fd,
+        };
+
+        let state_path = match crate::hot_upgrade::write_handoff_state(&state) {
+            Ok(p) => p,
+            Err(e) => {
+                error!("SIGUSR2 hot-upgrade failed to write handoff state: {}", e);
+                return;
+            }
+        };
+
+        if let Err(e) = crate::hot_upgrade::clear_cloexec(master_fd) {
+            error!(
+                "SIGUSR2 hot-upgrade failed to clear FD_CLOEXEC on master_fd {}: {}",
+                master_fd, e
+            );
+            let _ = std::fs::remove_file(&state_path);
+            return;
+        }
+        if let Some(fifo_fd) = self.fifo_keepalive_fd {
+            if let Err(e) = crate::hot_upgrade::clear_cloexec(fifo_fd) {
+                warn!(
+                    "SIGUSR2 hot-upgrade failed to clear FD_CLOEXEC on fifo_fd {}: {}",
+                    fifo_fd, e
+                );
+            }
+        }
+
+        info!(
+            "SIGUSR2: hot-upgrading in-place via {:?} (pid={}, child_pid={}, master_fd={})",
+            exe, self.pid, child_pid, master_fd
+        );
+
+        let err = crate::hot_upgrade::exec_self_handoff(&exe, master_fd, child_pid, &state_path);
+        // exec_self_handoff only returns on error: roll back cleanly and keep running.
+        error!("SIGUSR2 hot-upgrade execve({:?}) failed: {}", exe, err);
+        let _ = crate::hot_upgrade::set_cloexec(master_fd);
+        if let Some(fifo_fd) = self.fifo_keepalive_fd {
+            let _ = crate::hot_upgrade::set_cloexec(fifo_fd);
+        }
+        let _ = std::fs::remove_file(&state_path);
     }
 
     /// The launch prompt, for the quota wait: a cap hit right after start
@@ -606,19 +815,26 @@ impl AgentContext {
         // without `-c`'s run-and-exit, so you can e.g. `ay bash 'claude'` and
         // then keep launching things inside the same shell. Runs in its own
         // task so it never blocks the main loop; writes exactly once.
-        if let Some(input) = self.initial_input.clone() {
-            let writer = writer.clone();
-            let mut first_ready = self.stdin_first_ready.clone();
-            tokio::spawn(async move {
-                first_ready.wait().await;
-                // Small settle so the command lands at the prompt, not mid-banner.
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                if let Ok(mut w) = writer.lock() {
-                    let _ = w.write_all(input.as_bytes());
-                    let _ = w.write_all(b"\r");
-                    let _ = w.flush();
-                }
-            });
+        if !self
+            .init_msg_sent
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            if let Some(input) = self.initial_input.clone() {
+                let writer = writer.clone();
+                let mut first_ready = self.stdin_first_ready.clone();
+                let init_sent = self.init_msg_sent.clone();
+                tokio::spawn(async move {
+                    first_ready.wait().await;
+                    // Small settle so the command lands at the prompt, not mid-banner.
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    if let Ok(mut w) = writer.lock() {
+                        let _ = w.write_all(input.as_bytes());
+                        let _ = w.write_all(b"\r");
+                        let _ = w.flush();
+                        init_sent.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+            }
         }
 
         // Create message context
@@ -724,7 +940,47 @@ impl AgentContext {
         // Both readers share the handler below, so /auto
         // detection, Ctrl+C handling, and stdin_ready gating apply identically.
         let fifo_handle: Option<std::thread::JoinHandle<()>> = if let Some(ref path) = fifo_path {
-            #[cfg(any(unix, windows))]
+            #[cfg(unix)]
+            {
+                if let Some(fd) = self.fifo_keepalive_fd {
+                    match crate::fifo::spawn_fifo_reader_from_fd(fd, path.clone(), stdin_tx.clone())
+                    {
+                        Ok(h) => Some(h),
+                        Err(e) => {
+                            warn!(
+                                "Failed to adopt FIFO fd {} at {:?}: {} — reopening",
+                                fd, path, e
+                            );
+                            self.fifo_keepalive_fd = None;
+                            match crate::fifo::spawn_fifo_reader_with_fd(
+                                path.clone(),
+                                stdin_tx.clone(),
+                            ) {
+                                Ok((h, new_fd)) => {
+                                    self.fifo_keepalive_fd = Some(new_fd);
+                                    Some(h)
+                                }
+                                Err(e2) => {
+                                    warn!("Failed to open FIFO for reading at {:?}: {}", path, e2);
+                                    None
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    match crate::fifo::spawn_fifo_reader_with_fd(path.clone(), stdin_tx.clone()) {
+                        Ok((h, fd)) => {
+                            self.fifo_keepalive_fd = Some(fd);
+                            Some(h)
+                        }
+                        Err(e) => {
+                            warn!("Failed to open FIFO for reading at {:?}: {}", path, e);
+                            None
+                        }
+                    }
+                }
+            }
+            #[cfg(windows)]
             {
                 match crate::fifo::spawn_fifo_reader(path.clone(), stdin_tx.clone()) {
                     Ok(h) => Some(h),
@@ -900,8 +1156,35 @@ impl AgentContext {
             .map_err(|e| warn!("Failed to register SIGTERM handler: {}", e))
             .ok();
 
+        // SIGUSR2: zero-downtime PTY hot-upgrade via in-place `execve()`.
+        // Serializes HandoffState, clears FD_CLOEXEC on master_fd (and FIFO
+        // keepalive fd), skips exit teardown, and replaces the process image.
+        #[cfg(unix)]
+        let mut sigusr2 =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2())
+                .map_err(|e| warn!("Failed to register SIGUSR2 handler: {}", e))
+                .ok();
+
         loop {
             tokio::select! {
+                // SIGUSR2: in-place hot-upgrade
+                Some(()) = async {
+                    #[cfg(unix)]
+                    { match sigusr2.as_mut() { Some(s) => s.recv().await, None => std::future::pending().await } }
+                    #[cfg(not(unix))]
+                    { std::future::pending::<Option<()>>().await }
+                } => {
+                    #[cfg(unix)]
+                    {
+                        self.handle_sigusr2_hot_upgrade(
+                            pty,
+                            timeout_ms,
+                            fifo_path.as_deref(),
+                        )
+                        .await;
+                    }
+                }
+
                 // SIGTERM to this process
                 Some(()) = async {
                     #[cfg(unix)]
@@ -950,6 +1233,8 @@ impl AgentContext {
                 // Terminal resize: propagate SIGWINCH to child PTY
                 Ok(()) = resize_rx.changed() => {
                     let (cols, rows) = *resize_rx.borrow_and_update();
+                    self.cols = cols;
+                    self.rows = rows;
                     debug!("SIGWINCH: resizing PTY to {}x{}", cols, rows);
                     if let Err(e) = pty.resize(cols, rows) {
                         warn!("PTY resize to {}x{} failed: {}", cols, rows, e);

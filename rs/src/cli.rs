@@ -316,6 +316,10 @@ pub struct CliArgs {
     pub swarm_topic: String,
     /// Deprecated: use --swarm ay://...?peer=... instead
     pub swarm_bootstrap: Vec<String>,
+    /// Internal hot-upgrade adopt flags (Unix only).
+    pub adopt_pty_fd: Option<i32>,
+    pub child_pid: Option<u32>,
+    pub handoff_state: Option<std::path::PathBuf>,
 }
 
 #[derive(Parser, Debug)]
@@ -417,6 +421,18 @@ pub(crate) struct Args {
     #[arg(long, hide = true)]
     swarm_bootstrap: Vec<String>,
 
+    /// Internal: adopt an inherited PTY master fd across hot-upgrade execve()
+    #[arg(long = "adopt-pty-fd", hide = true)]
+    adopt_pty_fd: Option<i32>,
+
+    /// Internal: adopted child PID across hot-upgrade execve()
+    #[arg(long = "child-pid", hide = true)]
+    child_pid: Option<u32>,
+
+    /// Internal: path to HandoffState JSON across hot-upgrade execve()
+    #[arg(long = "handoff-state", hide = true)]
+    handoff_state: Option<std::path::PathBuf>,
+
     /// Additional arguments for the CLI tool
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     args: Vec<String>,
@@ -503,6 +519,9 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
         swarm_listen: args.swarm_listen,
         swarm_topic: args.swarm_topic,
         swarm_bootstrap: args.swarm_bootstrap,
+        adopt_pty_fd: args.adopt_pty_fd,
+        child_pid: args.child_pid,
+        handoff_state: args.handoff_state,
     })
 }
 
@@ -898,6 +917,9 @@ mod tests {
             swarm_listen: None,
             swarm_topic: "agent-yes-swarm".into(),
             swarm_bootstrap: vec![],
+            adopt_pty_fd: None,
+            child_pid: None,
+            handoff_state: None,
             args: vec![],
         }
     }

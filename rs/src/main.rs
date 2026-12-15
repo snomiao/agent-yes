@@ -1,7 +1,7 @@
 use agent_yes::{
-    agent_permissions, build_info, cli_control, cli_read, config_loader, fifo, identity,
-    live_output, log_files, pid_store, reaper, running_lock, supported_clis, usage, utils, vterm,
-    whoami, workdir_sampler,
+    agent_permissions, build_info, cli_control, cli_read, config_loader, fifo, hot_upgrade,
+    identity, live_output, log_files, pid_store, reaper, running_lock, supported_clis, usage,
+    utils, vterm, whoami, workdir_sampler,
 };
 
 mod cli;
@@ -312,10 +312,118 @@ async fn runner_main(native: Option<cli::Args>) -> Result<()> {
         }
     }
 
-    // Run the agent
-    let exit_code = run_agent(args, &cwd).await?;
+    // Run the agent (or adopt an existing PTY after a SIGUSR2 hot-upgrade)
+    let exit_code = if args.adopt_pty_fd.is_some()
+        || args.child_pid.is_some()
+        || args.handoff_state.is_some()
+    {
+        run_adopted_agent(args).await?
+    } else {
+        run_agent(args, &cwd).await?
+    };
 
     std::process::exit(exit_code);
+}
+
+async fn run_adopted_agent(args: CliArgs) -> Result<i32> {
+    #[cfg(not(unix))]
+    {
+        let _ = args;
+        anyhow::bail!("PTY hot-upgrade adopt mode is only supported on Unix");
+    }
+
+    #[cfg(unix)]
+    {
+        use crate::config::get_runtime_cli_config;
+        use crate::context::AgentContext;
+        use crate::pid_store::PidStore;
+        use crate::pty_spawner::adopt_pty;
+
+        let master_fd = args
+            .adopt_pty_fd
+            .ok_or_else(|| anyhow::anyhow!("--adopt-pty-fd is required in adopt mode"))?;
+        let child_pid = args
+            .child_pid
+            .ok_or_else(|| anyhow::anyhow!("--child-pid is required in adopt mode"))?;
+        let state_path = args
+            .handoff_state
+            .ok_or_else(|| anyhow::anyhow!("--handoff-state is required in adopt mode"))?;
+
+        let state = hot_upgrade::read_and_remove_handoff_state(&state_path)?;
+        let cli_config = get_runtime_cli_config(&state.cli)?;
+        let pid = std::process::id();
+
+        let mut ctx = adopt_pty(master_fd, child_pid)?;
+        reaper::register(pid, child_pid as i32);
+
+        let mut agent_ctx = AgentContext::new(
+            state.cli.clone(),
+            cli_config,
+            state.verbose,
+            args.robust,
+            state.auto_yes,
+            state.cwd.clone(),
+            pid,
+            state.rows.max(1),
+            state.cols.max(1),
+            state.non_tty,
+            None,
+        );
+        agent_ctx.restore_from_handoff(&state).await;
+
+        let fifo_path = state.fifo_file.as_ref().map(std::path::PathBuf::from);
+        let pid_store = PidStore::new();
+        pid_store.update_adopted(
+            pid,
+            &state.cli,
+            state.prompt.as_deref(),
+            &state.cwd,
+            state.log_file.as_deref(),
+            state.fifo_file.as_deref(),
+            state.agent_id.clone(),
+            state.started_at,
+            state.parent_pid,
+        );
+
+        let _workdir_sampler = workdir_sampler::spawn(pid, state.agent_id.clone());
+        let mut keyboard = None;
+
+        let run_result = agent_ctx
+            .run_with_fifo(
+                &mut ctx,
+                state.idle_exit,
+                args.idle_action.as_deref(),
+                fifo_path.clone(),
+                &mut keyboard,
+            )
+            .await;
+
+        ctx.reap_group();
+        if let Some(ref p) = fifo_path {
+            fifo::cleanup_fifo(p);
+        }
+        fifo::cleanup_stdin_activity(pid);
+        workdir_sampler::remove_workdir(pid);
+
+        let rendered_log = agent_ctx.finalize_log();
+        let exit_code = run_result.as_ref().copied().unwrap_or(1);
+        let exit_reason = if agent_ctx.is_user_abort {
+            "user_abort"
+        } else if exit_code == 0 {
+            "completed"
+        } else {
+            "crashed"
+        };
+        pid_store.update_status(
+            pid,
+            "exited",
+            Some(exit_code),
+            Some(exit_reason),
+            rendered_log.as_deref(),
+        );
+        webhook::notify("EXIT", state.prompt.as_deref().unwrap_or(""), &state.cwd);
+        Ok(exit_code)
+    }
 }
 
 async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
@@ -642,7 +750,23 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         // Sample where the agent's shells actually work (workdir_sampler.rs);
         // stops when this iteration's loop ends.
         let my_pid = std::process::id();
-        let agent_id = pid_store.find_agent(my_pid).and_then(|r| r.agent_id);
+        let my_record = pid_store.find_agent(my_pid);
+        let agent_id = my_record.as_ref().and_then(|r| r.agent_id.clone());
+        let started_at_ms = my_record
+            .as_ref()
+            .map(|r| r.started_at)
+            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        let parent_pid = my_record.as_ref().and_then(|r| r.parent_pid);
+        let parent_agent_id = parent_pid
+            .and_then(|ppid| pid_store.find_agent(ppid))
+            .and_then(|r| r.agent_id);
+        agent_ctx.set_identity(
+            agent_id.clone(),
+            started_at_ms,
+            launch_prompt.map(str::to_string),
+            parent_pid,
+            parent_agent_id,
+        );
         if stable_agent_id.is_none() {
             stable_agent_id = agent_id.clone();
         }
