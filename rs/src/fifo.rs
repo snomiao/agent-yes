@@ -89,12 +89,22 @@ pub fn cleanup_stdin_activity(pid: u32) {
 /// the chip), but the reaper prunes it so the `activity/` dir doesn't accumulate
 /// dead entries. Removes every `<pid>.stdin` whose pid `is_alive` reports dead.
 pub fn prune_stale_activity_markers(is_alive: impl Fn(u32) -> bool) {
+    let _ = prune_stale_activity_markers_with_options(is_alive, false);
+}
+
+/// Same as [`prune_stale_activity_markers`], returning the number of stale
+/// markers found (and removed unless `dry_run` is true).
+pub fn prune_stale_activity_markers_with_options(
+    is_alive: impl Fn(u32) -> bool,
+    dry_run: bool,
+) -> usize {
     let Some(dir) = crate::log_files::global_dir().map(|d| d.join("activity")) else {
-        return;
+        return 0;
     };
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        return; // no activity dir yet — nothing to prune
+        return 0; // no activity dir yet — nothing to prune
     };
+    let mut pruned = 0usize;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(pid) = name
@@ -105,9 +115,13 @@ pub fn prune_stale_activity_markers(is_alive: impl Fn(u32) -> bool) {
             continue; // not a <pid>.stdin marker
         };
         if !is_alive(pid) {
-            let _ = std::fs::remove_file(entry.path());
+            pruned += 1;
+            if !dry_run {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
+    pruned
 }
 
 /// Create the FIFO (idempotent — if it already exists from a stale run, unlink first).

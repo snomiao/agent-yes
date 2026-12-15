@@ -396,7 +396,7 @@ pub fn render_text(data: &[u8], rows: u16, cols: u16) -> Vec<String> {
 /// `render_text` the way it used to be done: keep the whole history as cells.
 /// The fallback for a replay that lost count, and the reference its tests
 /// compare against.
-pub(crate) fn render_text_with_cells(data: &[u8], rows: u16, cols: u16) -> Vec<String> {
+pub fn render_text_with_cells(data: &[u8], rows: u16, cols: u16) -> Vec<String> {
     let mut vt = VTermProxy::new(rows, cols);
     vt.process(data);
     let text = if vt.alternate_screen() {

@@ -2,41 +2,7 @@
 // implements `ayrs serve --webrtc`: host a browser-console share room over
 // WebRTC with no Bun/Node process involved. Coexists with the TS `ay serve`
 // (separate room persisted in ~/.agent-yes/.share-room-ayrs).
-#![allow(dead_code)]
-
-#[path = "../agent_permissions.rs"]
-mod agent_permissions;
-// `--version` names the build (debug or release), as the agent-yes binary's does.
-#[path = "../build_info.rs"]
-mod build_info;
-// pid_store::wrap_spawn_prompt renders the parent's standardized identity.
-#[path = "../identity.rs"]
-mod identity;
-#[path = "../pid_store.rs"]
-mod pid_store;
-// needs_input classification reuses the CLI `needsInput`/`working` patterns
-// that ship embedded in default.config.yaml, so the Rust daemon's dot matches
-// `ay ls` exactly instead of re-deriving its own heuristics.
-#[path = "../config_loader.rs"]
-mod config_loader;
-#[path = "../fifo.rs"]
-mod fifo;
-#[path = "../live_output.rs"]
-mod live_output;
-#[path = "../log_files.rs"]
-mod log_files;
-#[path = "../reaper.rs"]
-mod reaper;
-#[path = "../serve/mod.rs"]
-mod serve;
-#[path = "../supported_clis.rs"]
-mod supported_clis;
-#[path = "../vterm.rs"]
-mod vterm;
-// The serve API reports where each agent works, read from the wrapper's samples.
-#[path = "../workdir_sampler.rs"]
-mod workdir_sampler;
-
+use agent_yes::{build_info, reaper, serve};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]

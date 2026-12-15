@@ -694,7 +694,7 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     if args.is_empty() {
         return Back(Reason::Bare);
     }
-    if args[0] == "usage" {
+    if matches!(args[0].as_str(), "usage" | "reap" | "whoami") {
         if let Some(reason) = guards(probes) {
             return Back(reason);
         }
