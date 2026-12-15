@@ -77,7 +77,7 @@ pub fn dispatch(argv: &[String]) -> Option<CliOutcome> {
 // Paths, time, and remote detection
 // ---------------------------------------------------------------------------
 
-fn global_dir() -> PathBuf {
+pub(crate) fn global_dir() -> PathBuf {
     if let Some(h) = std::env::var_os("AGENT_YES_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(h);
     }
@@ -86,7 +86,7 @@ fn global_dir() -> PathBuf {
         .join(".agent-yes")
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -99,7 +99,7 @@ fn file_mtime_ms(path: &str) -> Option<i64> {
     Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as i64)
 }
 
-fn shorten_path(p: &str) -> String {
+pub(crate) fn shorten_path(p: &str) -> String {
     if let Some(home) = dirs::home_dir() {
         let home_str = home.to_string_lossy();
         if !home_str.is_empty() && p.starts_with(home_str.as_ref()) {
@@ -109,7 +109,7 @@ fn shorten_path(p: &str) -> String {
     p.to_string()
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }
@@ -202,13 +202,13 @@ pub fn is_remote_keyword(kw: &str, aliases: &[String]) -> bool {
     false
 }
 
-fn write_stdout(text: &str) {
+pub(crate) fn write_stdout(text: &str) {
     let mut out = std::io::stdout();
     let _ = out.write_all(text.as_bytes());
     let _ = out.flush();
 }
 
-fn write_stderr(text: &str) {
+pub(crate) fn write_stderr(text: &str) {
     let mut err = std::io::stderr();
     let _ = err.write_all(text.as_bytes());
     let _ = err.flush();
@@ -218,7 +218,7 @@ fn write_stderr(text: &str) {
 // Path normalization & workdir resolution
 // ---------------------------------------------------------------------------
 
-fn lexical_resolve(base: &Path, p: &Path) -> PathBuf {
+pub(crate) fn lexical_resolve(base: &Path, p: &Path) -> PathBuf {
     let joined = if p.is_absolute() {
         p.to_path_buf()
     } else {
@@ -237,7 +237,7 @@ fn lexical_resolve(base: &Path, p: &Path) -> PathBuf {
     out
 }
 
-fn is_within(child: &str, parent: &str) -> bool {
+pub(crate) fn is_within(child: &str, parent: &str) -> bool {
     let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let c = lexical_resolve(&base, Path::new(child));
     let p = lexical_resolve(&base, Path::new(parent));
@@ -618,12 +618,15 @@ pub fn list_records(keyword: Option<&str>, opts: &ListOpts) -> Vec<EnrichedRecor
     enriched
 }
 
-enum ResolveError {
+pub(crate) enum ResolveError {
     HandBack,
     Message(String),
 }
 
-fn resolve_one(keyword: Option<&str>, opts: &ListOpts) -> Result<EnrichedRecord, ResolveError> {
+pub(crate) fn resolve_one(
+    keyword: Option<&str>,
+    opts: &ListOpts,
+) -> Result<EnrichedRecord, ResolveError> {
     let Some(kw) = keyword.map(str::trim).filter(|s| !s.is_empty()) else {
         return Err(ResolveError::Message(
             "keyword required (pid, cwd substring, cli name, or prompt substring)".to_string(),

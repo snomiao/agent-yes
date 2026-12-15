@@ -667,22 +667,45 @@ fn looks_like_remote_token(token: &str) -> bool {
         || token.contains(':')
 }
 
+/// Return the first positional argument in `rest`, skipping flags and values
+/// of known value-taking flags.
+fn first_positional<'a>(rest: &'a [String], value_flags: &[&str]) -> Option<&'a str> {
+    let mut i = 0;
+    while i < rest.len() {
+        let a = rest[i].as_str();
+        if a == "--" {
+            return rest.get(i + 1).map(String::as_str);
+        }
+        if value_flags.contains(&a) {
+            i += 2;
+            continue;
+        }
+        if !a.starts_with('-') {
+            return Some(a);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Whether `args` is a subcommand invocation handled natively by Rust.
 ///
 /// Mirrors `isNativeSubcommand` in `ts/frontDoor/reference.ts`:
-/// - `usage`, `reap`, `whoami`: always native.
+/// - `usage`, `reap`, `whoami`, `kill`: always native.
 /// - Tier 1 read-only local subcommands (`ls`/`list`, `ps`, `status`,
-///   `cat`/`read`/`tail`/`head`, `result`, `note`): native unless static
-///   remote, streaming, wait, or unported flags/specs are present. Runtime
-///   remote aliases (from `remotes.yaml`) or interactive TTY pickers still
-///   hand back cleanly via `cli_read::CliOutcome::HandBack`.
+///   `cat`/`read`/`tail`/`head`, `result`, `note`) and Tier 1 control/messaging
+///   local subcommands (`stop`, `exit`, `restart`, `msgs`, `key`, `submit`,
+///   `send`): native unless static remote, streaming, wait, or unported
+///   flags/specs are present. Runtime remote aliases (from `remotes.yaml`),
+///   interactive TTY pickers, or complex delivery/composer flows still hand
+///   back cleanly via `CliOutcome::HandBack`.
 pub fn is_native_subcommand(args: &[String]) -> bool {
     let Some(cmd) = args.first().map(String::as_str) else {
         return false;
     };
     let rest = &args[1..];
     match cmd {
-        "usage" | "reap" | "whoami" => true,
+        "usage" | "reap" | "whoami" | "kill" => true,
         "ls" | "list" => !rest.iter().any(|a| {
             matches!(
                 a.as_str(),
@@ -758,6 +781,39 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                 || a.starts_with("--remote=")
                 || (!a.starts_with('-') && looks_like_remote_token(a))
         }),
+        "stop" => {
+            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["--method", "--cwd"])
+                    .is_some_and(looks_like_remote_token)
+        }
+        "exit" => {
+            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["--cwd"]).is_some_and(looks_like_remote_token)
+        }
+        "msgs" => {
+            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["-n", "--n", "--cwd"])
+                    .is_some_and(looks_like_remote_token)
+        }
+        "key" => {
+            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["--pace", "--cwd"])
+                    .is_some_and(looks_like_remote_token)
+        }
+        "restart" => {
+            !rest.iter().any(|a| {
+                a == "--remote" || a.starts_with("--remote=") || a == "--scheduled"
+            }) && !first_positional(rest, &["--cwd"]).is_some_and(looks_like_remote_token)
+        }
+        "submit" => {
+            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["--cwd"]).is_some_and(looks_like_remote_token)
+        }
+        "send" => {
+            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["--code", "--remark", "--cwd"])
+                    .is_some_and(looks_like_remote_token)
+        }
         _ => false,
     }
 }
