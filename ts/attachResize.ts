@@ -28,6 +28,8 @@ export interface AttachResizeControllerOptions {
 export interface AttachResizeController {
   logMode: () => void;
   sendResize: (options?: { heartbeat?: boolean }) => Promise<void>;
+  nudgeForRedraw: () => Promise<void>;
+  /** @deprecated Use nudgeForRedraw() instead. */
   nudgeWin32DirectIfNeeded: () => Promise<void>;
   startHeartbeat: () => void;
   withdraw: () => Promise<void>;
@@ -36,6 +38,8 @@ export interface AttachResizeController {
 
 const CAP_HEARTBEAT_MS = 5000;
 const DIRECT_HEARTBEAT_MS = 10_000;
+const UNIX_NUDGE_MS = 40;
+const WIN32_NUDGE_MS = 400;
 
 /**
  * Coordinates PTY size reporting for `ay attach` across daemon cap mode and
@@ -151,18 +155,57 @@ export function createAttachResizeController(
     await writeWinsizeDirect(cols, rows, heartbeat);
   };
 
-  const nudgeWin32DirectIfNeeded = async () => {
-    // Windows: ConPTY only ever emits DIFFS against its own model of the screen,
-    // so a size CHANGE makes ConPTY repaint the whole viewport with absolute
-    // addressing before we report the real size.
-    if (platform === "win32" && !capMode) {
-      const { cols, rows } = getSize();
-      if (cols > 0 && rows > 1) {
-        await writeWinsizeDirect(cols, rows - 1);
-        await sleep(400);
+  const postForceResize = async (cols: number, rows: number): Promise<boolean> => {
+    if (!capMode || !daemonBase) return false;
+    try {
+      const res = await fetchImpl(
+        `${daemonBase}/api/resize/${encodeURIComponent(String(pid))}?token=${encodeURIComponent(daemonToken)}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cols, rows, viewer: capViewer, force: true }),
+        },
+      );
+      if (res.ok) {
+        logResizeOnce(
+          `force:${cols}x${rows}`,
+          `[api/resize] pid=${pid} ${cols}x${rows} src=ay-attach-force\n`,
+          false,
+        );
+        return true;
+      }
+    } catch {
+      /* daemon vanished mid-session — fall through to direct write */
+    }
+    capMode = false;
+    return false;
+  };
+
+  const nudgeForRedraw = async () => {
+    const { cols, rows } = getSize();
+    if (cols < 2 || rows < 1) return;
+    const nudgeCols = cols - 1;
+    const delayMs = platform === "win32" ? WIN32_NUDGE_MS : UNIX_NUDGE_MS;
+
+    // Force a real PTY dimension change (cols - 1 -> cols) so attaching from a
+    // terminal with identical dimensions still delivers SIGWINCH and triggers a
+    // full TUI repaint from a known cursor position. In cap mode, use force: true
+    // for both steps to bypass the daemon's debounce and ±1-col dead band before
+    // sendResize() registers our cap.
+    if (capMode && daemonBase) {
+      const nudged = await postForceResize(nudgeCols, rows);
+      if (nudged) {
+        await sleep(delayMs);
+        await postForceResize(cols, rows);
+        return;
       }
     }
+
+    await writeWinsizeDirect(nudgeCols, rows);
+    await sleep(delayMs);
   };
+
+  const nudgeWin32DirectIfNeeded = nudgeForRedraw;
 
   const tickHeartbeat = async () => {
     if (withdrawn) return;
@@ -219,6 +262,7 @@ export function createAttachResizeController(
   return {
     logMode,
     sendResize,
+    nudgeForRedraw,
     nudgeWin32DirectIfNeeded,
     startHeartbeat,
     withdraw,

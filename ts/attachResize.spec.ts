@@ -191,4 +191,90 @@ describe("createAttachResizeController", () => {
     expect(lastFetch?.url).toContain("/api/presence?token=test-token");
     expect(lastFetch?.init?.body).toBe(JSON.stringify({ viewer: "attach:2222", agent: 1111 }));
   });
+
+  it("nudges cols - 1 -> cols in direct mode on Unix so identical-size attaches trigger a repaint", async () => {
+    const sleeps: number[] = [];
+    const h = makeHarness({
+      daemonBase: null,
+      platform: "linux",
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    await h.controller.nudgeForRedraw();
+    await h.controller.sendResize();
+
+    expect(sleeps).toEqual([40]);
+    expect(h.writes).toEqual([
+      { filePath: "/tmp/ay-test-winsize/1111", data: "79 24 1000000\n" },
+      { filePath: "/tmp/ay-test-winsize/1111", data: "80 24 1000000\n" },
+    ]);
+    expect(h.kills).toEqual([
+      { pid: 1111, signal: "SIGWINCH" },
+      { pid: 1111, signal: "SIGWINCH" },
+    ]);
+  });
+
+  it("nudges cols - 1 -> cols with force:true in cap mode before registering the cap", async () => {
+    const sleeps: number[] = [];
+    const h = makeHarness({
+      platform: "darwin",
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    await h.controller.nudgeForRedraw();
+    await h.controller.sendResize();
+
+    expect(sleeps).toEqual([40]);
+    expect(h.fetches.map((f) => JSON.parse(String(f.init?.body)))).toEqual([
+      { cols: 79, rows: 24, viewer: "attach:2222", force: true },
+      { cols: 80, rows: 24, viewer: "attach:2222", force: true },
+      { cols: 80, rows: 24, viewer: "attach:2222" },
+    ]);
+    expect(h.writes).toEqual([]);
+  });
+
+  it("uses 400ms nudge delay on win32 and falls back to direct writes if daemon is offline", async () => {
+    const sleeps: number[] = [];
+    const h = makeHarness({
+      platform: "win32",
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    h.setFetchBehavior(async () => {
+      throw new Error("daemon offline");
+    });
+
+    await h.controller.nudgeForRedraw();
+    await h.controller.sendResize();
+
+    expect(h.controller.isCapMode()).toBe(false);
+    expect(sleeps).toEqual([400]);
+    expect(h.writes).toEqual([
+      { filePath: "/tmp/ay-test-winsize/1111", data: "79 24 1000000\n" },
+      { filePath: "/tmp/ay-test-winsize/1111", data: "80 24 1000000\n" },
+    ]);
+  });
+
+  it("skips nudge when cols < 2 or rows < 1", async () => {
+    const sleeps: number[] = [];
+    const h = makeHarness({
+      daemonBase: null,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    h.setSize({ cols: 1, rows: 24 });
+    await h.controller.nudgeForRedraw();
+    h.setSize({ cols: 80, rows: 0 });
+    await h.controller.nudgeForRedraw();
+
+    expect(sleeps).toEqual([]);
+    expect(h.writes).toEqual([]);
+    expect(h.kills).toEqual([]);
+  });
 });
