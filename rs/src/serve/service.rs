@@ -89,14 +89,121 @@ fn home() -> Result<PathBuf> {
     dirs::home_dir().context("cannot resolve home directory")
 }
 
-/// Absolute path to the running `ayrs` binary — launchd/systemd get no PATH
-/// worth relying on, so the unit must name the executable outright.
+/// Logical command name for service registration: `"ayrs"` when invoked as
+/// `ayrs`, otherwise `"ay"` (covering `ay`, `agent-yes`, `agent-yes-native`).
+fn logical_command_name(argv0: Option<&str>, current_exe: &std::path::Path) -> &'static str {
+    let stem = argv0
+        .filter(|s| !s.is_empty())
+        .and_then(|s| std::path::Path::new(s).file_stem())
+        .or_else(|| current_exe.file_stem())
+        .and_then(|s| s.to_str());
+    if stem.is_some_and(|s| s.eq_ignore_ascii_case("ayrs")) {
+        "ayrs"
+    } else {
+        "ay"
+    }
+}
+
+/// True when `path` points into a versioned or package-internal location
+/// (rustify cache, pnpm store, `node_modules`, or `agent-yes-native`) that can
+/// disappear or go stale across upgrades.
+fn is_ephemeral_exe_path(path: &std::path::Path) -> bool {
+    let norm = path.to_string_lossy().replace('\\', "/");
+    if norm.contains("/cache/bin/") || norm.starts_with("cache/bin/") {
+        return true;
+    }
+    for comp in path.components() {
+        if let std::path::Component::Normal(os) = comp {
+            let s = os.to_string_lossy();
+            if s.eq_ignore_ascii_case("node_modules")
+                || s.eq_ignore_ascii_case(".pnpm")
+                || s.starts_with("commands-")
+            {
+                return true;
+            }
+        }
+    }
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        if stem.eq_ignore_ascii_case("agent-yes-native") {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_executable_file(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_stable_on_path(cmd: &str, path_env: &std::ffi::OsStr) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let candidates = [
+        format!("{cmd}.exe"),
+        format!("{cmd}.cmd"),
+        cmd.to_string(),
+    ];
+    #[cfg(not(windows))]
+    let candidates = [cmd.to_string()];
+
+    for dir in std::env::split_paths(path_env) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        for name in &candidates {
+            let candidate = dir.join(name);
+            if !is_ephemeral_exe_path(&candidate) && is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_service_exe(
+    current_exe: &std::path::Path,
+    argv0: Option<&str>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> String {
+    if is_ephemeral_exe_path(current_exe) {
+        let cmd = logical_command_name(argv0, current_exe);
+        if let Some(path_env) = path_env {
+            if let Some(stable) = find_stable_on_path(cmd, path_env) {
+                return strip_verbatim(&stable.to_string_lossy());
+            }
+        }
+    }
+    strip_verbatim(&current_exe.to_string_lossy())
+}
+
+/// Absolute path to the executable the OS supervisor should launch.
+///
+/// Prefers a stable un-canonicalized `PATH` shim (e.g. `~/.bun/bin/ay` or
+/// `/usr/local/bin/ay`) when `current_exe()` resolves inside a versioned
+/// rustify cache or package-manager store, so upgrades do not leave the
+/// installed daemon pinned to a stale or pruned version.
 fn exe() -> Result<String> {
     let p = std::env::current_exe().context("cannot resolve current executable")?;
-    // Resolve symlinks (~/.cargo/bin/ayrs is real, but a `bun link`-style
-    // shim would otherwise bake in a path that moves).
-    let p = std::fs::canonicalize(&p).unwrap_or(p);
-    Ok(strip_verbatim(&p.to_string_lossy()))
+    let argv0 = std::env::args().next();
+    let path_env = std::env::var_os("PATH");
+    Ok(resolve_service_exe(
+        &p,
+        argv0.as_deref(),
+        path_env.as_deref(),
+    ))
 }
 
 /// Windows `canonicalize` returns a `\\?\C:\…` verbatim path. CreateProcess
@@ -147,6 +254,62 @@ pub fn service_env(webrtc: &Option<String>) -> Vec<(String, String)> {
         Some(v) if !v.is_empty() => vec![(ROOM_LINK_ENV.to_string(), v.clone())],
         _ => Vec::new(),
     }
+}
+
+/// Build the `PATH` written into Unix service units (launchd / systemd).
+///
+/// Preserves the installer's `PATH` (deduplicated) and ensures the resolved
+/// executable's parent directory (e.g. `~/.bun/bin`) is included so a
+/// package-upgrade `launcher.cjs` (`#!/usr/bin/env bun`) can run and
+/// auto-relink cleanly under launchd/systemd's bare default environment.
+#[cfg(unix)]
+fn build_service_path(exe: &str, path_env: Option<&std::ffi::OsStr>) -> Option<String> {
+    let mut dirs: Vec<String> = Vec::new();
+    let push_unique = |dirs: &mut Vec<String>, dir: &str| {
+        if !dir.is_empty() && !dirs.iter().any(|d| d == dir) {
+            dirs.push(dir.to_string());
+        }
+    };
+
+    if let Some(raw) = path_env {
+        for p in std::env::split_paths(raw) {
+            push_unique(&mut dirs, &p.to_string_lossy());
+        }
+    }
+    if dirs.is_empty() {
+        for fallback in ["/usr/local/bin", "/usr/bin", "/bin"] {
+            push_unique(&mut dirs, fallback);
+        }
+    }
+    if let Some(parent) = std::path::Path::new(exe).parent() {
+        let parent_str = parent.to_string_lossy();
+        if !parent_str.is_empty() && !dirs.iter().any(|d| d == parent_str.as_ref()) {
+            dirs.insert(0, parent_str.into_owned());
+        }
+    }
+
+    if dirs.is_empty() {
+        None
+    } else {
+        Some(dirs.join(":"))
+    }
+}
+
+/// Full environment written into the installed service unit: [`service_env`]
+/// plus preserved `PATH` on Unix.
+fn service_unit_env(
+    webrtc: &Option<String>,
+    exe: &str,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Vec<(String, String)> {
+    let mut env = service_env(webrtc);
+    #[cfg(unix)]
+    if let Some(path) = build_service_path(exe, path_env) {
+        env.push(("PATH".to_string(), path));
+    }
+    #[cfg(not(unix))]
+    let _ = (exe, path_env);
+    env
 }
 
 /// A one-way fingerprint of the room link, so the receipt can tell two rooms
@@ -753,7 +916,7 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
     let path = unit_path()?;
     let exe = exe()?;
     let args = service_args(sighost);
-    let env = service_env(webrtc);
+    let env = service_unit_env(webrtc, &exe, std::env::var_os("PATH").as_deref());
 
     // Idempotent re-run: if the daemon is already up on THIS binary's version
     // with THESE exact args, skip the teardown+reinstall entirely — restarting
@@ -1523,5 +1686,116 @@ mod tests {
         assert!(u.contains("<string>--webrtc</string>"));
         assert!(u.contains("<string>a&amp;b</string>"));
         assert!(u.contains(&format!("<string>{LABEL}</string>")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_service_exe_prefers_un_canonicalized_stable_path_shim() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        let cache_dir = dir.path().join("cache/bin/1.2.3/commands-abc123");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        let cached_exe = cache_dir.join("ay");
+        std::fs::write(&cached_exe, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&cached_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let stable_shim = bin_dir.join("ay");
+        std::os::unix::fs::symlink(&cached_exe, &stable_shim).unwrap();
+
+        let path_env = std::env::join_paths([&cache_dir, &bin_dir]).unwrap();
+        let resolved = resolve_service_exe(&cached_exe, Some("ay"), Some(&path_env));
+        assert_eq!(resolved, stable_shim.to_string_lossy());
+        assert!(!resolved.contains("cache/bin/"), "{resolved}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_service_exe_falls_back_to_current_exe_when_no_stable_shim_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let empty_bin = dir.path().join("empty-bin");
+        let cache_dir = dir.path().join("cache/bin/1.2.3/commands-abc123");
+        std::fs::create_dir_all(&empty_bin).unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        let cached_exe = cache_dir.join("ay");
+        std::fs::write(&cached_exe, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&cached_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let path_env = std::env::join_paths([&empty_bin]).unwrap();
+        assert_eq!(
+            resolve_service_exe(&cached_exe, Some("ay"), Some(&path_env)),
+            cached_exe.to_string_lossy()
+        );
+        assert_eq!(
+            resolve_service_exe(&cached_exe, Some("ay"), None),
+            cached_exe.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn logical_command_name_distinguishes_ayrs_from_ay() {
+        let p = std::path::Path::new("/x/bin/agent-yes-native");
+        assert_eq!(logical_command_name(Some("ayrs"), p), "ayrs");
+        assert_eq!(logical_command_name(Some("/usr/local/bin/ayrs"), p), "ayrs");
+        assert_eq!(logical_command_name(Some("ay"), p), "ay");
+        assert_eq!(logical_command_name(Some("agent-yes"), p), "ay");
+        assert_eq!(logical_command_name(None, p), "ay");
+        assert_eq!(
+            logical_command_name(None, std::path::Path::new("/x/bin/ayrs")),
+            "ayrs"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_service_path_preserves_and_deduplicates_with_shim_parent() {
+        let path_env = std::ffi::OsStr::new("/usr/local/bin:/usr/bin:/usr/local/bin:/bin");
+        assert_eq!(
+            build_service_path("/home/user/.bun/bin/ay", Some(path_env)).as_deref(),
+            Some("/home/user/.bun/bin:/usr/local/bin:/usr/bin:/bin")
+        );
+        // When shim parent is already present, preserve order without duplicating.
+        let path_with_bun =
+            std::ffi::OsStr::new("/usr/local/bin:/home/user/.bun/bin:/usr/bin:/home/user/.bun/bin");
+        assert_eq!(
+            build_service_path("/home/user/.bun/bin/ay", Some(path_with_bun)).as_deref(),
+            Some("/usr/local/bin:/home/user/.bun/bin:/usr/bin")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn plist_preserves_path_including_shim_parent_dir() {
+        let env = service_unit_env(
+            &None,
+            "/Users/dev/.bun/bin/ay",
+            Some(std::ffi::OsStr::new("/usr/local/bin:/usr/bin:/bin")),
+        );
+        let u = render_unit("/Users/dev/.bun/bin/ay", &service_args("h"), &env, "/o", "/e");
+        assert!(
+            u.contains("<key>PATH</key><string>/Users/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin</string>"),
+            "{u}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn systemd_unit_preserves_path_including_shim_parent_dir() {
+        let env = service_unit_env(
+            &None,
+            "/home/dev/.bun/bin/ay",
+            Some(std::ffi::OsStr::new("/usr/local/bin:/usr/bin:/bin")),
+        );
+        let u = render_unit("/home/dev/.bun/bin/ay", &service_args("h"), &env, "/o", "/e");
+        assert!(
+            u.contains("Environment=\"PATH=/home/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin\"\n"),
+            "{u}"
+        );
     }
 }

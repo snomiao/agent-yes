@@ -110,6 +110,18 @@ const FOOTER_RE =
 // entirely in colour, as the footer is — typed input is in the default colour.
 const FOOTER_SEGMENT_RE = /·\s*(?:[←→] .*agents?|↓ |esc to interrupt)|\(shift\+tab to /u;
 
+// agy lists running subagents and background tasks below the composer's bottom
+// rule (`  ● Agent(self: Worker) ...`). When ArrowDown focuses a row, agy marks
+// it with a leading `>` (`> ● Agent(self: Worker) ...`) — which must not be
+// confused with the `>` input prompt row, and must be unfocused before Enter.
+const AGY_FOCUSED_SUBAGENT_RE = /^\s*[>›▸]\s*●(?:\s|$)/u;
+const AGY_VIEWER_BACK_RE = /\besc\s+back\b/i;
+const AGY_VIEWER_ACTION_RE = /\bshift\+k\s+kill\b|↑\/↓\s+scroll\b/i;
+
+function isPromptRow(line: string, cli?: string): boolean {
+  return promptRe(cli).test(line) && !(cli === "agy" && AGY_FOCUSED_SUBAGENT_RE.test(line));
+}
+
 /**
  * The composer's prompt row among plain-text rows (oldest first), or -1.
  * Claude Code boxes its composer, so the prompt is the row directly under the
@@ -119,11 +131,40 @@ const FOOTER_SEGMENT_RE = /·\s*(?:[←→] .*agents?|↓ |esc to interrupt)|\(s
  * and by submission confirmation, so both agree on where history ends.
  */
 export function composerPromptRow(texts: string[], cli?: string): number {
-  const re = promptRe(cli);
   for (let i = texts.length - 2; i >= 0; i--) {
-    if (SEPARATOR_RE.test(texts[i]!) && re.test(texts[i + 1]!)) return i + 1;
+    if (SEPARATOR_RE.test(texts[i]!) && isPromptRow(texts[i + 1]!, cli)) return i + 1;
   }
-  return texts.findLastIndex((t) => re.test(t));
+  return texts.findLastIndex((t) => isPromptRow(t, cli));
+}
+
+/**
+ * Is `agy` currently inside the subagent detail overlay (no composer box on
+ * screen, footer showing `esc back` with `shift+k kill` or `↑/↓ scroll`)?
+ */
+export function isAgySubagentViewer(rows: string[]): boolean {
+  if (composerBoxed(rows, "agy", true)) return false;
+  const footer = rows
+    .filter((t) => t.trim())
+    .slice(-6)
+    .join("\n");
+  return AGY_VIEWER_BACK_RE.test(footer) && AGY_VIEWER_ACTION_RE.test(footer);
+}
+
+/**
+ * Does an `agy` screen currently focus a subagent or background-task row below
+ * the composer box (e.g. `> ● Agent(self: Worker) ...`)? When focused, Enter
+ * opens the subagent detail viewer instead of submitting the prompt.
+ */
+export function hasAgyFocusedSubagentRow(rows: string[]): boolean {
+  const prompt = composerPromptRow(rows, "agy");
+  if (prompt >= 0) {
+    const close = rows.findIndex((t, i) => i > prompt && SEPARATOR_RE.test(t));
+    if (close < 0) return false;
+    return rows.slice(close + 1).some((t) => AGY_FOCUSED_SUBAGENT_RE.test(t));
+  }
+  if (isAgySubagentViewer(rows)) return false;
+  const tail = rows.filter((t) => t.trim()).slice(-(MAX_ROWS_BELOW_AGY_BOX + 2));
+  return tail.some((t) => AGY_FOCUSED_SUBAGENT_RE.test(t));
 }
 
 /**
@@ -151,8 +192,7 @@ export function ownEnvelopeNonce(texts: string[], cli?: string): string | null {
   );
   if (close < 0) return null;
   const below = texts.slice(close + 1).filter((t) => t.trim());
-  if (below.length > MAX_ROWS_BELOW_AGY_BOX || below.some((t) => promptRe(cli).test(t)))
-    return null;
+  if (below.length > MAX_ROWS_BELOW_AGY_BOX || below.some((t) => isPromptRow(t, cli))) return null;
   return nonce;
 }
 
@@ -186,7 +226,7 @@ export function composerBoxed(texts: string[], cli?: string, needRule = true): b
   return (
     inside.length <= MAX_DRAFT_ROWS &&
     below.length <= (agy ? MAX_ROWS_BELOW_AGY_BOX : MAX_ROWS_BELOW_BOX) &&
-    ![...inside, ...below].some((t) => promptRe(cli).test(t))
+    ![...inside, ...below].some((t) => isPromptRow(t, cli))
   );
 }
 

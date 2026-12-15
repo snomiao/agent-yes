@@ -3515,11 +3515,64 @@ describe("subcommands.listRecords merges per-cwd TS file with global", () => {
 describe("subcommands.resolveReadWindow", () => {
   const total = 100;
 
-  it("defaults: tail = last 96, head = first 96, cat = all", async () => {
+  it("defaults: tail = last 16 (without input box), head = first 96, cat = all", async () => {
     const { resolveReadWindow } = await loadModule();
-    expect(resolveReadWindow({ total: 200, mode: "tail" })).toEqual({ start: 104, end: 200 });
+    expect(resolveReadWindow({ total: 200, mode: "tail" })).toEqual({ start: 184, end: 200 });
     expect(resolveReadWindow({ total: 200, mode: "head" })).toEqual({ start: 0, end: 96 });
     expect(resolveReadWindow({ total: 200, mode: "cat" })).toEqual({ start: 0, end: 200 });
+  });
+
+  it("smart tail default: 16 lines without input box, or 10 lines above input box preserving subagent rows", async () => {
+    const { defaultTailSlice, resolveReadWindow } = await loadModule();
+
+    // 1. No input box -> last 16 lines
+    const plain = Array.from({ length: 40 }, (_, i) => `log line ${i + 1}`);
+    const plainRes = defaultTailSlice(plain);
+    expect(plainRes.start).toBe(24);
+    expect(plainRes.lines).toHaveLength(16);
+    expect(plainRes.lines[0]).toBe("log line 25");
+    expect(plainRes.lines[plainRes.lines.length - 1]).toBe("log line 40");
+
+    // 2. Boxed composer with subagent rows below -> starts 10 lines above the top rule
+    //    and preserves ALL subagent/footer rows through the end (ignoring `> ● ...` as composer top)
+    const boxed = [
+      ...Array.from({ length: 30 }, (_, i) => `output ${i + 1}`),
+      "────────────────────────────────────────", // index 30 (composer top)
+      "> ",
+      "────────────────────────────────────────",
+      "> ● Agent(Researcher) running...",
+      "  ● Agent(Builder) running...",
+      "  ● Agent(Tester) running...",
+      "  ● Agent(Reviewer) idle",
+      "  Auto mode · 4 agents",
+    ];
+    const boxedRes = defaultTailSlice(boxed);
+    expect(boxedRes.start).toBe(20);
+    expect(boxedRes.lines[0]).toBe("output 21");
+    expect(boxedRes.lines[boxedRes.lines.length - 1]).toBe("  Auto mode · 4 agents");
+    expect(boxedRes.lines.some((l) => l.includes("> ● Agent(Researcher)"))).toBe(true);
+    expect(boxedRes.lines.some((l) => l.includes("● Agent(Reviewer)"))).toBe(true);
+
+    expect(resolveReadWindow({ total: boxed.length, lines: boxed, mode: "tail" })).toEqual({
+      start: 20,
+      end: boxed.length,
+    });
+    // Explicit -n 50 bypasses smart default
+    expect(resolveReadWindow({ total: boxed.length, lines: boxed, mode: "tail", n: 50 })).toEqual({
+      start: 0,
+      end: boxed.length,
+    });
+
+    // 3. Standalone unboxed prompt row (e.g. codex `›`)
+    const unboxed = [
+      ...Array.from({ length: 30 }, (_, i) => `step ${i + 1}`),
+      "› next prompt",
+      "  ⏎ send · 80% context left",
+    ];
+    const unboxedRes = defaultTailSlice(unboxed);
+    expect(unboxedRes.start).toBe(20);
+    expect(unboxedRes.lines[0]).toBe("step 21");
+    expect(unboxedRes.lines[unboxedRes.lines.length - 1]).toBe("  ⏎ send · 80% context left");
   });
 
   it("respects -n for tail/head; cat ignores -n (stays whole)", async () => {
@@ -5370,6 +5423,218 @@ describe("subcommands quota-wait state", () => {
     expect(mod.quotaWaitLabel({ until: at(9, 5), next_at: at(9, 1), attempt: 3 })).toBe(
       "⏳ quota cap, back ~09:05 (next resend 09:01, 3 failed)",
     );
+  });
+});
+
+describe("agy subagent focus and composer guard", () => {
+  const RULE = "─".repeat(40);
+  const rec = (over: any = {}) => ({
+    pid: process.pid,
+    cli: "agy",
+    prompt: null,
+    cwd: "/repo/alpha",
+    log_file: null,
+    fifo_file: null,
+    status: "active",
+    exit_code: null,
+    exit_reason: null,
+    started_at: Date.now(),
+    ...over,
+  });
+
+  it("detects focused subagent and background-task rows below the agy composer", async () => {
+    const { hasAgyFocusedSubagentRow } = await loadModule();
+    expect(
+      hasAgyFocusedSubagentRow([
+        RULE,
+        ">",
+        RULE,
+        "> ● Agent(self: Worker) running step 1",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(true);
+    expect(
+      hasAgyFocusedSubagentRow([
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Worker) running step 1",
+        "> ● [12:00:00] task build",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(true);
+    expect(
+      hasAgyFocusedSubagentRow([
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Worker) running step 1",
+        "  ● [12:00:00] task build",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(false);
+    expect(hasAgyFocusedSubagentRow([RULE, "> normal draft text", RULE, "? for shortcuts"])).toBe(
+      false,
+    );
+  });
+
+  it("detects the agy subagent detail viewer overlay without confusing the normal composer", async () => {
+    const { isAgySubagentViewer } = await loadModule();
+    expect(
+      isAgySubagentViewer([
+        "Agent(self: Worker)",
+        RULE,
+        "Running checks...",
+        RULE,
+        "↑/↓ scroll · shift+k kill · esc back",
+      ]),
+    ).toBe(true);
+    expect(
+      isAgySubagentViewer([
+        "Agent(self: Worker)",
+        RULE,
+        "Finished.",
+        RULE,
+        "shift+k kill · esc back",
+      ]),
+    ).toBe(true);
+    expect(
+      isAgySubagentViewer([
+        "Agent(self: Worker)",
+        RULE,
+        "Finished.",
+        RULE,
+        "↑/↓ scroll · esc back",
+      ]),
+    ).toBe(true);
+    expect(
+      isAgySubagentViewer([
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Worker) running",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(false);
+    expect(isAgySubagentViewer([RULE, "> shift+k kill · esc back", RULE, "? for shortcuts"])).toBe(
+      false,
+    );
+  });
+
+  it("ignores focused subagent rows in agy composer prompt and box detection", async () => {
+    const { composerBoxed, composerPromptRow } = await import("./composerGuard.ts");
+    const { inspectSubmission } = await loadModule();
+    const screen = [
+      RULE,
+      "> normal draft text",
+      RULE,
+      "> ● Agent(self: Worker) running",
+      RULE,
+      "? for shortcuts",
+    ];
+    expect(composerPromptRow(screen, "agy")).toBe(1);
+    expect(composerBoxed(screen, "agy")).toBe(true);
+    expect(inspectSubmission(screen, "normal draft text", "agy")).toMatchObject({
+      submission: "not-submitted",
+      composerVisible: true,
+      inComposer: true,
+    });
+  });
+
+  it("exits the agy subagent viewer with Esc and moves focus back to the composer with Up", async () => {
+    const { ensureAgyComposerFocus } = await loadModule();
+    const frames = [
+      ["Agent(self: Worker)", RULE, "Running...", RULE, "shift+k kill · esc back"],
+      [
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Helper)",
+        "> ● Agent(self: Worker)",
+        RULE,
+        "? for shortcuts",
+      ],
+      [
+        RULE,
+        ">",
+        RULE,
+        "> ● Agent(self: Helper)",
+        "  ● Agent(self: Worker)",
+        RULE,
+        "? for shortcuts",
+      ],
+      [
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Helper)",
+        "  ● Agent(self: Worker)",
+        RULE,
+        "? for shortcuts",
+      ],
+    ];
+    let idx = 0;
+    const writes: string[] = [];
+    const sleeps: number[] = [];
+
+    const changed = await ensureAgyComposerFocus(rec(), "/tmp/fake.fifo", {
+      readRows: async () => frames[Math.min(idx++, frames.length - 1)]!,
+      write: async (data) => {
+        writes.push(data);
+      },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    expect(changed).toBe(true);
+    expect(writes).toEqual(["\x1b", "\x1b[A", "\x1b[A"]);
+    expect(sleeps).toEqual([120, 100, 100]);
+  });
+
+  it("bounds Up presses and no-ops when composer is already focused or CLI is not agy", async () => {
+    const { ensureAgyComposerFocus } = await loadModule();
+    const stuckScreen = [RULE, ">", RULE, "> ● Agent(self: Worker)", RULE, "? for shortcuts"];
+    const writes: string[] = [];
+
+    const changed = await ensureAgyComposerFocus(rec(), "/tmp/fake.fifo", {
+      readRows: async () => stuckScreen,
+      write: async (data) => {
+        writes.push(data);
+      },
+      sleep: async () => {},
+      maxUpPresses: 3,
+    });
+    expect(changed).toBe(true);
+    expect(writes).toEqual(["\x1b[A", "\x1b[A", "\x1b[A"]);
+
+    const idleWrites: string[] = [];
+    const normalScreen = [RULE, ">", RULE, "  ● Agent(self: Worker)", RULE, "? for shortcuts"];
+    expect(
+      await ensureAgyComposerFocus(rec(), "/tmp/fake.fifo", {
+        readRows: async () => normalScreen,
+        write: async (data) => {
+          idleWrites.push(data);
+        },
+        sleep: async () => {},
+      }),
+    ).toBe(false);
+    expect(idleWrites).toEqual([]);
+
+    expect(
+      await ensureAgyComposerFocus(rec({ cli: "claude" }), "/tmp/fake.fifo", {
+        readRows: async () => stuckScreen,
+        write: async (data) => {
+          idleWrites.push(data);
+        },
+        sleep: async () => {},
+      }),
+    ).toBe(false);
+    expect(idleWrites).toEqual([]);
   });
 });
 

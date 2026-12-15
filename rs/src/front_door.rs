@@ -814,6 +814,56 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                 && !first_positional(rest, &["--code", "--remark", "--cwd"])
                     .is_some_and(looks_like_remote_token)
         }
+        "serve" => {
+            if matches!(
+                rest.first().map(String::as_str),
+                Some("logs" | "healthcheck" | "start" | "stop")
+            ) {
+                return false;
+            }
+            let has_port = rest
+                .iter()
+                .any(|a| a == "--port" || a.starts_with("--port="));
+            for (i, a) in rest.iter().enumerate() {
+                let s = a.as_str();
+                if matches!(
+                    s,
+                    "--no-rust"
+                        | "--share"
+                        | "-d"
+                        | "--daemon"
+                        | "--local"
+                        | "--tls-cert"
+                        | "--tls-key"
+                        | "--takeover"
+                        | "--allow-spawn"
+                        | "--json"
+                        | "--show"
+                ) || s.starts_with("--share=")
+                    || s.starts_with("--tls-cert=")
+                    || s.starts_with("--tls-key=")
+                {
+                    return false;
+                }
+                if (s == "--http" || s.starts_with("--http=")) && !has_port {
+                    return false;
+                }
+                if s == "--host" {
+                    if !has_port {
+                        return false;
+                    }
+                    let val = rest.get(i + 1).map(String::as_str);
+                    if !matches!(val, Some("127.0.0.1" | "localhost" | "::1")) {
+                        return false;
+                    }
+                } else if let Some(val) = s.strip_prefix("--host=") {
+                    if !has_port || !matches!(val, "127.0.0.1" | "localhost" | "::1") {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -2201,5 +2251,58 @@ mod tests {
         codes.sort();
         codes.dedup();
         assert_eq!(codes.len(), reasons.len());
+    }
+
+    #[test]
+    fn serve_native_vs_handback_routing() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // Native Rust serve invocations
+        for args in [
+            &["serve"][..],
+            &["serve", "--help"][..],
+            &["serve", "-h"][..],
+            &["serve", "--webrtc"][..],
+            &["serve", "--port", "8765"][..],
+            &["serve", "--port=8765", "--http", "--host", "127.0.0.1"][..],
+            &["serve", "--port", "8765", "--host=localhost"][..],
+            &["serve", "--webrtc", "--join", "--sighost", "sig.example.com"][..],
+            &["serve", "--token", "tok123", "--port", "8765"][..],
+            &["serve", "install"][..],
+            &["serve", "uninstall"][..],
+            &["serve", "restart"][..],
+            &["serve", "status"][..],
+            &["serve", "join-secret"][..],
+            &["serve", "join-secret", "--new"][..],
+        ] {
+            assert!(
+                is_native_subcommand(&s(args)),
+                "expected native for {args:?}"
+            );
+        }
+        // TS-only serve invocations (must HandBack)
+        for args in [
+            &["serve", "logs"][..],
+            &["serve", "healthcheck"][..],
+            &["serve", "start"][..],
+            &["serve", "stop"][..],
+            &["serve", "--no-rust", "--webrtc"][..],
+            &["serve", "--share"][..],
+            &["serve", "-d", "--webrtc"][..],
+            &["serve", "--daemon"][..],
+            &["serve", "--local"][..],
+            &["serve", "--http"][..],
+            &["serve", "--host", "0.0.0.0", "--port", "8765"][..],
+            &["serve", "--host=0.0.0.0", "--port=8765"][..],
+            &["serve", "--host", "127.0.0.1"][..],
+            &["serve", "--tls-cert", "c.pem", "--tls-key", "k.pem"][..],
+            &["serve", "--webrtc", "--takeover"][..],
+            &["serve", "status", "--json"][..],
+            &["serve", "status", "--show"][..],
+        ] {
+            assert!(
+                !is_native_subcommand(&s(args)),
+                "expected HandBack for {args:?}"
+            );
+        }
     }
 }
