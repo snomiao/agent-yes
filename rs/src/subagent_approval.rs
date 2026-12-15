@@ -13,7 +13,10 @@ fn approval_card(screen: &str) -> Option<String> {
         if !HEADING.is_match(line) {
             continue;
         }
-        for j in i + 1..lines.len().min(i + 17) {
+        for j in i + 1..lines.len() {
+            if HEADING.is_match(lines[j]) {
+                break;
+            }
             if FOOTER.is_match(lines[j]) {
                 return Some(lines[i..=j].join("\n"));
             }
@@ -41,5 +44,51 @@ impl SubagentApproval {
         }
         self.last_card = Some(card);
         Some(b"\x0b")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approves_tall_multiline_card_once_and_ignores_redraws() {
+        let mut lines = vec![
+            "┃ worker needs approval for Bash".to_string(),
+            "┃ ● Bash(gh pr create --title \"example\" --body \"$(cat <<'EOF'".to_string(),
+        ];
+        for i in 1..=33 {
+            lines.push(format!("┃   line {i} of body"));
+        }
+        lines.push("┃ EOF".to_string());
+        lines.push("┃ )\")".to_string());
+        lines.push("┃ ctrl+k approve · alt+j manage".to_string());
+        let tall_card = lines.join("\n");
+
+        let mut action = SubagentApproval::default();
+        assert_eq!(action.next(&tall_card, true, false), Some(b"\x0b".as_slice()));
+        assert!(action.visible);
+        assert_eq!(action.next(&format!("Running 2s\n{tall_card}"), true, false), None);
+        assert_eq!(action.next(&format!("Running 3s\n{tall_card}"), true, false), None);
+        assert_eq!(action.next("> ", true, false), None);
+        assert!(!action.visible);
+        assert_eq!(action.next(&tall_card, true, false), Some(b"\x0b".as_slice()));
+    }
+
+    #[test]
+    fn pairs_each_heading_with_its_own_footer() {
+        let screen = [
+            "┃ old-worker needs approval for Bash",
+            "┃ ● Bash(echo old)",
+            "┃ new-worker needs approval for Bash",
+            "┃ ● Bash(echo new)",
+            "┃ ctrl+k approve · alt+j manage",
+        ]
+        .join("\n");
+
+        let mut action = SubagentApproval::default();
+        assert_eq!(action.next(&screen, true, false), Some(b"\x0b".as_slice()));
+        let updated = screen.replace("echo old", "echo older");
+        assert_eq!(action.next(&updated, true, false), None);
     }
 }

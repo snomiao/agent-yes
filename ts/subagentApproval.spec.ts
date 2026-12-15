@@ -30,6 +30,41 @@ describe("subagent approval shortcut", () => {
     expect(action.next(card, true)).toBe("\x0b");
   });
 
+  it("approves tall multi-line approval cards (>16 lines) once and ignores redraws", () => {
+    const bodyLines = Array.from({ length: 33 }, (_, i) => `┃   line ${i + 1} of body`);
+    const tallCard = [
+      "┃ worker needs approval for Bash",
+      '┃ ● Bash(gh pr create --title "example" --body "$(cat <<\'EOF\'',
+      ...bodyLines,
+      '┃ EOF\n┃ )")',
+      "┃ ctrl+k approve · alt+j manage",
+    ].join("\n");
+
+    const action = new SubagentApproval();
+    expect(action.next(tallCard, true)).toBe("\x0b");
+    expect(action.visible).toBe(true);
+    expect(action.next(`Running 2s\n${tallCard}`, true)).toBeNull();
+    expect(action.next(`Running 3s\n${tallCard}`, true)).toBeNull();
+    expect(action.next("> ", true)).toBeNull();
+    expect(action.visible).toBe(false);
+    expect(action.next(tallCard, true)).toBe("\x0b");
+  });
+
+  it("pairs each heading with its own footer when an earlier heading has no footer", () => {
+    const screen = [
+      "┃ old-worker needs approval for Bash",
+      "┃ ● Bash(echo old)",
+      "┃ new-worker needs approval for Bash",
+      "┃ ● Bash(echo new)",
+      "┃ ctrl+k approve · alt+j manage",
+    ].join("\n");
+
+    const action = new SubagentApproval();
+    expect(action.next(screen, true)).toBe("\x0b");
+    // Changing the earlier incomplete card must not re-approve the unchanged active card
+    expect(action.next(screen.replace("echo old", "echo older"), true)).toBeNull();
+  });
+
   it.each([
     "ctrl+k approve",
     "┃ ctrl+k approve · alt+j manage",
