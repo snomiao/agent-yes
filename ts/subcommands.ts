@@ -8352,15 +8352,25 @@ export async function renderAttachReplay(
  * banners never bleed into TUI rows, and omit the trailing newline that would
  * scroll the top line off or desync relative cursor diffs.
  */
-export function formatAttachReplayOutput(replay: string, isTTY: boolean): string {
+export function formatAttachReplayOutput(
+  replay: string,
+  isTTY: boolean,
+  altScreen = false,
+): string {
   if (isTTY) {
-    return `\x1b[2J\x1b[H${replay}`;
+    const prefix = altScreen ? "\x1b[?1049h\x1b[2J\x1b[H" : "\x1b[2J\x1b[H";
+    return `${prefix}${replay}`;
   }
   if (!replay) return "";
   return replay.endsWith("\n") ? replay : `${replay}\n`;
 }
 
 async function cmdAttach(rest: string[]): Promise<number> {
+  const {
+    detectAltScreenActive,
+    followAttachOutput,
+    formatAttachDetachReset,
+  } = await import("./attachOutput.ts");
   const y = yargs(rest)
     .usage("Usage: ay attach <keyword...> [--escape ctrl-\\]")
     .option("escape", {
@@ -8427,8 +8437,11 @@ async function cmdAttach(rest: string[]): Promise<number> {
   //    coherent snapshot instead of half-frame ANSI garbage. Cap input bytes
   //    so multi-MB logs don't stall the attach.
   const REPLAY_CAP_BYTES = 1024 * 1024;
+  const HEAD_PROBE_BYTES = 4096;
+  const stdoutIsTty = Boolean(process.stdout.isTTY);
   let initialOffset = 0;
   let replay = "";
+  let altScreenActive = false;
   try {
     const st = await stat(logPath);
     initialOffset = Number(st.size);
@@ -8436,9 +8449,19 @@ async function cmdAttach(rest: string[]): Promise<number> {
       const readStart = Math.max(0, initialOffset - REPLAY_CAP_BYTES);
       const fh = await open(logPath, "r");
       try {
+        let headBuf: Buffer | undefined;
+        if (readStart > 0) {
+          const probeLen = Math.min(HEAD_PROBE_BYTES, readStart);
+          const hb = Buffer.alloc(probeLen);
+          const { bytesRead: headRead } = await fh.read(hb, 0, probeLen, 0);
+          headBuf = hb.subarray(0, headRead);
+        }
         const buf = Buffer.alloc(initialOffset - readStart);
-        await fh.read(buf, 0, buf.length, readStart);
-        replay = await renderAttachReplay(buf, {
+        const { bytesRead } = await fh.read(buf, 0, buf.length, readStart);
+        initialOffset = readStart + bytesRead;
+        const tailSlice = buf.subarray(0, bytesRead);
+        altScreenActive = detectAltScreenActive(tailSlice, headBuf);
+        replay = await renderAttachReplay(tailSlice, {
           cols: process.stdout.columns,
           rows: process.stdout.rows,
         });
@@ -8479,7 +8502,7 @@ async function cmdAttach(rest: string[]): Promise<number> {
       `[detach: ${escapeName}]\n`,
   );
   resizeCtrl.logMode();
-  const replayOutput = formatAttachReplayOutput(replay, Boolean(process.stdout.isTTY));
+  const replayOutput = formatAttachReplayOutput(replay, stdoutIsTty, altScreenActive);
   if (replayOutput) {
     process.stdout.write(replayOutput);
   }
@@ -8507,7 +8530,7 @@ async function cmdAttach(rest: string[]): Promise<number> {
 
   // 4. Keep FIFO open across keystrokes so we don't pay open(2) per byte.
   //    Agent's RDWR keepalive means O_WRONLY does not block here.
-  const { openSync, writeSync, closeSync, watch } = await import("fs");
+  const { openSync, writeSync, closeSync } = await import("fs");
   let fifoFd: number | null = null;
   try {
     fifoFd = openSync(fifoPath, "w");
@@ -8515,53 +8538,19 @@ async function cmdAttach(rest: string[]): Promise<number> {
     throw new Error(`failed to open FIFO ${fifoPath}: ${(err as Error).message}`);
   }
 
-  // 5. Stream new log bytes → stdout. fs.watch may coalesce on macOS, so
-  //    poll every 100ms as a safety net.
-  let offset = initialOffset;
   let detached = false;
-  let pollTimer: NodeJS.Timeout | undefined;
+  let stopOutput: (() => void) | undefined;
   let aliveCheck: NodeJS.Timeout | undefined;
-
-  const flushNew = async () => {
-    if (detached) return;
-    try {
-      const st = await stat(logPath);
-      if (st.size < offset) offset = 0; // truncated
-      if (st.size > offset) {
-        const fh = await open(logPath, "r");
-        try {
-          const buf = Buffer.alloc(st.size - offset);
-          await fh.read(buf, 0, buf.length, offset);
-          process.stdout.write(buf);
-          offset = st.size;
-        } finally {
-          await fh.close();
-        }
-      }
-    } catch {
-      /* transient — retry */
-    }
-  };
-
-  const watcher = watch(logPath, () => {
-    void flushNew();
-  });
-  // Race fix: bytes can land between stat() above and watch() install.
-  await flushNew();
-  pollTimer = setInterval(() => {
-    void flushNew();
-  }, 100);
 
   // 6. Stdin → FIFO, watching for detach byte.
   const triggerDetach = () => {
     if (detached) return;
     detached = true;
-    if (pollTimer) clearInterval(pollTimer);
+    stopOutput?.();
     if (aliveCheck) clearInterval(aliveCheck);
     process.off("SIGTERM", onSignalExit);
     process.off("SIGHUP", onSignalExit);
     void resizeCtrl.withdraw(); // release our size cap so the PTY re-negotiates without us
-    watcher.close();
     process.stdout.removeListener("resize", onResize);
     process.stdin.removeListener("data", onStdinData);
     if (stdinIsTty) {
@@ -8579,6 +8568,9 @@ async function cmdAttach(rest: string[]): Promise<number> {
         /* ignore */
       }
       fifoFd = null;
+    }
+    if (stdoutIsTty) {
+      process.stdout.write(formatAttachDetachReset(altScreenActive));
     }
     process.stderr.write(`\n[detached from pid ${record.pid} — agent still running]\n`);
   };
@@ -8619,6 +8611,24 @@ async function cmdAttach(rest: string[]): Promise<number> {
   };
   process.on("SIGTERM", onSignalExit);
   process.on("SIGHUP", onSignalExit);
+
+  try {
+    stopOutput = followAttachOutput(
+      logPath,
+      initialOffset,
+      (chunk) =>
+        new Promise<void>((resolve, reject) => {
+          process.stdout.write(chunk, (error) => (error ? reject(error) : resolve()));
+        }),
+      (error) => {
+        process.stderr.write(`\n[attach output failed: ${(error as Error).message}]\n`);
+        triggerDetach();
+      },
+    );
+  } catch (error) {
+    triggerDetach();
+    throw error;
+  }
 
   // 7. Detach automatically if the agent exits.
   aliveCheck = setInterval(() => {
