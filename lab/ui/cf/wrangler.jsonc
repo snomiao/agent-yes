@@ -19,6 +19,10 @@
   // either in "vars" with a deploy:
   //   "MIN_AY_VERSION": "1.330.0",
   // or without one: `wrangler secret put MIN_AY_VERSION` (not both).
+  //
+  // Remote MCP (https://agent-yes.com/mcp, lab/ui/cf/mcpRelay.ts) keeps its
+  // OAuth grants and machine tokens in AUTH_DB: apply
+  // migrations/0002_mcp_relay.sql before deploying it.
   "d1_databases": [
     {
       "binding": "AUTH_DB",
@@ -63,6 +67,9 @@
       { "name": "DEVICE_SIGNAL", "class_name": "DeviceSignal" },
       { "name": "ROOMS", "class_name": "Room" },
       { "name": "EXPOSURES", "class_name": "Exposure" },
+      // Remote MCP relay (mcpRelay.ts): one per account; holds the hibernatable
+      // sockets of that account's `ay serve --mcp` machines.
+      { "name": "MCP_RELAY", "class_name": "McpRelay" },
     ],
   },
   // SQLite-backed DO classes (required on the free plan, fine on paid).
@@ -70,6 +77,7 @@
     { "tag": "v1", "new_sqlite_classes": ["Room"] },
     { "tag": "v2", "new_sqlite_classes": ["Exposure"] },
     { "tag": "v3", "new_sqlite_classes": ["DeviceSignal"] },
+    { "tag": "v4", "new_sqlite_classes": ["McpRelay"] },
   ],
   // One Worker, two custom domains: the UI on agent-yes.com, signaling on
   // s.agent-yes.com. Custom domains auto-provision DNS in the zone.

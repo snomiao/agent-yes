@@ -1547,6 +1547,8 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay remote add <alias> http://<token>@<host>:<port>\n` +
       `  ay remote ls / rm <alias>           manage saved remotes\n` +
       `  ay expose <port>                    share localhost:<port> at https://<id>.agent-yes.com (private link)\n` +
+      `  ay share mcp login                  sign this machine in for remote MCP (agent-yes.com/mcp)\n` +
+      `  ay serve --mcp                      relay this machine's agents to cloud MCP clients\n` +
       `  ay callback --expires 7d           mint an embeddable message-me widget for one agent\n` +
       `  ay ls   <token>@<host>:<port>       connect inline (no alias needed)\n` +
       `  ay send <token>@<host>:<port>:<kw> <msg>\n` +
