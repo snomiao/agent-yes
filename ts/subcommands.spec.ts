@@ -1866,6 +1866,58 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
     }
   });
 
+  // A bare `/model` opens agy's model dialog instead of echoing anything, and
+  // the box held only `/mod` when it was read before Enter (agy draws slash
+  // commands a character at a time). Leaving the box is the only evidence.
+  it.skipIf(!itUnix)("confirms a bare slash command that opened an agy dialog", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-agy-dialog-"));
+    try {
+      const log = path.join(dir, "agent.log");
+      const typed = [
+        AGY_RULE,
+        "> /mod",
+        AGY_RULE,
+        "> /model  Set a model",
+        "",
+        "  ↑/↓ Navigate · enter Select · tab Complete",
+        "esc to cancel             auto · Model X · low",
+      ];
+      const dialog = [
+        AGY_RULE,
+        ">",
+        AGY_RULE,
+        "Switch Model",
+        "",
+        "> Model X     (current)",
+        "  Model Y",
+        "",
+        "Keyboard: ↑/↓ Navigate  enter Select  esc Go Back",
+        "",
+        "                          auto · Model X · low",
+      ];
+      await writeFile(log, typed.join("\r\n") + "\r\n");
+      const { submitAndConfirm } = await loadModule();
+      await withFifo(async (fifo, onKeystroke) => {
+        const reaction = onKeystroke(5000).then(async (got) => {
+          if (got) await writeFile(log, dialog.join("\r\n") + "\r\n");
+          return got;
+        });
+        const result = await submitAndConfirm(
+          rec({ cli: "agy", log_file: log }),
+          fifo,
+          "\r",
+          "/model",
+        );
+        expect(await reaction).toBe(true);
+        expect(result).toMatchObject({ confirmed: true, submission: "submitted" });
+        // One Enter only: a second one would pick the dialog's highlighted model.
+        expect(await onKeystroke(100)).toBe(false);
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("confirms a send to agy, whose prompt row is a plain `>`", async () => {
     // Regression: agy received every message, but with no `❯` row on screen
     // `ay send` reported NOT SUBMITTED (rc 1) each time.
@@ -5390,6 +5442,65 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     return log;
   }
 
+  // An agy dialog (the model list a bare `/model` opens) drawn under its empty
+  // input box, or the completion list under a half-typed slash command.
+  function agyPickerLog(composer: string): string {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const rows = ["  step 1: lorem ipsum", "", rule, `> ${composer}`, rule];
+    if (composer) rows.push("> /model  Set a model", "  /mcp    Manage servers", "");
+    else
+      rows.push(
+        "Switch Model",
+        "",
+        "  Search:",
+        `          ${"─".repeat(20)}`,
+        "",
+        "> Model X  (current)",
+        "  Model Y",
+        "",
+      );
+    rows.push(
+      composer
+        ? "  ↑/↓ Navigate · enter Select · tab Complete"
+        : "Keyboard: ↑/↓ Navigate  enter Select  esc Go Back",
+      `${GRAY}                         auto · Model X · low\x1b[0m`,
+    );
+    return "\x1b[2J" + rows.map((t, i) => at(50 - rows.length + i + 1, t)).join("");
+  }
+
+  it("parks behind an agy dialog under its empty box instead of typing into it", async () => {
+    expect(await stateOf(agyPickerLog(""), "agy")).toEqual({
+      kind: "hidden",
+      reason: "a selection dialog is open under its input box",
+      picker: true,
+    });
+    // A half-typed slash command with its completion list stays a draft.
+    expect(await stateOf(agyPickerLog("/mo"), "agy")).toEqual({
+      kind: "draft",
+      chars: 3,
+      picker: true,
+    });
+  });
+
+  it("never presses Enter on an open agy picker for its owner", async () => {
+    const { submitStableDraft } = await loadModule();
+    for (const composer of ["", "/mo"]) {
+      const n = 2000 + logs++;
+      const log_file = path.join(testHome, `${n}.raw.log`);
+      const fifo_file = path.join(testHome, `${n}.fifo`);
+      await writeFile(log_file, agyPickerLog(composer));
+      await writeFile(fifo_file, "");
+      const record = { pid: n, cli: "agy", log_file, fifo_file } as never;
+      const waits: number[] = [];
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async (ms) => {
+        waits.push(ms);
+      });
+      expect(sent).toBe(false);
+      expect(waits).toEqual([]);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    }
+  });
+
   it("reads agy's empty box drawn before the last 32 KB, not a past `>` turn", async () => {
     // The 32 KB tail alone shows the past turn as the prompt and its answer as a draft.
     expect(await stateOf(agyIdleLog(""), "agy")).toEqual({ kind: "empty", ghost: false });
@@ -5505,7 +5616,11 @@ describe("agy slash commands: picker rows and in-place echoes", () => {
     const { inspectSubmission } = await loadModule();
     expect(composerPromptRow(TYPED, "agy")).toBe(3);
     expect(composerBoxed(TYPED, "agy")).toBe(true);
-    expect(classifyComposer(rows(TYPED), "agy")).toEqual({ kind: "draft", chars: 20 });
+    expect(classifyComposer(rows(TYPED), "agy")).toEqual({
+      kind: "draft",
+      chars: 20,
+      picker: true,
+    });
     expect(inspectSubmission(TYPED, BODY, "agy")).toMatchObject({
       submission: "not-submitted",
       retry: true,
@@ -5560,7 +5675,47 @@ describe("agy slash commands: picker rows and in-place echoes", () => {
       "                          auto · Model X · medium",
     ];
     expect(composerPromptRow(dialog, "agy")).toBe(-1);
-    expect(classifyComposer(rows(dialog), "agy")).toMatchObject({ kind: "hidden" });
+    expect(classifyComposer(rows(dialog), "agy")).toMatchObject({ kind: "hidden", picker: true });
+    // agy keeps its empty input box drawn above the dialog: still the dialog.
+    const boxed = [RULE, ">", RULE, ...dialog];
+    expect(classifyComposer(rows(boxed), "agy")).toMatchObject({ kind: "hidden", picker: true });
+    // A picker left in history above an empty box is closed: the box is empty.
+    expect(classifyComposer(rows([...dialog, RULE, ">", RULE, "? for shortcuts"]), "agy")).toEqual({
+      kind: "empty",
+      ghost: false,
+    });
+  });
+
+  it("reads a slash command agy is still drawing as ours, without a retry", async () => {
+    const { inspectSubmission } = await loadModule();
+    // agy pauses mid-command while it recomputes its completion list.
+    const drawing = [
+      RULE,
+      "> /mod",
+      RULE,
+      "> /model  Set a model",
+      "",
+      "  ↑/↓ Navigate · enter Select · tab Complete",
+      "esc to cancel             auto · Model X · low",
+    ];
+    expect(inspectSubmission(drawing, "/model", "agy")).toMatchObject({
+      submission: "not-submitted",
+      retry: false,
+      inComposer: true,
+    });
+    // The whole command keeps its retry.
+    const whole = drawing.map((l) => (l === "> /mod" ? "> /model" : l));
+    expect(inspectSubmission(whole, "/model", "agy")).toMatchObject({
+      retry: true,
+      inComposer: true,
+    });
+    // Only for an agy slash command: a prefix of plain text, or on another CLI, is not ours.
+    const plain = [RULE, "> hello", RULE, "? for shortcuts"];
+    expect(inspectSubmission(plain, "hello world", "agy").inComposer).toBe(false);
+    const claude = ["────────", "❯ /mod", "────────", "  ? for shortcuts"];
+    expect(inspectSubmission(claude, "/model", "claude").inComposer).toBe(false);
+    // Another command in the box is not ours either.
+    expect(inspectSubmission(drawing, "/mcp", "agy").inComposer).toBe(false);
   });
 
   it("does not take a draft line that quotes the picker hint for a picker", async () => {
