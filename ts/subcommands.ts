@@ -5608,7 +5608,11 @@ export async function readComposerState(
         ruled,
       )
     )
-      return { kind: "hidden", reason: "its input box is not on screen" };
+      return {
+        kind: "hidden",
+        reason: "its input box is not on screen",
+        ...(state.picker && { picker: state.picker }),
+      };
     return state;
   } catch (e) {
     return {
@@ -5654,6 +5658,9 @@ export async function submitStableDraft(
 ): Promise<boolean> {
   const state = await readComposerState(record);
   if (state.kind !== "draft" && state.kind !== "hidden") return false;
+  // Enter on an open agy picker picks its highlighted item (a model, a setting)
+  // instead of submitting anything: leave the picker to whoever opened it.
+  if (state.picker) return false;
   // A draft too tall for the box to read as on screen is "hidden": give it twice
   // the wait (~30 s by default), and never press Enter on a menu or dialog.
   if (state.kind === "hidden") {
@@ -6181,6 +6188,28 @@ export function inspectSubmission(
     return {
       submission: "not-submitted",
       retry: true,
+      transcriptMatches,
+      composerVisible: true,
+      inComposer: true,
+    };
+  }
+  // agy draws a slash command a character at a time while it recomputes its
+  // completion list, and can pause long enough for the paste-settle wait to end
+  // mid-command (`> /mod` for `/model`). The draft check saw the box empty right
+  // before we wrote, under the input lock, so the leading part of our command in
+  // it is ours, still rendering. It is evidence only, never a reason to press
+  // Enter again: a slow first Enter may have opened the command's dialog, which
+  // a second Enter would answer.
+  if (
+    cli === "agy" &&
+    !wrapped &&
+    isSlashCommand(identity) &&
+    composer &&
+    needle.startsWith(composer)
+  ) {
+    return {
+      submission: "not-submitted",
+      retry: false,
       transcriptMatches,
       composerVisible: true,
       inComposer: true,
@@ -7309,7 +7338,10 @@ async function cmdSend(
             const composer = await readComposerState(record);
             if (composer.kind === "draft")
               parkReason = `its input box holds a draft (${composer.chars} chars)`;
-            else if (composer.kind === "hidden") parkReason = composer.reason;
+            else if (composer.kind === "hidden")
+              parkReason = composer.picker
+                ? `${composer.reason}; close it with: ay key ${record.pid} esc`
+                : composer.reason;
             else if (composer.kind === "unknown")
               process.stderr.write(
                 `warning: ay send could not see pid ${record.pid}'s input box (${composer.reason}) — sending without the draft check.\n`,
@@ -7689,6 +7721,13 @@ async function cmdSubmit(rest: string[]): Promise<number> {
   const force = Boolean(argv.force) || process.env.AGENT_YES_FORCE_SEND === "1";
   const sender = await enforceSendGuards(record, force);
   const before = await readComposerState(record);
+  // An agy dialog over an empty box holds no draft: Enter would only pick its item.
+  if (before.kind === "hidden" && before.picker) {
+    process.stdout.write(
+      `nothing to submit in pid ${record.pid} (${record.cli}): ${before.reason} — Enter would pick from it; close it with: ay key ${record.pid} esc\n`,
+    );
+    return 0;
+  }
   if (before.kind !== "draft" && before.kind !== "hidden") {
     process.stdout.write(
       `nothing to submit in pid ${record.pid} (${record.cli}): ${

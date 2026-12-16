@@ -54,6 +54,8 @@ export type ComposerState =
       chars: number;
       /** The draft is a whole `ay send` envelope with this nonce (see ownEnvelopeNonce). */
       own?: string;
+      /** An agy selection list is open under it: Enter would pick from the list. */
+      picker?: true;
     }
   /** No composer is visible (menu, trust dialog, unknown CLI screen). */
   | { kind: "unknown"; reason: string }
@@ -61,8 +63,10 @@ export type ComposerState =
    * Text was read under a prompt row, but Claude Code's composer box is not on
    * screen (a dialog, or no box in any window rendered), so it may be an old
    * turn rather than a draft. Parks like a draft; unlike "unknown", which sends.
+   * `picker`: an agy selection dialog is open (see AGY_PICKER_HINT_RE), which
+   * nothing may press Enter on for the user: Enter would pick its highlighted item.
    */
-  | { kind: "hidden"; reason: string };
+  | { kind: "hidden"; reason: string; picker?: true };
 
 const PROMPT_RE = /^\s*[❯›]($|\s)/u;
 // agy (Antigravity CLI) draws its input row with a plain ASCII `>`. Only for the
@@ -305,15 +309,18 @@ export function isComposerChrome(text: string, cells?: ComposerCell[]): boolean 
  * misread there.
  */
 export function classifyComposer(rows: ComposerRow[], cli?: string): ComposerState {
-  const prompt = composerPromptRow(
-    rows.map((r) => r.text),
-    cli,
-  );
+  const texts = rows.map((r) => r.text);
+  const prompt = composerPromptRow(texts, cli);
+  // An agy picker is open now when it is drawn below the input row (or no input
+  // row is left); one above it is history. Text sent while it is open lands in
+  // the picker: a dialog's search field takes it and its Enter picks an item,
+  // so the message is lost and the dialog answered (a bare `/model` switched
+  // models this way).
+  const span = cli === "agy" ? agyPickerSpan(texts) : null;
+  const picker = span !== null && span[1] > prompt;
   if (prompt < 0) {
-    // An agy dialog (e.g. the model picker a bare `/model` opens) has replaced
-    // the input box: text sent now would land in the dialog, so wait for it.
-    if (cli === "agy" && agyPickerSpan(rows.map((r) => r.text)))
-      return { kind: "hidden", reason: "a selection dialog covers its input box" };
+    if (picker)
+      return { kind: "hidden", reason: "a selection dialog covers its input box", picker: true };
     return { kind: "unknown", reason: "no prompt row on screen" };
   }
   const agyGhost = cli === "agy";
@@ -346,7 +353,14 @@ export function classifyComposer(rows: ComposerRow[], cli?: string): ComposerSta
       else real++;
     }
   }
-  return real > 0 ? { kind: "draft", chars: real } : { kind: "empty", ghost };
+  if (real > 0)
+    return picker ? { kind: "draft", chars: real, picker } : { kind: "draft", chars: real };
+  // agy keeps its empty input box drawn above a dialog such as the model list a
+  // bare `/model` opens. Its completion list needs typed text, so a picker under
+  // an empty box is a dialog.
+  if (picker)
+    return { kind: "hidden", reason: "a selection dialog is open under its input box", picker };
+  return { kind: "empty", ghost };
 }
 
 type XtermLike = {
