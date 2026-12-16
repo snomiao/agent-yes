@@ -648,6 +648,35 @@ describe("subcommands.matchKeyword", () => {
     expect(matchKeyword({ ...baseRecord, cwd: process.cwd() + "/sub" }, ".")).toBe(false);
   });
 
+  // Parity with the native match_keyword (rs/src/cli_read.rs): a keyword of
+  // several whitespace-separated tokens matches when EVERY token matches a field.
+  it("matches a multi-token keyword only when every token matches", async () => {
+    const { matchKeyword } = await loadModule();
+    const agy = {
+      ...baseRecord,
+      pid: 1001,
+      cli: "agy",
+      cwd: "/repo/alpha/tree/main",
+      prompt: "fix extension build",
+    };
+    const claude = { ...agy, pid: 1002, cli: "claude", prompt: "review docs" };
+    expect(matchKeyword(agy, "alpha agy")).toBe(true);
+    expect(matchKeyword(claude, "alpha agy")).toBe(false);
+    expect(matchKeyword(claude, "alpha claude")).toBe(true);
+    expect(matchKeyword(agy, "agy extension")).toBe(true);
+    expect(matchKeyword(agy, "agy nonexistent")).toBe(false);
+    expect(matchKeyword(agy, "1001 agy")).toBe(true);
+    expect(matchKeyword(claude, "1001 claude")).toBe(false);
+    // The whole phrase is still tried as one token first.
+    expect(matchKeyword(agy, "fix extension")).toBe(true);
+    // Surrounding and repeated whitespace is ignored.
+    expect(matchKeyword(agy, "  alpha   agy  ")).toBe(true);
+    // `.` (this dir) combines with a cli name.
+    const here = { ...agy, cwd: process.cwd() };
+    expect(matchKeyword(here, ". agy")).toBe(true);
+    expect(matchKeyword(here, ". claude")).toBe(false);
+  });
+
   it("matches by agent_id prefix", async () => {
     const { matchKeyword } = await loadModule();
     const r = { ...baseRecord, agent_id: "a1b2c3d4e5f6" };
@@ -795,6 +824,48 @@ describe("subcommands.runSubcommand routing", () => {
     const { runSubcommand } = await loadModule();
     const code = await runSubcommand(["bun", "cli.js", "definitely-not-a-cmd"]);
     expect(code).toBeNull();
+  });
+
+  // `ay attach . opencode` took `.` alone, which matched every agent in the dir.
+  it("attach ANDs all of its positional tokens into one keyword", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const origCwd = process.cwd();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-attach-kw-"));
+    const stderr: string[] = [];
+    const orig = process.stderr.write.bind(process.stderr);
+    try {
+      process.chdir(dir);
+      const base = {
+        cwd: process.cwd(),
+        prompt: null,
+        log_file: null,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+      };
+      const agents = [
+        [3101, "claude"],
+        [3102, "codex"],
+        [3103, "opencode"],
+      ] as const;
+      for (const [pid, cli] of agents)
+        await appendGlobalPid({ ...base, pid, cli, started_at: Date.now() - pid });
+      (process.stderr as any).write = (s: any) => {
+        stderr.push(String(s));
+        return true;
+      };
+      // Resolves to the opencode agent alone; this fixture gives it no input channel.
+      expect(await runSubcommand(["bun", "cli.js", "attach", ".", "opencode"])).toBe(1);
+      expect(stderr.join("")).toContain("ay attach: pid 3103: no fifo_file recorded");
+      stderr.length = 0;
+      expect(await runSubcommand(["bun", "cli.js", "attach", ".", "nothing"])).toBe(1);
+      expect(stderr.join("")).toContain('no agent matched ". nothing"');
+    } finally {
+      process.stderr.write = orig;
+      process.chdir(origCwd);
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("ls on an empty index prints 'no running agents'", async () => {
