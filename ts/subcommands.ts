@@ -1510,7 +1510,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay key <keyword> <key...>           send raw keystrokes (down/up/enter/esc/…) — drives menus\n` +
       `  ay submit <keyword>                 press Enter on text left in its input box\n` +
       `  ay select <keyword> <N>             pick option N of a needs_input selection menu\n` +
-      `  ay attach <keyword>                 interactive attach (detach: Ctrl-\\)\n` +
+      `  ay attach <keyword...>              interactive attach (detach: Ctrl-\\)\n` +
       `  ay stop <keyword>                   graceful shutdown (/exit for claude/codex)\n` +
       `  ay exit <keyword> [reason]          graceful shutdown, recording who/why (= 'ay send <kw> exit')\n` +
       `  ay restart <keyword> [--fresh]      stop (if live) + relaunch resuming the session; --fresh replays the prompt\n` +
@@ -1585,8 +1585,21 @@ export function isAgentIdShaped(keyword: string): boolean {
   return /^[0-9a-f]{12,32}$/i.test(keyword);
 }
 
+/**
+ * Match a record against a single- or multi-token keyword, as the native
+ * `match_keyword` does (rs/src/cli_read.rs): the whole phrase as one token, or —
+ * when it splits into several whitespace-separated tokens — EVERY token matching
+ * some field. `ay attach . opencode` is the agent in this dir that runs opencode.
+ */
 export function matchKeyword(record: GlobalPidRecord, keyword: string): boolean {
-  if (!keyword) return true;
+  const phrase = keyword.trim();
+  if (!phrase) return true;
+  if (matchKeywordToken(record, phrase)) return true;
+  const tokens = phrase.split(/\s+/);
+  return tokens.length > 1 && tokens.every((token) => matchKeywordToken(record, token));
+}
+
+function matchKeywordToken(record: GlobalPidRecord, keyword: string): boolean {
   const kw = keyword.toLowerCase();
   // 1. A purely-numeric keyword is an IDENTITY selector — exact pid, or an
   // agent_id prefix (ids are 12 random hex, so they can be all-digits). Return
@@ -8347,7 +8360,7 @@ export function formatAttachReplayOutput(replay: string, isTTY: boolean): string
 
 async function cmdAttach(rest: string[]): Promise<number> {
   const y = yargs(rest)
-    .usage("Usage: ay attach <keyword> [--escape ctrl-\\]")
+    .usage("Usage: ay attach <keyword...> [--escape ctrl-\\]")
     .option("escape", {
       type: "string",
       default: "ctrl-\\",
@@ -8374,8 +8387,9 @@ async function cmdAttach(rest: string[]): Promise<number> {
     latest: argv.latest,
     cwdScope: typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null,
   };
-  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
-  if (!keyword) throw new Error("usage: ay attach <keyword> [--escape ctrl-\\]");
+  // Every positional is part of the keyword, ANDed: `ay attach . opencode`.
+  const keyword = argv._.map(String).join(" ").trim() || undefined;
+  if (!keyword) throw new Error("usage: ay attach <keyword...> [--escape ctrl-\\]");
 
   const escapeName = String(argv.escape).toLowerCase();
   const detachSeq = controlCodeFromName(escapeName);

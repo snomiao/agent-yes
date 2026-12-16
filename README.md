@@ -290,7 +290,7 @@ ay read <keyword>                      # same, with pagination (--last/--range/â
                                        #   ay read <keyword> paginates the rendered log
 ay send <keyword> "next: run tests"    # append a prompt to that agent's stdin
 ay send <keyword> "" --code=ctrl-c     # send a Ctrl+C
-ay attach <keyword>                    # interactive attach (detach: Ctrl-\)
+ay attach <keyword...>                 # interactive attach (detach: Ctrl-\)
 ay stop <keyword>                      # graceful shutdown (claude/codex: /exit)
 ```
 
