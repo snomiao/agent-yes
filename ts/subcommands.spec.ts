@@ -51,6 +51,36 @@ async function loadModule() {
   return await import("./subcommands.ts");
 }
 
+// agy runs a slash command in place. While `/model …` is typed it opens a
+// completion picker under the composer box whose highlighted item starts with
+// `>` like the input row (AGY_SLASH_TYPED); after Enter no turn starts, it
+// echoes the command NAME alone with a `⎿` result row and clears its input
+// (AGY_SLASH_RAN). Synthetic model names.
+const AGY_SLASH_BODY = "/model model-x-medium";
+const AGY_RULE = "─".repeat(40);
+const AGY_SLASH_TYPED = [
+  "  Model X (Low)",
+  "",
+  AGY_RULE,
+  `> ${AGY_SLASH_BODY}`,
+  AGY_RULE,
+  "> Model X (Medium)      model-x-medium",
+  "",
+  "  ↑/↓ Navigate · enter Select · tab Complete",
+  "                          auto · Model X · low",
+];
+const AGY_SLASH_RAN = [
+  "  Model X (Low)",
+  "",
+  "> /model",
+  "  ⎿  Model set to Model X (Medium)",
+  "",
+  AGY_RULE,
+  ">",
+  AGY_RULE,
+  "? for shortcuts           auto · Model X · medium",
+];
+
 /** Reader fds held open by `liveFifo`, closed after every test. */
 const heldFifoFds: number[] = [];
 
@@ -1798,6 +1828,38 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
         expect(await reaction).toBe(true);
         expect(result.confirmed).toBe(false);
         expect(result.submission).toBe("queued");
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Regression: the picker's `>` item was read as the input row, which hid the
+  // typed command, so every slash command sent to agy was reported NOT
+  // SUBMITTED (exit 1) after agy had run it (see AGY_SLASH_TYPED / _RAN).
+  it.skipIf(!itUnix)("confirms a slash command agy ran in place", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-agy-slash-"));
+    try {
+      const log = path.join(dir, "agent.log");
+      await writeFile(log, AGY_SLASH_TYPED.join("\r\n") + "\r\n");
+      const { submitAndConfirm } = await loadModule();
+      await withFifo(async (fifo, onKeystroke) => {
+        let bytes = "";
+        const reaction = onKeystroke(5000, (value) => {
+          bytes = value;
+        }).then(async (got) => {
+          if (got) await writeFile(log, AGY_SLASH_RAN.join("\r\n") + "\r\n");
+          return got;
+        });
+        const result = await submitAndConfirm(
+          rec({ cli: "agy", log_file: log }),
+          fifo,
+          "\r",
+          AGY_SLASH_BODY,
+        );
+        expect(await reaction).toBe(true);
+        expect(bytes).toBe("\r");
+        expect(result).toMatchObject({ confirmed: true, submission: "submitted" });
       });
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -5423,6 +5485,95 @@ describe("subcommands quota-wait state", () => {
     expect(mod.quotaWaitLabel({ until: at(9, 5), next_at: at(9, 1), attempt: 3 })).toBe(
       "⏳ quota cap, back ~09:05 (next resend 09:01, 3 failed)",
     );
+  });
+});
+
+describe("agy slash commands: picker rows and in-place echoes", () => {
+  const RULE = AGY_RULE;
+  const BODY = AGY_SLASH_BODY;
+  const TYPED = AGY_SLASH_TYPED;
+  const RAN = AGY_SLASH_RAN;
+  const rows = (texts: string[]) =>
+    texts.map((text) => ({
+      text,
+      cells: [...text].map((ch) => ({ ch, dim: false, inverse: false, colored: false })),
+    }));
+
+  it("reads the typed command, not the picker's highlighted item, as the input row", async () => {
+    const { composerBoxed, composerPromptRow, classifyComposer } =
+      await import("./composerGuard.ts");
+    const { inspectSubmission } = await loadModule();
+    expect(composerPromptRow(TYPED, "agy")).toBe(3);
+    expect(composerBoxed(TYPED, "agy")).toBe(true);
+    expect(classifyComposer(rows(TYPED), "agy")).toEqual({ kind: "draft", chars: 20 });
+    expect(inspectSubmission(TYPED, BODY, "agy")).toMatchObject({
+      submission: "not-submitted",
+      retry: true,
+      composerVisible: true,
+      inComposer: true,
+    });
+    // The picker a bare `/` opens, highlighted on its first command.
+    const slash = [
+      RULE,
+      "> /",
+      RULE,
+      "> /add-dir      Add a directory",
+      "  /agents       List agents",
+    ];
+    const menu = [...slash, "", "  ↑/↓ Navigate · enter Select · tab Complete", "? for shortcuts"];
+    expect(composerPromptRow(menu, "agy")).toBe(1);
+    // Other CLIs keep reading a `>` row as a markdown quote, never a prompt.
+    expect(composerPromptRow(TYPED, "claude")).toBe(-1);
+  });
+
+  it("counts agy's in-place echo of a slash command as its transcript copy", async () => {
+    const { inspectSubmission } = await loadModule();
+    expect(inspectSubmission(RAN, BODY, "agy")).toMatchObject({
+      submission: "submitted",
+      transcriptMatches: 1,
+      composerVisible: true,
+      inComposer: false,
+    });
+    // The name alone, with no `⎿` result row under it, is not evidence.
+    const bare = ["> /model", "", "some other output", RULE, ">", RULE, "? for shortcuts"];
+    expect(inspectSubmission(bare, BODY, "agy").transcriptMatches).toBe(0);
+    // Another command's echo is not ours.
+    const other = ["> /mode", "  ⎿  Mode set", RULE, ">", RULE, "? for shortcuts"];
+    expect(inspectSubmission(other, BODY, "agy").transcriptMatches).toBe(0);
+    // A plain message that merely starts like a command name is not a command.
+    expect(inspectSubmission(RAN, "model model-x-medium", "agy").transcriptMatches).toBe(0);
+  });
+
+  it("parks behind an agy dialog that has replaced the input box", async () => {
+    const { classifyComposer, composerPromptRow } = await import("./composerGuard.ts");
+    const dialog = [
+      "Switch Model",
+      "",
+      "  Search:",
+      `          ${"─".repeat(20)}`,
+      "",
+      "> Model X     (current)",
+      "  Model Y",
+      "",
+      "Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back",
+      "",
+      "                          auto · Model X · medium",
+    ];
+    expect(composerPromptRow(dialog, "agy")).toBe(-1);
+    expect(classifyComposer(rows(dialog), "agy")).toMatchObject({ kind: "hidden" });
+  });
+
+  it("does not take a draft line that quotes the picker hint for a picker", async () => {
+    const { classifyComposer, composerPromptRow } = await import("./composerGuard.ts");
+    const draft = [
+      RULE,
+      "> the hint reads:",
+      "  ↑/↓ Navigate · enter Select · tab Complete",
+      RULE,
+      "? for shortcuts",
+    ];
+    expect(composerPromptRow(draft, "agy")).toBe(1);
+    expect(classifyComposer(rows(draft), "agy")).toMatchObject({ kind: "draft" });
   });
 });
 
