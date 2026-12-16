@@ -1893,7 +1893,7 @@ export async function resolveOne(
       `no agent matched "${keyword}"` +
         (near.length
           ? ` — closest live agents:\n` +
-            near.map((r) => `  ${r.pid}  ${r.agent_id ?? ""}  ${shortenPath(r.cwd)}`).join("\n")
+            near.map((r) => `  ${r.pid}  ${r.cli}  ${r.agent_id ?? ""}  ${shortenPath(r.cwd)}`).join("\n")
           : ""),
     );
   }
