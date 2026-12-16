@@ -118,8 +118,40 @@ const AGY_FOCUSED_SUBAGENT_RE = /^\s*[>›▸]\s*●(?:\s|$)/u;
 const AGY_VIEWER_BACK_RE = /\besc\s+back\b/i;
 const AGY_VIEWER_ACTION_RE = /\bshift\+k\s+kill\b|↑\/↓\s+scroll\b/i;
 
+// agy's selection pickers mark the highlighted item with a leading `>` as well:
+// the completion list it opens under the composer's bottom rule while a `/…`
+// command is typed (`> Model X (Medium)   model-x-medium`), and full dialogs
+// such as the one a bare `/model` opens. Both end with a key-hint row
+// (`↑/↓ Navigate · enter Select · tab Complete`, `Keyboard: ↑/↓ Navigate
+// ←/→ Effort  enter Select  esc Go Back`). Read as the input row, that item hid
+// the typed command from submission confirmation, so every slash command sent
+// to agy was reported NOT SUBMITTED although agy had run it. Anchored at the
+// row start so a draft that merely quotes the hint is not taken for one.
+const AGY_PICKER_HINT_RE = /^\s*(?:Keyboard:\s*)?↑\/↓\s+Navigate\b.*\benter\s+Select\b/iu;
+
+/**
+ * The rows of an open agy picker as `[from, to)`: from under the last rule
+ * above its key-hint row down to that row. Null when no picker is open. A
+ * picker opened by typing sits under the composer box, so the box's own prompt
+ * row stays outside the span. agy hides its task list while a picker is open,
+ * so only the footer follows the hint row: a hint-like row with a rule under
+ * it is text inside a box (a draft quoting the hint), not a picker.
+ */
+function agyPickerSpan(texts: string[]): [number, number] | null {
+  const hint = texts.findLastIndex((t) => AGY_PICKER_HINT_RE.test(t));
+  if (hint < 0 || texts.some((t, i) => i > hint && SEPARATOR_RE.test(t))) return null;
+  const rule = texts.findLastIndex((t, i) => i < hint && SEPARATOR_RE.test(t));
+  return [rule + 1, hint];
+}
+
 function isPromptRow(line: string, cli?: string): boolean {
   return promptRe(cli).test(line) && !(cli === "agy" && AGY_FOCUSED_SUBAGENT_RE.test(line));
+}
+
+/** Tests row `i` of `texts` for a prompt row, never an item of an open agy picker. */
+function promptRowTest(texts: string[], cli?: string): (i: number) => boolean {
+  const picker = cli === "agy" ? agyPickerSpan(texts) : null;
+  return (i) => isPromptRow(texts[i]!, cli) && !(picker && i >= picker[0] && i < picker[1]);
 }
 
 /**
@@ -131,10 +163,11 @@ function isPromptRow(line: string, cli?: string): boolean {
  * and by submission confirmation, so both agree on where history ends.
  */
 export function composerPromptRow(texts: string[], cli?: string): number {
+  const isPrompt = promptRowTest(texts, cli);
   for (let i = texts.length - 2; i >= 0; i--) {
-    if (SEPARATOR_RE.test(texts[i]!) && isPromptRow(texts[i + 1]!, cli)) return i + 1;
+    if (SEPARATOR_RE.test(texts[i]!) && isPrompt(i + 1)) return i + 1;
   }
-  return texts.findLastIndex((t) => isPromptRow(t, cli));
+  return texts.findLastIndex((_, i) => isPrompt(i));
 }
 
 /**
@@ -192,7 +225,9 @@ export function ownEnvelopeNonce(texts: string[], cli?: string): string | null {
   );
   if (close < 0) return null;
   const below = texts.slice(close + 1).filter((t) => t.trim());
-  if (below.length > MAX_ROWS_BELOW_AGY_BOX || below.some((t) => isPromptRow(t, cli))) return null;
+  const isPrompt = promptRowTest(texts, cli);
+  if (below.length > MAX_ROWS_BELOW_AGY_BOX || texts.some((_, i) => i > close && isPrompt(i)))
+    return null;
   return nonce;
 }
 
@@ -223,10 +258,11 @@ export function composerBoxed(texts: string[], cli?: string, needRule = true): b
   if (agy && !SEPARATOR_RE.test(texts[close]!)) return false;
   const inside = nonBlank(texts.slice(prompt + 1, close));
   const below = nonBlank(texts.slice(close + 1));
+  const isPrompt = promptRowTest(texts, cli);
   return (
     inside.length <= MAX_DRAFT_ROWS &&
     below.length <= (agy ? MAX_ROWS_BELOW_AGY_BOX : MAX_ROWS_BELOW_BOX) &&
-    ![...inside, ...below].some((t) => isPromptRow(t, cli))
+    !texts.some((_, i) => i > prompt && i !== close && isPrompt(i))
   );
 }
 
@@ -273,7 +309,13 @@ export function classifyComposer(rows: ComposerRow[], cli?: string): ComposerSta
     rows.map((r) => r.text),
     cli,
   );
-  if (prompt < 0) return { kind: "unknown", reason: "no prompt row on screen" };
+  if (prompt < 0) {
+    // An agy dialog (e.g. the model picker a bare `/model` opens) has replaced
+    // the input box: text sent now would land in the dialog, so wait for it.
+    if (cli === "agy" && agyPickerSpan(rows.map((r) => r.text)))
+      return { kind: "hidden", reason: "a selection dialog covers its input box" };
+    return { kind: "unknown", reason: "no prompt row on screen" };
+  }
   const agyGhost = cli === "agy";
   let real = 0;
   let ghost = false;

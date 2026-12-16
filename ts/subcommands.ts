@@ -160,6 +160,7 @@ import {
   hasAgyFocusedSubagentRow,
   isAgySubagentViewer,
   ownEnvelopeNonce,
+  promptRe,
   stripPromptGlyph,
   DUPLICATE_WINDOW_MS,
   findRecentDuplicate,
@@ -6167,6 +6168,7 @@ export function inspectSubmission(
         }
       }
     }
+    transcriptMatches += slashCommandEchoes(transcriptLines, identity, cli);
   }
   const input: string[] = [stripPromptGlyph(screen[prompt]!, cli)];
   for (const line of screen.slice(prompt + 1)) {
@@ -6199,6 +6201,30 @@ export function inspectSubmission(
     };
   }
   return { ...unknown, composerVisible: true };
+}
+
+/**
+ * Copies of a slash command with arguments that the CLI ran in place. agy runs
+ * `/model <id>` without starting a turn: it echoes the command NAME alone
+ * (`> /model`, the arguments dropped) with its result on a `⎿` row right under
+ * it (`  ⎿  Model set to …`). That row pair is the command's transcript copy;
+ * the name alone with no result row under it is not counted. A bare command
+ * (no arguments) needs no help here: its echo is the whole identity, which the
+ * whole-line match in inspectSubmission already counts.
+ */
+function slashCommandEchoes(transcript: string[], identity: string, cli?: string): number {
+  const body = identity.trimEnd();
+  if (!isSlashCommand(body)) return 0;
+  const name = /^\/\S+/u.exec(body)![0];
+  if (name === body) return 0;
+  let echoes = 0;
+  for (let i = 0; i < transcript.length; i++) {
+    const line = transcript[i]!;
+    if (!promptRe(cli).test(line) || stripPromptGlyph(line, cli).trim() !== name) continue;
+    const next = transcript.slice(i + 1).find((l) => l.trim());
+    if (next !== undefined && /^\s*⎿/u.test(next)) echoes++;
+  }
+  return echoes;
 }
 
 export function submissionState(screen: string[], identity = "", cli?: string): SubmissionState {
