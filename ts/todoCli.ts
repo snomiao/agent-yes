@@ -69,6 +69,7 @@ import { removeControlCharacters } from "./removeControlCharacters.ts";
 import { resolveTodoRoot } from "./todoRoot.ts";
 import {
   TODO_STANDARD,
+  TODO_RULES,
   editTodoFile,
   readTodoCounts,
   renderCounts,
@@ -967,7 +968,10 @@ const watchCmd: CommandModule<GlobalOpts, GlobalOpts & { file?: string }> = {
 export async function runTodoSubcommand(rest0: string[]): Promise<number> {
   const y = yargs(rest0)
     .scriptName("ay todo")
-    .epilog(`todo.md format — one line per task: ${TODO_STANDARD}`)
+    .epilog(
+      `todo.md format — one line per task: ${TODO_STANDARD}\n${TODO_RULES}\n` +
+        `example: - [!] ship id:ship dep:build @alice #release block:"waiting on review"`,
+    )
     .option("root", {
       type: "string",
       // No `default:`. The default is derived (a git call) and yargs evaluates

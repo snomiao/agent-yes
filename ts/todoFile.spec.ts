@@ -69,6 +69,41 @@ describe("todoFile", () => {
     }
   });
 
+  it("parses inline rules: id, dep, block, @owner, #tag", () => {
+    const { items, errors } = parseTodoMd(
+      '- [ ] build id:b @bob #ci #fast\n- [!] ship id:s dep:b,x1 block:"waiting on review" @alice\n- [ ] x id:x1\n- [!] q block:flaky\n- [ ] mail a@b.com',
+    );
+    expect(errors).toEqual([]);
+    expect(items[0]).toMatchObject({
+      id: "b",
+      owner: "bob",
+      tags: ["ci", "fast"],
+    });
+    expect(items[1]).toMatchObject({
+      id: "s",
+      deps: ["b", "x1"],
+      block: "waiting on review",
+      owner: "alice",
+    });
+    expect(items[3]!.block).toBe("flaky");
+    expect(items[4]!.owner).toBeUndefined();
+  });
+
+  it("rejects cycles, unknown/self deps, duplicate ids, and block on non-[!]", () => {
+    expect(
+      parseTodoMd("- [ ] a id:a dep:b\n- [ ] b id:b dep:a").errors.join("\n"),
+    ).toMatch(/dependency cycle/);
+    expect(parseTodoMd("- [ ] a id:a dep:a").errors[0]).toMatch(/itself/);
+    expect(parseTodoMd("- [ ] a dep:nope").errors[0]).toMatch(/matches no id/);
+    expect(parseTodoMd("- [ ] a id:a\n- [ ] b id:a").errors[0]).toMatch(
+      /duplicate/,
+    );
+    expect(parseTodoMd("- [ ] a block:why").errors[0]).toMatch(
+      /requires a \[!\]/,
+    );
+    expect(parseTodoMd("- [!] a block:why").errors).toEqual([]);
+  });
+
   it("watch prints diff and counts on external change", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "todofile-test-"));
     const file = path.join(dir, "todo.md");

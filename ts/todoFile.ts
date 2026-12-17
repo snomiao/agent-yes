@@ -39,6 +39,87 @@ export interface TodoItem {
   depth: number;
   mark: TodoMark;
   text: string;
+  /** `id:<id>` — name other items can depend on. */
+  id?: string;
+  /** `dep:<id>` (repeatable, or `dep:a,b`) — ids that must be done first. */
+  deps: string[];
+  /** `block:<reason>` or `block:"multi word reason"`; only valid on `[!]` items. */
+  block?: string;
+  /** `@owner` */
+  owner?: string;
+  /** `#tag` */
+  tags: string[];
+}
+
+export const TODO_RULES = [
+  "inline rules (any order, after the task text):",
+  "  id:<id>             name this task so others can depend on it",
+  "  dep:<id>[,<id>]     depends on other task ids (unknown ids and cycles are errors)",
+  '  block:<reason>      why it is blocked; quote multi-word: block:"waiting on review"; requires [!]',
+  "  @owner              who owns it",
+  "  #tag                free-form label (repeatable)",
+].join("\n");
+
+const QUOTED_BLOCK_RE = /(?:^|\s)block:"([^"]*)"/;
+
+/** Extract inline rules from a task's text. Text itself is left untouched. */
+export function parseInlineRules(
+  text: string,
+): Pick<TodoItem, "id" | "deps" | "block" | "owner" | "tags"> {
+  const out: ReturnType<typeof parseInlineRules> = { deps: [], tags: [] };
+  const q = QUOTED_BLOCK_RE.exec(text);
+  if (q) out.block = q[1]!;
+  const rest = q ? text.replace(QUOTED_BLOCK_RE, " ") : text;
+  for (const tok of rest.split(/\s+/)) {
+    let m: RegExpExecArray | null;
+    if ((m = /^id:(.+)$/.exec(tok))) out.id = m[1]!;
+    else if ((m = /^dep:(.+)$/.exec(tok)))
+      out.deps.push(...m[1]!.split(",").filter(Boolean));
+    else if (!q && (m = /^block:(.+)$/.exec(tok))) out.block = m[1]!;
+    else if ((m = /^@(\S+)$/.exec(tok))) out.owner ??= m[1]!;
+    else if ((m = /^#(\S+)$/.exec(tok))) out.tags.push(m[1]!);
+  }
+  return out;
+}
+
+function validateRules(items: TodoItem[], errors: string[]): void {
+  const byId = new Map<string, TodoItem>();
+  for (const it of items) {
+    if (it.block !== undefined && it.mark !== "!")
+      errors.push(
+        `line ${it.line + 1}: block:<reason> requires a [!] checkbox (found [${it.mark}])`,
+      );
+    if (it.block === "") errors.push(`line ${it.line + 1}: empty block reason`);
+    if (!it.id) continue;
+    const prev = byId.get(it.id);
+    if (prev)
+      errors.push(
+        `line ${it.line + 1}: duplicate id:${it.id} (first on line ${prev.line + 1})`,
+      );
+    else byId.set(it.id, it);
+  }
+  for (const it of items)
+    for (const d of it.deps) {
+      if (!byId.has(d))
+        errors.push(`line ${it.line + 1}: dep:${d} matches no id:${d}`);
+      else if (d === it.id)
+        errors.push(`line ${it.line + 1}: dep:${d} depends on itself`);
+    }
+  // Cycle detection (DFS, grey = on stack).
+  const state = new Map<string, 1 | 2>();
+  const visit = (it: TodoItem, stack: string[]): void => {
+    state.set(it.id!, 1);
+    for (const d of it.deps) {
+      const n = byId.get(d);
+      if (!n || d === it.id) continue;
+      if (state.get(d) === 1) {
+        const cyc = [...stack.slice(stack.indexOf(d)), it.id!, d];
+        errors.push(`line ${n.line + 1}: dependency cycle ${cyc.join(" -> ")}`);
+      } else if (!state.has(d)) visit(n, [...stack, it.id!]);
+    }
+    state.set(it.id!, 2);
+  };
+  for (const it of items) if (it.id && !state.has(it.id)) visit(it, []);
 }
 
 export interface TodoParseResult {
@@ -74,8 +155,15 @@ export function parseTodoMd(src: string): TodoParseResult {
       return;
     }
     const indent = m[1]!.replace(/\t/g, "  ").length;
-    items.push({ line, depth: Math.floor(indent / 2), mark, text });
+    items.push({
+      line,
+      depth: Math.floor(indent / 2),
+      mark,
+      text,
+      ...parseInlineRules(text),
+    });
   });
+  validateRules(items, errors);
   return { items, errors };
 }
 
