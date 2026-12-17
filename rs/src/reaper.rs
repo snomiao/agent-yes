@@ -170,11 +170,7 @@ fn parse_reap_args(args: &[String]) -> Result<ReapCliArgs, String> {
 }
 
 /// Execute `ay reap [--dry-run] [--json]` writing output to the supplied writers.
-pub fn run_reap_with_writers(
-    args: &[String],
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> i32 {
+pub fn run_reap_with_writers(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let parsed = match parse_reap_args(args) {
         Ok(p) => p,
         Err(msg) => {

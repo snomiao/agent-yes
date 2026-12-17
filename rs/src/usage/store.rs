@@ -671,10 +671,7 @@ fn read_codex_cwd_uncached(file: &Path) -> Option<String> {
     let slice = &buf[..n];
     let end = slice.iter().position(|&b| b == b'\n').unwrap_or(n);
     let rec: Value = serde_json::from_slice(&slice[..end]).ok()?;
-    rec.get("payload")?
-        .get("cwd")?
-        .as_str()
-        .map(str::to_string)
+    rec.get("payload")?.get("cwd")?.as_str().map(str::to_string)
 }
 
 fn read_codex_cwd_cached(
@@ -932,9 +929,10 @@ pub fn collect_usage_in(
             let mtime_ms = metadata_mtime_ms(&meta);
             let source_str = source.to_string_lossy().to_string();
             let fingerprint = format!("{size}:{mtime_ms}");
-            let snap_file = dir
-                .join(provider)
-                .join(format!("{}.json", sha256_hex(&format!("{scope}:{source_str}"))));
+            let snap_file = dir.join(provider).join(format!(
+                "{}.json",
+                sha256_hex(&format!("{scope}:{source_str}"))
+            ));
 
             // Fast path: unchanged file and snapshot already exists.
             if let Some(existing) = read_json_object(&snap_file) {

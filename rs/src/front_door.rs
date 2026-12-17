@@ -728,13 +728,18 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                 || a.starts_with("--grace=")
                 || (!a.starts_with('-') && looks_like_remote_token(a))
         }),
-        "ps" => !rest.iter().any(|a| {
-            matches!(a.as_str(), "--procs" | "--remote") || a.starts_with("--remote=")
-        }),
+        "ps" => !rest
+            .iter()
+            .any(|a| matches!(a.as_str(), "--procs" | "--remote") || a.starts_with("--remote=")),
         "status" => !rest.iter().any(|a| {
             matches!(
                 a.as_str(),
-                "-w" | "--watch" | "--wait" | "--wait-idle" | "--timeout" | "--interval" | "--remote"
+                "-w" | "--watch"
+                    | "--wait"
+                    | "--wait-idle"
+                    | "--timeout"
+                    | "--interval"
+                    | "--remote"
             ) || a.starts_with("--timeout=")
                 || a.starts_with("--interval=")
                 || a.starts_with("--remote=")
@@ -769,8 +774,10 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                 return false;
             }
             !rest.iter().any(|a| {
-                matches!(a.as_str(), "--wait" | "--timeout" | "--interval" | "--remote")
-                    || a.starts_with("--timeout=")
+                matches!(
+                    a.as_str(),
+                    "--wait" | "--timeout" | "--interval" | "--remote"
+                ) || a.starts_with("--timeout=")
                     || a.starts_with("--interval=")
                     || a.starts_with("--remote=")
                     || (!a.starts_with('-') && looks_like_remote_token(a))
@@ -782,35 +789,48 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                 || (!a.starts_with('-') && looks_like_remote_token(a))
         }),
         "stop" => {
-            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
                 && !first_positional(rest, &["--method", "--cwd"])
                     .is_some_and(looks_like_remote_token)
         }
         "exit" => {
-            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
                 && !first_positional(rest, &["--cwd"]).is_some_and(looks_like_remote_token)
         }
         "msgs" => {
-            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
                 && !first_positional(rest, &["-n", "--n", "--cwd"])
                     .is_some_and(looks_like_remote_token)
         }
         "key" => {
-            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
                 && !first_positional(rest, &["--pace", "--cwd"])
                     .is_some_and(looks_like_remote_token)
         }
         "restart" => {
-            !rest.iter().any(|a| {
-                a == "--remote" || a.starts_with("--remote=") || a == "--scheduled"
-            }) && !first_positional(rest, &["--cwd"]).is_some_and(looks_like_remote_token)
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote=") || a == "--scheduled")
+                && !first_positional(rest, &["--cwd"]).is_some_and(looks_like_remote_token)
         }
         "submit" => {
-            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
                 && !first_positional(rest, &["--cwd"]).is_some_and(looks_like_remote_token)
         }
         "send" => {
-            !rest.iter().any(|a| a == "--remote" || a.starts_with("--remote="))
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
                 && !first_positional(rest, &["--code", "--remark", "--cwd"])
                     .is_some_and(looks_like_remote_token)
         }
@@ -2265,7 +2285,13 @@ mod tests {
             &["serve", "--port", "8765"][..],
             &["serve", "--port=8765", "--http", "--host", "127.0.0.1"][..],
             &["serve", "--port", "8765", "--host=localhost"][..],
-            &["serve", "--webrtc", "--join", "--sighost", "sig.example.com"][..],
+            &[
+                "serve",
+                "--webrtc",
+                "--join",
+                "--sighost",
+                "sig.example.com",
+            ][..],
             &["serve", "--token", "tok123", "--port", "8765"][..],
             &["serve", "install"][..],
             &["serve", "uninstall"][..],

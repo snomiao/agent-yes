@@ -204,9 +204,13 @@ fn main() -> Result<()> {
                 }
                 Checked::NativeSubcommand(args) => {
                     let outcome = match args.first().map(String::as_str) {
-                        Some("usage") => cli_read::CliOutcome::Exit(usage::cli::run_usage(&args[1..])),
+                        Some("usage") => {
+                            cli_read::CliOutcome::Exit(usage::cli::run_usage(&args[1..]))
+                        }
                         Some("reap") => cli_read::CliOutcome::Exit(reaper::run_reap(&args[1..])),
-                        Some("whoami") => cli_read::CliOutcome::Exit(whoami::run_whoami(&args[1..])),
+                        Some("whoami") => {
+                            cli_read::CliOutcome::Exit(whoami::run_whoami(&args[1..]))
+                        }
                         Some("serve") => {
                             let ui_dir = command.root.join("lab").join("ui");
                             serve::cli::dispatch_ay_serve(&args[1..], Some(&ui_dir))
@@ -258,8 +262,9 @@ async fn runner_main(native: Option<cli::Args>) -> Result<()> {
                     std::process::exit(code);
                 }
                 Some(first) if first != "read" || cli::is_manager_invocation() => {
-                    if let Some(cli_read::CliOutcome::Exit(code)) = cli_read::dispatch(&raw_args[1..])
-                        .or_else(|| cli_control::dispatch(&raw_args[1..]))
+                    if let Some(cli_read::CliOutcome::Exit(code)) =
+                        cli_read::dispatch(&raw_args[1..])
+                            .or_else(|| cli_control::dispatch(&raw_args[1..]))
                     {
                         std::process::exit(code);
                     }

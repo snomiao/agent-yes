@@ -359,11 +359,7 @@ pub fn is_agent_id_shaped(keyword: &str) -> bool {
     (12..=32).contains(&len) && keyword.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn match_single_token(
-    rec: &EnrichedRecord,
-    token: &str,
-    current_dir: Option<&Path>,
-) -> bool {
+fn match_single_token(rec: &EnrichedRecord, token: &str, current_dir: Option<&Path>) -> bool {
     if token.is_empty() {
         return true;
     }
@@ -444,11 +440,7 @@ fn match_single_token(
 /// Matches if the full trimmed phrase matches directly, OR if the query splits
 /// into multiple whitespace-separated tokens and EVERY token matches at least
 /// one field (pid, agent_id, `.`, cwd, workdir, cli, prompt).
-pub fn match_keyword(
-    rec: &EnrichedRecord,
-    keyword: &str,
-    current_dir: Option<&Path>,
-) -> bool {
+pub fn match_keyword(rec: &EnrichedRecord, keyword: &str, current_dir: Option<&Path>) -> bool {
     let trimmed = keyword.trim();
     if trimmed.is_empty() {
         return true;
@@ -508,7 +500,8 @@ pub fn suggest_agents<'a>(
             .to_ascii_lowercase();
             let tokens: Vec<&str> = hay
                 .split(|c: char| {
-                    c.is_whitespace() || matches!(c, '/' | '\\' | '.' | '_' | ':' | '@' | '[' | ']' | '-')
+                    c.is_whitespace()
+                        || matches!(c, '/' | '\\' | '.' | '_' | ':' | '@' | '[' | ']' | '-')
                 })
                 .filter(|t| t.len() >= 2)
                 .collect();
@@ -580,11 +573,15 @@ pub fn list_records(keyword: Option<&str>, opts: &ListOpts) -> Vec<EnrichedRecor
     let cwd = std::env::current_dir().ok();
     let mut groups = Vec::new();
     if let Some(ref c) = cwd {
-        groups.push(read_jsonl_records(&c.join(".agent-yes").join("pid-records.jsonl")));
+        groups.push(read_jsonl_records(
+            &c.join(".agent-yes").join("pid-records.jsonl"),
+        ));
     }
     if let Some(ref scope) = opts.cwd_scope {
         groups.push(read_jsonl_records(
-            &Path::new(scope).join(".agent-yes").join("pid-records.jsonl"),
+            &Path::new(scope)
+                .join(".agent-yes")
+                .join("pid-records.jsonl"),
         ));
     }
     groups.push(read_jsonl_records(&global_dir().join("pids.jsonl")));
@@ -875,9 +872,9 @@ fn parse_status_text(lines: &[String]) -> Option<String> {
         }
         let lower = probe.to_ascii_lowercase();
         let is_hint = KEY_HINTS.iter().any(|k| {
-            lower.strip_prefix(k).is_some_and(|rest| {
-                rest.chars().next().is_none_or(|c| !c.is_alphanumeric())
-            })
+            lower
+                .strip_prefix(k)
+                .is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
         });
         if is_hint {
             continue;
@@ -1212,13 +1209,21 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             // Remote / streaming / unported flags → clean JS hand-back.
             "-w" | "--watch" | "--hosts" | "--all-remotes" | "--all-hosts" | "--waitFor"
@@ -1417,7 +1422,9 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
             String::new()
         };
 
-        let budget = 40usize.saturating_sub(f.prefix.chars().count() + deco.chars().count()).max(16);
+        let budget = 40usize
+            .saturating_sub(f.prefix.chars().count() + deco.chars().count())
+            .max(16);
         let text = truncate_chars(&raw_text, budget);
         let label = format!(
             "{}{}{}{}",
@@ -1529,10 +1536,7 @@ fn human_bytes(bytes: Option<u64>) -> String {
 }
 
 fn repo_label(cwd: &str) -> String {
-    let parts: Vec<&str> = cwd
-        .split(['/', '\\'])
-        .filter(|s| !s.is_empty())
-        .collect();
+    let parts: Vec<&str> = cwd.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
     if let Some(pos) = parts.iter().rposition(|&p| p == "tree") {
         if pos > 0 {
             return parts[pos - 1].to_string();
@@ -1710,13 +1714,21 @@ pub fn run_ps(args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             "--procs" | "--remote" => return CliOutcome::HandBack,
             _ if a.starts_with("--remote=") => return CliOutcome::HandBack,
@@ -1972,15 +1984,35 @@ pub fn run_ps(args: &[String]) -> CliOutcome {
         });
     }
 
-    let w_pid = cells.iter().map(|c| c.pid.chars().count()).max().unwrap_or(0).max(3);
+    let w_pid = cells
+        .iter()
+        .map(|c| c.pid.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(3);
     let w_cli = cells.iter().map(|c| c.cli.len()).max().unwrap_or(0).max(3);
-    let w_status = cells.iter().map(|c| c.status.len()).max().unwrap_or(0).max(6);
+    let w_status = cells
+        .iter()
+        .map(|c| c.status.len())
+        .max()
+        .unwrap_or(0)
+        .max(6);
     let w_cpu = cells.iter().map(|c| c.cpu.len()).max().unwrap_or(0).max(5);
     let w_rss = cells.iter().map(|c| c.rss.len()).max().unwrap_or(0).max(5);
-    let w_procs = cells.iter().map(|c| c.procs.len()).max().unwrap_or(0).max(5);
+    let w_procs = cells
+        .iter()
+        .map(|c| c.procs.len())
+        .max()
+        .unwrap_or(0)
+        .max(5);
     let w_scpu = cells.iter().map(|c| c.scpu.len()).max().unwrap_or(0).max(5);
     let w_srss = cells.iter().map(|c| c.srss.len()).max().unwrap_or(0).max(5);
-    let w_sprocs = cells.iter().map(|c| c.sprocs.len()).max().unwrap_or(0).max(6);
+    let w_sprocs = cells
+        .iter()
+        .map(|c| c.sprocs.len())
+        .max()
+        .unwrap_or(0)
+        .max(6);
     let w_repo = cells.iter().map(|c| c.repo.len()).max().unwrap_or(0).max(4);
 
     let fmt_line = |c: &Cell| -> String {
@@ -2098,13 +2130,21 @@ pub fn run_status(args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             "-w" | "--watch" | "--wait" | "--wait-idle" | "--timeout" | "--interval"
             | "--remote" => return CliOutcome::HandBack,
@@ -2215,7 +2255,11 @@ fn is_composer_top_rule(line: &str) -> bool {
         .strip_prefix('╭')
         .or_else(|| trimmed.strip_prefix('┌'))
         .unwrap_or(trimmed);
-    rest.chars().take(3).filter(|&c| c == '─' || c == '━').count() == 3
+    rest.chars()
+        .take(3)
+        .filter(|&c| c == '─' || c == '━')
+        .count()
+        == 3
 }
 
 fn is_subagent_bullet(c: char) -> bool {
@@ -2428,7 +2472,10 @@ pub fn run_read(mode: ReadMode, args: &[String]) -> CliOutcome {
                 Ok(x) => n = Some(x),
                 Err(o) => return o,
             },
-            _ if a.len() > 2 && a.starts_with("-n") && a[2..].bytes().all(|b| b.is_ascii_digit()) => {
+            _ if a.len() > 2
+                && a.starts_with("-n")
+                && a[2..].bytes().all(|b| b.is_ascii_digit()) =>
+            {
                 match parse_usize(&a[2..], "-n") {
                     Ok(x) => n = Some(x),
                     Err(o) => return o,
@@ -2515,18 +2562,37 @@ pub fn run_read(mode: ReadMode, args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             // Follow / until / remote flags → clean JS hand-back.
-            "-f" | "--follow" | "--until" | "--fail-on" | "--count" | "--regex" | "-i"
-            | "--ignore-case" | "--timeout" | "--match-backlog" | "-q" | "--quiet"
-            | "--reconnect-timeout" | "--remote" => return CliOutcome::HandBack,
+            "-f"
+            | "--follow"
+            | "--until"
+            | "--fail-on"
+            | "--count"
+            | "--regex"
+            | "-i"
+            | "--ignore-case"
+            | "--timeout"
+            | "--match-backlog"
+            | "-q"
+            | "--quiet"
+            | "--reconnect-timeout"
+            | "--remote" => return CliOutcome::HandBack,
             _ if a.starts_with("--until=")
                 || a.starts_with("--fail-on=")
                 || a.starts_with("--count=")
@@ -2582,7 +2648,10 @@ pub fn run_read(mode: ReadMode, args: &[String]) -> CliOutcome {
     };
 
     let Some(ref log_path) = record.record.log_file else {
-        write_stderr(&format!("pid {}: no log_file recorded\n", record.record.pid));
+        write_stderr(&format!(
+            "pid {}: no log_file recorded\n",
+            record.record.pid
+        ));
         return CliOutcome::Exit(1);
     };
 
@@ -2753,13 +2822,21 @@ pub fn run_result(args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             "--wait" | "--timeout" | "--interval" | "--remote" => return CliOutcome::HandBack,
             _ if a.starts_with("--timeout=")
@@ -2906,13 +2983,21 @@ pub fn run_note(args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             "--remote" => return CliOutcome::HandBack,
             _ if a.starts_with("--remote=") => return CliOutcome::HandBack,
@@ -3106,8 +3191,22 @@ mod tests {
     #[test]
     fn suggest_agents_includes_cli_in_scoring_and_output() {
         let records = vec![
-            sample_record(2001, "claude", "/tmp/demo/alpha", None, Some("111111111111"), "active"),
-            sample_record(2002, "codex", "/tmp/demo/beta", None, Some("222222222222"), "active"),
+            sample_record(
+                2001,
+                "claude",
+                "/tmp/demo/alpha",
+                None,
+                Some("111111111111"),
+                "active",
+            ),
+            sample_record(
+                2002,
+                "codex",
+                "/tmp/demo/beta",
+                None,
+                Some("222222222222"),
+                "active",
+            ),
         ];
         // Typo on cli name ("claud") should suggest the claude agent
         let near = suggest_agents(&records, "claud", 3);
@@ -3229,7 +3328,10 @@ mod tests {
         let (start, slice) = default_tail_slice(&boxed);
         assert_eq!(start, composer_top - 10);
         assert_eq!(slice.first().map(String::as_str), Some("output 21"));
-        assert_eq!(slice.last().map(String::as_str), Some("  Auto mode · 4 agents"));
+        assert_eq!(
+            slice.last().map(String::as_str),
+            Some("  Auto mode · 4 agents")
+        );
         assert!(slice.iter().any(|l| l.contains("> ● Agent(Researcher)")));
         assert!(slice.iter().any(|l| l.contains("● Agent(Reviewer)")));
 
@@ -3271,7 +3373,10 @@ mod tests {
         let (start, slice) = default_tail_slice(&unboxed);
         assert_eq!(start, prompt_idx - 10);
         assert_eq!(slice.first().map(String::as_str), Some("step 21"));
-        assert_eq!(slice.last().map(String::as_str), Some("  ⏎ send · 80% context left"));
+        assert_eq!(
+            slice.last().map(String::as_str),
+            Some("  ⏎ send · 80% context left")
+        );
     }
 
     #[test]
@@ -3290,7 +3395,10 @@ mod tests {
             assert_eq!(run_ls(&["--all-remotes".into()]), CliOutcome::HandBack);
             assert_eq!(run_ls(&["--all-hosts".into()]), CliOutcome::HandBack);
             assert_eq!(run_ls(&["--waitFor=all".into()]), CliOutcome::HandBack);
-            assert_eq!(run_ls(&["--remote".into(), "host-a".into()]), CliOutcome::HandBack);
+            assert_eq!(
+                run_ls(&["--remote".into(), "host-a".into()]),
+                CliOutcome::HandBack
+            );
 
             // When remotes.yaml has a configured remote, plain `ay ls` hands back,
             // while `ay ls --local` stays native.
@@ -3312,7 +3420,10 @@ mod tests {
             assert_eq!(run_ps(&["--help".into()]), CliOutcome::Exit(0));
             assert_eq!(run_ps(&["--json".into()]), CliOutcome::Exit(0));
             assert_eq!(run_ps(&["--procs".into()]), CliOutcome::HandBack);
-            assert_eq!(run_ps(&["--remote".into(), "host-a".into()]), CliOutcome::HandBack);
+            assert_eq!(
+                run_ps(&["--remote".into(), "host-a".into()]),
+                CliOutcome::HandBack
+            );
         });
     }
 
@@ -3364,7 +3475,12 @@ mod tests {
             assert_eq!(
                 run_read(
                     ReadMode::Tail,
-                    &["project-alpha".into(), "agy".into(), "-n".into(), "2".into()]
+                    &[
+                        "project-alpha".into(),
+                        "agy".into(),
+                        "-n".into(),
+                        "2".into()
+                    ]
                 ),
                 CliOutcome::Exit(0)
             );
@@ -3389,7 +3505,10 @@ mod tests {
                 run_note(&[pid.to_string(), "working".into(), "on".into(), "pr3".into()]),
                 CliOutcome::Exit(0)
             );
-            assert_eq!(read_notes().get(&pid).map(String::as_str), Some("working on pr3"));
+            assert_eq!(
+                read_notes().get(&pid).map(String::as_str),
+                Some("working on pr3")
+            );
             assert_eq!(
                 run_note(&[pid.to_string(), "--clear".into(), "--json".into()]),
                 CliOutcome::Exit(0)
@@ -3406,7 +3525,10 @@ mod tests {
             )
             .unwrap();
             assert_eq!(run_result(&[pid.to_string()]), CliOutcome::Exit(0));
-            assert_eq!(run_result(&["set".into(), "ok".into()]), CliOutcome::HandBack);
+            assert_eq!(
+                run_result(&["set".into(), "ok".into()]),
+                CliOutcome::HandBack
+            );
             assert_eq!(
                 run_result(&[pid.to_string(), "--wait".into()]),
                 CliOutcome::HandBack

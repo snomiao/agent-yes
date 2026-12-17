@@ -667,7 +667,10 @@ fn enforce_send_guards(record: &PidRecord, force: bool) -> Result<SenderContext,
     if !fresh && !force {
         let ago = match last {
             None => "never read".to_string(),
-            Some(t) => format!("last read {}s ago", ((now - t) as f64 / 1000.0).round() as i64),
+            Some(t) => format!(
+                "last read {}s ago",
+                ((now - t) as f64 / 1000.0).round() as i64
+            ),
         };
         let what = format!(
             "pid {} ({}, {}) — {}, not within {}s",
@@ -746,11 +749,7 @@ fn mailbox_path(cwd: &str, box_name: &str) -> PathBuf {
         .join(format!("{box_name}.jsonl"))
 }
 
-pub fn party_matches(
-    party: Option<&MailParty>,
-    agent_id: Option<&str>,
-    pid: Option<u32>,
-) -> bool {
+pub fn party_matches(party: Option<&MailParty>, agent_id: Option<&str>, pid: Option<u32>) -> bool {
     let Some(p) = party else {
         return false;
     };
@@ -899,15 +898,11 @@ fn record_key_event(sender: &SenderContext, record: &PidRecord, kind: &str, body
         wrapped: false,
         remote: None,
     };
-    let out_cwd = rec
-        .from
-        .as_ref()
-        .map(|f| f.cwd.clone())
-        .unwrap_or_else(|| {
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default()
-        });
+    let out_cwd = rec.from.as_ref().map(|f| f.cwd.clone()).unwrap_or_else(|| {
+        std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default()
+    });
     if !out_cwd.is_empty() {
         append_capped(&mailbox_path(&out_cwd, "outbox"), &rec);
     }
@@ -1555,13 +1550,7 @@ fn run_kill(args: &[String]) -> CliOutcome {
         return CliOutcome::Exit(1);
     }
 
-    store.update_status(
-        pid,
-        "exited",
-        None,
-        Some("force-killed via ay kill"),
-        None,
-    );
+    store.update_status(pid, "exited", None, Some("force-killed via ay kill"), None);
     let detail = if killed.is_empty() {
         "nothing left to signal (already gone)".to_string()
     } else {
@@ -1761,7 +1750,9 @@ fn run_msgs(args: &[String]) -> CliOutcome {
         let collapsed: String = rec.body.split_whitespace().collect::<Vec<_>>().join(" ");
         let body_trunc = truncate_chars(&collapsed, 100);
         let padded_peer = format!("{peer:<20}");
-        write_stdout(&format!("{when}  {padded_peer}{via}{flag}  {tag}{body_trunc}\n"));
+        write_stdout(&format!(
+            "{when}  {padded_peer}{via}{flag}  {tag}{body_trunc}\n"
+        ));
     }
     CliOutcome::Exit(0)
 }
@@ -1852,11 +1843,15 @@ fn run_key(args: &[String]) -> CliOutcome {
         Vec::new()
     };
     let Some(keyword) = keyword else {
-        write_stderr("ay key: usage: ay key <keyword> <key...>   (e.g. ay key 1234 down down enter)\n");
+        write_stderr(
+            "ay key: usage: ay key <keyword> <key...>   (e.g. ay key 1234 down down enter)\n",
+        );
         return CliOutcome::Exit(1);
     };
     if key_names.is_empty() {
-        write_stderr("ay key: usage: ay key <keyword> <key...>   (e.g. ay key 1234 down down enter)\n");
+        write_stderr(
+            "ay key: usage: ay key <keyword> <key...>   (e.g. ay key 1234 down down enter)\n",
+        );
         return CliOutcome::Exit(1);
     }
 
@@ -2180,7 +2175,9 @@ fn run_restart(args: &[String]) -> CliOutcome {
                                             record.pid, record.cli
                                         ));
                                         // SAFETY: killing the CLI child process group (not wrapper).
-                                        unsafe { libc::kill(-(pgid as libc::pid_t), libc::SIGKILL) };
+                                        unsafe {
+                                            libc::kill(-(pgid as libc::pid_t), libc::SIGKILL)
+                                        };
                                     }
                                 }
                             } else if forced && start.elapsed() >= Duration::from_secs(35) {
@@ -2322,7 +2319,10 @@ fn run_restart(args: &[String]) -> CliOutcome {
     }
 
     if let Err(e) = cmd.spawn() {
-        write_stderr(&format!("ay restart: failed to spawn {}: {e}\n", exe.display()));
+        write_stderr(&format!(
+            "ay restart: failed to spawn {}: {e}\n",
+            exe.display()
+        ));
         return CliOutcome::Exit(1);
     }
 
@@ -2624,7 +2624,10 @@ mod tests {
         assert_eq!(err2, "Unknown argument: bogus");
 
         assert_eq!(validate_send_args(&sv(&["--help"])), Ok(true));
-        assert_eq!(validate_send_args(&sv(&["1234", "hello", "--force"])), Ok(false));
+        assert_eq!(
+            validate_send_args(&sv(&["1234", "hello", "--force"])),
+            Ok(false)
+        );
         assert_eq!(
             validate_send_args(&sv(&["1234", "hello", "--no-wait", "--raw"])),
             Ok(false)
@@ -2683,20 +2686,35 @@ mod tests {
 
     #[test]
     fn help_and_dispatch_exit_codes() {
-        assert_eq!(dispatch(&sv(&["stop", "--help"])), Some(CliOutcome::Exit(0)));
-        assert_eq!(dispatch(&sv(&["exit", "--help"])), Some(CliOutcome::Exit(0)));
-        assert_eq!(dispatch(&sv(&["kill", "--help"])), Some(CliOutcome::Exit(0)));
+        assert_eq!(
+            dispatch(&sv(&["stop", "--help"])),
+            Some(CliOutcome::Exit(0))
+        );
+        assert_eq!(
+            dispatch(&sv(&["exit", "--help"])),
+            Some(CliOutcome::Exit(0))
+        );
+        assert_eq!(
+            dispatch(&sv(&["kill", "--help"])),
+            Some(CliOutcome::Exit(0))
+        );
         assert_eq!(
             dispatch(&sv(&["restart", "--help"])),
             Some(CliOutcome::Exit(0))
         );
-        assert_eq!(dispatch(&sv(&["msgs", "--help"])), Some(CliOutcome::Exit(0)));
+        assert_eq!(
+            dispatch(&sv(&["msgs", "--help"])),
+            Some(CliOutcome::Exit(0))
+        );
         assert_eq!(dispatch(&sv(&["key", "--help"])), Some(CliOutcome::Exit(0)));
         assert_eq!(
             dispatch(&sv(&["submit", "--help"])),
             Some(CliOutcome::Exit(0))
         );
-        assert_eq!(dispatch(&sv(&["send", "--help"])), Some(CliOutcome::Exit(0)));
+        assert_eq!(
+            dispatch(&sv(&["send", "--help"])),
+            Some(CliOutcome::Exit(0))
+        );
         assert_eq!(
             dispatch(&sv(&["send", "99999", "--body-file", "/tmp/x"])),
             Some(CliOutcome::Exit(1))
@@ -2710,7 +2728,10 @@ mod tests {
             dispatch(&sv(&["submit", "1234"])),
             Some(CliOutcome::HandBack)
         );
-        assert_eq!(dispatch(&sv(&["kill", "not-a-pid"])), Some(CliOutcome::Exit(1)));
+        assert_eq!(
+            dispatch(&sv(&["kill", "not-a-pid"])),
+            Some(CliOutcome::Exit(1))
+        );
         assert_eq!(
             dispatch(&sv(&["kill", "1234", "--bogus"])),
             Some(CliOutcome::Exit(1))

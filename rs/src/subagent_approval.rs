@@ -74,13 +74,25 @@ mod tests {
         let tall_card = lines.join("\n");
 
         let mut action = SubagentApproval::default();
-        assert_eq!(action.next(&tall_card, true, false), Some(b"\x0b".as_slice()));
+        assert_eq!(
+            action.next(&tall_card, true, false),
+            Some(b"\x0b".as_slice())
+        );
         assert!(action.visible);
-        assert_eq!(action.next(&format!("Running 2s\n{tall_card}"), true, false), None);
-        assert_eq!(action.next(&format!("Running 3s\n{tall_card}"), true, false), None);
+        assert_eq!(
+            action.next(&format!("Running 2s\n{tall_card}"), true, false),
+            None
+        );
+        assert_eq!(
+            action.next(&format!("Running 3s\n{tall_card}"), true, false),
+            None
+        );
         assert_eq!(action.next("> ", true, false), None);
         assert!(!action.visible);
-        assert_eq!(action.next(&tall_card, true, false), Some(b"\x0b".as_slice()));
+        assert_eq!(
+            action.next(&tall_card, true, false),
+            Some(b"\x0b".as_slice())
+        );
     }
 
     #[test]
