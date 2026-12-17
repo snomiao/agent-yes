@@ -767,6 +767,7 @@ const SUBCOMMANDS = new Set([
 // Kept one name per line so both runtimes' copies stay easy to keep in sync.
 const MANAGER_SUBCOMMANDS = new Set([
   // manage this host
+  "box",
   "fleet",
   "setup",
   "worktree",
@@ -1262,6 +1263,12 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
       }
       case "worktree":
         return (await import("./managedWorktree.ts")).cmdWorktree(rest);
+      case "box": {
+        // Normally intercepted earlier in cli.ts (a boxed launch must rewrite
+        // argv before the launch path); this covers direct runSubcommand calls.
+        const { cmdBox } = await import("./box/cmd.ts");
+        return cmdBox(rest);
+      }
       case "setup": {
         const { cmdSetup } = await import("./setup.ts");
         return cmdSetup(rest);
@@ -1446,7 +1453,9 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
   const setupLine = managerCommands
     ? `  ay --worktree=<name> <cli> -- <prompt>  launch in an isolated git worktree\n` +
       `  ay worktree rm <name>               remove a clean, merged, idle worktree\n` +
-      `  ay setup                            guided setup: pick a workspace, share to agent-yes.com\n`
+      `  ay setup                            guided setup: pick a workspace, share to agent-yes.com\n` +
+      `  ay box <cli> [args…]                run claude/codex with full permission in an isolated container\n` +
+      `  ay box setup|config|doctor|gc       configure and verify the box (ay box help)\n`
     : ``;
   // `ws` is manager-only for the same reason as `setup`.
   const wsLines = managerCommands

@@ -75,6 +75,7 @@ pub const SUBCOMMANDS: &[&str] = &[
 /// on the manager entry). Mirrors `MANAGER_SUBCOMMANDS` in ts/subcommands.ts.
 pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     // manage this host
+    "box",
     "fleet",
     "setup",
     "worktree",

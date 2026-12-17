@@ -575,6 +575,26 @@ its own question answered. Targets are agents on this machine (same registry
 skip it; `ay answer` replies without it, since its recipient comes off the task
 record rather than from a typed keyword.
 
+### Run an agent in an isolated box (`ay box`)
+
+`ay box <cli>` runs claude or codex with its full-permission flag inside a
+container that sees only the current folder (at `/work`), can reach the
+internet but not your host, LAN, tailnet, other containers or link-local
+addresses, gets its own Docker network per run, and gets a read-only copy of
+your host login with the refresh token removed. Boxed agents are tracked like
+any other: `ay ls`, `ay tail`, `ay send`, `ay status` all work.
+
+```bash
+ay box setup                      # once: engine, image, CLIs, exceptions, limits
+ay box doctor                     # verify image, credentials and isolation (with a control)
+ay box claude -- "fix the failing test"
+ay box --timeout 5m codex         # ay flags go before the CLI name
+```
+
+It uses the `docker` CLI you already have, in its current context (OrbStack,
+Docker Desktop, colima, …). Details, the security model and limits:
+[docs/box.md](docs/box.md).
+
 ### Docker Usage
 
 You can run `agent-yes` in a Docker container with all AI CLI tools pre-installed.

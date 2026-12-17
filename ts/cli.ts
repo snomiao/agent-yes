@@ -36,6 +36,34 @@ const runtimeNote = () => {
   }
 }
 
+// `ay box …`: management verbs exit here; `ay box <cli> …` is rewritten into a
+// normal `ay <cli> …` launch with the box shim on PATH, so the boxed agent is
+// tracked like any other (see ts/box/launch.ts). The shim itself runs
+// dist/box-exec.js, never this file. Before the worktree/subcommand blocks,
+// which would otherwise see `box` as the first word.
+if (process.argv[2] === "box" && !invokedCliName(process.argv)) {
+  if (process.platform === "win32") {
+    console.error("ay box: not supported on Windows yet — run it under WSL, macOS or Linux.");
+    process.exit(1);
+  }
+  const { classifyBoxArgs, prepareBoxLaunch } = await import("./box/launch.ts");
+  const kind = classifyBoxArgs(process.argv.slice(3));
+  if (kind.kind === "error") {
+    console.error(kind.message);
+    process.exit(1);
+  }
+  if (kind.kind === "manage") {
+    const { cmdBox } = await import("./box/cmd.ts");
+    process.exit(await cmdBox(process.argv.slice(3)));
+  }
+  try {
+    await prepareBoxLaunch(process.argv, kind);
+  } catch (e) {
+    console.error(`ay box: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+}
+
 // Enter the worktree before config/subcommand modules inspect the cwd. The
 // shared parser owns option boundaries: flags after a CLI name or `--` stay
 // with that CLI/prompt. The option is stripped before any Rust dispatch.
