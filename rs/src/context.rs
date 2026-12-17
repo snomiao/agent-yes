@@ -662,7 +662,9 @@ impl AgentContext {
             fifo_file: fifo_path.map(|p| p.to_string_lossy().to_string()),
             cols: self.cols,
             rows: self.rows,
-            init_msg_sent: self.init_msg_sent.load(std::sync::atomic::Ordering::Relaxed),
+            init_msg_sent: self
+                .init_msg_sent
+                .load(std::sync::atomic::Ordering::Relaxed),
             is_ready: self.stdin_ready.is_ready().await,
             last_approval_card: self.subagent_approval.last_card().map(str::to_string),
             quota_wait_until_ms,

@@ -340,9 +340,10 @@ launcher's own code, and a test fails when the two differ (section 10.3), so the
 send-drain submit msgs key select spawn attach stop exit restart note todo ask answer ch channels
 term widget mint serve tray schedule remote expose callback reap gc dsh-legacy help`.
 
-**T2, manager-only subcommand words (11)**: `cli::MANAGER_SUBCOMMANDS`, `AY:rs/src/cli.rs:75-88`,
-the mirror of `AY:ts/subcommands.ts:743-756`: `fleet setup worktree ws schedules sched cron read share
-connect kill`.
+**T2, manager-only subcommand words (12)**: `cli::MANAGER_SUBCOMMANDS`, `AY:rs/src/cli.rs:76-90`,
+the mirror of `AY:ts/subcommands.ts:768-783`: `box fleet setup worktree ws schedules sched cron read
+share connect kill`. (`ay box …` is handled in `ts/cli.ts` right after the version fast path; the
+front door hands it back like any subcommand.)
 
 The front door uses these two constants and holds no copy. They stay in their literal form
 (`pub const NAME: &[&str] = &[ … ];`) because two tests read the file as text

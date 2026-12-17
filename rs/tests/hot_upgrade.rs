@@ -12,10 +12,7 @@ fn extract_child_pid(log: &str, marker: &str) -> Option<u32> {
     for line in log.lines().rev() {
         if let Some(pos) = line.find(marker) {
             let rest = &line[pos + marker.len()..];
-            let digits: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_digit())
-                .collect();
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(pid) = digits.parse::<u32>() {
                 if pid > 0 {
                     return Some(pid);

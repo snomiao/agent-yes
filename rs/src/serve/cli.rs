@@ -510,10 +510,7 @@ fn apply_ice_env(ice_public_ips: &[String], ice_udp_port: Option<u16>) {
 /// Shared execution engine for both `ayrs serve` and `ay serve`.
 ///
 /// Must be called single-threaded before creating a tokio runtime.
-pub fn run_serve_with_runtime(
-    args: ServeArgs,
-    ui_dir_hint: Option<&Path>,
-) -> anyhow::Result<()> {
+pub fn run_serve_with_runtime(args: ServeArgs, ui_dir_hint: Option<&Path>) -> anyhow::Result<()> {
     // Read the room link out of the environment BEFORE the runtime starts any
     // thread (removing an env var is only sound single-threaded), so no agent
     // or shell this daemon spawns inherits it.
@@ -838,7 +835,10 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_ay_serve(&s(&["join-secret", "--new", "--sighost", "sig.example.com"]), false),
+            parse_ay_serve(
+                &s(&["join-secret", "--new", "--sighost", "sig.example.com"]),
+                false
+            ),
             ServeDispatch::Run(ServeArgs {
                 webrtc: None,
                 join: false,

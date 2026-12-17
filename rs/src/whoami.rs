@@ -140,10 +140,7 @@ fn resolve_sender_from(
         }
     }
     if let Some(id) = env_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(rec) = recs
-            .iter()
-            .find(|r| r.agent_id.as_deref() == Some(id))
-        {
+        if let Some(rec) = recs.iter().find(|r| r.agent_id.as_deref() == Some(id)) {
             return Some(rec.clone());
         }
     }
@@ -299,10 +296,7 @@ pub fn run_whoami_with_env(
     };
 
     let (state, question) = derive_live_state(&rec, now);
-    let reply_kw = rec
-        .agent_id
-        .clone()
-        .unwrap_or_else(|| rec.pid.to_string());
+    let reply_kw = rec.agent_id.clone().unwrap_or_else(|| rec.pid.to_string());
     let reply = format!("ay send {reply_kw}");
 
     if parsed.json {
@@ -454,13 +448,7 @@ mod tests {
 
         let mut out2 = Vec::new();
         let mut err2 = Vec::new();
-        let code2 = run_whoami_with_env(
-            &[],
-            Some("999999"),
-            None,
-            &mut out2,
-            &mut err2,
-        );
+        let code2 = run_whoami_with_env(&[], Some("999999"), None, &mut out2, &mut err2);
         assert_eq!(code2, 1);
         assert!(out2.is_empty());
         assert!(String::from_utf8_lossy(&err2).contains("AGENT_YES_PID=999999"));
@@ -483,7 +471,11 @@ mod tests {
         let self_pid = std::process::id();
         let rec = sample_record(self_pid, Some(self_pid), Some("abc123def456"));
         let pids_path = dir.path().join("pids.jsonl");
-        std::fs::write(&pids_path, format!("{}\n", serde_json::to_string(&rec).unwrap())).unwrap();
+        std::fs::write(
+            &pids_path,
+            format!("{}\n", serde_json::to_string(&rec).unwrap()),
+        )
+        .unwrap();
 
         let pid_str = self_pid.to_string();
         let mut out = Vec::new();
@@ -509,7 +501,9 @@ mod tests {
         let code_txt = run_whoami_with_env(&[], Some(&pid_str), None, &mut out_txt, &mut err_txt);
         assert_eq!(code_txt, 0);
         let text = String::from_utf8_lossy(&out_txt);
-        assert!(text.contains(&format!("agent     claude #{self_pid}  (agent_id abc123def456)")));
+        assert!(text.contains(&format!(
+            "agent     claude #{self_pid}  (agent_id abc123def456)"
+        )));
         assert!(text.contains("reply     ay send abc123def456 \"...\""));
         assert!(text.contains("envelope  <ay-msg-00000000 "));
 

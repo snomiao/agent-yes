@@ -151,11 +151,7 @@ fn is_executable_file(path: &std::path::Path) -> bool {
 
 fn find_stable_on_path(cmd: &str, path_env: &std::ffi::OsStr) -> Option<PathBuf> {
     #[cfg(windows)]
-    let candidates = [
-        format!("{cmd}.exe"),
-        format!("{cmd}.cmd"),
-        cmd.to_string(),
-    ];
+    let candidates = [format!("{cmd}.exe"), format!("{cmd}.cmd"), cmd.to_string()];
     #[cfg(not(windows))]
     let candidates = [cmd.to_string()];
 
@@ -1777,9 +1773,17 @@ mod tests {
             "/Users/dev/.bun/bin/ay",
             Some(std::ffi::OsStr::new("/usr/local/bin:/usr/bin:/bin")),
         );
-        let u = render_unit("/Users/dev/.bun/bin/ay", &service_args("h"), &env, "/o", "/e");
+        let u = render_unit(
+            "/Users/dev/.bun/bin/ay",
+            &service_args("h"),
+            &env,
+            "/o",
+            "/e",
+        );
         assert!(
-            u.contains("<key>PATH</key><string>/Users/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin</string>"),
+            u.contains(
+                "<key>PATH</key><string>/Users/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin</string>"
+            ),
             "{u}"
         );
     }
@@ -1792,7 +1796,13 @@ mod tests {
             "/home/dev/.bun/bin/ay",
             Some(std::ffi::OsStr::new("/usr/local/bin:/usr/bin:/bin")),
         );
-        let u = render_unit("/home/dev/.bun/bin/ay", &service_args("h"), &env, "/o", "/e");
+        let u = render_unit(
+            "/home/dev/.bun/bin/ay",
+            &service_args("h"),
+            &env,
+            "/o",
+            "/e",
+        );
         assert!(
             u.contains("Environment=\"PATH=/home/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin\"\n"),
             "{u}"

@@ -265,11 +265,7 @@ fn run_usage_inner(args: &[String]) -> Result<i32> {
         .first()
         .map(String::as_str)
         .unwrap_or("show");
-    let second = parsed
-        .positionals
-        .get(1)
-        .map(String::as_str)
-        .unwrap_or("");
+    let second = parsed.positionals.get(1).map(String::as_str).unwrap_or("");
 
     if verb == "pace" {
         if second.is_empty() {
@@ -330,9 +326,8 @@ fn run_usage_inner(args: &[String]) -> Result<i32> {
     }
 
     let home = default_home();
-    let mut cache = CollectorCache::load(
-        &super::store::usage_dir(&cwd).join("collector-index.json"),
-    );
+    let mut cache =
+        CollectorCache::load(&super::store::usage_dir(&cwd).join("collector-index.json"));
     let interval_ms = parsed.interval_ms.unwrap_or(30_000).max(1_000);
 
     loop {

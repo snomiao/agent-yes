@@ -269,7 +269,9 @@ mod tests {
         write_handoff_state_to(&path, &state).expect("write");
 
         let err = read_and_remove_handoff_state(&path).unwrap_err();
-        assert!(err.to_string().contains("Unsupported handoff state version"));
+        assert!(err
+            .to_string()
+            .contains("Unsupported handoff state version"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
