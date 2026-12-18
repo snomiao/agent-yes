@@ -927,7 +927,7 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
         return Ok(());
     }
 
-    let (webrtc_url, browser_url) = super::share::resolve_share_urls(webrtc.as_deref(), sighost)?;
+    let (_webrtc_url, browser_url) = super::share::resolve_share_urls(webrtc.as_deref(), sighost)?;
     let dir = log_dir()?;
     let out_log = dir.join("ayrs-serve.log");
     let err_log = dir.join("ayrs-serve.err.log");
@@ -1049,7 +1049,6 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
         }
     }
 
-    println!("webrtc: {webrtc_url}");
     println!("console: {browser_url}");
     println!("logs: {}", out_log.display());
     Ok(())
