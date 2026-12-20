@@ -1,7 +1,7 @@
 /**
  * The box image: built locally FROM the configured base image (default: the
  * published agent-yes image), adding only what box needs — iptables, setpriv,
- * and any enabled CLI the base lacks. Tagged by a hash of (base image id,
+ * git (fork hand-back), and any enabled CLI the base lacks. Tagged by a hash of (base image id,
  * generated Dockerfile), so a newer base or a CLI change yields a new tag and
  * an unchanged setup reuses the cached one.
  */
@@ -11,7 +11,7 @@ import type { BoxCliSpec } from "./clis.ts";
 
 export const BOX_IMAGE_REPO = "agent-yes-box";
 /** Bump to force a rebuild when the generated Dockerfile's meaning changes. */
-export const BOX_IMAGE_REVISION = "1";
+export const BOX_IMAGE_REVISION = "2";
 
 export function boxDockerfile(base: string, clis: BoxCliSpec[], baseUser: string | null): string {
   const install = [...clis].sort((a, b) => a.name.localeCompare(b.name));
@@ -21,12 +21,12 @@ export function boxDockerfile(base: string, clis: BoxCliSpec[], baseUser: string
     "USER root",
     "RUN set -e; \\",
     "  if command -v apt-get >/dev/null 2>&1; then \\",
-    "    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iptables util-linux passwd ca-certificates curl \\",
+    "    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iptables util-linux passwd ca-certificates curl git \\",
     "    && rm -rf /var/lib/apt/lists/*; \\",
     "  elif command -v apk >/dev/null 2>&1; then \\",
-    "    apk add --no-cache iptables ip6tables setpriv shadow bash curl ca-certificates; \\",
+    "    apk add --no-cache iptables ip6tables setpriv shadow bash curl ca-certificates git; \\",
     "  else echo 'ay box: base image needs apt-get or apk' >&2; exit 1; fi; \\",
-    "  command -v iptables && command -v setpriv && command -v bash",
+    "  command -v iptables && command -v setpriv && command -v bash && command -v git",
     // The base runs as root: add an unprivileged user for the agent.
     ...(baseUser
       ? []

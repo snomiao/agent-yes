@@ -79,6 +79,7 @@ pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     "fleet",
     "setup",
     "worktree",
+    "prune",
     "ws",
     "schedules",
     "sched",
@@ -634,6 +635,8 @@ mod tests {
         assert!(a.worktree.is_none());
         assert!(is_subcommand("worktree", true));
         assert!(!is_subcommand("worktree", false));
+        assert!(is_subcommand("prune", true));
+        assert!(!is_subcommand("prune", false));
     }
 
     #[test]

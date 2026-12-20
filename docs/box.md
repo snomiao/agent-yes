@@ -10,8 +10,11 @@ container:
 
 The box:
 
-- sees only the current folder, mounted read-write at `/work` (plus any extra
-  read-only mounts you configure) — never the rest of your home directory;
+- never writes your working copy by default: it works in a **private clone** of
+  your repo at `/work` (see [Fork mode](#fork-mode-the-default)) and hands the
+  result back as a branch. `--rw` mounts the real folder read-write, `--ro`
+  read-only. Plus any extra read-only mounts you configure — never the rest of
+  your home directory;
 - reaches the internet, but not the host, the LAN, a tailnet (`100.64/10`),
   other containers, link-local (`169.254/16`, cloud metadata), multicast, or
   anything over IPv6;
@@ -20,12 +23,152 @@ The box:
 
 ```bash
 ay box setup          # one-time, interactive (or: ay box setup --yes)
-ay box doctor         # verify engine, image, credentials, isolation
-ay box claude -- "fix the failing test"
-ay box --timeout 5m claude -p "do todo.md"   # ay flags before the CLI name
+ay box doctor         # verify engine, image, credentials, the mode, isolation
+ay box claude -- "fix the failing test"      # fork: result on branch ay/box/<id>
+ay box --timeout 5m claude -p "do todo.md"   # ay/box flags before the CLI name
+ay box --branch feat/parser codex            # work on (or continue) a named branch
+ay box --ro claude -p "explain the build"    # read-only, nothing comes back
+ay box --rw claude                           # edit the real folder (old behaviour)
+ay box ls             # runs and where their work went
+ay box apply <id>     # a run's changes onto your working copy, uncommitted
+ay box drop <id>      # discard a run (its ay/box branch, clone, record)
 ay box config         # show prefs; `config set limits.memory 8g`, `config edit`
-ay box gc             # remove leftovers of crashed runs
+ay box gc             # finish interrupted hand-backs, prune handed-back clones, leftovers
 ```
+
+## Fork mode (the default)
+
+`ay box <cli>` in a git repo makes a **private clone of the repo at HEAD** on
+the host and mounts that at `/work`. Your checkout, your index and your stash
+are never written; nothing reaches them until you merge or apply.
+
+- **Own `.git`, borrowed objects.** The clone is made with `git clone --shared`
+  from the repo's common git dir: it has its own `.git` directory (refs, index,
+  config, hooks) and borrows the host's object store through
+  `objects/info/alternates`. That store is mounted **read-only** at the same
+  path inside the box, so nothing is copied and nothing in the host's `.git` is
+  writable from the box. The host `.git` itself is never mounted or linked (a
+  worktree's gitdir points at host paths, and a writable host `.git` would let
+  the box plant hooks or config the host later runs).
+- **gc caveat.** A `--shared` clone breaks if the host prunes objects it
+  borrows. ay keeps them reachable: every run has a host ref
+  `refs/ay-box/<id>` (the start commit, then the handed-back tip) plus its
+  branch. Do not delete those refs while you still want the clone; `ay box
+  drop <id>` removes them together with the clone.
+- **Same subdir.** Launched from `repo/src/app`, the agent starts at
+  `/work/src/app` in a clone of the whole repo. CLI trust entries are set for
+  `/work`, which covers every subdir.
+- **Dirty working copy.** The box starts from HEAD only. If anything is
+  uncommitted, ay prints a loud warning listing what is left out (staged,
+  unstaged, untracked) and repeats it in the end-of-run summary;
+  `--skip-dirty-warning` hides it. `--include-dirty` carries staged, unstaged
+  and untracked (not ignored) changes in — via `git stash create` (your stash
+  list is untouched) plus the untracked files — as one commit "ay box: carried
+  uncommitted changes" in the clone. `ay box apply` then applies only what the
+  box did on top of that.
+- **Ignored files are never copied** (`node_modules`, `.env*`, build output).
+  `--include <path>` (repeatable) copies one in, e.g. `--include .env.local`;
+  it stays out of the hand-back. `node_modules` is never copied — host binaries
+  are for your OS, the box is Linux — the box installs dependencies itself,
+  with a package-cache volume per repo (`repoCache`, on by default) so a fresh
+  clone does not install cold.
+- **Not a git repo?** The folder is copied (copy-on-write clones on APFS,
+  `node_modules` skipped) to `~/.agent-yes/box/wt/…`, `git init` + one commit
+  happen **in the copy only**, and the result comes back as a patch. ay refuses
+  `/`, your home directory (or anything above it), and folders over
+  `copyLimitMb` (default 2048). The real folder is never `git init`ed.
+- **Submodules** initialized on the host are cloned the same way (`--shared`
+  from the host's copy, at the commit the superproject records); others stay
+  empty. **Git LFS**: the clone checks out pointer files (`GIT_LFS_SKIP_SMUDGE`);
+  the box cannot reach the host's LFS store.
+
+### Where the clone lives
+
+1. If your checkout is at `<anywhere>/{ws|gh}/<owner>/<repo>/tree/<name>` (one
+   folder per branch), the clone is its sibling
+   `…/<repo>/tree/<branch with / → ->`, e.g. `tree/ay-box-20261218-a1b2` or,
+   with `--branch feat/readonly`, `tree/feat-readonly`.
+2. Otherwise `~/.agent-yes/box/wt/<repo>-<hash>/<branch with / → ->` — never
+   inside the repo.
+
+### Branches
+
+- Without `--branch`: a new branch `ay/box/<yyyymmdd>-<rand4>` from HEAD.
+- `--branch <name>`: if `<name>` does not exist it is made from HEAD; if it
+  does, the clone starts from its tip and keeps committing there. ay never
+  resets or force-moves it. If the clone folder for that branch exists and is a
+  box clone of the same branch, it is **reused** (that is how a later run
+  continues there); if it is anything else (your worktree, another branch), ay
+  refuses.
+
+### Hand-back
+
+When the agent exits (or is stopped), ay commits anything uncommitted in the
+clone as "ay box: wip" — **inside a helper box** (no network, no
+capabilities, the box user), because after a run the clone's `.git` is
+box-written and the host must not run git in it (its config could name
+commands such as `core.fsmonitor`). The host then only `git fetch`es from the
+clone, which runs git's upload-pack — documented as safe on untrusted
+repositories (no hooks, no config-defined commands). The branch is updated:
+
+- `ay/box/<id>`: always (it is ay's);
+- `--branch <name>`: only when it is a fast-forward and not checked out;
+  otherwise `<name>` is left alone and the work goes to `ay/box/<id>`.
+
+ay prints the diffstat and the commands:
+
+```text
+ay box: run 20261218-a1b2 finished
+  branch  ay/box/20261218-a1b2 (2 files changed, 14 insertions(+), 3 deletions(-))
+  merge   git merge ay/box/20261218-a1b2
+  apply   ay box apply 20261218-a1b2   (changes onto your working copy, uncommitted)
+  drop    ay box drop 20261218-a1b2
+  clone   kept at /x/ws/acme/widget/tree/ay-box-20261218-a1b2
+```
+
+`ay box apply <id> [path…]` applies all of a run's changes, or only the given
+paths, as uncommitted changes (3-way if a plain apply does not fit). For a
+non-repo folder it applies the patch onto the folder.
+
+If a run is killed before it can hand back, `ay box gc` does it.
+
+### Cleanup
+
+Clones are **kept** by default. `ay prune --worktrees` (and `ay box gc`)
+removes kept clones whose work is already on their branch: owner gone, handed
+back, and — checked in a helper box — HEAD still the handed-back tip with
+nothing uncommitted. A clone with newer work is kept and reported.
+`--prune-on-exit` deletes the clone right after a successful hand-back
+(`ay box config set pruneOnExit true` makes that the default; `--keep`
+overrides it). The fetched branch always survives.
+
+### Resume
+
+A CLI prints how to resume its session when it exits. In a box that command
+would be wrong (the session lives in the box's state volume) and dangerous (it
+would run `--dangerously-skip-permissions` on the host), so ay rewrites it:
+
+```text
+Resume in the box: ay box claude --resume <session>
+```
+
+(`ay box codex resume <session>` for codex). ay records which run printed
+which session, so that command resumes in the **same clone and branch** (the
+clone is re-made from the branch if it was pruned), with the same `/work/<rel>`
+path and the same per-repo state volume — the session file is found. A run
+started with `--rw`/`--ro` resumes in the same folder with the same mode.
+
+## Modes
+
+| mode             | `/work`                   | your folder     | result                         |
+| ---------------- | ------------------------- | --------------- | ------------------------------ |
+| `fork` (default) | private clone (or a copy) | never written   | branch `ay/box/<id>` (a patch) |
+| `--rw`           | the folder, read-write    | edited directly | in place                       |
+| `--ro`           | the folder, read-only     | never written   | nothing (analysis only)        |
+
+Set the default with `ay box config set mode rw` (or in `ay box setup`).
+`--rw` prints a one-line notice. In every mode ay's own logs go to
+`<cwd>/.agent-yes/` on the host (written by the host-side runner).
 
 ## How it fits into ay
 
@@ -100,8 +243,12 @@ the control could reach the target (required for the peer-container case):
   host for the check), tailnet, link-local, LAN gateway and IPv6 blocked;
 - agent is non-root with no effective capabilities, `iptables -F` is denied,
   host home and `/Users` are absent, staged credentials are read-only;
-- each enabled CLI is installed in the image; each credential is found and its
-  box copy has no refresh token (values are never printed).
+- each enabled CLI and git are installed in the image; each credential is
+  found and its box copy has no refresh token (values are never printed);
+- the configured **mode** works: for `fork`, a full round trip on a throwaway
+  repo (private clone with borrowed objects → a write and the wip commit in a
+  helper box → fetched back as a branch); for `rw`/`ro`, that `/work` is
+  writable/read-only.
 
 ## Credentials
 
@@ -137,14 +284,20 @@ Tokens are never printed, logged or written to prefs.
 
 ## State, caches, cleanup
 
-- CLI state (sessions, settings) lives in a per-folder volume
-  `ay-box-state-<folder>-<hash>`, so `--continue` works across runs of the same
-  folder and different folders never share state. Remove with
-  `docker volume rm`.
+- CLI state (sessions, settings) lives in a per-repo volume
+  `ay-box-state-<repo>-<hash>` (keyed by the repo's git common dir, so every
+  clone, worktree and subdir of a repo shares it; a non-repo folder gets its
+  own), so `--continue` and `--resume` work across fresh clones and different
+  repos never share state. Package downloads go to a per-repo
+  `ay-box-pkg-<repo>-<hash>` volume (`repoCache: false` turns it off). Remove
+  with `docker volume rm`.
 - `cacheVolumes` (`npm`, `bun`, `pip`, `uv`, `go`) are opt-in named volumes
   **shared across all folders** — faster installs, but one box can poison
   another's cache. Leave them off for untrusted work.
-- ay writes its own logs to `<folder>/.agent-yes/`, which is inside `/work`.
+- ay writes its own logs to `<cwd>/.agent-yes/`, which is inside `/work`
+  (in a fork: inside the clone, excluded from the hand-back).
+- Run records (which clone, branch, sessions) live in
+  `~/.agent-yes/box/records/`; non-repo patches next to them.
 - Every run removes its container, network and staging dir on exit or signal;
   a detached janitor does the same if the run is SIGKILLed. `ay box gc` (and
   `doctor`) remove anything left by a crashed run.
@@ -168,8 +321,15 @@ allowHosts: ["10.0.0.5:5432"]
 mounts: ["/data/reference:/ref"] # read-only
 cacheVolumes: []
 limits: { cpus: "4", memory: 8g }
-sameFolder: warn # or: worktree — run in a fresh managed worktree when another agent works here
+mode: fork # or: rw | ro (per run: --fork / --rw / --ro)
+pruneOnExit: false # delete a fork's clone after hand-back (per run: --prune-on-exit / --keep)
+repoCache: true # per-repo package-cache volume
+copyLimitMb: 2048 # largest non-repo folder fork mode copies
 ```
+
+Older files with `sameFolder: warn|worktree` still load: the key is ignored
+(fork mode replaces it), `ay box config` / `doctor` say so, and the next save
+drops it.
 
 ## Extending: backends, remote, load balancing
 

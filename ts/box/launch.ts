@@ -11,11 +11,21 @@ import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync } from "nod
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { boxCliSpec } from "./clis.ts";
+import { boxFlagArity } from "./forkPlan.ts";
 import { boxStateDir } from "./prefs.ts";
 import { SHIM_ENV } from "./plan.ts";
 
 /** Words after `ay box` that are box management, not a CLI to run. */
-export const BOX_VERBS = new Set(["setup", "config", "doctor", "gc", "help"]);
+export const BOX_VERBS = new Set([
+  "setup",
+  "config",
+  "doctor",
+  "gc",
+  "ls",
+  "apply",
+  "drop",
+  "help",
+]);
 
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
@@ -75,55 +85,162 @@ export function classifyBoxArgs(rest: string[]): BoxLaunch {
   if (!first || BOX_VERBS.has(first)) return { kind: "manage" };
   const dd = rest.indexOf("--");
   const scan = dd < 0 ? rest : rest.slice(0, dd);
-  const i = scan.findIndex((w) => !w.startsWith("-") && !!boxCliSpec(w));
+  // Box value flags (`--include <path>`) must not have their value taken for a CLI name.
+  let i = -1;
+  for (let k = 0; k < scan.length; k++) {
+    const w = scan[k]!;
+    if (boxFlagArity(w) === 1) {
+      k++;
+      continue;
+    }
+    if (!w.startsWith("-") && boxCliSpec(w)) {
+      i = k;
+      break;
+    }
+  }
   if (i < 0) {
     if (first.startsWith("-")) return { kind: "manage" };
     return {
       kind: "error",
-      message: `ay box: unknown command or unsupported CLI '${first}' (CLIs: claude, codex; commands: setup, config, doctor, gc)`,
+      message: `ay box: unknown command or unsupported CLI '${first}' (CLIs: claude, codex; commands: setup, config, doctor, ls, apply, drop, gc)`,
     };
   }
   return { kind: "launch", cli: rest[i]!, ayFlags: rest.slice(0, i), args: rest.slice(i + 1) };
 }
 
 /**
- * Prepare the process for a boxed launch: shim on PATH, argv rewritten to
- * `ay <cli> …`. The caller then continues the normal launch path.
+ * Prepare the process for a boxed launch: pick the mode, make the fork (or
+ * reuse the run a resume names), move into it, put the shim on PATH and
+ * rewrite argv to `ay <cli> …`. The caller then continues the normal launch.
  */
 export async function prepareBoxLaunch(
   argv: string[],
   launch: { cli: string; ayFlags: string[]; args: string[] },
 ): Promise<void> {
-  const { cli, ayFlags, args } = launch;
+  const { cli, args } = launch;
+  const { takeBoxFlags, resumeSessionId } = await import("./forkPlan.ts");
+  const { flags, rest: ayFlags } = takeBoxFlags(launch.ayFlags);
   const { loadPrefs } = await import("./prefs.ts");
   const { prefs } = loadPrefs(); // validate early: a broken prefs file fails before anything starts
   const p = prefs.clis[cli];
   if (p && !p.enabled) throw new Error(`${cli} is disabled in box prefs`);
-  if (prefs.sameFolder === "worktree") await maybeEnterWorktree();
-  const dir = ensureShim(process.execPath, boxExecEntry(), cli);
-  process.env[SHIM_ENV] = dir;
+  const fork = await import("./fork.ts");
+  const say = (m: string) => process.stderr.write(m);
+  const cwd = process.cwd();
+
+  const sid = resumeSessionId(cli, args);
+  const prior = sid ? fork.findRecordBySession(sid) : null;
+  let record: import("./fork.ts").BoxRecord;
+  if (prior && (!flags.mode || flags.mode === prior.mode)) {
+    record = await reuseRun(prior, say);
+  } else {
+    if (sid && !prior)
+      say(
+        `ay box: no box run recorded session ${sid}; starting a new run (the session resumes if it ran in this repo)\n`,
+      );
+    const mode = flags.mode ?? prefs.mode;
+    const repo = await fork.repoInfo(cwd);
+    // --branch: an existing box clone of that branch is reused (that is how a
+    // later run continues there); anything else at that path is refused below.
+    const plan = await import("./forkPlan.ts");
+    const { boxStateDir } = await import("./prefs.ts");
+    const branchDir =
+      mode === "fork" && flags.branch
+        ? repo
+          ? plan.cloneLocation({
+              checkoutRoot: repo.root,
+              commonDir: repo.commonDir,
+              branch: flags.branch,
+              boxStateDir: boxStateDir(),
+            }).dir
+          : plan.folderCopyLocation(cwd, plan.branchDirName(flags.branch), boxStateDir())
+        : null;
+    const sameBranch = branchDir ? fork.findRecordByClone(branchDir) : null;
+    if (branchDir && sameBranch && sameBranch.branch === flags.branch && existsSync(branchDir)) {
+      record = await reuseRun(sameBranch, say);
+    } else if (mode === "fork") {
+      const start = repo
+        ? await fork.createRepoFork({
+            cwd,
+            repo,
+            cli,
+            flags,
+            color: Boolean(process.stderr.isTTY),
+          })
+        : await fork.createFolderFork({
+            cwd,
+            cli,
+            limitMb: prefs.copyLimitMb,
+            branch: flags.branch,
+          });
+      for (const n of start.notes) say(n);
+      // Give a loud warning a moment on screen before the agent's UI takes over.
+      if (start.warned && process.stderr.isTTY) await new Promise((r) => setTimeout(r, 3000));
+      record = start.record;
+    } else {
+      record = fork.createDirectRecord({
+        cwd,
+        cli,
+        mode,
+        stateKey: repo?.commonDir ?? cwd,
+      });
+      say(
+        mode === "rw"
+          ? `ay box: --rw — the agent edits ${cwd} directly (no fork)\n`
+          : `ay box: --ro — ${cwd} is mounted read-only\n`,
+      );
+    }
+  }
+  record.pruneOnExit = flags.pruneOnExit ?? prefs.pruneOnExit;
+  record.ownerPid = process.pid;
+  fork.writeRecord(record);
+  const dir =
+    record.mode === "fork" && record.clone ? path.join(record.clone, record.rel) : record.launchCwd;
+  if (path.resolve(dir) !== path.resolve(cwd)) process.chdir(dir);
+  process.env[fork.RUN_ENV] = record.id;
+
+  const shim = ensureShim(process.execPath, boxExecEntry(), cli);
+  process.env[SHIM_ENV] = shim;
   process.env.PATH = [
-    dir,
-    ...(process.env.PATH ?? "").split(path.delimiter).filter((d) => d && d !== dir),
+    shim,
+    ...(process.env.PATH ?? "").split(path.delimiter).filter((d) => d && d !== shim),
   ].join(path.delimiter);
   argv.splice(2, argv.length - 2, ...ayFlags, cli, ...args);
 }
 
-/** sameFolder: worktree — when another live agent works here, move into a fresh managed worktree. */
-async function maybeEnterWorktree(): Promise<void> {
-  const { readGlobalPids } = await import("../globalPidIndex.ts");
-  const here = path.resolve(process.cwd());
-  const busy = (await readGlobalPids({ liveOnly: true })).some((r) => path.resolve(r.cwd) === here);
-  if (!busy) return;
-  const { prepareManagedWorktree } = await import("../managedWorktree.ts");
-  const name = `box-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Math.random().toString(36).slice(2, 7)}`;
-  try {
-    const dir = await prepareManagedWorktree(here, name);
-    process.stderr.write(`ay box: another agent works in ${here}; running in worktree ${dir}\n`);
-    process.chdir(dir);
-  } catch (e) {
-    process.stderr.write(
-      `ay box: another agent works here and a worktree could not be made (${e instanceof Error ? e.message : String(e)}); continuing in place\n`,
+/** A resume of a recorded session: same clone (re-made from its branch if pruned) or folder. */
+async function reuseRun(
+  prior: import("./fork.ts").BoxRecord,
+  say: (m: string) => void,
+): Promise<import("./fork.ts").BoxRecord> {
+  const fork = await import("./fork.ts");
+  const { pidAlive } = await import("./plan.ts");
+  if (pidAlive(prior.ownerPid) && prior.ownerPid !== process.pid)
+    throw new Error(
+      `run ${prior.id} is still running (pid ${prior.ownerPid}); attach to it instead`,
     );
+  if (prior.mode !== "fork" || !prior.clone) {
+    say(`ay box: resuming run ${prior.id} in ${prior.launchCwd} (--${prior.mode})\n`);
+    return prior;
   }
+  if (existsSync(prior.clone)) {
+    say(`ay box: resuming run ${prior.id} in its clone ${prior.clone} (branch ${prior.branch})\n`);
+    return { ...prior, pruned: false };
+  }
+  if (prior.kind !== "repo" || !prior.repoRoot)
+    throw new Error(
+      `the copy of run ${prior.id} was removed; its patch is ${prior.patch ?? "gone"} — start a new run`,
+    );
+  const repo = await fork.repoInfo(prior.repoRoot);
+  if (!repo) throw new Error(`the repo of run ${prior.id} (${prior.repoRoot}) is gone`);
+  const start = await fork.createRepoFork({
+    cwd: prior.launchCwd,
+    repo: { ...repo, rel: prior.rel },
+    cli: prior.cli,
+    flags: { includeDirty: false, include: [], skipDirtyWarning: true },
+    color: false,
+    resume: prior,
+  });
+  say(`ay box: re-made the clone of run ${prior.id} from branch ${prior.branch}\n`);
+  return start.record;
 }

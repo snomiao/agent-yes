@@ -771,6 +771,7 @@ const MANAGER_SUBCOMMANDS = new Set([
   "fleet",
   "setup",
   "worktree",
+  "prune",
   "ws",
   "schedules",
   "sched",
@@ -1263,6 +1264,20 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
       }
       case "worktree":
         return (await import("./managedWorktree.ts")).cmdWorktree(rest);
+      case "prune": {
+        // `ay prune --worktrees`: kept `ay box` clones whose work is already fetched.
+        if (rest.length !== 1 || rest[0] !== "--worktrees") {
+          process.stderr.write(
+            "usage: ay prune --worktrees   (remove handed-back ay box clones)\n",
+          );
+          return 1;
+        }
+        const { gcBoxFull } = await import("./box/run.ts");
+        const { loadPrefs } = await import("./box/prefs.ts");
+        const lines = await gcBoxFull(loadPrefs().prefs, { leftovers: false });
+        process.stdout.write(lines.length ? `${lines.join("\n")}\n` : "nothing to prune\n");
+        return 0;
+      }
       case "box": {
         // Normally intercepted earlier in cli.ts (a boxed launch must rewrite
         // argv before the launch path); this covers direct runSubcommand calls.
@@ -1902,7 +1917,9 @@ export async function resolveOne(
       `no agent matched "${keyword}"` +
         (near.length
           ? ` — closest live agents:\n` +
-            near.map((r) => `  ${r.pid}  ${r.cli}  ${r.agent_id ?? ""}  ${shortenPath(r.cwd)}`).join("\n")
+            near
+              .map((r) => `  ${r.pid}  ${r.cli}  ${r.agent_id ?? ""}  ${shortenPath(r.cwd)}`)
+              .join("\n")
           : ""),
     );
   }
@@ -8375,11 +8392,8 @@ export function formatAttachReplayOutput(
 }
 
 async function cmdAttach(rest: string[]): Promise<number> {
-  const {
-    detectAltScreenActive,
-    followAttachOutput,
-    formatAttachDetachReset,
-  } = await import("./attachOutput.ts");
+  const { detectAltScreenActive, followAttachOutput, formatAttachDetachReset } =
+    await import("./attachOutput.ts");
   const y = yargs(rest)
     .usage("Usage: ay attach <keyword...> [--escape ctrl-\\]")
     .option("escape", {

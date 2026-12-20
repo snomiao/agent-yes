@@ -17,6 +17,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { BOX_LABEL, type ContainerBackend } from "./backend.ts";
+import { spawn as spawnChild } from "node:child_process";
 import { type BoxCliSpec, boxCliSpec } from "./clis.ts";
 import {
   describeSource,
@@ -41,6 +42,19 @@ import {
   stripShimFromPath,
 } from "./plan.ts";
 import { type BoxPrefs, type CredentialSource, loadPrefs } from "./prefs.ts";
+import {
+  BOX_GIT_ENV,
+  type BoxRecord,
+  forkMounts,
+  handBack,
+  handBackSummary,
+  readRecord,
+  removeClone,
+  RUN_ENV,
+  updateRecord,
+} from "./fork.ts";
+import { ResumeHintRewriter } from "./forkPlan.ts";
+import type { RunSpec } from "./backend.ts";
 
 export interface ResolvedCli {
   spec: BoxCliSpec;
@@ -92,12 +106,21 @@ export async function execBoxed(cli: string, args: string[]): Promise<number> {
   if (!enabledSpecs.some((s) => s.name === cli)) enabledSpecs.push(resolved.spec);
   const { tag } = await ensureBoxImage(backend, prefs.image, enabledSpecs, log);
 
+  const startedAt = Date.now();
+  const record = process.env[RUN_ENV] ? readRecord(process.env[RUN_ENV]!) : null;
+  // The run's owner is the ay runner that spawned this shim: in a detached
+  // launch the launching process exits at once, and gc must not take a live
+  // run for a dead one.
+  if (record && process.ppid > 1 && pidAlive(process.ppid))
+    updateRecord(record.id, (r) => (r.ownerPid = process.ppid));
+  const work = workPlan(record, process.cwd());
   const runId = newRunId();
   const runDir = path.join(runsDir(), runId);
   const name = `ay-box-${runId}`;
   let stopWatcher: (() => void) | undefined;
   let restaged = false;
   let cleaning: Promise<void> | undefined;
+  let handingBack: Promise<void> | undefined;
   const cleanup = () =>
     (cleaning ??= (async () => {
       stopWatcher?.();
@@ -105,8 +128,14 @@ export async function execBoxed(cli: string, args: string[]): Promise<number> {
       await backend.removeNetwork(name).catch(() => undefined);
       rmSync(runDir, { recursive: true, force: true });
     })());
+  // Fork runs: bring the work back once the agent has stopped, however it stopped.
+  const finish = () =>
+    (handingBack ??= (async () => {
+      await cleanup();
+      if (record?.mode === "fork") await handBackAndReport(backend, tag, record.id, log, startedAt);
+    })());
   const onSignal = (sig: NodeJS.Signals) =>
-    void cleanup().finally(() => process.exit(128 + (os.constants.signals[sig] ?? 1)));
+    void finish().finally(() => process.exit(128 + (os.constants.signals[sig] ?? 1)));
   for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(s, onSignal);
   try {
     prepareRunDir(
@@ -147,20 +176,22 @@ export async function execBoxed(cli: string, args: string[]): Promise<number> {
       uid: process.getuid?.(),
       gid: process.getgid?.(),
       term: process.env.TERM,
+      ...work,
+    });
+    const rewriter = new ResumeHintRewriter({
+      command: (c) =>
+        `ay box${record && record.mode !== prefs.mode ? ` --${record.mode}` : ""} ${c}`,
+      onSession: (_c, sid) => {
+        if (record)
+          updateRecord(record.id, (r) => {
+            if (!r.sessions.includes(sid)) r.sessions.push(sid);
+          });
+      },
     });
     await backend.createNetwork(spec.network, runLabels(runId, process.pid));
     for (let attempt = 0; ; attempt++) {
       restaged = false;
-      const child = backend.run(spec);
-      const code = await new Promise<number>((resolve) => {
-        child.on("error", (e) => {
-          log(`ay box: ${e.message}`);
-          resolve(127);
-        });
-        child.on("exit", (code, sig) =>
-          resolve(code ?? 128 + (sig ? (os.constants.signals[sig] ?? 1) : 1)),
-        );
-      });
+      const code = await runAttached(backend, spec, rewriter, log);
       if (!shouldRestartForAuth(resolved.spec.rereadsCredential, code, restaged, attempt))
         return code;
       log(
@@ -169,8 +200,133 @@ export async function execBoxed(cli: string, args: string[]): Promise<number> {
       await backend.removeContainer(spec.name).catch(() => undefined);
     }
   } finally {
-    await cleanup();
+    await finish();
   }
+}
+
+/** /work for this run: a fork's clone (start in /work/<rel>), or the folder itself (--rw / --ro). */
+export function workPlan(
+  record: BoxRecord | null,
+  cwd: string,
+): {
+  workMounts: RunSpec["mounts"];
+  workdir: string;
+  stateKey: string;
+  env: Record<string, string>;
+} {
+  if (record?.mode === "fork" && record.clone)
+    return {
+      workMounts: forkMounts(record),
+      workdir: path.posix.join("/work", ...record.rel.split(path.sep).filter(Boolean)),
+      stateKey: record.stateKey,
+      env: BOX_GIT_ENV,
+    };
+  return {
+    workMounts: [{ src: cwd, dst: "/work", readOnly: record?.mode === "ro" }],
+    workdir: "/work",
+    stateKey: record?.stateKey ?? cwd,
+    env: BOX_GIT_ENV,
+  };
+}
+
+/** Hand a fork run back and print the summary (and prune the clone when asked). */
+async function handBackAndReport(
+  backend: ContainerBackend,
+  image: string,
+  id: string,
+  log: (m: string) => void,
+  sinceMs: number,
+): Promise<void> {
+  const r = readRecord(id);
+  if (!r) return;
+  const h = await handBack(backend, image, r, { sinceMs }).catch((e: unknown) => ({
+    ok: false as const,
+    error: e instanceof Error ? e.message : String(e),
+  }));
+  const after = readRecord(id) ?? r;
+  let pruned = false;
+  if (h.ok && after.pruneOnExit && after.clone) {
+    removeClone(after);
+    pruned = true;
+  }
+  log(`\n${handBackSummary(after, h, pruned)}`);
+}
+
+/**
+ * Run the container attached. Under a terminal, docker gets a PTY of our own
+ * (so the CLI still sees a real terminal, with resizes forwarded) and its
+ * output passes through the resume-hint rewriter; otherwise stdout is piped
+ * through it.
+ */
+async function runAttached(
+  backend: ContainerBackend,
+  spec: RunSpec,
+  rewriter: ResumeHintRewriter,
+  log: (m: string) => void,
+): Promise<number> {
+  const { file, args, env } = backend.attachedCommand(spec);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const emit = (s: string) => {
+    if (s) process.stdout.write(s);
+  };
+  const onOut = (d: string) => {
+    emit(rewriter.push(d));
+    clearTimeout(timer);
+    if (rewriter.holding) timer = setTimeout(() => emit(rewriter.flush()), 40);
+  };
+  if (spec.tty && process.stdin.isTTY && process.stdout.isTTY) {
+    const { default: pty } = await import("../pty.ts");
+    const p = pty.spawn(file, args, {
+      name: env.TERM || "xterm-256color",
+      cols: process.stdout.columns || 80,
+      rows: process.stdout.rows || 24,
+      cwd: process.cwd(),
+      env: env as Record<string, string>,
+    });
+    const stdin = process.stdin;
+    stdin.setRawMode?.(true);
+    stdin.setEncoding("utf8");
+    const onIn = (d: string) => p.write(d);
+    stdin.on("data", onIn);
+    stdin.resume();
+    const onResize = () => {
+      try {
+        p.resize(process.stdout.columns || 80, process.stdout.rows || 24);
+      } catch {
+        /* exited */
+      }
+    };
+    process.stdout.on("resize", onResize);
+    process.on("SIGWINCH", onResize);
+    p.onData(onOut);
+    const code = await new Promise<number>((resolve) =>
+      p.onExit(({ exitCode, signal }) => resolve(exitCode ?? (signal ? 128 + Number(signal) : 1))),
+    );
+    // Let the last output land before flushing what the rewriter holds.
+    await new Promise((r) => setTimeout(r, 50));
+    clearTimeout(timer);
+    emit(rewriter.flush());
+    stdin.off("data", onIn);
+    process.stdout.off("resize", onResize);
+    process.off("SIGWINCH", onResize);
+    stdin.setRawMode?.(false);
+    stdin.pause();
+    return code;
+  }
+  const child = spawnChild(file, args, { env, stdio: ["inherit", "pipe", "inherit"] });
+  child.stdout!.setEncoding("utf8");
+  child.stdout!.on("data", onOut);
+  return await new Promise<number>((resolve) => {
+    child.on("error", (e) => {
+      log(`ay box: ${e.message}`);
+      resolve(127);
+    });
+    child.on("close", (code, sig) => {
+      clearTimeout(timer);
+      emit(rewriter.flush());
+      resolve(code ?? 128 + (sig ? (os.constants.signals[sig] ?? 1) : 1));
+    });
+  });
 }
 
 /** Remove leftovers of runs whose owner process is gone. Returns what was removed. */
@@ -199,4 +355,70 @@ export async function gcBox(backend: ContainerBackend): Promise<string[]> {
     }
   }
   return removed;
+}
+
+/** The box image tag for helper runs (builds it if needed). */
+async function helperImage(backend: ContainerBackend, prefs: BoxPrefs): Promise<string> {
+  const specs = Object.entries(prefs.clis)
+    .filter(([, v]) => v.enabled)
+    .map(([k]) => boxCliSpec(k))
+    .filter((s): s is BoxCliSpec => !!s);
+  return (await ensureBoxImage(backend, prefs.image, specs, () => undefined)).tag;
+}
+
+/**
+ * `ay box gc` / `ay prune --worktrees`: container/staging leftovers, then fork
+ * runs whose owner died before handing back (hand them back now), then kept
+ * clones whose work is already on their branch.
+ */
+export async function gcBoxFull(
+  prefs: BoxPrefs,
+  opts: { leftovers?: boolean } = {},
+): Promise<string[]> {
+  const out: string[] = [];
+  const backend = createBackend(prefs);
+  const healthy = (await backend.health()).ok;
+  if (healthy && opts.leftovers !== false)
+    out.push(...(await gcBox(backend)).map((r) => `removed ${r}`));
+  const { listRecords, pruneClones } = await import("./fork.ts");
+  const pending = listRecords().filter(
+    (r) =>
+      r.mode === "fork" &&
+      r.clone &&
+      !r.fetched &&
+      !r.pruned &&
+      !pidAlive(r.ownerPid) &&
+      existsSync(r.clone),
+  );
+  let image: string | null = null;
+  if (
+    healthy &&
+    pending.length + listRecords().filter((r) => r.mode === "fork" && r.clone && !r.pruned).length
+  ) {
+    image = await helperImage(backend, prefs).catch(() => null);
+  }
+  for (const r of pending) {
+    if (!image) break;
+    const h = await handBack(backend, image, r).catch((e: unknown) => ({
+      ok: false as const,
+      error: e instanceof Error ? e.message : String(e),
+    }));
+    out.push(
+      h.ok
+        ? `handed back ${r.id} → ${"landed" in h && h.landed ? h.landed : (r.branch ?? "patch")}`
+        : `could not hand back ${r.id}: ${h.error}`,
+    );
+  }
+  const { assertWorktreeIdle } = await import("../managedWorktree.ts");
+  const isBusy = (dir: string) =>
+    assertWorktreeIdle(dir).then(
+      () => false,
+      () => true,
+    );
+  out.push(
+    ...(await pruneClones(healthy ? backend : null, image, isBusy)).map((l) =>
+      l.startsWith("kept") ? l : `removed ${l}`,
+    ),
+  );
+  return out;
 }

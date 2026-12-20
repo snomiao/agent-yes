@@ -578,17 +578,27 @@ record rather than from a typed keyword.
 ### Run an agent in an isolated box (`ay box`)
 
 `ay box <cli>` runs claude or codex with its full-permission flag inside a
-container that sees only the current folder (at `/work`), can reach the
-internet but not your host, LAN, tailnet, other containers or link-local
-addresses, gets its own Docker network per run, and gets a read-only copy of
-your host login with the refresh token removed. Boxed agents are tracked like
-any other: `ay ls`, `ay tail`, `ay send`, `ay status` all work.
+container that can reach the internet but not your host, LAN, tailnet, other
+containers or link-local addresses, gets its own Docker network per run, and
+gets a read-only copy of your host login with the refresh token removed.
+Boxed agents are tracked like any other: `ay ls`, `ay tail`, `ay send`,
+`ay status` all work.
+
+By default the box **never writes your working copy**: it works in a private
+clone of the repo at HEAD (its own `.git`, the host's objects borrowed
+read-only) and, when it exits, its work is fetched into your repo as branch
+`ay/box/<id>`. Uncommitted changes are left out with a loud warning
+(`--include-dirty` carries them in). `--rw` edits the real folder, `--ro`
+mounts it read-only.
 
 ```bash
-ay box setup                      # once: engine, image, CLIs, exceptions, limits
-ay box doctor                     # verify image, credentials and isolation (with a control)
-ay box claude -- "fix the failing test"
+ay box setup                      # once: engine, image, CLIs, mode, exceptions, limits
+ay box doctor                     # verify image, credentials, the mode and isolation (with a control)
+ay box claude -- "fix the failing test"   # result: branch ay/box/<id>, merge or apply it
+ay box --branch feat/parser codex # work on (or continue) a named branch
 ay box --timeout 5m codex         # ay flags go before the CLI name
+ay box ls                         # runs; then: ay box apply <id> / ay box drop <id>
+ay box claude --resume <session>  # resume a boxed session in the same clone
 ```
 
 It uses the `docker` CLI you already have, in its current context (OrbStack,
