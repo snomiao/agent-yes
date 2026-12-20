@@ -92,6 +92,8 @@ export interface ContainerBackend {
   removeNetwork(name: string): Promise<void>;
   /** Start attached, stdio inherited. */
   run(spec: RunSpec): ChildProcess;
+  /** The command line `run` would start, for running it under a PTY of our own. */
+  attachedCommand(spec: RunSpec): { file: string; args: string[]; env: NodeJS.ProcessEnv };
   /** Run to completion and capture output (probes). */
   runCapture(
     spec: RunSpec,

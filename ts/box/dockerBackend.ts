@@ -174,6 +174,10 @@ export class DockerCliBackend implements ContainerBackend {
     return spawn(this.docker, dockerRunArgs(spec, "attached"), { env: this.env, stdio: "inherit" });
   }
 
+  attachedCommand(spec: RunSpec) {
+    return { file: this.docker, args: dockerRunArgs(spec, "attached"), env: this.env };
+  }
+
   runCapture(spec: RunSpec, timeoutMs = 120_000) {
     return this.exec(dockerRunArgs(spec, "capture"), { timeoutMs });
   }

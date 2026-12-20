@@ -25,7 +25,15 @@ export interface BoxCliPrefs {
   refreshCommand?: string[];
 }
 
-export type SameFolderGuard = "warn" | "worktree";
+/**
+ * How the launch folder reaches the box at /work:
+ * - fork: a private clone of the repo at HEAD (or a copy of a non-repo folder);
+ *   results come back as a branch `ay/box/<id>` (or a patch). The default.
+ * - rw: the real folder, read-write (edits land directly in your checkout).
+ * - ro: the real folder, read-only (analysis-only runs).
+ */
+export type BoxMode = "fork" | "rw" | "ro";
+export const BOX_MODES: readonly BoxMode[] = ["fork", "rw", "ro"];
 
 export interface BoxPrefs {
   /** Backend name. Only "docker" (the user's own docker CLI, current context) exists today. */
@@ -42,8 +50,14 @@ export interface BoxPrefs {
   /** Named package-cache volumes shared across runs (opt-in): npm, bun, pip, uv, go. */
   cacheVolumes: string[];
   limits: { cpus?: string; memory?: string; pids?: number };
-  /** What to do when another live agent already works in the same folder. */
-  sameFolder: SameFolderGuard;
+  /** How /work is provided (see BoxMode). `--fork` / `--rw` / `--ro` override per run. */
+  mode: BoxMode;
+  /** fork mode: delete the private clone once its branch is fetched (`--prune-on-exit`). */
+  pruneOnExit: boolean;
+  /** A package-cache volume per repo (npm/bun/pip/uv/go), so fresh clones do not install cold. */
+  repoCache: boolean;
+  /** Largest non-repo folder `fork` mode copies, in MiB. */
+  copyLimitMb: number;
 }
 
 export const DEFAULT_IMAGE = "snomiao/agent-yes:latest";
@@ -65,7 +79,10 @@ export function defaultPrefs(): BoxPrefs {
     mounts: [],
     cacheVolumes: [],
     limits: {},
-    sameFolder: "warn",
+    mode: "fork",
+    pruneOnExit: false,
+    repoCache: true,
+    copyLimitMb: 2048,
   };
 }
 
@@ -159,10 +176,23 @@ export function normalizePrefs(raw: unknown): BoxPrefs {
       out.limits.pids = n;
     }
   }
-  if (r.sameFolder !== undefined) {
-    if (r.sameFolder !== "warn" && r.sameFolder !== "worktree")
-      throw new Error('sameFolder must be "warn" or "worktree"');
-    out.sameFolder = r.sameFolder;
+  // Migration: `sameFolder` (warn | worktree) predates `mode`. Both old values
+  // meant "edit a folder on the host"; the fork default replaces the worktree
+  // guard, so the key is dropped and the default mode applies.
+  if (r.mode !== undefined) {
+    if (!BOX_MODES.includes(r.mode as BoxMode))
+      throw new Error(`mode must be one of ${BOX_MODES.join(", ")}`);
+    out.mode = r.mode as BoxMode;
+  }
+  for (const k of ["pruneOnExit", "repoCache"] as const) {
+    if (r[k] === undefined) continue;
+    if (typeof r[k] !== "boolean") throw new Error(`${k} must be true or false`);
+    out[k] = r[k] as boolean;
+  }
+  if (r.copyLimitMb !== undefined) {
+    const n = Number(r.copyLimitMb);
+    if (!Number.isInteger(n) || n <= 0) throw new Error("copyLimitMb must be a positive integer");
+    out.copyLimitMb = n;
   }
   return out;
 }
@@ -182,17 +212,28 @@ export function parseMount(spec: string): { src: string; dst: string } {
   return { src, dst };
 }
 
-export function loadPrefs(file = boxPrefsPath()): { prefs: BoxPrefs; exists: boolean } {
+/** Keys an older prefs file may carry that `normalizePrefs` drops; reported by doctor/config. */
+export function legacyPrefKeys(raw: unknown): string[] {
+  if (!raw || typeof raw !== "object") return [];
+  return ["sameFolder"].filter((k) => k in (raw as Record<string, unknown>));
+}
+
+export function loadPrefs(file = boxPrefsPath()): {
+  prefs: BoxPrefs;
+  exists: boolean;
+  legacy: string[];
+} {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT")
-      return { prefs: defaultPrefs(), exists: false };
+      return { prefs: defaultPrefs(), exists: false, legacy: [] };
     throw e;
   }
   try {
-    return { prefs: normalizePrefs(parseYaml(text)), exists: true };
+    const raw = parseYaml(text) as unknown;
+    return { prefs: normalizePrefs(raw), exists: true, legacy: legacyPrefKeys(raw) };
   } catch (e) {
     throw new Error(`${file}: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -228,6 +269,7 @@ export function setPrefKey(prefs: BoxPrefs, key: string, value: string): BoxPref
       .map((s) => s.trim())
       .filter(Boolean);
   else if (value === "true" || value === "false") v = value === "true";
+  else if (last === "copyLimitMb" && /^\d+$/.test(value)) v = Number(value);
   cur[last] = v;
   return normalizePrefs(raw);
 }

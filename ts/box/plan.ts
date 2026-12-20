@@ -28,17 +28,43 @@ export function newRunId(): string {
   return randomBytes(5).toString("hex");
 }
 
-/** Per-folder state volume: runs of the same folder share CLI state (sessions, settings). */
-export function stateVolumeName(cwd: string): string {
-  const h = createHash("sha256").update(path.resolve(cwd)).digest("hex").slice(0, 12);
+/** `<name>-<hash>` for a repo key (a git common dir, or a plain folder). */
+function keySuffix(key: string): string {
+  const k = path.resolve(key);
+  const h = createHash("sha256").update(k).digest("hex").slice(0, 12);
+  const name = path.basename(k) === ".git" ? path.basename(path.dirname(k)) : path.basename(k);
   const base =
-    path
-      .basename(cwd)
+    name
       .toLowerCase()
+      .replace(/\.git$/, "")
       .replace(/[^a-z0-9_.-]/g, "-")
       .slice(0, 24) || "root";
-  return `ay-box-state-${base}-${h}`;
+  return `${base}-${h}`;
 }
+
+/**
+ * Per-repo state volume: every run of the same repo (any clone, worktree or
+ * subdir) shares CLI state (sessions, settings), so `--continue` and
+ * `--resume` work across fresh clones. `key` is the repo's git common dir, or
+ * the folder for a non-repo.
+ */
+export function stateVolumeName(key: string): string {
+  return `ay-box-state-${keySuffix(key)}`;
+}
+
+/** Per-repo package cache, so a fresh clone does not install cold. */
+export function repoCacheVolumeName(key: string): string {
+  return `ay-box-pkg-${keySuffix(key)}`;
+}
+
+export const REPO_CACHE_DIR = "/var/cache/ay-box/repo";
+const REPO_CACHE_ENV: Record<string, string> = {
+  npm_config_cache: `${REPO_CACHE_DIR}/npm`,
+  BUN_INSTALL_CACHE_DIR: `${REPO_CACHE_DIR}/bun`,
+  PIP_CACHE_DIR: `${REPO_CACHE_DIR}/pip`,
+  UV_CACHE_DIR: `${REPO_CACHE_DIR}/uv`,
+  GOMODCACHE: `${REPO_CACHE_DIR}/go`,
+};
 
 export interface PlanInput {
   prefs: BoxPrefs;
@@ -54,12 +80,20 @@ export interface PlanInput {
   uid?: number;
   gid?: number;
   term?: string;
+  /** What is mounted at /work (default: `cwd` read-write). A fork adds the borrowed object stores. */
+  workMounts?: MountSpec[];
+  /** Where the agent starts (default /work; a fork launched in a subdir: /work/<rel>). */
+  workdir?: string;
+  /** Repo key for the state volume and package cache (default: `cwd`). */
+  stateKey?: string;
+  /** Extra env (e.g. git safe.directory for a fork). */
+  env?: Record<string, string>;
 }
 
 /** The container spec for a run. */
 export function planRun(i: PlanInput): RunSpec {
   const mounts: MountSpec[] = [
-    { src: i.cwd, dst: "/work", readOnly: false },
+    ...(i.workMounts ?? [{ src: i.cwd, dst: "/work", readOnly: false }]),
     { src: path.join(i.runDir, "creds"), dst: CREDS_ROOT, readOnly: true },
     { src: path.join(i.runDir, "ctl"), dst: CTL_ROOT, readOnly: true },
     ...i.prefs.mounts.map((m) => ({ ...parseMount(m), readOnly: true })),
@@ -68,8 +102,12 @@ export function planRun(i: PlanInput): RunSpec {
     TERM: i.term || "xterm-256color",
     LANG: "C.UTF-8",
     AY_BOX: "1",
+    ...i.env,
     ...i.spec.env,
   };
+  const key = i.stateKey ?? i.cwd;
+  if (i.prefs.repoCache) Object.assign(env, REPO_CACHE_ENV);
+  // Shared caches the user opted into win over the per-repo one.
   for (const c of i.prefs.cacheVolumes) Object.assign(env, CACHE_VOLUMES[c]!.env);
   // Bind mounts on a Linux host keep numeric owners: run as the host user's uid.
   if (i.platform === "linux" && i.uid !== undefined && i.uid !== 0) {
@@ -82,7 +120,8 @@ export function planRun(i: PlanInput): RunSpec {
     network: `ay-box-${i.runId}`,
     mounts,
     volumes: [
-      { name: stateVolumeName(i.cwd), dst: "/var/lib/ay-box/state" },
+      { name: stateVolumeName(key), dst: "/var/lib/ay-box/state" },
+      ...(i.prefs.repoCache ? [{ name: repoCacheVolumeName(key), dst: REPO_CACHE_DIR }] : []),
       ...i.prefs.cacheVolumes.map((c) => ({
         name: `ay-box-cache-${c}`,
         dst: CACHE_VOLUMES[c]!.dir,
@@ -90,7 +129,7 @@ export function planRun(i: PlanInput): RunSpec {
     ],
     env,
     labels: runLabels(i.runId, i.hostPid, i.spec.name),
-    workdir: "/work",
+    workdir: i.workdir ?? "/work",
     entrypoint: `${CTL_ROOT}/entrypoint.sh`,
     cmd: [i.spec.binary, ...boxedArgs(i.spec, i.args)],
     // Only for the entrypoint's root step; setpriv clears them before the agent runs.

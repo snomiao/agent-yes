@@ -4,7 +4,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
   utimesSync,
@@ -26,15 +25,6 @@ import { ensureBoxImage } from "./image.ts";
 import { boxExecEntry, prepareBoxLaunch } from "./launch.ts";
 import { janitorScript, pidAlive, prepareRunDir, runsDir } from "./plan.ts";
 
-const mocked = vi.hoisted(() => ({
-  live: [] as { pid: number; cwd: string }[],
-  prepare: null as null | ((cwd: string, name: string) => Promise<string>),
-}));
-vi.mock("../globalPidIndex.ts", () => ({ readGlobalPids: async () => mocked.live }));
-vi.mock("../managedWorktree.ts", () => ({
-  prepareManagedWorktree: (cwd: string, name: string) => mocked.prepare!(cwd, name),
-}));
-
 const claude = BOX_CLIS.claude!;
 
 let tmp: string;
@@ -47,8 +37,6 @@ afterEach(() => {
   process.env = { ...savedEnv };
   rmSync(tmp, { recursive: true, force: true });
   vi.restoreAllMocks();
-  mocked.live = [];
-  mocked.prepare = null;
 });
 
 const fakeSpec = (paths: string[]): BoxCliSpec => ({
@@ -258,6 +246,10 @@ describe.skipIf(process.platform === "win32")("boxed launch rewrite", () => {
   });
 
   it("puts the shim first on PATH and rewrites argv to a normal launch", async () => {
+    // --rw: this test runs inside a git checkout and must not fork it.
+    mkdirSync(path.join(tmp, "ayhome"), { recursive: true });
+    writeFileSync(path.join(tmp, "ayhome", "box.yaml"), "mode: rw\n");
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     process.env.PATH = "/usr/bin:/bin";
     const argv = [
       "/rt/bun",
@@ -296,49 +288,5 @@ describe.skipIf(process.platform === "win32")("boxed launch rewrite", () => {
     await expect(
       prepareBoxLaunch(["/rt", "/cli.js", "box", "codex"], { cli: "codex", ayFlags: [], args: [] }),
     ).rejects.toThrow(/disabled/);
-  });
-
-  it("sameFolder=worktree moves into a managed worktree only when the folder is busy", async () => {
-    mkdirSync(path.join(tmp, "ayhome"), { recursive: true });
-    writeFileSync(path.join(tmp, "ayhome", "box.yaml"), "sameFolder: worktree\n");
-    const here = process.cwd();
-    const wt = path.join(tmp, "wt");
-    mkdirSync(wt);
-    mocked.live = [{ pid: 1111, cwd: here }];
-    const prepare = vi.fn(async () => wt);
-    mocked.prepare = prepare;
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    try {
-      await prepareBoxLaunch(["/rt", "/cli.js", "box", "claude"], {
-        cli: "claude",
-        ayFlags: [],
-        args: [],
-      });
-      expect(prepare).toHaveBeenCalledWith(
-        path.resolve(here),
-        expect.stringMatching(/^box-\d{8}-[a-z0-9]+$/),
-      );
-      expect(process.cwd()).toBe(realpathSync(wt));
-      expect(String(err.mock.calls[0]?.[0])).toMatch(/running in worktree/);
-    } finally {
-      process.chdir(here);
-    }
-    mocked.live = [];
-    prepare.mockClear();
-    await prepareBoxLaunch(["/rt", "/cli.js", "box", "claude"], {
-      cli: "claude",
-      ayFlags: [],
-      args: [],
-    });
-    expect(prepare).not.toHaveBeenCalled();
-    mocked.live = [{ pid: 1111, cwd: here }];
-    prepare.mockRejectedValueOnce(new Error("dirty"));
-    await prepareBoxLaunch(["/rt", "/cli.js", "box", "claude"], {
-      cli: "claude",
-      ayFlags: [],
-      args: [],
-    });
-    expect(process.cwd()).toBe(here);
-    expect(err.mock.calls.map((c) => String(c[0])).join("")).toMatch(/continuing in place/);
   });
 });
