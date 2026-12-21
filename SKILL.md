@@ -189,7 +189,7 @@ npm install agent-yes -g
 
 # Install your preferred AI CLI
 npm install -g @anthropic-ai/claude-code  # Claude
-npm install -g @vibe-kit/grok-cli         # Grok
+npm install -g @xai-official/grok         # Grok
 # See documentation for other CLI installation
 ```
 
