@@ -662,6 +662,7 @@ fn status_json(r: &PidRecord) -> Value {
         .unwrap_or(Value::Null);
     json!({
         "pid": r.pid,
+        "agent_id": r.agent_id,
         "cli": r.cli,
         "cwd": r.cwd,
         "workdir": r.cwd,
@@ -764,10 +765,12 @@ fn matches_keyword(r: &PidRecord, kw: &str) -> bool {
 }
 
 fn resolve_one(kw: &str) -> Result<PidRecord, String> {
-    let mut recs: Vec<PidRecord> = read_records()
-        .into_iter()
-        .filter(|r| matches_keyword(r, kw))
-        .collect();
+    pick_one(read_records(), kw)
+}
+
+/// The selection half of `resolve_one`, over an explicit record list.
+fn pick_one(all: Vec<PidRecord>, kw: &str) -> Result<PidRecord, String> {
+    let mut recs: Vec<PidRecord> = all.into_iter().filter(|r| matches_keyword(r, kw)).collect();
     recs.sort_by_key(|r| -r.started_at);
     // Exact identity beats everything: when the keyword IS a record's pid, that
     // record wins even if an all-digit agent_id prefix also matched (parity with
@@ -777,6 +780,19 @@ fn resolve_one(kw: &str) -> Result<PidRecord, String> {
         if by_pid.len() == 1 {
             return Ok(by_pid[0].clone());
         }
+    }
+    // ...and so does a unique full agent_id: `abcdef123456` must not lose to a
+    // newer `abcdef1234567890` that merely shares the prefix.
+    let by_id: Vec<&PidRecord> = recs
+        .iter()
+        .filter(|r| {
+            r.agent_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(kw))
+        })
+        .collect();
+    if by_id.len() == 1 {
+        return Ok(by_id[0].clone());
     }
     // prefer a living agent over exited ones
     if let Some(r) = recs
@@ -1347,6 +1363,130 @@ fn write_fifo(path: &str, data: &[u8]) -> std::io::Result<()> {
     }
 }
 
+fn send_target_mismatch(rec: &PidRecord, req: &Value) -> Option<String> {
+    if let Some(v) = req.get("expectedPid").filter(|v| !v.is_null()) {
+        let Some(expected_pid) = v.as_u64().filter(|p| *p > 0) else {
+            return Some(format!(
+                "target changed: expected pid {v}, resolved pid {}",
+                rec.pid
+            ));
+        };
+        if u64::from(rec.pid) != expected_pid {
+            return Some(format!(
+                "target changed: expected pid {expected_pid}, resolved pid {}",
+                rec.pid
+            ));
+        }
+    }
+    if let Some(v) = req.get("expectedCli").filter(|v| !v.is_null()) {
+        let expected_cli = v.as_str().map(str::trim).unwrap_or("");
+        let actual_cli = rec.cli.trim();
+        if expected_cli.is_empty() || !actual_cli.eq_ignore_ascii_case(expected_cli) {
+            return Some(format!(
+                "target changed: expected cli {}, resolved cli {}",
+                if expected_cli.is_empty() {
+                    v.to_string()
+                } else {
+                    expected_cli.to_string()
+                },
+                if actual_cli.is_empty() {
+                    "unknown"
+                } else {
+                    actual_cli
+                }
+            ));
+        }
+    }
+    if let Some(v) = req.get("expectedAgentId").filter(|v| !v.is_null()) {
+        let expected_id = v.as_str().map(str::trim).unwrap_or("");
+        let actual_id = rec.agent_id.as_deref().map(str::trim).unwrap_or("");
+        if expected_id.is_empty()
+            || actual_id.is_empty()
+            || !actual_id.eq_ignore_ascii_case(expected_id)
+        {
+            return Some(format!(
+                "target changed: expected agent_id {}, resolved agent_id {}",
+                if expected_id.is_empty() {
+                    v.to_string()
+                } else {
+                    expected_id.to_string()
+                },
+                if actual_id.is_empty() {
+                    "none"
+                } else {
+                    actual_id
+                }
+            ));
+        }
+    }
+    if let Some(v) = req.get("expectedStartedAt").filter(|v| !v.is_null()) {
+        let Some(expected_started_at) = v.as_i64().filter(|ts| *ts > 0) else {
+            return Some(format!(
+                "target changed: expected started_at {v}, resolved started_at {}",
+                rec.started_at
+            ));
+        };
+        if rec.started_at <= 0 || rec.started_at != expected_started_at {
+            return Some(format!(
+                "target changed: expected started_at {expected_started_at}, resolved started_at {}",
+                if rec.started_at > 0 {
+                    rec.started_at.to_string()
+                } else {
+                    "none".to_string()
+                }
+            ));
+        }
+    }
+    None
+}
+
+/// Is any `expected*` identity-guard field set on this send request?
+fn is_guarded_send(req: &Value) -> bool {
+    [
+        "expectedPid",
+        "expectedCli",
+        "expectedAgentId",
+        "expectedStartedAt",
+    ]
+    .iter()
+    .any(|k| req.get(*k).is_some_and(|v| !v.is_null()))
+}
+
+/// Guarded delivery (any `expected*` field set) must not type into a record that
+/// has exited or whose process is gone: `resolve_one` falls back to a dead record
+/// when nothing live matches, and the identity guard alone would still pass it.
+fn send_target_gone(rec: &PidRecord, req: &Value) -> Option<String> {
+    let guarded = is_guarded_send(req);
+    if guarded && (rec.status == "exited" || !is_process_alive(rec.pid)) {
+        return Some(format!("pid {}: target agent has exited", rec.pid));
+    }
+    None
+}
+
+/// Re-validate a guarded send target right before the delayed trailing write
+/// (the paste-settle gap is long enough for the agent to exit or be replaced).
+/// `fresh` is the re-resolved record; returns a 409 reason, or None to proceed.
+fn recheck_guarded_target(
+    rec: &PidRecord,
+    req: &Value,
+    fresh: Result<PidRecord, String>,
+) -> Option<String> {
+    let guarded = is_guarded_send(req);
+    if !guarded {
+        return None;
+    }
+    let Ok(fresh) = fresh else {
+        return Some(format!("pid {}: target agent is no longer live", rec.pid));
+    };
+    if fresh.pid != rec.pid {
+        return Some(format!(
+            "target changed: resolved pid {}, now resolves to pid {}",
+            rec.pid, fresh.pid
+        ));
+    }
+    send_target_gone(&fresh, req).or_else(|| send_target_mismatch(&fresh, req))
+}
+
 async fn handle_send(body: &str) -> ApiResponse {
     let Ok(req) = serde_json::from_str::<Value>(body) else {
         return text(400, "invalid JSON body");
@@ -1379,6 +1519,12 @@ async fn handle_send(body: &str) -> ApiResponse {
         Ok(r) => r,
         Err(e) => return text(404, e),
     };
+    if let Some(reason) = send_target_mismatch(&rec, &req) {
+        return text(409, reason);
+    }
+    if let Some(reason) = send_target_gone(&rec, &req) {
+        return text(409, reason);
+    }
     let Some(fifo) = rec.fifo_file.clone() else {
         return text(409, format!("pid {}: no fifo_file", rec.pid));
     };
@@ -1449,6 +1595,11 @@ async fn handle_send(body: &str) -> ApiResponse {
         match write(msg.as_bytes()) {
             Ok(()) => {
                 tokio::time::sleep(Duration::from_millis(200)).await;
+                if is_guarded_send(&req) {
+                    if let Some(reason) = recheck_guarded_target(&rec, &req, resolve_one(kw)) {
+                        return text(409, reason);
+                    }
+                }
                 write(trailing.as_bytes())
             }
             Err(e) => Err(e),
@@ -1692,6 +1843,7 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
             &json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "features": ["rtc-stdin-v1"],
+                "sendTargetGuard": true,
             }),
         ),
         ("GET", "/api/schedule-summary") => {
@@ -2277,9 +2429,11 @@ mod tests {
             "pid": 4_000_000_002u32, "cli": "claude", "cwd": "/repo/alpha",
             "prompt": null, "log_file": log.to_str().unwrap(), "status": "exited",
             "exit_code": 0, "exit_reason": "done", "started_at": 1_000,
+            "agent_id": "abcdef123456",
         }))
         .unwrap();
         let v = status_json(&rec);
+        assert_eq!(v["agent_id"], "abcdef123456");
         // exited maps to the local `ay status` vocabulary
         assert_eq!(v["state"], "stopped");
         assert_eq!(v["cwd"], "/repo/alpha");
@@ -2287,6 +2441,7 @@ mod tests {
         assert!(v["log_mtime_ms"].is_null());
         for k in [
             "pid",
+            "agent_id",
             "cli",
             "workdir",
             "workdir_source",
@@ -2345,6 +2500,166 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(ping, b": ping\n\n");
+    }
+
+    fn synth_rec(pid: u32, agent_id: &str, started_at: i64) -> PidRecord {
+        serde_json::from_value(json!({
+            "pid": pid,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "started_at": started_at,
+            "status": "active",
+            "agent_id": agent_id,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pick_one_prefers_exact_agent_id_over_newer_prefix_match() {
+        let recs = vec![
+            synth_rec(0, "abcdef123456", 1_000),
+            synth_rec(0, "abcdef1234567890", 2_000),
+        ];
+        let got = pick_one(recs, "abcdef123456").unwrap();
+        assert_eq!(got.agent_id.as_deref(), Some("abcdef123456"));
+    }
+
+    #[test]
+    fn recheck_guarded_target_catches_exit_or_swap_after_paste_settle() {
+        let me = std::process::id();
+        let rec = synth_rec(me, "a1b2c3d4e5f6", 1_700_000_000_000);
+        let guard = json!({"expectedPid": me});
+        // Unguarded sends are never rechecked.
+        assert_eq!(
+            recheck_guarded_target(&rec, &json!({}), Err("x".into())),
+            None
+        );
+        // Still the same live record.
+        assert_eq!(recheck_guarded_target(&rec, &guard, Ok(rec.clone())), None);
+        // Vanished from the registry.
+        assert!(recheck_guarded_target(&rec, &guard, Err("gone".into()))
+            .unwrap()
+            .contains("no longer live"));
+        // Marked exited meanwhile.
+        let mut exited = rec.clone();
+        exited.status = "exited".into();
+        assert!(recheck_guarded_target(&rec, &guard, Ok(exited))
+            .unwrap()
+            .contains("exited"));
+        // Replaced by another pid.
+        let other = synth_rec(me + 1, "a1b2c3d4e5f6", 1_700_000_000_000);
+        assert!(recheck_guarded_target(&rec, &guard, Ok(other))
+            .unwrap()
+            .contains("now resolves to pid"));
+    }
+
+    #[test]
+    fn unguarded_sends_skip_the_pre_enter_recheck() {
+        assert!(!is_guarded_send(&json!({"keyword": "x", "msg": "hi"})));
+        assert!(!is_guarded_send(&json!({"expectedPid": null})));
+        assert!(is_guarded_send(&json!({"expectedCli": "bash"})));
+        assert!(is_guarded_send(&json!({"expectedStartedAt": 5})));
+    }
+
+    #[test]
+    fn send_target_gone_rejects_exited_or_dead_records_only_when_guarded() {
+        let mut rec: PidRecord = serde_json::from_value(json!({
+            "pid": 2222,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "started_at": 1_700_000_000_000u64,
+            "status": "exited",
+        }))
+        .unwrap();
+        let guard = json!({"expectedPid": 2222});
+        assert!(send_target_gone(&rec, &guard).unwrap().contains("exited"));
+        assert_eq!(send_target_gone(&rec, &json!({})), None);
+        // Status says active but the process is gone (pid 0 is never a live process).
+        rec.status = "active".into();
+        rec.pid = 0;
+        assert!(send_target_gone(&rec, &guard).is_some());
+        assert_eq!(send_target_gone(&rec, &json!({})), None);
+        // A live process with a non-exited status passes.
+        rec.pid = std::process::id();
+        assert_eq!(send_target_gone(&rec, &guard), None);
+    }
+
+    #[test]
+    fn send_target_mismatch_rejects_pid_and_cli_drift() {
+        let rec: PidRecord = serde_json::from_value(json!({
+            "pid": 2222,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "agent_id": "a1b2c3d4e5f6",
+            "started_at": 1_700_000_000_000u64,
+            "status": "active",
+        }))
+        .unwrap();
+        assert_eq!(send_target_mismatch(&rec, &json!({})), None);
+        assert_eq!(
+            send_target_mismatch(
+                &rec,
+                &json!({
+                    "expectedPid": 2222,
+                    "expectedCli": "BASH",
+                    "expectedAgentId": "A1B2C3D4E5F6",
+                    "expectedStartedAt": 1_700_000_000_000u64,
+                })
+            ),
+            None
+        );
+        let pid_err = send_target_mismatch(&rec, &json!({"expectedPid": 1111})).unwrap();
+        assert!(pid_err.contains("expected pid 1111"), "{pid_err}");
+        assert!(pid_err.contains("resolved pid 2222"), "{pid_err}");
+        let cli_err =
+            send_target_mismatch(&rec, &json!({"expectedPid": 2222, "expectedCli": "codex"}))
+                .unwrap();
+        assert!(cli_err.contains("expected cli codex"), "{cli_err}");
+        assert!(cli_err.contains("resolved cli bash"), "{cli_err}");
+        let id_err = send_target_mismatch(
+            &rec,
+            &json!({"expectedPid": 2222, "expectedAgentId": "deadbeef1234"}),
+        )
+        .unwrap();
+        assert!(
+            id_err.contains("expected agent_id deadbeef1234"),
+            "{id_err}"
+        );
+        let ts_err = send_target_mismatch(
+            &rec,
+            &json!({"expectedPid": 2222, "expectedStartedAt": 1_700_000_000_999u64}),
+        )
+        .unwrap();
+        assert!(
+            ts_err.contains("expected started_at 1700000000999"),
+            "{ts_err}"
+        );
+        let missing_id_rec: PidRecord = serde_json::from_value(json!({
+            "pid": 2222,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "started_at": 1_700_000_000_000u64,
+            "status": "active",
+        }))
+        .unwrap();
+        let missing_id_err =
+            send_target_mismatch(&missing_id_rec, &json!({"expectedAgentId": "a1b2c3d4e5f6"}))
+                .unwrap();
+        assert!(
+            missing_id_err.contains("resolved agent_id none"),
+            "{missing_id_err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn api_version_advertises_send_target_guard() {
+        let res = handle("GET", "/api/version", "").await;
+        assert_eq!(res.status, 200);
+        let Body::Full(bytes) = res.body else {
+            panic!("/api/version: streamed body")
+        };
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["sendTargetGuard"], json!(true));
     }
 
     #[tokio::test]
