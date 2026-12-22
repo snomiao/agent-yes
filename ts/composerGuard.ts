@@ -280,6 +280,18 @@ const MAX_ROWS_BELOW_AGY_BOX = 10;
 export const BOXED_COMPOSER_CLIS = new Set(["claude", "agy"]);
 
 /**
+ * CLIs with no input box the composer reader understands (no `❯`/`›` prompt
+ * row): for these `unknown` is the normal reading, so a drain may release on the
+ * CLI's `ready` marker alone. Every other CLI must read a positive `empty`.
+ */
+const COMPOSERLESS_CLIS = new Set(["opencode"]);
+
+/** Does the composer reader support this CLI's input box (see COMPOSERLESS_CLIS)? */
+export function hasSupportedComposer(cli: string): boolean {
+  return !COMPOSERLESS_CLIS.has(cli);
+}
+
+/**
  * Is this row composer chrome (a rule or a Claude/Codex footer) — the end of the
  * input? Pass the row's `cells` when known: the loose footer match then also
  * requires every visible cell to be coloured, so a typed line is never cut off.

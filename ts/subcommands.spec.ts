@@ -5909,6 +5909,28 @@ describe("ay send: a target blocked at a prompt", () => {
     );
   });
 
+  it("never presses Enter on a live numbered menu that reads as a draft", async () => {
+    const { submitStableDraft, readComposerState, composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-menu-draft-"));
+    const n = 4321;
+    const fifo_file = path.join(dir, `${n}.fifo`);
+    await writeFile(fifo_file, "");
+    const base = await menuRecord("codex", [
+      "Do you want to proceed?",
+      "\u276f 1. Yes",
+      "  2. No",
+      "",
+      "  ? for shortcuts",
+    ]);
+    const record = { ...(base as object), pid: n, fifo_file } as never;
+    expect(await composerIsMenuCursor(record)).toBe(true);
+    expect((await readComposerState(record)).kind).toBe("draft");
+    const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {});
+    expect(sent).toBe(false);
+    expect(await readFile(fifo_file, "utf-8")).toBe("");
+    await rm(dir, { recursive: true, force: true });
+  });
+
   it("drains an OpenCode message once its confirm dialog gives way to the ready screen", async () => {
     const { promptStillShown } = await loadModule();
     const dir = await mkdtemp(path.join(tmpdir(), "ay-opencode-"));
@@ -6583,6 +6605,27 @@ describe("prompt-parked drain safety", () => {
     }
   });
 
+  it("does not drain a partially redrawn Claude screen, but drains OpenCode's ready screen", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const { hasSupportedComposer } = await import("./composerGuard.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
+    try {
+      const partial = path.join(dir, "partial.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(partial, "\x1b[2J\x1b[H" + "\u2500".repeat(40) + "\r\n");
+      await writeFile(
+        ready,
+        "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents  ctrl+p commands\r\n",
+      );
+      expect(hasSupportedComposer("claude")).toBe(true);
+      expect(hasSupportedComposer("opencode")).toBe(false);
+      expect(await promptStillShown(partial, "claude")).toBe(true);
+      expect(await promptStillShown(ready, "opencode")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps waiting on a cleared screen, and releases only on a visible prompt-free screen", async () => {
     const { promptStillShown } = await import("./subcommands.ts");
     const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
@@ -6597,8 +6640,16 @@ describe("prompt-parked drain safety", () => {
       expect(await promptStillShown(prompt, "claude")).toBe(true);
       // Blank screen during a fullscreen redraw: no positive evidence, keep waiting.
       expect(await promptStillShown(cleared, "claude")).toBe(true);
-      // Prompt dismissed and the screen has content: release.
-      expect(await promptStillShown(clean, "claude")).toBe(false);
+      // Prompt dismissed and the screen has content: a CLI without a composer
+      // reader releases on its ready marker...
+      const ocReady = path.join(dir, "oc-ready.log");
+      await writeFile(
+        ocReady,
+        "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents  ctrl+p commands\r\n",
+      );
+      expect(await promptStillShown(ocReady, "opencode")).toBe(false);
+      // ...but one with a supported composer needs a positive empty composer.
+      expect(await promptStillShown(clean, "claude")).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -155,6 +155,7 @@ import {
   bodyHash,
   classifyComposer,
   BOXED_COMPOSER_CLIS,
+  hasSupportedComposer,
   composerBoxed,
   composerPromptRow,
   hasAgyFocusedSubagentRow,
@@ -5766,6 +5767,8 @@ export async function submitStableDraft(
   // Enter on an open agy picker picks its highlighted item (a model, a setting)
   // instead of submitting anything: leave the picker to whoever opened it.
   if (state.picker) return false;
+  // The highlighted row of a live menu can read as a draft: Enter would answer it.
+  if (state.kind === "draft" && (await composerIsMenuCursor(record))) return false;
   // A draft too tall for the box to read as on screen is "hidden": give it twice
   // the wait (~30 s by default), and never press Enter on a menu or dialog.
   if (state.kind === "hidden") {
@@ -5782,10 +5785,15 @@ export async function submitStableDraft(
     if ((await composerFingerprint(record)) !== base) return false;
   }
   if (!record.fifo_file) return false;
+  let pressed = false;
   await withIpcLock(record.pid, async () => {
+    // A menu may have opened during the waits: re-check right before Enter.
+    if (await composerIsMenuCursor(record)) return;
     if (record.cli === "agy") await ensureAgyComposerFocus(record, record.fifo_file!);
     await writeToIpc(record.fifo_file!, "\r");
+    pressed = true;
   });
+  if (!pressed) return false;
   for (let i = 0; i < 5; i++) {
     await sleep(500);
     if ((await readComposerState(record)).kind === "empty") return true;
@@ -5857,6 +5865,10 @@ export async function promptStillShown(logPath: string | undefined, cli: string)
   // "No prompt matched" is not "ready for input": a partial redraw or an
   // unrecognized dialog matches nothing either. Release only on a positive ready
   // marker; a CLI that configures none (`ready: []`) keeps the message queued.
+  // A CLI with a supported composer never releases an `unknown` reading on
+  // `ready` alone (a half-redrawn Claude screen can match its separator rule):
+  // it needs a positive `empty`.
+  if (hasSupportedComposer(cli)) return true;
   return !matches(cfg.ready);
 }
 
