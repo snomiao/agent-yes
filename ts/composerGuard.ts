@@ -180,7 +180,7 @@ export function composerPromptRow(texts: string[], cli?: string): number {
  * if that reaches further up. An unboxed one (Codex) has no rule to bound it:
  * walk up from the prompt row through the contiguous non-blank, non-rule draft
  * block (a tall draft, `›`-prefixed continuation lines included) and over blank
- * rows into earlier `›`-led draft paragraphs, so streaming output or a finished
+ * rows (and unprefixed middle paragraphs) up to the draft's `›`-led first paragraph, so streaming output or a finished
  * turn above a blank separator never perturbs the fingerprint. With no prompt
  * row on screen, every row counts.
  */
@@ -196,22 +196,21 @@ export function composerFingerprintRows(texts: string[], cli?: string): string[]
     return t;
   };
   let top = paragraphTop(promptIdx);
-  // A multi-paragraph draft has blank lines inside it. Keep climbing over the
-  // blank rows to the previous paragraph while it opens with a prompt glyph and
-  // holds no turn output (`•` bullets) or rules: a completed turn's output, a
-  // status line or streaming text between it and the draft stops the climb.
+  // A multi-paragraph draft has blank lines inside it, and its middle paragraphs
+  // need not start with a prompt glyph. Climb over blank rows through ordinary
+  // paragraphs, but only commit to them once a prompt-led paragraph (the draft's
+  // first line) is reached: unprefixed text with no prompt above it is output,
+  // not draft. Turn output (`•` bullets), rules and chrome end the climb.
+  let probe = top;
   for (;;) {
-    let b = top;
+    let b = probe;
     while (b > 0 && blank(b - 1)) b--;
-    if (b === top || b === 0) break;
+    if (b === probe || b === 0) break;
     const t = paragraphTop(b - 1);
     const para = texts.slice(t, b);
-    if (
-      !isPromptRow(texts[t]!, cli) ||
-      para.some((r) => /^\s*[•◦]/u.test(r) || SEPARATOR_RE.test(r))
-    )
-      break;
-    top = t;
+    if (para.some((r) => /^\s*[•◦]/u.test(r) || SEPARATOR_RE.test(r) || FOOTER_RE.test(r))) break;
+    probe = t;
+    if (isPromptRow(texts[t]!, cli)) top = t;
   }
   return texts.slice(Math.min(top, bottom8));
 }

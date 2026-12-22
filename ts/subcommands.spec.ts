@@ -5188,6 +5188,78 @@ describe("subcommands.cmdSend unreachable exit status", () => {
     }
   });
 
+  it.skipIf(!itUnix)(
+    "parks a send, end to end, when the sparse viewport shows a live permission dialog",
+    async () => {
+      const fs = await import("fs");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { listPending } = await import("./composerGuard.ts");
+      const fifo = await liveFifo(process.pid);
+      if (!fifo) return;
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-dialog-send-"));
+      const savedForce = process.env.AGENT_YES_FORCE_SEND;
+      const savedAyPid = process.env.AGENT_YES_PID;
+      delete process.env.AGENT_YES_FORCE_SEND;
+      delete process.env.AGENT_YES_PID;
+      const cap = captureStderr();
+      try {
+        const rule = `\x1b[90m${"─".repeat(200)}\x1b[0m`;
+        const log_file = path.join(dir, "dialog.raw.log");
+        await writeFile(
+          log_file,
+          "\x1b[2J\x1b[H" +
+            [
+              "  Running tool… (esc to interrupt)",
+              rule,
+              "❯ ",
+              rule,
+              "  > Yes, I trust this folder",
+              "    No, exit",
+            ].join("\r\n"),
+        );
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "claude",
+          prompt: "dialog-test",
+          cwd: process.cwd(),
+          log_file,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+        });
+        const mod = await loadModule();
+        await mod.runSubcommand([
+          "bun",
+          "cli.js",
+          "send",
+          String(process.pid),
+          "hello-dialog",
+          "--no-wait",
+        ]);
+        // Nothing may reach the dialog's stdin; the message waits in the queue.
+        const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+        const buf = Buffer.alloc(4096);
+        let got = 0;
+        try {
+          got = fs.readSync(fd, buf, 0, buf.length, null);
+        } catch (err: any) {
+          if (err?.code !== "EAGAIN") throw err;
+        } finally {
+          fs.closeSync(fd);
+        }
+        expect(got).toBe(0);
+        expect((await listPending(process.pid)).length).toBe(1);
+      } finally {
+        cap.restore();
+        if (savedForce !== undefined) process.env.AGENT_YES_FORCE_SEND = savedForce;
+        if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
+        await rm(dir, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
   it.skipIf(!itUnix)("exits the same way when the reader dies MID-SEND, end to end", async () => {
     // The window the preflight probe cannot cover, driven through cmdSend rather
     // than asserted on a predicate: reachable when the send starts, gone before
@@ -5860,6 +5932,36 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       });
       expect(sent).toBe(false);
       expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("leaves a three-paragraph tall Codex draft alone when its first or middle paragraph changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      for (const edited of ["first", "middle"]) {
+        const id = 2000 + logs++;
+        const log_file = path.join(testHome, `${id}.raw.log`);
+        const fifo_file = path.join(testHome, `${id}.fifo`);
+        const codexDraft = (v: string) =>
+          "\x1b[2J" +
+          [
+            at(20, "• finished turn output"),
+            at(22, `› first ${edited === "first" ? v : "v1"}`),
+            at(24, `plain middle ${edited === "middle" ? v : "v1"}`),
+            at(26, "› quoted paragraph"),
+            ...Array.from({ length: 8 }, (_, i) => at(27 + i, `  quoted ${i + 1}`)),
+            at(49, "  gpt-x default · ~/repo"),
+            at(50, "  ? for shortcuts"),
+          ].join("");
+        await writeFile(log_file, codexDraft("v1"));
+        await writeFile(fifo_file, "");
+        const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+        expect((await readComposerState(record)).kind).toBe("draft");
+        let n = 0;
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+          if (++n === 2) appendFileSync(log_file, codexDraft("v2"));
+        });
+        expect(sent).toBe(false);
+        expect(await readFile(fifo_file, "utf-8")).toBe("");
+      }
     });
 
     // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.

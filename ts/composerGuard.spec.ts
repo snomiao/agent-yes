@@ -518,4 +518,25 @@ describe("composerFingerprintRows", () => {
     const texts = ["› old prompt", "", "• reply", "", "› draft", ...pad];
     expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
   });
+  it("covers unprefixed middle paragraphs up to the draft's first line", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› first",
+      "",
+      "plain middle paragraph",
+      "",
+      "› quoted",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› first");
+    expect(rows).toContain("plain middle paragraph");
+    expect(rows).not.toContain("• finished turn output");
+  });
+  it("leaves unprefixed output with no draft prompt above it out", () => {
+    const texts = ["stream A", "", "more stream", "", "› draft", ...pad];
+    expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
+  });
 });

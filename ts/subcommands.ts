@@ -5566,6 +5566,9 @@ function dropComposerTerm(logPath: string) {
   composerTerms.delete(logPath);
 }
 
+/** Row sets from a sparse viewport that positively shows a live dialog. */
+const liveDialogRows = new WeakSet<object>();
+
 /**
  * The bottom 40 rows of a log as the composer check sees them: rendered from
  * the 32 KB tail and, for Claude and agy, from further back until its composer box is
@@ -5659,7 +5662,10 @@ async function renderComposerRows(
         const dialog = cfg?.needsInput?.length
           ? classifyNeedsInput(below, { needsInput: cfg.needsInput, working: [] })
           : null;
-        if (!dialog) rows = viewport;
+        // A live dialog stays visible (never the blank tail): readComposerState
+        // reads it as hidden, so a send parks instead of typing into the dialog.
+        rows = viewport;
+        if (dialog) liveDialogRows.add(rows);
       }
     }
     return rows ?? [];
@@ -5685,6 +5691,8 @@ export async function readComposerState(
   try {
     const rows = await renderComposerRows({ ...record, log_file: logPath }, windows);
     if (!rows) return { kind: "unknown", reason: "log unreadable or empty" };
+    if (liveDialogRows.has(rows))
+      return { kind: "hidden", reason: "a permission or selection dialog is open on screen" };
     const state = classifyComposer(rows, record.cli);
     const own =
       state.kind === "draft"
