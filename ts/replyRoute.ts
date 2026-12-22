@@ -91,9 +91,9 @@ export function resolveReplyRoute(
       );
       continue;
     }
-    if (rec.from_via === "env-uncorroborated") {
+    if (rec.from_via === "env-uncorroborated" || rec.from_via === "env-unverified") {
       unroutableErrors.push(
-        `message ${nonce} has an uncorroborated sender attribution — inspect it and reply explicitly with \`ay send <target>\``,
+        `message ${nonce} has an ${rec.from_via === "env-unverified" ? "unverified" : "uncorroborated"} sender attribution — inspect it and reply explicitly with \`ay send <target>\``,
       );
       continue;
     }

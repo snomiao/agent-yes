@@ -5800,6 +5800,17 @@ describe("subcommands.cmdReply", () => {
     expect(replyCorroborationError("env-unverified")).toMatch(/not corroborated/);
   });
 
+  it("ambiguousReplyIdentity flags two live sessions sharing the caller's agent_id", async () => {
+    const { ambiguousReplyIdentity } = await loadModule();
+    const me = { pid: 1111, agent_id: "dd0000000002" };
+    expect(ambiguousReplyIdentity([me], me)).toBeNull();
+    expect(ambiguousReplyIdentity([me, { pid: 2222, agent_id: "ee0000000003" }], me)).toBeNull();
+    expect(ambiguousReplyIdentity([me, { pid: 2222, agent_id: me.agent_id }], me)).toMatch(
+      /2 live agents share agent_id/,
+    );
+    expect(ambiguousReplyIdentity([], { pid: 1, agent_id: null })).toBeNull();
+  });
+
   it("refuses to reply when two live agents share the sender's agent_id", async () => {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
@@ -5839,6 +5850,60 @@ describe("subcommands.cmdReply", () => {
       expect(await runSubcommand(["bun", "cli.js", "reply", "d00d0001", "--no-wait", "ok"])).toBe(
         1,
       );
+      expect(stderr.join("")).toMatch(/duplicate identity/);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("a --cwd scope cannot hide a duplicate live sender identity", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const { recordInbox } = await import("./messageLog.ts");
+    const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
+    try {
+      const base = {
+        cli: "claude",
+        prompt: null,
+        cwd,
+        log_file: null,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now() - 60_000,
+        agent_id: "dd0000000001",
+      };
+      await appendGlobalPid({ ...base, pid: 999981 });
+      await appendGlobalPid({ ...base, pid: 999982, cwd: "/repo/elsewhere" });
+      await appendGlobalPid({
+        ...base,
+        cli: "codex",
+        pid: process.pid,
+        wrapper_pid: process.ppid,
+        parent_pid: null,
+        agent_id: "aaaa0000dddd",
+      });
+      process.env[envKey] = String(process.ppid);
+      await recordInbox({
+        at: Date.now(),
+        nonce: "d00d0002",
+        from: { pid: 999981, cli: "claude", cwd, agent_id: "dd0000000001" },
+        to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
+        body: "dup",
+        wrapped: true,
+      });
+      expect(
+        await runSubcommand([
+          "bun",
+          "cli.js",
+          "reply",
+          "d00d0002",
+          "--no-wait",
+          "--cwd",
+          cwd,
+          "ok",
+        ]),
+      ).toBe(1);
       expect(stderr.join("")).toMatch(/duplicate identity/);
     } finally {
       await rm(cwd, { recursive: true, force: true });

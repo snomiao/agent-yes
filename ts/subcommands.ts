@@ -6023,6 +6023,17 @@ function selfCorroborationError(platform: NodeJS.Platform = process.platform): s
   return "ay send: @myself requires a corroborated agent-yes session";
 }
 
+/** Two live sessions sharing one agent_id (e.g. an injected AGENT_YES_AGENT_ID) could answer each other's nonces. */
+export function ambiguousReplyIdentity(
+  live: Pick<GlobalPidRecord, "pid" | "agent_id">[],
+  agent: Pick<GlobalPidRecord, "pid" | "agent_id">,
+): string | null {
+  if (!agent.agent_id) return null;
+  const sharing = live.filter((r) => r.agent_id === agent.agent_id);
+  if (sharing.length <= 1) return null;
+  return `${sharing.length} live agents share agent_id ${agent.agent_id}; your recipient identity is ambiguous — use \`ay send <target> …\` explicitly`;
+}
+
 /** `ay reply` reads the caller's inbox, so it needs the same corroborated identity as `@myself`. */
 export function replyCorroborationError(via: SenderVia | undefined): string | null {
   if (via === undefined || via === "env" || via === "ancestry") return null;
@@ -7122,7 +7133,14 @@ async function cmdSend(
   const record = internal.exactLocalTarget
     ? await (async () => {
         const target = internal.exactLocalTarget!;
-        const candidates = await listRecords(undefined, opts);
+        // Uniqueness is judged against ALL live registrations, unscoped: neither
+        // --cwd (which could hide a duplicate live identity) nor --all (which could
+        // let an exited row collide with a restarted live session) may change it.
+        const candidates = await listRecords(undefined, {
+          ...opts,
+          all: false,
+          cwdScope: null,
+        });
         const matches = candidates.filter((r) =>
           target.kind === "agent_id"
             ? r.agent_id === target.value
@@ -7149,7 +7167,15 @@ async function cmdSend(
           throw new Error(
             `ay send: ${matches.length} live agents match ${target.kind} "${target.value}" (duplicate identity); use \`ay send <pid> …\` explicitly`,
           );
-        return matches[0]!;
+        const unique = matches[0]!;
+        if (opts.cwdScope) {
+          const inScope = await listRecords(undefined, { ...opts, all: false });
+          if (!inScope.some((r) => r.pid === unique.pid))
+            throw new Error(
+              `ay send: the unique live match (pid ${unique.pid}) is outside --cwd ${opts.cwdScope}`,
+            );
+        }
+        return unique;
       })()
     : // Recheck the pinned sender against live records for every batch, even with --all.
       await resolveOne(keyword, self ? { ...opts, all: false } : opts);
@@ -7759,6 +7785,20 @@ async function cmdReply(rest: string[]): Promise<number> {
       "ay reply: run it from inside an agent (your inbox is found through your agent identity); " +
         "from a plain shell use `ay send <target> …`\n",
     );
+    return 1;
+  }
+  const sharedId = ambiguousReplyIdentity(
+    await listRecords(undefined, {
+      all: false,
+      active: false,
+      json: false,
+      latest: false,
+      cwdScope: null,
+    }),
+    agent,
+  );
+  if (sharedId) {
+    process.stderr.write(`ay reply: ${sharedId}\n`);
     return 1;
   }
   const route = resolveReplyRoute(await readMailbox(agent.cwd, "inbox"), agent, nonce);
