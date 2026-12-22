@@ -62,10 +62,34 @@ test.skipIf(process.platform === "win32")(
         { name: "reminder", cron: "5 10 * * *", tz: "UTC", enabled: false },
       ]);
       expect(await ok.exited).toBe(0);
+      // Cold-start daemon holding inherited stdout past client exit must not
+      // trigger the 3 s timeout in scheduleSummary().
+      await writeFile(
+        command,
+        "#!/bin/sh\n[ \"$*\" = 'list --json' ] || exit 1\nprintf '%s\\n' '" +
+          JSON.stringify(rows) +
+          "'\nsleep 30 &\n",
+        { mode: 0o755 },
+      );
+      const t0 = Date.now();
+      const held = run();
+      expect(await new Response(held.stdout).json()).toEqual([
+        {
+          name: "agent-yes-cron-test",
+          cron: "0 8 * * *",
+          tz: "UTC",
+          enabled: true,
+        },
+        { name: "reminder", cron: "5 10 * * *", tz: "UTC", enabled: false },
+      ]);
+      expect(await held.exited).toBe(0);
+      expect(Date.now() - t0).toBeLessThan(2_500);
       await writeFile(command, "#!/bin/sh\necho 'private example' >&2\nexit 1\n");
       const failed = run();
       expect(await new Response(failed.stdout).text()).toBe("");
-      expect((await new Response(failed.stderr).text()).trim()).toBe("ay schedule: timetable unavailable");
+      expect((await new Response(failed.stderr).text()).trim()).toBe(
+        "ay schedule: timetable unavailable",
+      );
       expect(await failed.exited).toBe(1);
     } finally {
       await rm(dir, { recursive: true, force: true });
