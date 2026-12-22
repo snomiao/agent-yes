@@ -3427,13 +3427,8 @@ async function deriveLastActiveAt(r: GlobalPidRecord): Promise<number> {
     r.mode === "stream"
       ? mtime(eventFile(r)).then((t) => t ?? mtime(r.log_file))
       : mtime(r.log_file),
-    // The user's last keystroke at the agent's terminal counts as activity too,
-    // and so does a write to the agent's FIFO (`ay send`, console composer):
-    // conservative for --idle-over — an agent that was just fed input is never
-    // listed as a stop candidate.
-    Promise.all([lastStdinAt(r.pid), mtime(r.fifo_file)]).then(([a, b]) =>
-      a === null && b === null ? null : Math.max(a ?? 0, b ?? 0),
-    ),
+    // The user's last keystroke at the agent's terminal counts as activity too.
+    lastStdinAt(r.pid),
   ]);
   return pickLastActive(r.started_at, outputAt, stdinAt);
 }
