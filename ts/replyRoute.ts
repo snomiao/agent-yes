@@ -52,6 +52,14 @@ export type ReplyRoute =
   | { ok: true; target: string; remote: false; local: ExactLocalTarget }
   | { ok: false; error: string };
 
+/** Same party identity: agent_id when both carry one, else the pid. */
+function sameParty(a: MessageRecord["from"], b: MessageRecord["from"]): boolean {
+  if (!a || !b) return !a && !b;
+  if (a.agent_id && b.agent_id) return a.agent_id === b.agent_id;
+  if (a.agent_id || b.agent_id) return false;
+  return typeof a.pid === "number" && a.pid === b.pid;
+}
+
 /** Does this inbox record represent a remote/wire delivery? */
 function isWireRecord(rec: MessageRecord): boolean {
   return Boolean(rec.remote || rec.origin === "wire");
@@ -73,15 +81,24 @@ export function resolveReplyRoute(
   // A parked send logs a `queued` placeholder at queue time and a completed record at
   // drain time under the SAME nonce. Judge the message by its completed delivery: the
   // placeholder's earlier timestamp would let a duplicate session that started in
-  // between pass the started_at checks below.
-  const completed = new Set(
-    inbox
-      .filter((rec) => rec.submission !== "queued" && typeof rec.nonce === "string" && rec.nonce)
-      .map((rec) => rec.nonce!.toLowerCase()),
-  );
-  const candidates = inbox.filter(
-    (rec) => !(rec.submission === "queued" && rec.nonce && completed.has(rec.nonce.toLowerCase())),
-  );
+  // between pass the recipient started_at checks below. The placeholder is only
+  // superseded by a completed record of the SAME delivery (nonce + sender + recipient),
+  // so a colliding 8-char nonce from another sender/recipient never suppresses it. The
+  // placeholder's earlier time is kept as the SENDER-side `sentAt`, so a sender PID
+  // recycled between enqueue and drain is still caught.
+  const senderSentAt = new Map<MessageRecord, number>();
+  const candidates = inbox.filter((rec) => {
+    if (rec.submission !== "queued" || typeof rec.nonce !== "string" || !rec.nonce) return true;
+    let superseded = false;
+    for (const done of inbox) {
+      if (done.submission === "queued" || typeof done.nonce !== "string") continue;
+      if (done.nonce.toLowerCase() !== rec.nonce.toLowerCase()) continue;
+      if (!sameParty(done.from, rec.from) || !sameParty(done.to, rec.to)) continue;
+      superseded = true;
+      senderSentAt.set(done, Math.min(senderSentAt.get(done) ?? done.at, rec.at, done.at));
+    }
+    return !superseded;
+  });
   const hits = candidates.filter((rec) => {
     if (!partyMatches(rec.to, me.agent_id, me.pid)) return false;
     // PID-only recipient match (no agent_id on either side): a record older than
@@ -143,7 +160,7 @@ export function resolveReplyRoute(
             kind: "agent_id",
             value: from.agent_id,
             ...(senderPid !== undefined && { senderPid }),
-            sentAt: Math.min(prevSentAt, rec.at),
+            sentAt: Math.min(prevSentAt, senderSentAt.get(rec) ?? rec.at),
           },
         });
       }
@@ -154,7 +171,11 @@ export function resolveReplyRoute(
       targets.set(key, {
         target: String(from.pid),
         remote: false,
-        local: { kind: "pid", value: from.pid, sentAt: Math.min(prevSentAt, rec.at) },
+        local: {
+          kind: "pid",
+          value: from.pid,
+          sentAt: Math.min(prevSentAt, senderSentAt.get(rec) ?? rec.at),
+        },
       });
     } else {
       unroutableErrors.push("it has no agent sender (a human shell or the console wrote it)");

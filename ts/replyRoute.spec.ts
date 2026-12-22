@@ -263,4 +263,34 @@ describe("resolveReplyRoute", () => {
       true,
     );
   });
+
+  it("keeps the queued send time for the sender when a queued PID-only sender is superseded", () => {
+    const legacyPeer = { pid: 1111, cli: "claude", cwd: "/repo/alpha" };
+    const queued = rec({ at: 100, from: legacyPeer, submission: "queued" });
+    const delivered = rec({ at: 9000, from: legacyPeer, submission: "submitted" });
+    const r = resolveReplyRoute([queued, delivered], ME, "3f9a1c2e");
+    // sentAt stays the enqueue time, so a sender PID recycled before drain
+    // (started_at 5000 > 100) is still detected as PID reuse.
+    expect(r).toMatchObject({ ok: true, local: { kind: "pid", value: 1111, sentAt: 100 } });
+    const r2 = resolveReplyRoute([delivered, queued], ME, "3f9a1c2e");
+    expect(r2).toMatchObject({ ok: true, local: { kind: "pid", value: 1111, sentAt: 100 } });
+  });
+
+  it("does not let a colliding nonce from another sender/recipient suppress a queued message", () => {
+    const other = { pid: 4444, cli: "claude", cwd: "/repo/gamma", agent_id: "ot000000cccc" };
+    const otherTo = { pid: 5555, cli: "codex", cwd: "/repo/delta", agent_id: "ot000000dddd" };
+    const queued = rec({ at: 100, submission: "queued" });
+    // Same 8-char nonce, but a different sender, or a different recipient.
+    const fromOther = rec({ at: 9000, from: other, submission: "submitted" });
+    const toOther = rec({ at: 9000, to: otherTo, submission: "submitted" });
+    const sibling = { ...ME, pid: 3333, started_at: 5000 };
+    expect(resolveReplyRoute([queued, toOther], ME, "3f9a1c2e")).toMatchObject({
+      ok: true,
+      target: "pe000000bbbb",
+    });
+    // A different sender with the same nonce is a real collision, not silently dropped.
+    expect(resolveReplyRoute([queued, fromOther], ME, "3f9a1c2e").ok).toBe(false);
+    // The placeholder is not superseded, so its early time still lets the sibling pass.
+    expect(resolveReplyRoute([queued, toOther], sibling, "3f9a1c2e").ok).toBe(true);
+  });
 });
