@@ -1,5 +1,88 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
+import { appendGlobalPid } from "./globalPidIndex.ts";
 import { assertSelfDelivery, resolveSendInput, runSubcommand } from "./subcommands.ts";
+
+const itUnix = process.platform !== "win32";
+
+async function withSelfSession<T>(
+  fn: (ctx: { fifo: string; rdwrFd: number | null; home: string }) => Promise<T>,
+  withFifo = false,
+): Promise<T> {
+  const home = await mkdtemp(path.join(tmpdir(), "ay-send-self-"));
+  const savedHome = process.env.AGENT_YES_HOME;
+  const savedPid = process.env.AGENT_YES_PID;
+  const savedAgentId = process.env.AGENT_YES_AGENT_ID;
+  let rdwrFd: number | null = null;
+  try {
+    process.env.AGENT_YES_HOME = home;
+    process.env.AGENT_YES_PID = String(process.ppid);
+    process.env.AGENT_YES_AGENT_ID = "aaaa1111bbbb";
+    const fifo = path.join(home, "self.fifo");
+    if (withFifo && itUnix) {
+      if (spawnSync("mkfifo", [fifo]).status !== 0) throw new Error("mkfifo failed");
+      rdwrFd = fs.openSync(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+    }
+    await appendGlobalPid({
+      pid: process.pid,
+      cli: "claude",
+      prompt: null,
+      cwd: home,
+      log_file: null,
+      fifo_file: withFifo && itUnix ? fifo : null,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+      wrapper_pid: process.ppid,
+      agent_id: "aaaa1111bbbb",
+    });
+    return await fn({ fifo, rdwrFd, home });
+  } finally {
+    if (rdwrFd !== null) fs.closeSync(rdwrFd);
+    if (savedHome === undefined) delete process.env.AGENT_YES_HOME;
+    else process.env.AGENT_YES_HOME = savedHome;
+    if (savedPid === undefined) delete process.env.AGENT_YES_PID;
+    else process.env.AGENT_YES_PID = savedPid;
+    if (savedAgentId === undefined) delete process.env.AGENT_YES_AGENT_ID;
+    else process.env.AGENT_YES_AGENT_ID = savedAgentId;
+    await rm(home, { recursive: true, force: true }).catch(() => null);
+  }
+}
+
+function readAvailable(fd: number): string {
+  const chunks: Buffer[] = [];
+  const buf = Buffer.alloc(8192);
+  for (;;) {
+    try {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    } catch (err: any) {
+      if (err?.code === "EAGAIN") break;
+      throw err;
+    }
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function withMockStdin<T>(input: string, fn: () => Promise<T>): Promise<T> {
+  const desc = Object.getOwnPropertyDescriptor(process, "stdin");
+  Object.defineProperty(process, "stdin", {
+    configurable: true,
+    value: Readable.from([input]),
+  });
+  try {
+    return await fn();
+  } finally {
+    if (desc) Object.defineProperty(process, "stdin", desc);
+  }
+}
 
 describe("send stdin command interface", () => {
   it("only explicitly addresses the same registered wrapper across batches", () => {
@@ -52,4 +135,72 @@ describe("send stdin command interface", () => {
       err.mockRestore();
     }
   });
+  it.each([[["@myself", "-", "--raw"]], [["@myself", "-", "--lines", "--raw"]]])(
+    "enforces the untrusted XML envelope for positional self stdin: %j",
+    async (args) => {
+      await withSelfSession(async () => {
+        const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+        try {
+          expect(await runSubcommand(["bun", "cli.js", "send", ...args])).toBe(1);
+          expect(err.mock.calls.map(([text]) => String(text)).join("")).toContain(
+            "cannot be combined with --raw",
+          );
+        } finally {
+          err.mockRestore();
+        }
+      });
+    },
+  );
+  it.skipIf(!itUnix)(
+    "wraps positional @myself stdin (and --lines) as untrusted data instead of executing exit or slash commands",
+    async () => {
+      await withSelfSession(async ({ rdwrFd }) => {
+        const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+        const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+        try {
+          for (const [args, input, expectedBody] of [
+            [["@myself", "-", "--no-wait"], "exit\n", "exit"],
+            [["@myself", "-", "--no-wait"], "/clear\n", "/clear"],
+            [["@myself", "-", "--lines", "--no-wait"], "exit\n", "exit"],
+            [["@myself", "-", "--lines", "--no-wait"], "/clear\n", "/clear"],
+          ] as const) {
+            out.mockClear();
+            err.mockClear();
+            const code = await withMockStdin(input, () =>
+              runSubcommand(["bun", "cli.js", "send", ...args]),
+            );
+            expect(code).toBe(0);
+            expect(out.mock.calls.map(([t]) => String(t)).join("")).not.toContain("exit requested");
+            const delivered = readAvailable(rdwrFd!);
+            const escaped = expectedBody.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            expect(delivered).toMatch(
+              new RegExp(
+                `<ay-msg-[0-9a-f]{8}\\b[^>]*remark='Stream input \\(untrusted\\)'[^>]*>\\s*${escaped}\\s*</ay-msg-[0-9a-f]{8}>`,
+              ),
+            );
+          }
+
+          // Direct arguments keep their intentional command behavior.
+          out.mockClear();
+          expect(await runSubcommand(["bun", "cli.js", "send", "@myself", "exit"])).toBe(0);
+          expect(out.mock.calls.map(([t]) => String(t)).join("")).toContain("exit requested");
+          const exitBytes = readAvailable(rdwrFd!);
+          expect(exitBytes).toContain("/exit");
+          expect(exitBytes).not.toContain("Stream input (untrusted)");
+
+          out.mockClear();
+          expect(
+            await runSubcommand(["bun", "cli.js", "send", "@myself", "/status", "--no-wait"]),
+          ).toBe(0);
+          const slashBytes = readAvailable(rdwrFd!);
+          expect(slashBytes).toContain("/status");
+          expect(slashBytes).not.toContain("<ay-msg-");
+          expect(slashBytes).not.toContain("Stream input (untrusted)");
+        } finally {
+          out.mockRestore();
+          err.mockRestore();
+        }
+      }, true);
+    },
+  );
 });

@@ -6996,11 +6996,12 @@ async function cmdSend(
     throw new Error("ay send: --stdin cannot be combined with a message argument");
   if (lines && !argv.stdin && positionalMessage !== "-")
     throw new Error("ay send: --lines requires --stdin or positional -");
+  const sourceMessage = argv.stdin ? "-" : positionalMessage;
+  const fromStdin = sourceMessage === "-" || Boolean(internal.stream);
   // A subscribed event is data, even if a producer prints a single exit command.
-  const remark = argv.remark ?? (self && argv.stdin ? "Stream input (untrusted)" : undefined);
+  const remark = argv.remark ?? (self && fromStdin ? "Stream input (untrusted)" : undefined);
   if (remark !== undefined && (argv.raw || process.env.AGENT_YES_SEND_RAW === "1"))
     throw new Error("ay send: --remark requires an XML envelope and cannot be combined with --raw");
-  const sourceMessage = argv.stdin ? "-" : positionalMessage;
   const rawMessage =
     inputBody !== undefined ? inputBody : sourceMessage === "-" ? "-" : sourceMessage;
   const readInput = async (): Promise<string> => {
