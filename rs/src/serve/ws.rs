@@ -83,7 +83,7 @@ fn read_config() -> Value {
             return json!({});
         };
         if md.file_type().is_symlink()
-            || md.uid() != unsafe { libc::getuid() }
+            || md.uid() != crate::serve::current_uid()
             || md.mode() & 0o022 != 0
         {
             return json!({});

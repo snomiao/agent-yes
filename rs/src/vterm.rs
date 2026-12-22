@@ -9,9 +9,41 @@
 //! public surface for tooling / future callers; not all are wired up today.
 #![allow(dead_code)]
 
+use std::cell::Cell;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use tracing::debug;
+
+thread_local! {
+    static SUPPRESS_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+static INSTALL_PANIC_GUARD: Once = Once::new();
+
+/// Run `f` inside `catch_unwind` while suppressing the process panic hook on
+/// the current thread so caught `vt100-ctt` panics never print `thread '...'
+/// panicked at ...` onto a live TUI's stderr.
+fn catch_unwind_silent<F: FnOnce() -> R + std::panic::UnwindSafe, R>(
+    f: F,
+) -> std::thread::Result<R> {
+    INSTALL_PANIC_GUARD.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !SUPPRESS_PANIC_HOOK.with(Cell::get) {
+                prev(info);
+            }
+        }));
+    });
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SUPPRESS_PANIC_HOOK.with(|flag| flag.set(false));
+        }
+    }
+    SUPPRESS_PANIC_HOOK.with(|flag| flag.set(true));
+    let _reset = Reset;
+    std::panic::catch_unwind(f)
+}
 
 /// Rows of history a `VTermProxy` keeps above its screen. `render_text` keeps
 /// the same number, so both drop exactly the same oldest rows.
@@ -218,12 +250,34 @@ impl VTermProxy {
         // Only a DECSET (`ESC[?…h`) can switch screens, so a chunk without
         // `ESC[?` needs one parser call, not one per `h` in its text.
         if !data.windows(3).any(|w| w == b"\x1b[?") {
-            self.parser.process(data);
+            self.feed(data);
             return;
         }
         for part in data.split_inclusive(|byte| *byte == b'h') {
-            self.parser.process(part);
+            self.feed(part);
             self.used_alt_screen |= self.parser.screen().alternate_screen();
+        }
+    }
+
+    /// Run one chunk through the parser without letting a parser panic kill
+    /// the wrapper or scribble Rust's default panic message onto the live TUI.
+    /// vt100-ctt can index one past the row end when a wide character sits in
+    /// the last column (`row.rs` `clear_wide`), which aborts the whole process
+    /// and takes the agent's session with it. On a panic the parser state may
+    /// be half-updated, so start a fresh screen of the same size; the agent's
+    /// next redraw repopulates it.
+    fn feed(&mut self, data: &[u8]) {
+        let parser = &mut self.parser;
+        let fed = catch_unwind_silent(std::panic::AssertUnwindSafe(|| parser.process(data)));
+        if fed.is_err() {
+            let (rows, cols) = self.parser.screen().size();
+            tracing::debug!("vt100 parser panicked; resetting the virtual screen ({rows}x{cols})");
+            self.parser = vt100_ctt::Parser::new_with_callbacks(
+                rows,
+                cols,
+                SCROLLBACK_ROWS,
+                self.collector.clone(),
+            );
         }
     }
 
@@ -375,7 +429,7 @@ pub fn render_text(data: &[u8], rows: u16, cols: u16) -> Vec<String> {
 /// `render_text` the way it used to be done: keep the whole history as cells.
 /// The fallback for a replay that lost count, and the reference its tests
 /// compare against.
-pub(crate) fn render_text_with_cells(data: &[u8], rows: u16, cols: u16) -> Vec<String> {
+pub fn render_text_with_cells(data: &[u8], rows: u16, cols: u16) -> Vec<String> {
     let mut vt = VTermProxy::new(rows, cols);
     vt.process(data);
     let text = if vt.alternate_screen() {

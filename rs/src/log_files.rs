@@ -20,8 +20,8 @@ use tracing::warn;
 /// `COMPACT_KEEP_BYTES`, which stays comfortably above the render window so no
 /// visible output is lost. Compaction runs in-process under the writer's own
 /// lock, so nothing else appends to the file while it happens.
-pub(crate) const COMPACT_KEEP_BYTES: u64 = 80 * 1024 * 1024;
-pub(crate) const COMPACT_TRIGGER_BYTES: u64 = 160 * 1024 * 1024;
+pub const COMPACT_KEEP_BYTES: u64 = 80 * 1024 * 1024;
+pub const COMPACT_TRIGGER_BYTES: u64 = 160 * 1024 * 1024;
 
 struct WriterState {
     file: Option<fs::File>,
@@ -60,6 +60,35 @@ impl LogWriter {
         Self {
             state: Arc::new(Mutex::new(WriterState { file, written })),
             raw_log_path: path,
+        }
+    }
+
+    /// Open an existing raw log file in append mode (used by hot-upgrade adopt
+    /// mode so post-execve output continues appending to the same session log).
+    pub fn open_append(path: PathBuf) -> Self {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let file = match fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                warn!("Failed to open session log {:?} for append: {}", path, e);
+                None
+            }
+        };
+        let written = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        Self {
+            state: Arc::new(Mutex::new(WriterState { file, written })),
+            raw_log_path: Some(path),
+        }
+    }
+
+    /// Flush buffered log bytes to disk (called before in-place `execve()`).
+    pub fn flush(&self) {
+        if let Ok(mut g) = self.state.lock() {
+            if let Some(f) = g.file.as_mut() {
+                let _ = f.flush();
+            }
         }
     }
 
@@ -257,7 +286,7 @@ pub fn compact_orphan_logs(cwd: &str) {
 /// is crash-atomicity: a kill mid-rewrite can leave a duplicated-then-stale tail,
 /// which is harmless for an ephemeral render log (deleted on clean exit; resume
 /// falls back to `--continue`) and self-heals on the next compaction.
-pub(crate) fn compact_tail(path: &Path, keep: u64) -> std::io::Result<u64> {
+pub fn compact_tail(path: &Path, keep: u64) -> std::io::Result<u64> {
     let len = fs::metadata(path)?.len();
     if len <= keep {
         return Ok(len);
@@ -297,7 +326,7 @@ pub fn project_log_dir(cwd: &str) -> Option<PathBuf> {
 /// log_files is compiled into both the main crate and the standalone `ayrs`
 /// binary, so every module that touches the var can share one lock.
 #[cfg(test)]
-pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn ensure_project_gitignore(dir: &Path) -> std::io::Result<()> {
     let path = dir.join(".gitignore");

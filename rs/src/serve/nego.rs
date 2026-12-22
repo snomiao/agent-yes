@@ -212,9 +212,13 @@ fn has_real_tty(pid: u32) -> bool {
 }
 
 fn sigwinch(pid: u32) {
+    // Never 0 (our own group), 1, or a u32 that wraps to a negative group.
     #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, libc::SIGWINCH);
+    if let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|p| *p > 1) {
+        // SAFETY: plain syscall to one positive pid.
+        unsafe {
+            libc::kill(pid, libc::SIGWINCH);
+        }
     }
     #[cfg(not(unix))]
     let _ = pid; // Windows runtime polls the winsize file every 250ms

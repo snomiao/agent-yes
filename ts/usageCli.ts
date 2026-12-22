@@ -3,6 +3,7 @@ import path from "node:path";
 import yargs from "yargs";
 import { collectUsage, ingestUsage, PROVIDERS, type UsageProvider } from "./usageStore.ts";
 import {
+  DEFAULT_PACE,
   publishUsagePace,
   readPacePolicy,
   setPacePolicy,
@@ -11,11 +12,16 @@ import {
 } from "./usagePace.ts";
 
 export function startUsageMonitor(cwd: string, cli: string, parent = process.pid): void {
-  if (!usageProvider(cli) || !process.argv[1]) return;
-  const child = spawn(
-    process.execPath,
-    [
-      path.resolve(process.argv[1]),
+  if (!usageProvider(cli)) return;
+  // Prefer native Rust `agent-yes usage watch` when available; fall back to JS
+  // only when invoked explicitly with pacing enabled.
+  void (async () => {
+    let bin: string | undefined;
+    try {
+      const { getRustBinary } = await import("./rustBinary.ts");
+      bin = await getRustBinary();
+    } catch {}
+    const watchArgs = [
       "usage",
       "watch",
       "--parent",
@@ -23,17 +29,25 @@ export function startUsageMonitor(cwd: string, cli: string, parent = process.pid
       "--cwd",
       cwd,
       "--quiet",
-    ],
-    { cwd, stdio: "ignore", detached: true, windowsHide: true },
-  );
-  child.on("error", () => {});
-  child.unref();
+    ];
+    const [cmd, args] = bin
+      ? [bin, watchArgs]
+      : process.argv[1]
+        ? [process.execPath, [path.resolve(process.argv[1]), ...watchArgs]]
+        : [null, []];
+    if (!cmd) return;
+    const child = spawn(cmd, args, { cwd, stdio: "ignore", detached: true, windowsHide: true });
+    child.on("error", () => {});
+    child.unref();
+  })();
 }
 export async function prepareUsage(cwd: string, cli: string): Promise<void> {
   if (!usageProvider(cli)) return;
+  const policy = await readPacePolicy(cwd).catch(() => DEFAULT_PACE);
+  if (policy.mode === "off") return;
+  startUsageMonitor(cwd, cli);
   await collectUsage(cwd);
   await publishUsagePace(cwd);
-  startUsageMonitor(cwd, cli);
   await waitForUsagePace(cwd, cli);
 }
 export async function cmdUsage(args: string[]): Promise<number> {
@@ -74,6 +88,8 @@ export async function cmdUsage(args: string[]): Promise<number> {
   if (verb === "ingest" || verb === "wait") {
     if (!PROVIDERS.includes(provider)) throw new Error("Provider must be claude, codex, or gemini");
     if (verb === "wait") {
+      const policy = await readPacePolicy(cwd);
+      if (policy.mode === "off") return 0;
       await collectUsage(cwd);
       await publishUsagePace(cwd);
       await waitForUsagePace(cwd, provider);

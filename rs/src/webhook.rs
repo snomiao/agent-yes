@@ -35,20 +35,11 @@ pub fn notify(status: &str, details: &str, cwd: &str) {
 }
 
 fn hostname() -> String {
-    #[cfg(unix)]
-    {
-        let mut buf = [0u8; 256];
-        unsafe {
-            libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len());
-        }
-        std::str::from_utf8(&buf)
-            .unwrap_or("unknown")
-            .trim_matches('\0')
-            .to_string()
-    }
-    #[cfg(not(unix))]
-    {
-        std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".to_string())
+    let name = crate::identity::raw_hostname();
+    if name.is_empty() {
+        "unknown".to_string()
+    } else {
+        name
     }
 }
 
