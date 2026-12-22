@@ -845,7 +845,14 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
         "serve" => {
             // `status --show` goes to Rust first: it reveals a native service's
             // explicit room link, and hands back to TypeScript when there is none.
-            if matches!(rest, [status, show] if status == "status" && show == "--show") {
+            if matches!(
+                rest,
+                [a, b] if a == "status" && b == "--show"
+            ) || matches!(
+                rest,
+                [a, b, c] if a == "status"
+                    && ((b == "--show" && c == "--json") || (b == "--json" && c == "--show"))
+            ) {
                 return true;
             }
             if matches!(
@@ -2312,6 +2319,8 @@ mod tests {
             &["serve", "status"][..],
             // Rust reveals a native service's room link first, else hands back to TS.
             &["serve", "status", "--show"][..],
+            &["serve", "status", "--show", "--json"][..],
+            &["serve", "status", "--json", "--show"][..],
             &["serve", "join-secret"][..],
             &["serve", "join-secret", "--new"][..],
         ] {

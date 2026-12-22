@@ -516,6 +516,14 @@ export function isNativeSubcommand(args: string[]): boolean {
     // `status --show` goes to Rust first: it reveals a native service's explicit
     // room link, and hands back to TypeScript when there is none.
     if (rest.length === 2 && rest[0] === "status" && rest[1] === "--show") return true;
+    if (
+      rest.length === 3 &&
+      rest[0] === "status" &&
+      ((rest[1] === "--show" && rest[2] === "--json") ||
+        (rest[1] === "--json" && rest[2] === "--show"))
+    ) {
+      return true;
+    }
     const first = rest[0];
     if (first === "logs" || first === "healthcheck" || first === "start" || first === "stop") {
       return false;

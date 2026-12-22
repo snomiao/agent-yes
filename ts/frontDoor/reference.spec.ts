@@ -324,11 +324,14 @@ describe("front door: the state rules, by hand", () => {
     expect(outcomeOf(d)).toBe(expected);
   });
 
-  it("routes `ay serve status --show` to Rust (it reveals a native room link first), not `--json`", () => {
+  it("routes `ay serve status --show` (with or without `--json`, either order) to Rust, not bare `--json`", () => {
     expect(outcomeOf(decide("ay", ["serve", "status", "--show"], ALL_CLEAR))).toBe("native");
     expect(outcomeOf(decide("ay", ["serve", "status", "--json"], ALL_CLEAR))).toBe("subcommand");
     expect(outcomeOf(decide("ay", ["serve", "status", "--show", "--json"], ALL_CLEAR))).toBe(
-      "subcommand",
+      "native",
+    );
+    expect(outcomeOf(decide("ay", ["serve", "status", "--json", "--show"], ALL_CLEAR))).toBe(
+      "native",
     );
   });
 
