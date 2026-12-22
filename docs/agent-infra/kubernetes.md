@@ -188,6 +188,8 @@ spec:
           env:
             - { name: AGENT_YES_HOME, value: /agent-yes-home }
             - { name: CLAUDE_CODE_USE_VERTEX, value: "1" } # or Bedrock / API-key Secret
+            - { name: ANTHROPIC_VERTEX_PROJECT_ID, value: "<gcp-project-id>" }
+            - { name: CLOUD_ML_REGION, value: "<region>" }
           resources: { limits: { cpu: "2", memory: 4Gi } }
           volumeMounts:
             - { name: ws, mountPath: /ws }
@@ -320,9 +322,12 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
   `CODEX_HOME`) on a PVC, not just `/ws` and `AGENT_YES_HOME`. Pod replacement also
   replaces the `ay` wrapper, so its in-process crash-recovery loop does not carry
   over, and the manifest would re-run the original prompt. The entrypoint therefore
-  needs a marker on the PVC (for example `/agent-yes-home/.started`, written on first
-  launch): if it exists, launch with the CLI-specific resume arguments (such as
-  `--continue`) instead of the original prompt; if not, treat it as a fresh spawn.
+  needs durable state on the PVC: once the CLI creates its session, persist that
+  session's actual identifier (for example under `/agent-yes-home/`), and on restart
+  resume that exact session (such as `--resume <id>`) instead of `--continue`, which
+  can pick the wrong session in a shared workspace. If the pod was interrupted before
+  any session identifier was recorded, treat it as a fresh spawn and launch with the
+  original prompt.
 - **Done / idle:** with `--exit-on-idle`, the wrapper exits and the hub deletes the
   claim; the PVC is kept for N days for inspection. Note that with a default
   `restartPolicy: Always` pod and a long-running `ay-serve` sidecar, Kubernetes
