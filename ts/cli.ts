@@ -253,6 +253,17 @@ if (!config.showVersion && !config.appendPrompt && !config.tray) {
   await warnIfCwdOccupied(process.argv);
 }
 
+// The env is a claim a harness can scrub; the process tree is not. When a
+// codex/claude shell tool dropped AGENT_YES_PID, recover the spawner from the
+// registered ancestor so the child still gets `<ay-init-msg>` and reports back.
+// Stamped on process.env so both runtimes inherit it unchanged. Real launches only;
+// skipped under test runners and with AGENT_YES_NO_INFER_PARENT=1.
+if (!config.showVersion && !config.appendPrompt && !config.tray && !process.env.AGENT_YES_PID) {
+  const { inferParentAgentPid } = await import("./spawnerAncestry.ts");
+  const parentPid = await inferParentAgentPid();
+  if (parentPid) process.env.AGENT_YES_PID = String(parentPid);
+}
+
 // Handle --rust (Rust-first): spawn the Rust binary first (including --stream
 // and NDJSON auto-detect sessions), falling back to TypeScript only when
 // --no-rust is passed or the Rust binary is unavailable.
@@ -326,7 +337,7 @@ if (config.useRust) {
       process.exit(0);
     }
 
-    // Nested + non-tty (e.g. an agent ran this via its Bash tool): detach the
+    // Non-tty stdout (e.g. an agent ran this via its Bash tool): detach the
     // agent so we don't block the parent's tool call for the whole session, then
     // print how to drive it and exit. `--attach`/AGENT_YES_ATTACH=1 opts out.
     const attach = config.attach || process.env.AGENT_YES_ATTACH === "1";
@@ -337,6 +348,7 @@ if (config.useRust) {
       confirmAgentStarted,
       predictedLogPath,
       detachedChildEnv,
+      forkedChildStdin,
     } = await import("./forkNested.ts");
     if (
       !streamLaunch &&
@@ -347,9 +359,14 @@ if (config.useRust) {
         detach: config.detach,
       })
     ) {
+      const { classifyStdin, isNestedPid } = await import("./pipeInput.ts");
+      const childStdin = forkedChildStdin({
+        stdinKind: classifyStdin(0),
+        nested: isNestedPid(process.env.AGENT_YES_PID),
+      });
       const forked = spawn(rustBinary, rustArgs, {
         detached: true,
-        stdio: "ignore",
+        stdio: [childStdin, "ignore", "ignore"],
         env: detachedChildEnv(process.env),
         cwd: process.cwd(),
       });

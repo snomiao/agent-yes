@@ -1198,6 +1198,48 @@ describe("subcommands.cmdLs human table", () => {
     }
   });
 
+  it.each([".", "./"])("ls %s only lists this directory even with cached remotes", async (dot) => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const { writeRemoteAlias } = await import("./remotes.ts");
+    const { writeRemoteSnapshot } = await import("./remoteCache.ts");
+    const here = {
+      pid: process.pid,
+      cli: "codex",
+      prompt: null,
+      cwd: process.cwd(),
+      log_file: null,
+      status: "active" as const,
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+    };
+    await appendGlobalPid(here);
+    await appendGlobalPid({
+      ...here,
+      pid: here.pid + 1,
+      cli: "nested",
+      cwd: path.join(here.cwd, "child"),
+    });
+    await writeRemoteAlias("other", { url: "http://example.invalid", token: "test" });
+    await writeRemoteSnapshot({
+      version: 1,
+      alias: "other",
+      fetchedAt: Date.now(),
+      records: [{ ...here, cli: "remote" }],
+      error: null,
+    });
+
+    const cap = captureStdout();
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "ls", dot])).toBe(0);
+    } finally {
+      cap.restore();
+    }
+    expect(cap.text).toMatch(new RegExp(`^\\s*${here.pid}\\s+codex\\s`, "m"));
+    expect(cap.text).not.toMatch(/^HOST\s|^\s*\d+\s+nested\s|\d+\s+remote\s/m);
+  });
+
   it("--local forces the rich local-only table (IDLE column, no HOST column)", async () => {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");

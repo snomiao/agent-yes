@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   buildSpawnTutorial,
   confirmAgentStarted,
+  forkedChildStdin,
   predictedLogPath,
   shouldForkNested,
   stripDetachFlag,
@@ -12,7 +13,7 @@ import {
 } from "./forkNested";
 
 describe("shouldForkNested", () => {
-  it("forks when nested (AGENT_YES_PID set) and stdout is not a TTY", () => {
+  it("forks when stdout is not a TTY", () => {
     expect(shouldForkNested({ isTTY: false, ayPid: "1234", attach: false })).toBe(true);
   });
 
@@ -20,10 +21,10 @@ describe("shouldForkNested", () => {
     expect(shouldForkNested({ isTTY: true, ayPid: "1234", attach: false })).toBe(false);
   });
 
-  it("does NOT fork when not nested — a human piping output has no AGENT_YES_PID", () => {
-    expect(shouldForkNested({ isTTY: false, ayPid: undefined, attach: false })).toBe(false);
-    expect(shouldForkNested({ isTTY: false, ayPid: "", attach: false })).toBe(false);
-    expect(shouldForkNested({ isTTY: false, ayPid: "   ", attach: false })).toBe(false);
+  it("forks on any non-TTY stdout, even without AGENT_YES_PID (scrubbed env, plain pipe)", () => {
+    expect(shouldForkNested({ isTTY: false, ayPid: undefined, attach: false })).toBe(true);
+    expect(shouldForkNested({ isTTY: false, ayPid: "", attach: false })).toBe(true);
+    expect(shouldForkNested({ isTTY: false, attach: false })).toBe(true);
   });
 
   it("does NOT fork when attach opts out, regardless of context", () => {
@@ -277,5 +278,19 @@ describe("buildSpawnTutorial — the parent's half of the contract", () => {
     const out = buildSpawnTutorial("codex", 7);
     expect(out).toContain("ay tail 7");
     expect(out).toContain(`ay send 7 "..."`);
+  });
+});
+
+describe("forkedChildStdin", () => {
+  it("hands a piped or file stdin to the detached agent from a plain shell", () => {
+    expect(forkedChildStdin({ stdinKind: "pipe", nested: false })).toBe("inherit");
+    expect(forkedChildStdin({ stdinKind: "file", nested: false })).toBe("inherit");
+  });
+  it("ignores a terminal, /dev/null, or closed stdin", () => {
+    for (const stdinKind of ["tty", "null", "closed"] as const)
+      expect(forkedChildStdin({ stdinKind, nested: false })).toBe("ignore");
+  });
+  it("keeps a nested spawn's stdin detached, as before", () => {
+    expect(forkedChildStdin({ stdinKind: "pipe", nested: true })).toBe("ignore");
   });
 });
