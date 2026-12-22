@@ -5782,6 +5782,37 @@ describe("ay send: a target blocked at a prompt", () => {
     expect(hint).toMatch(/delivered once it clears/);
   });
 
+  it("recommends ay select only for numbered menus", async () => {
+    const { blockedPromptHint } = await loadModule();
+    const unnumbered = blockedPromptHint(1111, false);
+    expect(unnumbered).not.toMatch(/ay select/);
+    expect(unnumbered).toMatch(/ay key 1111 enter/);
+    expect(unnumbered).toMatch(/ay attach 1111/);
+    expect(blockedPromptHint(1111, true)).toMatch(/ay select 1111 <N>/);
+  });
+
+  it("treats a fresh empty composer below a historical numbered line as not blocked", async () => {
+    const { readComposerState } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-composer-"));
+    const file = path.join(dir, "1111.raw.log");
+    await writeFile(
+      file,
+      "\x1b[2J" +
+        [
+          "\u203a 1. old prompt",
+          "  answer to the old prompt",
+          "",
+          "\u203a ",
+          "",
+          "  gpt-5 default \u00b7 /repo/alpha",
+        ]
+          .map((t, i) => `\x1b[${40 + i};1H${t}`)
+          .join(""),
+    );
+    const state = await readComposerState({ pid: 1111, cli: "codex", log_file: file } as never);
+    expect(state, JSON.stringify(state)).toMatchObject({ kind: "empty" });
+  });
+
   it("keeps stdin streaming running when batches are parked at a prompt (exit 6)", async () => {
     const { SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, streamSendBatches } = await loadModule();
     const sent: string[] = [];

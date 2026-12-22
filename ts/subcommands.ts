@@ -6419,12 +6419,15 @@ export function promptParkReason(
 }
 
 /** What a sender can do about a target blocked at a prompt (exit 6). */
-export function blockedPromptHint(pid: number): string {
+export function blockedPromptHint(pid: number, numberedMenu = true): string {
   return (
     `ay send: pid ${pid} is blocked at a prompt and will not read anything until it is ` +
     `answered. Queued messages are delivered once it clears:\n` +
     `  ay status ${pid}            # the question and its options\n` +
-    `  ay select ${pid} <N>        # pick option N\n`
+    (numberedMenu
+      ? `  ay select ${pid} <N>        # pick option N\n`
+      : `  ay key ${pid} enter         # accept the highlighted default\n` +
+        `  ay attach ${pid}            # or answer it interactively\n`)
   );
 }
 
@@ -7506,7 +7509,10 @@ async function cmdSend(
           // this with "its input box is not on screen", and every later send with
           // "earlier messages are still queued": the reason the target is stuck
           // never reaches the sender. Check for it first and name it.
-          const atPrompt = promptParkReason(await snapshotStatus(record).catch(() => null));
+          let atPrompt = promptParkReason(await snapshotStatus(record).catch(() => null));
+          // A historical `› 1. ...` line in the transcript can read as a menu even
+          // though a fresh empty composer is active below it: nothing blocks input.
+          if (atPrompt && (await readComposerState(record)).kind === "empty") atPrompt = null;
           if (atPrompt) {
             blockedAtPrompt = true;
             parkReason = atPrompt;
@@ -7603,7 +7609,10 @@ async function cmdSend(
         submission: "queued",
       } as MessageRecord);
     if (blockedAtPrompt) {
-      process.stderr.write(blockedPromptHint(record.pid));
+      const numbered = record.log_file
+        ? await extractMenu(record.log_file, record.cli).catch(() => null)
+        : null;
+      process.stderr.write(blockedPromptHint(record.pid, numbered !== null));
       return SEND_EXIT_NEEDS_INPUT;
     }
     return SEND_EXIT_QUEUED;
