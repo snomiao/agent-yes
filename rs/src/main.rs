@@ -1348,9 +1348,34 @@ fn is_noninteractive_codex_invocation(cli: &str, cli_args: &[String]) -> bool {
         "cloud",
         "sandbox",
     ];
-    if cli != "codex" {
+    if !crate::cli::is_codex_family(cli) {
         return false;
     }
+    // Codex options that take a separate value; every other flag is boolean and must
+    // not swallow a following subcommand (`codex --search exec task`).
+    const VALUE_OPTIONS: &[&str] = &[
+        "-c",
+        "--config",
+        "-m",
+        "--model",
+        "-p",
+        "--profile",
+        "-s",
+        "--sandbox",
+        "-a",
+        "--ask-for-approval",
+        "-C",
+        "--cd",
+        "-i",
+        "--image",
+        "--add-dir",
+        "--enable",
+        "--disable",
+        "--local-provider",
+        "--output-schema",
+        "-o",
+        "--output-last-message",
+    ];
     // `cli_args` is the user's raw argument list (before prompt extraction, which moves
     // a bare `exec` into the prompt). Skip option values like `--model exec` the same
     // way prompt extraction does, and stop at a `--` separator (what follows is prompt).
@@ -1364,7 +1389,7 @@ fn is_noninteractive_codex_invocation(cli: &str, cli_args: &[String]) -> bool {
             return false;
         }
         if arg.starts_with('-') {
-            if !arg.contains('=') && cli_args.get(i + 1).is_some_and(|n| !n.starts_with('-')) {
+            if VALUE_OPTIONS.contains(&arg.as_str()) && i + 1 < cli_args.len() {
                 skip_next = true;
             }
             continue;
@@ -1372,4 +1397,37 @@ fn is_noninteractive_codex_invocation(cli: &str, cli_args: &[String]) -> bool {
         return NONINTERACTIVE.contains(&arg.as_str());
     }
     false
+}
+
+#[cfg(test)]
+mod noninteractive_codex_tests {
+    use super::is_noninteractive_codex_invocation as check;
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn covers_codex_variants() {
+        assert!(check("codex", &v(&["exec", "task"])));
+        assert!(check("codex-ds", &v(&["exec", "task"])));
+        assert!(check("codex-ds-direct", &v(&["exec"])));
+        assert!(!check("claude", &v(&["exec"])));
+    }
+
+    #[test]
+    fn boolean_flags_do_not_swallow_the_subcommand() {
+        assert!(check("codex", &v(&["--search", "exec", "task"])));
+        assert!(check("codex", &v(&["--full-auto", "--oss", "exec"])));
+        assert!(check("codex", &v(&["--model", "gpt", "exec"])));
+        assert!(check("codex", &v(&["-c", "k=v", "--search", "review"])));
+    }
+
+    #[test]
+    fn value_options_hide_their_value_and_interactive_stays_interactive() {
+        assert!(!check("codex", &v(&["--model", "exec"])));
+        assert!(!check("codex", &v(&["resume"])));
+        assert!(!check("codex", &v(&["--", "exec"])));
+        assert!(!check("codex", &v(&[])));
+    }
 }
