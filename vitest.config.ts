@@ -92,6 +92,12 @@ export default defineConfig({
         // HTTP server and remote config — integration-test only (requires a
         // running server and network); unit coverage not meaningful here.
         "ts/serve.ts",
+        // `ay ext` hub server, CLI shell and landing HTML — exercised end-to-end
+        // by ext/e2e/run.ts (headless Chromium + real hub); the logic lives in
+        // ts/ext/envelope.ts and ts/ext/state.ts (covered).
+        "ts/ext/hub.ts",
+        "ts/ext/cmd.ts",
+        "ts/ext/landing.ts",
         // `ay callback` CLI + store IO — thin shell over callbackCore.ts (which
         // IS covered); the mint path needs a live agent record and daemon URL.
         "ts/callback.ts",
