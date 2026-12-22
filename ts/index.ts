@@ -1238,6 +1238,19 @@ export default async function agentYes({
   // CRITICAL FIX: fromReadable() from 'from-node-stream' doesn't work properly with stdin
   // because it doesn't handle Node.js stream modes correctly. We create a custom ReadableStream
   // that properly manages stdin's flowing mode and event listeners.
+  // Stamp activity/<pid>.stdin on real terminal keystrokes (throttled), so
+  // `ay ls` IDLE / --idle-over see typing like they do for Rust-run agents.
+  let lastStdinStampAt = 0;
+  const stampStdinActivity = () => {
+    if (!process.stdin.isTTY) return;
+    const now = Date.now();
+    if (now - lastStdinStampAt < 1000) return;
+    lastStdinStampAt = now;
+    const dir = path.resolve(agentYesHome(), "activity");
+    mkdir(dir, { recursive: true })
+      .then(() => writeFile(path.join(dir, `${shell.pid}.stdin`), String(now)))
+      .catch(() => {});
+  };
   const stdinStream = new ReadableStream<Buffer>(
     {
       start(controller) {
@@ -1248,6 +1261,7 @@ export default async function agentYes({
 
         // Handle data events
         const dataHandler = (chunk: Buffer) => {
+          stampStdinActivity();
           try {
             if (localRestart) {
               const keys = restartKeys.feed(chunk.toString("latin1"));

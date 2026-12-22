@@ -78,6 +78,8 @@ export function idleFields(
 ): { last_active: string | null; idle_for_s: number | null } {
   if (typeof lastActiveAt !== "number" || !Number.isFinite(lastActiveAt))
     return { last_active: null, idle_for_s: null };
+  if (Number.isNaN(new Date(lastActiveAt).getTime()))
+    return { last_active: null, idle_for_s: null };
   return {
     last_active: new Date(lastActiveAt).toISOString(),
     idle_for_s: Math.max(0, Math.floor((now - lastActiveAt) / 1000)),

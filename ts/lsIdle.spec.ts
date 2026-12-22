@@ -55,6 +55,9 @@ describe("idleFields", () => {
   it("never goes negative (clock skew on a remote row)", () => {
     expect(idleFields(2000, 1000).idle_for_s).toBe(0);
   });
+  it("is null for a timestamp outside the Date range", () => {
+    expect(idleFields(1e18, 0)).toEqual({ last_active: null, idle_for_s: null });
+  });
   it("is null when the time is unknown", () => {
     expect(idleFields(undefined, 1000)).toEqual({ last_active: null, idle_for_s: null });
   });
