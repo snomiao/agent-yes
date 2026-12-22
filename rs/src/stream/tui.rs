@@ -1,8 +1,16 @@
-//! Inline scrollback + fixed bottom status/input bar TUI for NDJSON sessions.
+//! Inline scrollback + persistent bordered bottom input box TUI for NDJSON sessions.
 //!
 //! Uses `crossterm` without entering the alternate screen so native terminal
 //! scrollback, hyperlinks, and mouse copy/paste keep working naturally (like
 //! Claude Code and Codex CLI).
+//!
+//! Layout anchored at the bottom at all times (even while streaming tokens):
+//! ```text
+//! <scrollback + live streaming partial line>
+//! ────────────────────────────────────────────────────────────────────
+//! ❯ <human input composer with cursor>
+//! ● idle · claude · claude-opus · $0.0123 · esc interrupt · ctrl+r raw
+//! ```
 
 use super::transcript::render_event_ansi;
 use super::types::{AyEvent, PendingRequest, StreamProtocol};
@@ -20,7 +28,7 @@ pub enum TuiAction {
     Exit,
 }
 
-/// Interactive inline TUI state.
+/// Interactive inline TUI state with persistent 3-line bordered input box.
 pub struct InlineTui {
     cli: String,
     protocol: StreamProtocol,
@@ -33,10 +41,12 @@ pub struct InlineTui {
     input: String,
     /// Byte index into `self.input` (always on a UTF-8 char boundary).
     cursor: usize,
-    /// Whether the bottom bar is currently drawn on screen (2 lines).
+    /// Whether the 3-line input box (plus any `partial_rows`) is currently drawn.
     bar_drawn: bool,
-    /// True while coalescing `partial: Some(true)` text deltas without trailing `\n`.
-    in_partial_text: bool,
+    /// Unfinished streaming line since the last `\n`, rendered right above the input box.
+    partial_line: String,
+    /// Number of visual terminal rows `partial_line` occupied when last drawn.
+    partial_rows: usize,
     /// Toggle with Ctrl+R to also show dimmed raw NDJSON lines.
     show_raw: bool,
     /// Last Ctrl+C timestamp for double-tap exit.
@@ -57,7 +67,8 @@ impl InlineTui {
             input: String::new(),
             cursor: 0,
             bar_drawn: false,
-            in_partial_text: false,
+            partial_line: String::new(),
+            partial_rows: 0,
             show_raw: false,
             last_ctrl_c: None,
         }
@@ -67,39 +78,98 @@ impl InlineTui {
         self.protocol = protocol;
     }
 
-    /// Clear the 2-line bottom bar before writing scrollback or exiting.
+    /// Clear the active bottom region (any drawn `partial_line` rows + 3-line input box).
+    /// On entry, cursor sits on the middle line of the 3-line box (the `❯ ` composer line).
     pub fn clear_bar<W: Write>(&mut self, out: &mut W) -> io::Result<()> {
         if !self.bar_drawn {
             return Ok(());
         }
-        // Cursor sits on line 2 (the composer). Move up 1 line, column 0, clear to end.
-        write!(out, "\r\x1b[1A\x1b[J")?;
+        // Cursor is on row `partial_rows + 1` (composer line, below top border).
+        // Moving up `1 + partial_rows` puts cursor at column 0 of the top of the region.
+        let up = 1 + self.partial_rows;
+        write!(out, "\r\x1b[{up}A\x1b[J")?;
         out.flush()?;
         self.bar_drawn = false;
+        self.partial_rows = 0;
         Ok(())
     }
 
-    /// Draw the 2-line bottom bar (status line + human input composer).
+    /// Flush any unfinished `partial_line` permanently into terminal scrollback.
+    fn commit_partial_line<W: Write>(&mut self, out: &mut W) -> io::Result<()> {
+        if self.partial_line.is_empty() {
+            return Ok(());
+        }
+        let line = std::mem::take(&mut self.partial_line);
+        write!(out, "{line}\r\n")?;
+        Ok(())
+    }
+
+    /// Draw any active `partial_line` followed by the persistent 3-line bordered input box.
     pub fn draw_bar<W: Write>(&mut self, out: &mut W) -> io::Result<()> {
         if self.bar_drawn {
             self.clear_bar(out)?;
-        }
-        if self.in_partial_text {
-            // Leave the partial line visually above the bar by printing a newline
-            // only if we want the bar on its own line; keep it clean.
-            write!(out, "\r\n")?;
-            self.in_partial_text = false;
         }
         let cols = crossterm::terminal::size()
             .map(|(c, _)| c as usize)
             .unwrap_or(80)
             .max(20);
 
+        // 0. If we have an unfinished streaming line, render it right above the box.
+        if !self.partial_line.is_empty() {
+            let char_count = self.partial_line.chars().count();
+            self.partial_rows = char_count.max(1).div_ceil(cols);
+            write!(out, "{}\x1b[K\r\n", self.partial_line)?;
+        } else {
+            self.partial_rows = 0;
+        }
+
+        // 1. Top border rule
+        let rule = "─".repeat(cols.min(200));
+        write!(out, "\x1b[?7l\x1b[2m{rule}\x1b[0m\x1b[K\x1b[?7h\r\n")?;
+
+        // 2. Composer line
+        let (prompt_prefix, prefix_width, placeholder) = if let Some(ref req) = self.pending_req {
+            if req.kind == "permission" {
+                (
+                    "\x1b[1;33mallow? [y/n] › \x1b[0m",
+                    15,
+                    "y to allow, n to deny",
+                )
+            } else {
+                (
+                    "\x1b[1;35manswer › \x1b[0m",
+                    9,
+                    "type answer and press Enter…",
+                )
+            }
+        } else if self.interactive_stdin {
+            (
+                "\x1b[1;36m❯ \x1b[0m",
+                2,
+                if self.state == "active" {
+                    "type follow-up message (Enter to send)…"
+                } else {
+                    "type a message and press Enter…"
+                },
+            )
+        } else {
+            ("\x1b[2m› \x1b[0m", 2, "output-only stream (ctrl+c to exit)")
+        };
+
+        let avail = cols.saturating_sub(prefix_width + 1).max(8);
+        let (visible, cursor_offset) = if self.input.is_empty() {
+            (format!("\x1b[2m{placeholder}\x1b[0m"), 0)
+        } else {
+            visible_window(&self.input, self.cursor, avail)
+        };
+        write!(out, "\x1b[?7l{prompt_prefix}{visible}\x1b[K\x1b[?7h\r\n")?;
+
+        // 3. Status + shortcuts footer line (no trailing newline!)
         let (dot_color, label) = match self.state.as_str() {
             "idle" => ("\x1b[32m", "idle"),
             "needs_input" => ("\x1b[33m", "needs input"),
             "stuck" => ("\x1b[31m", "stuck"),
-            _ => ("\x1b[36m", "active"),
+            _ => ("\x1b[36m", "streaming"),
         };
 
         let mut status = format!(
@@ -125,48 +195,20 @@ impl InlineTui {
             } else if !req.options.is_empty() {
                 " · [1..9] pick or type answer"
             } else {
-                " · type answer + Enter"
+                " · enter to answer"
             }
         } else if self.interactive_stdin {
-            " · esc interrupt · ctrl+r raw · ctrl+c×2 quit"
+            " · enter send · esc interrupt · ctrl+r raw · ctrl+c×2 quit"
         } else {
             " · output-only · ctrl+r raw · ctrl+c quit"
         };
         status.push_str(hint);
         status.push_str("\x1b[0m");
+        write!(out, "\x1b[?7l{status}\x1b[K\x1b[?7h")?;
 
-        // Line 1: status bar (truncated visually via line wrap disable)
-        write!(out, "\x1b[?7l{status}\x1b[K\x1b[?7h\r\n")?;
-
-        // Line 2: composer
-        let prompt_prefix = if let Some(ref req) = self.pending_req {
-            if req.kind == "permission" {
-                "\x1b[1;33mallow? [y/n] › \x1b[0m"
-            } else {
-                "\x1b[1;35manswer › \x1b[0m"
-            }
-        } else if self.interactive_stdin {
-            "\x1b[1;36m❯ \x1b[0m"
-        } else {
-            "\x1b[2m› \x1b[0m"
-        };
-        let prefix_width = if let Some(ref req) = self.pending_req {
-            if req.kind == "permission" {
-                15
-            } else {
-                9
-            }
-        } else {
-            2
-        };
-
-        // Keep the visible slice within terminal width so the composer stays 1 line.
-        let avail = cols.saturating_sub(prefix_width + 1).max(8);
-        let (visible, cursor_offset) = visible_window(&self.input, self.cursor, avail);
-
-        write!(out, "{prompt_prefix}{visible}\x1b[K")?;
+        // Park the real terminal cursor back on the composer line (1 line up) at `target_col`.
         let target_col = prefix_width + cursor_offset;
-        write!(out, "\r\x1b[{}C", target_col)?;
+        write!(out, "\x1b[1A\r\x1b[{target_col}C")?;
         out.flush()?;
         self.bar_drawn = true;
         Ok(())
@@ -178,17 +220,13 @@ impl InlineTui {
             return Ok(());
         }
         self.clear_bar(out)?;
-        if self.in_partial_text {
-            write!(out, "\r\n")?;
-            self.in_partial_text = false;
-        }
+        self.commit_partial_line(out)?;
         write!(out, "\x1b[2mjson: {}\x1b[0m\r\n", raw_line.trim())?;
         self.draw_bar(out)
     }
 
-    /// Print a normalized `AyEvent` into terminal scrollback and refresh the bottom bar.
+    /// Print a normalized `AyEvent` into terminal scrollback and refresh the bottom input box.
     pub fn print_event<W: Write>(&mut self, out: &mut W, event: &AyEvent) -> io::Result<()> {
-        // Update tracked status first
         match event {
             AyEvent::Session { model, .. } => {
                 if model.is_some() {
@@ -214,7 +252,7 @@ impl InlineTui {
                 self.pending_req = Some(PendingRequest {
                     kind: "permission".into(),
                     req_id: req_id.clone(),
-                    prompt: format!("{tool}"),
+                    prompt: tool.clone(),
                     tool: Some(tool.clone()),
                     input: Some(input.clone()),
                     options: options.clone(),
@@ -249,41 +287,35 @@ impl InlineTui {
         }
 
         self.clear_bar(out)?;
-        let rendered = render_event_ansi(event);
-        let is_partial = matches!(
-            event,
-            AyEvent::Text {
-                partial: Some(true),
-                ..
+
+        // Streaming partial text delta: commit any completed `\n` lines to scrollback,
+        // keep only the unfinished tail in `partial_line`, and redraw the input box live!
+        if let AyEvent::Text {
+            text,
+            partial: Some(true),
+        } = event
+        {
+            self.partial_line.push_str(text);
+            while let Some(nl) = self.partial_line.find('\n') {
+                let complete = self.partial_line[..nl].trim_end_matches('\r').to_string();
+                self.partial_line.drain(..=nl);
+                write!(out, "{complete}\r\n")?;
             }
-        );
-        if !is_partial && self.in_partial_text {
-            write!(out, "\r\n")?;
-            self.in_partial_text = false;
+            return self.draw_bar(out);
         }
-        // In raw mode, `\n` needs `\r\n` so the cursor returns to column 0.
+
+        // Any non-partial event flushes any pending partial line cleanly first.
+        self.commit_partial_line(out)?;
+        let rendered = render_event_ansi(event);
         let crlf = rendered.replace('\n', "\r\n");
         write!(out, "{crlf}")?;
-        if is_partial {
-            self.in_partial_text = !rendered.ends_with('\n');
-            out.flush()?;
-            // Don't redraw the bar mid-token unless we hit a newline, so streaming
-            // feels crisp and doesn't flicker.
-            if !self.in_partial_text {
-                self.draw_bar(out)?;
-            }
-            return Ok(());
-        }
         self.draw_bar(out)
     }
 
-    /// Print an informational stderr/status line cleanly above the bar.
+    /// Print an informational stderr/status line cleanly above the input box.
     pub fn print_notice<W: Write>(&mut self, out: &mut W, text: &str) -> io::Result<()> {
         self.clear_bar(out)?;
-        if self.in_partial_text {
-            write!(out, "\r\n")?;
-            self.in_partial_text = false;
-        }
+        self.commit_partial_line(out)?;
         let crlf = text.replace('\n', "\r\n");
         write!(out, "\x1b[2m{crlf}\x1b[0m")?;
         if !crlf.ends_with("\r\n") {
@@ -292,7 +324,14 @@ impl InlineTui {
         self.draw_bar(out)
     }
 
-    /// Process a single terminal key event and redraw the bottom bar as needed.
+    /// Flush any unfinished streaming line and clear the bottom input box on exit.
+    pub fn finish<W: Write>(&mut self, out: &mut W) -> io::Result<()> {
+        self.clear_bar(out)?;
+        self.commit_partial_line(out)?;
+        out.flush()
+    }
+
+    /// Process a single terminal key event and redraw the bottom input box as needed.
     pub fn handle_key<W: Write>(&mut self, out: &mut W, key: KeyEvent) -> io::Result<TuiAction> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
@@ -310,7 +349,7 @@ impl InlineTui {
                     .is_some_and(|t| now.duration_since(t).as_millis() < 1500);
                 self.last_ctrl_c = Some(now);
                 if double_tap || !self.interactive_stdin || self.state != "active" {
-                    self.clear_bar(out)?;
+                    self.finish(out)?;
                     return Ok(TuiAction::Exit);
                 }
                 self.print_notice(out, "Interrupting… (press Ctrl+C again to exit)")?;
@@ -318,10 +357,9 @@ impl InlineTui {
             }
             KeyCode::Char('d') if ctrl => {
                 if self.input.is_empty() {
-                    self.clear_bar(out)?;
+                    self.finish(out)?;
                     return Ok(TuiAction::Exit);
                 }
-                // Delete char at cursor
                 if self.cursor < self.input.len() {
                     let next = next_char_boundary(&self.input, self.cursor);
                     self.input.drain(self.cursor..next);
@@ -448,7 +486,6 @@ impl InlineTui {
                 return Ok(TuiAction::None);
             }
             KeyCode::Char(c) if !ctrl => {
-                // Single-key quick-approve for pending permissions when input is empty.
                 if self.input.is_empty() {
                     if let Some(ref req) = self.pending_req {
                         if req.kind == "permission" && matches!(c, 'y' | 'Y' | 'n' | 'N') {
@@ -595,5 +632,74 @@ mod tests {
             .handle_key(&mut buf, key(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(act, TuiAction::SendMessage("hello".into()));
+    }
+
+    #[test]
+    fn streaming_partial_deltas_keep_inputbox_visible_and_flush_on_turn_end() {
+        let mut tui = InlineTui::new("claude", StreamProtocol::Claude, true);
+        let mut buf = Vec::new();
+        tui.draw_bar(&mut buf).unwrap();
+        buf.clear();
+
+        tui.print_event(
+            &mut buf,
+            &AyEvent::Text {
+                text: "Hel".into(),
+                partial: Some(true),
+            },
+        )
+        .unwrap();
+        let s1 = String::from_utf8_lossy(&buf).into_owned();
+        assert!(s1.contains("Hel"), "partial delta should render live: {s1}");
+        assert!(
+            s1.contains("❯ "),
+            "inputbox must remain visible while streaming: {s1}"
+        );
+        assert!(
+            s1.contains("──"),
+            "top border must remain visible while streaming: {s1}"
+        );
+
+        buf.clear();
+        tui.print_event(
+            &mut buf,
+            &AyEvent::Text {
+                text: "lo!\nNext".into(),
+                partial: Some(true),
+            },
+        )
+        .unwrap();
+        let s2 = String::from_utf8_lossy(&buf).into_owned();
+        assert!(
+            s2.contains("Hello!\r\n"),
+            "completed line should commit to scrollback: {s2}"
+        );
+        assert!(
+            s2.contains("Next"),
+            "unfinished tail should render above inputbox: {s2}"
+        );
+        assert!(s2.contains("❯ "), "inputbox must remain visible: {s2}");
+
+        buf.clear();
+        tui.print_event(
+            &mut buf,
+            &AyEvent::TurnEnd {
+                turn: 1,
+                cost_usd: Some(0.01),
+                usage: None,
+                stop_reason: None,
+            },
+        )
+        .unwrap();
+        let s3 = String::from_utf8_lossy(&buf).into_owned();
+        assert!(
+            s3.contains("Next\r\n"),
+            "remaining partial tail must flush on turn_end: {s3}"
+        );
+        assert!(s3.contains("idle"), "status should flip to idle: {s3}");
+        assert!(
+            s3.contains("❯ "),
+            "inputbox must stay visible while idle: {s3}"
+        );
     }
 }

@@ -113,6 +113,7 @@ import {
   allowsSkipPermissions,
 } from "./workspaceConfig.ts";
 import { resolveWorkDir } from "./workDir.ts";
+import { readUntilExit } from "./readUntilExit.ts";
 
 const DEFAULT_PORT = 0;
 const PORTLESS_APP_NAME = "agent-yes";
@@ -1319,6 +1320,7 @@ export async function runManagerCmd(
   opts: {
     capture?: boolean;
     timeoutMs?: number;
+    maxBytes?: number;
     stdio?: "ignore" | "inherit" | "stderr";
     /** The child's env; liveEnv() when not given. */
     env?: Record<string, string | undefined>;
@@ -1338,15 +1340,37 @@ export async function runManagerCmd(
   } catch {
     return { code: 1, stdout: "", timedOut: false };
   }
-  const text = opts.capture
-    ? new Response(p.stdout as ReadableStream).text().catch(() => "")
-    : Promise.resolve("");
+  // Bounded by the child's exit, not EOF: a client that cold-starts its daemon
+  // (`oxmgr list`, `pm2 jlist`) leaves the daemon holding this pipe forever.
+  const textResult = opts.capture
+    ? readUntilExit(
+        p.stdout as ReadableStream<Uint8Array>,
+        p.exited,
+        undefined,
+        opts.maxBytes,
+      ).then(
+        (stdout) => ({ ok: true as const, stdout }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+    : Promise.resolve({ ok: true as const, stdout: "" });
+  const overflow = textResult.then((r) =>
+    r.ok ? new Promise<never>(() => {}) : ("overflow" as const),
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<"timeout">((r) => {
     timer = setTimeout(() => r("timeout"), timeoutMs);
   });
-  const res = await Promise.race([p.exited, timedOut]);
+  const res = await Promise.race([p.exited, timedOut, overflow]);
   clearTimeout(timer);
+  if (res === "overflow") {
+    try {
+      p.kill("SIGKILL");
+    } catch {
+      /* already gone */
+    }
+    const r = await textResult;
+    throw r.ok ? new Error("stdout exceeded maxBytes") : r.error;
+  }
   if (res === "timeout") {
     try {
       p.kill("SIGKILL");
@@ -1355,7 +1379,9 @@ export async function runManagerCmd(
     }
     return { code: MANAGER_TIMED_OUT, stdout: "", timedOut: true };
   }
-  return { code: res ?? 1, stdout: await text, timedOut: false };
+  const captured = await textResult;
+  if (!captured.ok) throw captured.error;
+  return { code: res ?? 1, stdout: captured.stdout, timedOut: false };
 }
 
 async function spawnExit(cmd: string[]): Promise<number> {
@@ -2208,7 +2234,10 @@ async function cmdServeDaemon(
       // passes no args, so effArgs === priorArgs and this stays a no-op as before.
       const sameConfig =
         JSON.stringify(effArgs) === JSON.stringify(rawPriorArgs) &&
-        JSON.stringify(effEnv) === JSON.stringify(daemonEnv({}, priorEnv));
+        JSON.stringify(effEnv) === JSON.stringify(daemonEnv({}, priorEnv)) &&
+        // Filtering must also clean the stored registration, even when its
+        // running version and the remaining settings are already current.
+        !["AY_ROOM", "AY_ROOM_URL", "AY_JOIN_SECRET"].some((name) => Object.hasOwn(priorEnv, name));
       const daemonPort = argsUsePortless(effArgs) ? await portlessAppPort() : portFromArgs(effArgs);
       const runningVer = await fetchDaemonVersion(daemonPort, token);
       if (runningVer === current && sameConfig && !opts.reinstall) {
