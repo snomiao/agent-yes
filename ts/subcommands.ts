@@ -9830,6 +9830,7 @@ export function launchFlagsFromArgv(
   let cliSelected = isCliBoundScript(script);
   let afterPositionalCli = false;
   let execSeen = false;
+  let reviewSeen = false;
   let sawBare = false;
   // `--stream` launches treat the first `--` as the wrapper separator and parse
   // what follows as native stream flags (see `parseCliArgs().nativeArgs`).
@@ -9980,7 +9981,7 @@ export function launchFlagsFromArgv(
       cli.startsWith("codex") &&
       cliSelected &&
       !sawBare &&
-      (a === "exec" || a === "app-server" ? !execSeen : a === "resume" && execSeen)
+      (a === "exec" || a === "app-server" ? !execSeen : a === "resume" && execSeen && !reviewSeen)
     ) {
       // Codex `exec` defines the protocol (non-interactive / `--json` stream). Keep it
       // as the native head so a restart replays `exec [resume …] <flags>`; the
@@ -9997,12 +9998,14 @@ export function launchFlagsFromArgv(
       cliSelected &&
       !sawBare &&
       execSeen &&
-      a === "review" &&
-      rest[k - 1] === "exec"
+      !reviewSeen &&
+      a === "review"
     ) {
-      // `exec review` is the nested native review subcommand, not prompt text: it stays
-      // right behind `exec` (global flags that led `exec` stay after the pair).
-      native.splice(1, 0, "review");
+      // `exec review` is the nested native review subcommand (a bare `review` here is never a
+      // flag's value: flags consume their values above), not prompt text. exec's own options
+      // that came first stay in front of it; its own flags follow.
+      native.push("review");
+      reviewSeen = true;
       afterPositionalCli = true;
     } else {
       // Any other bare word is prompt text; a later `exec` is part of it, not a subcommand.
@@ -10120,6 +10123,23 @@ export function normalizeCodexShortFlags(flags: string[]): string[] {
   });
 }
 
+/**
+ * Index of the nested `resume` / `review` word among exec's carried args, past exec's own
+ * options and their values, or undefined. Mirrors `nested_word_index` in rs/src/cli_control.rs.
+ */
+export function codexNestedWordIndex(native: readonly string[]): number | undefined {
+  for (let i = 0; i < native.length; i++) {
+    const arg = native[i]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-") || arg === "-")
+      return arg === "resume" || arg === "review" ? i : undefined;
+    if (arg.includes("=") || CODEX_BOOLEAN_FLAGS.has(arg)) continue;
+    const next = native[i + 1];
+    if (next !== undefined && !next.startsWith("-")) i++;
+  }
+  return undefined;
+}
+
 export function buildRestartArgv(
   cli: string,
   liveArgv: string[] | null,
@@ -10144,11 +10164,15 @@ export function buildRestartArgv(
       ? [allNative[0]!]
       : [];
   const native = execLead.length ? allNative.slice(1) : allNative;
-  // `exec review` is one-shot and never resumed: relaunch it as it was, with no `resume`
-  // in its place and no replayed prompt.
-  if (execLead[0] === "exec" && native[0] === "review") {
+  // `exec review` is one-shot and never resumed: relaunch it as it was, parent options
+  // in front of `review`, with no `resume` in its place. A fresh restart keeps the explicit
+  // instructions it was given; any other restart carries none.
+  const nestedAt = execLead[0] === "exec" ? codexNestedWordIndex(native) : undefined;
+  if (nestedAt !== undefined && native[nestedAt] === "review") {
+    const text = opts.fresh === true ? resumeArgs.join(" ") : "";
+    const instructions = text ? (text.startsWith("-") ? ["--", text] : [text]) : [];
     const tailReview = passthrough.length ? ["--", ...passthrough] : [];
-    return ["--cli=" + cli, ...wrapper, "exec", ...native, ...tailReview];
+    return ["--cli=" + cli, ...wrapper, "exec", ...native, ...instructions, ...tailReview];
   }
   // Only treat `resumeArgs` as a replayed prompt when explicitly `--fresh`
   // (never guess from `!startsWith("-")`, because CLIs like Codex resume with

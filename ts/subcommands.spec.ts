@@ -4705,24 +4705,66 @@ describe("subcommands.buildRestartArgv", () => {
     ).toEqual(["--cli=codex", "app-server"]);
   });
 
-  it("restarts `exec review` as itself: kept native, never resumed or re-prompted", async () => {
+  it("restarts `exec review` as itself: kept native, never resumed", async () => {
     const { buildRestartArgv, launchFlagsFromArgv } = await loadModule();
     const live = ["/x/agent-yes", "codex", "exec", "review", "--uncommitted"];
     expect(launchFlagsFromArgv(live, "codex").native).toEqual(["exec", "review", "--uncommitted"]);
-    // Global flags that led `exec` follow the `exec review` pair.
+    // Parent options stay in front of `review`, wherever they were written.
     expect(
       launchFlagsFromArgv(["/x/agent-yes", "codex", "--model", "m", "exec", "review"], "codex")
         .native,
-    ).toEqual(["exec", "review", "--model", "m"]);
-    const expected = ["--cli=codex", "exec", "review", "--uncommitted"];
+    ).toEqual(["exec", "--model", "m", "review"]);
+    const withOpts = ["/x/agent-yes", "codex", "exec", "--json", "review", "--uncommitted"];
+    expect(launchFlagsFromArgv(withOpts, "codex").native).toEqual([
+      "exec",
+      "--json",
+      "review",
+      "--uncommitted",
+    ]);
+    const expected = ["--cli=codex", "exec", "--json", "review", "--uncommitted"];
+    expect(
+      buildRestartArgv("codex", withOpts, undefined, ["resume", "--last"], ["resume", "--last"]),
+    ).toEqual(expected);
     expect(
       buildRestartArgv("codex", live, undefined, ["resume", "--last"], ["resume", "--last"]),
-    ).toEqual(expected);
-    expect(buildRestartArgv("codex", live, "hi", ["hi"], [], { fresh: true })).toEqual(expected);
-    // A literal `review` prompt word after `exec --` is still prompt text, not the subcommand.
+    ).toEqual(["--cli=codex", "exec", "review", "--uncommitted"]);
+    // A flag VALUE `review` is not the subcommand (it is resumed like any exec).
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "codex", "exec", "--model", "review"], "codex").native,
+    ).toEqual(["exec", "--model", "review"]);
+    // A literal `review` after `exec --` is prompt text.
     expect(
       launchFlagsFromArgv(["/x/agent-yes", "codex", "exec", "--", "review"], "codex").native,
     ).toEqual(["exec"]);
+    // Instructions that repeat the word do not add a second subcommand.
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "codex", "exec", "review", "review", "it"], "codex")
+        .native,
+    ).toEqual(["exec", "review"]);
+  });
+
+  it("a fresh `exec review` restart keeps its explicit instructions and never resumes", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const live = [
+      "/x/agent-yes",
+      "codex",
+      "exec",
+      "--json",
+      "review",
+      "--uncommitted",
+      "be strict",
+    ];
+    expect(
+      buildRestartArgv("codex", live, "be strict", ["be strict"], [], { fresh: true }),
+    ).toEqual(["--cli=codex", "exec", "--json", "review", "--uncommitted", "be strict"]);
+    // Dash-leading instructions are escaped; a plain restart carries none.
+    expect(buildRestartArgv("codex", live, "-x", ["-x"], [], { fresh: true }).slice(-2)).toEqual([
+      "--",
+      "-x",
+    ]);
+    expect(
+      buildRestartArgv("codex", live, "be strict", ["resume", "--last"], ["resume", "--last"]),
+    ).toEqual(["--cli=codex", "exec", "--json", "review", "--uncommitted"]);
   });
 
   it("a fresh Codex restart with -p survives both launch parsers (yargs and clap)", async () => {

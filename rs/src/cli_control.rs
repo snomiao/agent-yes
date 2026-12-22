@@ -2171,6 +2171,8 @@ pub const CODEX_BOOLEAN_FLAGS: &[&str] = &[
     "--last",
     "--all",
     "--no-alt-screen",
+    // `codex exec review`: review the working tree's uncommitted changes.
+    "--uncommitted",
 ];
 
 /// Index of the `exec` / `resume` subcommand in Codex's own args, past any global options in
@@ -2191,6 +2193,29 @@ pub fn codex_subcommand_index(args: &[String]) -> Option<usize> {
             if args.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
                 i += 1;
             }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Index of the nested `resume` / `review` word among exec's carried args, past exec's own
+/// options and their values, or `None`. Mirrors `codexNestedWordIndex` in `ts/subcommands.ts`.
+pub fn nested_word_index(native: &[String]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < native.len() {
+        let arg = &native[i];
+        if arg == "--" {
+            return None;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            return (arg == "resume" || arg == "review").then_some(i);
+        }
+        if !arg.contains('=')
+            && !CODEX_BOOLEAN_FLAGS.contains(&arg.as_str())
+            && native.get(i + 1).is_some_and(|next| !next.starts_with('-'))
+        {
+            i += 1;
         }
         i += 1;
     }
@@ -2225,6 +2250,7 @@ pub fn launch_flags_from_argv_opts(
     let mut cli_selected = is_cli_bound_script(script);
     let mut after_positional_cli = false;
     let mut exec_seen = false;
+    let mut review_seen = false;
     let mut saw_bare = false;
     // `--stream` launches treat the first `--` as the wrapper separator and
     // parse what follows as native stream flags.
@@ -2407,7 +2433,7 @@ pub fn launch_flags_from_argv_opts(
             && (if a == "exec" || a == "app-server" {
                 !exec_seen
             } else {
-                a == "resume" && exec_seen
+                a == "resume" && exec_seen && !review_seen
             })
         {
             // Codex `exec` defines the protocol (non-interactive / `--json`): keep
@@ -2424,13 +2450,14 @@ pub fn launch_flags_from_argv_opts(
             && cli_selected
             && !saw_bare
             && exec_seen
+            && !review_seen
             && a == "review"
-            && k > 0
-            && rest[k - 1] == "exec"
         {
-            // `exec review` is the nested native review subcommand, not prompt text: it stays
-            // right behind `exec` (global flags that led `exec` stay after the pair).
-            native.insert(1, a.clone());
+            // `exec review` is the nested native review subcommand (a bare `review` here is
+            // never a flag's value: flags consume their values above), not prompt text.
+            // exec's own options that came first stay in front of it; its own flags follow.
+            native.push(a.clone());
+            review_seen = true;
             after_positional_cli = true;
         } else {
             // Any other bare word is prompt text; a later `exec` belongs to it.
@@ -2619,18 +2646,34 @@ pub fn build_restart_argv_opts(
     } else {
         all_native
     };
-    // `exec review` is one-shot and never resumed: relaunch it as it was, with no `resume`
-    // in its place and no replayed prompt.
-    if proto_lead.as_deref() == Some("exec") && native.first().is_some_and(|a| a == "review") {
-        let mut out = vec![format!("--cli={cli}")];
-        out.extend(wrapper);
-        out.push("exec".to_string());
-        out.extend(native);
-        if !passthrough.is_empty() {
-            out.push("--".to_string());
-            out.extend(passthrough);
+    // `exec review` is one-shot and never resumed: relaunch it as it was, parent options in
+    // front of `review`, with no `resume` in its place. A fresh restart keeps the explicit
+    // instructions it was given; any other restart carries none.
+    if proto_lead.as_deref() == Some("exec") {
+        if let Some(at) = nested_word_index(&native) {
+            if native[at] == "review" {
+                let mut out = vec![format!("--cli={cli}")];
+                out.extend(wrapper);
+                out.push("exec".to_string());
+                out.extend(native);
+                let text = if fresh {
+                    resume_args.join(" ")
+                } else {
+                    String::new()
+                };
+                if !text.is_empty() {
+                    if text.starts_with('-') {
+                        out.push("--".to_string());
+                    }
+                    out.push(text);
+                }
+                if !passthrough.is_empty() {
+                    out.push("--".to_string());
+                    out.extend(passthrough);
+                }
+                return out;
+            }
         }
-        return out;
     }
     // Only treat `resume_args` as a replayed prompt when explicitly `fresh`
     // (never guess from `!starts_with('-')`, because CLIs like Codex resume
@@ -3624,22 +3667,139 @@ mod tests {
         let led = sv(&["agent-yes", "codex", "--model", "m", "exec", "review"]);
         assert_eq!(
             launch_flags_from_argv(&led, "codex", None).native,
-            sv(&["exec", "review", "--model", "m"])
+            sv(&["exec", "--model", "m", "review"])
         );
         let expected = sv(&["--cli=codex", "exec", "review", "--uncommitted"]);
-        for (prompt, resume, fresh) in [
-            (None, sv(&["resume", "--last"]), false),
-            (Some("hi"), sv(&["hi"]), true),
-        ] {
-            let argv =
-                build_restart_argv_opts("codex", Some(&live), prompt, &resume, &[], fresh, false);
-            assert_eq!(argv, expected);
-        }
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            None,
+            &sv(&["resume", "--last"]),
+            &[],
+            false,
+            false,
+        );
+        assert_eq!(argv, expected);
+        // A fresh restart keeps the explicit instructions it was given.
+        let fresh = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            Some("hi"),
+            &sv(&["hi"]),
+            &[],
+            true,
+            false,
+        );
+        assert_eq!(
+            fresh,
+            sv(&["--cli=codex", "exec", "review", "--uncommitted", "hi"])
+        );
         // A literal `review` after `exec --` is prompt text, not the subcommand.
         let escaped = sv(&["agent-yes", "codex", "exec", "--", "review"]);
         assert_eq!(
             launch_flags_from_argv(&escaped, "codex", None).native,
             sv(&["exec"])
+        );
+    }
+
+    #[test]
+    fn exec_review_keeps_parent_options_in_front_and_fresh_instructions() {
+        let with_opts = sv(&[
+            "agent-yes",
+            "codex",
+            "exec",
+            "--json",
+            "review",
+            "--uncommitted",
+        ]);
+        assert_eq!(
+            launch_flags_from_argv(&with_opts, "codex", None).native,
+            sv(&["exec", "--json", "review", "--uncommitted"])
+        );
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&with_opts),
+            None,
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            false,
+        );
+        assert_eq!(
+            argv,
+            sv(&["--cli=codex", "exec", "--json", "review", "--uncommitted"])
+        );
+        // A flag VALUE `review` is not the subcommand; instructions repeating the word are prompt.
+        assert_eq!(
+            launch_flags_from_argv(
+                &sv(&["agent-yes", "codex", "exec", "--model", "review"]),
+                "codex",
+                None
+            )
+            .native,
+            sv(&["exec", "--model", "review"])
+        );
+        assert_eq!(
+            launch_flags_from_argv(
+                &sv(&["agent-yes", "codex", "exec", "review", "review", "it"]),
+                "codex",
+                None
+            )
+            .native,
+            sv(&["exec", "review"])
+        );
+        // Fresh keeps the instructions (escaped when dash-leading); a plain restart carries none.
+        let live = sv(&[
+            "agent-yes",
+            "codex",
+            "exec",
+            "--json",
+            "review",
+            "--uncommitted",
+            "be strict",
+        ]);
+        let fresh = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            Some("be strict"),
+            &sv(&["be strict"]),
+            &[],
+            true,
+            false,
+        );
+        assert_eq!(
+            fresh,
+            sv(&[
+                "--cli=codex",
+                "exec",
+                "--json",
+                "review",
+                "--uncommitted",
+                "be strict"
+            ])
+        );
+        let dashed = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            Some("-x"),
+            &sv(&["-x"]),
+            &[],
+            true,
+            false,
+        );
+        assert_eq!(dashed[dashed.len() - 2..], ["--", "-x"]);
+        let plain = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            Some("be strict"),
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            false,
+        );
+        assert_eq!(
+            plain,
+            sv(&["--cli=codex", "exec", "--json", "review", "--uncommitted"])
         );
     }
 

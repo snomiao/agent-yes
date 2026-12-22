@@ -15,6 +15,8 @@ export const CODEX_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "--last",
   "--all",
   "--no-alt-screen",
+  // `codex exec review`: review the working tree's uncommitted changes.
+  "--uncommitted",
 ]);
 
 /**
