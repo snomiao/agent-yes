@@ -46,16 +46,20 @@ function fmt(a: unknown) {
   return typeof a === "string" ? a : JSON.stringify(toJsonSafe(a));
 }
 
-const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
-  ...a: string[]
-) => (...x: unknown[]) => Promise<unknown>;
+type Compiled = (...x: unknown[]) => Promise<unknown>;
 
-/** Compile `code` as an expression if it is one, else as an async function body. */
-function compile(code: string, names: string[]) {
+/**
+ * Compile `code` as an expression if it is one, else as an async function body.
+ * Through eval, not the AsyncFunction constructor: on Trusted Types pages Chrome
+ * accepts a TrustedScript in eval but still refuses one in the constructor.
+ */
+function compile(code: string, names: string[]): Compiled {
+  const fn = (body: string) =>
+    (0, eval)(trustedScript(`(async function (${names.join(", ")}) {\n${body}\n})`)) as Compiled;
   try {
-    return new AsyncFunction(...names.map(trustedScript), trustedScript(`return (${code}\n);`));
+    return fn(`return (${code}\n);`);
   } catch {
-    return new AsyncFunction(...names.map(trustedScript), trustedScript(code));
+    return fn(code);
   }
 }
 

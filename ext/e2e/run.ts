@@ -165,25 +165,33 @@ await ctx.addInitScript(() => {
     return orig.call(this, { ...init, mode: "open" });
   };
 });
+// The shop enforces Trusted Types like gemini.google.com, so the whole flow
+// (mount, selection, send, eval) runs under it.
 await ctx.route("https://shop.example/**", (r) =>
   r.fulfill({
     contentType: "text/html",
+    headers: { "content-security-policy": "require-trusted-types-for 'script'" },
     body: `<!doctype html><title>Shop</title><h1>Prices</h1><p id="intro">Today's <a href="/fruit">fruit</a> prices.</p>
 <table id="t"><tr><th>fruit</th><th>price</th></tr><tr><td>Apples</td><td>3</td></tr><tr><td>Pears</td><td id="pears">4</td></tr></table>`,
   }),
 );
+const ttErrors: string[] = [];
 const page = await ctx.newPage();
+page.on("console", (m) => /Trusted/i.test(m.text()) && ttErrors.push(m.text()));
 await page.goto("https://shop.example/prices");
-await page.addScriptTag({ content: prod });
+await page.evaluate(prod);
 await page.waitForSelector("ay-ext-root", { state: "attached" });
 
 const sh = (sel: string) => page.locator(`ay-ext-root >> ${sel}`);
-const waitShadow = (src: string) =>
-  page.waitForFunction(
-    `(() => { const r = document.querySelector("ay-ext-root")?.shadowRoot; return !!r && (${src}); })()`,
-    null,
-    { timeout: 10_000 },
-  );
+// Polls with page.evaluate (CDP Runtime.evaluate): waitForFunction would eval the
+// string inside the page, which the shop's Trusted Types policy refuses.
+const waitShadow = async (src: string, timeout = 10_000) => {
+  const expr = `(() => { const r = document.querySelector("ay-ext-root")?.shadowRoot; return !!r && (${src}); })()`;
+  for (const end = Date.now() + timeout; !(await page.evaluate(expr));) {
+    if (Date.now() > end) throw new Error(`waitShadow timed out: ${src}`);
+    await page.waitForTimeout(50);
+  }
+};
 const statusIs = (prefix: string) =>
   waitShadow(
     `r.querySelector('[data-k="status"]')?.textContent?.includes(${JSON.stringify(prefix)})`,
@@ -455,14 +463,14 @@ check("page-origin pair refused", evil.status === 403);
 
 // dev supersedes prod, whichever loads first; prod unloads completely
 await page.evaluate(() => ((window as any).__prodTimers = performance.now()));
-await page.addScriptTag({ content: dev });
+await page.evaluate(dev);
 await page.waitForTimeout(300);
 const roots = await page.evaluate(() =>
   [...document.querySelectorAll("ay-ext-root")].map((e) => (e as HTMLElement).dataset.build),
 );
 check("dev loaded after prod → only dev remains", roots.join() === "dev", roots);
 check("dev badge on the button", (await sh(".devtag").count()) === 1);
-await page.addScriptTag({ content: dev });
+await page.evaluate(dev);
 await page.waitForTimeout(300);
 check(
   "a second dev instance replaces the first (one console)",
@@ -480,7 +488,7 @@ check("Alt+A opens exactly one panel", panels === 1, panels);
 await page.keyboard.press("Alt+KeyA");
 const p2 = await ctx.newPage();
 await p2.goto("https://shop.example/other");
-await p2.addScriptTag({ content: prod });
+await p2.evaluate(prod);
 await p2.waitForTimeout(300);
 check(
   "prod never starts while dev is active (shared storage)",
@@ -497,7 +505,6 @@ await ctx.route("https://tt.example/**", (r) =>
     body: `<!doctype html><title>TT</title><p>strict page</p>`,
   }),
 );
-const ttErrors: string[] = [];
 const loadTT = async () => {
   const p = await ctx.newPage();
   p.on(
