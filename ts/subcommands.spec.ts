@@ -5816,6 +5816,8 @@ describe("subcommands.cmdReply", () => {
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     const { recordInbox } = await import("./messageLog.ts");
     const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
+    // Duplicates only count while LIVE, so the second holder must be a real process.
+    const dupLive = (await import("child_process")).spawn("sleep", ["30"], { stdio: "ignore" });
     try {
       const base = {
         cli: "claude",
@@ -5828,8 +5830,8 @@ describe("subcommands.cmdReply", () => {
         started_at: Date.now() - 60_000,
         agent_id: "dd0000000001",
       };
-      await appendGlobalPid({ ...base, pid: 999981 });
-      await appendGlobalPid({ ...base, pid: 999982 });
+      await appendGlobalPid({ ...base, pid: process.ppid });
+      await appendGlobalPid({ ...base, pid: dupLive.pid! });
       await appendGlobalPid({
         ...base,
         cli: "codex",
@@ -5842,7 +5844,7 @@ describe("subcommands.cmdReply", () => {
       await recordInbox({
         at: Date.now(),
         nonce: "d00d0001",
-        from: { pid: 999981, cli: "claude", cwd, agent_id: "dd0000000001" },
+        from: { pid: process.ppid, cli: "claude", cwd, agent_id: "dd0000000001" },
         to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
         body: "dup",
         wrapped: true,
@@ -5852,6 +5854,7 @@ describe("subcommands.cmdReply", () => {
       );
       expect(stderr.join("")).toMatch(/duplicate identity/);
     } finally {
+      dupLive.kill();
       await rm(cwd, { recursive: true, force: true });
     }
   });
@@ -5861,6 +5864,8 @@ describe("subcommands.cmdReply", () => {
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     const { recordInbox } = await import("./messageLog.ts");
     const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
+    // Duplicates only count while LIVE, so the second holder must be a real process.
+    const dupLive = (await import("child_process")).spawn("sleep", ["30"], { stdio: "ignore" });
     try {
       const base = {
         cli: "claude",
@@ -5873,8 +5878,8 @@ describe("subcommands.cmdReply", () => {
         started_at: Date.now() - 60_000,
         agent_id: "dd0000000001",
       };
-      await appendGlobalPid({ ...base, pid: 999981 });
-      await appendGlobalPid({ ...base, pid: 999982, cwd: "/repo/elsewhere" });
+      await appendGlobalPid({ ...base, pid: process.ppid });
+      await appendGlobalPid({ ...base, pid: dupLive.pid!, cwd: "/repo/elsewhere" });
       await appendGlobalPid({
         ...base,
         cli: "codex",
@@ -5887,7 +5892,7 @@ describe("subcommands.cmdReply", () => {
       await recordInbox({
         at: Date.now(),
         nonce: "d00d0002",
-        from: { pid: 999981, cli: "claude", cwd, agent_id: "dd0000000001" },
+        from: { pid: process.ppid, cli: "claude", cwd, agent_id: "dd0000000001" },
         to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
         body: "dup",
         wrapped: true,
@@ -5906,6 +5911,7 @@ describe("subcommands.cmdReply", () => {
       ).toBe(1);
       expect(stderr.join("")).toMatch(/duplicate identity/);
     } finally {
+      dupLive.kill();
       await rm(cwd, { recursive: true, force: true });
     }
   });
@@ -6040,6 +6046,66 @@ describe("subcommands.cmdReply", () => {
         runSubcommand(["bun", "cli.js", "reply", "babe5678", "--no-wait", "done"]),
       ).resolves.toBe(1);
       expect(stderr.join("")).toMatch(/restarted\/recycled after the message was sent/);
+
+      // A legacy PID target whose registration carries no start time
+      // (started_at 0) cannot be proven older than the message: refuse it.
+      const base = {
+        cli: "claude",
+        prompt: null,
+        cwd,
+        log_file: null,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+      };
+      await appendGlobalPid({
+        ...base,
+        pid: process.ppid,
+        started_at: 0,
+        agent_id: "00aa00000000",
+      });
+      await recordInbox({
+        at: Date.now() - 1000,
+        nonce: "0ff00001",
+        from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+        to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+        body: "no start time",
+        wrapped: true,
+      });
+      stderr.length = 0;
+      await expect(
+        runSubcommand(["bun", "cli.js", "reply", "0ff00001", "--no-wait", "done"]),
+      ).resolves.toBe(1);
+      expect(stderr.join("")).toMatch(/no live agent has exact pid/);
+
+      // A dead stale registration sharing the sender's agent_id must not make the
+      // identity "duplicate" and block the reply to the sole live restarted session.
+      await appendGlobalPid({
+        ...base,
+        pid: 2_999_999,
+        started_at: Date.now() - 120_000,
+        agent_id: "dd0000000001",
+      });
+      await appendGlobalPid({
+        ...base,
+        pid: process.ppid,
+        started_at: Date.now() - 90_000,
+        agent_id: "dd0000000001",
+      });
+      await recordInbox({
+        at: Date.now() - 1000,
+        nonce: "0ff00002",
+        from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000001" },
+        to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+        body: "restarted sender",
+        wrapped: true,
+      });
+      stderr.length = 0;
+      await runSubcommand(["bun", "cli.js", "reply", "0ff00002", "--no-wait", "done"]).catch(
+        () => 1,
+      );
+      expect(stderr.join("")).toMatch(/answering message 0ff00002/);
+      expect(stderr.join("")).not.toMatch(/duplicate identity|share agent_id/);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

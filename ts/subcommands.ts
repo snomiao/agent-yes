@@ -7139,12 +7139,18 @@ async function cmdSend(
         const candidates = await listRecords(undefined, {
           ...opts,
           all: false,
+          // Only LIVE registrations count: a dead/crashed stale row must not
+          // block a reply to the sole live restarted session.
+          active: true,
           cwdScope: null,
         });
         const matches = candidates.filter((r) =>
           target.kind === "agent_id"
             ? r.agent_id === target.value
-            : r.pid === target.value && r.started_at <= target.sentAt,
+            : r.pid === target.value &&
+              typeof r.started_at === "number" &&
+              r.started_at > 0 &&
+              r.started_at <= target.sentAt,
         );
         if (matches.length === 0) {
           if (target.kind === "pid") {
@@ -7790,7 +7796,7 @@ async function cmdReply(rest: string[]): Promise<number> {
   const sharedId = ambiguousReplyIdentity(
     await listRecords(undefined, {
       all: false,
-      active: false,
+      active: true,
       json: false,
       latest: false,
       cwdScope: null,
