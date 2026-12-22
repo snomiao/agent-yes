@@ -7218,7 +7218,13 @@ async function cmdSend(
     if (remote)
       return runRemoteSend(
         remote,
-        rawMessage === "-" && inputBody === undefined ? await readInput() : rawMessage,
+        rawMessage === "-" && inputBody === undefined
+          ? await readInput()
+          : // A positional --source message is untrusted on a remote target too:
+            // neutralise control/bidi characters before it leaves this host.
+            source && inputBody === undefined
+            ? sanitizeControls(rawMessage.replace(/\r\n?/g, "\n"))
+            : rawMessage,
         codeName,
         Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1",
         false,
@@ -7625,6 +7631,11 @@ async function cmdSend(
       const lines = await renderLogTailLines(record.log_file, 40).catch(() => null);
       return Boolean(lines && isWorkingScreen(lines, cfg.working));
     };
+    const targetMenuOpen = async () =>
+      Boolean(
+        record.log_file &&
+        (await extractNeedsInput(record.log_file, record.cli, liveLogExpectedPath(record))),
+      );
     for (;;) {
       if (draftTimedOut) break; // the user kept typing for the whole budget
       let retryAfterDraft = false;
@@ -7647,6 +7658,10 @@ async function cmdSend(
           if (await isUserTyping(record.pid)) return true;
           if ((await listPending(record.pid)).length > 0) return true;
           if (!record.log_file) return false;
+          // An interactive menu (selection, trust, permission) holds piped text back
+          // even when its composer reads empty or unknown: a paste plus Enter would
+          // answer it. Same block as the TS direct pump's `menuOnScreen`.
+          if (await targetMenuOpen()) return true;
           const { kind } = await readComposerState(record);
           return kind === "draft" || kind === "hidden";
         };
@@ -7724,7 +7739,10 @@ async function cmdSend(
             if (sourceBackpressure) {
               const next = lockTimeDeferral({
                 working: await targetWorkingNow(),
-                typing: await isUserTyping(record.pid),
+                typing:
+                  (await isUserTyping(record.pid)) ||
+                  // A menu opened since the wait: defer like typing.
+                  (await targetMenuOpen()),
                 draftWaited,
                 draftWaitMs,
               });

@@ -2829,6 +2829,37 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
   );
 
   it.skipIf(!itUnix)(
+    "--source never pastes into an interactive menu, even with an empty composer",
+    async () => {
+      const log = path.join(testHome, "source-menu.log");
+      const rule = "────────";
+      await writeFile(
+        log,
+        "\x1b[2J\x1b[H" +
+          [rule, "❯ ", rule, "  > Yes, I trust this folder", "    No, exit"].join("\r\n"),
+      );
+      const savedWait = process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+      process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = "600";
+      const chunks: string[] = [];
+      try {
+        await withDrainedFifo(
+          async (fifo) => {
+            const { code } = await sendSourced(fifo, log, process.pid, "piped-message");
+            await new Promise((r) => setTimeout(r, 40));
+            expect(code).toBe(4); // QUEUED: delivery deferred, then given up on
+          },
+          (bytes) => chunks.push(bytes),
+        );
+        expect(chunks.join("")).not.toContain("piped-message");
+      } finally {
+        if (savedWait === undefined) delete process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+        else process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = savedWait;
+      }
+    },
+    20_000,
+  );
+
+  it.skipIf(!itUnix)(
     "--source stops without writing when the target exits during the busy wait",
     async () => {
       const { spawn } = await import("child_process");
