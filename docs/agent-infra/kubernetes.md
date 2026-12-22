@@ -22,16 +22,18 @@ they were local.
 agent-yes has no central daemon. Wrappers coordinate through **files on one host**
 ([architecture.md](../architecture.md#process-model--ipc)):
 
-| Mechanism                          | Inside one pod | Across pods                                      |
-| ---------------------------------- | -------------- | ------------------------------------------------ |
-| `$AGENT_YES_HOME/pids.jsonl` index | works          | not visible → hub must aggregate                 |
-| FIFO `fifo/<pid>.stdin` for `send` | works          | not reachable → `send` goes over HTTP to the pod |
-| `<cwd>/.agent-yes/<pid>.raw.log`   | works          | not visible → `tail` goes over HTTP to the pod   |
-| Reaper (`reaper.jsonl`, pgid kill) | works          | n/a: pod deletion is the reaper                  |
-| `ay serve` stateless observer      | works          | becomes the per-pod API; a hub fans out to many  |
+| Mechanism                          | Inside one pod                                                                                            | Across pods                                      |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `$AGENT_YES_HOME/pids.jsonl` index | needs shared PID namespace **or** namespace-independent liveness (see `shareProcessNamespace` below)      | not visible → hub must aggregate                 |
+| FIFO `fifo/<pid>.stdin` for `send` | works (with explicit group-rw modes across split UIDs)                                                    | not reachable → `send` goes over HTTP to the pod |
+| `<cwd>/.agent-yes/<pid>.raw.log`   | works (with explicit group-rw modes across split UIDs)                                                    | not visible → `tail` goes over HTTP to the pod   |
+| Reaper (`reaper.jsonl`, pgid kill) | works inside the `agent` container; cross-container signaling needs a shared PID namespace or IPC control | n/a: pod deletion is the reaper                  |
+| `ay serve` stateless observer      | works (subject to PID-namespace liveness contract when split into a sidecar)                              | becomes the per-pod API; a hub fans out to many  |
 
-So the model is: **one pod = one agent-yes host.** Nothing changes inside the pod.
-The only new pieces are a spawn target that creates pods and a hub that talks to them.
+So the model is: **one pod = one agent-yes host**, with one caveat when splitting
+`agent` and `ay serve` into separate containers without a shared PID namespace
+(see Security below). The new cluster pieces are a spawn target that creates pods
+and a hub that talks to them.
 
 ## Architecture
 
@@ -57,8 +59,12 @@ Add a `target` to `/api/spawn`, with `local` as the default (today's path):
 - **`k8s`**: the hub runs the existing gate (allowlist / `provisionHook`), then turns
   the request into a `SandboxClaim` from a template, or a bare Pod on clusters without
   agent-sandbox. Request fields map as follows:
-  - `from` / `fork` → init-container args;
-  - `cli` + `prompt` → main-container args;
+  - **Bare Pod / cold-start Sandbox:** `from` / `fork` → init-container args;
+    `cli` + `prompt` → main-container args.
+  - **Warm pool (`SandboxWarmPool`):** warm pods run their `initContainers` _before_
+    a claim arrives, so repo/branch provisioning and agent start happen **post-claim**
+    (for example, via a claim-time RPC or controller exec into the claimed pod rather
+    than static init-container args).
   - owner / repo / branch / requesting agent → labels (`agent-yes/repo`,
     `agent-yes/branch`, `agent-yes/parent`).
 - **Later, `ax`**: translate the same request into AX `Workspace` + `Task`
@@ -74,8 +80,9 @@ Shape the request so the mapping to AX stays trivial:
 
 ### Hub aggregation
 
-- **`ay ls` / web UI:** merge the local `pids.jsonl` with `GET /api/agents` from each
-  pod. Pods are found with a label selector (`agent-yes/managed=true`).
+- **`ay ls` / web UI:** merge the local `pids.jsonl` with `GET /api/ls` (and
+  `GET /api/ls/subscribe` for live updates) from each pod. Pods are found with a
+  label selector (`agent-yes/managed=true`).
 - **`ay send <kw>` / `tail`:** resolve the keyword to `(pod, pid)`, then use the pod's
   `ay serve` HTTP API instead of a FIFO.
 - **Connection to pods:** start with in-cluster Service DNS per pod. agent-sandbox
@@ -122,12 +129,19 @@ spec:
     spec:
       runtimeClassName: gvisor
       automountServiceAccountToken: false
-      shareProcessNamespace: false # sidecar argv/env must stay invisible to the agent
+      # Keeping `shareProcessNamespace: false` hides sidecar argv/env from the agent,
+      # but prevents cross-container `kill(pid, 0)` / signal delivery on `pids.jsonl`.
+      # Either set `shareProcessNamespace: true` (keeping secrets out of argv/env) or
+      # replace PID probing with a namespace-independent liveness/control protocol.
+      shareProcessNamespace: false
       securityContext: { fsGroup: 2000 } # mounts volumes root:2000; wrapper must still set group-rw modes on new files/FIFOs
+      # Cold-start Sandbox / bare Pod only: in a SandboxWarmPool, initContainers run
+      # before a claim arrives, so warm-pool provisioning and agent launch happen
+      # post-claim (e.g. via claim-time RPC or controller exec into the warm pod).
       initContainers:
         - name: provision
           image: ghcr.io/snomiao/agent-yes:latest
-          command: ["codehost", "provision"] # args filled per claim: owner/repo@branch
+          command: ["codehost", "provision"] # cold-start args: owner/repo@branch
           volumeMounts: [{ name: ws, mountPath: /ws }]
       containers:
         - name: agent
@@ -143,7 +157,10 @@ spec:
         - name: ay-serve
           image: ghcr.io/snomiao/agent-yes:latest
           securityContext: { runAsUser: 1001, runAsNonRoot: true } # reads token via pod fsGroup (gid 2000)
-          args: ["serve", "--no-rust", "--token-file", "/run/ay/token"] # see open question 1
+          # `ay serve` defaults to 127.0.0.1: bind `--host 0.0.0.0` (gated by NetworkPolicy
+          # to hub ingress only) for Service DNS reachability, or omit the listener and use
+          # an outbound tunnel to the hub (see Security rule 4 and open question 1).
+          args: ["serve", "--no-rust", "--host", "0.0.0.0", "--token-file", "/run/ay/token"]
           env: [{ name: AGENT_YES_HOME, value: /agent-yes-home }]
           volumeMounts:
             - { name: home, mountPath: /agent-yes-home }
@@ -163,8 +180,9 @@ spec:
   sandboxTemplateRef: { name: agent-yes-claude }
 ```
 
-With a warm pool, a spawn only has to claim a pod and clone the repo. Image pull and
-agent-yes startup are already done.
+With a warm pool, image pull and pod startup are already done; on claim, the hub
+or controller provisions the requested repo/branch and launches the agent inside
+the already-running warm pod (rather than relying on pre-claim `initContainers`).
 
 ## Security
 
