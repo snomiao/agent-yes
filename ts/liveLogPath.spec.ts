@@ -127,6 +127,11 @@ describe("resolveLiveLogPath", () => {
       // Even when the symlink target and inode match, a writerless FIFO must
       // open non-blockingly and be rejected by the regular-file check.
       expect(await openVerifiedLiveLog(fdLink, fifo)).toBe(null);
+
+      // Direct non-proc writerless FIFO paths and directories must also fail
+      // non-blockingly without hanging composer/screen reads.
+      expect(await openVerifiedLiveLog(fifo)).toBe(null);
+      expect(await openVerifiedLiveLog(d)).toBe(null);
     },
   );
 

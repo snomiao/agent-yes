@@ -65,24 +65,29 @@ export async function openVerifiedLiveLog(
   if (procFd && !expectedLogPath) return null;
   let fh: FileHandle;
   try {
-    // Use O_NONBLOCK for /proc/<pid>/fd/<n> so a descriptor reused for a FIFO
-    // with no writer can never block open() indefinitely while holding a lock.
-    const openFlags = procFd ? fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) : "r";
+    // Open non-blockingly for both ordinary paths and /proc/<pid>/fd/<n> so a
+    // writerless FIFO (either recorded directly or from a reused fd) can never
+    // block open() indefinitely while holding a lock.
+    const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
     fh = await open(livePath, openFlags);
   } catch {
     return null;
   }
-  if (!procFd) return fh;
   try {
-    const [fdStat, linkTarget, pathStat] = await Promise.all([
-      fh.stat(),
+    const fdStat = await fh.stat();
+    if (!fdStat.isFile()) {
+      await fh.close().catch(() => null);
+      return null;
+    }
+    if (!procFd) return fh;
+    const [linkTarget, pathStat] = await Promise.all([
       readlink(livePath).catch(() => null),
       stat(livePath).catch(() => null),
     ]);
     const expectedOk =
       linkTarget === expectedLogPath || linkTarget === `${expectedLogPath} (deleted)`;
     const inodeOk = pathStat !== null && pathStat.dev === fdStat.dev && pathStat.ino === fdStat.ino;
-    if (!fdStat.isFile() || !expectedOk || !inodeOk) {
+    if (!expectedOk || !inodeOk) {
       await fh.close().catch(() => null);
       return null;
     }

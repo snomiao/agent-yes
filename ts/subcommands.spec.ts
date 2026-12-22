@@ -1515,6 +1515,32 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
     },
   );
 
+  it.skipIf(!itUnix)(
+    "extractNeedsInput detects a menu prompt through a recovered /proc fd when expectedLogPath is passed",
+    async () => {
+      const { extractNeedsInput } = await loadModule();
+      const { symlink } = await import("fs/promises");
+      const tmp = await mkdtemp(path.join(tmpdir(), "ay-proc-menu-"));
+      try {
+        const log = path.join(tmp, "123.raw.log");
+        await writeFile(log, "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel\r\n");
+        const fdDir = path.join(tmp, "proc", "123", "fd");
+        const fdLink = path.join(fdDir, "12");
+        await mkdir(fdDir, { recursive: true });
+        await symlink(log, fdLink);
+
+        // Without expectedLogPath, proc fd verification fails closed.
+        expect(await extractNeedsInput(fdLink, "claude")).toBe(null);
+        // With expectedLogPath, menu detection succeeds on the recovered descriptor.
+        const ni = await extractNeedsInput(fdLink, "claude", log);
+        expect(ni).not.toBe(null);
+        expect(ni?.question).toContain("Do you want to proceed?");
+      } finally {
+        await rm(tmp, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
   // The two ways framing must NOT happen, checked on the wire rather than on the
   // predicate — a wiring mistake here is invisible to a unit test.
   const fifoCase = async (cli: string, body: string) => {

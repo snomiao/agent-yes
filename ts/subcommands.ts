@@ -2908,7 +2908,7 @@ async function runAllRemotesLs(opts: {
         const [tasks, badges, git, typing] = alive
           ? await Promise.all([
               r.log_file ? extractTaskCounts(r.log_file) : Promise.resolve(null),
-              r.log_file ? extractBadges(r.log_file) : Promise.resolve([]),
+              r.log_file ? extractBadges(r.log_file, liveLogExpectedPath(r)) : Promise.resolve([]),
               gitStatusOnce(r.workdir ?? r.cwd, gitRootCache, gitInfoCache),
               isUserTyping(r.pid),
             ])
@@ -3323,7 +3323,7 @@ export async function deriveLiveState(
   if (r.unresponsive) return { state: "stuck", question: null };
   // A blocked menu overrides active/idle (alive + quiet, but waiting for an answer).
   if (r.log_file) {
-    const ni = await extractNeedsInput(r.log_file, r.cli);
+    const ni = await extractNeedsInput(r.log_file, r.cli, liveLogExpectedPath(r));
     if (ni) return { state: "needs_input", question: ni.question };
     // Quiet long enough to read "idle", but the screen still shows a busy marker
     // => wedged mid-stream, not finished. Surface as `stuck`, not `idle`.
@@ -5768,7 +5768,11 @@ export async function submitStableDraft(
   // A draft too tall for the box to read as on screen is "hidden": give it twice
   // the wait (~30 s by default), and never press Enter on a menu or dialog.
   if (state.kind === "hidden") {
-    if (!record.log_file || (await extractNeedsInput(record.log_file, record.cli))) return false;
+    if (
+      !record.log_file ||
+      (await extractNeedsInput(record.log_file, record.cli, liveLogExpectedPath(record)))
+    )
+      return false;
   }
   const base = await composerFingerprint(record);
   if (base === null) return false;
@@ -5832,10 +5836,14 @@ async function readLogTailBytes(
   return buf;
 }
 
-export async function extractNeedsInput(logPath: string, cli: string): Promise<NeedsInput | null> {
+export async function extractNeedsInput(
+  logPath: string,
+  cli: string,
+  expectedLogPath?: string,
+): Promise<NeedsInput | null> {
   const cfg = (await cliDefaults())[cli];
   if (!cfg?.needsInput?.length) return null;
-  const lines = await renderLogTailLines(logPath, 40);
+  const lines = await renderLogTailLines(logPath, 40, undefined, expectedLogPath);
   if (!lines) return null;
   return classifyNeedsInput(lines, { needsInput: cfg.needsInput, working: cfg.working });
 }
@@ -5845,8 +5853,8 @@ export async function extractNeedsInput(logPath: string, cli: string): Promise<N
  * tail window `ay tail` renders, no CLI-specific config needed. Returns [] on
  * any read/render error or an empty log, same failure shape as extractNeedsInput.
  */
-export async function extractBadges(logPath: string): Promise<string[]> {
-  const lines = await renderLogTailLines(logPath, 40);
+export async function extractBadges(logPath: string, expectedLogPath?: string): Promise<string[]> {
+  const lines = await renderLogTailLines(logPath, 40, undefined, expectedLogPath);
   if (!lines) return [];
   return matchBadges(lines);
 }
@@ -5901,7 +5909,12 @@ export async function isAgentStuck(
       .then((s) => s.mtimeMs)
       .catch(() => null));
   if (mtime === null || Date.now() - mtime < STUCK_THRESHOLD_MS) return false;
-  const lines = await renderLogTailLines(record.log_file, 40);
+  const lines = await renderLogTailLines(
+    record.log_file,
+    40,
+    undefined,
+    liveLogExpectedPath(record),
+  );
   if (!lines) return false;
   return isWorkingScreen(lines, cfg.working);
 }
@@ -9403,7 +9416,7 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   // A blocked interactive menu overrides active/idle — the agent is alive and
   // quiet, but quiet because it's waiting for an answer, not because it's done.
   if (record.mode !== "stream" && state !== "stopped" && record.log_file) {
-    const ni = await extractNeedsInput(record.log_file, record.cli);
+    const ni = await extractNeedsInput(record.log_file, record.cli, liveLogExpectedPath(record));
     if (ni) {
       state = "needs_input";
       question = ni.question;
