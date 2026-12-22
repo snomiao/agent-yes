@@ -847,8 +847,11 @@ pub fn derive_last_active_at(rec: &PidRecord) -> i64 {
     } else {
         rec.log_file.as_deref().and_then(file_mtime_ms)
     };
+    // A write to the agent's FIFO (`ay send`, console composer) counts too —
+    // conservative for --idle-over; mirrors `deriveLastActiveAt` in TS.
+    let fifo_at = rec.fifo_file.as_deref().and_then(file_mtime_ms);
     let stdin_at = last_stdin_at(rec.pid);
-    pick_last_active(rec.started_at, &[output_at, stdin_at])
+    pick_last_active(rec.started_at, &[output_at, stdin_at, fifo_at])
 }
 
 /// `last_active` (ISO UTC ms) and `idle_for_s` (whole non-negative seconds)
