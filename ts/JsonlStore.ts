@@ -90,14 +90,28 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
       const handle = await open(this.filePath, "r");
       try {
         const st = await handle.stat();
-        if (this.fileId !== null && `${st.dev}:${st.ino}` !== this.fileId && attempt < 2) {
+        if (this.fileId !== null && `${st.dev}:${st.ino}` !== this.fileId) {
+          // The file was replaced (compacted) since indexing: the offsets are stale.
+          if (attempt >= 2)
+            throw new Error(
+              `JsonlStore: ${this.filePath} kept being replaced; refusing a stale read`,
+            );
           await handle.close().catch(() => undefined);
           await this.load();
           continue;
         }
         const buf = Buffer.alloc(len);
         const { bytesRead } = await handle.read(buf, 0, len, off);
-        return JSON.parse(buf.subarray(0, bytesRead).toString("utf8").trim()) as T & JsonlDoc;
+        const parsed = JSON.parse(buf.subarray(0, bytesRead).toString("utf8").trim()) as T &
+          JsonlDoc;
+        // Never hand back another record's bytes: confirm what the offset pointed at.
+        if (parsed._id !== id) {
+          if (attempt >= 2) throw new Error(`JsonlStore: record ${id} not at its indexed offset`);
+          await handle.close().catch(() => undefined);
+          await this.load();
+          continue;
+        }
+        return parsed;
       } finally {
         await handle.close().catch(() => undefined);
       }

@@ -214,7 +214,13 @@ export class WebhookRouteStore {
   }
 
   private async readState(): Promise<WebhookRouteState> {
-    const raw = await readFile(this.stateFile, "utf8").catch(() => null);
+    // Only a missing file means "no state yet". Any other read error (EMFILE, EACCES,
+    // EIO, ...) must propagate: falling through to the spool-derived defaults would
+    // reset the cursors and resend events that were already delivered.
+    const raw = await readFile(this.stateFile, "utf8").catch((err: NodeJS.ErrnoException) => {
+      if (err?.code === "ENOENT") return null;
+      throw err;
+    });
     if (raw) {
       try {
         const state = JSON.parse(raw) as Partial<WebhookRouteState>;

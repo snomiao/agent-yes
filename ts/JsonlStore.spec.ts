@@ -231,6 +231,36 @@ describe("JsonlStore", () => {
     });
   });
 
+  describe("slim readFull fails closed", () => {
+    it("refuses a record whose offset now holds another record (same inode, rewritten in place)", async () => {
+      const slimOpts = { slim: { drop: ["body"] } };
+      const store = new JsonlStore(TEST_FILE, slimOpts);
+      await store.load();
+      for (const name of ["a", "b"])
+        await store.append({ _id: name, body: `body-of-${name}-${"x".repeat(40)}` } as any);
+      const reader = new JsonlStore(TEST_FILE, slimOpts);
+      await reader.load();
+      // Rewrite the SAME file in place (same inode) so `b`'s offset points at other bytes.
+      const lines = (await readFile(TEST_FILE, "utf-8")).trim().split("\n");
+      const swapped = [lines[1]!, lines[0]!].join("\n") + "\n";
+      await writeFile(TEST_FILE, swapped);
+      // The index is rebuilt and the right record comes back, never `a`'s bytes.
+      const healed = new JsonlStore(TEST_FILE, slimOpts);
+      await healed.load();
+      await writeFile(TEST_FILE, lines.join("\n") + "\n");
+      await healed.load();
+      await writeFile(TEST_FILE, swapped);
+      expect((await healed.readFull("b"))?._id).toBe("b");
+      // If the rebuild cannot fix it (here: reloading is a no-op), it fails closed
+      // instead of returning the wrong record.
+      await writeFile(TEST_FILE, lines.join("\n") + "\n");
+      await reader.load();
+      await writeFile(TEST_FILE, swapped);
+      (reader as any).load = async () => (reader as any).docs;
+      await expect(reader.readFull("b")).rejects.toThrow(/offset|replaced/);
+    });
+  });
+
   describe("compact", () => {
     it("should deduplicate entries", async () => {
       await store.load();

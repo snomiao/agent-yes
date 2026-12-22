@@ -434,4 +434,17 @@ describe("durable webhook route spool", () => {
       }),
     ).toBe(webhookRouteId(config));
   });
+
+  it("does not reset cursors when the state file fails to read for a reason other than ENOENT", async () => {
+    let store = await open();
+    const stateFile = path.join(store.dir, "state.json");
+    await rm(stateFile, { force: true });
+    // A directory where the state file should be: readFile fails with EISDIR, not ENOENT.
+    await mkdir(stateFile, { recursive: true });
+    await expect(open()).rejects.toThrow(/EISDIR|illegal operation/i);
+    await rm(stateFile, { recursive: true, force: true });
+    // A genuinely missing file is still the normal "no state yet" case.
+    store = await open();
+    expect(store.dir).toBeTruthy();
+  });
 });
