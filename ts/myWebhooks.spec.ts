@@ -580,3 +580,81 @@ describe("superviseStream endpoint deletion", () => {
     expect(siblingDone).toBe(true);
   });
 });
+
+describe("stream liveness and deletion while offline", () => {
+  it("reconnects when no hello arrives before the handshake deadline", async () => {
+    const socket = new FakeWebSocket();
+    const options = streamOptions(socket, {
+      deps: deps({ webSocket: () => socket as unknown as WebSocket, handshakeMs: 20 }),
+    });
+    const pending = streamOnce(options);
+    socket.open(); // opened, but the server never says hello
+    await expect(pending).rejects.toThrow(/handshake timed out/);
+    expect(socket.closed?.code).toBe(4013);
+  });
+
+  it("closes and reconnects when a ping gets no pong", async () => {
+    const socket = new FakeWebSocket();
+    const options = streamOptions(socket, {
+      deps: deps({
+        webSocket: () => socket as unknown as WebSocket,
+        heartbeatMs: 15,
+        handshakeMs: 5_000,
+      }),
+    });
+    const pending = streamOnce(options);
+    socket.open();
+    socket.message(JSON.stringify({ type: "hello", last: 0, first: 0, more: false }));
+    const outcome = await pending;
+    expect(outcome.reconnect).toBe(true);
+    expect(socket.sent).toContain("ping");
+    expect(socket.closed?.code).toBe(4014);
+  });
+
+  it("stops reconnecting once the API reports the endpoint gone (404), siblings unaffected", async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    let sockets = 0;
+    const gone = new Response(JSON.stringify({ error: "not found" }), {
+      status: 404,
+      headers: { "content-type": "application/json" },
+    });
+    const run = superviseStream({
+      ...streamOptions(new FakeWebSocket()),
+      deps: deps({
+        webSocket: () => {
+          sockets++;
+          const socket = new FakeWebSocket();
+          queueMicrotask(() => socket.close(1006, "")); // handshake failed (HTTP 404)
+          return socket as unknown as WebSocket;
+        },
+        fetch: (async () => gone.clone()) as unknown as typeof fetch,
+        sleep: async () => {},
+      }),
+    });
+    await expect(run).resolves.toBeUndefined();
+    expect(sockets).toBe(1);
+  });
+
+  it("keeps retrying on transient API failures", async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const abort = new AbortController();
+    let sockets = 0;
+    const run = superviseStream({
+      ...streamOptions(new FakeWebSocket()),
+      signal: abort.signal,
+      deps: deps({
+        webSocket: () => {
+          sockets++;
+          const socket = new FakeWebSocket();
+          queueMicrotask(() => socket.close(1006, ""));
+          if (sockets >= 3) abort.abort();
+          return socket as unknown as WebSocket;
+        },
+        fetch: (async () => new Response("{}", { status: 503 })) as unknown as typeof fetch,
+        sleep: async () => {},
+      }),
+    });
+    await run;
+    expect(sockets).toBeGreaterThanOrEqual(3);
+  });
+});

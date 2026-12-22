@@ -644,6 +644,24 @@ describe("account webhook backend", () => {
     expect(create.status).toBe(400);
   });
 
+  it("rejects an event whose escaped size exceeds the row budget before reserving quota", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "oversize");
+    const endpoint = await createEndpoint(f, token, "custom");
+    // ~1 MiB of backslashes doubles when embedded as a JSON string.
+    const response = await deliver(f, endpoint, "\\".repeat(1_000_000), {
+      delivery: "oversize-1",
+    });
+    expect(response.status).toBe(413);
+    const usage = f.db.query("SELECT COUNT(*) AS count FROM webhook_daily_usage").get() as {
+      count: number;
+    };
+    expect(usage.count).toBe(0);
+    expect(f.hubs.get(endpoint.id)!.db.query("SELECT COUNT(*) AS count FROM events").get()).toEqual(
+      { count: 0 },
+    );
+  });
+
   it("never restarts a hub sequence and never reuses a deleted endpoint id", async () => {
     const f = await fixture();
     const token = await addAccount(f, "sequence");

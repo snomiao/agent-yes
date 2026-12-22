@@ -188,13 +188,15 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
 
     // Never fall back to rewriting the live file in place: a failed write or lock
     // must leave the existing spool intact, so drop the partial temp and propagate.
+    // A per-attempt temp path: a lock loser must never touch another writer's file.
+    const ownTemp = `${this.filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
     try {
       await this.withLock(async () => {
-        await writeTo(this.tempPath);
-        await rename(this.tempPath, this.filePath);
+        await writeTo(ownTemp);
+        await rename(ownTemp, this.filePath);
       });
     } catch (error) {
-      await unlink(this.tempPath).catch(() => undefined);
+      await unlink(ownTemp).catch(() => undefined);
       throw error;
     }
   }

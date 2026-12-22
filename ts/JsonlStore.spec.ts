@@ -199,10 +199,34 @@ describe("JsonlStore", () => {
       await store.append({ _id: "k1", name: "keep" } as any);
       await store.append({ _id: "k2", name: "me" } as any);
       const before = await readFile(TEST_FILE, "utf-8");
-      // A directory squatting on the temp path makes opening it for writing fail.
-      await mkdir(TEST_FILE + "~", { recursive: true });
-      await expect(store.compact()).rejects.toThrow();
+      // Make the directory read-only so creating the temp file fails.
+      const { chmod } = await import("fs/promises");
+      await chmod(TEST_DIR, 0o500);
+      try {
+        await expect(store.compact()).rejects.toThrow();
+      } finally {
+        await chmod(TEST_DIR, 0o700);
+      }
       expect(await readFile(TEST_FILE, "utf-8")).toBe(before);
+    });
+
+    it("never removes another writer's temp files when the lock cannot be acquired", async () => {
+      await store.load();
+      await store.append({ _id: "l1", name: "x" } as any);
+      const foreign = `${TEST_FILE}.4242.1.other.tmp`;
+      const legacy = TEST_FILE + "~";
+      await writeFile(foreign, "partial");
+      await writeFile(legacy, "partial");
+      const { lock } = await import("proper-lockfile");
+      const lockfilePath = TEST_FILE + ".lock";
+      const release = await lock(lockfilePath, { realpath: false, lockfilePath });
+      try {
+        await expect(store.compact()).rejects.toThrow();
+      } finally {
+        await release();
+      }
+      expect(await readFile(foreign, "utf-8")).toBe("partial");
+      expect(await readFile(legacy, "utf-8")).toBe("partial");
     });
 
     it("should handle empty store", async () => {

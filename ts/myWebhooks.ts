@@ -63,6 +63,9 @@ export interface MyWebhooksDeps {
   fetch?: typeof fetch;
   webSocket?: (url: string) => WebSocket;
   sleep?: (ms: number) => Promise<unknown>;
+  /** Stream handshake deadline (until `hello`) and heartbeat period; tests shorten them. */
+  handshakeMs?: number;
+  heartbeatMs?: number;
 }
 
 type StreamFilters = WebhookRouteFilters & { all: true };
@@ -577,7 +580,7 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
   const release = await acquireWebhookRouteLock(routeId);
   let store: WebhookRouteStore;
   try {
-    store = await WebhookRouteStore.open(routeId);
+    store = await WebhookRouteStore.open(routeId, { repair: true });
     await store.writeMeta(
       config,
       endpoints.map((endpoint) => endpoint.id),
@@ -789,6 +792,19 @@ export type StreamOptions = {
   onGap: (from: number, to: number) => void;
 };
 
+/** A failed stream may mean the endpoint was deleted while offline: 404 is terminal, anything else retries. */
+async function endpointGone(options: StreamOptions): Promise<boolean> {
+  try {
+    const origin = new URL(options.endpoint.baseUrl).origin;
+    await new WebhookApi(options.token, origin, options.deps.fetch).request(
+      `/${encodeURIComponent(options.endpoint.id)}`,
+    );
+    return false;
+  } catch (error) {
+    return error instanceof WebhookApiError && error.status === 404;
+  }
+}
+
 export async function superviseStream(options: StreamOptions): Promise<void> {
   let since = options.since;
   let backoff = 500;
@@ -812,6 +828,12 @@ export async function superviseStream(options: StreamOptions): Promise<void> {
     const progressed = outcome.since > since;
     since = outcome.since;
     if (!outcome.reconnect || options.signal.aborted) return;
+    if (!progressed && (await endpointGone(options))) {
+      process.stderr.write(
+        `webhook stream ${options.endpoint.id}: endpoint no longer exists; stopping\n`,
+      );
+      return;
+    }
     if (progressed) {
       // Replay pagination or a healthy session: continue immediately, reset backoff.
       backoff = 500;
@@ -834,6 +856,7 @@ export async function streamOnce(
   let frames = Promise.resolve();
   let openTimeout: ReturnType<typeof setTimeout> | undefined;
   let ping: ReturnType<typeof setInterval> | undefined;
+  let alive = true;
 
   return await new Promise((resolve, reject) => {
     const finish = (error?: unknown) => {
@@ -864,7 +887,7 @@ export async function streamOnce(
     options.signal.addEventListener("abort", abort, { once: true });
     socket.addEventListener("open", () => {
       if (settled) return;
-      if (openTimeout) clearTimeout(openTimeout);
+      // The handshake deadline stays armed until the server's hello arrives.
       socket.send(
         JSON.stringify({
           auth: options.token,
@@ -875,6 +898,7 @@ export async function streamOnce(
     });
     socket.addEventListener("message", (message) => {
       if (settled) return;
+      alive = true;
       frames = frames.then(async () => {
         if (typeof message.data !== "string") return;
         if (message.data === "pong") return;
@@ -900,6 +924,7 @@ export async function streamOnce(
           return;
         }
         if (frame.type !== "hello") return;
+        if (openTimeout) clearTimeout(openTimeout);
         const last = Number(frame.last) || 0;
         const first = Number(frame.first) || 0;
         const more = frame.more === true;
@@ -955,11 +980,21 @@ export async function streamOnce(
       try {
         socket.close(4013, "handshake timeout");
       } catch {}
-    }, 15_000);
+    }, options.deps.handshakeMs ?? 15_000);
     if (typeof openTimeout.unref === "function") openTimeout.unref();
     ping = setInterval(() => {
-      if (socket.readyState === 1) socket.send("ping");
-    }, 30_000);
+      if (socket.readyState !== 1) return;
+      if (!alive) {
+        // Nothing (not even a pong) since the last ping: half-open, reconnect.
+        finish();
+        try {
+          socket.close(4014, "heartbeat timeout");
+        } catch {}
+        return;
+      }
+      alive = false;
+      socket.send("ping");
+    }, options.deps.heartbeatMs ?? 30_000);
     if (typeof ping.unref === "function") ping.unref();
     if (options.signal.aborted) abort();
   });

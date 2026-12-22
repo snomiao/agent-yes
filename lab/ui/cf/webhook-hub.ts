@@ -58,6 +58,9 @@ const REPLAY_MAX_BYTES = 8 * 1024 * 1024;
 
 const text = (value: unknown, max = 200) => (typeof value === "string" ? value.slice(0, max) : "");
 
+/** Safe budget under the 2 MiB Durable Object SQLite row limit. */
+const MAX_EVENT_ROW_BYTES = 1_900_000;
+
 export class WebhookHub {
   constructor(
     private state: DurableObjectState,
@@ -253,6 +256,12 @@ export class WebhookHub {
     if (!delivery || !event || typeof event !== "object")
       return jsonResponse({ error: "invalid record" }, 400);
 
+    // Serialize once, up front: escaping can expand a body past the DO SQLite row
+    // limit, and that must be rejected before any daily quota is reserved.
+    const serialized = JSON.stringify(event);
+    if (new TextEncoder().encode(serialized).length > MAX_EVENT_ROW_BYTES)
+      return jsonResponse({ error: "event too large" }, 413);
+
     const now = Date.now();
     this.deleteExpired(now);
     const duplicate = this.state.storage.sql
@@ -308,7 +317,7 @@ export class WebhookHub {
         "INSERT INTO events (delivery, at, body) VALUES (?, ?, ?) RETURNING seq",
         delivery,
         now,
-        JSON.stringify(event),
+        serialized,
       )
       .one();
 

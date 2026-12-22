@@ -149,14 +149,22 @@ export class WebhookRouteStore {
     );
   }
 
-  static async open(routeId: string): Promise<WebhookRouteStore> {
+  /**
+   * Open a route spool. Read-only by default: `repair: true` may append a newline
+   * to an unterminated tail and must only be used while holding the exclusive
+   * route lock, since an active writer's multi-write append would otherwise be split.
+   */
+  static async open(
+    routeId: string,
+    options: { repair?: boolean } = {},
+  ): Promise<WebhookRouteStore> {
     const store = new WebhookRouteStore(routeId);
     await mkdir(store.dir, { recursive: true, mode: 0o700 });
     // A crash mid-append can leave an unterminated final record. Isolate it on its
     // own line so the next append cannot fuse with it and corrupt a good record.
     const spoolFile = path.join(store.dir, "events.jsonl");
     // Inspect only the final byte; the spool can be large.
-    const handle = await openFile(spoolFile, "r").catch(() => null);
+    const handle = options.repair ? await openFile(spoolFile, "r").catch(() => null) : null;
     if (handle) {
       try {
         const { size } = await handle.stat();

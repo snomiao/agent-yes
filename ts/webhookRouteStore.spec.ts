@@ -182,7 +182,7 @@ describe("durable webhook route spool", () => {
     await first.spool("wh_endpoint", 1, { kind: "custom", action: "received", body: "a" }, 1);
     const file = path.join(first.dir, "events.jsonl");
     await writeFile(file, (await readFile(file, "utf8")) + '{"_id":"wh_endpoint:2","se');
-    const reopened = await open();
+    const reopened = await WebhookRouteStore.open(webhookRouteId(config), { repair: true });
     await reopened.spool("wh_endpoint", 3, { kind: "custom", action: "received", body: "c" }, 3);
     const again = await open();
     expect(again.events().map((row) => row.serverSeq)).toEqual([1, 3]);
@@ -320,6 +320,22 @@ describe("durable webhook route spool", () => {
     await writeFile(path.join(dir, "old.json.99.tmp"), "{}");
     expect(await sweepWebhookRouteReceipts(store.routeId, "abc")).toBe(2);
     expect((await readdir(dir)).sort()).toEqual(["abc.json", "abc.json.1234.tmp"]);
+  });
+
+  it("opens read-only without touching an unterminated tail, and repairs only on request", async () => {
+    const writer = await WebhookRouteStore.open(webhookRouteId(config), { repair: true });
+    await writer.spool("wh_endpoint", 1, { kind: "custom", action: "received", body: "ok" }, 1);
+    const spool = path.join(writer.dir, "events.jsonl");
+    // An active writer is mid-append of a large record: no newline yet.
+    await writeFile(spool, (await readFile(spool, "utf8")) + '{"_id":"half","seq":2', "utf8");
+    const before = await readFile(spool, "utf8");
+
+    const reader = await open();
+    expect(reader.events().length).toBe(1);
+    expect(await readFile(spool, "utf8")).toBe(before);
+
+    await WebhookRouteStore.open(webhookRouteId(config), { repair: true });
+    expect(await readFile(spool, "utf8")).toBe(before + "\n");
   });
 
   it("uses a stable route id independent of filter ordering", () => {
