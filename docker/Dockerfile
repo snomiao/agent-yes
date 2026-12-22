@@ -45,7 +45,7 @@ RUN curl -fsSL https://gh.io/copilot-install | bash
 # Remaining tools via bun (no native installers available)
 RUN bun add -g \
     @qwen-code/qwen-code \
-    @vibe-kit/grok-cli \
+    @xai-official/grok \
     @openai/codex \
     @augmentcode/auggie \
     opencode-ai
