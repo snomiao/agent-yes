@@ -151,6 +151,27 @@ describe("durable webhook route spool", () => {
     await releaseAfterRestart();
   });
 
+  it("starts delivered-event retention at delivery time, not receipt time", async () => {
+    const store = await open();
+    await store.spool("wh_endpoint", 1, { kind: "custom", action: "received", body: "old" }, 1);
+    const { batch } = await store.prepareDelivery("test-lane");
+    await writeWebhookRouteReceipt(store.receiptRef(batch!));
+    const deliveredAt = 10 * 86_400_000;
+    await store.commitReceipt(batch, deliveredAt);
+    expect(await store.pruneDelivered(1, deliveredAt + 1_000)).toBe(0);
+    expect(await store.pruneDelivered(1, deliveredAt + 2 * 86_400_000)).toBe(1);
+  });
+
+  it("keeps one route identity whether or not wake is enabled", () => {
+    const base = {
+      selector: "github",
+      target: "lane",
+      apiUrl: "https://example.test",
+      filters: {},
+    };
+    expect(webhookRouteId({ ...base, wake: false })).toBe(webhookRouteId({ ...base, wake: true }));
+  });
+
   it("never prunes an undelivered event, but applies retention after delivery", async () => {
     let store = await open();
     await store.spool("wh_endpoint", 1, { kind: "custom", action: "received", body: "keep me" }, 1);
@@ -158,7 +179,7 @@ describe("durable webhook route spool", () => {
     expect(store.events()).toHaveLength(1);
     const { batch } = await store.prepareDelivery("test-lane");
     await writeWebhookRouteReceipt(store.receiptRef(batch!));
-    await store.commitReceipt(batch);
+    await store.commitReceipt(batch, 0);
     expect(await store.pruneDelivered(1, 3 * 86_400_000)).toBe(1);
     expect(store.events()).toEqual([]);
 
@@ -183,7 +204,7 @@ describe("durable webhook route spool", () => {
     );
     const { batch } = await store.prepareDelivery("test-lane");
     await writeWebhookRouteReceipt(store.receiptRef(batch!));
-    await store.commitReceipt(batch);
+    await store.commitReceipt(batch, 0);
     expect(await store.pruneDelivered(1, 3 * 86_400_000)).toBe(1);
 
     // Keep `store` alive while removing its directory. JsonlStore owns no

@@ -53,6 +53,9 @@ export type ReplayResult = {
   hello: { type: "hello"; last: number; first: number; more: boolean };
 };
 
+/** Cumulative payload budget for one replay page (isolate memory is 128 MiB). */
+const REPLAY_MAX_BYTES = 8 * 1024 * 1024;
+
 const text = (value: unknown, max = 200) => (typeof value === "string" ? value.slice(0, max) : "");
 
 export class WebhookHub {
@@ -164,6 +167,7 @@ export class WebhookHub {
     const cutoff = this.deleteExpired();
     const events: ReplayResult["events"] = [];
     let more = false;
+    let bytes = 0;
     for (const row of this.state.storage.sql.exec<StoredEvent>(
       "SELECT seq, delivery, at, body FROM events WHERE seq > ? AND at >= ? ORDER BY seq",
       since,
@@ -171,10 +175,16 @@ export class WebhookHub {
     )) {
       const event = JSON.parse(row.body) as WebhookEvent;
       if (!streamEventVisible(all, filter, event)) continue;
-      if (events.length === limit) {
+      // Bound a page by payload bytes as well as count: custom events may carry
+      // 1 MiB each, which would otherwise exhaust isolate memory.
+      if (
+        events.length === limit ||
+        (events.length > 0 && bytes + row.body.length > REPLAY_MAX_BYTES)
+      ) {
         more = true;
         break;
       }
+      bytes += row.body.length;
       events.push({ seq: row.seq, event });
     }
     return {

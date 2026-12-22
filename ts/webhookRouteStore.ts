@@ -64,6 +64,8 @@ interface WebhookRouteState {
   lastSeq: number;
   /** Last contiguous local spool sequence whose pointer reached the target CLI. */
   delivered: number;
+  /** When each delivered range was handed to the target; retention starts here. */
+  deliveries?: { toSeq: number; at: number }[];
   inFlight?: WebhookRouteBatch;
 }
 
@@ -97,7 +99,9 @@ function canonicalConfig(config: WebhookRouteConfig): WebhookRouteConfig {
 /** A route definition has one stable identity, so restarts reopen the same spool. */
 export function webhookRouteId(config: WebhookRouteConfig): string {
   return `route_${createHash("sha256")
-    .update(JSON.stringify(canonicalConfig(config)))
+    // `wake` is a mutable delivery policy, not identity: enabling it later must
+    // keep reusing the same spool, cursors and pending backlog.
+    .update(JSON.stringify({ ...canonicalConfig(config), wake: false }))
     .digest("hex")
     .slice(0, 16)}`;
 }
@@ -170,6 +174,11 @@ export class WebhookRouteStore {
               ...this.events().map((row) => row.seq),
             ),
             delivered: state.delivered!,
+            deliveries: Array.isArray(state.deliveries)
+              ? state.deliveries.filter(
+                  (entry) => Number.isSafeInteger(entry?.toSeq) && Number.isFinite(entry?.at),
+                )
+              : undefined,
             inFlight: validBatch(state.inFlight) ? state.inFlight : undefined,
           };
         }
@@ -321,10 +330,14 @@ export class WebhookRouteStore {
     return { routeId: this.routeId, batchId: batch.batchId };
   }
 
-  async commitReceipt(batch = this.state.inFlight): Promise<boolean> {
+  async commitReceipt(batch = this.state.inFlight, now = Date.now()): Promise<boolean> {
     if (!batch || this.state.inFlight?.batchId !== batch.batchId) return false;
     if (!(await readWebhookRouteReceipt(this.receiptRef(batch)))) return false;
     this.state.delivered = Math.max(this.state.delivered, batch.toSeq);
+    this.state.deliveries = [
+      ...(this.state.deliveries ?? []),
+      { toSeq: batch.toSeq, at: now },
+    ].slice(-200);
     delete this.state.inFlight;
     await this.saveState();
     return true;
@@ -340,8 +353,14 @@ export class WebhookRouteStore {
   /** Delivered rows age out; undelivered rows are never removed. */
   async pruneDelivered(retentionDays: number, now = Date.now()): Promise<number> {
     const cutoff = now - Math.max(1, retentionDays) * 86_400_000;
+    // Retention of a delivered row starts when its pointer was delivered (never
+    // earlier than it was received), so a backlog that sat while the agent was
+    // offline stays usable after the pointer arrives.
+    const deliveredAt = (seq: number): number =>
+      (this.state.deliveries ?? []).find((entry) => entry.toSeq >= seq)?.at ?? 0;
     const removable = this.events().filter(
-      (row) => row.seq <= this.state.delivered && row.receivedAt < cutoff,
+      (row) =>
+        row.seq <= this.state.delivered && Math.max(row.receivedAt, deliveredAt(row.seq)) < cutoff,
     );
     for (const row of removable) await this.jsonl.deleteById(row._id);
     if (removable.length) await this.jsonl.compact();

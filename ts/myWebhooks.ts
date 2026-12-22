@@ -525,12 +525,19 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
     filters: filtersFrom(argv as Record<string, unknown>),
   };
   const routeId = webhookRouteId(config);
-  const store = await WebhookRouteStore.open(routeId);
-  await store.writeMeta(
-    config,
-    endpoints.map((endpoint) => endpoint.id),
-  );
+  // Take the exclusive lock before reading any mutable spool state.
   const release = await acquireWebhookRouteLock(routeId);
+  let store: WebhookRouteStore;
+  try {
+    store = await WebhookRouteStore.open(routeId);
+    await store.writeMeta(
+      config,
+      endpoints.map((endpoint) => endpoint.id),
+    );
+  } catch (error) {
+    await release().catch(() => undefined);
+    throw error;
+  }
   process.stdout.write(
     `route ${routeId}: ${selector} -> ${target}${argv.wake ? " (wake enabled)" : ""}\n` +
       `spool: ${path.join(store.dir, "events.jsonl")}\n`,
@@ -748,6 +755,7 @@ export async function streamOnce(
   const create = options.deps.webSocket ?? ((url: string) => new WebSocket(url));
   const socket = create(options.endpoint.streamUrl);
   let cursor = options.since;
+  let replayPending = false;
   let reconnect = true;
   let settled = false;
   let frames = Promise.resolve();
@@ -803,6 +811,9 @@ export async function streamOnce(
         } catch {
           return;
         }
+        // After a paginated hello the rest of the backlog comes on the next
+        // connection; a live frame here would advance the cursor past it.
+        if (replayPending) return;
         if (
           frame.type === "event" &&
           Number.isSafeInteger(frame.seq) &&
@@ -832,7 +843,10 @@ export async function streamOnce(
           await options.onCursor(nextCursor);
           cursor = nextCursor;
         }
-        if (more) socket.close(1000, "continue replay");
+        if (more) {
+          replayPending = true;
+          socket.close(1000, "continue replay");
+        }
       });
       void frames.catch(failFrame);
     });
