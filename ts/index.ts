@@ -50,6 +50,7 @@ import { readGlobalPids } from "./globalPidIndex.ts";
 import * as reaper from "./reaper.ts";
 import { derivePermissions } from "./agentPermissions.ts";
 import { usageRetryAllowed } from "./usagePace.ts";
+import { hasFullScreenTypingRespond, matchTypingRespond } from "./configShared.ts";
 
 export { removeControlCharacters };
 export { AgentContext };
@@ -1115,20 +1116,22 @@ export default async function agentYes({
       }
 
       // Skip if output hasn't changed since last heartbeat
-      const visible = removeControlCharacters(xtermProxy.visibleScreen());
+      const checkFullScreen = hasFullScreenTypingRespond(conf.typingRespond);
+      const visible = checkFullScreen ? removeControlCharacters(xtermProxy.visibleScreen()) : "";
       if (rendered === lastHeartbeatRendered && visible === lastHeartbeatVisible) return;
       lastHeartbeatRendered = rendered;
       lastHeartbeatVisible = visible;
 
-      // typingRespond matcher against the full visible screen so multi-line
-      // dialog matchers (such as Grok's folder-trust prompt) work in TS too.
-      const typingRespondMatched = Object.entries(conf.typingRespond ?? {}).filter(
-        ([_sendString, onThePatterns]) => onThePatterns.some((rx) => rx.test(visible)),
-      );
+      const lines = rendered.split("\n").filter((line) => line.trim());
+
+      // Match typingRespond: single-line patterns (no `m`/`s` flag) check only
+      // the bottom rendered `lines` (preserving `^...$` and avoiding stale
+      // scrolled-up prompts); `m`/`s` patterns match the full visible screen.
+      const typingRespondMatched = matchTypingRespond(conf.typingRespond, lines, visible);
       if (autoResponseAllowed() && typingRespondMatched.length) {
         await sflow(typingRespondMatched)
           .map(
-            async ([sendString]) =>
+            async (sendString) =>
               await sendMessage(ctx.messageContext, sendString, {
                 waitForReady: false,
                 canSend: autoResponseAllowed,
@@ -1136,8 +1139,6 @@ export default async function agentYes({
           )
           .toCount();
       }
-
-      const lines = rendered.split("\n").filter((line) => line.trim());
 
       for (const line of lines) {
         // ready matcher: if matched, mark stdin ready

@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   compileRegexSource,
   findSharedCliDefaultsPath,
+  hasFullScreenTypingRespond,
   isRegexSource,
   loadSharedCliDefaults,
+  matchTypingRespond,
   normalizeAgentYesConfig,
   normalizeCliConfig,
 } from "./configShared.ts";
@@ -249,5 +251,39 @@ describe("configShared", () => {
     expect(isRegexSource({ pattern: "^ready$", flags: "m" })).toBe(true);
     expect(isRegexSource({ pattern: 123 })).toBe(false);
     expect(isRegexSource({ pattern: "^ready$", flags: 1 })).toBe(false);
+  });
+
+  it("matches single-line typingRespond per bottom line and multi-line patterns against visibleScreen", async () => {
+    const clis = await loadSharedCliDefaults(import.meta.url);
+    expect(hasFullScreenTypingRespond(undefined)).toBe(false);
+    expect(hasFullScreenTypingRespond({ "y\n": [/^Confirm\?$/] })).toBe(false);
+    expect(hasFullScreenTypingRespond(clis.grok?.typingRespond)).toBe(true);
+
+    // Line-anchored pattern without `m`/`s` matches an active bottom line...
+    const singleLine = { "y\n": [/^Confirm\?$/], "1\n": [/1\. yes/] };
+    expect(matchTypingRespond(singleLine, ["Confirm?"], "header\nConfirm?\nfooter")).toEqual([
+      "y\n",
+    ]);
+    // ...but does NOT replay when the prompt only survives scrolled-up in visibleScreen.
+    expect(
+      matchTypingRespond(singleLine, ["Done.", "❯ "], "1. yes\nConfirm?\nline3\nline4\nDone.\n❯ "),
+    ).toEqual([]);
+    expect(matchTypingRespond(undefined, ["Confirm?"], "Confirm?")).toEqual([]);
+
+    // Multi-line (`m` flag) Grok trust dialog matches against visibleScreen even
+    // when split across lines.
+    const fullDialog = [
+      "          Do you trust the contents of this directory?",
+      "                      /tmp/sample-project",
+      "",
+      "  Grok Build may run or modify contents in this directory,",
+      "                     posing security risks.",
+      "",
+      "             Yes, proceed                 y",
+      "             No, quit                     n",
+    ].join("\n");
+    expect(
+      matchTypingRespond(clis.grok?.typingRespond, fullDialog.split("\n"), fullDialog),
+    ).toEqual(["y\x7f"]);
   });
 });

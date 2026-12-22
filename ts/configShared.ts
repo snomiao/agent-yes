@@ -168,3 +168,38 @@ export async function loadSharedCliDefaults(
 export function isRegexSource(value: unknown): value is RegexSource {
   return typeof value === "string" || isRegexSourceObject(value);
 }
+
+/**
+ * Whether any `typingRespond` pattern explicitly opts into multi-line / full-screen
+ * matching (`m` or `s` regex flag).
+ */
+export function hasFullScreenTypingRespond(typingRespond?: Record<string, RegExp[]>): boolean {
+  if (!typingRespond) return false;
+  return Object.values(typingRespond).some((patterns) =>
+    patterns.some((rx) => rx.multiline || rx.dotAll),
+  );
+}
+
+/**
+ * Match `typingRespond` rules against the current heartbeat frame:
+ * - Ordinary single-line patterns (no `m`/`s` flag) match per line against the
+ *   bottom rendered `lines`, preserving `^...$` line-anchored patterns and
+ *   preventing scrolled-up prompts higher on the screen from replaying.
+ * - Patterns explicitly carrying the `m` or `s` flag (e.g. multi-line dialog
+ *   matchers like Grok's folder-trust prompt) match against `visibleScreen`.
+ */
+export function matchTypingRespond(
+  typingRespond: Record<string, RegExp[]> | undefined,
+  lines: string[],
+  visibleScreen: string,
+): string[] {
+  if (!typingRespond) return [];
+  const matched: string[] = [];
+  for (const [sendString, patterns] of Object.entries(typingRespond)) {
+    const hit = patterns.some((rx) =>
+      rx.multiline || rx.dotAll ? rx.test(visibleScreen) : lines.some((line) => rx.test(line)),
+    );
+    if (hit) matched.push(sendString);
+  }
+  return matched;
+}
