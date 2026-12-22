@@ -6167,6 +6167,93 @@ describe("subcommands.cmdReply", () => {
     expect(await pinnedTargetChanged({ ...pinned, pid: 2147483646 })).toMatch(/is gone/);
   });
 
+  it("assertPinnedTarget refuses a pinned stream reply or exit request whose target changed", async () => {
+    const { assertPinnedTarget } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const started = Date.now() - 60_000;
+    await appendGlobalPid({
+      pid: process.pid,
+      cli: "claude",
+      prompt: null,
+      cwd: testHome,
+      log_file: null,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: started,
+      agent_id: "pe000000bbbb",
+    });
+    const pinned = { pid: process.pid, agent_id: "pe000000bbbb", started_at: started };
+    await expect(assertPinnedTarget(pinned, true)).resolves.toBeUndefined();
+    // Another session now holds the pid, or the registration is gone: refuse (both the
+    // `sendStream` and `gracefulExitAgent` paths call this before acting).
+    await expect(assertPinnedTarget({ ...pinned, agent_id: "pe000000dddd" }, true)).rejects.toThrow(
+      /different session.*nothing was sent/,
+    );
+    await expect(assertPinnedTarget({ ...pinned, pid: 2147483646 }, true)).rejects.toThrow(
+      /is gone.*nothing was sent/,
+    );
+    // An unpinned send is never blocked by this.
+    await expect(
+      assertPinnedTarget({ ...pinned, pid: 2147483646 }, false),
+    ).resolves.toBeUndefined();
+  });
+
+  it("drainSessionMismatch treats a missing live registration as a mismatch", async () => {
+    const { drainSessionMismatch } = await loadModule();
+    const expected = { agentId: "pe000000bbbb", startedAt: 5 };
+    expect(drainSessionMismatch(undefined, expected)).toBe(true);
+    expect(drainSessionMismatch({ agent_id: "pe000000cccc", started_at: 5 }, expected)).toBe(true);
+    expect(drainSessionMismatch({ agent_id: "pe000000bbbb", started_at: 5 }, expected)).toBe(false);
+    // Unpinned messages keep draining without a registration check.
+    expect(drainSessionMismatch(undefined, undefined)).toBe(false);
+  });
+
+  it("submitStableDraft will not press Enter for a pinned reply whose registration is gone or changed", async () => {
+    const { submitStableDraft } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-pinned-draft-"));
+    try {
+      const n = process.pid;
+      const log = path.join(dir, "1111.raw.log");
+      const fifo_file = path.join(dir, "in.fifo");
+      const rule = "\u2500".repeat(40);
+      await writeFile(
+        log,
+        "\x1b[2J" +
+          ["  done", rule, "\u276f half-typed reply", rule, "  ? for shortcuts"]
+            .map((t, i) => `\x1b[${40 + i};1H${t}`)
+            .join(""),
+      );
+      const started = Date.now() - 60_000;
+      const record = {
+        pid: n,
+        cli: "claude",
+        prompt: null,
+        cwd: testHome,
+        log_file: log,
+        fifo_file,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: started,
+        agent_id: "pe000000bbbb",
+      };
+      const expected = { agentId: "pe000000bbbb", startedAt: started };
+      // The registration changed session: nothing may be written.
+      await appendGlobalPid({ ...record, agent_id: "pe000000cccc" });
+      await writeFile(fifo_file, "");
+      expect(await submitStableDraft(record as never, [], async () => {}, expected)).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+      // The registration is back to the expected session: the stale draft is submitted.
+      await appendGlobalPid({ ...record });
+      await submitStableDraft(record as never, [], async () => {}, expected);
+      expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("is a manager subcommand (so `cy reply to the email` still reaches the agent)", async () => {
     const mod = await loadModule();
     expect(mod.isSubcommand("reply", true)).toBe(true);

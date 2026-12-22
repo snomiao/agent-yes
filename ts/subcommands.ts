@@ -5771,6 +5771,8 @@ export async function submitStableDraft(
   record: GlobalPidRecord,
   waits: number[] = DRAFT_STABLE_WAITS_MS,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  /** The exact session a pinned message is addressed to: revalidated under the lock. */
+  expected?: { agentId?: string | null; startedAt?: number | null },
 ): Promise<boolean> {
   const state = await readComposerState(record);
   if (state.kind !== "draft" && state.kind !== "hidden") return false;
@@ -5797,10 +5799,21 @@ export async function submitStableDraft(
     if ((await composerFingerprint(record)) !== base) return false;
   }
   if (!record.fifo_file) return false;
+  let refused = false;
   await withIpcLock(record.pid, async () => {
+    // A pinned message must still be addressed to the live session before anything
+    // (agy focus, Enter) touches the composer: the registration may be gone or recycled.
+    if (expected) {
+      const live = (await readGlobalPids({ liveOnly: true })).find((r) => r.pid === record.pid);
+      if (!live || sessionChanged(live, expected)) {
+        refused = true;
+        return;
+      }
+    }
     if (record.cli === "agy") await ensureAgyComposerFocus(record, record.fifo_file!);
     await writeToIpc(record.fifo_file!, "\r");
   });
+  if (refused) return false;
   for (let i = 0; i < 5; i++) {
     await sleep(500);
     if ((await readComposerState(record)).kind === "empty") return true;
@@ -6933,14 +6946,15 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
       let result: Awaited<ReturnType<typeof deliverBody>> | null = null;
       // A draft nobody touches (unchanged at 1/2/4/8 s) is submitted for its
       // owner here too, so a message parked behind it is not stuck forever.
-      if (record && !msg.interrupt && !(await isUserTyping(pid))) await submitStableDraft(record);
+      if (record && !msg.interrupt && !(await isUserTyping(pid)))
+        await submitStableDraft(record, undefined, undefined, msg.expected);
       let retiredUnderLock = false;
       if (record && !(await isUserTyping(pid))) {
         await withIpcLock(pid, async () => {
           // Re-read the live registration under the lock: the pid may have changed
           // session while this waited, and nothing may touch the composer then.
           const live = (await readGlobalPids()).find((r) => r.pid === pid);
-          if (live && sessionChanged(live, msg.expected)) {
+          if (drainSessionMismatch(live, msg.expected)) {
             retiredUnderLock = true;
             return;
           }
@@ -7011,6 +7025,24 @@ export async function pinnedTargetChanged(record: {
   })
     ? `pid ${record.pid} now belongs to a different session than the message was addressed to`
     : null;
+}
+
+/** Throws when a pinned message's target is gone or changed session; no-op when not pinned. */
+export async function assertPinnedTarget(
+  record: { pid: number; agent_id?: string | null; started_at?: number },
+  pinned: boolean,
+): Promise<void> {
+  if (!pinned) return;
+  const stale = await pinnedTargetChanged(record);
+  if (stale) throw new Error(`ay send: ${stale}; nothing was sent`);
+}
+
+/** Must a parked message addressed to `expected` be retired? A missing live registration counts. */
+export function drainSessionMismatch(
+  live: { agent_id?: string | null; started_at?: number } | undefined,
+  expected: { agentId?: string | null; startedAt?: number | null } | undefined,
+): boolean {
+  return Boolean(expected && (!live || sessionChanged(live, expected)));
 }
 
 /** Does the live registration differ from the exact session a parked message was addressed to? */
@@ -7483,6 +7515,11 @@ async function cmdSend(
   const raw = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
   const sender = await enforceSendGuards(record, force, self);
 
+  // A message pinned to one exact session (a reply, or an exact local target) is
+  // revalidated against the live registration before any early-return path acts.
+  const pinnedSend = Boolean(internal.replyNonce || internal.exactLocalTarget);
+  const assertPinned = () => assertPinnedTarget(record, pinnedSend);
+
   // A bare "exit" / "/exit" isn't a prompt to type — claude only honours the
   // literal `/exit` command, so `ay send <pid> exit` lands as plain text and the
   // model just replies "Exiting…" while the process keeps running. Route an exact
@@ -7491,6 +7528,7 @@ async function cmdSend(
     const reason = sender.agent
       ? `requested by ${sender.agent.cli} #${sender.agent.pid} @ ${shortenPath(sender.agent.cwd)}`
       : `requested via 'ay send ${keyword} exit'`;
+    await assertPinned();
     const { strategy } = await gracefulExitAgent(record, reason);
     process.stdout.write(
       `pid ${record.pid} (${record.cli}): exit requested — sent ${strategy} (${reason})\n`,
@@ -7573,12 +7611,16 @@ async function cmdSend(
       throw new Error("ay send: --code is not supported for stream sessions; use --interrupt");
     if (argv.noWait || process.env.AGENT_YES_SEND_NO_WAIT === "1")
       throw new Error("ay send: stream sessions require a replay receipt; omit --no-wait");
+    await assertPinned();
     const receipt = await sendStream(record, prefix ? prefix + xmlText(body) + suffix : body, {
       interrupt: Boolean(argv.interrupt),
       write: (payload) =>
         withIpcLock(
           record.pid,
-          () => writeToIpc(fifoPath, payload),
+          async () => {
+            await assertPinned(); // again under the lock, right before the write
+            await writeToIpc(fifoPath, payload);
+          },
           (reason) => {
             throw new Error(`ay send: cannot lock stream input (${reason}); nothing sent`);
           },
@@ -7704,7 +7746,14 @@ async function cmdSend(
     !parkReason &&
     (await listPending(record.pid)).length === 0
   ) {
-    await submitStableDraft(record);
+    await submitStableDraft(
+      record,
+      undefined,
+      undefined,
+      pinnedSend
+        ? { agentId: record.agent_id ?? null, startedAt: record.started_at ?? null }
+        : undefined,
+    );
   }
   // The body and its Enter are ONE transaction: every gap between them (the
   // paste-settle wait, the submit-confirm retries) is a window where another
@@ -7722,10 +7771,7 @@ async function cmdSend(
         // revalidates that identity under the lock, before anything is written: the
         // pid may have exited or been recycled while this waited (e.g. `ay reply -`
         // blocked on stdin EOF), and nothing may be typed into whatever holds it now.
-        if (internal.replyNonce || internal.exactLocalTarget) {
-          const stale = await pinnedTargetChanged(record);
-          if (stale) throw new Error(`ay send: ${stale}; nothing was sent`);
-        }
+        await assertPinned();
         // Dedupe at the sink: the same agent re-sending the same body within a
         // minute (it read rc=4 QUEUED as a failure) is dropped, not typed or
         // parked twice. --force and human (shell) senders are exempt.
@@ -7751,7 +7797,7 @@ async function cmdSend(
             record: mailBase,
             ...(internal.stream ? { dedupe: false } : {}),
             ...(internal.replyNonce ? { replyNonce: internal.replyNonce } : {}),
-            ...(internal.replyNonce || internal.exactLocalTarget
+            ...(pinnedSend
               ? {
                   expected: {
                     agentId: record.agent_id ?? null,
