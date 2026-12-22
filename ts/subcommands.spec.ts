@@ -5779,6 +5779,48 @@ describe("subcommands.cmdReply", () => {
     else process.env[envKey] = savedEnv;
   });
 
+  it.skipIf(process.platform === "win32")(
+    "a parked reply is dropped, not typed, when its target pid now belongs to another session",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "recycled.input");
+      const log = path.join(testHome, "recycled.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      const startedAt = Date.now() - 60_000;
+      // The pid is now held by a DIFFERENT session than the one addressed.
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: startedAt,
+        agent_id: "ee0000000002",
+      });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "reply for the old session",
+        trailing: "",
+        identity: "reply for the old session",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "reply" },
+        expected: { agentId: "ee0000000001", startedAt: startedAt - 120_000 },
+      });
+      expect(await runSubcommand(["bun", "cli.js", "send-drain", String(pid)])).toBe(0);
+      expect(await listPending(pid)).toEqual([]);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+    },
+  );
+
   it("is a manager subcommand (so `cy reply to the email` still reaches the agent)", async () => {
     const mod = await loadModule();
     expect(mod.isSubcommand("reply", true)).toBe(true);

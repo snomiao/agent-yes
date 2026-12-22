@@ -52,9 +52,11 @@ export type ReplyRoute =
   | { ok: true; target: string; remote: false; local: ExactLocalTarget }
   | { ok: false; error: string };
 
-/** Same party identity: agent_id when both carry one, else the pid. */
+/** Same party identity: the pid when both carry one, then agent_id, else the pid. */
 function sameParty(a: MessageRecord["from"], b: MessageRecord["from"]): boolean {
   if (!a || !b) return !a && !b;
+  // Two different processes are never one party, even under a shared agent_id.
+  if (typeof a.pid === "number" && typeof b.pid === "number" && a.pid !== b.pid) return false;
   if (a.agent_id && b.agent_id) return a.agent_id === b.agent_id;
   if (a.agent_id || b.agent_id) return false;
   return typeof a.pid === "number" && a.pid === b.pid;

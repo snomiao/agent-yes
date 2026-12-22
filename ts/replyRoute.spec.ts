@@ -293,4 +293,13 @@ describe("resolveReplyRoute", () => {
     // The placeholder is not superseded, so its early time still lets the sibling pass.
     expect(resolveReplyRoute([queued, toOther], sibling, "3f9a1c2e").ok).toBe(true);
   });
+
+  it("does not treat the same agent_id under different pids as one party when superseding", () => {
+    // The queued placeholder addressed pid 2222; a completed record of the same
+    // nonce and agent_id but pid 3333 is a different delivery and must not hide it.
+    const queued = rec({ at: 100, submission: "queued" });
+    const otherPid = rec({ at: 9000, to: { ...mine, pid: 3333 }, submission: "submitted" });
+    const me = { ...ME, started_at: 1000 };
+    expect(resolveReplyRoute([queued, otherPid], me, "3f9a1c2e").ok).toBe(true);
+  });
 });

@@ -6813,6 +6813,28 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         continue;
       }
       const record = (await readGlobalPids()).find((r) => r.pid === pid);
+      // A reply parked for one exact session must not be typed into whatever now
+      // holds the pid (recycled, or restarted under a new identity).
+      if (record && msg.expected) {
+        const { agentId, startedAt } = msg.expected;
+        const changed =
+          (agentId && record.agent_id !== agentId) ||
+          (startedAt && record.started_at !== startedAt);
+        if (changed) {
+          await retirePending(
+            pid,
+            name,
+            "the pid now belongs to a different session than the message was addressed to",
+          );
+          await recordMessage({
+            at: Date.now(),
+            ...(msg.record as Omit<MessageRecord, "at">),
+            confirmed: false,
+            submission: "not-submitted",
+          } as MessageRecord);
+          continue;
+        }
+      }
       if (record && !isSlashCommand(msgBody) && !isExitRequest(msgBody)) {
         const { waitForUsagePace } = await import("./usagePace.ts");
         await waitForUsagePace(record.cwd, record.cli, () => pidAlive(pid));
@@ -7573,6 +7595,14 @@ async function cmdSend(
             record: mailBase,
             ...(internal.stream ? { dedupe: false } : {}),
             ...(internal.replyNonce ? { replyNonce: internal.replyNonce } : {}),
+            ...(internal.replyNonce || internal.exactLocalTarget
+              ? {
+                  expected: {
+                    agentId: record.agent_id ?? null,
+                    startedAt: record.started_at ?? null,
+                  },
+                }
+              : {}),
           });
           parked = true;
         };

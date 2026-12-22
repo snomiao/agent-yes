@@ -449,6 +449,9 @@ export interface PendingSend {
   /** Nonce of the message an `ay reply` answers: scopes the drainer's resend dedupe
    *  so identical replies to different messages are both delivered. */
   replyNonce?: string;
+  /** Identity of the exact session the message was addressed to (a reply): the
+   *  drainer refuses delivery if the pid now belongs to a different session. */
+  expected?: { agentId?: string | null; startedAt?: number | null };
 }
 
 /** How long a parked message waits for the composer before it is given up. */
