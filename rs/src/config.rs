@@ -613,6 +613,7 @@ mod tests {
         let idle = [
             "  \u{2502} \u{276f}  \u{2502}\n  Shift+Tab:mode  \u{2502}  Ctrl+x:shortcuts\n",
             "  Enter:send  \u{2502}  Alt+Enter:newline  \u{2502}  Shift+Tab:mode  \u{2502}  Ctrl+x:shortcuts\n",
+            "  Output mentioned [stop], Ctrl+c:cancel, and Ctrl+;:queue in prose.\n  Shift+Tab:mode  \u{2502}  Ctrl+x:shortcuts\n",
         ];
         let busy = [
             "  Shift+Tab:mode  \u{2502}  Ctrl+c:cancel  \u{2502}  Ctrl+x:shortcuts\n",

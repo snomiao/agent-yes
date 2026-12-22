@@ -219,6 +219,21 @@ describe("configShared", () => {
     expect(
       triggers(`${fullDialog}\n\n  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts`),
     ).toBe(false);
+
+    // Working markers must match rendered busy footers/spinners, not prose on an idle screen.
+    const working = grok.working?.map((p) => compileRegexSource(p)) ?? [];
+    const isWorking = (screen: string) => working.some((rx) => rx.test(screen));
+    expect(isWorking("  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts\n")).toBe(true);
+    expect(isWorking("  Shift+Tab:mode  │  Ctrl+;:queue  │  Ctrl+x:shortcuts\n")).toBe(true);
+    expect(
+      isWorking("  Enter:queue  │  Alt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+c:cancel\n"),
+    ).toBe(true);
+    expect(isWorking("  ⠴ Waiting for response… 0.1s        12s ⇣18.4k [stop]\n")).toBe(true);
+    expect(
+      isWorking(
+        "  The docs explain [stop], Ctrl+c:cancel, and Ctrl+;:queue.\n  Shift+Tab:mode  │  Ctrl+x:shortcuts\n",
+      ),
+    ).toBe(false);
   });
 
   it("finds the shared defaults file by walking upward", async () => {

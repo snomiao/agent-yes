@@ -1193,18 +1193,14 @@ export default async function agentYes({
 
       // Multi-line (`s` flag) typingRespond matchers (such as Grok's folder-trust
       // dialog) run against the full visible screen only if no per-line action fired.
+      // Write raw keys without sendMessage's automatic Enter (matching Rust's send_text).
       if (!autoActed && checkFullScreen && autoResponseAllowed()) {
         const fullScreenMatched = matchFullScreenTypingRespond(conf.typingRespond, visible);
-        if (fullScreenMatched.length) {
-          await sflow(fullScreenMatched)
-            .map(
-              async (sendString) =>
-                await sendMessage(ctx.messageContext, sendString, {
-                  waitForReady: false,
-                  canSend: autoResponseAllowed,
-                }),
-            )
-            .toCount();
+        for (const sendString of fullScreenMatched) {
+          if (!autoResponseAllowed()) break;
+          ctx.nextStdout.unready();
+          shell.write(sendString);
+          ctx.idleWaiter.ping();
         }
       }
     } catch (error) {

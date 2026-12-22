@@ -610,9 +610,12 @@ clis:
       - pattern: '^\s*Enter:send\s+│.*Ctrl\+x:shortcuts\s*$'
         flags: m
     working:
-      - 'Ctrl\+c:cancel'
-      - 'Ctrl\+;:queue'
-      - '\[stop\]'
+      - pattern: '^[ \t]*(?:Shift\+Tab:mode|Enter:queue)[ \t]+│(?:[^\n]*│)?[ \t]*Ctrl\+c:cancel(?:\b|[ \t]*$)'
+        flags: m
+      - pattern: '^[ \t]*Shift\+Tab:mode[ \t]+│[ \t]+Ctrl\+;:queue(?:\b|[ \t]*$)'
+        flags: m
+      - pattern: '^[ \t]*[⠀-⣿][^\n]*\d+(?:\.\d+)?s[^\n]*\[stop\][ \t]*$'
+        flags: m
     typingRespond:
       # First launch in a new folder: welcome-screen trust dialog rendered by
       # xai-grok-pager ("Do you trust the contents of this directory?" with
@@ -639,8 +642,6 @@ clis:
         flags: m
       - pattern: '│\s*❯'
         flags: m
-      - 'Ctrl\+c:cancel'
-      - 'Ctrl\+;:queue'
     enter: []
 
   copilot:
