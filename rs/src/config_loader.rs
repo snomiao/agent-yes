@@ -22,6 +22,11 @@ pub enum RegexSource {
         pattern: String,
         #[serde(default)]
         flags: Option<String>,
+        #[serde(default)]
+        raw: bool,
+        /// Full-screen matching opt-in (consumed by the TypeScript runtime).
+        #[serde(default, rename = "fullScreen")]
+        full_screen: bool,
     },
 }
 
@@ -491,6 +496,8 @@ mod tests {
         RegexSource::Structured {
             pattern: pattern.to_string(),
             flags: Some(flags.to_string()),
+            raw: false,
+            full_screen: false,
         }
     }
 
@@ -1013,7 +1020,7 @@ pub fn compile_screen_patterns(
 fn compile_regex(source: RegexSource, line_anchors: bool) -> Result<Regex> {
     let (pattern, flags) = match source {
         RegexSource::Pattern(pattern) => (pattern, None),
-        RegexSource::Structured { pattern, flags } => (pattern, flags),
+        RegexSource::Structured { pattern, flags, .. } => (pattern, flags),
     };
 
     let inline_flags = compile_inline_flags(flags.as_deref().unwrap_or(""))?;
