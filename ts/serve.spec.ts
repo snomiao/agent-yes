@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { readFile } from "fs/promises";
 import os from "os";
 import path from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ayrsServeEnv,
   daemonRegistration,
@@ -18,6 +18,7 @@ import {
   oxmgrVersionHasWindowsFix,
   parseGitUrl,
   portlessConsoleUrl,
+  recheckGuardedSendTarget,
   runningDaemonVersion,
   sendTargetMismatch,
   serveBanner,
@@ -847,5 +848,55 @@ describe("serveVersionPayload", () => {
     expect(typeof payload.version).toBe("string");
     expect(payload.version.length).toBeGreaterThan(0);
     expect(payload.sendTargetGuard).toBe(true);
+  });
+});
+
+describe("recheckGuardedSendTarget", () => {
+  const rec = { pid: 2222, cli: "codex", agent_id: "a1b2c3d4e5f6", started_at: 1_700_000_000_000 };
+  const body = { keyword: "2222", expectedPid: 2222, expectedCli: "codex" };
+  const alive = () => true;
+
+  it("skips unguarded sends entirely", async () => {
+    const resolve = vi.fn(async () => {
+      throw new Error("should not resolve");
+    });
+    expect(await recheckGuardedSendTarget(rec, { keyword: "x" }, { resolve, alive })).toBeNull();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("passes when the target is still the same live record", async () => {
+    expect(
+      await recheckGuardedSendTarget(rec, body, { resolve: async () => rec, alive }),
+    ).toBeNull();
+  });
+
+  it("rejects a target that exited while waiting on the lock", async () => {
+    const r = await recheckGuardedSendTarget(rec, body, {
+      resolve: async () => rec,
+      alive: () => false,
+    });
+    expect(r).toContain("exited");
+    const gone = await recheckGuardedSendTarget(rec, body, {
+      resolve: async () => {
+        throw new Error("no agent matches");
+      },
+      alive,
+    });
+    expect(gone).toContain("no longer live");
+  });
+
+  it("rejects a target that changed while waiting on the lock", async () => {
+    expect(
+      await recheckGuardedSendTarget(rec, body, {
+        resolve: async () => ({ ...rec, pid: 3333 }),
+        alive,
+      }),
+    ).toContain("now resolves to pid 3333");
+    expect(
+      await recheckGuardedSendTarget(rec, body, {
+        resolve: async () => ({ ...rec, cli: "bash" }),
+        alive,
+      }),
+    ).toContain("expected cli codex");
   });
 });

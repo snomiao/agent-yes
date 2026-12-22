@@ -48,6 +48,7 @@ import {
   renderLogTailLines,
   renderRawLog,
   renderRawLogLines,
+  isPidAlive,
   resolveOne,
   snapshotStatus,
   writeToIpc,
@@ -185,6 +186,51 @@ export function sendTargetMismatch(
 
 export function serveVersionPayload(): { version: string; sendTargetGuard: true } {
   return { version: getInstalledPackage().version, sendTargetGuard: true };
+}
+
+const SEND_GUARD_FIELDS = [
+  "expectedPid",
+  "expectedCli",
+  "expectedAgentId",
+  "expectedStartedAt",
+] as const;
+
+/**
+ * Re-validate a guarded `/api/send` target INSIDE the per-agent input lock, right
+ * before the bytes are written: the target may have exited or been replaced while
+ * this request waited for the lock. Returns a 409 reason, or null to proceed.
+ * Unguarded sends (no `expected*` field) are never re-checked.
+ */
+export async function recheckGuardedSendTarget(
+  record: { pid: number },
+  body: {
+    keyword: string;
+    expectedPid?: unknown;
+    expectedCli?: unknown;
+    expectedAgentId?: unknown;
+    expectedStartedAt?: unknown;
+  },
+  deps: {
+    resolve: (keyword: string) => Promise<{
+      pid: number;
+      cli?: string | null;
+      agent_id?: string | null;
+      started_at?: number | null;
+    }>;
+    alive: (pid: number) => boolean;
+  },
+): Promise<string | null> {
+  if (!SEND_GUARD_FIELDS.some((k) => body[k] !== undefined && body[k] !== null)) return null;
+  if (!deps.alive(record.pid)) return `pid ${record.pid}: target agent has exited`;
+  let fresh;
+  try {
+    fresh = await deps.resolve(body.keyword);
+  } catch {
+    return `pid ${record.pid}: target agent is no longer live`;
+  }
+  if (fresh.pid !== record.pid)
+    return `target changed: resolved pid ${record.pid}, now resolves to pid ${fresh.pid}`;
+  return sendTargetMismatch(fresh, body);
 }
 
 export function portlessConsoleUrl(token?: string): string {
@@ -5193,6 +5239,11 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         if (mismatch) return new Response(mismatch, { status: 409 });
         if (!record.fifo_file)
           return new Response(`pid ${record.pid}: no fifo_file`, { status: 409 });
+        const recheckLocked = () =>
+          recheckGuardedSendTarget(record, body, {
+            resolve: (kw) => resolveOne(kw, defaultOpts({ active: true })),
+            alive: isPidAlive,
+          });
         if (record.mode === "stream") {
           const { randomUUID } = await import("node:crypto");
           const lines: string[] = [];
@@ -5224,9 +5275,13 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
             );
           }
           if (!lines.length) return new Response("empty stream payload", { status: 400 });
+          let streamGone: string | null = null;
           await withIpcLock(record.pid, async () => {
+            streamGone = await recheckLocked();
+            if (streamGone) return;
             await writeToIpc(record.fifo_file!, lines.join("\n") + "\n");
           });
+          if (streamGone) return new Response(streamGone, { status: 409 });
           return Response.json({
             ok: true,
             pid: record.pid,
@@ -5260,9 +5315,12 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         // nothing spliced between them. The ~200ms settle gap below is a wide
         // window for another writer (a second viewer, an `ay send`) to land
         // bytes mid-message — see ts/ipcLock.ts.
+        let ptyGone: string | null = null;
         await withIpcLock(
           record.pid,
           async () => {
+            ptyGone = await recheckLocked();
+            if (ptyGone) return;
             if (text && trailing) {
               await writeToIpc(fifo, text);
               await new Promise((r) => setTimeout(r, 200));
@@ -5276,6 +5334,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
               `warning: /api/send writing pid ${record.pid} without the input lock (${why})\n`,
             ),
         );
+        if (ptyGone) return new Response(ptyGone, { status: 409 });
         // Record this write for the stdin flash / sort. A payload that is purely a
         // terminal auto-reply (xterm answering the TUI's cursor/DA query, forwarded
         // over this same wire) is protocol noise, not input — stamp anyDaemonWriteAt
