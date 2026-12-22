@@ -31,11 +31,14 @@ function bodyHasNonce(body: string, nonce: string): boolean {
 }
 
 /**
- * A legacy `pid` target carries `sentAt` (the message timestamp): a live process
- * with that PID that started AFTER `sentAt` is a recycled PID, not the sender.
+ * Targets carry `sentAt` (the message timestamp). A legacy `pid` target: a live
+ * process with that PID that started AFTER `sentAt` is a recycled PID, not the
+ * sender. An `agent_id` target also names the sender's pid: another live holder
+ * of the id that was already running at `sentAt` is a surviving duplicate, not
+ * the sender; only the original pid or a post-send restart may answer.
  */
 export type ExactLocalTarget =
-  | { kind: "agent_id"; value: string }
+  | { kind: "agent_id"; value: string; senderPid?: number; sentAt: number }
   | { kind: "pid"; value: number; sentAt: number };
 
 /** The replying agent's own identity; `started_at` bounds legacy PID-matched inbox records. */
@@ -73,7 +76,8 @@ export function resolveReplyRoute(
     // this process predates it, so it belongs to an earlier holder of the PID.
     const byPidOnly = !(me.agent_id && rec.to?.agent_id);
     if (byPidOnly && typeof me.started_at === "number" && rec.at < me.started_at) return false;
-    if (rec.nonce) return rec.nonce.toLowerCase() === nonce.toLowerCase();
+    if (typeof rec.nonce === "string" && rec.nonce)
+      return rec.nonce.toLowerCase() === nonce.toLowerCase();
     return isWireRecord(rec) && bodyHasNonce(rec.body, nonce);
   });
   if (hits.length === 0)
@@ -102,10 +106,20 @@ export function resolveReplyRoute(
       if (from.agent_id.startsWith("-")) {
         unroutableErrors.push(`invalid local sender target (${from.agent_id})`);
       } else {
-        targets.set(`local:agent_id:${from.agent_id}`, {
+        const senderPid =
+          Number.isInteger(from.pid) && (from.pid as number) > 0 ? from.pid : undefined;
+        const key = `local:agent_id:${from.agent_id}:${senderPid ?? ""}`;
+        const prev = targets.get(key);
+        const prevSentAt = prev?.local.kind === "agent_id" ? prev.local.sentAt : Infinity;
+        targets.set(key, {
           target: from.agent_id,
           remote: false,
-          local: { kind: "agent_id", value: from.agent_id },
+          local: {
+            kind: "agent_id",
+            value: from.agent_id,
+            ...(senderPid !== undefined && { senderPid }),
+            sentAt: Math.min(prevSentAt, rec.at),
+          },
         });
       }
     } else if (from?.pid && Number.isInteger(from.pid) && from.pid > 0) {

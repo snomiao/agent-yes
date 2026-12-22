@@ -5842,7 +5842,7 @@ describe("subcommands.cmdReply", () => {
       });
       process.env[envKey] = String(process.ppid);
       await recordInbox({
-        at: Date.now(),
+        at: Date.now() - 120_000,
         nonce: "d00d0001",
         from: { pid: process.ppid, cli: "claude", cwd, agent_id: "dd0000000001" },
         to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
@@ -5890,7 +5890,7 @@ describe("subcommands.cmdReply", () => {
       });
       process.env[envKey] = String(process.ppid);
       await recordInbox({
-        at: Date.now(),
+        at: Date.now() - 120_000,
         nonce: "d00d0002",
         from: { pid: process.ppid, cli: "claude", cwd, agent_id: "dd0000000001" },
         to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
@@ -6077,6 +6077,44 @@ describe("subcommands.cmdReply", () => {
         runSubcommand(["bun", "cli.js", "reply", "0ff00001", "--no-wait", "done"]),
       ).resolves.toBe(1);
       expect(stderr.join("")).toMatch(/no live agent has exact pid/);
+
+      // Two live sessions shared the sender's agent_id; the sender (pid 2_999_998)
+      // sent and exited. The surviving sibling was already running when the
+      // message was sent, so it must NOT receive the reply.
+      await appendGlobalPid({
+        ...base,
+        pid: process.ppid,
+        started_at: Date.now() - 300_000,
+        agent_id: "dd0000000002",
+      });
+      await recordInbox({
+        at: Date.now() - 1000,
+        nonce: "0ff00003",
+        from: { pid: 2_999_998, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000002" },
+        to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+        body: "sibling survives",
+        wrapped: true,
+      });
+      stderr.length = 0;
+      await expect(
+        runSubcommand(["bun", "cli.js", "reply", "0ff00003", "--no-wait", "done"]),
+      ).resolves.toBe(1);
+      expect(stderr.join("")).toMatch(/no live agent has exact id/);
+
+      // A genuine post-send restart of the same id still gets the reply.
+      await recordInbox({
+        at: Date.now() - 600_000,
+        nonce: "0ff00004",
+        from: { pid: 2_999_998, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000002" },
+        to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+        body: "sender restarted",
+        wrapped: true,
+      });
+      stderr.length = 0;
+      await runSubcommand(["bun", "cli.js", "reply", "0ff00004", "--no-wait", "done"]).catch(
+        () => 1,
+      );
+      expect(stderr.join("")).toMatch(/answering message 0ff00004/);
 
       // A dead stale registration sharing the sender's agent_id must not make the
       // identity "duplicate" and block the reply to the sole live restarted session.

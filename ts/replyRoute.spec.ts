@@ -34,7 +34,7 @@ describe("resolveReplyRoute", () => {
       ok: true,
       target: "pe000000bbbb",
       remote: false,
-      local: { kind: "agent_id", value: "pe000000bbbb" },
+      local: { kind: "agent_id", value: "pe000000bbbb", senderPid: 1111, sentAt: 1 },
     });
   });
 
@@ -121,7 +121,7 @@ describe("resolveReplyRoute", () => {
       ok: true,
       target: "pe000000bbbb",
       remote: false,
-      local: { kind: "agent_id", value: "pe000000bbbb" },
+      local: { kind: "agent_id", value: "pe000000bbbb", senderPid: 1111, sentAt: 1000 },
     });
 
     // Stable agent_id matches still survive restarts even when rec.at < started_at.
@@ -129,7 +129,7 @@ describe("resolveReplyRoute", () => {
       ok: true,
       target: "pe000000bbbb",
       remote: false,
-      local: { kind: "agent_id", value: "pe000000bbbb" },
+      local: { kind: "agent_id", value: "pe000000bbbb", senderPid: 1111, sentAt: 500 },
     });
   });
 
@@ -144,7 +144,7 @@ describe("resolveReplyRoute", () => {
       ok: true,
       target: "fw000000ffff",
       remote: false,
-      local: { kind: "agent_id", value: "fw000000ffff" },
+      local: { kind: "agent_id", value: "fw000000ffff", senderPid: 4444, sentAt: 1 },
     });
   });
 
@@ -217,5 +217,24 @@ describe("resolveReplyRoute", () => {
     const r = resolveReplyRoute([rec({ from: { ...peer, agent_id: "--force" } })], ME, "3f9a1c2e");
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toMatch(/invalid local sender target/);
+  });
+
+  it("carries the sender pid and send time on an agent_id route", () => {
+    const r = resolveReplyRoute([rec({ at: 900 }), rec({ at: 400 })], ME, "3f9a1c2e");
+    expect(r).toMatchObject({
+      ok: true,
+      local: { kind: "agent_id", value: "pe000000bbbb", senderPid: 1111, sentAt: 400 },
+    });
+  });
+
+  it("ignores an inbox record whose nonce is not a string", () => {
+    const bad = [
+      rec({ nonce: 12345678 as never }),
+      rec({ nonce: {} as never }),
+      rec({ nonce: ["3f9a1c2e"] as never }),
+    ];
+    expect(resolveReplyRoute([...bad, rec({})], ME, "3f9a1c2e").ok).toBe(true);
+    const only = resolveReplyRoute(bad, ME, "3f9a1c2e");
+    expect(only.ok).toBe(false);
   });
 });

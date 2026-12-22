@@ -7146,7 +7146,10 @@ async function cmdSend(
         });
         const matches = candidates.filter((r) =>
           target.kind === "agent_id"
-            ? r.agent_id === target.value
+            ? r.agent_id === target.value &&
+              (target.senderPid === undefined ||
+                r.pid === target.senderPid ||
+                (typeof r.started_at === "number" && r.started_at > target.sentAt))
             : r.pid === target.value &&
               typeof r.started_at === "number" &&
               r.started_at > 0 &&
