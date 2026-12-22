@@ -10,11 +10,14 @@ import {
   memberOf,
   mergeMemberLs,
   NO_ANSWER,
+  OUTDATED_REASON,
   otherMembers,
+  rosterMember,
   splitMemberKeyword,
   waitForMembers,
   type SignalState,
 } from "./webrtcSignal.ts";
+import { outdatedReason } from "../lab/ui/cf/roomRouting.ts";
 
 const fresh = (): SignalState => ({ opened: false, offered: false, confirmed: false });
 const opened = (): SignalState => ({ opened: true, offered: false, confirmed: false });
@@ -283,5 +286,42 @@ describe("memberFailure", () => {
 
   it("and at the deadline with nothing to say, the deadline", () => {
     expect(memberFailure({ ...base, outcome: "deadline" })).toBe("no answer within 25s");
+  });
+});
+
+// A room with a minimum agent-yes version (lab/ui/cf/roomRouting.ts) refuses an
+// older viewer with 1008 and a reason; this viewer must say "update", not
+// "the room rotated".
+describe("a join refused for this agent-yes's version", () => {
+  const host = "s.example";
+  const sandbox = async (cause: string) => `SANDBOX-HINT(${cause})`;
+
+  it("recognises the signaling server's wording, with or without a version", () => {
+    for (const ver of ["1.320.0", ""])
+      expect(outdatedReason(ver, "1.330.0")).toMatch(OUTDATED_REASON);
+    expect("room rejected: forbidden").not.toMatch(OUTDATED_REASON);
+  });
+
+  it("says to update this agent-yes instead of re-adding the remote", async () => {
+    const err = closeError(opened(), 1008, outdatedReason("1.320.0", "1.330.0"));
+    expect(err.phase).toBe("rejected");
+    const text = await describeConnectFailure(err, host, sandbox);
+    expect(text).toContain("agent-yes 1.330.0+ required, got 1.320.0");
+    expect(text).toContain("older than the room admits");
+    expect(text).toContain("bun add -g");
+    expect(text).not.toContain("re-add the remote");
+  });
+
+  it("reads the version a roster entry carries, and leaves it out when there is none", () => {
+    expect(rosterMember({ peer: "h-aaaa", name: "alpha", ver: "1.330.0" })).toEqual({
+      peer: "h-aaaa",
+      name: "alpha",
+      ver: "1.330.0",
+    });
+    expect(rosterMember({ peer: "h-bbbb" })).toEqual({ peer: "h-bbbb", name: "" });
+    expect(rosterMember({ peer: "h-cccc", name: "gamma", ver: 7 })).toEqual({
+      peer: "h-cccc",
+      name: "gamma",
+    });
   });
 });

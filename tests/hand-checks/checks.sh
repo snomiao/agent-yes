@@ -55,9 +55,10 @@
 # One more verdict, EXC: a named exception, a deviation that this job shows
 # also on plain stable and that only the owner can accept. It is reported,
 # with its cause, and does not fail the job. There is one: H5 under npm on
-# Windows without a build (win32-arm64), where the agent loop runs in the
-# JavaScript and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames
-# the old package away. It is an EXC only when, in the same job, a session of
+# Windows where the version that runs session 1 has no build (win32-arm64
+# before its build was added), so that its agent loop runs in the JavaScript
+# and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames the old
+# package away. It is an EXC only when, in the same job, a session of
 # plain stable beside an npm install leaves the same; else it is a FAIL.
 set -uo pipefail
 
@@ -71,6 +72,8 @@ semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 [[ $N =~ $semver && $N1 =~ $semver ]] || { echo "BETA_N and BETA_NEXT must be versions" >&2; exit 2; }
 
 HERE=$(cd "$(dirname "$0")" && pwd)
+# vge, build_for, h6_old_start_failed
+. "$HERE/rules.sh"
 WIN=0
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) WIN=1 ;; esac
 if [ $WIN = 1 ]; then
@@ -84,7 +87,12 @@ wp() { if [ $WIN = 1 ]; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
 tmo() { perl -e 'alarm shift; exec @ARGV or die "$ARGV[0]: $!\n"' "$@"; }
 OS=${HC_OS:-$(uname -s)-$(uname -m)}
 KEY=$(node -p 'process.platform + "-" + process.arch')
-case $KEY in linux-x64 | linux-arm64 | darwin-x64 | darwin-arm64 | win32-x64) HAS_BUILD=1 ;; *) HAS_BUILD=0 ;; esac
+# Whether the candidate has a build for this platform (rules.sh build_for).
+OPTDEPS=""
+if [ "$KEY" = win32-arm64 ]; then
+  OPTDEPS=$(npm view "agent-yes@$CAND" optionalDependencies --json) || { echo "cannot read agent-yes@$CAND from the registry" >&2; exit 2; }
+fi
+HAS_BUILD=$(build_for "$KEY" "$OPTDEPS")
 LABEL=$MANAGER
 SYS=$(uname -s)
 
@@ -94,6 +102,10 @@ SYS=$(uname -s)
 FIX668=1.320.5-beta.899.1 # #668: an npm update on Windows leaves no .agent-yes-<hash>
 FIX669=1.320.5-beta.899.1 # #669: Windows agent starts beside an extensionless shim (win32-arm64)
 FIX670=1.320.5-beta.900.1 # #670: agent starts are native on macOS
+# The last stable without a win32-arm64 build (it has #668 and #669): the
+# plain stable of H5's control, whose agent loop runs in the JavaScript there
+# as that of a version without a build does. Today's latest has a build.
+NOBUILD=1.324.1
 
 WORK=${HC_WORK:-${RUNNER_TEMP:-$(mktemp -d)}/hc}
 [ $WIN = 1 ] && WORK=$(cygpath -u "$WORK")
@@ -101,8 +113,6 @@ rm -rf "$WORK"
 mkdir -p "$WORK/bin"
 RUN=$(wp "$HERE/run.mjs")
 TOOLS=$(wp "$HERE/tools.mjs")
-# vge A B: version A is B or later (semver precedence).
-vge() { [ "$(node "$TOOLS" vcmp "$1" "$2")" -ge 0 ]; }
 # native_starts V: an agent start of native version V is native on this
 # system (no hand-back once the home and the migration are settled).
 native_starts() {
@@ -553,7 +563,7 @@ h5() {
     wait $s1pid
     local said
     said=$(grep -v '^$' "$W/h5-s1.out" | tail -n 4 | head -c 300 | tr '\n' '|')
-    if [ $WIN = 1 ] && [ $HAS_BUILD = 0 ] && ! vge "$from" "$FIX669" && grep -q 'Failed to start claude' "$W/h5-s1.out"; then
+    if [ $WIN = 1 ] && [ $fromkind = js ] && ! vge "$from" "$FIX669" && grep -q 'Failed to start claude' "$W/h5-s1.out"; then
       report N/A "$check" "$from predates #669 (agent starts on win32-arm64 work from $FIX669): its session 1 cannot start an agent here, as expected of it ($said); the update is checked from a version with #669 below"
     else
       report FAIL "$check" "session 1 on $from did not start its agent within 120 s: $said"
@@ -671,7 +681,7 @@ h5() {
     left=$(node "$TOOLS" leftovers "$root")
     if [ -n "$left" ]; then
       if vge "$from" "$FIX668"; then
-        if [ $HAS_BUILD = 0 ] && [ $MANAGER = npm ] && [ "$(only_pty_dll "$left")" = yes ]; then
+        if [ $fromkind = js ] && [ $MANAGER = npm ] && [ "$(only_pty_dll "$left")" = yes ]; then
           # Judged below against plain stable (h5ctl): a named exception
           # when plain stable leaves the same, else a FAIL.
           exc="left beside the package: $left, holding only bun-pty's rust_pty_arm64.dll"
@@ -701,11 +711,11 @@ h5() {
     NOTES+="the update took $((t1 - t0)) s; "
   fi
   if [ -z "$WHY" ] && [ -n "$exc" ]; then
-    h5ctl "$LATEST" "$from"
+    h5ctl "$NOBUILD" "$from"
     if [ "$CTL_LEFT" = yes ]; then
-      report EXC "$check" "$exc. Cause: there is no build for $KEY, so session 1's agent loop runs in the JavaScript and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames the old package away (#668 keeps bun-pty out of every process but the agent loop, and on $KEY that is exactly the process that holds it). Pre-existing on plain stable: in this job a session of plain agent-yes@$LATEST and an npm install -g beside it left the same ($CTL_NOTE). Not a deviation of the candidate; the owner accepts it or not. Otherwise as PASS: $S1NOTE; the update $from -> $to under the waiting ay, session 1 lived on and ended with 0; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
+      report EXC "$check" "$exc. Cause: $from has no build for $KEY, so session 1's agent loop runs in the JavaScript and keeps bun-pty's rust_pty_arm64.dll loaded while npm renames the old package away (#668 keeps bun-pty out of every process but the agent loop, and on $KEY that is exactly the process that holds it). Pre-existing on plain stable: in this job a session of plain agent-yes@$NOBUILD (the last stable without a build for $KEY) and an npm install -g beside it left the same ($CTL_NOTE). Not a deviation of the candidate; the owner accepts it or not. Otherwise as PASS: $S1NOTE; the update $from -> $to under the waiting ay, session 1 lived on and ended with 0; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
     else
-      report FAIL "$check" "$exc, and plain stable does not do it: a session of plain agent-yes@$LATEST with an npm install -g beside it: $CTL_NOTE${NOTES:+ notes: $NOTES}"
+      report FAIL "$check" "$exc, and plain stable does not do it: a session of plain agent-yes@$NOBUILD (the last stable without a build for $KEY) with an npm install -g beside it: $CTL_NOTE${NOTES:+ notes: $NOTES}"
     fi
   elif [ -z "$WHY" ]; then
     report PASS "$check" "$S1NOTE; 2nd start [$(traces h5-s2)] updated $from -> $to under the waiting ay; session 1 lived on and ended with 0; then \`${a1:-$a2}\`${NOTES:+; ${NOTES%; }}"
@@ -1151,10 +1161,10 @@ h6() {
     grep -qF "Restarting with v$N1" "$W/h6-run.out" || WHY+="no 'Restarting with v$N1'; "
   fi
   local neednext=no
-  if [ $MANAGER = pnpm ] && [ $WIN = 1 ] && [ $HAS_BUILD = 0 ] && ! vge "$PLAIN" "$FIX669" &&
-    grep -qF "v$N1 runs from the next start" "$W/h6-run.out" && grep -qE 'PTY spawn failed|Failed to start' "$W/h6-run.out"; then
+  if h6_old_start_failed "$MANAGER" "$KEY" "$PLAIN" "$N1" "$W/h6-run.out"; then
     # No restart under pnpm: this start goes on in $PLAIN, which cannot
-    # start an agent on win32-arm64 (#669). The next start is N+1's.
+    # start an agent on win32-arm64 (#669), whether N+1 has a build there or
+    # not. The next start is N+1's, and is checked below.
     NOTES+="this start went on in $PLAIN (no restart under pnpm), which predates #669 and cannot start an agent on $KEY, as expected of it (exit $rc); "
     neednext=yes
   else

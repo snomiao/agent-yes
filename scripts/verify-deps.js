@@ -82,7 +82,7 @@ for (const [name, path] of Object.entries(pkg.bin || {})) {
     console.log(`  ✓ ${name} → ${path}`);
   } else {
     warnings.push(`⚠️  Binary ${name} points to ${path} which doesn't exist yet`);
-    console.warn(`   Run 'npm run build' before publishing`);
+    console.warn(`   Run 'bun run build' before publishing`);
   }
 }
 

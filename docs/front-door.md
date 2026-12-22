@@ -65,7 +65,7 @@ names in different orders). T1 and T2 are `cli::SUBCOMMANDS` and
 Citations: `AY:` is this repository (line numbers of `856f4a0`, v1.320.2; the
 files may have moved since, which is what `sources.txt` catches). `RF:` is
 rustify (`snomiao/rustify`) on `releases/v1`, `V5:` its launcher v5
-(`templates/npm/launcher.cjs`, hand-back helper v7 `templates/rust/js_fallback.rs`).
+(`templates/npm/launcher.cjs`, hand-back helper v8 `templates/rust/js_fallback.rs`).
 Section numbers 2 to 6 are on this page. Numbers 7 to 15 point into the
 phase-1 specification this page was taken from; what of it is code lives in
 `ts/ayScript.ts` and `ts/nativeMigration.ts` (7), `rs/` (8, pull request B),
@@ -136,7 +136,7 @@ Words used below:
 
 ### 2.2 The rules, in order
 
-**W1, a root by place.** Exactly as the hand-back helper v7 finds it
+**W1, a root by place.** Exactly as the hand-back helper v8 finds it
 (`V5:templates/rust/js_fallback.rs:163-180`, `root_beside`):
 
 - (a) the marker is there and `dir.parent()/package.json` is a file: the root is `dir.parent()`.
@@ -206,7 +206,7 @@ which is that link, shim or script again (2.5, and L6 in 4.7).
 | Windows, bun; the record is gone or names a directory that is gone | `<cd>\ay.exe` | as the shim gives it | not set | **Orphan**, W1c |
 | Linux, macOS; `<root>/package.json` is gone while `<root>/rustify/ay` is there (a package being replaced) | `<root>/rustify/ay` | as typed | not set | **Orphan**, W1c |
 | Runner started by the JavaScript, Linux and macOS | `<pp>/bin/agent-yes-native` | that full path (`AY:ts/execReplace.ts:49`) | not set (the hand-back removed it) | Standalone, W4 |
-| Runner started by the JavaScript, Windows | `<agent-yes cache>\bin\<version>\agent-yes-win32-x64.exe` (`AY:ts/rustBinary.ts:149-190,366-371`) | that full path | | Standalone, W4 |
+| Runner started by the JavaScript, Windows | `<agent-yes cache>\bin\<version>\agent-yes-win32-<arch>.exe` (`AY:ts/rustBinary.ts:149-190,366-371`) | that full path | | Standalone, W4 |
 | Runner from the GitHub release | `<cache>/agent-yes/bin/<version>/agent-yes-<platform>` or `<root>/bin/…` (`AY:ts/rustBinary.ts:257-274`) | that full path | | Standalone, W4 |
 | `cargo install`, a dev build | `~/.cargo/bin/agent-yes`, `rs/target/…/agent-yes` | | | Standalone, W4 |
 
@@ -340,9 +340,10 @@ launcher's own code, and a test fails when the two differ (section 10.3), so the
 send-drain submit msgs key select spawn attach stop exit restart note todo ask answer ch channels
 term widget mint serve tray schedule remote expose callback reap gc dsh-legacy help`.
 
-**T2, manager-only subcommand words (11)**: `cli::MANAGER_SUBCOMMANDS`, `AY:rs/src/cli.rs:75-88`,
-the mirror of `AY:ts/subcommands.ts:743-756`: `fleet setup worktree ws schedules sched cron read share
-connect kill`.
+**T2, manager-only subcommand words (12)**: `cli::MANAGER_SUBCOMMANDS`, `AY:rs/src/cli.rs:76-90`,
+the mirror of `AY:ts/subcommands.ts:768-783`: `box fleet setup worktree ws schedules sched cron read
+share connect kill`. (`ay box …` is handled in `ts/cli.ts` right after the version fast path; the
+front door hands it back like any subcommand.)
 
 The front door uses these two constants and holds no copy. They stay in their literal form
 (`pub const NAME: &[&str] = &[ … ];`) because two tests read the file as text
@@ -712,7 +713,7 @@ The file is only read. (The runner itself cleans it later, on both paths.)
 4. Call `js_fallback::run(entry)` with the entry of the command from `COMMANDS`:
    `dist/agent-yes.js` for `ay`.
 
-`rs/src/js_fallback.rs` is rustify's template, hand-back helper v7, copied unchanged except
+`rs/src/js_fallback.rs` is rustify's template, hand-back helper v8, copied unchanged except
 `ROOT_ENV = "AGENT_YES_PACKAGE_ROOT"`. It is declared as `#[rustfmt::skip] mod js_fallback;` in
 `rs/src/main.rs`, because the template has lines over 100 columns and
 `AY:.husky/pre-commit:33-34` runs `cargo fmt --all --check` (**UNVERIFIED** that the attribute
@@ -725,6 +726,8 @@ starts it as the system starts that line (`V5:templates/rust/js_fallback.rs:240-
 program `/usr/bin/env`, the word `bun`, the script's full path, then the arguments. bun gives the
 script's real path as `process.argv[1]`, which is what the JavaScript reads its command name from
 (`AY:ts/invokedCli.ts:20-32`): the generic manager entry, as when `ay` was a link to that file.
+
+Helper v8 adds a runtime fallback to the v7 behavior described below: when Bun is absent, a JavaScript entry may run with Node if the package declares `engines.node`. TypeScript entries still require Bun. If neither runtime is available, the helper reports the missing runtime and exits 127 on every platform. This also covers the first pnpm launch, whose `NODE_PATH` can trigger a hand-back.
 
 ### 4.2 Arguments and environment
 
@@ -748,8 +751,9 @@ loads the cwd's `.env` files itself, as before.
 are bun's, and later the runner's, because the JavaScript in turn becomes the runner
 (`AY:ts/cli.ts:322-325`). The front door relays nothing and maps nothing. If the exec itself
 fails: `cannot run <script>: its #! line names /usr/bin/env, which could not be started (<error>)`
-on stderr, exit 127 when the program was not found, else 126. If `env` finds no bun, `env` says so
-in its words and exits 127, as when the command was the script.
+on stderr, exit 127 when the program was not found, else 126. With helper v8, if Bun is absent,
+Node takes its place for this package's JavaScript entry. If both are absent, the helper
+names the required runtime and exits 127.
 
 "Same pid" holds from the moment the binary is the command. On a run that comes through the
 launcher (the first after an install, and every run of an install the launcher cannot rewire),
@@ -762,7 +766,7 @@ not end it while the child, which gets the same key press from the console, shut
 up the runtime the `#!` line names (bun) in the directories of `PATH` with those extensions of
 `PATHEXT` that a program can be started from (`.com`, `.exe`, `.bat`, `.cmd`), starts it as a
 child with inherited stdio, waits, and exits with the child's exit code, or 1 when the child has
-none. No runtime found: one line naming it, exit 1. A `bun.cmd` that would get an argument with a
+none. No runtime found: one line naming it, exit 127. A `bun.cmd` that would get an argument with a
 line break: exit 127. So on Windows every handed-back command has one more process, `ay.exe`,
 for as long as it runs, the JavaScript's own update included
 (`AY:ts/versionChecker.ts:181,202-215`). That image must never lie inside the package the update
@@ -797,8 +801,8 @@ Windows a file) is taken:
 Its directory `D` is appended to the end of `PATH` in this process's environment (`PATH` unset or
 empty becomes `/usr/bin:/bin:D`, on Windows `D`), and the hand-back goes on as in 4.1. `env`, or
 the helper's own lookup on Windows, then finds bun. Nothing found: the hand-back goes on
-unchanged and ends as today (`env: 'bun': No such file or directory`, 127; on Windows the helper's
-line, 1).
+to helper v8, which tries Node for this package's JavaScript entry. When neither runtime is
+available, it prints a missing-runtime message and exits 127.
 
 Why this way: the helper stays the unchanged template; nothing is exec'ed by a second code path;
 and the only visible change, one more directory at the end of `PATH` for the JavaScript and what
@@ -851,7 +855,7 @@ and by a test:
   the entry is missing, bun reports it and exits; nothing is retried.
 - **L2** The JavaScript starts the runner by a full path that is never a command's place. Its
   candidates are fixed (`AY:ts/rustBinary.ts:372-383`): `<root>/rs/target/{release,debug}/agent-yes`,
-  `<pp>/bin/agent-yes-native` (on Windows its copy `<cache>/<version>/agent-yes-win32-x64.exe`),
+  `<pp>/bin/agent-yes-native` (on Windows its copy `<cache>/<version>/agent-yes-win32-<arch>.exe`),
   `<root>/bin/<file>`, `<cache>/<version>/<file>`. None has a `package.json` beside it, and none
   lies in a directory named `commands-…`. Section 7.3 makes this a check at run time.
 - **L3** A runner that the JavaScript starts has `argv[0]` equal to its own full path
@@ -1217,7 +1221,7 @@ own.
   self-check of `delegate_to_js` in the Standalone role (8.3). Its tests build
   the layouts of 2.3 and evaluate the real probes against the tree vectors of
   `probes.json` in temporary directories.
-- `rs/src/js_fallback.rs`: rustify's hand-back helper v7, unchanged but for
+- `rs/src/js_fallback.rs`: rustify's hand-back helper v8, unchanged but for
   `ROOT_ENV = "AGENT_YES_PACKAGE_ROOT"`, declared `#[rustfmt::skip]` (which
   `cargo fmt --all --check` honours for the file).
 - `rs/tests/front_door_orphan.rs`: the built binary at a command's place
@@ -1229,4 +1233,100 @@ own.
   macOS: the runs with a terminal and with pipes, and the all-clear row of
   the matrix), with the banner line on its stdout, and to hand back with
   `banner-stdout` elsewhere; each run logs which. The smoke lines of the two
-  agent starts are `[native:linux,darwin] [handback:win32-x64]`.
+  agent starts are `[native:linux,darwin] [handback:win32]`.
+
+## The release (pull request C2)
+
+From C2 on, a stable release publishes the packed native package: the one
+the `rust-build.yml` run of the release's tag packed (job `npm`, artifact
+`npm-dist`), and not the repository's own `package.json`. `release.yml`:
+
+- job `release`: semantic-release tags the release; the job dispatches
+  `rust-build.yml` at the tag (`--ref <tag>`, `npm=true`), so that every job of
+  that run, the pack job included, checks out the tagged commit; it waits for
+  the run and gives the job `publish-on-tag` the tag and its commit. It
+  runs in the concurrency group `agent-yes-semantic-release-<ref>`, never
+  cancelled while active, and checks out the branch as it is when it starts:
+  a pending run that a third push cancels loses nothing, the one that stays
+  releases every commit since the last tag;
+- job `publish-on-tag`: npm provenance names the commit of the run that
+  publishes (`github.sha`), and the run of a push is at the push's commit, not
+  at the release commit semantic-release made after it and tagged, which is
+  what was built and packed (1.326.0 attested `2a5b5e8`, two commits before
+  its tag `3db45cc`). So the run of a push publishes nothing: this job
+  dispatches `release.yml` on the tag (`--ref <tag> -f publish_tag=<tag>`),
+  whose commit is the tag's, and waits for that run, so that the run of the
+  push still fails when the release did not reach npm;
+- job `publish`, only in a run of the tag (`github.ref` is
+  `refs/tags/<publish_tag>`): it takes the `rust-build.yml` run of the tag made
+  from the run's own commit (and `publish-packed.sh` refuses a real publish
+  whose `--sha` is not `GITHUB_SHA`), then `publish-packed.sh --guard-latest` (the script the rehearsal
+  and the native beta run), which publishes the six platform builds, waits
+  until the registry serves them, and publishes the package users install,
+  unless `latest` is already newer (an older pipeline finishing last), and
+  waits until npm lists it. Then the Docker image. When the guard stops it, neither this nor the jobs
+  `retire` and `verify` run, and the run's summary says so (`superseded`).
+  The job is in no concurrency group: GitHub keeps one pending job per group,
+  and a third queued run would cancel a pending publish whose tag then never
+  reached npm. Two publishes at once are safe: a version already published is
+  done, and the job `settle-latest` keeps `latest` from staying back. A
+  prerelease of the `beta` branch is published without the guard and goes to
+  `beta`;
+- job `settle-latest`, after `publish` published a stable version: the guard
+  is a check before an act, so an older publish that passed it just before a
+  newer one went out can still take `latest` back. This job
+  (`.github/scripts/settle-latest.mjs`) reads every version npm lists and
+  moves `latest` up to the newest stable one, never down, with `NPM_TOKEN`
+  (trusted publishing does not move dist-tags). It runs in the group
+  `agent-yes-stable-latest`; the last one to run starts after every publish
+  has ended and is listed, so `latest` ends on the newest, and a pending one
+  that a newer run cancels loses nothing;
+- job `retire`, after `publish` published a stable version: the retirement of
+  `claude-yes` (`.github/scripts/retire-claude-yes.mjs`, `docs/cli-migration.md`),
+  with `continue-on-error`. It runs in the concurrency group
+  `agent-yes-stable-release`, never cancelled while active; a pending one that
+  a newer run cancels loses nothing, the newer one converges. Being its own
+  job, it can skip neither the Docker image nor `verify`;
+- job `verify`, whenever `publish` published (its output `published`, not
+  its overall result): the release installed from the real registry and run
+  on six runners, with the smoke lines of `rust-build.yml`'s job `npm`, as
+  `verify-beta` does for a native beta.
+
+**Finishing a tagged release whose pipeline failed** (a smoke runner, the
+proof on one platform, the registry's wait): open the run
+`Build Rust Binaries vX.Y.Z` and re-run its failed jobs (its artifacts live
+seven days); then
+`gh workflow run release.yml --ref vX.Y.Z -f publish_tag=vX.Y.Z`, on the tag:
+a dispatch on `main` publishes nothing. Without the first step the dispatch
+builds the tag again itself. A release that a newer
+one has overtaken needs nothing: the guard stops it.
+
+**Rollback**, when a native release X is bad:
+
+1. `gh variable set HOLD_PROD --body 1 --repo snomiao/agent-yes`: while the
+   decision is taken no push makes a stable release and the dispatch
+   `publish_tag` publishes nothing; both say so in a notice of their run (job
+   `held`).
+2. Wait for, or cancel, every `release.yml` run still in flight:
+   `gh run list --workflow release.yml --repo snomiao/agent-yes --status in_progress`
+   (and `--status queued`), then `gh run watch <id>` or
+   `gh run cancel <id> --repo snomiao/agent-yes`. `HOLD_PROD` holds only the
+   runs that start after it: a publish already running, or a `settle-latest`
+   already queued, would move `latest` back up to X after step 3.
+3. `npm dist-tag add agent-yes@<last good version> latest`. New installs, and
+   the updater's next check on machines that have not updated yet, get the
+   last good version. Installs already on X stay on it. The job
+   `settle-latest` would move `latest` up to X again, but it runs only after a
+   stable publish, which `HOLD_PROD` holds (step 2 saw to the runs already
+   past the hold), and the next release is newer than X.
+4. Fix forward, or merge the standing pull request that makes `ay` the
+   JavaScript command again. Either way `gh variable delete HOLD_PROD --repo snomiao/agent-yes`
+   first: clearing the variable starts no run, the merge's own push releases.
+5. `gh workflow run docker-release.yml -f version=<last good version> -f latest=true`.
+   `docker/Dockerfile.release` checks the native version line only where the
+   package has `rustify/`, so a plain version still builds.
+6. `npm deprecate agent-yes@<X> "ay does not start in this version; install agent-yes@latest"`.
+
+The updater runs in the JavaScript. An install whose `ay` cannot hand back
+never reaches it through `ay`; `agent-yes <cli>`, `cy` and the `<cli>-yes`
+commands do. The README says what such a user does.

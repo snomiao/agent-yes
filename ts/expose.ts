@@ -19,6 +19,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { TunnelHost } from "codehost/tunnel";
 import type { TunnelTransport } from "codehost/tunnel";
+import { getInstalledPackage } from "./versionChecker.ts";
 
 const DEFAULT_RELAY = "https://agent-yes.com";
 const PING_MS = 25_000;
@@ -175,7 +176,8 @@ export function startExposure(opts: {
       let ping: ReturnType<typeof setInterval> | null = null;
 
       ws.addEventListener("open", () => {
-        ws.send(JSON.stringify({ t: "hello", key: rec.key, port, v: 1 }));
+        const ver = getInstalledPackage().version; // this agent-yes, for the relay
+        ws.send(JSON.stringify({ t: "hello", key: rec.key, port, v: 1, ver }));
       });
       ws.addEventListener("message", (ev) => {
         if (typeof ev.data !== "string") return; // binary frames belong to the TunnelHost

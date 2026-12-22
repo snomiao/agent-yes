@@ -2,7 +2,7 @@
 
 ![Scripted 10-second demo: ay claude automatically confirms a folder-trust prompt, then ay ls lists the running agent.](docs/readme-demo.gif)
 
-*Scripted with synthetic data; no live agent session is recorded.*
+_Scripted with synthetic data; no live agent session is recorded._
 
 Drive Claude Code, Codex, Copilot, Cursor, Qwen, and other agent harnesses through one command: **`ay <harness>`**.
 
@@ -43,13 +43,39 @@ bun add -g agent-yes      # or: npm install -g agent-yes
 Then: `ay claude` (run an agent with auto-yes) · `ay serve --share` (web console + shareable link) · live console at https://agent-yes.com
 
 `ay` on its own prints the command list — `ay` is the agent-yes meta-harness and fleet manager, so
-starting an agent names a harness (`ay claude`, `ay codex`, …). Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md).
+starting an agent names a harness (`ay claude`, `ay codex`, …). Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md), [Fleet concepts, naming & shorthand](docs/fleet-concepts.md), and the agent skill in [SKILL.md](SKILL.md).
 
 For the local web console, install [Portless](https://portless.sh/) once with `npm install -g portless`, then run `ay serve`. It assigns a free internal port and serves the console at `https://agent-yes.localhost/`. `ay serve --port N` remains available for a fixed-port API listener.
 
 Like `ay <cli>`, `ay serve` runs the Rust daemon (`ayrs serve`) by default for the flags it supports — `--webrtc [webrtc://url]`, `--port N`, `--sighost H`. The bare `ay serve` (Portless), `--share`, and the `install`/`status`/`logs` subcommands still run the TypeScript server; `--no-rust` (or `AGENT_YES_NO_RUST=1`) forces it for everything.
 
-Where an install of agent-yes carries its platform package, the command `ay` can be the native binary itself: it answers `ay --version` and starts a plain `ay <cli> …` without starting bun, and hands every other command line, unchanged, to the JavaScript (the rules are in [docs/front-door.md](docs/front-door.md)). `AGENT_YES_NO_NATIVE` set to any value, also an empty one, hands every `ay` to the JavaScript, the version line included. `RUSTIFY_HANDBACK_TRACE=1` makes `ay` say on stderr why a command line was handed back (`agent-yes: hand-back: <reason>`).
+### `ay` is a native program
+
+The command `ay` is the native binary of agent-yes, installed with the package's platform package (`agent-yes-<platform>-<arch>`). It answers `ay --version`, starts a plain `ay <cli> …` without starting bun on Linux and macOS, and hands every other command line, unchanged, to the JavaScript (the rules are in [docs/front-door.md](docs/front-door.md)). On Windows every agent start is handed back. `agent-yes`, `cy` and the `<cli>-yes` commands stay JavaScript.
+
+- `AGENT_YES_NO_NATIVE` set to any value, also an empty one, hands every `ay` to the JavaScript, the version line included.
+- `RUSTIFY_HANDBACK_TRACE=1` makes `ay` say on stderr why a command line was handed back (`agent-yes: hand-back: <reason>`).
+
+What you can see change:
+
+1. `ay --version` ends in `rust (release)` where the JavaScript printed `ts; agents run in <runtime>`. `agent-yes --version` keeps the JavaScript line.
+2. The runner's own log line names the install `(npm/bun)` on Linux and macOS, where it said `(binary)`; Windows keeps `(binary)`. A config file placed beside the old runner file in its cache directory is no longer read on a native start.
+3. `ps` shows `ay claude -- …` instead of `<cache>/agent-yes-<platform> --cli=claude -- …`.
+4. Where bun is not on PATH, `ay --version` works, and a hand-back looks for bun in its usual places. The first `ay` after an install, after an update under pnpm, and after an update on Windows under npm still needs bun on PATH.
+5. A native start loads no JavaScript, so a broken JavaScript dependency (`Failed to load bun-pty: …`) is no longer reported there.
+6. What was stored as `bun <path of ay>` stops working once `ay` is native on Linux and macOS: a schedule made by `ay schedule` with an older release, a serve daemon or notify watcher of an older release that is still running, or a script, unit or cron line of your own of that shape. At the first agent start after the update agent-yes says once, on stderr, what of its own still starts `ay` that way:
+
+   ```
+   [agent-yes] ay is a native program now. Check what was set up before that:
+   [agent-yes]   schedule agent-yes-cron-<name> still starts ay through bun and no longer runs: remove it with "ay schedule remove <name>" and make it again with "ay schedule" (that runs it once at once)
+   [agent-yes]   serve daemon v<running> is older than this install (v<installed>): restart it with "ay serve restart"
+   ```
+
+   `ay schedule list` names such a schedule each time it runs. A script of your own is yours to change: start `agent-yes`, or `ay` itself, instead of `bun <path of ay>`.
+
+7. Where the launcher cannot make `ay` the binary itself (a package directory you may not write, such as `sudo npm i -g agent-yes`, a read-only image, `RUSTIFY_NO_LINK=1`, Yarn PnP), every `ay` starts bun once before the binary. Run `ay --version` once as the user who owns the install (after `sudo npm i -g agent-yes`: `sudo env "PATH=$PATH" ay --version`), or install into a prefix of your own.
+
+If `ay` does not start after an update: install again (`bun i -g agent-yes@latest`, or with the package manager that installed it); or start one agent with `agent-yes <cli>` or `cy`, which update the install within the hour. Where `ay` starts but answers wrongly, `AGENT_YES_NO_NATIVE=1` hands it to the JavaScript.
 
 ## Features
 
@@ -70,6 +96,7 @@ suppress automatic approval.
 - **Idle Detection**: Optional auto-exit when the AI becomes idle
 - **Named Pipe Input (Linux)**: On Linux systems, automatically creates a FIFO (named pipe) at `/tmp/agent-yes-YYYYMMDDHHMMSSXXX.stdin` for additional input streams
 - **Isolated Processes**: Each `ay <cli>` is an independent wrapper — no central daemon owns the agents. They coordinate through files (`pids.jsonl` index, per-pid FIFO for stdin, per-cwd `.raw.log` for output), so one process crashing (even `ay serve`) never takes down the others. See [docs/architecture.md](docs/architecture.md#process-model--ipc).
+- **Workspace Usage and Logs**: `ay usage` caches Claude, Codex, and Gemini observations in `./.agent-yes`; `ay usage pace` controls new-work admission. Session logs use atomic UTC timestamp names, render on exit, and retain lossless compressed replay when needed. See [workspace usage and logs](docs/workspace-usage-and-logs.md).
 
 ## Harnesses
 
@@ -84,6 +111,9 @@ npm install -g @anthropic-ai/claude-code
 Learn more: https://www.anthropic.com/claude-code
 
 ### Codex
+
+Type `/restart` at an empty Codex prompt under `ay` to resume the same
+thread without replaying the startup task. See [restart records and recovery](docs/codex-session-restore.md#restart-the-active-thread).
 
 ```bash
 # Install Codex CLI (if available)
@@ -126,7 +156,58 @@ Then install this project:
 npm install agent-yes -g
 ```
 
+See [session log storage and compaction](docs/session-logs.md) for timestamped logs and lossless replay archives.
+
 ## Usage
+
+### Pipe messages from other tools
+
+`ay send <agent-id> --stdin` (or `ay send <agent-id> -`) reads stdin and sends
+one message at EOF, so it never sends anything for a producer that does not
+exit. Add `--lines` for ongoing text or JSONL output (tails, watchers, event
+subscriptions):
+
+```bash
+some-command-emits-streaming-jsonl | ay send agent-id --stdin --lines \
+  --remark 'Source: https://example.com/thread/123'
+```
+
+Complete lines are batched after 300 ms of quiet, with a maximum wait of two
+seconds while delivery is available. EOF flushes the final unterminated line.
+Batches respect the message size limit, including XML escaping and metadata;
+an oversized individual line is rejected rather than split. Delivery is
+sequential. When the target is busy or its input box holds a draft, a batch is
+parked in its pending queue and the stream keeps going; later batches park
+behind it and are delivered in order. Identical batches are separate events and
+are never dropped as duplicate resends. A failed delivery (unreachable target,
+error) stops the stream with that exit status and the remaining input is not
+sent, so the producer sees SIGPIPE. At EOF the exit status is 0, or 4 if any
+batch was still queued (accepted; do not resend). Use a durable producer or
+save its output if you need resumable delivery.
+
+A long-running subscription, for example GitHub events for a repository:
+
+```bash
+ghwh tail --repo owner/name --text \
+  | ay send . --stdin --lines --remark 'Source: GitHub events'
+```
+
+`--remark` adds an escaped XML attribute to each message envelope, preserving
+the body. Single-line messages can appear as
+`<ay-msg-deadbeef from="..." reply='...' remark='Source: ...'>content</ay-msg-deadbeef>`.
+It also works for sends from a shell, where `reply` is empty because there is no
+agent reply target. It cannot be combined with `--raw`.
+
+For example, a separately installed thread-watching tool can be composed through
+the shell (illustrative syntax; use that tool's own documentation):
+
+```bash
+slack-hub @userProfile watch 'https://example.com/thread/123' --filter=... \
+  | ay send agent-id --stdin --lines --remark 'Source: https://example.com/thread/123'
+```
+
+This is ordinary shell composition: agent-yes has no dependency on `slack-hub`
+or its API and treats producer output as text. See `ay send --help` for examples.
 
 ### Command Line Interface
 
@@ -202,13 +283,16 @@ running on the machine — both TS- and Rust-spawned ones:
 ay ls                                  # list all running agents
 ay ls codex                            # filter (matches pid, cwd, cli, or prompt)
 ay ls --hosts                          # list machines instead: local, remotes, room members
-ay tail <keyword>                      # render last 96 lines via @xterm/headless
+ay ls --versions                       # add WRAP (agent-yes build each wrapper runs) and VER (the CLI's own version)
+ay tail <keyword> [--latest]           # newest live match with --latest
+ay tail --all [keyword]                # labeled snapshots of all matching live agents
+ay read --all <pid>                    # include exited agents when reading history
 ay cat <keyword>                       # full rendered log
 ay read <keyword>                      # same, with pagination (--last/--range/…)
                                        #   ay read <keyword> paginates the rendered log
 ay send <keyword> "next: run tests"    # append a prompt to that agent's stdin
 ay send <keyword> "" --code=ctrl-c     # send a Ctrl+C
-ay attach <keyword>                    # interactive attach (detach: Ctrl-\)
+ay attach <keyword...>                 # interactive attach (detach: Ctrl-\)
 ay stop <keyword>                      # graceful shutdown (claude/codex: /exit)
 ```
 
@@ -240,14 +324,18 @@ per member of a room with several hosts (`<alias>:<member>`, the address
 `ay send` takes):
 
 ```text
-HOST         KIND    STATE    AGENTS  VERSION  OS            HOSTNAME  PEER    NOTE
-local        local   online   4       1.2.3    darwin/arm64  alpha     -
-build        http    online   2       1.2.3    linux/x64     build01   -
-fleet        webrtc  online   3       -        -             -         -       3 members: 1 online, 1 offline, 1 self
-fleet:alpha  member  self     4       1.2.3    darwin/arm64  alpha     h-1111  this machine (agents under local)
-fleet:beta   member  online   3       1.2.3    linux/x64     beta      h-2222
-fleet:gamma  member  offline  -       -        -             -         h-3333  no answer (offline or asleep)
+HOST         KIND    STATE    AGENTS  VERSION        OS            HOSTNAME  PEER    NOTE
+local        local   online   4       1.2.3          darwin/arm64  alpha     -
+build        http    online   2       1.2.3          linux/x64     build01   -
+fleet        webrtc  online   3       -              -             -         -       3 members: 1 online, 1 offline, 1 self
+fleet:alpha  member  self     4       1.2.3          darwin/arm64  alpha     h-1111  this machine (agents under local)
+fleet:beta   member  online   3       1.2.3          linux/x64     beta      h-2222
+fleet:gamma  member  offline  -       1.1.0 (older)  -             -         h-3333  no answer (offline or asleep)
 ```
+
+VERSION is the agent-yes a machine runs: what it answers itself, or for a room
+member that does not answer, the version it gave when it joined the room. One
+older than this machine's is marked `(older)` (`"older": true` in `--json`).
 
 It probes live, so every remote gets a deadline: `--timeout` (seconds, default 30) bounds the wait for a remote's first answer. Http remotes are capped at 8s
 and room members at the 25s WebRTC connect timeout, as in plain `ay ls`. Once
@@ -357,6 +445,37 @@ ay share rotate --join    # a new join secret, so a new room too: every viewer l
 Only a room's owner can rotate its room; a member host can still rotate its own
 serve token.
 
+### Remote MCP for cloud agents (`ay share mcp`, `ay serve --mcp`)
+
+Cloud agents (ChatGPT, Claude, hosted assistants) can't join a WebRTC room, but
+they speak remote MCP over HTTPS. `https://agent-yes.com/mcp` is a remote MCP
+server (Streamable HTTP + OAuth 2.1) that relays tool calls to your own
+machines. Each machine dials **out** to agent-yes.com over one WebSocket, so it
+works behind NAT with no public IP, port forwarding, or VPN.
+
+```bash
+ay share mcp login          # once per machine: approve it in the browser with your Google account
+ay serve --mcp        # keep the relay running (or: ay serve install --mcp)
+```
+
+Then add `https://agent-yes.com/mcp` as a remote MCP server (a "connector") in
+your MCP client and sign in with the same Google account. The client gets
+`ay_ls`, `ay_status`, `ay_tail`, `ay_send` and `ay_spawn` across your connected
+machines.
+
+- Only Google-signed-in accounts can relay: the machine needs a device token
+  that the signed-in owner approved, and every MCP client needs an OAuth token
+  the owner granted on a consent page. Each account only ever reaches its own
+  machines.
+- At the consent page you can grant read-only access (`ay:read`: list and read
+  agents) or also `ay:write` (send messages, start agents).
+  `ay serve --mcp --mcp-read-only` makes one machine refuse writes regardless.
+- `ay share mcp status` shows the account and device; `ay share mcp logout` revokes this
+  machine's token at once. `https://agent-yes.com/auth/mcp` lists your machines
+  and connected MCP clients and disconnects any of them.
+
+See [docs/remote-mcp.md](docs/remote-mcp.md) for the protocol and security model.
+
 ### Recurring reminders (`ay cron`)
 
 Send a message to an agent on a 5-field cron (timezone `$AY_CRON_TZ`, default Asia/Tokyo):
@@ -457,6 +576,36 @@ its own question answered. Targets are agents on this machine (same registry
 `ay ls` reads). `ay ask` respects `ay send`'s recency guard — pass `--force` to
 skip it; `ay answer` replies without it, since its recipient comes off the task
 record rather than from a typed keyword.
+
+### Run an agent in an isolated box (`ay box`)
+
+`ay box <cli>` runs claude or codex with its full-permission flag inside a
+container that can reach the internet but not your host, LAN, tailnet, other
+containers or link-local addresses, gets its own Docker network per run, and
+gets a read-only copy of your host login with the refresh token removed.
+Boxed agents are tracked like any other: `ay ls`, `ay tail`, `ay send`,
+`ay status` all work.
+
+By default the box **never writes your working copy**: it works in a private
+clone of the repo at HEAD (its own `.git`, the host's objects borrowed
+read-only) and, when it exits, its work is fetched into your repo as branch
+`ay/box/<id>`. Uncommitted changes are left out with a loud warning
+(`--include-dirty` carries them in). `--rw` edits the real folder, `--ro`
+mounts it read-only.
+
+```bash
+ay box setup                      # once: engine, image, CLIs, mode, exceptions, limits
+ay box doctor                     # verify image, credentials, the mode and isolation (with a control)
+ay box claude -- "fix the failing test"   # result: branch ay/box/<id>, merge or apply it
+ay box --branch feat/parser codex # work on (or continue) a named branch
+ay box --timeout 5m codex         # ay flags go before the CLI name
+ay box ls                         # runs; then: ay box apply <id> / ay box drop <id>
+ay box claude --resume <session>  # resume a boxed session in the same clone
+```
+
+It uses the `docker` CLI you already have, in its current context (OrbStack,
+Docker Desktop, colima, …). Details, the security model and limits:
+[docs/box.md](docs/box.md).
 
 ### Docker Usage
 
@@ -803,6 +952,21 @@ descendants that inherited the output pipes.
 `ay status` uses the same normalized stream state and pending question as `ay ls`,
 including permission requests. Output-only native stream invocations forward piped
 stdin unchanged and preserve EOF; they do not convert text input into JSON messages.
+
+### Universal NDJSON auto-detect & precompiled Wasm adapters (`wasmi`)
+
+The Rust runtime handles `--stream` and native NDJSON invocations (`claude`, `codex`,
+`opencode`, `pi`, `cursor`, `amp`, `qwen`, `gemini`) directly, and also auto-detects
+NDJSON on line 1 for any PTY-launched agent — promoting the session to `mode: "stream"`
+and rendering an inline interactive TUI (preserving native scrollback) plus a structured
+chat/tool/permission view in the WebUI (`GET /api/events/:kw`).
+
+To add or override NDJSON parsing and interactive stdin encoding for any custom agent
+without recompiling `ay` or bundling a JS engine, drop a precompiled `.wasm` adapter
+(ABI v1, executed in a fuel-metered `wasmi` sandbox) into `~/.agent-yes/adapters/` or
+`<repo>/.agent-yes/adapters/` (or set `AGENT_YES_ADAPTERS_DIR`). See
+[docs/wasm-adapters.md](docs/wasm-adapters.md) and
+[examples/wasm-adapter/](examples/wasm-adapter/).
 
 ### Run in a separate Git worktree
 

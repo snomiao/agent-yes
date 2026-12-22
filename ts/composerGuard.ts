@@ -54,6 +54,8 @@ export type ComposerState =
       chars: number;
       /** The draft is a whole `ay send` envelope with this nonce (see ownEnvelopeNonce). */
       own?: string;
+      /** An agy selection list is open under it: Enter would pick from the list. */
+      picker?: true;
     }
   /** No composer is visible (menu, trust dialog, unknown CLI screen). */
   | { kind: "unknown"; reason: string }
@@ -61,8 +63,10 @@ export type ComposerState =
    * Text was read under a prompt row, but Claude Code's composer box is not on
    * screen (a dialog, or no box in any window rendered), so it may be an old
    * turn rather than a draft. Parks like a draft; unlike "unknown", which sends.
+   * `picker`: an agy selection dialog is open (see AGY_PICKER_HINT_RE), which
+   * nothing may press Enter on for the user: Enter would pick its highlighted item.
    */
-  | { kind: "hidden"; reason: string };
+  | { kind: "hidden"; reason: string; picker?: true };
 
 const PROMPT_RE = /^\s*[❯›]($|\s)/u;
 // agy (Antigravity CLI) draws its input row with a plain ASCII `>`. Only for the
@@ -110,6 +114,50 @@ const FOOTER_RE =
 // entirely in colour, as the footer is — typed input is in the default colour.
 const FOOTER_SEGMENT_RE = /·\s*(?:[←→] .*agents?|↓ |esc to interrupt)|\(shift\+tab to /u;
 
+// agy lists running subagents and background tasks below the composer's bottom
+// rule (`  ● Agent(self: Worker) ...`). When ArrowDown focuses a row, agy marks
+// it with a leading `>` (`> ● Agent(self: Worker) ...`) — which must not be
+// confused with the `>` input prompt row, and must be unfocused before Enter.
+const AGY_FOCUSED_SUBAGENT_RE = /^\s*[>›▸]\s*●(?:\s|$)/u;
+const AGY_VIEWER_BACK_RE = /\besc\s+back\b/i;
+const AGY_VIEWER_ACTION_RE = /\bshift\+k\s+kill\b|↑\/↓\s+scroll\b/i;
+
+// agy's selection pickers mark the highlighted item with a leading `>` as well:
+// the completion list it opens under the composer's bottom rule while a `/…`
+// command is typed (`> Model X (Medium)   model-x-medium`), and full dialogs
+// such as the one a bare `/model` opens. Both end with a key-hint row
+// (`↑/↓ Navigate · enter Select · tab Complete`, `Keyboard: ↑/↓ Navigate
+// ←/→ Effort  enter Select  esc Go Back`). Read as the input row, that item hid
+// the typed command from submission confirmation, so every slash command sent
+// to agy was reported NOT SUBMITTED although agy had run it. Anchored at the
+// row start so a draft that merely quotes the hint is not taken for one.
+const AGY_PICKER_HINT_RE = /^\s*(?:Keyboard:\s*)?↑\/↓\s+Navigate\b.*\benter\s+Select\b/iu;
+
+/**
+ * The rows of an open agy picker as `[from, to)`: from under the last rule
+ * above its key-hint row down to that row. Null when no picker is open. A
+ * picker opened by typing sits under the composer box, so the box's own prompt
+ * row stays outside the span. agy hides its task list while a picker is open,
+ * so only the footer follows the hint row: a hint-like row with a rule under
+ * it is text inside a box (a draft quoting the hint), not a picker.
+ */
+function agyPickerSpan(texts: string[]): [number, number] | null {
+  const hint = texts.findLastIndex((t) => AGY_PICKER_HINT_RE.test(t));
+  if (hint < 0 || texts.some((t, i) => i > hint && SEPARATOR_RE.test(t))) return null;
+  const rule = texts.findLastIndex((t, i) => i < hint && SEPARATOR_RE.test(t));
+  return [rule + 1, hint];
+}
+
+function isPromptRow(line: string, cli?: string): boolean {
+  return promptRe(cli).test(line) && !(cli === "agy" && AGY_FOCUSED_SUBAGENT_RE.test(line));
+}
+
+/** Tests row `i` of `texts` for a prompt row, never an item of an open agy picker. */
+function promptRowTest(texts: string[], cli?: string): (i: number) => boolean {
+  const picker = cli === "agy" ? agyPickerSpan(texts) : null;
+  return (i) => isPromptRow(texts[i]!, cli) && !(picker && i >= picker[0] && i < picker[1]);
+}
+
 /**
  * The composer's prompt row among plain-text rows (oldest first), or -1.
  * Claude Code boxes its composer, so the prompt is the row directly under the
@@ -119,11 +167,41 @@ const FOOTER_SEGMENT_RE = /·\s*(?:[←→] .*agents?|↓ |esc to interrupt)|\(s
  * and by submission confirmation, so both agree on where history ends.
  */
 export function composerPromptRow(texts: string[], cli?: string): number {
-  const re = promptRe(cli);
+  const isPrompt = promptRowTest(texts, cli);
   for (let i = texts.length - 2; i >= 0; i--) {
-    if (SEPARATOR_RE.test(texts[i]!) && re.test(texts[i + 1]!)) return i + 1;
+    if (SEPARATOR_RE.test(texts[i]!) && isPrompt(i + 1)) return i + 1;
   }
-  return texts.findLastIndex((t) => re.test(t));
+  return texts.findLastIndex((_, i) => isPrompt(i));
+}
+
+/**
+ * Is `agy` currently inside the subagent detail overlay (no composer box on
+ * screen, footer showing `esc back` with `shift+k kill` or `↑/↓ scroll`)?
+ */
+export function isAgySubagentViewer(rows: string[]): boolean {
+  if (composerBoxed(rows, "agy", true)) return false;
+  const footer = rows
+    .filter((t) => t.trim())
+    .slice(-6)
+    .join("\n");
+  return AGY_VIEWER_BACK_RE.test(footer) && AGY_VIEWER_ACTION_RE.test(footer);
+}
+
+/**
+ * Does an `agy` screen currently focus a subagent or background-task row below
+ * the composer box (e.g. `> ● Agent(self: Worker) ...`)? When focused, Enter
+ * opens the subagent detail viewer instead of submitting the prompt.
+ */
+export function hasAgyFocusedSubagentRow(rows: string[]): boolean {
+  const prompt = composerPromptRow(rows, "agy");
+  if (prompt >= 0) {
+    const close = rows.findIndex((t, i) => i > prompt && SEPARATOR_RE.test(t));
+    if (close < 0) return false;
+    return rows.slice(close + 1).some((t) => AGY_FOCUSED_SUBAGENT_RE.test(t));
+  }
+  if (isAgySubagentViewer(rows)) return false;
+  const tail = rows.filter((t) => t.trim()).slice(-(MAX_ROWS_BELOW_AGY_BOX + 2));
+  return tail.some((t) => AGY_FOCUSED_SUBAGENT_RE.test(t));
 }
 
 /**
@@ -135,12 +213,24 @@ export function composerPromptRow(texts: string[], cli?: string): number {
 export function ownEnvelopeNonce(texts: string[], cli?: string): string | null {
   const prompt = composerPromptRow(texts, cli);
   if (prompt < 0) return null;
-  const nonce = /^<ay-msg ([0-9a-f]{8}) /.exec(stripPromptGlyph(texts[prompt]!, cli))?.[1];
+  const header = stripPromptGlyph(texts[prompt]!, cli);
+  const tagged = /^<(ay-(?:remote-)?msg-([0-9a-f]{8}))\s/.exec(header);
+  const xml = /^<(ay-(?:remote-)?msg) id="([0-9a-f]{8})"/.exec(header);
+  const nonce = tagged?.[2] ?? xml?.[2] ?? /^<ay-msg ([0-9a-f]{8}) /.exec(header)?.[1];
   if (!nonce) return null;
-  const close = texts.findLastIndex((t, i) => i > prompt && t.trim() === `</ay-msg ${nonce}>`);
+  const close = texts.findLastIndex(
+    (t, i) =>
+      i > prompt &&
+      (tagged
+        ? t.trim() === `</${tagged[1]}>`
+        : xml
+          ? t.trim() === `</${xml[1]}>` && texts[i - 1]?.trim() === `<!-- ay-end id="${nonce}" -->`
+          : t.trim() === `</ay-msg ${nonce}>`),
+  );
   if (close < 0) return null;
   const below = texts.slice(close + 1).filter((t) => t.trim());
-  if (below.length > MAX_ROWS_BELOW_AGY_BOX || below.some((t) => promptRe(cli).test(t)))
+  const isPrompt = promptRowTest(texts, cli);
+  if (below.length > MAX_ROWS_BELOW_AGY_BOX || texts.some((_, i) => i > close && isPrompt(i)))
     return null;
   return nonce;
 }
@@ -172,10 +262,11 @@ export function composerBoxed(texts: string[], cli?: string, needRule = true): b
   if (agy && !SEPARATOR_RE.test(texts[close]!)) return false;
   const inside = nonBlank(texts.slice(prompt + 1, close));
   const below = nonBlank(texts.slice(close + 1));
+  const isPrompt = promptRowTest(texts, cli);
   return (
     inside.length <= MAX_DRAFT_ROWS &&
     below.length <= (agy ? MAX_ROWS_BELOW_AGY_BOX : MAX_ROWS_BELOW_BOX) &&
-    ![...inside, ...below].some((t) => promptRe(cli).test(t))
+    !texts.some((_, i) => i > prompt && i !== close && isPrompt(i))
   );
 }
 
@@ -218,11 +309,20 @@ export function isComposerChrome(text: string, cells?: ComposerCell[]): boolean 
  * misread there.
  */
 export function classifyComposer(rows: ComposerRow[], cli?: string): ComposerState {
-  const prompt = composerPromptRow(
-    rows.map((r) => r.text),
-    cli,
-  );
-  if (prompt < 0) return { kind: "unknown", reason: "no prompt row on screen" };
+  const texts = rows.map((r) => r.text);
+  const prompt = composerPromptRow(texts, cli);
+  // An agy picker is open now when it is drawn below the input row (or no input
+  // row is left); one above it is history. Text sent while it is open lands in
+  // the picker: a dialog's search field takes it and its Enter picks an item,
+  // so the message is lost and the dialog answered (a bare `/model` switched
+  // models this way).
+  const span = cli === "agy" ? agyPickerSpan(texts) : null;
+  const picker = span !== null && span[1] > prompt;
+  if (prompt < 0) {
+    if (picker)
+      return { kind: "hidden", reason: "a selection dialog covers its input box", picker: true };
+    return { kind: "unknown", reason: "no prompt row on screen" };
+  }
   const agyGhost = cli === "agy";
   let real = 0;
   let ghost = false;
@@ -253,7 +353,14 @@ export function classifyComposer(rows: ComposerRow[], cli?: string): ComposerSta
       else real++;
     }
   }
-  return real > 0 ? { kind: "draft", chars: real } : { kind: "empty", ghost };
+  if (real > 0)
+    return picker ? { kind: "draft", chars: real, picker } : { kind: "draft", chars: real };
+  // agy keeps its empty input box drawn above a dialog such as the model list a
+  // bare `/model` opens. Its completion list needs typed text, so a picker under
+  // an empty box is a dialog.
+  if (picker)
+    return { kind: "hidden", reason: "a selection dialog is open under its input box", picker };
+  return { kind: "empty", ghost };
 }
 
 type XtermLike = {
@@ -342,6 +449,9 @@ export interface PendingSend {
   identity: string;
   /** The mailbox record to append once the outcome is known. */
   record: Record<string, unknown>;
+  /** False for `ay send --lines` batches: a stream may legitimately repeat a
+   *  batch verbatim, so the drainer must not drop it as a resend. */
+  dedupe?: boolean;
 }
 
 /** How long a parked message waits for the composer before it is given up. */
@@ -359,8 +469,18 @@ export async function listPending(pid: number): Promise<string[]> {
 export async function enqueuePending(p: Omit<PendingSend, "id">): Promise<PendingSend> {
   const dir = pendingDir(p.pid);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  // Sortable name keeps delivery in send order: zero-padded ms, then random.
-  const id = `${String(p.queuedAt).padStart(15, "0")}-${randomBytes(4).toString("hex")}`;
+  // Sortable name keeps delivery in send order: zero-padded ms, then a sequence
+  // number for messages parked in the same millisecond (a streamed --lines
+  // producer can park several back to back; the random suffix alone would order
+  // those by chance), then random. Callers enqueue under the input lock, so the
+  // directory listing below is stable.
+  const ms = String(p.queuedAt).padStart(15, "0");
+  let seq = 0;
+  for (const name of await listPending(p.pid)) {
+    const m = /^(\d{15})-(\d{4})-/.exec(name);
+    if (m?.[1] === ms) seq = Math.max(seq, Number(m[2]) + 1);
+  }
+  const id = `${ms}-${String(seq).padStart(4, "0")}-${randomBytes(4).toString("hex")}`;
   const full: PendingSend = { ...p, id };
   const tmp = path.join(dir, `.${id}.tmp`);
   await writeFile(tmp, JSON.stringify(full), { mode: 0o600 });

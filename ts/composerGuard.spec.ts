@@ -7,6 +7,7 @@ import {
   claimPending,
   classifyComposer,
   composerBoxed,
+  composerPromptRow,
   isKnownComposerHint,
   ownEnvelopeNonce,
   DUPLICATE_WINDOW_MS,
@@ -43,6 +44,24 @@ it("does not revive a prompt from scrollback after the viewport is cleared", asy
 });
 
 describe("ownEnvelopeNonce", () => {
+  it("recognizes XML envelopes only with their matching end id and closing tag", () => {
+    for (const tag of ["ay-msg", "ay-remote-msg"]) {
+      const rows = [
+        `› <${tag}-deadbeef from="alice" reply='ay send 1111 "..."'>`,
+        "  body",
+        `  </${tag}-deadbeef>`,
+        "",
+        "  ? for shortcuts",
+      ];
+      expect(ownEnvelopeNonce(rows, "codex")).toBe("deadbeef");
+      expect(
+        ownEnvelopeNonce(
+          rows.map((t) => t.replace(`</${tag}-deadbeef>`, `</${tag}-00000000>`)),
+          "codex",
+        ),
+      ).toBeNull();
+    }
+  });
   const head =
     '› <ay-msg 1a2b3c4d from claude alice@box:/repo/alpha:main#1111 — reply: ay send 1111 "...">';
   const lines = Array.from({ length: 20 }, (_, i) => `  - note ${i}`);
@@ -283,6 +302,20 @@ describe("agy's ASCII `>` prompt", () => {
     // A partial redraw left only the transcript, the task list and the footer.
     expect(composerBoxed([...turn, "", ...TASKS.filter((t) => t !== RULE)], "agy")).toBe(false);
   });
+
+  it("ignores a focused agy subagent row below the composer box", () => {
+    const focused = [
+      RULE,
+      ">",
+      RULE,
+      "> ● Agent(self: Worker) running",
+      "  ● [12:00:00] task",
+      RULE,
+      "? for shortcuts",
+    ];
+    expect(composerPromptRow(focused, "agy")).toBe(1);
+    expect(composerBoxed(focused, "agy")).toBe(true);
+  });
 });
 
 describe("pending queue", () => {
@@ -314,6 +347,19 @@ describe("pending queue", () => {
     const names = await listPending(4242);
     expect(names).toHaveLength(2);
     expect((await readPending(4242, names[0]!))?.fullBody).toBe("first");
+  });
+
+  it("keeps send order for messages parked in the same millisecond", async () => {
+    const bodies = ["b1", "b2", "b3", "b4", "b5", "b6"];
+    for (const b of bodies) await enqueuePending(msg(5000, b));
+    const names = await listPending(4242);
+    const got = await Promise.all(names.map(async (n) => (await readPending(4242, n))?.fullBody));
+    expect(got).toEqual(bodies);
+    // A claimed head does not let a later message jump ahead of the rest.
+    await claimPending(4242, names[0]!);
+    await enqueuePending(msg(5000, "b7"));
+    const after = await listPending(4242);
+    expect((await readPending(4242, after.at(-1)!))?.fullBody).toBe("b7");
   });
 
   it("claims a message exactly once", async () => {

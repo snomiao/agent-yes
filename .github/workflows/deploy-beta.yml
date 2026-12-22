@@ -53,7 +53,7 @@ jobs:
           # explicitly or wrangler may resolve a different membership.
           CLOUDFLARE_ACCOUNT_ID: 0beef4cd2d2da6befa47d8d149d6e157
         run: >
-          npx --yes wrangler@4 pages deploy ./public
+          bunx wrangler@4 pages deploy ./public
           --project-name agent-yes --branch beta --commit-dirty=true
       # `wrangler ... exit 0` is not evidence the new bytes are live. Ask the
       # origin what it is actually running — the same assertion prod runs, and
