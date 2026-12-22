@@ -200,7 +200,8 @@ export function composerFingerprintRows(texts: string[], cli?: string): string[]
   // need not start with a prompt glyph. Climb over blank rows through ordinary
   // paragraphs, but only commit to them once a prompt-led paragraph (the draft's
   // first line) is reached: unprefixed text with no prompt above it is output,
-  // not draft. Turn output (`•` bullets), rules and chrome end the climb.
+  // not draft. Turn output (`•` bullets at column 0; a draft's own bullets sit
+  // indented under the prompt), rules and chrome end the climb.
   let probe = top;
   for (;;) {
     let b = probe;
@@ -208,7 +209,7 @@ export function composerFingerprintRows(texts: string[], cli?: string): string[]
     if (b === probe || b === 0) break;
     const t = paragraphTop(b - 1);
     const para = texts.slice(t, b);
-    if (para.some((r) => /^\s*[•◦]/u.test(r) || SEPARATOR_RE.test(r) || FOOTER_RE.test(r))) break;
+    if (para.some((r) => /^[•◦]/u.test(r) || SEPARATOR_RE.test(r) || FOOTER_RE.test(r))) break;
     probe = t;
     if (isPromptRow(texts[t]!, cli)) top = t;
   }

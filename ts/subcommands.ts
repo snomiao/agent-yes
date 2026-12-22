@@ -5692,7 +5692,12 @@ export async function readComposerState(
     const rows = await renderComposerRows({ ...record, log_file: logPath }, windows);
     if (!rows) return { kind: "unknown", reason: "log unreadable or empty" };
     if (liveDialogRows.has(rows))
-      return { kind: "hidden", reason: "a permission or selection dialog is open on screen" };
+      return {
+        kind: "hidden",
+        reason: "a permission or selection dialog is open on screen",
+        // Non-submittable: Enter would answer the dialog, never submit a draft.
+        picker: true,
+      };
     const state = classifyComposer(rows, record.cli);
     const own =
       state.kind === "draft"

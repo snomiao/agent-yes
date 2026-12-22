@@ -539,4 +539,20 @@ describe("composerFingerprintRows", () => {
     const texts = ["stream A", "", "more stream", "", "› draft", ...pad];
     expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
   });
+  it("keeps an indented bulleted draft paragraph and the opening paragraph above it", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› opening paragraph",
+      "",
+      "  • bulleted draft item",
+      "",
+      "› continuation",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› opening paragraph");
+    expect(rows).not.toContain("• finished turn output");
+  });
 });
