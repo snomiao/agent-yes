@@ -330,8 +330,11 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
 - **Scale-to-zero without Substrate:** after an explicit quiescence check
   (confirming no running child processes, active model requests, or background
   work, since `idle` / `needs_input` are UI-derived — consistent with
-  [deepseek.md](./deepseek.md)), delete idle pods while keeping their PVCs, then
-  respawn with `--continue` on the next `send`. This costs a cold start of a few
+  [deepseek.md](./deepseek.md)), release idle pods while keeping their PVCs, then
+  respawn with `--continue` on the next `send`. How to release depends on the owner:
+  delete a bare Pod directly, but for a controller-managed Sandbox scale the Sandbox
+  down (zero replicas) rather than deleting its Pod, since the controller would
+  recreate a deleted Pod; restore by scaling it back up against the retained PVC. This costs a cold start of a few
   seconds with a warm pool. Substrate (GKE) could make resume sub-second and keep
   in-memory state, but because suspend also drops open external connections, it
   requires both the quiescence check and an explicit reconnect contract
