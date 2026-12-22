@@ -253,10 +253,10 @@ it("removes a fallback file whose write failed", async () => {
 it("sweeps only old temp files of dead publishers", async () => {
   const { dir, file } = await fresh();
   const names = {
-    oldDead: `.serve-token.${DEAD}.aaaa.tmp`,
-    oldLive: `.serve-token.${process.pid}.bbbb.tmp`, // a paused publisher
-    newDead: `.serve-token.${DEAD}.cccc.tmp`,
-    noPid: ".serve-token.x.dddd.tmp",
+    oldDead: `.serve-token.${DEAD}.aaaaaaaaaaaaaaaaaaaaaaaa.tmp`,
+    oldLive: `.serve-token.${process.pid}.bbbbbbbbbbbbbbbbbbbbbbbb.tmp`, // a paused publisher
+    newDead: `.serve-token.${DEAD}.cccccccccccccccccccccccc.tmp`,
+    noPid: ".serve-token.x.dddddddddddddddddddddddd.tmp",
     unrelated: "other.1111.tmp",
   };
   for (const name of Object.values(names)) await writeFile(path.join(dir, name), "synthetic");
@@ -273,7 +273,7 @@ it.skipIf(process.platform === "win32")(
   "sweeps the old temp file of a process that really exited",
   async () => {
     const { dir, file } = await fresh();
-    const name = `.serve-token.${spawnSync(process.execPath, ["-e", ""]).pid}.aaaa.tmp`;
+    const name = `.serve-token.${spawnSync(process.execPath, ["-e", ""]).pid}.aaaaaaaaaaaaaaaaaaaaaaaa.tmp`;
     await writeFile(path.join(dir, name), "synthetic");
     const old = new Date(Date.now() - 120_000);
     await utimes(path.join(dir, name), old, old);
@@ -285,7 +285,7 @@ it.skipIf(process.platform === "win32")(
 it("keeps temp files of a publisher it cannot inspect", async () => {
   const { dir, file } = await fresh();
   const old = new Date(Date.now() - 120_000);
-  const name = `.serve-token.${DEAD}.aaaa.tmp`;
+  const name = `.serve-token.${DEAD}.aaaaaaaaaaaaaaaaaaaaaaaa.tmp`;
   await writeFile(path.join(dir, name), "synthetic");
   await utimes(path.join(dir, name), old, old);
   // An access-denied probe: EPERM from signal 0 (on Windows, OpenProcess).
@@ -325,3 +325,24 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     }
   },
 );
+
+it("sweep requires exact digits and 24 hex without matching a neighboring room prefix", async () => {
+  const { dir } = await fresh();
+  const file = path.join(dir, ".share-join-a");
+  const nonce = "a".repeat(24);
+  const removed = `.share-join-a.${DEAD}.${nonce}.tmp`;
+  const kept = [
+    `.share-join-a.${DEAD}.x.456.${nonce}.tmp`,
+    `.share-join-a.${DEAD}.abcd.tmp`,
+    `.share-join-a.+${DEAD}.${nonce}.tmp`,
+    `.share-join-a.${DEAD}.${nonce}.extra.tmp`,
+    `.share-join-a.${DEAD}.${"a".repeat(23)}g.tmp`,
+  ];
+  const old = new Date(Date.now() - 120000);
+  for (const name of [removed, ...kept]) {
+    await writeFile(path.join(dir, name), "synthetic");
+    await utimes(path.join(dir, name), old, old);
+  }
+  await loadOrCreateServeToken(file, { pidState: () => "gone" });
+  expect((await readdir(dir)).sort()).toEqual([path.basename(file), ...kept].sort());
+});

@@ -18,18 +18,30 @@ it.skipIf(process.platform === "win32")(
         `const fs=require('node:fs');for(let i=0;i<512;i++)fs.writeSync(1,JSON.stringify({type:'assistant',message:{content:[{type:'text',text:String(i)+':'+ 'x'.repeat(8192)}]}})+'\\n');fs.writeSync(1,JSON.stringify({type:'result',is_error:false,total_cost_usd:0.125})+'\\n');process.exit(0);`,
       );
       expect(
-        await runStream({ cwd, cli: "claude", binary: process.execPath, cliArgs: [entry] }),
+        await runStream({
+          cwd,
+          cli: "claude",
+          binary: process.execPath,
+          cliArgs: [entry],
+        }),
       ).toBe(0);
       const record = JSON.parse(
         (await readFile(path.join(cwd, "pids.jsonl"), "utf8")).trim().split("\n").at(-1)!,
       );
-      const native = (await readFile(record.log_file.replace(".raw.log", ".native.jsonl"), "utf8"))
+      const native = (
+        await readFile(record.log_file.replace(/\.(?:raw\.)?log$/, ".native.jsonl"), "utf8")
+      )
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
       expect(native).toHaveLength(513);
-      expect(native.at(-1)).toMatchObject({ type: "result", total_cost_usd: 0.125 });
-      const events = (await readFile(record.log_file.replace(".raw.log", ".events.jsonl"), "utf8"))
+      expect(native.at(-1)).toMatchObject({
+        type: "result",
+        total_cost_usd: 0.125,
+      });
+      const events = (
+        await readFile(record.log_file.replace(/\.(?:raw\.)?log$/, ".events.jsonl"), "utf8")
+      )
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));

@@ -97,8 +97,8 @@ describe("resolveProgram", () => {
     }
   }
 
-  it("passes the name through on Windows", () => {
-    // cmd.exe / ConPTY do their own PATH+PATHEXT resolution there.
+  it("passes a name it cannot find through on Windows", () => {
+    // Not found in PATH+PATHEXT: the name goes on as given (rs does the same).
     withPlatform("win32", () => {
       expect(resolveProgram("cmd", `C:${path.sep}nonexistent`)).toBe("cmd");
     });

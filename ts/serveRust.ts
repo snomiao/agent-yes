@@ -39,12 +39,14 @@
  *   - the daemon subcommands (install/uninstall/status/logs/start/stop/
  *     restart/healthcheck) and -d/--daemon: ayrs has its own OS-supervisor install and
  *     the two must not manage each other's registration
+ *   - --mcp / --mcp-read-only (the remote MCP relay, ts/mcpRelay.ts)
  *   - --share (http+webrtc over Portless), --http without --port (Portless),
  *     a non-loopback --host (ayrs listens on loopback only), --token, --tls-*,
  *     --local
  */
 
 /** Subcommands `ay serve` dispatches before flag parsing — never delegated. */
+import { isIP } from "node:net";
 import { splitRoomLink, toWebrtcUrl } from "./webrtcLink.ts";
 
 export const SERVE_SUBCOMMANDS = new Set([
@@ -69,11 +71,13 @@ export type RustServePlan =
   /** Only ayrs can do this; there is no TypeScript fallback. */
   | { kind: "rust-only"; argv: string[]; feature: string; ice?: IceFlags };
 
-const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-const isIp = (s: string) =>
-  IPV4.test(s)
-    ? s.split(".").every((n) => Number(n) <= 255)
-    : /^[0-9a-fA-F:]+:[0-9a-fA-F:.]*$/.test(s);
+/**
+ * An IPv4 or IPv6 literal, as `--ice-public-ip` accepts (anything else falls
+ * back to TS). node:net's parser, so `:::` or `1:2` are refused here rather
+ * than failing ayrs's own parse at startup; so are `%` zone ids
+ * (`fe80::1%en0`), which node accepts and Rust's IpAddr does not.
+ */
+export const isIp = (s: string) => isIP(s) !== 0 && !s.includes("%"); // no zone ids: ayrs's IpAddr refuses them
 
 /**
  * The env ayrs reads its ICE settings from (rs/src/serve/ice_net.rs).
@@ -246,6 +250,13 @@ export function planRustServe(
         ice = { publicIps: ice?.publicIps ?? [], udpPort: v };
         break;
       }
+      case "--mcp":
+      case "--mcp-read-only":
+        return {
+          kind: "ts",
+          reason: `${name}: the MCP relay is TypeScript-only`,
+          rest,
+        };
       default:
         return { kind: "ts", reason: a, rest };
     }

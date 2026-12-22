@@ -88,6 +88,7 @@ export class AyChannel {
       room: this.room,
       sighost: this.sighost,
       s: this.s,
+      web: true,
       rtc: (globalThis as any).RTCPeerConnection,
       WebSocketImpl: (globalThis as any).WebSocket,
       store: this.store,

@@ -189,7 +189,10 @@ async function sweepStaleTemporaries(file: string, ops: Ops): Promise<void> {
     names
       .filter((name) => name.startsWith(prefix) && name.endsWith(".tmp"))
       .map(async (name) => {
-        const pid = Number(name.slice(prefix.length).split(".")[0] || NaN);
+        const match = /^([0-9]+)\.([0-9a-f]{24})$/i.exec(name.slice(prefix.length, -4));
+        if (!match) return;
+        const pid = Number(match[1]);
+        if (!Number.isSafeInteger(pid) || pid > 0xffffffff) return;
         if (ops.pidState(pid) !== "gone") return;
         const temporary = path.join(dir, name);
         const age = await ageMs(temporary);

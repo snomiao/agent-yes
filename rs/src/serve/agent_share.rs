@@ -259,7 +259,13 @@ pub async fn scoped_handle(
 
     // Per-agent reads — verify the target resolves to OUR agent_id.
     if method == "GET" {
-        for prefix in ["/api/read/", "/api/tail/", "/api/status/", "/api/size/"] {
+        for prefix in [
+            "/api/read/",
+            "/api/tail/",
+            "/api/events/",
+            "/api/status/",
+            "/api/size/",
+        ] {
             if let Some(rest) = path.strip_prefix(prefix) {
                 if !rest.is_empty() {
                     if !target_is_agent(&api::url_decode(rest), agent_id) {

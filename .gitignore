@@ -44,6 +44,8 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 /tmp
 TODO.md
 package-lock.json
+yarn.lock
+pnpm-lock.yaml
 tests/ui-test/screenshots/
 
 # generated: deploy copies lab/ui/index.html here
@@ -63,3 +65,7 @@ tmp-test-shared-e2e/
 .dev.vars
 .dev.vars.*
 .playwright-cli-multi-tab/
+
+# Python bytecode
+__pycache__/
+*.pyc

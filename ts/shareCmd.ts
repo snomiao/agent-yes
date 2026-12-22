@@ -1,10 +1,12 @@
 import { networkInterfaces } from "node:os";
 import { createInterface } from "node:readline/promises";
+import { isDaemonEnvName } from "./nodeRuntime.ts";
 import {
   DEFAULT_SHARE_PORT,
   DEFAULT_TS_PATH,
   DEFAULT_JOIN_ALIAS,
   SHARE_MODES,
+  type RotateTarget,
   type ShareFacts,
   type ShareMode,
   type ShareOptions,
@@ -19,7 +21,15 @@ import {
   outTargetProblem,
   type OutTarget,
   shellQuote,
+  MEMBERS_VIEWERS_NOTE,
   NO_WEBRTC_ROOM,
+  type ShareEdits,
+  keepRoomRuntime,
+  otherTailscaleRoutes,
+  uninstallWhy,
+  membersAlias,
+  planEdit,
+  planRemove,
   webrtcRole,
   inviteFromText,
   firstMintWhy,
@@ -53,6 +63,7 @@ import {
 //   ay share                 help + a one-screen status (read-only: no prompts, no minting)
 //   ay share ls [--json]     every share: daemon, HTTP, local/lan/portless/tailscale/webrtc
 //   ay share new <mode>      guided "make this machine reachable" (alias: `ay share <mode>`)
+//   ay share rotate          replace the serve token, room or join secret; restart; verify
 // `new` makes sure the serve daemon runs with the args that mode needs
 // (delegating to `ay serve install`), and prints ONE URL that both opens the web
 // console in a browser and is what another machine passes to `ay connect`. The
@@ -207,7 +218,16 @@ const HELP =
   `       ay share invite [--member [--name N]|--viewer] [--out FILE] [--show]\n` +
   `                                      write this machine's room link to a 0600 file\n` +
   `       ay share join <link|FILE> [--name NAME] [--port N] [--alias A]\n` +
-  `                                      host in another machine's room as a member\n\n` +
+  `                                      host in another machine's room as a member\n` +
+  `       ay share rotate [--token|--room|--join] [-y]\n` +
+  `                                      replace a share secret, restart, verify\n` +
+  `       ay share members [--json]      the member hosts of this machine's room, live\n` +
+  `       ay share edit [--port N] [--ice-public-ip IP,…|auto] [--ice-udp-port N] [--name N]\n` +
+  `                                      change the daemon's share options and restart it\n` +
+  `       ay share rm <mode>             stop sharing that way\n` +
+  `       ay share mcp <login|status|logout>\n` +
+  `                                      remote MCP for cloud agents (agent-yes.com/mcp);\n` +
+  `                                      then run \`ay serve --mcp\` (see ay share mcp --help)\n\n` +
   `Make this machine's agents reachable with ONE share URL: open it in a browser\n` +
   `for the web console, or pass it to \`ay connect\` on another machine.\n` +
   `\`ay share <mode>\` and \`ay share status\` still work (= new <mode>, = ls).\n\n` +
@@ -222,9 +242,16 @@ const HELP =
   `ls shows the daemon, its HTTP port, and each mode's state and URL; for webrtc\n` +
   `also the room id and whether this machine owns the room or is a member.\n` +
   `Bare \`ay share\` and \`ls\` only read: they never prompt, install or mint.\n\n` +
-  `Every command \`new\`, \`invite\` or \`join\` would run for you (daemon install,\n` +
-  `tailscale, portless, minting a join secret, ay connect) is shown first and\n` +
-  `needs a y at a [y/N] prompt; with no terminal, only -y runs it.\n\n` +
+  `Every command \`new\`, \`invite\`, \`join\`, \`edit\` or \`rm\` would run for you\n` +
+  `(daemon install or uninstall, tailscale, portless, minting a join secret, ay\n` +
+  `connect) is shown first and needs a y at a [y/N] prompt; with no terminal,\n` +
+  `only -y runs it.\n\n` +
+  `members probes this machine's room like \`ay ls --hosts\` (--timeout/--grace in\n` +
+  `seconds) and lists its member hosts only: the room never tells a viewer about\n` +
+  `other viewers. edit keeps what it isn't given; "" clears --ice-public-ip,\n` +
+  `--ice-udp-port or --name. rm on the last way this machine is shared offers to\n` +
+  `uninstall the daemon; agents it started keep running, and rm never deletes the\n` +
+  `room, join secret or token.\n\n` +
   `Inviting another machine into this machine's WebRTC room:\n` +
   `  ay share invite            the VIEW link (default): watch and steer the agents;\n` +
   `                             ~/.agent-yes/share-invite-viewer.txt\n` +
@@ -243,14 +270,23 @@ const HELP =
   `  --port N      HTTP port (default: ${DEFAULT_SHARE_PORT}, or the daemon's)\n` +
   `  --path /ay    tailscale mount path (default: ${DEFAULT_TS_PATH})\n` +
   `  -y, --yes     approve the shown commands without prompting\n` +
-  `  --json        ls: the report as JSON; new: {mode, url, masked}\n` +
+  `  --json        ls: the report as JSON; new: {mode, url, masked};\n` +
+  `                members: {room, alias, note, hosts}\n` +
   `  --show        print links and tokens in full even when stdout is not a\n` +
   `                terminal (pipes, logs, an agent's shell mask them as ***),\n` +
   `                and the daemon args / commands shown, which carry a member's\n` +
   `                join secret and are masked even on a terminal\n\n` +
   `A full URL carries this host's serve token or room secret: whoever holds it\n` +
-  `can read and steer every agent here. Rotate the token:\n` +
-  `  rm ~/.agent-yes/.serve-token && ay serve install\n`;
+  `can read and steer every agent here. \`ay share rotate\` replaces one, restarts\n` +
+  `the daemon and checks that the old value no longer works:\n` +
+  `  --token  the serve token (the default): breaks every URL and \`ay remote\` alias\n` +
+  `           made from the old token\n` +
+  `  --room   a new room: breaks every viewer link (and member invite, when the\n` +
+  `           room had a join secret; ay then mints one for the new room too)\n` +
+  `  --join   a new join secret, which also means a new room: breaks every viewer\n` +
+  `           link and member invite; every member must re-join\n` +
+  `It shows the plan and asks [y/N] first, and never prints the new secret,\n` +
+  `only the file it is in. Only a room's owner can rotate its room.\n`;
 
 // Which runtime hosts the room for a daemon registered with `args` — the Rust
 // daemon (ayrs) whenever the args delegate and the binary exists, else TS.
@@ -365,6 +401,12 @@ async function cmdShareOverview({ mount, reveal, show }: ShareOptions): Promise<
 }
 
 export async function cmdShare(rest: string[]): Promise<number> {
+  // Remote MCP (issue #728) is its own small CLI: it signs this machine in to
+  // agent-yes.com rather than changing the serve daemon's share args.
+  if (rest[0] === "mcp") {
+    const { cmdMcp } = await import("./mcpCli.ts");
+    return cmdMcp(rest.slice(1));
+  }
   const { sub, opts } = parseShareArgs(rest, !!process.stdout.isTTY);
   switch (sub.kind) {
     case "help":
@@ -383,7 +425,246 @@ export async function cmdShare(rest: string[]): Promise<number> {
       return cmdShareInvite(sub, opts);
     case "join":
       return cmdShareJoin(sub, opts);
+    case "rotate":
+      return cmdShareRotate(sub.target, opts);
+    case "members":
+      return cmdShareMembers(sub, opts);
+    case "edit":
+      return cmdShareEdit(sub.edits, opts);
+    case "rm":
+      return cmdShareRm(sub.mode, opts);
   }
+}
+
+// This machine's room: its view link, or why there is none to read.
+async function ownRoomLink(): Promise<{ link: string } | { error: string }> {
+  const { inspectServeDaemon } = await import("./serve.ts");
+  const d = await inspectServeDaemon();
+  const link = d.args !== null ? await daemonShareLink(d.args) : await foregroundAyrsShareLink();
+  if (link) return { link };
+  if (d.args === null || webrtcRole(d.args) === null) return { error: NO_WEBRTC_ROOM };
+  return {
+    error:
+      daemonRoomSource(d.args) === "env"
+        ? "this member's room is in its own env (AY_ROOM_URL), which ay cannot read"
+        : "the room is not minted yet — `ay share new webrtc` mints it",
+  };
+}
+
+// ay share members [--json] [--timeout S] [--grace S] — the member hosts of
+// this machine's room, probed live: `ay ls --hosts` for this one room. Viewers
+// are not listed; the room never tells a viewer about other viewers.
+async function cmdShareMembers(
+  sub: { timeoutMs: number; graceMs: number },
+  { json }: ShareOptions,
+): Promise<number> {
+  const own = await ownRoomLink();
+  if ("error" in own) {
+    process.stderr.write(`ay share members: ${own.error}\n`);
+    return 1;
+  }
+  const { parseWebrtcLink, toWebrtcUrl } = await import("./webrtcLink.ts");
+  const { readRemotes } = await import("./remotes.ts");
+  const { collectHostRows, formatHostsJson, formatHostsTable } = await import("./lsHosts.ts");
+  const { readDaemonName } = await import("./serve.ts");
+  const room = parseWebrtcLink(own.link)!.room;
+  const saved = await readRemotes().catch(() => new Map());
+  const alias = membersAlias(
+    [...saved].map(([a, cfg]) => [a, cfg.url] as [string, string]),
+    room,
+  );
+  // This machine's member goes by the daemon's AY_NAME, not this shell's: the
+  // probe must recognize it as itself instead of dialing its own daemon.
+  // A daemon with no AY_NAME goes by its hostname, whatever this shell sets;
+  // a name that can't be read (null) leaves this shell's guess.
+  const name = await readDaemonName().catch(() => null);
+  if (name) process.env.AY_NAME = name;
+  else if (name === "") delete process.env.AY_NAME;
+  const rows = await collectHostRows(
+    { only: alias, timeoutMs: sub.timeoutMs, graceMs: sub.graceMs },
+    {
+      readRemotes: async () =>
+        new Map([[alias, { url: toWebrtcUrl(own.link) ?? own.link, token: "" }]]),
+      localAgents: async () => {
+        const { listRecords } = await import("./subcommands.ts");
+        return (
+          await listRecords(undefined, {
+            all: false,
+            active: false,
+            json: false,
+            latest: false,
+            cwdScope: null,
+          })
+        ).length;
+      },
+      localVersion: (await import("./versionChecker.ts")).getInstalledPackage().version,
+      probeRoom: async (link, o) => (await import("./webrtcRemote.ts")).probeWebrtcRoom(link, o),
+    },
+  );
+  if (json) {
+    const hosts = JSON.parse(formatHostsJson(rows));
+    process.stdout.write(
+      JSON.stringify({ room, alias, note: MEMBERS_VIEWERS_NOTE, hosts }, null, 2) + "\n",
+    );
+  } else {
+    const width = process.stdout.isTTY ? ((process.stdout as any).columns ?? 120) : null;
+    process.stdout.write(formatHostsTable(rows, width) + `\n(${MEMBERS_VIEWERS_NOTE})\n`);
+  }
+  return 0;
+}
+
+// ay share edit [--port N] [--ice-public-ip IP,…|auto] [--ice-udp-port N] [--name N]
+// — change the daemon's share options and restart it, after the usual [y/N].
+async function cmdShareEdit(edits: ShareEdits, opts: ShareOptions): Promise<number> {
+  const { yes, show, reveal, mount } = opts;
+  const { inspectServeDaemon, cmdServe } = await import("./serve.ts");
+  const d = await inspectServeDaemon();
+  const runtime = await shareRuntimeOf(d.args);
+  const plan = planEdit(d.args, runtime, edits);
+  if (plan.kind === "error") {
+    process.stderr.write(`ay share edit: ${plan.message}\n`);
+    return 1;
+  }
+  const kept = keepRoomRuntime(plan.args, runtime, await shareRuntimeOf(plan.args));
+  if ("error" in kept) {
+    process.stderr.write(`ay share edit: ${kept.error}\n`);
+    return 1;
+  }
+  // The tailscale route to the old port follows the port, in the same prompt.
+  // `tailscale serve --set-path` replaces the route in place: no `off` first,
+  // so a failure never leaves the mount without a route.
+  const ts = plan.portMoved ? await detectTailscale() : null;
+  const moved = plan.portMoved;
+  const reroute =
+    !!ts &&
+    !!moved &&
+    findTailscaleRoute(ts.serveStatus, ts.dns, mount, moved.from).status === "ok";
+  const others = ts && moved ? otherTailscaleRoutes(ts.serveStatus, ts.dns, mount, moved.from) : [];
+  const routeTo = moved ? tailscaleServeArgv(mount, moved.to) : [];
+  const envPrefix = Object.entries(plan.env).map(([k, v]) => `${k}=${v}`);
+  const cmds = [
+    [...envPrefix, "ay", "serve", "install", ...kept.args],
+    ...(reroute ? [routeTo] : []),
+  ];
+  const why =
+    `the serve daemon runs \`ay serve ${displayServeArgs(d.args!, show).join(" ") || "(defaults)"}\`;\n` +
+    `to change it and restart it` +
+    (reroute ? `, and point the tailscale ${mount} route at the new port` : ``) +
+    `:` +
+    (kept.args !== plan.args
+      ? `\n(--no-rust keeps the TypeScript server, and with it the room)`
+      : ``) +
+    (others.length
+      ? `\n(also proxying to port ${moved!.from}, left as they are: ${others.join(", ")})`
+      : ``) +
+    shellEnvNote(plan.env);
+  if (!(await confirmRun(why, cmds, yes, show))) {
+    process.stderr.write(`not changed\n`);
+    return 1;
+  }
+  for (const [k, v] of Object.entries(plan.env)) process.env[k] = v;
+  const code = await cmdServe(["install", ...kept.args], { maskSecrets: !reveal, reinstall: true });
+  if (code !== 0) return code;
+  if (reroute && (await runInherit(routeTo)) !== 0) {
+    process.stderr.write(
+      `ay share edit: the daemon now serves port ${moved!.to}, but the tailscale ${mount} route ` +
+        `still points at ${moved!.from}. Point it at the new port with:\n  ${shellQuote(routeTo)}\n`,
+    );
+    return 1;
+  }
+  return 0;
+}
+
+// The ay settings this shell has: they go to the daemon too, over its own.
+function shellEnvNote(setByCommand: Record<string, string>): string {
+  const names = Object.keys(process.env)
+    .filter((k) => isDaemonEnvName(k) && !(k in setByCommand))
+    .sort();
+  return names.length
+    ? `\n(this shell's ${names.join(", ")} also go${names.length === 1 ? "es" : ""} to the daemon, over its own)`
+    : ``;
+}
+
+// ay share rm <mode> — stop sharing that way: new daemon args, the daemon's
+// uninstall when nothing would be left, and the tailscale route when it points
+// at the HTTP being removed. Never deletes the room, join-secret or token files.
+async function cmdShareRm(mode: ShareMode, opts: ShareOptions): Promise<number> {
+  const { yes, show, reveal, mount } = opts;
+  const { inspectServeDaemon, cmdServe } = await import("./serve.ts");
+  const d = await inspectServeDaemon();
+  const runtime = await shareRuntimeOf(d.args);
+  const plan = planRemove(d.args, runtime, mode);
+  if (plan.kind === "noop") {
+    process.stderr.write(`ay share rm: ${plan.message}\n`);
+    return 0;
+  }
+  // The tailscale route: removed on its own, or with the HTTP it points at.
+  const ts = await detectTailscale();
+  const route = ts && d.port ? findTailscaleRoute(ts.serveStatus, ts.dns, mount, d.port) : null;
+  const routeOk = route?.status === "ok";
+  const routeOff = tailscaleServeOffArgv(mount);
+  if (plan.kind === "tailscale") {
+    if (!routeOk) {
+      process.stderr.write(
+        route?.status === "conflict"
+          ? `ay share rm: ${mount} on your tailnet is not ay's — left as it is\n`
+          : `ay share rm: this machine is not shared over tailscale\n`,
+      );
+      return 0;
+    }
+    if (
+      !(await confirmRun(
+        `to remove the tailscale route to ay, ay will run:`,
+        [routeOff],
+        yes,
+        show,
+      ))
+    ) {
+      process.stderr.write(`not changed\n`);
+      return 1;
+    }
+    return (await runInherit(routeOff)) === 0 ? 0 : 1;
+  }
+  let args: string[] = [];
+  if (plan.kind === "args") {
+    const kept = keepRoomRuntime(plan.args, runtime, await shareRuntimeOf(plan.args));
+    if ("error" in kept) {
+      process.stderr.write(`ay share rm: ${kept.error}\n`);
+      return 1;
+    }
+    args = kept.args;
+  }
+  const alsoRoute = routeOk && (plan.kind === "uninstall" || plan.endsHttp);
+  const daemonCmd =
+    plan.kind === "uninstall" ? ["ay", "serve", "uninstall"] : ["ay", "serve", "install", ...args];
+  const why =
+    plan.kind === "uninstall"
+      ? uninstallWhy({ runtime, member: webrtcRole(d.args) === "member" })
+      : `the serve daemon runs \`ay serve ${displayServeArgs(d.args!, show).join(" ") || "(defaults)"}\`;\n` +
+        `to stop sharing over ${mode}` +
+        (alsoRoute ? ` (and drop the tailscale ${mount} route that points at it)` : ``) +
+        `:` +
+        (plan.kind === "args" && args !== plan.args
+          ? `\n(--no-rust keeps the TypeScript server, and with it the room)`
+          : ``) +
+        shellEnvNote({});
+  if (!(await confirmRun(why, [daemonCmd, ...(alsoRoute ? [routeOff] : [])], yes, show))) {
+    process.stderr.write(`not changed\n`);
+    return 1;
+  }
+  const code =
+    plan.kind === "uninstall"
+      ? await cmdServe(["uninstall"])
+      : await cmdServe(["install", ...args], { maskSecrets: !reveal });
+  if (code !== 0) return code;
+  if (alsoRoute && (await runInherit(routeOff)) !== 0) {
+    process.stderr.write(
+      `ay share rm: stopped sharing over ${mode}, but the tailscale ${mount} route is still ` +
+        `there. Remove it with:\n  ${shellQuote(routeOff)}\n`,
+    );
+    return 1;
+  }
+  return 0;
 }
 
 // Run `ayrs serve join-secret` for this machine's room and return the member
@@ -641,6 +922,41 @@ async function cmdShareJoin(
     );
   const { cmdConnect } = await import("./remotes.ts");
   return cmdConnect([plan.viewLink, plan.alias]);
+}
+
+// ay share rotate — the flow lives in shareRotate.ts; this wires in the real
+// daemon, process manager and network.
+async function cmdShareRotate(target: RotateTarget, { yes, show }: ShareOptions): Promise<number> {
+  const { rotateShare } = await import("./shareRotate.ts");
+  const { inspectServeDaemon, cmdServe, readServeDaemonEnv } = await import("./serve.ts");
+  const { isPidAlive } = await import("./subcommands.ts");
+  return rotateShare(target, {
+    inspect: inspectServeDaemon,
+    // From the daemon's env, not this shell's: AGENT_YES_NO_RUST there decides.
+    async runtime(args, env) {
+      const { daemonShareRuntime } = await import("./serveRust.ts");
+      const { findAyrsBinary } = await import("./rustBinary.ts");
+      return daemonShareRuntime(args, () => !!findAyrsBinary(), env);
+    },
+    daemonEnv: readServeDaemonEnv,
+    confirm: (why, cmds) => confirmRun(why, cmds, yes, show),
+    restart: () => cmdServe(["restart"]),
+    async status(port, token) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/api/version`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(8000),
+        });
+        return r.status;
+      } catch {
+        return null; // no answer is not a refusal
+      }
+    },
+    pidAlive: isPidAlive,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    out: (text) => process.stdout.write(text),
+    err: (text) => process.stderr.write(text),
+  });
 }
 
 // ay share new <mode> (alias: ay share <mode>) — set up one way to share and
