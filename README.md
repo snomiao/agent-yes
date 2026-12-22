@@ -43,7 +43,7 @@ bun add -g agent-yes      # or: npm install -g agent-yes
 Then: `ay claude` (run an agent with auto-yes) · `ay serve --share` (web console + shareable link) · live console at https://agent-yes.com
 
 `ay` on its own prints the command list — `ay` is the agent-yes meta-harness and fleet manager, so
-starting an agent names a harness (`ay claude`, `ay codex`, …). Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md).
+starting an agent names a harness (`ay claude`, `ay codex`, …). Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md), [Fleet concepts, naming & shorthand](docs/fleet-concepts.md), and the agent skill in [SKILL.md](SKILL.md).
 
 For the local web console, install [Portless](https://portless.sh/) once with `npm install -g portless`, then run `ay serve`. It assigns a free internal port and serves the console at `https://agent-yes.localhost/`. `ay serve --port N` remains available for a fixed-port API listener.
 
@@ -284,7 +284,9 @@ ay ls                                  # list all running agents
 ay ls codex                            # filter (matches pid, cwd, cli, or prompt)
 ay ls --hosts                          # list machines instead: local, remotes, room members
 ay ls --versions                       # add WRAP (agent-yes build each wrapper runs) and VER (the CLI's own version)
-ay tail <keyword>                      # render last 96 lines via @xterm/headless
+ay tail <keyword> [--latest]           # newest live match with --latest
+ay tail --all [keyword]                # labeled snapshots of all matching live agents
+ay read --all <pid>                    # include exited agents when reading history
 ay cat <keyword>                       # full rendered log
 ay read <keyword>                      # same, with pagination (--last/--range/…)
                                        #   ay read <keyword> paginates the rendered log
@@ -578,17 +580,27 @@ record rather than from a typed keyword.
 ### Run an agent in an isolated box (`ay box`)
 
 `ay box <cli>` runs claude or codex with its full-permission flag inside a
-container that sees only the current folder (at `/work`), can reach the
-internet but not your host, LAN, tailnet, other containers or link-local
-addresses, gets its own Docker network per run, and gets a read-only copy of
-your host login with the refresh token removed. Boxed agents are tracked like
-any other: `ay ls`, `ay tail`, `ay send`, `ay status` all work.
+container that can reach the internet but not your host, LAN, tailnet, other
+containers or link-local addresses, gets its own Docker network per run, and
+gets a read-only copy of your host login with the refresh token removed.
+Boxed agents are tracked like any other: `ay ls`, `ay tail`, `ay send`,
+`ay status` all work.
+
+By default the box **never writes your working copy**: it works in a private
+clone of the repo at HEAD (its own `.git`, the host's objects borrowed
+read-only) and, when it exits, its work is fetched into your repo as branch
+`ay/box/<id>`. Uncommitted changes are left out with a loud warning
+(`--include-dirty` carries them in). `--rw` edits the real folder, `--ro`
+mounts it read-only.
 
 ```bash
-ay box setup                      # once: engine, image, CLIs, exceptions, limits
-ay box doctor                     # verify image, credentials and isolation (with a control)
-ay box claude -- "fix the failing test"
+ay box setup                      # once: engine, image, CLIs, mode, exceptions, limits
+ay box doctor                     # verify image, credentials, the mode and isolation (with a control)
+ay box claude -- "fix the failing test"   # result: branch ay/box/<id>, merge or apply it
+ay box --branch feat/parser codex # work on (or continue) a named branch
 ay box --timeout 5m codex         # ay flags go before the CLI name
+ay box ls                         # runs; then: ay box apply <id> / ay box drop <id>
+ay box claude --resume <session>  # resume a boxed session in the same clone
 ```
 
 It uses the `docker` CLI you already have, in its current context (OrbStack,
@@ -940,6 +952,21 @@ descendants that inherited the output pipes.
 `ay status` uses the same normalized stream state and pending question as `ay ls`,
 including permission requests. Output-only native stream invocations forward piped
 stdin unchanged and preserve EOF; they do not convert text input into JSON messages.
+
+### Universal NDJSON auto-detect & precompiled Wasm adapters (`wasmi`)
+
+The Rust runtime handles `--stream` and native NDJSON invocations (`claude`, `codex`,
+`opencode`, `pi`, `cursor`, `amp`, `qwen`, `gemini`) directly, and also auto-detects
+NDJSON on line 1 for any PTY-launched agent — promoting the session to `mode: "stream"`
+and rendering an inline interactive TUI (preserving native scrollback) plus a structured
+chat/tool/permission view in the WebUI (`GET /api/events/:kw`).
+
+To add or override NDJSON parsing and interactive stdin encoding for any custom agent
+without recompiling `ay` or bundling a JS engine, drop a precompiled `.wasm` adapter
+(ABI v1, executed in a fuel-metered `wasmi` sandbox) into `~/.agent-yes/adapters/` or
+`<repo>/.agent-yes/adapters/` (or set `AGENT_YES_ADAPTERS_DIR`). See
+[docs/wasm-adapters.md](docs/wasm-adapters.md) and
+[examples/wasm-adapter/](examples/wasm-adapter/).
 
 ### Run in a separate Git worktree
 

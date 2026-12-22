@@ -21,23 +21,41 @@ import {
   setPrefKey,
 } from "./prefs.ts";
 
-export const BOX_HELP = `Usage: ay box <cli> [args…]      run an agent CLI with full permission in an isolated container
-       ay box setup [--yes]        one-time setup (engine, image, CLIs, network exceptions, limits)
+export const BOX_HELP = `Usage: ay box [box flags] <cli> [args…]   run an agent CLI with full permission in an isolated container
+       ay box setup [--yes]        one-time setup (engine, image, CLIs, mode, network exceptions, limits)
        ay box config [show|path|edit|set <key> <value>]
-       ay box doctor               check engine, image, credentials, and that isolation holds
-       ay box gc                   remove leftovers of crashed runs
+       ay box doctor               check engine, image, credentials, the mode, and that isolation holds
+       ay box ls                   list runs and where their work went
+       ay box apply <run> [path…]  apply a run's changes onto your working copy (uncommitted)
+       ay box drop <run>           discard a run: its ay/box branch or patch, its clone, its record
+       ay box gc                   finish interrupted hand-backs, remove leftovers and handed-back clones
+
+Modes (default from config \`mode\`, fork unless changed):
+  --fork   a private clone of the repo at HEAD (own .git) at /work; your checkout
+           is never written. On exit the work is committed in the box and fetched
+           into your repo as branch ay/box/<id> (non-repo folder: a patch).
+  --rw     the real folder, read-write (edits land in your checkout directly)
+  --ro     the real folder, read-only (analysis only)
+Fork flags:
+  --branch <name>       work on <name> (made from HEAD if new; continued if it exists)
+  --include-dirty       carry staged, unstaged and untracked changes in (default: HEAD only)
+  --include <path>      also copy this (ignored) file in, e.g. .env.local; repeatable
+  --skip-dirty-warning  no warning when uncommitted changes are left out
+  --prune-on-exit       delete the clone once its work is fetched (--keep: keep it)
 
 CLIs: claude (--dangerously-skip-permissions), codex (--dangerously-bypass-approvals-and-sandbox).
-The box sees only the current folder (at /work), reaches the internet but not
-the host, LAN, tailnet, other containers or link-local, gets its own network per
-run, and gets a read-only copy of your host login without the refresh token.
-Boxed agents show up in ay ls / tail / status / send like any other.
+The box reaches the internet but not the host, LAN, tailnet, other containers or
+link-local, gets its own network per run, and gets a read-only copy of your host
+login without the refresh token. Boxed agents show up in ay ls / tail / status /
+send like any other. A boxed session resumes with \`ay box claude --resume <id>\`
+(\`ay box codex resume <id>\`), in the same clone.
 
 Examples:
   ay box setup
   ay box claude -- "fix the failing test"
-  ay box codex
-  ay box config set limits.memory 8g
+  ay box --branch feat/parser codex
+  ay box --ro claude -p "explain the build"
+  ay box apply 20261218-a1b2
 See docs/box.md.
 `;
 
@@ -56,11 +74,25 @@ export async function cmdBox(rest: string[]): Promise<number> {
         return await runDoctor();
       }
       case "gc": {
-        const { gcBox } = await import("./run.ts");
-        const removed = await gcBox(createBackend(loadPrefs().prefs));
-        process.stdout.write(
-          removed.length ? `removed:\n  ${removed.join("\n  ")}\n` : "nothing to remove\n",
-        );
+        const { gcBoxFull } = await import("./run.ts");
+        const removed = await gcBoxFull(loadPrefs().prefs);
+        process.stdout.write(removed.length ? `${removed.join("\n")}\n` : "nothing to remove\n");
+        return 0;
+      }
+      case "ls": {
+        const { formatList, listRecords } = await import("./fork.ts");
+        process.stdout.write(formatList(listRecords()));
+        return 0;
+      }
+      case "apply": {
+        const { applyRun } = await import("./fork.ts");
+        process.stdout.write(await applyRun(args[0]!, args.slice(1)));
+        return 0;
+      }
+      case "drop": {
+        if (!args[0]) throw new Error("usage: ay box drop <run>");
+        const { dropRun } = await import("./fork.ts");
+        for (const id of args) process.stdout.write(await dropRun(id));
         return 0;
       }
       case "config":
@@ -82,10 +114,14 @@ function cmdConfig(args: string[]): number {
   const file = boxPrefsPath();
   switch (sub ?? "show") {
     case "show": {
-      const { prefs, exists } = loadPrefs();
+      const { prefs, exists, legacy } = loadPrefs();
       process.stdout.write(
         `# ${file}${exists ? "" : " (not created yet — defaults shown; run `ay box setup`)"}\n`,
       );
+      if (legacy.length)
+        process.stdout.write(
+          `# no longer used: ${legacy.join(", ")} (replaced by \`mode\`; dropped on the next save)\n`,
+        );
       process.stdout.write(stringifyYaml(prefs));
       return 0;
     }
@@ -204,7 +240,7 @@ async function cmdSetupBox(args: string[]): Promise<number> {
       };
     }
 
-    // 4. Network exceptions, read-only mounts, caches, limits, same-folder guard.
+    // 4. Network exceptions, read-only mounts, caches, limits, mode.
     p.allowHosts = list(
       flagValue(args, "--allow") ??
         (await ask(
@@ -232,10 +268,20 @@ async function cmdSetupBox(args: string[]): Promise<number> {
       flagValue(args, "--memory") ??
       (await ask("memory limit, e.g. 8g (blank = none)", p.limits.memory ?? ""));
     p.limits = { ...p.limits, cpus: cpus || undefined, memory: memory || undefined };
-    const guard =
-      flagValue(args, "--same-folder") ??
-      (await ask("when another agent works in the same folder: warn | worktree", p.sameFolder));
-    p.sameFolder = guard === "worktree" ? "worktree" : "warn";
+    const mode =
+      flagValue(args, "--mode") ??
+      (await ask(
+        "default mode: fork (private clone, results as a branch) | rw (edit the folder) | ro (read-only)",
+        p.mode,
+      ));
+    if (mode !== "fork" && mode !== "rw" && mode !== "ro")
+      throw new Error(`mode must be fork, rw or ro (got ${JSON.stringify(mode)})`);
+    p.mode = mode;
+    if (p.mode === "fork")
+      p.pruneOnExit = await yes(
+        "delete a run's clone once its work is fetched (prune on exit)?",
+        p.pruneOnExit,
+      );
 
     const normalized = normalizePrefs(p);
     savePrefs(normalized);

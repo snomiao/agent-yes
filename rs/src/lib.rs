@@ -17,6 +17,7 @@ pub mod pid_store;
 pub mod reaper;
 pub mod running_lock;
 pub mod serve;
+pub mod stream;
 pub mod supported_clis;
 pub mod usage;
 pub mod utils;

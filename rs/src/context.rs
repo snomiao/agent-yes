@@ -436,6 +436,10 @@ pub struct AgentContext {
     parent_agent_id: Option<String>,
     fifo_keepalive_fd: Option<i32>,
     restored_quota_wait_until_ms: Option<i64>,
+    /// Runtime first-line NDJSON auto-detector for every PTY-launched agent.
+    ndjson_sniffer: crate::stream::detect::NdjsonSniffer,
+    /// Active NDJSON bridge once first-line sniffing promotes this session to stream mode.
+    ndjson_bridge: Option<crate::stream::pty_bridge::NdjsonPtyBridge>,
 }
 
 impl AgentContext {
@@ -531,6 +535,8 @@ impl AgentContext {
             parent_agent_id: None,
             fifo_keepalive_fd: None,
             restored_quota_wait_until_ms: None,
+            ndjson_sniffer: crate::stream::detect::NdjsonSniffer::new(),
+            ndjson_bridge: None,
         }
     }
 
@@ -736,6 +742,20 @@ impl AgentContext {
     /// path when it replaced the raw log, so the caller can repoint the pid
     /// index at it. Alternate-screen/empty renders retain a lossless gzip replay.
     pub fn finalize_log(&mut self) -> Option<String> {
+        if self.ndjson_bridge.is_some() {
+            self.log_writer.flush();
+            if let Some(raw) = self.log_writer.raw_log_path.as_ref() {
+                let raw_s = raw.to_string_lossy();
+                if let Some(base) = raw_s.strip_suffix(".raw.log") {
+                    let target = format!("{base}.log");
+                    if std::fs::rename(raw, &target).is_ok() {
+                        return Some(target);
+                    }
+                }
+                return Some(raw_s.into_owned());
+            }
+            return None;
+        }
         let rendered = if self.used_alt_screen {
             self.non_tty_renderer.finalize(&self.vterm)
         } else {
@@ -1253,6 +1273,59 @@ impl AgentContext {
                         else => None,
                     }
                 } => {
+                    if let Some(ref mut bridge) = self.ndjson_bridge {
+                        if local {
+                            crate::fifo::touch_stdin_activity(self.pid);
+                        }
+                        let effect = if local {
+                            bridge.handle_local_bytes(&data)
+                        } else {
+                            bridge.handle_fifo_bytes(&data)
+                        };
+                        match effect {
+                            crate::stream::pty_bridge::BridgeInputEffect::Write {
+                                pty_bytes,
+                                display_ansi,
+                            } => {
+                                if let Some(ansi) = display_ansi {
+                                    let _ = stdout_tx.try_send(ansi);
+                                }
+                                if let Some(bytes) = pty_bytes {
+                                    let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
+                                    w.write_all(&bytes)?;
+                                    w.flush()?;
+                                    self.idle_waiter.ping();
+                                    self.mark_stdin_sent();
+                                }
+                            }
+                            crate::stream::pty_bridge::BridgeInputEffect::Interrupt {
+                                pty_bytes,
+                                display_ansi,
+                            } => {
+                                if let Some(ansi) = display_ansi {
+                                    let _ = stdout_tx.try_send(ansi);
+                                }
+                                if let Some(bytes) = pty_bytes {
+                                    let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
+                                    w.write_all(&bytes)?;
+                                    w.flush()?;
+                                } else {
+                                    send_ctrl_c(&writer)?;
+                                }
+                                self.idle_waiter.ping();
+                            }
+                            crate::stream::pty_bridge::BridgeInputEffect::Exit { display_ansi } => {
+                                if let Some(ansi) = display_ansi {
+                                    let _ = stdout_tx.try_send(ansi);
+                                }
+                                self.is_user_abort = true;
+                                send_ctrl_c(&writer)?;
+                                exit_code = 130;
+                                break;
+                            }
+                        }
+                        continue;
+                    }
                     let data = if local && local_codex {
                         match keys.feed(&data) {
                             Some(bytes) if bytes.is_empty() => continue,
@@ -1462,6 +1535,48 @@ impl AgentContext {
             })
             .await;
         }
+        // Flush any buffered first-line sniff bytes or active NDJSON bridge state.
+        if let Some(decision) = self.ndjson_sniffer.flush_pending() {
+            match decision {
+                crate::stream::detect::SniffDecision::Ndjson(buf) => {
+                    let bridge = self.ndjson_bridge.get_or_insert_with(|| {
+                        crate::stream::pty_bridge::NdjsonPtyBridge::start(
+                            self.pid,
+                            &self.cli,
+                            &self.cwd,
+                            self.log_writer.raw_log_path.as_ref(),
+                            self.render_plain,
+                        )
+                    });
+                    if let Some(disp) = bridge.feed_output(&buf, &self.log_writer) {
+                        if self.render_plain {
+                            let mut out = std::io::stdout();
+                            let _ = out.write_all(disp.as_bytes());
+                            let _ = out.flush();
+                        } else {
+                            let _ = stdout_tx.send(disp).await;
+                        }
+                    }
+                }
+                crate::stream::detect::SniffDecision::Passthrough(buf) => {
+                    if !self.render_plain {
+                        let _ = stdout_tx.send(buf).await;
+                    }
+                }
+                crate::stream::detect::SniffDecision::Pending => {}
+            }
+        }
+        if let Some(ref mut bridge) = self.ndjson_bridge {
+            if let Some(disp) = bridge.finish(&self.log_writer) {
+                if self.render_plain {
+                    let mut out = std::io::stdout();
+                    let _ = out.write_all(disp.as_bytes());
+                    let _ = out.flush();
+                } else {
+                    let _ = stdout_tx.send(disp).await;
+                }
+            }
+        }
         // Restore terminal mode
         let _ = terminal::disable_raw_mode();
         // disable_raw_mode only ORs crossterm's own bits back — put the input
@@ -1489,7 +1604,7 @@ impl AgentContext {
         // the final rendered screen now as clean plain text. Writing here
         // (after the raw stdout writer has drained) keeps it from interleaving
         // with anything else.
-        if self.render_plain {
+        if self.render_plain && self.ndjson_bridge.is_none() {
             let rendered = self.non_tty_renderer.finalize(&self.vterm);
             if !rendered.is_empty() {
                 use std::io::Write as _;
@@ -1527,6 +1642,44 @@ impl AgentContext {
         // wolf), which is the intended conservative behaviour. See
         // check_responsiveness.
         self.last_output_at = Instant::now();
+
+        // Runtime first-line NDJSON auto-detection for EVERY agent.
+        // Zero overhead once locked into Passthrough (first non-whitespace byte != '{').
+        let output_owned: String;
+        let output: &str = match self.ndjson_sniffer.push(output) {
+            crate::stream::detect::SniffDecision::Pending => return Ok(()),
+            crate::stream::detect::SniffDecision::Ndjson(chunk) => {
+                let first_time = self.ndjson_bridge.is_none();
+                let bridge = self.ndjson_bridge.get_or_insert_with(|| {
+                    crate::stream::pty_bridge::NdjsonPtyBridge::start(
+                        self.pid,
+                        &self.cli,
+                        &self.cwd,
+                        self.log_writer.raw_log_path.as_ref(),
+                        self.render_plain,
+                    )
+                });
+                if first_time {
+                    self.stdin_ready.ready().await;
+                    self.stdin_first_ready.ready().await;
+                }
+                if let Some(display) = bridge.feed_output(&chunk, &self.log_writer) {
+                    if self.render_plain {
+                        let mut out = std::io::stdout();
+                        let _ = out.write_all(display.as_bytes());
+                        let _ = out.flush();
+                    } else {
+                        let _ = stdout_tx.try_send(display);
+                    }
+                }
+                self.idle_waiter.ping();
+                return Ok(());
+            }
+            crate::stream::detect::SniffDecision::Passthrough(chunk) => {
+                output_owned = chunk;
+                &output_owned
+            }
+        };
 
         // Track the child's terminal title (OSC 0/2) — the flush to the pid
         // store is throttled separately in maybe_flush_title().

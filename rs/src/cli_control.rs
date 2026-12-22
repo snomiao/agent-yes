@@ -2410,7 +2410,7 @@ Options:
       --raw, --no-wrap    Send the body verbatim without <ay-msg …> wrapper
 ";
 
-const SEND_VALUE_FLAGS: &[&str] = &["code", "remark", "cwd"];
+const SEND_VALUE_FLAGS: &[&str] = &["code", "remark", "cwd", "allow", "deny", "answer"];
 const SEND_BOOL_FLAGS: &[&str] = &[
     "interrupt",
     "i",
@@ -2530,7 +2530,11 @@ fn run_send(args: &[String]) -> CliOutcome {
             CliOutcome::Exit(0)
         }
         Ok(false) => {
-            // Hand back valid sends to JS `cmdSend` so delivery verification,
+            // Try native Rust stream send first when target is a live local stream session.
+            if let Some(outcome) = try_native_stream_send(args) {
+                return outcome;
+            }
+            // Hand back valid PTY/remote sends to JS `cmdSend` so delivery verification,
             // composer draft-queueing, `send-drain`, `--lines` streaming,
             // `--interrupt`, and reply envelopes stay 100% consistent.
             CliOutcome::HandBack
@@ -2542,6 +2546,156 @@ fn run_send(args: &[String]) -> CliOutcome {
                 write_stderr(&format!("ay send: {msg}\n"));
             }
             CliOutcome::Exit(1)
+        }
+    }
+}
+
+/// Handle `ay send` natively in Rust for local `mode: "stream"` sessions,
+/// supporting normal messages, `--interrupt`, `--allow <reqId>`, `--deny <reqId>`,
+/// and `--answer <reqId=choice>`. Returns `None` to fall back for PTY/remote/stdin sends.
+fn try_native_stream_send(args: &[String]) -> Option<CliOutcome> {
+    let mut interrupt = false;
+    let mut no_wait = false;
+    let mut code: Option<String> = None;
+    let mut allow_id: Option<String> = None;
+    let mut deny_id: Option<String> = None;
+    let mut answer_spec: Option<String> = None;
+    let mut cwd_scope: Option<String> = None;
+    let mut latest = false;
+    let mut positionals: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            positionals.extend(args[i + 1..].iter().cloned());
+            break;
+        }
+        match a {
+            "--stdin" | "--lines" | "--remark" => return None,
+            "-i" | "--interrupt" => interrupt = true,
+            "--no-wait" | "--noWait" | "--async" => no_wait = true,
+            "--latest" => latest = true,
+            "--code" => {
+                code = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--allow" => {
+                allow_id = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--deny" => {
+                deny_id = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--answer" => {
+                answer_spec = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--cwd" => {
+                cwd_scope = args.get(i + 1).cloned();
+                i += 1;
+            }
+            _ if a.starts_with("--code=") => code = Some(a["--code=".len()..].to_string()),
+            _ if a.starts_with("--allow=") => allow_id = Some(a["--allow=".len()..].to_string()),
+            _ if a.starts_with("--deny=") => deny_id = Some(a["--deny=".len()..].to_string()),
+            _ if a.starts_with("--answer=") => {
+                answer_spec = Some(a["--answer=".len()..].to_string())
+            }
+            _ if a.starts_with("--cwd=") => cwd_scope = Some(a["--cwd=".len()..].to_string()),
+            _ if a.starts_with("--remark=") => return None,
+            _ if a.starts_with('-') && a != "-" => {}
+            _ => positionals.push(a.to_string()),
+        }
+        i += 1;
+    }
+
+    let keyword = positionals.first()?.clone();
+    if positionals.get(1).map(|s| s.as_str()) == Some("-") {
+        return None;
+    }
+    if keyword.contains('@')
+        || keyword.starts_with("http://")
+        || keyword.starts_with("https://")
+        || keyword.starts_with("webrtc://")
+    {
+        return None;
+    }
+
+    let rec = match crate::cli_read::resolve_one(
+        Some(&keyword),
+        &crate::cli_read::ListOpts {
+            all: false,
+            active: false,
+            latest,
+            cwd_scope,
+        },
+    ) {
+        Ok(r) => r.record,
+        Err(_) => return None,
+    };
+
+    if !crate::stream::state::is_stream_record(&rec) {
+        return None;
+    }
+
+    if no_wait {
+        write_stderr(
+            "ay send: --no-wait is not supported for stream sessions (receipts are required)\n",
+        );
+        return Some(CliOutcome::Exit(1));
+    }
+    if let Some(ref c) = code {
+        if !c.eq_ignore_ascii_case("enter") && !c.eq_ignore_ascii_case("none") {
+            write_stderr(&format!(
+                "ay send: --code {c} is not supported for stream sessions\n"
+            ));
+            return Some(CliOutcome::Exit(1));
+        }
+    }
+
+    let answer = if let Some(id) = allow_id {
+        Some((id, "allow".to_string()))
+    } else if let Some(id) = deny_id {
+        Some((id, "deny".to_string()))
+    } else if let Some(spec) = answer_spec {
+        if let Some((id, choice)) = spec.split_once('=') {
+            Some((id.to_string(), choice.to_string()))
+        } else {
+            // Match active pending request automatically when only choice is passed.
+            let snap = crate::stream::state::read_stream_snapshot(&rec);
+            snap.pending_req.map(|pr| (pr.req_id, spec))
+        }
+    } else {
+        None
+    };
+
+    let msg_text = if positionals.len() > 1 {
+        Some(positionals[1..].join(" "))
+    } else {
+        None
+    };
+
+    let req = crate::stream::send::StreamSendRequest {
+        text: msg_text,
+        interrupt,
+        answer,
+        timeout_ms: 30_000,
+        wait_receipt: true,
+    };
+
+    match crate::stream::send::send_stream_blocking(&rec, &req) {
+        Ok(Some(id)) => {
+            write_stdout(&format!("Sent to stream pid {} (receipt {id})\n", rec.pid));
+            Some(CliOutcome::Exit(0))
+        }
+        Ok(None) => {
+            write_stdout(&format!("Sent control event to stream pid {}\n", rec.pid));
+            Some(CliOutcome::Exit(0))
+        }
+        Err(err) => {
+            write_stderr(&format!("{err}\n"));
+            Some(CliOutcome::Exit(1))
         }
     }
 }

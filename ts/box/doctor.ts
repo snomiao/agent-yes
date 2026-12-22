@@ -61,6 +61,11 @@ export async function runDoctor(): Promise<number> {
       true,
       l.exists ? `prefs ${boxPrefsPath()}` : `no prefs yet (defaults; run \`ay box setup\`)`,
     );
+    if (l.legacy.length)
+      say(
+        null,
+        `old key(s) ${l.legacy.join(", ")} ignored — replaced by \`mode\` (${l.prefs.mode}); \`ay box setup\` rewrites the file`,
+      );
   } catch (e) {
     say(false, e instanceof Error ? e.message : String(e));
     return 1;
@@ -136,6 +141,9 @@ export async function runDoctor(): Promise<number> {
     return 1;
   }
 
+  process.stdout.write(`\nmode: ${prefs.mode}\n`);
+  await modeChecks(backend, image, prefs, say);
+
   process.stdout.write("\nisolation (live, with an unfirewalled control)\n");
   await isolationChecks(backend, image, prefs, enabled, say);
 
@@ -151,6 +159,61 @@ export async function runDoctor(): Promise<number> {
   const failed = lines.filter((l) => l.ok === false).length;
   process.stdout.write(failed ? `\n${failed} problem(s) found.\n` : "\nall checks passed.\n");
   return failed ? 1 : 0;
+}
+
+/** The configured mode, live: fork does a full clone → box write → hand-back round trip. */
+async function modeChecks(
+  backend: ContainerBackend,
+  image: string,
+  prefs: BoxPrefs,
+  say: (ok: boolean | null, text: string) => void,
+): Promise<void> {
+  const tmp = path.join(runsDir(), `doctor-mode-${newRunId()}`);
+  try {
+    if (prefs.mode === "fork") {
+      let v = "";
+      try {
+        v = execFileSync("git", ["--version"], { encoding: "utf8", timeout: 10_000 }).trim();
+      } catch {
+        say(false, "git is not installed on the host (fork mode needs it; or set mode rw/ro)");
+        return;
+      }
+      say(true, `host ${v}`);
+      const { forkRoundTrip } = await import("./fork.ts");
+      const err = await forkRoundTrip(backend, image, tmp).catch((e: unknown) =>
+        e instanceof Error ? e.message : String(e),
+      );
+      say(
+        !err,
+        err
+          ? `fork round trip failed: ${err}`
+          : "fork round trip: private clone → write + commit in a box → fetched back as a branch",
+      );
+      return;
+    }
+    mkdirSync(tmp, { recursive: true });
+    const r = await backend.runCapture({
+      name: `ay-box-doctor-mode-${newRunId()}`,
+      image,
+      network: "none",
+      mounts: [{ src: tmp, dst: "/work", readOnly: prefs.mode === "ro" }],
+      volumes: [],
+      env: {},
+      labels: { [BOX_LABEL]: "run", [`${BOX_LABEL}.pid`]: String(process.pid) },
+      workdir: "/work",
+      entrypoint: "bash",
+      cmd: ["-c", "touch /work/.ay-box-probe 2>/dev/null && echo writable || echo readonly"],
+      capAdd: [],
+      tty: false,
+      interactive: false,
+      limits: {},
+    });
+    const got = r.stdout.trim();
+    const want = prefs.mode === "ro" ? "readonly" : "writable";
+    say(got === want, `/work is ${got || "unknown"} (want ${want})`);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 async function isolationChecks(
@@ -252,6 +315,7 @@ async function isolationChecks(
       `grep -q '^CapEff:\\s*0*$' /proc/self/status && echo "no-capabilities ok" || echo "no-capabilities fail"`,
       `[ ! -e ${JSON.stringify(hostHome)} ] && [ ! -e /Users ] && echo "host-home-absent ok" || echo "host-home-absent fail"`,
       `touch ${CREDS_ROOT}/x 2>/dev/null && echo "creds-readonly fail" || echo "creds-readonly ok"`,
+      `command -v git >/dev/null && echo "git ok" || echo "git fail"`,
       ...clis.map(
         (c) =>
           `command -v ${c.binary} >/dev/null && echo "cli-${c.name} ok" || echo "cli-${c.name} fail"`,
@@ -285,6 +349,7 @@ async function isolationChecks(
       "no-capabilities": "agent has no effective capabilities",
       "host-home-absent": "host home and /Users are not visible",
       "creds-readonly": "staged credentials are read-only",
+      git: "git is installed in the image (fork hand-back)",
       ...Object.fromEntries(
         clis.map((c) => [`cli-${c.name}`, `${c.name} is installed in the image`]),
       ),

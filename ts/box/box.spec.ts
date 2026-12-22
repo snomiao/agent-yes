@@ -34,7 +34,13 @@ import {
   savePrefs,
   setPrefKey,
 } from "./prefs.ts";
-import { planRun, shouldRestartForAuth, stateVolumeName, stripShimFromPath } from "./plan.ts";
+import {
+  planRun,
+  repoCacheVolumeName,
+  shouldRestartForAuth,
+  stateVolumeName,
+  stripShimFromPath,
+} from "./plan.ts";
 
 const claude = BOX_CLIS.claude!;
 const codex = BOX_CLIS.codex!;
@@ -70,7 +76,8 @@ describe.skipIf(process.platform === "win32")("prefs", () => {
       mounts: ["/data/ref:/ref"],
       cacheVolumes: ["npm"],
       limits: { cpus: 2, memory: "4g" },
-      sameFolder: "worktree",
+      mode: "ro",
+      pruneOnExit: true,
     });
     savePrefs(p, file);
     expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -79,6 +86,21 @@ describe.skipIf(process.platform === "win32")("prefs", () => {
     expect(back.prefs).toEqual(p);
     expect(back.prefs.limits.cpus).toBe("2");
     expect(back.prefs.clis.codex?.enabled).toBe(true); // default kept
+    expect(back.prefs.mode).toBe("ro");
+    expect(back.prefs.pruneOnExit).toBe(true);
+  });
+
+  it("migrates the old sameFolder key to the fork default", () => {
+    const file = path.join(tmp, "box.yaml");
+    writeFileSync(file, "sameFolder: worktree\nimage: example/img:1\n");
+    const r = loadPrefs(file);
+    expect(r.legacy).toEqual(["sameFolder"]);
+    expect(r.prefs.mode).toBe("fork");
+    expect(r.prefs.image).toBe("example/img:1");
+    expect("sameFolder" in r.prefs).toBe(false);
+    savePrefs(r.prefs, file);
+    expect(readFileSync(file, "utf8")).not.toContain("sameFolder");
+    expect(loadPrefs(file).legacy).toEqual([]);
   });
 
   it("rejects bad values with a readable error", () => {
@@ -86,7 +108,9 @@ describe.skipIf(process.platform === "win32")("prefs", () => {
     expect(() => normalizePrefs({ allowHosts: ["1.2.3.4; rm -rf /"] })).toThrow(/allowHosts/);
     expect(() => normalizePrefs({ cacheVolumes: ["maven"] })).toThrow(/cacheVolumes/);
     expect(() => normalizePrefs({ limits: { memory: "lots" } })).toThrow(/memory/);
-    expect(() => normalizePrefs({ sameFolder: "ignore" })).toThrow(/sameFolder/);
+    expect(() => normalizePrefs({ mode: "copy" })).toThrow(/mode/);
+    expect(() => normalizePrefs({ pruneOnExit: "yes" })).toThrow(/pruneOnExit/);
+    expect(() => normalizePrefs({ copyLimitMb: 0 })).toThrow(/copyLimitMb/);
     expect(() => normalizePrefs({ clis: { claude: { credential: { kind: "env" } } } })).toThrow(
       /credential/,
     );
@@ -110,6 +134,9 @@ describe.skipIf(process.platform === "win32")("prefs", () => {
     expect(p.limits.memory).toBe("8g");
     expect(p.allowHosts).toEqual(["10.0.0.5:443", "db.internal"]);
     expect(p.clis.codex?.enabled).toBe(false);
+    expect(setPrefKey(p, "mode", "rw").mode).toBe("rw");
+    expect(setPrefKey(p, "pruneOnExit", "true").pruneOnExit).toBe(true);
+    expect(setPrefKey(p, "copyLimitMb", "512").copyLimitMb).toBe(512);
   });
 });
 
@@ -413,6 +440,59 @@ describe.skipIf(process.platform === "win32")("run plan", () => {
     expect(s.env.npm_config_cache).toBe("/var/cache/ay-box/npm");
     expect(s.env.AY_BOX_UID).toBeUndefined(); // macOS engines map ownership themselves
     expect(s.volumes[0]!.name).toBe(stateVolumeName("/repo/alpha"));
+    expect(s.workdir).toBe("/work");
+  });
+
+  it("fork: mounts the clone at /work, borrowed objects read-only, starts in /work/<rel>", () => {
+    const s = planRun({
+      ...base,
+      platform: "darwin",
+      workMounts: [
+        { src: "/x/ws/acme/widget/tree/ay-box-20261218-a1b2", dst: "/work", readOnly: false },
+        {
+          src: "/x/ws/acme/widget/tree/main/.git/objects",
+          dst: "/x/ws/acme/widget/tree/main/.git/objects",
+          readOnly: true,
+        },
+      ],
+      workdir: "/work/src/sub",
+      stateKey: "/x/ws/acme/widget/tree/main/.git",
+    });
+    expect(s.mounts.slice(0, 2)).toEqual([
+      { src: "/x/ws/acme/widget/tree/ay-box-20261218-a1b2", dst: "/work", readOnly: false },
+      {
+        src: "/x/ws/acme/widget/tree/main/.git/objects",
+        dst: "/x/ws/acme/widget/tree/main/.git/objects",
+        readOnly: true,
+      },
+    ]);
+    expect(s.mounts.some((m) => m.src.endsWith("/main") || m.src.endsWith("/.git"))).toBe(false);
+    expect(s.workdir).toBe("/work/src/sub");
+    expect(s.volumes[0]!.name).toBe(stateVolumeName("/x/ws/acme/widget/tree/main/.git"));
+  });
+
+  it("ro: the folder is mounted read-only", () => {
+    const s = planRun({
+      ...base,
+      platform: "darwin",
+      workMounts: [{ src: "/repo/alpha", dst: "/work", readOnly: true }],
+    });
+    expect(dockerRunArgs(s, "attached").join(" ")).toContain(
+      "type=bind,src=/repo/alpha,dst=/work,readonly",
+    );
+  });
+
+  it("per-repo package cache, unless a shared cache covers that tool", () => {
+    const s = planRun({ ...base, platform: "darwin", stateKey: "/repo/alpha/.git" });
+    expect(s.volumes.map((v) => v.name)).toContain(repoCacheVolumeName("/repo/alpha/.git"));
+    expect(s.env.npm_config_cache).toBe("/var/cache/ay-box/npm"); // shared npm cache opted in
+    expect(s.env.BUN_INSTALL_CACHE_DIR).toBe("/var/cache/ay-box/repo/bun");
+    const off = planRun({
+      ...base,
+      prefs: { ...base.prefs, repoCache: false },
+      platform: "darwin",
+    });
+    expect(off.volumes.map((v) => v.name).some((n) => n.startsWith("ay-box-pkg-"))).toBe(false);
   });
 
   it("aligns the uid on Linux hosts", () => {
@@ -451,9 +531,11 @@ describe.skipIf(process.platform === "win32")("run plan", () => {
     expect(codex.rereadsCredential).toBe(false);
   });
 
-  it("state volumes are per folder", () => {
+  it("state volumes are per repo key, named after the repo", () => {
     expect(stateVolumeName("/repo/alpha")).not.toBe(stateVolumeName("/repo/beta"));
     expect(stateVolumeName("/repo/alpha")).toMatch(/^ay-box-state-alpha-[0-9a-f]{12}$/);
+    // A git common dir is named after its repo, not ".git".
+    expect(stateVolumeName("/x/acme/widget/.git")).toMatch(/^ay-box-state-widget-[0-9a-f]{12}$/);
   });
 });
 

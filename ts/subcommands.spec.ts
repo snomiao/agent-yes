@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PASTE_END, PASTE_START } from "./bracketedPaste.ts";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "fs/promises";
 import { appendFileSync } from "fs";
+import { PassThrough } from "node:stream";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -708,6 +709,50 @@ describe("subcommands.matchKeyword", () => {
 describe("subcommands.resolveOne exact-identity precedence", () => {
   const opts = { all: false, active: false, json: true, latest: true, cwdScope: null };
 
+  it.runIf(process.platform === "win32")(
+    "picks on Windows and leaves stdin usable for attach",
+    async () => {
+      const { resolveOne } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      for (const pid of [1111, 2222]) {
+        await appendGlobalPid({
+          pid,
+          cli: "codex",
+          cwd: "/repo/alpha",
+          prompt: "pick-demo",
+          started_at: Date.now() - pid,
+          status: "active",
+          log_file: null,
+          exit_code: null,
+          exit_reason: null,
+        });
+      }
+      const input = Object.assign(new PassThrough(), {
+        isTTY: false,
+        isRaw: false,
+        setRawMode: vi.fn(),
+      });
+      const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+      const tty = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+      Object.defineProperty(process, "stdin", { configurable: true, value: input });
+      Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: true });
+      try {
+        const pick = () => resolveOne("pick-demo", { ...opts, latest: false });
+        await expect(pick()).rejects.toThrow(/disambiguate/);
+        input.isTTY = true;
+        input.write("\x1b[B\r");
+        expect((await pick()).pid).toBe(2222);
+        expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
+        expect(input.destroyed).toBe(false);
+        expect(input.listenerCount("data")).toBe(0);
+      } finally {
+        Object.defineProperty(process, "stdin", stdin);
+        if (tty) Object.defineProperty(process.stderr, "isTTY", tty);
+        else Reflect.deleteProperty(process.stderr, "isTTY");
+      }
+    },
+  );
+
   // Regression for the `/w/#room:206812` deep link rendering a sibling's terminal:
   // sharing the URL pastes the pid into other agents' prompts, so a bare pid
   // lookup fuzzily matched them too and the newest-first tiebreak won. Exact pid
@@ -826,6 +871,48 @@ describe("subcommands.runSubcommand routing", () => {
     expect(code).toBeNull();
   });
 
+  it("filters stale PIDs before attach and tail selection and tails every live match", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const errors = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
+      if (pid === 1113) throw new Error("gone");
+      return true;
+    });
+    try {
+      for (const pid of [1111, 1112, 1113]) {
+        const log_file = path.join(testHome, String(pid));
+        await writeFile(log_file, "sample-" + pid + "\r\n");
+        await appendGlobalPid({
+          pid,
+          cli: "demo",
+          cwd: testHome,
+          prompt: null,
+          log_file,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: pid,
+        });
+      }
+      const run = (...args: string[]) => runSubcommand(["bun", "cli.js", ...args]);
+      expect(await run("attach", "demo", "--latest")).toBe(1);
+      expect(errors.mock.calls.flat().join("")).toContain("pid 1112: no fifo_file");
+      expect(await run("tail", "demo", "--latest")).toBe(0);
+      expect(output.mock.calls.flat().join("").trim()).toBe("sample-1112");
+      output.mockClear();
+      expect(await run("tail", "--all")).toBe(0);
+      const text = output.mock.calls.flat().join("");
+      expect(text).toMatch(/pid 1112.*sample-1112.*pid 1111.*sample-1111/s);
+      expect(text).not.toContain("1113");
+    } finally {
+      kill.mockRestore();
+      output.mockRestore();
+      errors.mockRestore();
+    }
+  });
+
   // `ay attach . opencode` took `.` alone, which matched every agent in the dir.
   it("attach ANDs all of its positional tokens into one keyword", async () => {
     const { runSubcommand } = await loadModule();
@@ -847,7 +934,7 @@ describe("subcommands.runSubcommand routing", () => {
       const agents = [
         [3101, "claude"],
         [3102, "codex"],
-        [3103, "opencode"],
+        [process.pid, "opencode"],
       ] as const;
       for (const [pid, cli] of agents)
         await appendGlobalPid({ ...base, pid, cli, started_at: Date.now() - pid });
@@ -857,7 +944,7 @@ describe("subcommands.runSubcommand routing", () => {
       };
       // Resolves to the opencode agent alone; this fixture gives it no input channel.
       expect(await runSubcommand(["bun", "cli.js", "attach", ".", "opencode"])).toBe(1);
-      expect(stderr.join("")).toContain("ay attach: pid 3103: no fifo_file recorded");
+      expect(stderr.join("")).toContain(`ay attach: pid ${process.pid}: no fifo_file recorded`);
       stderr.length = 0;
       expect(await runSubcommand(["bun", "cli.js", "attach", ".", "nothing"])).toBe(1);
       expect(stderr.join("")).toContain('no agent matched ". nothing"');
@@ -6016,6 +6103,165 @@ describe("agy subagent focus and composer guard", () => {
 });
 
 describe("ay attach replay formatting", () => {
+  it("keeps TTY colors and resumes live echo inside the composer above the footer", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 20, rows: 6 };
+    const raw = "\x1b[?1049h\x1b[31mRED\x1b[0m\x1b[4;1H│ >        │\x1b[6;1HF\x1b[4;5H";
+    const replay = await renderAttachReplay(Buffer.from(raw), size, true);
+    const live = "x\x1b[38;2;1;2;3m界\x1b[0m";
+    async function screen(snapshot: string) {
+      const term = new Terminal({ ...size, allowProposedApi: true });
+      try {
+        await new Promise<void>((done) => term.write(snapshot + live, done));
+        const buffer = term.buffer.active;
+        return {
+          red: buffer.getLine(0)?.getCell(0)?.getFgColor(),
+          composer: buffer.getLine(3)?.translateToString(true),
+          rgb: buffer.getLine(3)?.getCell(5)?.getFgColor(),
+          footer: buffer.getLine(5)?.translateToString(true),
+          cursor: [buffer.cursorX, buffer.cursorY],
+        };
+      } finally {
+        term.dispose();
+      }
+    }
+    const original = await screen(raw);
+    expect(original).toMatchObject({
+      red: 1,
+      composer: "│ > x界    │",
+      rgb: 0x010203,
+      footer: "F",
+    });
+    expect(await screen(formatAttachReplayOutput(replay, true, true))).toEqual(original);
+  });
+
+  it("replays at the agent PTY geometry while clamping to a smaller attach viewport", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    // Normal-screen session with cursor on row 2 (0-based 1) and footer on row 8:
+    // rowOffset shifts to 1 so the cursor row stays visible at viewport row 0
+    // while rows/cols outside the 15x4 viewport are safely clamped.
+    const raw =
+      "\x1b[1;1H" + "X".repeat(30) + "\x1b[2;1H" + "Y".repeat(25) + "\x1b[8;1HFOOTER\x1b[2;4H";
+    const replay = await renderAttachReplay(Buffer.from(raw), { cols: 30, rows: 8 }, true, {
+      cols: 15,
+      rows: 4,
+    });
+    const term = new Terminal({ cols: 15, rows: 4, scrollback: 0, allowProposedApi: true });
+    try {
+      await new Promise<void>((done) =>
+        term.write(formatAttachReplayOutput(replay, true, false), done),
+      );
+      const buf = term.buffer.active;
+      expect(buf.getLine(0)?.translateToString(true)).toBe("Y".repeat(15));
+      expect(buf.getLine(1)?.translateToString(true)).toBe("");
+      expect(buf.getLine(2)?.translateToString(true)).toBe("");
+      expect(buf.getLine(3)?.translateToString(true)).toBe("");
+      expect([buf.cursorX, buf.cursorY]).toEqual([3, 0]);
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("preserves pending autowrap across the replay-to-live boundary for ASCII and wide glyphs", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 10, rows: 4 };
+
+    for (const raw of ["\x1b[32m1234567890\x1b[0m", "\x1b[32m12345678界\x1b[0m"]) {
+      const replay = await renderAttachReplay(Buffer.from(raw), size, true, size);
+      const live = "Z";
+
+      const run = async (stream: string) => {
+        const term = new Terminal({ ...size, scrollback: 0, allowProposedApi: true });
+        try {
+          await new Promise<void>((done) => term.write(stream, done));
+          const buf = term.buffer.active;
+          return {
+            row0: buf.getLine(0)?.translateToString(true),
+            row1: buf.getLine(1)?.translateToString(true),
+            fg0: buf.getLine(0)?.getCell(0)?.getFgColor(),
+            fg1: buf.getLine(1)?.getCell(0)?.getFgColor(),
+            cursor: [buf.cursorX, buf.cursorY],
+          };
+        } finally {
+          term.dispose();
+        }
+      };
+
+      const original = await run(raw + live);
+      expect(original.row1).toBe("Z");
+      expect(original.cursor).toEqual([1, 1]);
+      expect(await run(formatAttachReplayOutput(replay, true, false) + live)).toEqual(original);
+    }
+  });
+
+  it("stays top-anchored for truncated alt-screen logs when initialAltScreen is true", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    // Truncated tail slice does NOT contain `\x1b[?1049h` (it appeared only in headBuf).
+    const tailOnly = "\x1b[1;1HTUI-HEADER\x1b[8;1HSTATUS\x1b[8;7H";
+    const replay = await renderAttachReplay(
+      Buffer.from(tailOnly),
+      { cols: 20, rows: 8 },
+      true,
+      { cols: 20, rows: 4 },
+      true,
+    );
+    const term = new Terminal({ cols: 20, rows: 4, scrollback: 0, allowProposedApi: true });
+    try {
+      await new Promise<void>((done) =>
+        term.write(formatAttachReplayOutput(replay, true, true), done),
+      );
+      const buf = term.buffer.active;
+      // Top-anchored at row 0: preserves TUI header instead of shifting rowOffset to bottom rows.
+      expect(buf.getLine(0)?.translateToString(true)).toBe("TUI-HEADER");
+      expect(buf.getLine(3)?.translateToString(true)).toBe("");
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("preserves active SGR rendition across the replay-to-live boundary including pending-wrap", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 10, rows: 4 };
+
+    // Case 1: active red SGR without trailing reset, mid-row.
+    // Case 2: active red SGR set without printing a cell.
+    // Case 3: active red SGR ending exactly at right margin (pending-wrap path).
+    for (const raw of ["\x1b[31mred", "\x1b[31m", "\x1b[31m1234567890"]) {
+      const replay = await renderAttachReplay(Buffer.from(raw), size, true, size);
+      const live = "more";
+
+      const run = async (stream: string) => {
+        const term = new Terminal({ ...size, scrollback: 0, allowProposedApi: true });
+        try {
+          await new Promise<void>((done) => term.write(stream, done));
+          const buf = term.buffer.active;
+          const liveRow = raw.endsWith("1234567890") ? 1 : 0;
+          const liveCol = raw === "\x1b[31mred" ? 3 : 0;
+          const cell = buf.getLine(liveRow)?.getCell(liveCol);
+          return {
+            row0: buf.getLine(0)?.translateToString(true),
+            row1: buf.getLine(1)?.translateToString(true),
+            liveChar: cell?.getChars(),
+            liveFg: cell?.getFgColor(),
+            cursor: [buf.cursorX, buf.cursorY],
+          };
+        } finally {
+          term.dispose();
+        }
+      };
+
+      const original = await run(raw + live);
+      expect(original.liveChar).toBe("m");
+      expect(original.liveFg).toBe(1);
+      expect(await run(formatAttachReplayOutput(replay, true, false) + live)).toEqual(original);
+    }
+  });
+
   it("renders initial attach replay at the terminal's cols and rows", async () => {
     const { renderAttachReplay } = await loadModule();
     const longLine = "A".repeat(45);

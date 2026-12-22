@@ -108,6 +108,7 @@ pub const PRE_TOKENS: &[&str] = &[
     "--use-skills",
     "--yes",
     "-y",
+    "--stream",
     "--prompt",
     "--prompt=",
     "-p",
@@ -124,8 +125,6 @@ pub const ANYWHERE_TOKENS: &[&str] = &[
     "--swarm=",
     "--cli",
     "--cli=",
-    "--output-format",
-    "--output-format=",
 ];
 
 /// T7: the modes whose `.env.M` and `.env.M.local` bun loads from the working
@@ -366,6 +365,7 @@ pub enum Reason {
     HomeDirMissing,
     MigrationDue,
     Config(ConfigVerdict),
+    #[allow(dead_code)]
     ConfigStreamArgs,
     ExeDirConfig,
     CwdOccupied,
@@ -479,6 +479,7 @@ fn pre_id(token: &str) -> &'static str {
         "--queue" => "queue",
         "--use-skills" => "use-skills",
         "--yes" | "-y" => "yes",
+        "--stream" => "stream",
         "--prompt" | "-p" => "prompt",
         other => unreachable!("{other} is not a PRE form"),
     }
@@ -489,7 +490,14 @@ fn pre_kind(token: &str) -> ValueKind {
         ValueKind::Joined
     } else if matches!(
         token,
-        "--continue" | "-c" | "--install" | "--queue" | "--use-skills" | "--yes" | "-y"
+        "--continue"
+            | "-c"
+            | "--install"
+            | "--queue"
+            | "--use-skills"
+            | "--yes"
+            | "-y"
+            | "--stream"
     ) {
         ValueKind::None
     } else {
@@ -949,7 +957,7 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     }
 
     // The grammar.
-    let cli = match grammar(&args, SUPPORTED_CLIS) {
+    let _cli = match grammar(&args, SUPPORTED_CLIS) {
         Ok(i) => args[i].clone(),
         Err(reason) => return Back(reason),
     };
@@ -1008,9 +1016,9 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     if let Some(verdict) = probes.config() {
         return Back(Reason::Config(verdict));
     }
-    if probes.config_stream_clis().contains(&cli) {
-        return Back(Reason::ConfigStreamArgs);
-    }
+    // Stream defaultArgs (--output-format stream-json, etc.) are now handled
+    // natively by the Rust stream runner (`rs/src/stream/`).
+    let _ = probes.config_stream_clis();
     if probes.exe_dir_config() {
         return Back(Reason::ExeDirConfig);
     }
