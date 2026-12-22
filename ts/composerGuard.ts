@@ -548,6 +548,19 @@ export function senderKey(
   return typeof from.pid === "number" ? `p:${from.pid}` : null;
 }
 
+/**
+ * The dedupe lane for one send. A reply passes the nonce of the message it
+ * answers, so a retry of the same reply is still dropped while the same text
+ * answering a DIFFERENT message is delivered.
+ */
+export function dedupeLaneKey(
+  from: { agent_id?: string | null; pid?: number | null } | null | undefined,
+  replyNonce?: string,
+): string | null {
+  const key = senderKey(from);
+  return key && replyNonce ? `${key}|reply:${replyNonce}` : key;
+}
+
 export function bodyHash(body: string): string {
   return createHash("sha256").update(body).digest("hex");
 }

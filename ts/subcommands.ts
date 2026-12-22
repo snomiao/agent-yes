@@ -164,6 +164,7 @@ import {
   promptRe,
   stripPromptGlyph,
   DUPLICATE_WINDOW_MS,
+  dedupeLaneKey,
   findRecentDuplicate,
   noteRecentSend,
   queuedReceipt,
@@ -6913,6 +6914,8 @@ async function cmdSend(
     stream?: boolean;
     target?: string;
     exactLocalTarget?: ExactLocalTarget;
+    /** Nonce of the message a reply answers; scopes the duplicate check to it. */
+    replyNonce?: string;
   } = {},
 ): Promise<number> {
   const y = yargs(rest)
@@ -7538,7 +7541,10 @@ async function cmdSend(
         // minute (it read rc=4 QUEUED as a failure) is dropped, not typed or
         // parked twice. --force and human (shell) senders are exempt.
         // A --lines stream is exempt too: identical batches are separate events.
-        const dedupeKey = force || !body || internal.stream ? null : senderKey(mailBase.from);
+        const dedupeKey =
+          force || !body || internal.stream
+            ? null
+            : dedupeLaneKey(mailBase.from, internal.replyNonce);
         if (dedupeKey) {
           duplicateOf = await findRecentDuplicate(record.pid, dedupeKey, body);
           if (duplicateOf) return;
@@ -7827,6 +7833,7 @@ async function cmdReply(rest: string[]): Promise<number> {
   process.stderr.write(`ay reply: answering message ${nonce} → ${route.target}\n`);
   return await cmdSend([route.target, ...rest.slice(1)], undefined, {
     exactLocalTarget: route.local,
+    replyNonce: nonce,
   });
 }
 
