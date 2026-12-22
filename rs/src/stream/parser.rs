@@ -30,6 +30,10 @@ pub struct NdjsonParser {
     wasm_adapter: Option<WasmAdapter>,
     turn: u64,
     active: bool,
+    /// True once `stream_event` text_delta tokens have already been emitted for
+    /// the current assistant message, so the trailing full `assistant` text
+    /// block is not emitted a second time.
+    streamed_text_this_msg: bool,
     receipts: HashSet<String>,
     pending_requests: HashMap<String, Value>,
     cumulative_cost: Option<f64>,
@@ -45,6 +49,7 @@ impl NdjsonParser {
             wasm_adapter: None,
             turn: 0,
             active: false,
+            streamed_text_this_msg: false,
             receipts: HashSet::new(),
             pending_requests: HashMap::new(),
             cumulative_cost: None,
@@ -67,6 +72,7 @@ impl NdjsonParser {
             wasm_adapter: None,
             turn: 0,
             active: false,
+            streamed_text_this_msg: false,
             receipts: HashSet::new(),
             pending_requests: HashMap::new(),
             cumulative_cost: None,
@@ -333,14 +339,17 @@ impl NdjsonParser {
                     .and_then(Value::as_array)
                 {
                     self.ensure_turn_started(&mut events);
+                    let already_streamed = std::mem::take(&mut self.streamed_text_this_msg);
                     for b in blocks {
                         match b.get("type").and_then(Value::as_str) {
                             Some("text") => {
-                                if let Some(t) = b.get("text").and_then(Value::as_str) {
-                                    events.push(AyEvent::Text {
-                                        text: t.to_string(),
-                                        partial: None,
-                                    });
+                                if !already_streamed {
+                                    if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                        events.push(AyEvent::Text {
+                                            text: t.to_string(),
+                                            partial: None,
+                                        });
+                                    }
                                 }
                             }
                             Some("tool_use") => {
@@ -374,15 +383,20 @@ impl NdjsonParser {
                 }
             }
             "stream_event" => {
-                // Support --include-partial-messages text deltas cleanly.
-                if let Some(delta) = obj.get("event").and_then(|e| e.get("delta")) {
-                    if delta.get("type").and_then(Value::as_str) == Some("text_delta") {
-                        if let Some(t) = delta.get("text").and_then(Value::as_str) {
-                            self.ensure_turn_started(&mut events);
-                            events.push(AyEvent::Text {
-                                text: t.to_string(),
-                                partial: Some(true),
-                            });
+                // Support --include-partial-messages token-by-token text deltas cleanly.
+                if let Some(ev) = obj.get("event") {
+                    if let Some(delta) = ev.get("delta") {
+                        if delta.get("type").and_then(Value::as_str) == Some("text_delta") {
+                            if let Some(t) = delta.get("text").and_then(Value::as_str) {
+                                if !t.is_empty() {
+                                    self.ensure_turn_started(&mut events);
+                                    self.streamed_text_this_msg = true;
+                                    events.push(AyEvent::Text {
+                                        text: t.to_string(),
+                                        partial: Some(true),
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -465,6 +479,7 @@ impl NdjsonParser {
                     stop_reason,
                 });
                 self.active = false;
+                self.streamed_text_this_msg = false;
                 if obj
                     .get("is_error")
                     .and_then(Value::as_bool)
@@ -803,6 +818,7 @@ impl NdjsonParser {
                     stop_reason,
                 });
                 self.active = false;
+                self.streamed_text_this_msg = false;
             }
             "error" => {
                 let msg = obj
@@ -1220,5 +1236,30 @@ mod tests {
         assert!(evs
             .iter()
             .any(|e| matches!(e, AyEvent::Text { text, .. } if text == "Working on step 1")));
+    }
+
+    #[test]
+    fn claude_stream_event_deltas_suppress_duplicate_final_assistant_text() {
+        let mut p = NdjsonParser::new(StreamProtocol::Claude);
+        let d1 = p.parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hel"}}}"#,
+        );
+        assert!(d1
+            .iter()
+            .any(|e| matches!(e, AyEvent::Text { text, partial: Some(true) } if text == "Hel")));
+        let d2 = p.parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"lo!"}}}"#,
+        );
+        assert!(d2
+            .iter()
+            .any(|e| matches!(e, AyEvent::Text { text, partial: Some(true) } if text == "lo!")));
+        // Trailing complete assistant message must not re-emit "Hello!", while still emitting tool calls.
+        let final_msg = p.parse_line(
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello!"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+        );
+        assert!(!final_msg.iter().any(|e| matches!(e, AyEvent::Text { .. })));
+        assert!(final_msg
+            .iter()
+            .any(|e| matches!(e, AyEvent::ToolCall { name, .. } if name == "Bash")));
     }
 }
