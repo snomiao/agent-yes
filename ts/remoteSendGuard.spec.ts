@@ -381,3 +381,36 @@ it("multi-token selector with a numeric PID never matches another agent whose pr
   expect(await sendTo("1111 codex")).toBe(1);
   expect(posts).toEqual([]);
 });
+
+it("CLI substring match in /api/ls counts toward ambiguity alongside a cwd match", async () => {
+  statusCode = 200;
+  statusBody = { pid: 1111, cli: "claude", cwd: "/repo/code", state: "idle" };
+  rows = [
+    { pid: 1111, cli: "claude", cwd: "/repo/code", status: "active" },
+    { pid: 2222, cli: "codex", cwd: "/repo/other", status: "active" },
+  ];
+  expect(await sendTo("code")).toBe(1);
+  expect(posts).toEqual([]);
+});
+
+it("retains started_at and agent_id from /api/status when /api/ls omits them", async () => {
+  statusCode = 200;
+  statusBody = {
+    pid: 1111,
+    cli: "codex",
+    agent_id: "a1b2c3d4e5f6",
+    started_at: 1_700_000_000_000,
+    cwd: "/repo/target",
+    state: "idle",
+  };
+  rows = [{ pid: 1111, cli: "codex", cwd: "/repo/target", status: "active" }];
+  expect(await send()).toBe(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({
+    keyword: "1111",
+    expectedPid: 1111,
+    expectedCli: "codex",
+    expectedAgentId: "a1b2c3d4e5f6",
+    expectedStartedAt: 1_700_000_000_000,
+  });
+});

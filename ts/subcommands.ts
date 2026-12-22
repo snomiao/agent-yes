@@ -2343,7 +2343,9 @@ function matchesRemoteInventoryToken(record: GlobalPidRecord, token: string): bo
   if (!token || token === "." || token === "./") return false;
   if (isNumericPidSelector(token)) return record.pid === Number(token);
   if (isAgentIdShaped(token)) return matchesAgentIdSelector(record.agent_id, token);
-  return matchKeyword(record, token);
+  // Mirror Rust `matches_keyword`'s CLI substring match so ambiguity checks
+  // don't drop a live agent whose CLI contains a non-identity token.
+  return matchKeyword(record, token) || record.cli.toLowerCase().includes(token.toLowerCase());
 }
 
 function matchesRemoteInventoryKeyword(row: unknown, keyword: string): boolean {
@@ -2366,7 +2368,11 @@ function matchesRemoteInventoryKeyword(row: unknown, keyword: string): boolean {
   if (tokens.length === 1) return matchesRemoteInventoryToken(record, tokens[0]!);
   if (tokens.some((t) => isNumericPidSelector(t) || isAgentIdShaped(t)))
     return tokens.every((t) => matchesRemoteInventoryToken(record, t));
-  return matchKeyword(record, phrase);
+  return (
+    matchKeyword(record, phrase) ||
+    record.cli.toLowerCase().includes(phrase.toLowerCase()) ||
+    tokens.every((t) => matchesRemoteInventoryToken(record, t))
+  );
 }
 
 function sameInspectedRemoteTarget(statusTarget: any, inventoryTarget: any): boolean {
@@ -2491,7 +2497,21 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
       const verified = await remoteSendTargetFromInventory(remote, keyword);
       if (!sameInspectedRemoteTarget(target, verified))
         throw new Error("remote send: target changed between inspection requests; nothing sent");
-      target = verified;
+      target = {
+        ...target,
+        ...verified,
+        cli: typeof verified.cli === "string" && verified.cli.trim() ? verified.cli : target.cli,
+        agent_id:
+          typeof verified.agent_id === "string" && verified.agent_id.trim()
+            ? verified.agent_id
+            : target.agent_id,
+        started_at:
+          typeof verified.started_at === "number" &&
+          Number.isSafeInteger(verified.started_at) &&
+          verified.started_at > 0
+            ? verified.started_at
+            : target.started_at,
+      };
     }
   } else {
     const detail = (await res.text()).trim();
