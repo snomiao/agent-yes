@@ -2,7 +2,15 @@
 // recognises it by <meta name="ay-ext-landing"> and fills in the live parts
 // (pair status, connected tabs, grants) because only it holds the token.
 
-export function landingHtml(o: { pageBase: string; version: string | null }): string {
+export function landingHtml(o: {
+  pageBase: string;
+  version: string | null;
+  origin: string;
+}): string {
+  // Managers watch these pages for `#url=` and open their own install dialog,
+  // which works even when navigation interception of *.user.js does not.
+  const via = (f: string) =>
+    `https://www.tampermonkey.net/script_installation.php#url=${o.origin}${o.pageBase}/${f}`;
   const v = o.version ? `v${o.version}` : "not built";
   return `<!doctype html>
 <html lang="en">
@@ -52,7 +60,8 @@ th{color:var(--mut);font-weight:500}
       <a class="btn alt" href="${o.pageBase}/dev.user.js">Install dev build</a>
     </div>
   </div>
-  <p class="mut" style="margin:10px 0 0">Needs Tampermonkey or Violentmonkey. In Chrome, Tampermonkey also needs “Allow User Scripts” turned on in its extension details. The dev build fetches the latest build on every page load.</p>
+  <p class="mut" style="margin:10px 0 0">Install shows raw code instead of an install dialog? Use the manager's install page: <a href="${via("agent-yes.user.js")}">install</a> · <a href="${via("dev.user.js")}">install dev build</a> (works with Tampermonkey and ScriptCat).</p>
+  <p class="mut" style="margin:10px 0 0">Needs ScriptCat, Tampermonkey or Violentmonkey. In Chrome, the manager also needs “Allow User Scripts” turned on in its extension details. The dev build fetches the latest build on every page load.</p>
 </div>
 
 <h2>Lifecycle</h2>

@@ -176,10 +176,14 @@ export function startHub(opts: HubOpts = {}) {
         if (p === PAGE_PREFIX) return Response.redirect(`${PAGE_PREFIX}/`, 302);
         const b = builtScript();
         const version = b?.match(/\/\/ @version\s+(\S+)/)?.[1] ?? null;
-        return new Response(landingHtml({ pageBase: PAGE_PREFIX, version }), {
+        return new Response(landingHtml({ pageBase: PAGE_PREFIX, version, origin: pub }), {
           headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
         });
       }
+      if (p.endsWith(".user.js"))
+        console.log(
+          `${new Date().toISOString()} get ${p.slice(PAGE_PREFIX.length + 1)} ${req.headers.get("user-agent")?.slice(0, 60) ?? ""}`,
+        );
       if (p === `${PAGE_PREFIX}/agent-yes.user.js`) {
         const b = builtScript();
         if (!b) return new Response("not built — run `ay ext build`", { status: 503 });
