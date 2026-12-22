@@ -220,4 +220,80 @@ printf '{"type":"result","total_cost_usd":0.0250,"usage":{"input_tokens":20,"out
         assert!(events_text.contains("th-auto-1"));
         assert!(events_text.contains("auto-detected-hello"));
     }
+
+    #[test]
+    fn wasmi_adapter_discovered_and_used_automatically_on_custom_ndjson_agent() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("ay-home");
+        let cwd = tmp.path().join("work");
+        let adapters_dir = tmp.path().join("adapters");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&adapters_dir).unwrap();
+
+        // Compile a custom Wasm adapter (ABI v1) via `wat` and drop it into AGENT_YES_ADAPTERS_DIR.
+        let wasm_bytes = wat::parse_str(
+            r#"
+(module
+  (memory (export "memory") 1)
+  (global $bump (mut i32) (i32.const 1024))
+  (data (i32.const 16) "custom-wat")
+  (data (i32.const 64) "[{\"type\":\"text\",\"text\":\"decoded-by-wasmi\"}]")
+
+  (func (export "ay_abi_version") (result i32) i32.const 1)
+  (func (export "ay_name") (result i64)
+    (i64.or (i64.shl (i64.const 16) (i64.const 32)) (i64.const 10)))
+  (func (export "ay_alloc") (param $len i32) (result i32)
+    (local $p i32)
+    (local.set $p (global.get $bump))
+    (global.set $bump (i32.add (local.get $p) (local.get $len)))
+    (local.get $p))
+  (func (export "ay_detect") (param $cp i32) (param $cl i32) (param $lp i32) (param $ll i32) (result i32)
+    (i32.const 95))
+  (func (export "ay_parse_line") (param $p i32) (param $l i32) (result i64)
+    (i64.or (i64.shl (i64.const 64) (i64.const 32)) (i64.const 43)))
+)
+"#,
+        )
+        .expect("compile wat");
+        std::fs::write(adapters_dir.join("custom.wasm"), &wasm_bytes).unwrap();
+
+        let bin = env!("CARGO_BIN_EXE_agent-yes");
+        let out = std::process::Command::new(bin)
+            .current_dir(&cwd)
+            .env("AGENT_YES_HOME", &home)
+            .env("AGENT_YES_ADAPTERS_DIR", &adapters_dir)
+            .args([
+                "--cli=bash",
+                "--no-tty",
+                "--robust=false",
+                "--",
+                "-c",
+                r#"printf '{"custom_proto":1,"opaque":"xyz"}\n'"#,
+            ])
+            .output()
+            .expect("run agent-yes with wasmi adapter");
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "exit={:?}\nstdout={stdout}\nstderr={stderr}",
+            out.status
+        );
+        assert!(
+            stdout.contains("assistant: decoded-by-wasmi"),
+            "expected wasmi-decoded output, got: {stdout}"
+        );
+
+        let records = read_pids(&home);
+        let rec = records
+            .iter()
+            .find(|r| r.cli == "bash")
+            .expect("bash record");
+        assert_eq!(rec.mode.as_deref(), Some("stream"));
+        let events_path = event_file_for(rec.log_file.as_deref(), &rec.cwd, rec.pid);
+        let events_text = std::fs::read_to_string(&events_path).unwrap();
+        assert!(events_text.contains("decoded-by-wasmi"));
+    }
 }
