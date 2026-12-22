@@ -22,13 +22,13 @@ released in 2026 that overlap with that goal.
 
 ## Landscape at a glance
 
-| Project                         | Layer                                            | Maturity (Oct 2026)                          | Use for agent-yes                                       |
-| ------------------------------- | ------------------------------------------------ | -------------------------------------------- | ------------------------------------------------------- |
-| `kubernetes-sigs/agent-sandbox` | Pod lifecycle, warm pools, gVisor/Kata isolation | SIG Apps subproject; managed on GKE          | **Build on it now** ([kubernetes.md](./kubernetes.md))  |
-| Google AX                       | Durable task runtime (event log, resume, fork)   | v0.1.x, breaking changes, outside PRs paused | Match its names now, add a backend later                |
-| Google Agent Substrate          | Suspend/resume idle agents, many actors per pod  | GKE 1.36+, evaluation/non-prod only          | Later: agent-yes idle detection is the suspend trigger  |
-| DeepSeek Harness (`dsh`)        | An agent loop (peer of claude / codex)           | Developer preview                            | Maybe a `SUPPORTED_CLIS` entry; **take the CVE lesson** |
-| DeepSeek DSec                   | Sandbox farm for RL training                     | Paper + release, needs a ~160-node cluster   | Borrow the per-spawn isolation idea only                |
+| Project                         | Layer                                            | Maturity (Oct 2026)                          | Use for agent-yes                                                             |
+| ------------------------------- | ------------------------------------------------ | -------------------------------------------- | ----------------------------------------------------------------------------- |
+| `kubernetes-sigs/agent-sandbox` | Pod lifecycle, warm pools, gVisor/Kata isolation | SIG Apps subproject; managed on GKE          | **Build on it now** ([kubernetes.md](./kubernetes.md))                        |
+| Google AX                       | Durable task runtime (event log, resume, fork)   | v0.1.x, breaking changes, outside PRs paused | Match its names now, add a backend later                                      |
+| Google Agent Substrate          | Suspend/resume idle agents, many actors per pod  | GKE Standard 1.37+, evaluation/non-prod only | Later: idle state as a candidate signal (needs quiescence/reconnect contract) |
+| DeepSeek Harness (`dsh`)        | An agent loop (peer of claude / codex)           | Developer preview                            | Maybe a `SUPPORTED_CLIS` entry; **take the CVE lesson**                       |
+| DeepSeek DSec                   | Sandbox farm for RL training                     | Paper + release, needs a ~160-node cluster   | Borrow the per-spawn isolation idea only                                      |
 
 ## Recommendation
 
@@ -47,8 +47,10 @@ released in 2026 that overlap with that goal.
    matters on the desktop too:
    - **Today:** the serve token lives in `~/.agent-yes/.serve-token`, owned by the
      agent's own user.
-   - **In a pod:** the agent must not be able to read the token or reach the control
-     port.
+   - **In a pod:** the agent must not be able to read the token; either keep the
+     control port strictly token-authenticated over shared localhost or remove the
+     listening port with an outbound tunnel, and treat shared control-state files
+     as untrusted input.
 
 ## Where the agent loop runs
 
@@ -71,10 +73,11 @@ Take B's main benefit into A by keeping credentials out of the pod:
 - **Resume by offset.** Tailing `.raw.log` already acts as an event log. Exposing a
   byte or sequence offset on `ay serve` streams gives AX-style "reconnect from seq N"
   almost for free.
-- **Idle detection as a signal.** `idle` / `needs_input` is exactly what
-  Substrate-style suspend (and plain scale-to-zero) can use to identify candidates.
-  Before suspending, verify work has quiesced and the application can reconnect
-  its external sessions on restore.
+- **Idle detection as a candidate signal.** `idle` / `needs_input` are UI-derived
+  states — not a guarantee that no model request, child process, MCP connection, or
+  background work is active — so they can identify candidates for Substrate-style
+  suspend (or plain scale-to-zero), but suspending requires an explicit quiescence
+  check and reconnect contract for external sessions on restore.
 - **Isolation per spawn.** The DSec idea: `isolation: container | gvisor | microvm`
   on `/api/spawn`, which becomes a k8s `runtimeClassName`. Trusted repos get a cheap
   container and unknown repos get a microVM.

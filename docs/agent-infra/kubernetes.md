@@ -123,7 +123,7 @@ spec:
       runtimeClassName: gvisor
       automountServiceAccountToken: false
       shareProcessNamespace: false # sidecar argv/env must stay invisible to the agent
-      securityContext: { fsGroup: 2000 } # shared group for /agent-yes-home
+      securityContext: { fsGroup: 2000 } # mounts volumes root:2000; wrapper must still set group-rw modes on new files/FIFOs
       initContainers:
         - name: provision
           image: ghcr.io/snomiao/agent-yes:latest
@@ -142,7 +142,7 @@ spec:
             - { name: home, mountPath: /agent-yes-home }
         - name: ay-serve
           image: ghcr.io/snomiao/agent-yes:latest
-          securityContext: { runAsUser: 1001, runAsNonRoot: true }
+          securityContext: { runAsUser: 1001, runAsNonRoot: true } # reads token via pod fsGroup (gid 2000)
           args: ["serve", "--no-rust", "--token-file", "/run/ay/token"] # see open question 1
           env: [{ name: AGENT_YES_HOME, value: /agent-yes-home }]
           volumeMounts:
@@ -150,7 +150,9 @@ spec:
             - { name: ws, mountPath: /ws, readOnly: true }
             - { name: token, mountPath: /run/ay, readOnly: true } # NOT mounted in `agent`
       volumes:
-        - { name: token, secret: { secretName: ay-serve-token, defaultMode: 0400 } }
+        # Secret mounts as root:2000 (via pod fsGroup); defaultMode 0440 gives UID 1001
+        # group-read access (0400 would deny non-root UID 1001). Not mounted in `agent`.
+        - { name: token, secret: { secretName: ay-serve-token, defaultMode: 0440 } }
         # ws / home: PVCs via volumeClaimTemplates on the Sandbox
 ---
 apiVersion: extensions.agents.x-k8s.io/v1beta1
@@ -184,21 +186,33 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
 
 **Rules for the k8s target:**
 
-1. **Separate UIDs.** The agent runs as 1000 and `ay serve` as 1001. The token comes
-   from a Secret mounted only into the sidecar. It is never written under
-   `AGENT_YES_HOME`, and never passed on argv or env visible to the agent
-   (`shareProcessNamespace: false`). Separate UIDs enforce Unix ownership and
-   file permissions. Namespace isolation is configured independently. The
-   containers still share the Pod's network namespace and can reach each
-   other's listening ports on localhost. [Kubernetes Pod networking](https://kubernetes.io/docs/concepts/workloads/pods/#pod-networking)
-2. **Shared state through a group, not a user.** `pids.jsonl`, the FIFOs and the logs
-   need group read/write via `fsGroup`. The `.serve-token` path must not exist in the
-   shared home.
+1. **Separate UIDs (file isolation, not network isolation).** The agent runs as 1000
+   and `ay serve` as 1001. The token comes from a Secret mounted **only** into the
+   sidecar, never written under `AGENT_YES_HOME` and never passed on argv or env
+   visible to the agent (`shareProcessNamespace: false`). Because Kubernetes mounts
+   Secret volumes owned by `root` (`uid 0`), `defaultMode: 0400` would deny non-root
+   UID 1001; the sketch uses pod `fsGroup: 2000` (giving `root:2000` ownership) with
+   effective mode `0440` (or `0400` only if an explicit ownership step sets owner
+   UID 1001). Separate UIDs protect the token file, but the containers still share
+   the Pod's network namespace and can reach each other's listening ports on localhost
+   ([Kubernetes Pod networking](https://kubernetes.io/docs/concepts/workloads/pods/#pod-networking)).
+   That gives **authenticated reachability** (token-gated), not network isolation.
+2. **Shared state through a group, with explicit file/FIFO modes.** `pids.jsonl`,
+   the FIFOs (`fifo/<pid>.stdin`), and `.raw.log` files need group read/write
+   (`0660` / `0770`) across UID 1000 and UID 1001. Pod `fsGroup` only sets group
+   ownership on the mounted volume and existing directories — it does **not**
+   override process `umask` or explicit `0600` modes passed when the wrapper creates
+   new FIFOs, logs, or index files later. Supporting split UIDs therefore requires
+   explicit group-writable creation modes in the wrapper and validation on a real
+   cluster. The `.serve-token` path must never exist in the shared home.
 3. **No loopback-without-auth** (the optional desktop mode in
    [auth-and-permissions.md](../auth-and-permissions.md)) on this target, ever.
-4. **Stricter option: no listening port.** The sidecar dials _out_ to the hub
-   (WebSocket or the existing WebRTC transport). The agent then has nothing to
-   connect to.
+4. **Stricter option: no listening port (still not a full authorization boundary).**
+   The sidecar dials _out_ to the hub (WebSocket or the existing WebRTC transport),
+   removing the localhost listening port. An outbound tunnel alone still does **not**
+   establish an authorization boundary against an agent able to tamper with shared
+   control-state files in `/agent-yes-home` (`pids.jsonl`, FIFOs, logs); the sidecar
+   must validate and treat all shared state as untrusted input.
 5. **Egress allowlist.** Allow only the model endpoint, GitHub and package registries.
    Agents run auto-approved, so this is the main thing that limits prompt injection.
 6. **Gate on the hub.** The `provisionAllowlist` / `provisionHook` check runs on the
@@ -217,8 +231,11 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
   `needs_input` stays visible in the hub and a human decides.
 - **Scale-to-zero without Substrate:** delete idle pods but keep their PVCs, then
   respawn with `--continue` on the next `send`. This costs a cold start of a few
-  seconds with a warm pool. Substrate (GKE) would make it sub-second and keep the
-  in-memory state.
+  seconds with a warm pool. Substrate (GKE) could make resume sub-second and keep
+  in-memory state, but because `idle` / `needs_input` are UI-derived states (not a
+  guarantee of quiescence) and suspend drops open external connections, it still
+  requires an explicit quiescence and reconnect contract
+  ([google-ax.md](./google-ax.md)).
 
 ## Phased plan
 

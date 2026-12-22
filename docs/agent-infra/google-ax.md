@@ -23,7 +23,7 @@
   Actors continue after a failure from the last snapshot.
 - **Resume by sequence number.** A client reconnects at the last sequence it saw and
   only catches up on what it missed (`ax exec --conversation ID --last-seq 12
---resume`).
+  --resume`).
 - **Fork.** Branch a new execution from any checkpoint.
 - **Policy in the runtime.** Built-in planners can restrict tools (e.g. `bash`
   requires an approval flow) rather than relying on the prompt.
@@ -86,7 +86,7 @@ spec:
   3. Isolation is gVisor or Cloud Hypervisor.
   4. The demo runs ~250 stateful sessions on 8 pods (30× oversubscription).
 - **Limits (GKE docs):**
-  - GKE 1.36+ with beta flags, or 1.37+;
+  - GKE Standard 1.37+ (per the linked GKE Agent Substrate docs);
   - Workload Identity Federation required;
   - no mixed CPU architectures, no E2 machine types, no GPU passthrough;
   - **no egress policy support**;
@@ -123,10 +123,12 @@ spec:
 
 **Agent Substrate as a later GKE backend:**
 
-- An idle agent or one waiting for input can still have live connections to a
-  model provider, MCP server, or hub. GKE closes external connections when
-  restoring a Pod snapshot. The application must reconnect and re-establish
-  its session before continuing. Listening sockets, loopback connections, and
+- `idle` and `needs_input` are UI-derived states, not a guarantee that no model
+  request, child process, MCP connection, or background work is active. Suspending
+  therefore requires an explicit quiescence and reconnect contract: GKE closes
+  external connections when restoring a Pod snapshot, so the application must
+  quiesce in-flight work before suspend and reconnect/re-establish external
+  sessions before continuing. Listening sockets, loopback connections, and
   Unix-domain sockets survive the restore. [GKE Pod snapshots](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/pod-snapshots)
 - An agent-yes ActorTemplate would be the same image as the agent-sandbox template.
   The wrapper's PTY and the agent's in-memory state are snapshotted together, and
