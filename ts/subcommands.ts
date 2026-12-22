@@ -2428,6 +2428,14 @@ async function remoteSendTargetFromInventory(
   // `keyword` filter is stricter than the client's token matching (it matches CLI
   // names exactly where the client accepts substrings, and a multi-token selector
   // as one phrase), so it would hide candidates and with them any ambiguity.
+  // Any hex id-like token ("abcdef codex") may name an exited agent by id prefix:
+  // ask for exited rows too, so it is refused rather than fuzzy-matched to a live
+  // agent that merely mentions it.
+  const hexTokens = keyword
+    .trim()
+    .split(/\s+/)
+    .filter((t) => /^[0-9a-f]{6,}$/i.test(t));
+  includeExited ||= hexTokens.length > 0;
   const params = new URLSearchParams();
   if (includeExited) params.set("all", "1");
   const inventory = await remoteGet(remote, `/api/ls?${params}`);
@@ -2480,6 +2488,13 @@ async function remoteSendTargetFromInventory(
     )
   )
     throw new Error("remote send: target agent has exited; nothing sent");
+  for (const tok of hexTokens) {
+    const lower = tok.toLowerCase();
+    const idHas = (r: any) =>
+      typeof r?.agent_id === "string" && r.agent_id.toLowerCase().startsWith(lower);
+    if (!live.some(idHas) && rows.some((r) => isExitedRemoteTarget(r) && idHas(r)))
+      throw new Error("remote send: target agent has exited; nothing sent");
+  }
   if (isAgentIdShaped(keyword))
     throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
   // Filter client-side too so a legacy host whose `/api/ls` ignores `?keyword=`

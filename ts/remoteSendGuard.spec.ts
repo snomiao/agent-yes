@@ -581,3 +581,15 @@ it("a multi-token selector is matched over the unfiltered inventory so ambiguity
   expect(stderr).toContain("missing or ambiguous");
   expect(new URL(lsUrls[0]!).searchParams.has("keyword")).toBe(false);
 });
+
+it("an exited agent's short id inside a multi-token selector is never fuzzy-matched to a live prompt mention", async () => {
+  statusBody = { pid: 2222, cli: "codex", cwd: "/repo/alpha", state: "idle" };
+  rows = [
+    { pid: 1111, cli: "codex", cwd: "/repo/beta", agent_id: "abcdef123456", status: "exited" },
+    { pid: 2222, cli: "codex", cwd: "/repo/alpha", prompt: "see abcdef codex", status: "active" },
+  ];
+  expect(await sendTo("abcdef codex")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("target agent has exited");
+  expect(new URL(lsUrls[0]!).searchParams.get("all")).toBe("1");
+});
