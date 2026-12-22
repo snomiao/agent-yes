@@ -5739,7 +5739,14 @@ export async function readComposerState(
 export async function composerIsMenuCursor(record: GlobalPidRecord): Promise<boolean> {
   if (!record.log_file) return false;
   try {
-    const rows = await renderComposerRows({ ...record, log_file: record.log_file });
+    // The expected-path registration lives on the ORIGINAL record object (a WeakMap entry
+    // a `{ ...record }` copy would lose), so pass it along explicitly for recovered /proc logs.
+    const rows = await renderComposerRows(
+      { ...record, log_file: record.log_file },
+      COMPOSER_WINDOWS,
+      false,
+      liveLogExpectedPath(record),
+    );
     if (!rows) return false;
     const texts = rows.map((r) => r.text);
     const prompt = composerPromptRow(texts, record.cli);
@@ -5934,7 +5941,11 @@ function screenMatches(re: RegExp, lines: string[]): boolean {
  * menu does, so initial sends park at it the way `promptStillShown` holds a
  * parked message.
  */
-export async function enterDialogShown(logPath: string | undefined, cli: string): Promise<boolean> {
+export async function enterDialogShown(
+  logPath: string | undefined,
+  cli: string,
+  expectedLogPath?: string,
+): Promise<boolean> {
   if (!logPath) return false;
   const cfg = (await cliDefaults())[cli];
   const enter = cfg?.enter;
@@ -5942,7 +5953,7 @@ export async function enterDialogShown(logPath: string | undefined, cli: string)
   // Park only where a release exists: a CLI with no supported composer and no ready
   // marker (Amp) could never leave the queue once parked at its dialog.
   if (!hasSupportedComposer(cli) && !cfg?.ready?.length && !DRAIN_READY_MARKERS[cli]) return false;
-  const lines = await renderLogTailLines(logPath, 40);
+  const lines = await renderLogTailLines(logPath, 40, undefined, expectedLogPath);
   if (!lines) return false;
   return enter.some((re) => screenMatches(re, lines));
 }
@@ -5961,9 +5972,13 @@ const DRAIN_READY_MARKERS: Record<string, RegExp[]> = {
  * message. An unreadable or empty log is NOT evidence the prompt cleared: it keeps
  * waiting. Only a rendered screen that no longer classifies as needs-input releases.
  */
-export async function promptStillShown(logPath: string | undefined, cli: string): Promise<boolean> {
+export async function promptStillShown(
+  logPath: string | undefined,
+  cli: string,
+  expectedLogPath?: string,
+): Promise<boolean> {
   if (!logPath) return true;
-  const lines = await renderLogTailLines(logPath, 40);
+  const lines = await renderLogTailLines(logPath, 40, undefined, expectedLogPath);
   // A cleared screen mid-redraw renders as [""], not null: it is no evidence the
   // prompt went away, so only a screen with visible content can release.
   if (!lines || !lines.some((l) => l.trim().length > 0)) return true;
@@ -7058,7 +7073,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           if (composer.kind === "empty" && (await composerIsMenuCursor(record))) return;
           const stillShown =
             composer.kind === "unknown" && msg.parkedAtPrompt
-              ? await promptStillShown(record.log_file, record.cli)
+              ? await promptStillShown(record.log_file, record.cli, liveLogExpectedPath(record))
               : false;
           if (!drainMayDeliver(composer.kind, msg.parkedAtPrompt, stillShown)) return;
           if (msg.interrupt) {
@@ -7069,7 +7084,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
             // post-interrupt screen before releasing into it.
             const shownAfter =
               after === "unknown" && msg.parkedAtPrompt
-                ? await promptStillShown(record.log_file, record.cli)
+                ? await promptStillShown(record.log_file, record.cli, liveLogExpectedPath(record))
                 : false;
             if (!drainMayDeliver(after, msg.parkedAtPrompt, shownAfter)) return;
           }
@@ -7782,7 +7797,7 @@ async function cmdSend(
           // A live composer below a stale dialog line in the transcript is not blocked.
           if (
             !atPrompt &&
-            (await enterDialogShown(record.log_file ?? undefined, record.cli)) &&
+            (await enterDialogShown(record.log_file ?? undefined, record.cli, liveLogExpectedPath(record))) &&
             !["empty", "draft"].includes((await readComposerState(record)).kind)
           )
             atPrompt = "it is showing a confirmation dialog that swallows input";

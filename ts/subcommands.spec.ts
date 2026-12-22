@@ -7067,6 +7067,69 @@ describe("prompt-parked drain safety", () => {
     }
   });
 
+  it.skipIf(process.platform !== "linux")(
+    "keeps the recovered-log expected path through the menu-cursor, dialog and prompt checks",
+    async () => {
+      const { composerIsMenuCursor, enterDialogShown, promptStillShown } = await loadModule();
+      const { withLiveLogPath, liveLogExpectedPath } = await import("./liveLogPath.ts");
+      const { openSync, closeSync, unlinkSync } = await import("node:fs");
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-recovered-log-"));
+      const rule = "\u2500".repeat(40);
+      const opened: number[] = [];
+      // A log whose file was unlinked while its writer keeps the descriptor open: only
+      // `/proc/<pid>/fd/<n>` still reaches it, and only with the original path as proof.
+      const recover = async (name: string, text: string, cli: string) => {
+        const file = path.join(dir, name);
+        await writeFile(file, text);
+        opened.push(openSync(file, "r"));
+        unlinkSync(file);
+        const found = await withLiveLogPath({ pid: process.pid, cli, log_file: file } as never);
+        expect(liveLogExpectedPath(found)).toBe(file);
+        return found as { log_file: string; cli: string; pid: number };
+      };
+      try {
+        const menuRows = [
+          "Do you want to proceed?",
+          rule,
+          "\u276f 1. First item",
+          "  2. Second item",
+          rule,
+          "  Esc to cancel",
+        ];
+        const menu = await recover(
+          "menu.log",
+          "\x1b[2J" + menuRows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""),
+          "claude",
+        );
+        expect(await composerIsMenuCursor(menu as never)).toBe(true);
+
+        const dialog = await recover(
+          "dialog.log",
+          "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+          "opencode",
+        );
+        const expected = liveLogExpectedPath(dialog);
+        expect(await enterDialogShown(dialog.log_file, "opencode", expected)).toBe(true);
+        expect(await promptStillShown(dialog.log_file, "opencode", expected)).toBe(true);
+
+        const ready = await recover(
+          "ready.log",
+          "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents ctrl+p commands\r\n",
+          "opencode",
+        );
+        // A positive ready marker releases through the recovered path; without the expected
+        // path the log is unreadable, which keeps the prompt "shown".
+        expect(await promptStillShown(ready.log_file, "opencode", liveLogExpectedPath(ready))).toBe(
+          false,
+        );
+        expect(await promptStillShown(ready.log_file, "opencode")).toBe(true);
+      } finally {
+        for (const fd of opened) closeSync(fd);
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("matches a line-anchored ready pattern without /m on any row, not just the first", async () => {
     const { promptStillShown } = await loadModule();
     const dir = await mkdtemp(path.join(tmpdir(), "ay-anchored-rows-"));
