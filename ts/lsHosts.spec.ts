@@ -11,6 +11,7 @@ import {
   hostNote,
   httpRow,
   localRow,
+  markOlder,
   MEMBER_MEMORY_MS,
   membersPath,
   probeHttpRemote,
@@ -409,6 +410,34 @@ describe("webrtcRows", () => {
     expect(hostNote(unreached[0]!, unreached)).toBe("signaling did not open");
   });
 
+  it("a member that does not answer shows the version it reported to the room", () => {
+    const said = (name: string, ver: string) => ({ peer: `h-${name}`, name, ver });
+    const out = rows(
+      probe([
+        member("beta", { member: said("beta", "1.2.0") }), // its own /api/version wins
+        member("gamma", { member: said("gamma", "1.1.0"), version: null }),
+        member("delta", {
+          member: said("delta", "1.0.0"),
+          connected: false,
+          error: "no answer (offline or asleep)",
+          ls: null,
+          version: null,
+          host: null,
+        }),
+      ]),
+    );
+    expect(out.slice(1).map((r) => [r.host, r.state, r.version])).toEqual([
+      ["fleet:beta", "online", "1.2.3"],
+      ["fleet:delta", "offline", "1.0.0"],
+      ["fleet:gamma", "online", "1.1.0"],
+    ]);
+    const one = { peer: "host", name: "", ver: "1.0.0" }; // a single-host room
+    const down = rows(probe([member("", { member: one, connected: false, ls: null }, "host")]));
+    expect(down[0]).toMatchObject({ state: "offline", version: "1.0.0" });
+    const older = rows(probe([member("", { connected: false, ls: null }, "host")]));
+    expect(older[0]!.version).toBeNull(); // a room from before versions: nothing to show
+  });
+
   it("a remembered member named like this machine is marked self", () => {
     const prev = process.env.AY_NAME;
     process.env.AY_NAME = "alpha";
@@ -435,6 +464,25 @@ describe("hostNote", () => {
     out[2]!.state = "error";
     expect(hostNote(out[0]!, out)).toBe("2 members: 1 online, 1 error");
     expect(hostNote(local, [local])).toBe("");
+  });
+});
+
+describe("markOlder", () => {
+  it("marks a row whose agent-yes is older than this machine's, and nothing else", () => {
+    const at = (version: string | null): HostRow => ({ ...local, version });
+    const marked = markOlder(
+      [at("1.2.3"), at("1.2.2"), at("1.10.0"), at("1.2.3-beta.1"), at(null), at("custom")],
+      "1.2.3",
+    ).map((r) => r.older);
+    expect(marked).toEqual([false, true, false, true, false, false]);
+    expect(markOlder([at("1.0.0")], null)[0]!.older).toBe(false);
+  });
+
+  it("says so in the VERSION column", () => {
+    const [old] = markOlder([{ ...local, version: "1.2.0" }], "1.2.3");
+    const table = formatHostsTable([local, old!]);
+    expect(table).toContain(" 1.2.0 (older) ");
+    expect(table.split("\n")[1]).not.toContain("(older)");
   });
 });
 
@@ -580,6 +628,23 @@ describe("remembered members on disk", () => {
       ]);
       noLeak(formatHostsJson(rows));
       noLeak(await readFile(membersPath("fleet"), "utf-8"));
+    });
+
+    it("marks every row older than this machine's agent-yes", async () => {
+      const rows = await collectHostRows(
+        opts,
+        deps({
+          probeRoom: async () =>
+            probe([member("beta", { version: { version: "1.2.0" } }), member("gamma")]),
+        }),
+      );
+      expect(rows.map((r) => [r.host, r.version, r.older])).toEqual([
+        ["local", "1.2.3", false],
+        ["fleet", null, false],
+        ["fleet:beta", "1.2.0", true],
+        ["fleet:gamma", "1.2.3", false],
+        ["build", null, false],
+      ]);
     });
 
     it("passes the timeout and grace on, and caps an http remote like plain `ay ls`", async () => {

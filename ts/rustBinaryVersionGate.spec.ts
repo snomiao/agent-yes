@@ -178,8 +178,18 @@ describe("cacheBinRoots", () => {
 describe("reading an older cache root", () => {
   const repo = path.resolve(import.meta.dirname, "..");
   const repoBin = existsSync(path.join(repo, "bin"));
+  // findRustBinary prefers the checkout's own build, so skip when one exists —
+  // with the `.exe` the lookup itself uses, or a Windows build never matches.
   const localBuild = ["release", "debug"].some((p) =>
-    existsSync(path.join(repo, "rs", "target", p, "agent-yes")),
+    existsSync(
+      path.join(
+        repo,
+        "rs",
+        "target",
+        p,
+        "agent-yes" + (process.platform === "win32" ? ".exe" : ""),
+      ),
+    ),
   );
   let tmp: string;
   let primary: string;

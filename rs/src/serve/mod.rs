@@ -3,18 +3,29 @@
 // during the migration: it persists its room in `.share-room-ayrs` (NOT the TS
 // `.share-room`), so both hosts can run side by side without fighting over the
 // signaling room, while sharing the same pids.jsonl / logs / fifos data plane.
+#![allow(dead_code)]
+/// The real user id of this process.
+#[cfg(unix)]
+pub(crate) fn current_uid() -> libc::uid_t {
+    // SAFETY: getuid takes no arguments, always succeeds and touches no memory.
+    unsafe { libc::getuid() }
+}
+
 pub mod agent_share;
 pub mod api;
+pub mod cli;
 pub mod control;
 pub mod discover;
 pub mod e2e;
 pub mod expose;
 pub mod graph;
+pub mod heap_trim;
 pub mod heartbeat;
 pub mod host_stats;
 pub mod http;
 pub mod ice_mux;
 pub mod ice_net;
+pub mod log_cache;
 pub mod log_gc;
 pub mod meta;
 pub mod nat_probe;

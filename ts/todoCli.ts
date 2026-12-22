@@ -43,16 +43,46 @@
  * the first place.
  */
 
+import path from "path";
 import yargs, { type Argv, type CommandModule } from "yargs";
-import { openStore, CycleError, type TodoStore, type TodoRecord } from "./todoStore.ts";
-import { isKnownKind, LIFECYCLES, type LifecycleKind } from "./todoLifecycle.ts";
+import {
+  openStore,
+  CycleError,
+  type TodoStore,
+  type TodoRecord,
+} from "./todoStore.ts";
+import {
+  isKnownKind,
+  LIFECYCLES,
+  type LifecycleKind,
+} from "./todoLifecycle.ts";
 import { blockedOnAgent, describeBlock, type TodoBlock } from "./todoBlock.ts";
-import { renderDigest, renderTree, buildTreeJSON, unblockedTasks } from "./todoDigest.ts";
+import {
+  renderDigest,
+  renderTree,
+  buildTreeJSON,
+  unblockedTasks,
+} from "./todoDigest.ts";
 import { reconcileTodos, type LiveAgent } from "./todoAutomation.ts";
 import { readGlobalPids } from "./globalPidIndex.ts";
 import { removeControlCharacters } from "./removeControlCharacters.ts";
 import { resolveTodoRoot } from "./todoRoot.ts";
-import { NO_OWNER, SELF_OWNER, ownerLiveness, resolveSelf } from "./todoIdentity.ts";
+import {
+  TODO_STANDARD,
+  TODO_RULES,
+  editTodoFile,
+  readTodoCounts,
+  renderCounts,
+  renderDiff,
+  todoFilePath,
+  watchTodoFile,
+} from "./todoFile.ts";
+import {
+  NO_OWNER,
+  SELF_OWNER,
+  ownerLiveness,
+  resolveSelf,
+} from "./todoIdentity.ts";
 
 function fail(message: string): never {
   throw new Error(message);
@@ -80,9 +110,12 @@ function normalizeHttpUrl(s: string): string | null {
 }
 
 function parseKind(raw: string | undefined): LifecycleKind {
-  if (!raw) fail(`--kind is required (one of: ${Object.keys(LIFECYCLES).join(", ")})`);
+  if (!raw)
+    fail(`--kind is required (one of: ${Object.keys(LIFECYCLES).join(", ")})`);
   if (!isKnownKind(raw))
-    fail(`unknown kind "${raw}" (one of: ${Object.keys(LIFECYCLES).join(", ")})`);
+    fail(
+      `unknown kind "${raw}" (one of: ${Object.keys(LIFECYCLES).join(", ")})`,
+    );
   return raw;
 }
 
@@ -96,7 +129,9 @@ function renderRecord(t: TodoRecord, agents: LiveAgent[] = []): string {
     `${t._id} [${t.state}] ${t.summary}`,
     `kind:    ${t.kind}${t.targetTier ? `  tier:${t.targetTier}` : ""}`,
     ...(t.owner ? [`owner:   ${t.owner}`] : []),
-    ...(t.acceptanceCriteria ? [`acceptanceCriteria: ${t.acceptanceCriteria}`] : []),
+    ...(t.acceptanceCriteria
+      ? [`acceptanceCriteria: ${t.acceptanceCriteria}`]
+      : []),
     ...(t.block
       ? [
           `block:   ${describeBlock(t.block)}${waitingOn && waitStatus !== "unknown" ? ` [${waitingOn} is ${waitStatus}]` : ""}`,
@@ -104,7 +139,9 @@ function renderRecord(t: TodoRecord, agents: LiveAgent[] = []): string {
       : []),
     ...(t.blockedBy.length ? [`blockedBy: ${t.blockedBy.join(", ")}`] : []),
     ...(t.tags.length ? [`tags:    ${t.tags.join(", ")}`] : []),
-    ...(t.satisfiedGates.length ? [`satisfiedGates: ${t.satisfiedGates.join(", ")}`] : []),
+    ...(t.satisfiedGates.length
+      ? [`satisfiedGates: ${t.satisfiedGates.join(", ")}`]
+      : []),
     ...(t.verifyEvidence.length
       ? [
           `evidence: ${t.verifyEvidence.map((e) => `${e.gate} by ${e.validator}${e.link ? ` (${e.link})` : ""}${e.acceptanceCriteriaAtApproval ? ` [criteria: ${e.acceptanceCriteriaAtApproval}]` : ""}`).join("; ")}`,
@@ -166,7 +203,9 @@ function renderList(tasks: TodoRecord[], agents: LiveAgent[] = []): string {
     ...(showWaiting ? ["WAITING-ON"] : []),
     "SUMMARY",
   ];
-  const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)));
+  const widths = header.map((h, i) =>
+    Math.max(h.length, ...rows.map((r) => r[i]!.length)),
+  );
   const line = (xs: string[]) =>
     xs
       .map((x, i) => x.padEnd(widths[i]!))
@@ -182,7 +221,9 @@ interface GlobalOpts {
 }
 
 function emit(opts: GlobalOpts, obj: unknown, human: string): void {
-  process.stdout.write((opts.format === "json" ? JSON.stringify(obj, null, 2) : human) + "\n");
+  process.stdout.write(
+    (opts.format === "json" ? JSON.stringify(obj, null, 2) : human) + "\n",
+  );
 }
 
 /**
@@ -217,7 +258,9 @@ async function liveAgents(): Promise<LiveAgent[]> {
   return readGlobalPids({ liveOnly: false });
 }
 
-async function resolveOwnerArg(raw: string | undefined): Promise<string | undefined> {
+async function resolveOwnerArg(
+  raw: string | undefined,
+): Promise<string | undefined> {
   if (raw === undefined) return undefined;
   if (raw === NO_OWNER || raw === "") return undefined;
   if (raw !== SELF_OWNER) return raw;
@@ -254,9 +297,15 @@ const newCmd: CommandModule<
         describe:
           "task summary (unquoted words are joined — quote if it must contain a literal --flag)",
       })
-      .option("kind", { type: "string", describe: `one of: ${Object.keys(LIFECYCLES).join(", ")}` })
+      .option("kind", {
+        type: "string",
+        describe: `one of: ${Object.keys(LIFECYCLES).join(", ")}`,
+      })
       .option("description", { type: "string" })
-      .option("tier", { type: "string", describe: "targetTier, e.g. canary-done / shipped-done" })
+      .option("tier", {
+        type: "string",
+        describe: "targetTier, e.g. canary-done / shipped-done",
+      })
       .option("acceptance-criteria", {
         type: "string",
         describe:
@@ -267,7 +316,11 @@ const newCmd: CommandModule<
         describe: `"me" (this agent), "${NO_OWNER}" to leave unowned, or any handle. Default: this agent when run inside one, else unowned`,
       })
       .option("tag", { type: "string", array: true })
-      .option("dep", { type: "string", array: true, describe: "blocker task id(s)" }),
+      .option("dep", {
+        type: "string",
+        array: true,
+        describe: "blocker task id(s)",
+      }),
   handler: async (argv) => {
     const store = await storeFor(argv);
     // Join ALL summary words: an unquoted summary like
@@ -288,7 +341,9 @@ const newCmd: CommandModule<
     // human shell has no agent id, so it falls through to unowned — the
     // previous behavior for everyone. `--owner none` opts out explicitly.
     const owner =
-      argv.owner === undefined ? (await resolveSelf())?.agentId : await resolveOwnerArg(argv.owner);
+      argv.owner === undefined
+        ? (await resolveSelf())?.agentId
+        : await resolveOwnerArg(argv.owner);
     const rec = await store.create({
       summary,
       kind: parseKind(argv.kind),
@@ -347,7 +402,12 @@ const lsCmd: CommandModule<
         // agent, so a consumer can tell "not waiting on anyone" apart from
         // "waiting on someone we cannot find in the registry".
         ...(blockedOnAgent(t.block)
-          ? { waitingOnLiveness: ownerLiveness(blockedOnAgent(t.block)!, agents) }
+          ? {
+              waitingOnLiveness: ownerLiveness(
+                blockedOnAgent(t.block)!,
+                agents,
+              ),
+            }
           : {}),
       })),
       renderList(tasks, agents),
@@ -390,7 +450,9 @@ const claimCmd: CommandModule<
     if (!before) fail(`no such task: ${argv.id}`);
     const next = await resolveOwnerArg(argv.owner ?? SELF_OWNER);
     if (!next)
-      fail(`--owner ${NO_OWNER} is not a claim — use \`ay todo claim <id> --owner <who>\``);
+      fail(
+        `--owner ${NO_OWNER} is not a claim — use \`ay todo claim <id> --owner <who>\``,
+      );
 
     const held = ownerLiveness(before.owner, await liveAgents());
     if (
@@ -424,9 +486,13 @@ const getCmd: CommandModule<GlobalOpts, GlobalOpts & { id: string }> = {
   },
 };
 
-const transitionCmd: CommandModule<GlobalOpts, GlobalOpts & { id: string; toState: string }> = {
+const transitionCmd: CommandModule<
+  GlobalOpts,
+  GlobalOpts & { id: string; toState: string }
+> = {
   command: "transition <id> <toState>",
-  describe: "move a task to a new state (fails naming the missing gate if one is required)",
+  describe:
+    "move a task to a new state (fails naming the missing gate if one is required)",
   builder: (y) =>
     y
       .positional("id", { type: "string", demandOption: true })
@@ -434,7 +500,11 @@ const transitionCmd: CommandModule<GlobalOpts, GlobalOpts & { id: string; toStat
   handler: async (argv) => {
     const store = await storeFor(argv);
     const rec = await store.transition(argv.id, argv.toState);
-    emit(argv, rec, `transitioned ${rec._id} -> ${rec.state}\n${renderRecord(rec)}`);
+    emit(
+      argv,
+      rec,
+      `transitioned ${rec._id} -> ${rec.state}\n${renderRecord(rec)}`,
+    );
   },
 };
 
@@ -449,7 +519,8 @@ const approveCmd: CommandModule<
   }
 > = {
   command: "approve <id> <gate> <validatorIdentity>",
-  describe: "manually satisfy a non-registered gate as a DIFFERENT identity from the task's owner",
+  describe:
+    "manually satisfy a non-registered gate as a DIFFERENT identity from the task's owner",
   builder: (y) =>
     y
       .positional("id", { type: "string", demandOption: true })
@@ -459,10 +530,15 @@ const approveCmd: CommandModule<
       .option("link", { type: "string" }),
   handler: async (argv) => {
     const store = await storeFor(argv);
-    const rec = await store.approve(argv.id, argv.gate, argv.validatorIdentity, {
-      note: argv.note,
-      link: argv.link,
-    });
+    const rec = await store.approve(
+      argv.id,
+      argv.gate,
+      argv.validatorIdentity,
+      {
+        note: argv.note,
+        link: argv.link,
+      },
+    );
     emit(
       argv,
       rec,
@@ -471,20 +547,26 @@ const approveCmd: CommandModule<
   },
 };
 
-const verifyCmd: CommandModule<GlobalOpts, GlobalOpts & { id: string; gate: string | undefined }> =
-  {
-    command: "verify <id> [gate]",
-    describe: "re-run a registered gate for a task and apply its result",
-    builder: (y) =>
-      y
-        .positional("id", { type: "string", demandOption: true })
-        .positional("gate", { type: "string" }),
-    handler: async (argv) => {
-      const store = await storeFor(argv);
-      const rec = await store.verify(argv.id, argv.gate || undefined);
-      emit(argv, rec, `verified ${rec._id} -> ${rec.state}\n${renderRecord(rec)}`);
-    },
-  };
+const verifyCmd: CommandModule<
+  GlobalOpts,
+  GlobalOpts & { id: string; gate: string | undefined }
+> = {
+  command: "verify <id> [gate]",
+  describe: "re-run a registered gate for a task and apply its result",
+  builder: (y) =>
+    y
+      .positional("id", { type: "string", demandOption: true })
+      .positional("gate", { type: "string" }),
+  handler: async (argv) => {
+    const store = await storeFor(argv);
+    const rec = await store.verify(argv.id, argv.gate || undefined);
+    emit(
+      argv,
+      rec,
+      `verified ${rec._id} -> ${rec.state}\n${renderRecord(rec)}`,
+    );
+  },
+};
 
 const BLOCK_TYPES = [
   "blocked-by-task",
@@ -514,8 +596,14 @@ const blockCmd: CommandModule<
     y
       .positional("id", { type: "string", demandOption: true })
       .option("type", { type: "string", choices: BLOCK_TYPES })
-      .option("task", { type: "string", describe: "required for --type blocked-by-task" })
-      .option("who", { type: "string", describe: "required for --type blocked-by-human" })
+      .option("task", {
+        type: "string",
+        describe: "required for --type blocked-by-task",
+      })
+      .option("who", {
+        type: "string",
+        describe: "required for --type blocked-by-human",
+      })
       .option("question", { type: "string" })
       .option("options", {
         type: "string",
@@ -527,8 +615,14 @@ const blockCmd: CommandModule<
         describe:
           "action-shape ask (/ask renders an 'open link, then confirm' button) — e.g. an OAuth/CAPTCHA URL",
       })
-      .option("signal", { type: "string", describe: "required for --type blocked-by-external" })
-      .option("agent", { type: "string", describe: "required for --type waiting-on-agent" }),
+      .option("signal", {
+        type: "string",
+        describe: "required for --type blocked-by-external",
+      })
+      .option("agent", {
+        type: "string",
+        describe: "required for --type waiting-on-agent",
+      }),
   handler: async (argv) => {
     if (!argv.type) {
       fail(
@@ -538,11 +632,13 @@ const blockCmd: CommandModule<
     let block: TodoBlock;
     switch (argv.type) {
       case "blocked-by-task":
-        if (!argv.task) fail("--task <id> is required for --type blocked-by-task");
+        if (!argv.task)
+          fail("--task <id> is required for --type blocked-by-task");
         block = { type: "blocked-by-task", taskId: argv.task };
         break;
       case "blocked-by-human":
-        if (!argv.who) fail("--who <name> is required for --type blocked-by-human");
+        if (!argv.who)
+          fail("--who <name> is required for --type blocked-by-human");
         // choice-shape (--options) and action-shape (--action-link) are
         // mutually exclusive — reject the combination outright here rather
         // than let it depend on askApi.ts's own tie-breaking precedence
@@ -587,17 +683,23 @@ const blockCmd: CommandModule<
         };
         break;
       case "blocked-by-external":
-        if (!argv.signal) fail("--signal <name> is required for --type blocked-by-external");
+        if (!argv.signal)
+          fail("--signal <name> is required for --type blocked-by-external");
         block = { type: "blocked-by-external", signal: argv.signal };
         break;
       case "waiting-on-agent":
-        if (!argv.agent) fail("--agent <id> is required for --type waiting-on-agent");
+        if (!argv.agent)
+          fail("--agent <id> is required for --type waiting-on-agent");
         block = { type: "waiting-on-agent", agentId: argv.agent };
         break;
     }
     const store = await storeFor(argv);
     const rec = await store.setBlock(argv.id, block);
-    emit(argv, rec, `blocked ${rec._id}: ${describeBlock(block)}\n${renderRecord(rec)}`);
+    emit(
+      argv,
+      rec,
+      `blocked ${rec._id}: ${describeBlock(block)}\n${renderRecord(rec)}`,
+    );
   },
 };
 
@@ -612,7 +714,10 @@ const unblockCmd: CommandModule<GlobalOpts, GlobalOpts & { id: string }> = {
   },
 };
 
-const setCriteriaCmd: CommandModule<GlobalOpts, GlobalOpts & { id: string; text: string[] }> = {
+const setCriteriaCmd: CommandModule<
+  GlobalOpts,
+  GlobalOpts & { id: string; text: string[] }
+> = {
   command: "set-criteria <id> <text..>",
   describe: "set or update a task's acceptance criteria (definition of done)",
   builder: (y) =>
@@ -623,7 +728,11 @@ const setCriteriaCmd: CommandModule<GlobalOpts, GlobalOpts & { id: string; text:
     const store = await storeFor(argv);
     const text = argv.text.map(String).join(" ");
     const rec = await store.setAcceptanceCriteria(argv.id, text);
-    emit(argv, rec, `set acceptance criteria on ${rec._id}\n${renderRecord(rec)}`);
+    emit(
+      argv,
+      rec,
+      `set acceptance criteria on ${rec._id}\n${renderRecord(rec)}`,
+    );
   },
 };
 
@@ -636,7 +745,11 @@ const depCmd: CommandModule<
     "manage task dependencies: dep add T2 T1 (T2 waits for T1) / dep rm T2 T1. Cycles are rejected",
   builder: (y) =>
     y
-      .positional("verb", { type: "string", choices: ["add", "rm"] as const, demandOption: true })
+      .positional("verb", {
+        type: "string",
+        choices: ["add", "rm"] as const,
+        demandOption: true,
+      })
       .positional("id", {
         type: "string",
         demandOption: true,
@@ -666,11 +779,18 @@ const depCmd: CommandModule<
   },
 };
 
-const treeCmd: CommandModule<GlobalOpts, GlobalOpts & { id: string | undefined }> = {
+const treeCmd: CommandModule<
+  GlobalOpts,
+  GlobalOpts & { id: string | undefined }
+> = {
   command: "tree [id]",
-  describe: "dependency tree (children = what a task waits for). Default: all dependency roots",
+  describe:
+    "dependency tree (children = what a task waits for). Default: all dependency roots",
   builder: (y) =>
-    y.positional("id", { type: "string", describe: "root task id (default: all roots)" }),
+    y.positional("id", {
+      type: "string",
+      describe: "root task id (default: all roots)",
+    }),
   handler: async (argv) => {
     const store = await storeFor(argv);
     const tasks = store.all();
@@ -689,7 +809,11 @@ const digestCmd: CommandModule<GlobalOpts, GlobalOpts> = {
     const store = await storeFor(argv);
     const tasks = store.all();
     if (argv.format === "json") {
-      emit(argv, { tasks, unblocked: unblockedTasks(tasks).map((t) => t._id) }, "");
+      emit(
+        argv,
+        { tasks, unblocked: unblockedTasks(tasks).map((t) => t._id) },
+        "",
+      );
     } else {
       process.stdout.write(renderDigest(tasks) + "\n");
     }
@@ -721,14 +845,21 @@ const reconcileCmd: CommandModule<GlobalOpts, GlobalOpts> = {
       try {
         switch (action.type) {
           case "orphan": {
-            await store.markOrphaned(action.taskId, action.expectedOwner, action.candidates);
+            await store.markOrphaned(
+              action.taskId,
+              action.expectedOwner,
+              action.candidates,
+            );
             applied.push(
               `orphaned ${action.taskId} (was ${action.from}) — reassign candidates: ${action.candidates.join(", ") || "(none idle)"}`,
             );
             break;
           }
           case "clear-waiting-on-agent": {
-            await store.clearWaitingOnAgentBlock(action.taskId, action.expectedAgentId);
+            await store.clearWaitingOnAgentBlock(
+              action.taskId,
+              action.expectedAgentId,
+            );
             applied.push(
               `cleared waiting-on-agent block on ${action.taskId} (agent ${action.expectedAgentId})`,
             );
@@ -760,7 +891,9 @@ const reconcileCmd: CommandModule<GlobalOpts, GlobalOpts> = {
             // relationship than an arbitrary task owner) — surfaced here, on
             // every call (see todoAutomation.ts), so it is visible rather
             // than silently dropped or falsely retired.
-            applied.push(`${action.taskId} is now unblocked (owner: ${action.owner})`);
+            applied.push(
+              `${action.taskId} is now unblocked (owner: ${action.owner})`,
+            );
             break;
           }
         }
@@ -778,16 +911,75 @@ const reconcileCmd: CommandModule<GlobalOpts, GlobalOpts> = {
   },
 };
 
+/** `.agent-yes/todo.md` verbs — the markdown file is the whole store. */
+async function todoMdPath(
+  argv: GlobalOpts & { file?: string },
+): Promise<string> {
+  return argv.file
+    ? path.resolve(argv.file)
+    : todoFilePath(await resolveTodoRoot(argv.root));
+}
+
+const fileOpt = (y: Argv<GlobalOpts>) =>
+  y.option("file", {
+    type: "string",
+    describe: "todo markdown file (default: <root>/.agent-yes/todo.md)",
+  });
+
+const editCmd: CommandModule<GlobalOpts, GlobalOpts & { file?: string }> = {
+  command: "edit",
+  describe:
+    "edit todo.md in $VISUAL/$EDITOR, like `git commit` (invalid edits are rejected)",
+  builder: (y) => fileOpt(y as Argv<GlobalOpts>) as never,
+  handler: async (argv) => {
+    const res = await editTodoFile(await todoMdPath(argv));
+    if (res.status === "aborted")
+      fail(`todo edit aborted, file unchanged:\n  ${res.errors!.join("\n  ")}`);
+    if (res.status === "unchanged")
+      return void emit(argv, res, `no changes\n${renderCounts(res.counts!)}`);
+    emit(argv, res, `${renderDiff(res.diff!)}\n${renderCounts(res.counts!)}`);
+  },
+};
+
+const countsCmd: CommandModule<GlobalOpts, GlobalOpts & { file?: string }> = {
+  command: "counts",
+  describe:
+    "print todo.md counts (done/total, in progress, pending, blocked, question)",
+  builder: (y) => fileOpt(y as Argv<GlobalOpts>) as never,
+  handler: async (argv) => {
+    const c = await readTodoCounts(await todoMdPath(argv));
+    emit(argv, c, renderCounts(c));
+  },
+};
+
+const watchCmd: CommandModule<GlobalOpts, GlobalOpts & { file?: string }> = {
+  command: "watch",
+  describe: "watch todo.md and print each change as a diff plus updated counts",
+  builder: (y) => fileOpt(y as Argv<GlobalOpts>) as never,
+  handler: async (argv) => {
+    await watchTodoFile(
+      await todoMdPath(argv),
+      (s) => void process.stdout.write(s),
+    );
+    await new Promise(() => {}); // run until interrupted
+  },
+};
+
 export async function runTodoSubcommand(rest0: string[]): Promise<number> {
   const y = yargs(rest0)
     .scriptName("ay todo")
+    .epilog(
+      `todo.md format — one line per task: ${TODO_STANDARD}\n${TODO_RULES}\n` +
+        `example: - [!] ship id:ship dep:build @alice #release block:"waiting on review"`,
+    )
     .option("root", {
       type: "string",
       // No `default:`. The default is derived (a git call) and yargs evaluates
       // defaults eagerly on every parse — including `--help` — so it is
       // resolved per verb in `storeFor` instead. `defaultDescription` keeps
       // `--help` honest about what happens when the flag is omitted.
-      defaultDescription: "the repo's common root (shared across worktrees), else cwd",
+      defaultDescription:
+        "the repo's common root (shared across worktrees), else cwd",
       describe: "project root holding .agent-yes/todos.jsonl",
       global: true,
     })
@@ -801,6 +993,9 @@ export async function runTodoSubcommand(rest0: string[]): Promise<number> {
       if ((argv.root as string) === "") fail("--root must not be empty");
       return true;
     })
+    .command(editCmd)
+    .command(countsCmd)
+    .command(watchCmd)
     .command(newCmd)
     .command(lsCmd)
     .command(getCmd)

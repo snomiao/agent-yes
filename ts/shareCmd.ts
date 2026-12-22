@@ -224,7 +224,10 @@ const HELP =
   `       ay share members [--json]      the member hosts of this machine's room, live\n` +
   `       ay share edit [--port N] [--ice-public-ip IP,…|auto] [--ice-udp-port N] [--name N]\n` +
   `                                      change the daemon's share options and restart it\n` +
-  `       ay share rm <mode>             stop sharing that way\n\n` +
+  `       ay share rm <mode>             stop sharing that way\n` +
+  `       ay share mcp <login|status|logout>\n` +
+  `                                      remote MCP for cloud agents (agent-yes.com/mcp);\n` +
+  `                                      then run \`ay serve --mcp\` (see ay share mcp --help)\n\n` +
   `Make this machine's agents reachable with ONE share URL: open it in a browser\n` +
   `for the web console, or pass it to \`ay connect\` on another machine.\n` +
   `\`ay share <mode>\` and \`ay share status\` still work (= new <mode>, = ls).\n\n` +
@@ -398,6 +401,12 @@ async function cmdShareOverview({ mount, reveal, show }: ShareOptions): Promise<
 }
 
 export async function cmdShare(rest: string[]): Promise<number> {
+  // Remote MCP (issue #728) is its own small CLI: it signs this machine in to
+  // agent-yes.com rather than changing the serve daemon's share args.
+  if (rest[0] === "mcp") {
+    const { cmdMcp } = await import("./mcpCli.ts");
+    return cmdMcp(rest.slice(1));
+  }
   const { sub, opts } = parseShareArgs(rest, !!process.stdout.isTTY);
   switch (sub.kind) {
     case "help":

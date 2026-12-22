@@ -169,7 +169,7 @@ fn a_lost_record_with_a_valid_root_variable_is_the_command() {
     std::fs::create_dir_all(&home).unwrap();
     let mut command = Command::new(&script);
     command
-        .arg("ls")
+        .arg("spawn")
         .env_clear()
         .env(
             "PATH",

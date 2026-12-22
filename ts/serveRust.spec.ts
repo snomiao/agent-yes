@@ -139,6 +139,17 @@ describe("planRustServe", () => {
 
   it("falls back, naming the flag, on anything ayrs cannot express", () => {
     expect(planRustServe(["--share"], env)).toMatchObject({ kind: "ts", reason: "--share" });
+    // The remote MCP relay (ts/mcpRelay.ts) lives in the TypeScript server only.
+    for (const argv of [
+      ["--mcp"],
+      ["--webrtc", "--mcp=https://agent-yes.com"],
+      ["--mcp", "--mcp-read-only"],
+    ]) {
+      expect(planRustServe(argv, env)).toMatchObject({
+        kind: "ts",
+        reason: expect.stringContaining("the MCP relay is TypeScript-only"),
+      });
+    }
     // --http without a port is the Portless console, which ayrs lacks.
     expect(planRustServe(["--webrtc", "--http"], env)).toMatchObject({
       kind: "ts",

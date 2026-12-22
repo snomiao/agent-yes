@@ -43,7 +43,7 @@ bun add -g agent-yes      # or: npm install -g agent-yes
 Then: `ay claude` (run an agent with auto-yes) · `ay serve --share` (web console + shareable link) · live console at https://agent-yes.com
 
 `ay` on its own prints the command list — `ay` is the agent-yes meta-harness and fleet manager, so
-starting an agent names a harness (`ay claude`, `ay codex`, …). Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md).
+starting an agent names a harness (`ay claude`, `ay codex`, …). Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md), [Fleet concepts, naming & shorthand](docs/fleet-concepts.md), and the agent skill in [SKILL.md](SKILL.md).
 
 For the local web console, install [Portless](https://portless.sh/) once with `npm install -g portless`, then run `ay serve`. It assigns a free internal port and serves the console at `https://agent-yes.localhost/`. `ay serve --port N` remains available for a fixed-port API listener.
 
@@ -96,6 +96,7 @@ suppress automatic approval.
 - **Idle Detection**: Optional auto-exit when the AI becomes idle
 - **Named Pipe Input (Linux)**: On Linux systems, automatically creates a FIFO (named pipe) at `/tmp/agent-yes-YYYYMMDDHHMMSSXXX.stdin` for additional input streams
 - **Isolated Processes**: Each `ay <cli>` is an independent wrapper — no central daemon owns the agents. They coordinate through files (`pids.jsonl` index, per-pid FIFO for stdin, per-cwd `.raw.log` for output), so one process crashing (even `ay serve`) never takes down the others. See [docs/architecture.md](docs/architecture.md#process-model--ipc).
+- **Workspace Usage and Logs**: `ay usage` caches Claude, Codex, and Gemini observations in `./.agent-yes`; `ay usage pace` controls new-work admission. Session logs use atomic UTC timestamp names, render on exit, and retain lossless compressed replay when needed. See [workspace usage and logs](docs/workspace-usage-and-logs.md).
 
 ## Harnesses
 
@@ -110,6 +111,9 @@ npm install -g @anthropic-ai/claude-code
 Learn more: https://www.anthropic.com/claude-code
 
 ### Codex
+
+Type `/restart` at an empty Codex prompt under `ay` to resume the same
+thread without replaying the startup task. See [restart records and recovery](docs/codex-session-restore.md#restart-the-active-thread).
 
 ```bash
 # Install Codex CLI (if available)
@@ -159,7 +163,9 @@ See [session log storage and compaction](docs/session-logs.md) for timestamped l
 ### Pipe messages from other tools
 
 `ay send <agent-id> --stdin` (or `ay send <agent-id> -`) reads stdin and sends
-one message at EOF. Add `--lines` for ongoing text or JSONL output:
+one message at EOF, so it never sends anything for a producer that does not
+exit. Add `--lines` for ongoing text or JSONL output (tails, watchers, event
+subscriptions):
 
 ```bash
 some-command-emits-streaming-jsonl | ay send agent-id --stdin --lines \
@@ -170,9 +176,21 @@ Complete lines are batched after 300 ms of quiet, with a maximum wait of two
 seconds while delivery is available. EOF flushes the final unterminated line.
 Batches respect the message size limit, including XML escaping and metadata;
 an oversized individual line is rejected rather than split. Delivery is
-sequential. Queued or failed delivery stops the stream with that exit status;
-remaining input is not sent. Exit 4 means the last batch was accepted, so do not
-resend it. Use a durable producer or save its output if you need resumable delivery.
+sequential. When the target is busy or its input box holds a draft, a batch is
+parked in its pending queue and the stream keeps going; later batches park
+behind it and are delivered in order. Identical batches are separate events and
+are never dropped as duplicate resends. A failed delivery (unreachable target,
+error) stops the stream with that exit status and the remaining input is not
+sent, so the producer sees SIGPIPE. At EOF the exit status is 0, or 4 if any
+batch was still queued (accepted; do not resend). Use a durable producer or
+save its output if you need resumable delivery.
+
+A long-running subscription, for example GitHub events for a repository:
+
+```bash
+ghwh tail --repo owner/name --text \
+  | ay send . --stdin --lines --remark 'Source: GitHub events'
+```
 
 `--remark` adds an escaped XML attribute to each message envelope, preserving
 the body. Single-line messages can appear as
@@ -266,13 +284,16 @@ ay ls                                  # list all running agents
 ay ls codex                            # filter (matches pid, cwd, cli, or prompt)
 ay ls --hosts                          # list machines instead: local, remotes, room members
 ay ls --idle-over 7d                   # only agents with no activity for 7 days (stop candidates)
-ay tail <keyword>                      # render last 96 lines via @xterm/headless
+ay ls --versions                       # add WRAP (agent-yes build each wrapper runs) and VER (the CLI's own version)
+ay tail <keyword> [--latest]           # newest live match with --latest
+ay tail --all [keyword]                # labeled snapshots of all matching live agents
+ay read --all <pid>                    # include exited agents when reading history
 ay cat <keyword>                       # full rendered log
 ay read <keyword>                      # same, with pagination (--last/--range/…)
                                        #   ay read <keyword> paginates the rendered log
 ay send <keyword> "next: run tests"    # append a prompt to that agent's stdin
 ay send <keyword> "" --code=ctrl-c     # send a Ctrl+C
-ay attach <keyword>                    # interactive attach (detach: Ctrl-\)
+ay attach <keyword...>                 # interactive attach (detach: Ctrl-\)
 ay stop <keyword>                      # graceful shutdown (claude/codex: /exit)
 ```
 
@@ -312,14 +333,18 @@ per member of a room with several hosts (`<alias>:<member>`, the address
 `ay send` takes):
 
 ```text
-HOST         KIND    STATE    AGENTS  VERSION  OS            HOSTNAME  PEER    NOTE
-local        local   online   4       1.2.3    darwin/arm64  alpha     -
-build        http    online   2       1.2.3    linux/x64     build01   -
-fleet        webrtc  online   3       -        -             -         -       3 members: 1 online, 1 offline, 1 self
-fleet:alpha  member  self     4       1.2.3    darwin/arm64  alpha     h-1111  this machine (agents under local)
-fleet:beta   member  online   3       1.2.3    linux/x64     beta      h-2222
-fleet:gamma  member  offline  -       -        -             -         h-3333  no answer (offline or asleep)
+HOST         KIND    STATE    AGENTS  VERSION        OS            HOSTNAME  PEER    NOTE
+local        local   online   4       1.2.3          darwin/arm64  alpha     -
+build        http    online   2       1.2.3          linux/x64     build01   -
+fleet        webrtc  online   3       -              -             -         -       3 members: 1 online, 1 offline, 1 self
+fleet:alpha  member  self     4       1.2.3          darwin/arm64  alpha     h-1111  this machine (agents under local)
+fleet:beta   member  online   3       1.2.3          linux/x64     beta      h-2222
+fleet:gamma  member  offline  -       1.1.0 (older)  -             -         h-3333  no answer (offline or asleep)
 ```
+
+VERSION is the agent-yes a machine runs: what it answers itself, or for a room
+member that does not answer, the version it gave when it joined the room. One
+older than this machine's is marked `(older)` (`"older": true` in `--json`).
 
 It probes live, so every remote gets a deadline: `--timeout` (seconds, default 30) bounds the wait for a remote's first answer. Http remotes are capped at 8s
 and room members at the 25s WebRTC connect timeout, as in plain `ay ls`. Once
@@ -429,6 +454,37 @@ ay share rotate --join    # a new join secret, so a new room too: every viewer l
 Only a room's owner can rotate its room; a member host can still rotate its own
 serve token.
 
+### Remote MCP for cloud agents (`ay share mcp`, `ay serve --mcp`)
+
+Cloud agents (ChatGPT, Claude, hosted assistants) can't join a WebRTC room, but
+they speak remote MCP over HTTPS. `https://agent-yes.com/mcp` is a remote MCP
+server (Streamable HTTP + OAuth 2.1) that relays tool calls to your own
+machines. Each machine dials **out** to agent-yes.com over one WebSocket, so it
+works behind NAT with no public IP, port forwarding, or VPN.
+
+```bash
+ay share mcp login          # once per machine: approve it in the browser with your Google account
+ay serve --mcp        # keep the relay running (or: ay serve install --mcp)
+```
+
+Then add `https://agent-yes.com/mcp` as a remote MCP server (a "connector") in
+your MCP client and sign in with the same Google account. The client gets
+`ay_ls`, `ay_status`, `ay_tail`, `ay_send` and `ay_spawn` across your connected
+machines.
+
+- Only Google-signed-in accounts can relay: the machine needs a device token
+  that the signed-in owner approved, and every MCP client needs an OAuth token
+  the owner granted on a consent page. Each account only ever reaches its own
+  machines.
+- At the consent page you can grant read-only access (`ay:read`: list and read
+  agents) or also `ay:write` (send messages, start agents).
+  `ay serve --mcp --mcp-read-only` makes one machine refuse writes regardless.
+- `ay share mcp status` shows the account and device; `ay share mcp logout` revokes this
+  machine's token at once. `https://agent-yes.com/auth/mcp` lists your machines
+  and connected MCP clients and disconnects any of them.
+
+See [docs/remote-mcp.md](docs/remote-mcp.md) for the protocol and security model.
+
 ### Recurring reminders (`ay cron`)
 
 Send a message to an agent on a 5-field cron (timezone `$AY_CRON_TZ`, default Asia/Tokyo):
@@ -529,6 +585,36 @@ its own question answered. Targets are agents on this machine (same registry
 `ay ls` reads). `ay ask` respects `ay send`'s recency guard — pass `--force` to
 skip it; `ay answer` replies without it, since its recipient comes off the task
 record rather than from a typed keyword.
+
+### Run an agent in an isolated box (`ay box`)
+
+`ay box <cli>` runs claude or codex with its full-permission flag inside a
+container that can reach the internet but not your host, LAN, tailnet, other
+containers or link-local addresses, gets its own Docker network per run, and
+gets a read-only copy of your host login with the refresh token removed.
+Boxed agents are tracked like any other: `ay ls`, `ay tail`, `ay send`,
+`ay status` all work.
+
+By default the box **never writes your working copy**: it works in a private
+clone of the repo at HEAD (its own `.git`, the host's objects borrowed
+read-only) and, when it exits, its work is fetched into your repo as branch
+`ay/box/<id>`. Uncommitted changes are left out with a loud warning
+(`--include-dirty` carries them in). `--rw` edits the real folder, `--ro`
+mounts it read-only.
+
+```bash
+ay box setup                      # once: engine, image, CLIs, mode, exceptions, limits
+ay box doctor                     # verify image, credentials, the mode and isolation (with a control)
+ay box claude -- "fix the failing test"   # result: branch ay/box/<id>, merge or apply it
+ay box --branch feat/parser codex # work on (or continue) a named branch
+ay box --timeout 5m codex         # ay flags go before the CLI name
+ay box ls                         # runs; then: ay box apply <id> / ay box drop <id>
+ay box claude --resume <session>  # resume a boxed session in the same clone
+```
+
+It uses the `docker` CLI you already have, in its current context (OrbStack,
+Docker Desktop, colima, …). Details, the security model and limits:
+[docs/box.md](docs/box.md).
 
 ### Docker Usage
 
@@ -875,6 +961,21 @@ descendants that inherited the output pipes.
 `ay status` uses the same normalized stream state and pending question as `ay ls`,
 including permission requests. Output-only native stream invocations forward piped
 stdin unchanged and preserve EOF; they do not convert text input into JSON messages.
+
+### Universal NDJSON auto-detect & precompiled Wasm adapters (`wasmi`)
+
+The Rust runtime handles `--stream` and native NDJSON invocations (`claude`, `codex`,
+`opencode`, `pi`, `cursor`, `amp`, `qwen`, `gemini`) directly, and also auto-detects
+NDJSON on line 1 for any PTY-launched agent — promoting the session to `mode: "stream"`
+and rendering an inline interactive TUI (preserving native scrollback) plus a structured
+chat/tool/permission view in the WebUI (`GET /api/events/:kw`).
+
+To add or override NDJSON parsing and interactive stdin encoding for any custom agent
+without recompiling `ay` or bundling a JS engine, drop a precompiled `.wasm` adapter
+(ABI v1, executed in a fuel-metered `wasmi` sandbox) into `~/.agent-yes/adapters/` or
+`<repo>/.agent-yes/adapters/` (or set `AGENT_YES_ADAPTERS_DIR`). See
+[docs/wasm-adapters.md](docs/wasm-adapters.md) and
+[examples/wasm-adapter/](examples/wasm-adapter/).
 
 ### Run in a separate Git worktree
 
