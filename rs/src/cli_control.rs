@@ -2299,7 +2299,9 @@ pub fn launch_flags_from_argv_opts(
                     k += 1;
                     continue;
                 }
-                if name == "-r" || name == "--robust" {
+                // Past the first native flag after `--cli=<cli>`, `-r` is the wrapped CLI's
+                // own (Claude's resume shorthand), not the wrapper's `--robust`.
+                if (name == "-r" && !native_started) || name == "--robust" {
                     wrapper.push(a.clone());
                     if !has_eq
                         && rest
@@ -2419,6 +2421,28 @@ pub fn without_claude_short_resume(flags: &[String]) -> Vec<String> {
         i += 1;
     }
     out
+}
+
+/// Split resume args into wrapper flags (`--continue`, ...) and the wrapped CLI's own
+/// (`--resume <id>` / `--resume=<id>`). Mirrors `splitResumeArgs` in `ts/subcommands.ts`.
+pub fn split_resume_args(resume_args: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut wrapper = Vec::new();
+    let mut native = Vec::new();
+    let mut i = 0;
+    while i < resume_args.len() {
+        let a = &resume_args[i];
+        if a == "--resume" || a.starts_with("--resume=") {
+            native.push(a.clone());
+            if a == "--resume" && resume_args.get(i + 1).is_some_and(|n| !n.starts_with('-')) {
+                i += 1;
+                native.push(resume_args[i].clone());
+            }
+        } else {
+            wrapper.push(a.clone());
+        }
+        i += 1;
+    }
+    (wrapper, native)
 }
 
 /// Drop session-resume flags from carried launch flags (mirrors
@@ -2600,9 +2624,13 @@ pub fn build_restart_argv_opts(
         return out;
     }
     if !native.is_empty() {
+        // Wrapper resume flags (`--continue`) lead; the CLI's own (`--resume <id>`) must
+        // follow the positional selector, or the launch parser reads the CLI as prompt text.
+        let (wrapper_resume, native_resume) = split_resume_args(&resume_args);
         let mut out = wrapper;
-        out.extend(resume_args.iter().cloned());
+        out.extend(wrapper_resume);
         out.push(cli.to_string());
+        out.extend(native_resume);
         out.extend(native);
         out.extend(tail);
         return out;
@@ -4474,5 +4502,48 @@ mod tests {
             Some("id-1")
         );
         assert!(!out.contains_key("CALLER_SESSION_ID"));
+    }
+
+    #[test]
+    fn native_resume_follows_the_positional_cli_selector() {
+        // Wrapper flag first, then the selector, then the CLI's own resume + flags.
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/ay", "claude", "--model", "m"])),
+                None,
+                &sv(&["--continue", "--resume", "abc"]),
+                &[],
+                false,
+            ),
+            sv(&["--continue", "claude", "--resume", "abc", "--model", "m"])
+        );
+        let (wrapper, native) = split_resume_args(&sv(&["--continue", "--resume=abc"]));
+        assert_eq!(
+            (wrapper, native),
+            (sv(&["--continue"]), sv(&["--resume=abc"]))
+        );
+    }
+
+    #[test]
+    fn short_r_after_the_first_native_flag_is_claudes_resume_not_robust() {
+        let live = sv(&["/x/ay", "--cli=claude", "--model", "m", "-r", "session-id"]);
+        let flags = launch_flags_from_argv(&live, "claude", None);
+        assert!(flags.wrapper.is_empty(), "{:?}", flags.wrapper);
+        assert_eq!(flags.native, sv(&["--model", "m", "-r", "session-id"]));
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&live),
+                None,
+                &sv(&["--continue"]),
+                &[],
+                false
+            ),
+            sv(&["--continue", "claude", "--model", "m"])
+        );
+        // Before any native flag it is still the wrapper's --robust.
+        let early = launch_flags_from_argv(&sv(&["/x/ay", "--cli=claude", "-r"]), "claude", None);
+        assert_eq!(early.wrapper, sv(&["-r"]));
     }
 }

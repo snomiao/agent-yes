@@ -4583,6 +4583,43 @@ describe("subcommands.buildRestartArgv", () => {
       expect(parsed.cliArgs).toEqual([]);
     }
   });
+  it("places a native --resume after the positional CLI selector and round-trips through the parser", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const { parseCliArgs } = await import("./parseCliArgs.ts");
+    const argv = buildRestartArgv(
+      "claude",
+      ["/x/agent-yes", "claude", "--model", "m"],
+      undefined,
+      ["--continue", "--resume", "abc"],
+      [],
+    );
+    // Wrapper flag first, the CLI selector, then the CLI's own flags.
+    expect(argv).toEqual(["--continue", "claude", "--resume", "abc", "--model", "m"]);
+    const parsed = parseCliArgs(["node", "agent-yes", ...argv]);
+    expect(parsed.cli).toBe("claude");
+    expect(parsed.cliArgs).toEqual(["--resume", "abc", "--model", "m"]);
+    expect(parsed.prompt).toBeUndefined();
+  });
+
+  it("treats -r after the first native flag as Claude's resume, not --robust", async () => {
+    const { buildRestartArgv, launchFlagsFromArgv } = await loadModule();
+    const live = ["/x/agent-yes", "--cli=claude", "--model", "m", "-r", "session-id"];
+    const flags = launchFlagsFromArgv(live, "claude", undefined);
+    expect(flags.wrapper).toEqual([]);
+    expect(flags.native).toEqual(["--model", "m", "-r", "session-id"]);
+    // The restart strips the native resume flag and its value, and never emits --robust.
+    expect(buildRestartArgv("claude", live, undefined, ["--continue"], [])).toEqual([
+      "--continue",
+      "claude",
+      "--model",
+      "m",
+    ]);
+    // Before any native flag the same `-r` is still the wrapper's --robust.
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "-r"], "claude", undefined).wrapper,
+    ).toEqual(["-r"]);
+  });
+
   it("keeps Codex exec leading when global flags precede it", async () => {
     const { buildRestartArgv } = await loadModule();
     const argv = buildRestartArgv(

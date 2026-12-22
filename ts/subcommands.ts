@@ -9265,7 +9265,9 @@ export function launchFlagsFromArgv(
           }
           continue;
         }
-        if (name === "-r" || name === "--robust") {
+        // Past the first native flag after `--cli=<cli>`, `-r` is the wrapped CLI's own
+        // (Claude's resume shorthand), not the wrapper's `--robust`.
+        if ((name === "-r" && !nativeStarted) || name === "--robust") {
           wrapper.push(a);
           if (!hasEq && (rest[k + 1] === "true" || rest[k + 1] === "false")) {
             wrapper.push(rest[++k]!);
@@ -9433,6 +9435,28 @@ export function withoutClaudeShortResume(flags: string[]): string[] {
 }
 
 /**
+ * Split resume args into wrapper flags (`--continue`, ...) and the wrapped CLI's own
+ * (`--resume <id>` / `--resume=<id>`), which the wrapper parser does not define.
+ */
+export function splitResumeArgs(resumeArgs: string[]): { wrapper: string[]; native: string[] } {
+  const wrapper: string[] = [];
+  const native: string[] = [];
+  for (let i = 0; i < resumeArgs.length; i++) {
+    const a = resumeArgs[i]!;
+    if (a === "--resume" || a.startsWith("--resume=")) {
+      native.push(a);
+      if (
+        a === "--resume" &&
+        resumeArgs[i + 1] !== undefined &&
+        !resumeArgs[i + 1]!.startsWith("-")
+      )
+        native.push(resumeArgs[++i]!);
+    } else wrapper.push(a);
+  }
+  return { wrapper, native };
+}
+
+/**
  * The argv (after the `agent-yes` launcher) that `ay restart` relaunches with:
  * the agent's own launch flags when its live argv could be read, its prompt
  * dropped (the resume replaces it), any old resume flag dropped, then the
@@ -9504,7 +9528,10 @@ export function buildRestartArgv(
     return ["--cli=" + cli, ...wrapper, ...resumeArgs, ...native, ...tail];
   }
   if (native.length > 0) {
-    return [...wrapper, ...resumeArgs, cli, ...native, ...tail];
+    // Wrapper resume flags (`--continue`) lead; the CLI's own (`--resume <id>`) must follow
+    // the positional selector, or the launch parser reads the CLI name as prompt text.
+    const split = splitResumeArgs(resumeArgs);
+    return [...wrapper, ...split.wrapper, cli, ...split.native, ...native, ...tail];
   }
   return ["--cli=" + cli, ...wrapper, ...resumeArgs, ...tail];
 }
