@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
   formatRoomLink,
   loadOrCreateShareRoom,
@@ -6,12 +6,17 @@ import {
   shareLinkFromRoomUrl,
   shareRoomFileName,
   shareRoomPath,
+  startShare,
 } from "./share.ts";
 import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 import { parseWebrtcLink, toWebrtcUrl } from "./webrtcLink.ts";
 import { MARKER } from "../lab/ui/e2e.js";
+
+vi.mock("node-datachannel/polyfill", () => ({
+  RTCPeerConnection: class {},
+}));
 
 const S = "a".repeat(64); // a valid 64-hex room secret
 const TOK = `${MARKER}${S}`; // encrypted-room token (v2)
@@ -119,5 +124,90 @@ describe("share room files per runtime", () => {
     expect(await readShareRoom("ts")).toBeNull();
     await writeFile(path.join(home, ".share-room"), `webrtc://room0:${TOK}@s.example`);
     expect(await readShareRoom("ts")).toBe(`webrtc://room0:${TOK}@s.example`);
+  });
+});
+
+describe("startShare signaling open timeout", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("times out a stalled initial handshake and still resolves startShare on retry", async () => {
+    const sockets: Array<{
+      url: string;
+      sent: string[];
+      closed: boolean;
+      onopen: (() => void) | null;
+      onmessage: ((ev: { data: string }) => void) | null;
+      onclose: ((ev: { code: number }) => void) | null;
+      onerror: (() => void) | null;
+      send: (data: string) => void;
+      close: () => void;
+    }> = [];
+
+    class FakeWebSocket {
+      url: string;
+      sent: string[] = [];
+      closed = false;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: ((ev: { code: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        this.url = url;
+        sockets.push(this);
+        // Attempt 1 stalls forever (no onopen). Attempt 2 opens on reconnect.
+        if (sockets.length === 2) {
+          setTimeout(() => {
+            if (!this.closed) this.onopen?.();
+          }, 10);
+        }
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close() {
+        if (this.closed) return;
+        this.closed = true;
+        this.onclose?.({ code: 1006 });
+      }
+    }
+
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+
+    let resolved = false;
+    const sharePromise = startShare({
+      url: `webrtc://room0:${TOK}@localhost:7778`,
+      apiBase: "http://127.0.0.1:1",
+      apiToken: "test-token",
+    }).then((handle) => {
+      resolved = true;
+      return handle;
+    });
+
+    // Wait for async setup (deriveAuthToken + importRTC) to open the first socket.
+    for (let i = 0; i < 50 && sockets.length === 0; i++) {
+      await new Promise((r) => setImmediate(r));
+    }
+    expect(sockets).toHaveLength(1);
+    expect(resolved).toBe(false);
+
+    // Advance past the 15s signaling open timeout: attempt 1 is closed and a 2s retry is scheduled.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(sockets[0]!.closed).toBe(true);
+    expect(sockets[0]!.sent).toEqual([]);
+    expect(resolved).toBe(false);
+
+    // Advance past the 2s reconnect backoff + 10ms open on attempt 2: startShare resolves.
+    await vi.advanceTimersByTimeAsync(2_020);
+    const handle = await sharePromise;
+    expect(resolved).toBe(true);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]!.sent.some((m) => JSON.parse(m).type === "hello")).toBe(true);
+    expect(handle.room).toBe("room0");
+
+    handle.close();
   });
 });

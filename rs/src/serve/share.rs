@@ -1516,17 +1516,17 @@ async fn connect_once(
         tokio::select! {
             _ = cancel.changed() => {
                 if *cancel.borrow() {
-                    let _ = sink.close().await;
+                    let _ = tokio::time::timeout(SIG_IO_TIMEOUT, sink.close()).await;
                     return Ok(SessionEnd::Cancelled);
                 }
             }
             _ = &mut refresh => {
-                let _ = sink.close().await;
+                let _ = tokio::time::timeout(SIG_IO_TIMEOUT, sink.close()).await;
                 return Ok(SessionEnd::Refresh);
             }
             _ = hb.tick() => {
                 if last_recv.elapsed() > Duration::from_millis(HOST_HEARTBEAT_MS * 2 + 5000) {
-                    let _ = sink.close().await;
+                    let _ = tokio::time::timeout(SIG_IO_TIMEOUT, sink.close()).await;
                     return Ok(SessionEnd::Dropped);
                 }
                 // A write that never drains (full send buffer, peer gone

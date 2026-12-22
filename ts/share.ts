@@ -523,6 +523,12 @@ export async function startShare(
     currentWs = ws;
     const signalStartedAt = performance.now();
     let ready = false;
+    let readyNotified = false;
+    const notifyReady = () => {
+      if (readyNotified) return;
+      readyNotified = true;
+      onReady();
+    };
     let lastRecv = Date.now();
     let hb: ReturnType<typeof setInterval> | undefined;
     let refresh: ReturnType<typeof setTimeout> | undefined;
@@ -573,7 +579,7 @@ export async function startShare(
           ws.close();
         } catch {}
       }, SIG_REFRESH_MS);
-      onReady();
+      notifyReady();
     };
     ws.onmessage = async (ev) => {
       if (closed) return;
@@ -629,6 +635,9 @@ export async function startShare(
       clearTimeout(openDeadline);
       stopHb();
       if (closed) return; // shutting down — don't resurrect the rendezvous
+      // Keep onReady alive across failed/timed-out initial handshakes so
+      // startShare() resolves once a retry opens, while still firing at most once.
+      const nextOnReady = ready ? () => {} : notifyReady;
       // The signaling server pins a room to its first host's authToken+protocol.
       // A 1008 means a different generation already owns this room, so reusing it
       // can never succeed. For a persisted/auto-minted room, rotate to a fresh one
@@ -637,7 +646,7 @@ export async function startShare(
         rotate()
           .then((rotated) => {
             if (rotated) {
-              connectSignaling(() => {});
+              connectSignaling(nextOnReady);
             } else {
               closed = true;
               process.stderr.write(
@@ -655,7 +664,7 @@ export async function startShare(
       }
       // Keep established WebRTC peers; just re-establish the rendezvous so new
       // browsers can still join. Backoff a little to avoid hot-looping.
-      setTimeout(() => connectSignaling(() => {}), ready ? 1000 : 2000);
+      setTimeout(() => connectSignaling(nextOnReady), ready ? 1000 : 2000);
     };
     ws.onerror = () => {};
     return ws;
