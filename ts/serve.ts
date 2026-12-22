@@ -483,9 +483,16 @@ async function scopedKeywordOk(keyword: string, scope: TermScope): Promise<boole
  * Confine a scoped token to its capability. Returns a 403 Response when the
  * request is outside the token's grant, or null when it's allowed to proceed.
  * Allowed: GET /api/tail|size/<kw> for the bound pid; POST /api/send for the bound
- * pid IFF the token is interactive (canSend). Everything else is denied.
+ * pid IFF the token is interactive (canSend), plus GET /api/status/<bound kw> and
+ * GET /api/version for such a token (the pre-send identity inspection). Everything
+ * else is denied.
  */
-async function scopedGate(scope: TermScope, method: string, p: string): Promise<Response | null> {
+export async function scopedGate(
+  scope: TermScope,
+  method: string,
+  p: string,
+  keywordOk: (keyword: string, scope: TermScope) => Promise<boolean> = scopedKeywordOk,
+): Promise<Response | null> {
   const forbid = (m: string) => new Response(m, { status: 403 });
   const needs = (cap: string) =>
     scope.caps.includes(cap) ? null : forbid(`scoped token lacks '${cap}'`);
@@ -493,7 +500,7 @@ async function scopedGate(scope: TermScope, method: string, p: string): Promise<
   if (method === "GET" && m) {
     return (
       needs("tail") ??
-      ((await scopedKeywordOk(decodeURIComponent(m[1]!), scope))
+      ((await keywordOk(decodeURIComponent(m[1]!), scope))
         ? null
         : forbid("scoped token: not bound to this agent"))
     );
@@ -501,13 +508,26 @@ async function scopedGate(scope: TermScope, method: string, p: string): Promise<
   if (method === "POST" && p === "/api/send") {
     return needs("send"); // pid binding enforced in the /api/send handler (it has the body)
   }
+  // An interactive (send-capable) token may inspect ONLY its own bound agent before a
+  // guarded send: its identity via /api/status/<kw>, and the daemon's capability flags
+  // via /api/version. /api/ls and every other agent stay forbidden.
+  if (method === "GET" && p === "/api/version") return needs("send");
+  const st = /^\/api\/status\/(.+)$/.exec(p);
+  if (method === "GET" && st) {
+    return (
+      needs("send") ??
+      ((await keywordOk(decodeURIComponent(st[1]!), scope))
+        ? null
+        : forbid("scoped token: not bound to this agent"))
+    );
+  }
   // Interactive viewers may renegotiate the agent's PTY size (drag-to-resize) —
   // needs the resize cap, bound pid. The keyword is in the path, so bind here.
   const rz = /^\/api\/resize\/(.+)$/.exec(p);
   if (method === "POST" && rz) {
     return (
       needs("resize") ??
-      ((await scopedKeywordOk(decodeURIComponent(rz[1]!), scope))
+      ((await keywordOk(decodeURIComponent(rz[1]!), scope))
         ? null
         : forbid("scoped token: not bound to this agent"))
     );

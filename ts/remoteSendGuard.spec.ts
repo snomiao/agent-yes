@@ -10,6 +10,7 @@ let versionCode: number;
 let versionBody: unknown;
 let rows: unknown[] | null;
 let lsUrls: string[];
+let lsCode: number;
 let posts: Record<string, unknown>[];
 let stderr: string;
 
@@ -25,6 +26,7 @@ beforeEach(async () => {
   versionCode = 200;
   versionBody = { version: "1.338.0", sendTargetGuard: true };
   rows = null;
+  lsCode = 200;
   lsUrls = [];
   posts = [];
   stderr = "";
@@ -53,6 +55,8 @@ beforeEach(async () => {
       }
       if (url.pathname === "/api/ls") {
         lsUrls.push(url.toString());
+        if (lsCode !== 200)
+          return new Response("scoped token: route not permitted", { status: lsCode });
         return Response.json(
           rows ??
             (statusCode === 200
@@ -282,6 +286,35 @@ it("an exited id-prefix match is not hidden behind a newer exited prompt mention
   // The fallback inventory asked for exited rows too, like the live-status path.
   expect(new URL(lsUrls[0]!).searchParams.get("all")).toBe("1");
   expect(stderr).toContain("target agent has exited");
+});
+
+it("an interactive scoped token sends to its bound agent when /api/ls is forbidden", async () => {
+  // A scoped token may read /api/status for its bound agent but never list the fleet.
+  lsCode = 403;
+  statusBody = {
+    pid: 1111,
+    agent_id: "bound0000001",
+    cli: "codex",
+    cwd: "/repo/target",
+    state: "idle",
+  };
+  expect(await sendTo("bound0000001")).toBe(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({ expectedPid: 1111, expectedCli: "codex" });
+  // The identity guard is still checked (the daemon must support it).
+  versionBody = { version: "1.338.0" };
+  posts.length = 0;
+  expect(await sendTo("bound0000001")).toBe(1);
+  expect(posts).toEqual([]);
+});
+
+it("a scoped token inspecting another agent (403 on /api/status) sends nothing", async () => {
+  lsCode = 403;
+  statusCode = 403;
+  statusBody = "scoped token: not bound to this agent";
+  expect(await sendTo("other0000002")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("could not inspect target (HTTP 403");
 });
 
 it("fuzzy send still rejects multiple live matches when /api/status reports ambiguity", async () => {

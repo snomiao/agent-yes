@@ -2444,6 +2444,13 @@ function sameInspectedRemoteTarget(statusTarget: any, inventoryTarget: any): boo
   return true;
 }
 
+/** `/api/ls` answered 403: the token is scoped to one agent and cannot list the fleet. */
+class ScopedInventoryDenied extends Error {
+  constructor() {
+    super("remote send: could not inspect target inventory; nothing sent");
+  }
+}
+
 async function remoteSendTargetFromInventory(
   remote: ResolvedRemote,
   keyword: string,
@@ -2471,6 +2478,7 @@ async function remoteSendTargetFromInventory(
   const params = new URLSearchParams();
   if (includeExited) params.set("all", "1");
   const inventory = await remoteGet(remote, `/api/ls?${params}`);
+  if (inventory.status === 403) throw new ScopedInventoryDenied();
   if (!inventory.ok)
     throw new Error("remote send: could not inspect target inventory; nothing sent");
   const rows = await inventory.json();
@@ -2634,12 +2642,21 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
       // A short hex selector may also name an exited agent whose id it prefixes,
       // even though the host answered 200 with a live fuzzy (prompt/cwd) match:
       // include exited rows so that case is refused instead of redirected.
-      const verified = await remoteSendTargetFromInventory(
-        remote,
-        keyword,
-        undefined,
-        isHexIdPrefixSelector(keyword),
-      );
+      let verified: any;
+      try {
+        verified = await remoteSendTargetFromInventory(
+          remote,
+          keyword,
+          undefined,
+          isHexIdPrefixSelector(keyword),
+        );
+      } catch (e) {
+        // A scoped (interactive terminal) token cannot list the fleet, but it can only
+        // ever address its one bound agent, which the status call just identified: trust
+        // that single answer (the guarded /api/send still pins pid/agent/start).
+        if (!(e instanceof ScopedInventoryDenied)) throw e;
+        verified = target;
+      }
       if (!sameInspectedRemoteTarget(target, verified))
         throw new Error("remote send: target changed between inspection requests; nothing sent");
       target = {
