@@ -42,6 +42,7 @@ describe("golden envelope fixture (shared with the Rust runtime)", () => {
     name: string;
     nonce: string;
     identity: string;
+    at: string;
     remark: string;
     body: string;
     expected: string;
@@ -69,12 +70,13 @@ describe("golden envelope fixture (shared with the Rust runtime)", () => {
           const limit = c.maxTransmitted;
           body = truncateToFit(
             body,
-            (b) => render({ body: b, nonce: "00000000", remark: c.remark }).length <= limit,
+            (b) =>
+              render({ body: b, nonce: "00000000", remark: c.remark, at: c.at }).length <= limit,
           );
         }
         expect(body).toBe(c.body);
       }
-      expect(render({ body, nonce: c.nonce, remark: c.remark })).toBe(c.expected);
+      expect(render({ body, nonce: c.nonce, remark: c.remark, at: c.at })).toBe(c.expected);
     });
   }
   it("compose cases match", async () => {
@@ -86,7 +88,7 @@ describe("golden envelope fixture (shared with the Rust runtime)", () => {
           batch: c.batch,
           complete: c.complete,
           capUnits: c.capUnits,
-          render: (o) => render({ ...o, nonce: c.nonce }),
+          render: (o) => render({ ...o, nonce: c.nonce, at: c.at }),
         }),
         c.name,
       ).toBe(c.expected);

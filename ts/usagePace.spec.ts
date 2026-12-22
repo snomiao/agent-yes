@@ -20,6 +20,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+const ADAPTIVE_PACE = { ...DEFAULT_PACE, mode: "adaptive" as const };
+
 const snapshot = (at: number, pct: number, reset: number | null): UsageSnapshot => ({
   version: 1,
   provider: "codex",
@@ -35,24 +37,24 @@ const snapshot = (at: number, pct: number, reset: number | null): UsageSnapshot 
 });
 describe("workspace admission pacing", () => {
   test("fresh near-limit usage delays new admissions", () => {
-    expect(paceDecision(DEFAULT_PACE, [snapshot(100000, 95, 200000)], 100000, 99000).waitMs).toBe(
+    expect(paceDecision(ADAPTIVE_PACE, [snapshot(100000, 95, 200000)], 100000, 99000).waitMs).toBe(
       59000,
     );
-    expect(paceDecision(DEFAULT_PACE, [snapshot(100000, 79, 200000)], 100000, 99000).waitMs).toBe(
+    expect(paceDecision(ADAPTIVE_PACE, [snapshot(100000, 79, 200000)], 100000, 99000).waitMs).toBe(
       0,
     );
   });
   test("exhaustion waits for reset, but stale/expired data cannot wedge the workspace", () => {
-    expect(paceDecision(DEFAULT_PACE, [snapshot(100000, 100, 200000)], 100000, 0).waitMs).toBe(
+    expect(paceDecision(ADAPTIVE_PACE, [snapshot(100000, 100, 200000)], 100000, 0).waitMs).toBe(
       100000,
     );
-    expect(paceDecision(DEFAULT_PACE, [snapshot(100000, 100, 200000)], 200001, 0).waitMs).toBe(0);
-    expect(paceDecision(DEFAULT_PACE, [snapshot(100000, 100, 900000)], 500001, 0).waitMs).toBe(0);
+    expect(paceDecision(ADAPTIVE_PACE, [snapshot(100000, 100, 200000)], 200001, 0).waitMs).toBe(0);
+    expect(paceDecision(ADAPTIVE_PACE, [snapshot(100000, 100, 900000)], 500001, 0).waitMs).toBe(0);
   });
   test("newest window replaces an older exhausted observation", () => {
     expect(
       paceDecision(
-        DEFAULT_PACE,
+        ADAPTIVE_PACE,
         [snapshot(100000, 100, 900000), snapshot(101000, 10, 900000)],
         102000,
         0,
@@ -153,7 +155,9 @@ describe("workspace admission pacing", () => {
       await expect(waitForUsagePace(cwd, "codex", () => false)).rejects.toThrow(
         "Target exited while waiting for usage pacing",
       );
-      await setPacePolicy(cwd, { mode: "manual", minIntervalMs: 60, staleMs: 60_000 });
+      // Wide enough that the gap between the two claims (file I/O on a loaded
+      // runner) can't outlast it; 60 ms flaked under the full suite on Windows.
+      await setPacePolicy(cwd, { mode: "manual", minIntervalMs: 1_000, staleMs: 60_000 });
       expect((await claimUsagePace(cwd, "codex")).waitMs).toBe(0);
       await waitForUsagePace(cwd, "codex", () => true);
       expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("usage pace:"));
@@ -183,6 +187,29 @@ describe("workspace admission pacing", () => {
         waitMs: 0,
         reason: "no pacing active",
       });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("defaults to off and never blocks codex startup even with a fresh 100% quota snapshot", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "ay-pace-default-off-"));
+    try {
+      expect(DEFAULT_PACE.mode).toBe("off");
+      expect(paceDecision(DEFAULT_PACE, [snapshot(100000, 100, 900000)], 100000, 0).waitMs).toBe(0);
+      await ingestUsage(cwd, "codex", {
+        type: "event_msg",
+        timestamp: new Date().toISOString(),
+        payload: {
+          type: "token_count",
+          rate_limits: {
+            primary: { used_percent: 100, resets_at: Math.floor((Date.now() + 60_000) / 1000) },
+          },
+        },
+      });
+      await publishUsagePace(cwd);
+      expect(usageRetryAllowed(cwd, "codex", 0)).toBe(true);
+      await waitForUsagePace(cwd, "codex");
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

@@ -224,6 +224,99 @@ impl PidStore {
         }
     }
 
+    /// Register a native Rust NDJSON stream session (`mode: Some("stream")`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_stream(
+        &self,
+        pid: u32,
+        cli: &str,
+        prompt: Option<&str>,
+        cwd: &str,
+        log_file: Option<&str>,
+        fifo_file: Option<&str>,
+        permissions: Option<AgentPermissions>,
+    ) {
+        let record = PidRecord {
+            mode: Some("stream".to_string()),
+            pid,
+            cli: cli.to_string(),
+            prompt: prompt.map(|s| s.to_string()),
+            cwd: cwd.to_string(),
+            log_file: log_file.map(|s| s.to_string()),
+            fifo_file: fifo_file.map(|s| s.to_string()),
+            status: "active".to_string(),
+            unresponsive: false,
+            exit_code: None,
+            exit_reason: None,
+            started_at: chrono::Utc::now().timestamp_millis(),
+            wrapper_pid: Some(std::process::id()),
+            parent_pid: std::env::var("AGENT_YES_PID")
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok()),
+            agent_id: Some(new_agent_id()),
+            title: None,
+            permissions,
+            quota_wait: None,
+        };
+        let _lock = acquire_lock(&self.path);
+        if let Err(e) = self.append(&record) {
+            warn!("PidStore: failed to register stream session: {}", e);
+        }
+    }
+
+    /// Promote an existing live session's transport mode (e.g. when runtime
+    /// first-line NDJSON auto-sniffing detects JSON lines on a PTY agent).
+    pub fn set_mode(&self, pid: u32, mode: &str) {
+        let _lock = acquire_lock(&self.path);
+        let result = (|| -> Result<()> {
+            let mut records = self.read_all()?;
+            for r in &mut records {
+                if r.pid == pid {
+                    r.mode = Some(mode.to_string());
+                }
+            }
+            self.write_all(&records)
+        })();
+        if let Err(e) = result {
+            warn!("PidStore: failed to set mode: {}", e);
+        }
+    }
+
+    /// Update status for a stream session while preserving/restoring `mode: "stream"`
+    /// even if a legacy registry writer dropped the field.
+    pub fn update_stream_status(
+        &self,
+        pid: u32,
+        status: &str,
+        exit_code: Option<i32>,
+        exit_reason: Option<&str>,
+        log_file: Option<&str>,
+    ) {
+        let _lock = acquire_lock(&self.path);
+        let result = (|| -> Result<()> {
+            let mut records = self.read_all()?;
+            for r in &mut records {
+                if r.pid == pid {
+                    r.mode = Some("stream".to_string());
+                    r.status = status.to_string();
+                    r.exit_code = exit_code;
+                    r.exit_reason = exit_reason.map(|s| s.to_string());
+                    if status == "exited" {
+                        r.unresponsive = false;
+                        r.quota_wait = None;
+                    }
+                    if let Some(lf) = log_file {
+                        r.log_file = Some(lf.to_string());
+                    }
+                }
+            }
+            self.write_all(&records)
+        })();
+        if let Err(e) = result {
+            warn!("PidStore: failed to update stream status: {}", e);
+        }
+    }
+
     /// Resolve the agent record for `pid`, preferring a `wrapper_pid` match (the
     /// AGENT_YES_PID a child inherits IS the parent's `wrapper_pid`) and falling
     /// back to the raw pid. Mirrors `resolveSender` in ts/subcommands.ts.
@@ -272,6 +365,83 @@ impl PidStore {
         })();
         if let Err(e) = result {
             warn!("PidStore: failed to update status: {}", e);
+        }
+    }
+
+    /// Update an adopted agent's record in place after a hot-upgrade `execve()`,
+    /// preserving `agent_id`, `started_at`, `wrapper_pid`, and `parent_pid`
+    /// without ever transitioning the row to `exited`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_adopted(
+        &self,
+        pid: u32,
+        cli: &str,
+        prompt: Option<&str>,
+        cwd: &str,
+        log_file: Option<&str>,
+        fifo_file: Option<&str>,
+        agent_id: Option<String>,
+        started_at: i64,
+        parent_pid: Option<u32>,
+    ) {
+        let _lock = acquire_lock(&self.path);
+        let result = (|| -> Result<()> {
+            let mut records = self.read_all()?;
+            if let Some(existing) = records
+                .iter_mut()
+                .rev()
+                .find(|r| r.status != "exited" && (r.wrapper_pid == Some(pid) || r.pid == pid))
+            {
+                existing.pid = pid;
+                existing.wrapper_pid = Some(pid);
+                existing.cli = cli.to_string();
+                existing.cwd = cwd.to_string();
+                if let Some(p) = prompt {
+                    existing.prompt = Some(p.to_string());
+                }
+                if let Some(lf) = log_file {
+                    existing.log_file = Some(lf.to_string());
+                }
+                if let Some(ff) = fifo_file {
+                    existing.fifo_file = Some(ff.to_string());
+                }
+                if existing.agent_id.is_none() {
+                    existing.agent_id = agent_id;
+                }
+                if existing.parent_pid.is_none() {
+                    existing.parent_pid = parent_pid;
+                }
+                existing.started_at = started_at;
+                existing.status = "active".to_string();
+                existing.exit_code = None;
+                existing.exit_reason = None;
+                self.write_all(&records)
+            } else {
+                let record = PidRecord {
+                    mode: None,
+                    pid,
+                    cli: cli.to_string(),
+                    prompt: prompt.map(|s| s.to_string()),
+                    cwd: cwd.to_string(),
+                    log_file: log_file.map(|s| s.to_string()),
+                    fifo_file: fifo_file.map(|s| s.to_string()),
+                    status: "active".to_string(),
+                    unresponsive: false,
+                    exit_code: None,
+                    exit_reason: None,
+                    started_at,
+                    wrapper_pid: Some(pid),
+                    parent_pid,
+                    agent_id: Some(agent_id.unwrap_or_else(new_agent_id)),
+                    title: None,
+                    permissions: None,
+                    quota_wait: None,
+                };
+                self.append(&record)
+            }
+        })();
+        if let Err(e) = result {
+            warn!("PidStore: failed to update adopted record: {}", e);
         }
     }
 
@@ -557,7 +727,7 @@ impl PidStore {
 
     /// Every known record, last-line-per-pid merged. `pub(crate)` so the
     /// init-msg wrapper can resolve "who spawned me" without a second reader.
-    pub(crate) fn read_all(&self) -> Result<Vec<PidRecord>> {
+    pub fn read_all(&self) -> Result<Vec<PidRecord>> {
         if !self.path.exists() {
             return Ok(vec![]);
         }
@@ -602,7 +772,7 @@ impl PidStore {
 
 /// RAII guard for the registry lock. Releases (`rmdir`) on drop so every exit
 /// path — including `?` early returns and panics — frees the lock.
-pub(crate) struct RegistryLock {
+pub struct RegistryLock {
     dir: PathBuf,
 }
 
@@ -636,7 +806,7 @@ fn lock_is_stale(dir: &Path) -> bool {
 /// takes over a lock dir older than `LOCK_STALE_MS` (a crashed holder). Returns
 /// `None` if it can't be acquired in time; callers then proceed best-effort
 /// (matching the pre-lock behavior) rather than dropping the write entirely.
-pub(crate) fn acquire_lock(path: &Path) -> Option<RegistryLock> {
+pub fn acquire_lock(path: &Path) -> Option<RegistryLock> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -674,7 +844,7 @@ fn is_slash_command(body: &str) -> bool {
 }
 
 /// Render the `<ay-msg …>` envelope around `body` for a parent identified by
-/// (`cli`, `identity`, `reply_target`). Byte-for-byte the shape `buildEnvelope`
+/// (`cli`, `identity`, `reply_target`, `at`). Byte-for-byte the shape `buildEnvelope`
 /// in ts/subcommands.ts produces for a plain local send (no attribution
 /// suffix, no `via remote`), so a receiver sees ONE envelope grammar whichever
 /// runtime spawned it or sent to it. Pure, so the layout is unit-testable.
@@ -683,16 +853,20 @@ pub fn render_spawn_envelope(
     cli: &str,
     identity: &str,
     reply_target: &str,
+    at: &str,
     body: &str,
 ) -> String {
     let from = xml_attribute(&format!("{cli} {identity}"));
+    let at = xml_attribute(at);
     let reply = xml_attribute(&format!("ay send {reply_target} \"...\"")).replace("&quot;", "\"");
     let body = xml_text(body);
     assert!(
         nonce.len() == 8 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid envelope id"
     );
-    format!("<ay-msg-{nonce} from=\"{from}\" reply='{reply}'>\n{body}\n</ay-msg-{nonce}>")
+    format!(
+        "<ay-msg-{nonce} from=\"{from}\" t=\"{at}\" reply='{reply}'>\n{body}\n</ay-msg-{nonce}>"
+    )
 }
 
 /// An attribute value for the given quote character, the way TS `xmlAttribute`
@@ -707,18 +881,25 @@ fn xml_attribute_quoted(value: &str, quote: char) -> String {
 }
 
 /// The `<ay-msg …>` envelope around text that was piped into `ay`: sender
-/// `shell <identity>`, no reply route (`reply=''`: there is nobody to answer),
-/// and a `remark` saying where the text came from. Byte-identical to what TS
-/// `buildEnvelope` produces for that sender (golden cases in
-/// tests/fixtures/pipe-input/envelope.json): a body without a line break is
-/// written inline, any other body sits on its own lines. The nonce is the
-/// caller's, minted after the body is final so the body cannot contain it.
-pub fn render_stdin_envelope(nonce: &str, identity: &str, remark: &str, body: &str) -> String {
+/// `shell <identity>`, UTC timestamp `t`, no reply route (`reply=''`: there is
+/// nobody to answer), and a `remark` saying where the text came from.
+/// Byte-identical to what TS `buildEnvelope` produces for that sender (golden
+/// cases in tests/fixtures/pipe-input/envelope.json): a body without a line
+/// break is written inline, any other body sits on its own lines. The nonce is
+/// the caller's, minted after the body is final so the body cannot contain it.
+pub fn render_stdin_envelope(
+    nonce: &str,
+    identity: &str,
+    at: &str,
+    remark: &str,
+    body: &str,
+) -> String {
     assert!(
         nonce.len() == 8 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid envelope id"
     );
     let from = xml_attribute_quoted(&format!("shell {identity}"), '"');
+    let at = xml_attribute_quoted(at, '"');
     let remark = xml_attribute_quoted(remark, '\'');
     let nl = if body.contains(['\r', '\n']) {
         "\n"
@@ -727,11 +908,11 @@ pub fn render_stdin_envelope(nonce: &str, identity: &str, remark: &str, body: &s
     };
     let body = xml_text(body);
     format!(
-        "<ay-msg-{nonce} from=\"{from}\" reply='' remark='{remark}'>{nl}{body}{nl}</ay-msg-{nonce}>"
+        "<ay-msg-{nonce} from=\"{from}\" t=\"{at}\" reply='' remark='{remark}'>{nl}{body}{nl}</ay-msg-{nonce}>"
     )
 }
 
-pub(crate) fn xml_text(value: &str) -> String {
+pub fn xml_text(value: &str) -> String {
     value
         .chars()
         .map(|c| {
@@ -749,7 +930,7 @@ pub(crate) fn xml_text(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-pub(crate) fn xml_attribute(value: &str) -> String {
+pub fn xml_attribute(value: &str) -> String {
     xml_text(value)
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
@@ -805,7 +986,8 @@ pub fn wrap_spawn_prompt(body: &str) -> String {
         .agent_id
         .clone()
         .unwrap_or_else(|| parent.pid.to_string());
-    render_spawn_envelope(&nonce, &parent.cli, &identity, &reply_target, body)
+    let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    render_spawn_envelope(&nonce, &parent.cli, &identity, &reply_target, &at, body)
 }
 
 fn log_retention_ms() -> i64 {
@@ -890,12 +1072,20 @@ fn keep_record(r: &PidRecord) -> bool {
 }
 
 pub fn is_process_alive(pid: u32) -> bool {
+    // pid 0 is no single process (on Unix `kill(0, 0)` asks about our own
+    // group, which always "exists"); a u32 above i32::MAX would wrap negative.
     #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as libc::pid_t, 0) == 0
+    {
+        let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0) else {
+            return false;
+        };
+        unsafe { libc::kill(pid, 0) == 0 }
     }
     #[cfg(windows)]
     unsafe {
+        if pid == 0 {
+            return false;
+        }
         use windows_sys::Win32::Foundation::{CloseHandle, FALSE, STILL_ACTIVE};
         use windows_sys::Win32::System::Threading::{
             GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -927,6 +1117,15 @@ pub fn is_process_alive(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pid_that_names_no_single_process_is_not_alive() {
+        assert!(!is_process_alive(0));
+        assert!(!is_process_alive(u32::MAX));
+        #[cfg(unix)]
+        assert!(!is_process_alive(1 << 31));
+        assert!(is_process_alive(std::process::id()));
+    }
 
     #[test]
     fn test_new_agent_id_adopts_injected_env() {
@@ -1384,6 +1583,7 @@ mod tests {
         };
         let times = [tv, tv];
         let c = CString::new(lock_dir.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` is NUL-terminated and `times` holds 2 initialized timevals.
         unsafe {
             libc::utimes(c.as_ptr(), times.as_ptr());
         }
@@ -1413,14 +1613,28 @@ mod tests {
             "claude",
             "alice@box:~/repo/alpha:main#1111",
             "ab12cd34ef56",
+            "2026-01-02T03:04:05Z",
             "build the thing",
         );
         assert_eq!(
             out,
-            "<ay-msg-0a1b2c3d from=\"claude alice@box:~/repo/alpha:main#1111\" reply='ay send ab12cd34ef56 \"...\"'>\n\
+            "<ay-msg-0a1b2c3d from=\"claude alice@box:~/repo/alpha:main#1111\" t=\"2026-01-02T03:04:05Z\" reply='ay send ab12cd34ef56 \"...\"'>\n\
              build the thing\n\
              </ay-msg-0a1b2c3d>"
         );
+    }
+
+    #[test]
+    fn spawn_envelope_escapes_timestamp_attribute() {
+        let out = render_spawn_envelope(
+            "0a1b2c3d",
+            "claude",
+            "alice@box:~/repo/alpha:main#1111",
+            "ab12cd34ef56",
+            "a&\"b",
+            "hi",
+        );
+        assert!(out.contains(" t=\"a&amp;&quot;b\" "));
     }
 
     #[test]

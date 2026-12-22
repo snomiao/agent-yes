@@ -176,7 +176,7 @@ fn is_native_windows_exe(program: &str) -> bool {
 /// callers can choose to skip the assignment rather than emit a blank value.
 /// `${VAR:-default}` falls back to `default` when VAR is unset/empty (and never
 /// marks the entry unresolved) — used for overridable defaults like the model.
-fn expand_env_vars(raw: &str, unresolved: &mut bool) -> String {
+pub(crate) fn expand_env_vars(raw: &str, unresolved: &mut bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(start) = rest.find("${") {
@@ -210,7 +210,13 @@ fn expand_env_vars(raw: &str, unresolved: &mut bool) -> String {
 #[cfg(unix)]
 fn ioctl_terminal_size() -> Option<(u16, u16)> {
     use std::os::unix::io::AsRawFd;
-    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: stdout fd is passed with a properly initialized winsize out-pointer.
     if unsafe { libc::ioctl(std::io::stdout().as_raw_fd(), libc::TIOCGWINSZ, &mut size) } == 0
         && size.ws_col > 0
         && size.ws_row > 0
@@ -265,6 +271,7 @@ pub fn enable_vt_input() -> Option<u32> {
         GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_INPUT,
         STD_INPUT_HANDLE,
     };
+    // SAFETY: Win32 console queries on STD_INPUT_HANDLE with a local u32 out-param.
     unsafe {
         let h = GetStdHandle(STD_INPUT_HANDLE);
         if h == INVALID_HANDLE_VALUE || h.is_null() {
@@ -288,6 +295,7 @@ pub fn enable_vt_input() -> Option<u32> {
 pub fn restore_console_input_mode(mode: u32) {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Console::{GetStdHandle, SetConsoleMode, STD_INPUT_HANDLE};
+    // SAFETY: Win32 console restore on STD_INPUT_HANDLE using previously saved flags.
     unsafe {
         let h = GetStdHandle(STD_INPUT_HANDLE);
         if h != INVALID_HANDLE_VALUE && !h.is_null() {
@@ -415,11 +423,13 @@ const NICE_PROGRAMS: [&str; 2] = ["/usr/bin/nice", "/bin/nice"];
 fn own_nice() -> Option<i32> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     unsafe fn errno_ptr() -> *mut libc::c_int {
-        libc::__error()
+        // SAFETY: __error returns this thread's errno pointer on Darwin.
+        unsafe { libc::__error() }
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     unsafe fn errno_ptr() -> *mut libc::c_int {
-        libc::__errno_location()
+        // SAFETY: __errno_location returns this thread's errno pointer on Linux/Android.
+        unsafe { libc::__errno_location() }
     }
     #[cfg(not(any(
         target_os = "macos",
@@ -430,6 +440,7 @@ fn own_nice() -> Option<i32> {
     unsafe fn errno_ptr() -> *mut libc::c_int {
         std::ptr::null_mut()
     }
+    // SAFETY: errno_ptr() is non-null checked before dereferencing; getpriority is plain libc.
     unsafe {
         let errno = errno_ptr();
         if errno.is_null() {
@@ -490,10 +501,12 @@ fn deprioritize_pid(pid: u32, nice: i32) {
         return;
     }
     #[cfg(unix)]
+    // SAFETY: best-effort scheduling hint on a spawned child pid.
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, pid, nice);
     }
     #[cfg(windows)]
+    // SAFETY: opens the process with PROCESS_SET_INFORMATION, updates priority, and closes the handle.
     unsafe {
         use windows_sys::Win32::Foundation::{CloseHandle, FALSE};
         use windows_sys::Win32::System::Threading::{
@@ -584,8 +597,8 @@ impl PtyContext {
     /// Ask the child to stop (SIGTERM, to its own pid); false when there is none.
     pub fn terminate(&self) -> bool {
         #[cfg(unix)]
-        if let Some(pid) = self.child.process_id() {
-            return unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0;
+        if let Some(pid) = self.child.process_id().and_then(signalable_pid) {
+            return unsafe { libc::kill(pid, libc::SIGTERM) } == 0;
         }
         false
     }
@@ -606,15 +619,18 @@ impl PtyContext {
     /// processes outside this agent's session.
     pub fn reap_group(&self) {
         #[cfg(unix)]
-        if let Some(pid) = self.child.process_id() {
-            let pid = pid as i32;
+        if let Some(pid) = self.child.process_id().and_then(signalable_pid) {
             // Resolve the child's group; fall back to its pid (== pgid for a
             // session leader) if it has already exited and getpgid fails.
             let pgid = unsafe { libc::getpgid(pid) };
             let target = if pgid > 0 { pgid } else { pid };
-            // Negative target == "every process in group `target`".
-            unsafe {
-                libc::kill(-target, libc::SIGKILL);
+            // Negative target == "every process in group `target`", and
+            // `kill(-1, ..)` would hit every process this user owns, so a
+            // group of 0 or 1 is never signalled.
+            if target > 1 {
+                unsafe {
+                    libc::kill(-target, libc::SIGKILL);
+                }
             }
         }
     }
@@ -632,6 +648,252 @@ impl PtyContext {
         })?;
         Ok(())
     }
+
+    /// Raw file descriptor of the PTY master (Unix only), used for hot-upgrade
+    /// `execve()` handoff.
+    pub fn master_raw_fd(&self) -> Option<i32> {
+        #[cfg(unix)]
+        {
+            self.master.as_raw_fd()
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+}
+
+#[cfg(unix)]
+struct AdoptedMasterPty {
+    file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl MasterPty for AdoptedMasterPty {
+    fn resize(&self, size: PtySize) -> Result<()> {
+        use std::os::unix::io::AsRawFd;
+        let ws = libc::winsize {
+            ws_row: size.rows,
+            ws_col: size.cols,
+            ws_xpixel: size.pixel_width,
+            ws_ypixel: size.pixel_height,
+        };
+        // SAFETY: valid winsize pointer passed to TIOCSWINSZ on the PTY master fd.
+        if unsafe { libc::ioctl(self.file.as_raw_fd(), libc::TIOCSWINSZ, &ws) } != 0 {
+            return Err(anyhow!(
+                "TIOCSWINSZ failed on adopted PTY: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
+    fn get_size(&self) -> Result<PtySize> {
+        use std::os::unix::io::AsRawFd;
+        let mut ws = libc::winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: valid winsize out-pointer passed to TIOCGWINSZ on the PTY master fd.
+        if unsafe { libc::ioctl(self.file.as_raw_fd(), libc::TIOCGWINSZ, &mut ws) } != 0 {
+            return Err(anyhow!(
+                "TIOCGWINSZ failed on adopted PTY: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(PtySize {
+            rows: ws.ws_row,
+            cols: ws.ws_col,
+            pixel_width: ws.ws_xpixel,
+            pixel_height: ws.ws_ypixel,
+        })
+    }
+
+    fn try_clone_reader(&self) -> Result<Box<dyn Read + Send>> {
+        Ok(Box::new(self.file.try_clone()?))
+    }
+
+    fn take_writer(&self) -> Result<Box<dyn Write + Send>> {
+        Ok(Box::new(self.file.try_clone()?))
+    }
+
+    fn process_group_leader(&self) -> Option<libc::pid_t> {
+        use std::os::unix::io::AsRawFd;
+        let pgrp = unsafe { libc::tcgetpgrp(self.file.as_raw_fd()) };
+        if pgrp > 0 {
+            Some(pgrp)
+        } else {
+            None
+        }
+    }
+
+    fn as_raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
+        use std::os::unix::io::AsRawFd;
+        Some(self.file.as_raw_fd())
+    }
+}
+
+#[cfg(unix)]
+#[derive(Debug)]
+struct AdoptedChild {
+    pid: u32,
+    exited: Option<portable_pty::ExitStatus>,
+}
+
+#[cfg(unix)]
+impl AdoptedChild {
+    fn decode_wait_status(status: libc::c_int) -> portable_pty::ExitStatus {
+        if libc::WIFEXITED(status) {
+            portable_pty::ExitStatus::with_exit_code(libc::WEXITSTATUS(status) as u32)
+        } else if libc::WIFSIGNALED(status) {
+            portable_pty::ExitStatus::with_signal(&format!("signal {}", libc::WTERMSIG(status)))
+        } else {
+            portable_pty::ExitStatus::with_exit_code(1)
+        }
+    }
+}
+
+#[cfg(unix)]
+impl portable_pty::ChildKiller for AdoptedChild {
+    fn kill(&mut self) -> std::io::Result<()> {
+        if let Some(pid) = signalable_pid(self.pid) {
+            let rc = unsafe { libc::kill(pid, libc::SIGKILL) };
+            if rc != 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(err);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+        Box::new(AdoptedChild {
+            pid: self.pid,
+            exited: self.exited.clone(),
+        })
+    }
+}
+
+#[cfg(unix)]
+impl portable_pty::Child for AdoptedChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+        if let Some(ref st) = self.exited {
+            return Ok(Some(st.clone()));
+        }
+        let mut status: libc::c_int = 0;
+        let rc = unsafe { libc::waitpid(self.pid as libc::pid_t, &mut status, libc::WNOHANG) };
+        if rc == 0 {
+            Ok(None)
+        } else if rc == self.pid as libc::pid_t {
+            let st = Self::decode_wait_status(status);
+            self.exited = Some(st.clone());
+            Ok(Some(st))
+        } else {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ECHILD) {
+                let st = portable_pty::ExitStatus::with_exit_code(0);
+                self.exited = Some(st.clone());
+                Ok(Some(st))
+            } else {
+                Err(err)
+            }
+        }
+    }
+
+    fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+        if let Some(ref st) = self.exited {
+            return Ok(st.clone());
+        }
+        let mut status: libc::c_int = 0;
+        let rc = unsafe { libc::waitpid(self.pid as libc::pid_t, &mut status, 0) };
+        if rc == self.pid as libc::pid_t {
+            let st = Self::decode_wait_status(status);
+            self.exited = Some(st.clone());
+            Ok(st)
+        } else {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ECHILD) {
+                let st = portable_pty::ExitStatus::with_exit_code(0);
+                self.exited = Some(st.clone());
+                Ok(st)
+            } else {
+                Err(err)
+            }
+        }
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        Some(self.pid)
+    }
+}
+
+/// Adopt an inherited PTY master fd and live child PID after an in-place
+/// `execve()` hot-upgrade (Unix only).
+#[cfg(unix)]
+pub fn adopt_pty(master_fd: i32, child_pid: u32) -> Result<PtyContext> {
+    use std::os::unix::io::FromRawFd;
+
+    agent_yes::hot_upgrade::set_cloexec(master_fd)
+        .map_err(|e| anyhow!("Failed to re-set FD_CLOEXEC on adopted PTY fd {master_fd}: {e}"))?;
+
+    // SAFETY: `master_fd` was inherited from the pre-execve wrapper and is now
+    // exclusively owned by this AdoptedMasterPty.
+    let file = unsafe { std::fs::File::from_raw_fd(master_fd) };
+    let master: Box<dyn MasterPty + Send> = Box::new(AdoptedMasterPty { file });
+    let mut reader = master.try_clone_reader()?;
+    let writer = master.take_writer()?;
+    let child: Box<dyn portable_pty::Child + Send + Sync> = Box::new(AdoptedChild {
+        pid: child_pid,
+        exited: None,
+    });
+
+    let (output_tx, output_rx) = mpsc::unbounded_channel::<String>();
+    thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        let mut partial = Vec::new();
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let combined;
+                    let bytes: &[u8] = if partial.is_empty() {
+                        &buf[..n]
+                    } else {
+                        partial.extend_from_slice(&buf[..n]);
+                        combined = std::mem::take(&mut partial);
+                        &combined
+                    };
+                    let (valid, leftover) = extract_valid_utf8(bytes);
+                    if !valid.is_empty() && output_tx.send(valid.to_string()).is_err() {
+                        break;
+                    }
+                    partial = leftover.to_vec();
+                }
+                Err(e) => {
+                    debug!("Adopted PTY read error: {}", e);
+                    break;
+                }
+            }
+        }
+    });
+
+    Ok(PtyContext {
+        master,
+        child,
+        output_rx,
+        writer: Arc::new(Mutex::new(writer)),
+    })
+}
+
+#[cfg(not(unix))]
+pub fn adopt_pty(_master_fd: i32, _child_pid: u32) -> Result<PtyContext> {
+    Err(anyhow!(
+        "PTY hot-upgrade adopt mode is only supported on Unix"
+    ))
 }
 
 /// Spawn an agent process in a PTY
@@ -641,6 +903,7 @@ pub async fn spawn_agent(
     config: &CliConfig,
     cwd: &str,
     verbose: bool,
+    resume_scope: Option<&(std::path::PathBuf, std::path::PathBuf)>,
 ) -> Result<PtyContext> {
     let pty_system = native_pty_system();
 
@@ -771,14 +1034,17 @@ pub async fn spawn_agent(
     }
 
     if verbose {
-        debug!(
-            "Spawning {} with args: {:?} in directory: {}",
-            binary, args, cwd
-        );
+        debug!("Spawning {} ({} arguments)", cli, args.len());
     }
 
     info!("Starting {} agent in {}...", cli, cwd);
 
+    // Check again at spawn. Passing the resolved path keeps a later change
+    // to the original symlink from redirecting the resumed child.
+    if let Some((home, original)) = resume_scope {
+        anyhow::ensure!(home.canonicalize()? == *original, "Codex home changed");
+        cmd.env("CODEX_HOME", original);
+    }
     // Spawn the child
     let child = slave.spawn_command(cmd)?;
 
@@ -900,7 +1166,8 @@ pub fn extract_valid_utf8(bytes: &[u8]) -> (&str, &[u8]) {
         Ok(s) => (s, &[]),
         Err(e) => {
             let valid_up_to = e.valid_up_to();
-            let valid_str = unsafe { std::str::from_utf8_unchecked(&bytes[..valid_up_to]) };
+            let valid_str = std::str::from_utf8(&bytes[..valid_up_to])
+                .expect("valid_up_to guarantees valid UTF-8");
             match e.error_len() {
                 // Incomplete sequence at end — return as leftover for next read
                 None => (valid_str, &bytes[valid_up_to..]),
@@ -915,8 +1182,26 @@ pub fn extract_valid_utf8(bytes: &[u8]) -> (&str, &[u8]) {
     }
 }
 
+/// `pid` as a `pid_t` that names exactly one ordinary process: not 0 (our own
+/// group), not 1 (init), and not a `u32` that wraps negative (a group, or -1
+/// for every process we may signal).
+#[cfg(unix)]
+fn signalable_pid(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|p| *p > 1)
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn only_a_single_ordinary_pid_is_signalled() {
+        assert_eq!(super::signalable_pid(0), None);
+        assert_eq!(super::signalable_pid(1), None);
+        assert_eq!(super::signalable_pid(u32::MAX), None);
+        assert_eq!(super::signalable_pid(1 << 31), None);
+        assert_eq!(super::signalable_pid(1111), Some(1111));
+    }
+
     use super::*;
     use std::sync::Mutex;
 

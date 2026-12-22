@@ -357,7 +357,12 @@ export const STDIN_REMARK_COMPLETE = `Source: stdin (complete; ${UNTRUSTED_NOTE}
 export const STDIN_REMARK_STREAM = `Source: stdin (stream continues; ${UNTRUSTED_NOTE})`;
 export const STDIN_REMARK_PLAIN = `Source: stdin (${UNTRUSTED_NOTE})`;
 
-export type RenderEnvelope = (opts: { body: string; nonce?: string; remark: string }) => string;
+export type RenderEnvelope = (opts: {
+  body: string;
+  nonce?: string;
+  remark: string;
+  at?: Date | number | string;
+}) => string;
 
 /**
  * An envelope renderer for text piped into ay: sender `shell <identity>`, no
@@ -372,13 +377,14 @@ export async function createEnvelopeRenderer(identity?: string): Promise<RenderE
     import("./identity.ts"),
   ]);
   const who = identity ?? formatIdentity({ cwd: process.cwd(), pid: process.pid });
-  return ({ body, nonce, remark }) => {
+  return ({ body, nonce, remark, at }) => {
     const { prefix, suffix } = buildEnvelope({
       nonce: nonce ?? randomBytes(4).toString("hex"),
       cli: "shell",
       identity: who,
       replyTarget: "",
       via: "observed",
+      at,
       remark,
       inline: !/[\r\n]/.test(body),
     });

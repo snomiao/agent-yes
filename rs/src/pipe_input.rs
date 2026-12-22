@@ -580,6 +580,7 @@ pub fn compose_prompt(
     cap_units: usize,
     nonce: &str,
     identity: &str,
+    at: &str,
 ) -> String {
     let remark = if complete {
         REMARK_COMPLETE
@@ -587,7 +588,7 @@ pub fn compose_prompt(
         REMARK_STREAM
     };
     let render = |body: &str, nonce: &str| {
-        crate::pid_store::render_stdin_envelope(nonce, identity, remark, body)
+        crate::pid_store::render_stdin_envelope(nonce, identity, at, remark, body)
     };
     // The cap is measured on what is transmitted (envelope and XML escaping
     // included): `&` becomes `&amp;`, so a body under the cap as text can be 5x
@@ -1251,7 +1252,7 @@ pub fn spawn_tty_reader(
     std::thread::spawn(move || {
         let fd = tty.as_raw_fd();
         let mut buf = [0u8; 1024];
-        while !stop.load(Ordering::Relaxed) {
+        while !stop.load(Ordering::Relaxed) && !tx.is_closed() {
             // select, not poll: poll does not work on a /dev/tty descriptor on
             // macOS (it reports POLLNVAL at once and the read then blocks).
             let ready = crate::cursor_query::wait_readable(fd, POLL_MS);
@@ -1309,6 +1310,7 @@ impl PipeSession {
             pid: std::process::id(),
             ..Default::default()
         });
+        let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
         Some(compose_prompt(
             prompt.as_deref(),
             batch,
@@ -1316,6 +1318,7 @@ impl PipeSession {
             self.cap_units,
             &nonce,
             &identity,
+            &at,
         ))
     }
 
@@ -1543,8 +1546,12 @@ mod tests {
     fn envelope_matches_golden_fixture() {
         for case in fixture("envelope.json") {
             let name = s(&case, "name");
-            let (nonce, identity, remark) =
-                (s(&case, "nonce"), s(&case, "identity"), s(&case, "remark"));
+            let (nonce, identity, at, remark) = (
+                s(&case, "nonce"),
+                s(&case, "identity"),
+                s(&case, "at"),
+                s(&case, "remark"),
+            );
             let mut body = s(&case, "body");
             if let Some(chunks) = case["chunksHex"].as_array() {
                 let mut decoder = TextDecoder::new();
@@ -1563,7 +1570,7 @@ mod tests {
                         &body,
                         &|b| {
                             utf16_len(&crate::pid_store::render_stdin_envelope(
-                                "00000000", &identity, &remark, b,
+                                "00000000", &identity, &at, &remark, b,
                             )) <= limit as usize
                         },
                         0,
@@ -1572,7 +1579,7 @@ mod tests {
                 assert_eq!(body, s(&case, "body"), "{name}: sanitised/truncated body");
             }
             assert_eq!(
-                crate::pid_store::render_stdin_envelope(&nonce, &identity, &remark, &body),
+                crate::pid_store::render_stdin_envelope(&nonce, &identity, &at, &remark, &body),
                 s(&case, "expected"),
                 "{name}"
             );
@@ -1590,6 +1597,7 @@ mod tests {
                 case["capUnits"].as_u64().unwrap() as usize,
                 &s(&case, "nonce"),
                 &s(&case, "identity"),
+                &s(&case, "at"),
             );
             assert_eq!(got, s(&case, "expected"), "{}", s(&case, "name"));
         }
@@ -1941,6 +1949,7 @@ mod tests {
             INITIAL_CAP,
             "0a1b2c3d",
             "user@host:/work",
+            "2026-01-02T03:04:05Z",
         );
         let envelope = &prompt["summarize\n\n".len()..];
         assert!(
