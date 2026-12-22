@@ -1,9 +1,26 @@
+import { spawnSync } from "node:child_process";
 import { defineConfig } from "vite";
 import monkey from "vite-plugin-monkey";
 
+// The tailnet name `ay ext build` would use, so a plain `vite build` bakes the
+// same origin instead of loopback (which then opens 127.0.0.1 tabs from https pages).
+function tailnetOrigin(): string | null {
+  const r = spawnSync("tailscale", ["status", "--json"], { encoding: "utf8", timeout: 3000 });
+  if (r.status !== 0) return null;
+  try {
+    const name = (JSON.parse(r.stdout).Self?.DNSName ?? "").replace(/\.$/, "");
+    return name ? `https://${name}` : null;
+  } catch {
+    return null;
+  }
+}
+
 // The hub origin is baked in at build time (`ay ext build` passes it); the
 // console's settings can override it at runtime.
-const origin = (process.env.AY_EXT_ORIGIN || "http://127.0.0.1:5262").replace(/\/$/, "");
+const origin = (process.env.AY_EXT_ORIGIN || tailnetOrigin() || "http://127.0.0.1:5262").replace(
+  /\/$/,
+  "",
+);
 const host = new URL(origin).hostname;
 // Mount base on that origin; a branch deployment uses its own (/agent-yes-ext)
 // and installs as a separate script with separate storage.
