@@ -632,6 +632,14 @@ describe("authCli", () => {
       const result = withAuthStateLock(home, () => "acquired");
       expect(result).toBe("acquired");
 
+      // Ownership-checked release must NOT remove a lock owned by another holder
+      const foreignOwner = "99999:other-owner";
+      withAuthStateLock(home, () => {
+        writeFileSync(lockPath, `${foreignOwner}\n`, "utf8");
+      });
+      expect(readFileSync(lockPath, "utf8").trim()).toBe(foreignOwner);
+      rmSync(lockPath, { force: true });
+
       // If auth.json.lock is a directory, withAuthStateLock fails cleanly instead of spinning forever
       mkdirSync(lockPath);
       expect(() => withAuthStateLock(home, () => "unreachable")).toThrow(/directory/i);

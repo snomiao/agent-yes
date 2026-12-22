@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -164,13 +165,29 @@ function sleepSync(ms: number): void {
 export function withAuthStateLock<T>(home: string, fn: () => T): T {
   mkdirSync(home, { recursive: true });
   const lockPath = path.join(home, "auth.json.lock");
+  const ownerToken = `${process.pid}:${randomUUID()}`;
   const deadline = Date.now() + AUTH_LOCK_TIMEOUT_MS;
   let fd: number | null = null;
 
   while (fd === null) {
     try {
-      fd = openSync(lockPath, "wx", 0o600);
-      writeFileSync(fd, `${process.pid}\n`);
+      const opened = openSync(lockPath, "wx", 0o600);
+      try {
+        writeFileSync(opened, `${ownerToken}\n`);
+      } catch (writeErr) {
+        try {
+          closeSync(opened);
+        } catch {
+          // ignore close error
+        }
+        try {
+          rmSync(lockPath, { force: true });
+        } catch {
+          // ignore cleanup error
+        }
+        throw writeErr;
+      }
+      fd = opened;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       try {
@@ -179,7 +196,15 @@ export function withAuthStateLock<T>(home: string, fn: () => T): T {
           throw new Error(`Auth state lock path is a directory (${lockPath})`);
         }
         if (Date.now() - st.mtimeMs > AUTH_LOCK_STALE_MS) {
-          rmSync(lockPath, { force: true });
+          // Move the stale lock to a unique path before deleting so concurrent
+          // waiters cannot unlink a lock freshly acquired by another process.
+          const stalePath = `${lockPath}.stale.${randomUUID()}`;
+          renameSync(lockPath, stalePath);
+          try {
+            rmSync(stalePath, { force: true });
+          } catch {
+            // ignore cleanup errors on moved stale lock
+          }
         }
       } catch (cleanupErr) {
         const cleanupCode = (cleanupErr as NodeJS.ErrnoException).code;
@@ -210,9 +235,11 @@ export function withAuthStateLock<T>(home: string, fn: () => T): T {
       // ignore close errors on unlock
     }
     try {
-      rmSync(lockPath, { force: true });
+      if (readFileSync(lockPath, "utf8").trim() === ownerToken) {
+        rmSync(lockPath, { force: true });
+      }
     } catch {
-      // ignore unlink errors on unlock
+      // ignore if lock was already removed or replaced
     }
   }
 }
@@ -407,12 +434,13 @@ export async function resolveLoginTarget(
 
   const locals = await discoverLocalDeployments(DEFAULT_LOCAL_CANDIDATES, deps.probe);
   if (opts.local) {
-    if (locals.length === 0) {
+    const firstLocal = locals[0];
+    if (!firstLocal) {
       throw new Error(
         "No local agent-yes deployment detected on localhost. Pass --url <url> to specify one.",
       );
     }
-    return locals[0].url;
+    return firstLocal.url;
   }
 
   const out = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`));
@@ -450,6 +478,9 @@ export async function resolveLoginTarget(
   }
 
   const picked = choices[index];
+  if (!picked) {
+    throw new Error(`Invalid selection: ${answer}`);
+  }
   if (picked.url) return picked.url;
 
   const custom = (await ask("Enter deployment URL (e.g. https://ay.example.com): ")).trim();
@@ -485,6 +516,7 @@ function parseFlags(args: string[]): {
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    if (a === undefined) continue;
     if (a === "--official") {
       opts.official = true;
     } else if (a === "--local") {
