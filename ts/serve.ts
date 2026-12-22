@@ -5324,6 +5324,10 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
             if (text && trailing) {
               await writeToIpc(fifo, text);
               await new Promise((r) => setTimeout(r, 200));
+              // The settle gap is long enough for a guarded target to exit or be
+              // replaced; don't send its Enter to whatever now owns the fifo.
+              ptyGone = await recheckLocked();
+              if (ptyGone) return;
               await writeToIpc(fifo, trailing);
             } else {
               await writeToIpc(fifo, text + trailing);

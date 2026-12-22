@@ -885,6 +885,13 @@ describe("recheckGuardedSendTarget", () => {
     expect(gone).toContain("no longer live");
   });
 
+  it("catches a target that exits during the paste-settle gap (second recheck)", async () => {
+    let calls = 0;
+    const deps = { resolve: async () => rec, alive: () => ++calls < 2 };
+    expect(await recheckGuardedSendTarget(rec, body, deps)).toBeNull(); // before the paste
+    expect(await recheckGuardedSendTarget(rec, body, deps)).toContain("exited"); // before Enter
+  });
+
   it("rejects a target that changed while waiting on the lock", async () => {
     expect(
       await recheckGuardedSendTarget(rec, body, {

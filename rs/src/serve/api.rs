@@ -764,10 +764,12 @@ fn matches_keyword(r: &PidRecord, kw: &str) -> bool {
 }
 
 fn resolve_one(kw: &str) -> Result<PidRecord, String> {
-    let mut recs: Vec<PidRecord> = read_records()
-        .into_iter()
-        .filter(|r| matches_keyword(r, kw))
-        .collect();
+    pick_one(read_records(), kw)
+}
+
+/// The selection half of `resolve_one`, over an explicit record list.
+fn pick_one(all: Vec<PidRecord>, kw: &str) -> Result<PidRecord, String> {
+    let mut recs: Vec<PidRecord> = all.into_iter().filter(|r| matches_keyword(r, kw)).collect();
     recs.sort_by_key(|r| -r.started_at);
     // Exact identity beats everything: when the keyword IS a record's pid, that
     // record wins even if an all-digit agent_id prefix also matched (parity with
@@ -777,6 +779,19 @@ fn resolve_one(kw: &str) -> Result<PidRecord, String> {
         if by_pid.len() == 1 {
             return Ok(by_pid[0].clone());
         }
+    }
+    // ...and so does a unique full agent_id: `abcdef123456` must not lose to a
+    // newer `abcdef1234567890` that merely shares the prefix.
+    let by_id: Vec<&PidRecord> = recs
+        .iter()
+        .filter(|r| {
+            r.agent_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(kw))
+        })
+        .collect();
+    if by_id.len() == 1 {
+        return Ok(by_id[0].clone());
     }
     // prefer a living agent over exited ones
     if let Some(r) = recs
@@ -1442,6 +1457,37 @@ fn send_target_gone(rec: &PidRecord, req: &Value) -> Option<String> {
     None
 }
 
+/// Re-validate a guarded send target right before the delayed trailing write
+/// (the paste-settle gap is long enough for the agent to exit or be replaced).
+/// `fresh` is the re-resolved record; returns a 409 reason, or None to proceed.
+fn recheck_guarded_target(
+    rec: &PidRecord,
+    req: &Value,
+    fresh: Result<PidRecord, String>,
+) -> Option<String> {
+    let guarded = [
+        "expectedPid",
+        "expectedCli",
+        "expectedAgentId",
+        "expectedStartedAt",
+    ]
+    .iter()
+    .any(|k| req.get(*k).is_some_and(|v| !v.is_null()));
+    if !guarded {
+        return None;
+    }
+    let Ok(fresh) = fresh else {
+        return Some(format!("pid {}: target agent is no longer live", rec.pid));
+    };
+    if fresh.pid != rec.pid {
+        return Some(format!(
+            "target changed: resolved pid {}, now resolves to pid {}",
+            rec.pid, fresh.pid
+        ));
+    }
+    send_target_gone(&fresh, req).or_else(|| send_target_mismatch(&fresh, req))
+}
+
 async fn handle_send(body: &str) -> ApiResponse {
     let Ok(req) = serde_json::from_str::<Value>(body) else {
         return text(400, "invalid JSON body");
@@ -1550,6 +1596,9 @@ async fn handle_send(body: &str) -> ApiResponse {
         match write(msg.as_bytes()) {
             Ok(()) => {
                 tokio::time::sleep(Duration::from_millis(200)).await;
+                if let Some(reason) = recheck_guarded_target(&rec, &req, resolve_one(kw)) {
+                    return text(409, reason);
+                }
                 write(trailing.as_bytes())
             }
             Err(e) => Err(e),
@@ -2447,6 +2496,57 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(ping, b": ping\n\n");
+    }
+
+    fn synth_rec(pid: u32, agent_id: &str, started_at: i64) -> PidRecord {
+        serde_json::from_value(json!({
+            "pid": pid,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "started_at": started_at,
+            "status": "active",
+            "agent_id": agent_id,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pick_one_prefers_exact_agent_id_over_newer_prefix_match() {
+        let recs = vec![
+            synth_rec(0, "abcdef123456", 1_000),
+            synth_rec(0, "abcdef1234567890", 2_000),
+        ];
+        let got = pick_one(recs, "abcdef123456").unwrap();
+        assert_eq!(got.agent_id.as_deref(), Some("abcdef123456"));
+    }
+
+    #[test]
+    fn recheck_guarded_target_catches_exit_or_swap_after_paste_settle() {
+        let me = std::process::id();
+        let rec = synth_rec(me, "a1b2c3d4e5f6", 1_700_000_000_000);
+        let guard = json!({"expectedPid": me});
+        // Unguarded sends are never rechecked.
+        assert_eq!(
+            recheck_guarded_target(&rec, &json!({}), Err("x".into())),
+            None
+        );
+        // Still the same live record.
+        assert_eq!(recheck_guarded_target(&rec, &guard, Ok(rec.clone())), None);
+        // Vanished from the registry.
+        assert!(recheck_guarded_target(&rec, &guard, Err("gone".into()))
+            .unwrap()
+            .contains("no longer live"));
+        // Marked exited meanwhile.
+        let mut exited = rec.clone();
+        exited.status = "exited".into();
+        assert!(recheck_guarded_target(&rec, &guard, Ok(exited))
+            .unwrap()
+            .contains("exited"));
+        // Replaced by another pid.
+        let other = synth_rec(me + 1, "a1b2c3d4e5f6", 1_700_000_000_000);
+        assert!(recheck_guarded_target(&rec, &guard, Ok(other))
+            .unwrap()
+            .contains("now resolves to pid"));
     }
 
     #[test]
