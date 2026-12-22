@@ -752,6 +752,56 @@ describe("route targets, identity and drain", () => {
   }
   const eventFrame = { type: "event", seq: 1, event: { kind: "custom", action: "deploy" } };
 
+  it("drains an existing backlog after every matching endpoint was deleted, but fails with no backlog", async () => {
+    captureStdout();
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const { webhookRouteId, WebhookRouteStore } = await import("./webhookRouteStore.ts");
+    const { writeWebhookRouteReceipt, parseWebhookRouteReceipt } =
+      await import("./webhookRouteReceipt.ts");
+    const config = {
+      selector: "custom",
+      target: "/repo/target",
+      wake: false,
+      apiUrl: "https://example.test",
+      accountId: "acct_synthetic",
+      filters: {},
+    };
+    const routeId = webhookRouteId(config);
+    const noEndpoints = (async () =>
+      Response.json({
+        accountId: "acct_synthetic",
+        endpoints: [],
+        usage: {},
+      })) as unknown as typeof fetch;
+    const sent: string[][] = [];
+    const run = () =>
+      cmdMy(
+        ["webhooks", "route", "custom", "--to", "/repo/target"],
+        deps({
+          fetch: noEndpoints,
+          sleep: sleepShort,
+          listRecords: async () => [record({})] as never,
+          send: async (args) => {
+            sent.push(args);
+            await writeWebhookRouteReceipt(
+              parseWebhookRouteReceipt(args[args.indexOf("--route-receipt") + 1]!),
+            );
+            return 0;
+          },
+        }),
+      );
+
+    // No spool at all: still the usual user error.
+    await expect(run()).rejects.toThrow(/no owned webhook endpoint matched/);
+
+    // A backlog spooled before the endpoint was deleted is drained on restart.
+    const seeded = await WebhookRouteStore.open(routeId, { repair: true });
+    await seeded.spool("wh_gone", 1, { kind: "custom", action: "deploy" });
+    expect(await run()).toBe(0);
+    expect(sent).toHaveLength(1);
+    expect((await WebhookRouteStore.open(routeId)).pending()).toEqual([]);
+  });
+
   it("routeTargetMatches uses exact cwd for paths and identity for lanes (finding 1)", () => {
     const target = record({});
     const mention = record({
@@ -879,5 +929,37 @@ describe("route targets, identity and drain", () => {
     );
     expect(sent.length).toBe(1);
     expect(lookups).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("subscribe sibling failure", () => {
+  it("aborts the other streams when one fails permanently with 401", async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    captureStdout();
+    const second = { ...endpoint, id: "wh_second1234567890", streamUrl: "wss://example.test/b" };
+    const fetchImpl = (async () =>
+      Response.json({ endpoints: [endpoint, second], usage: {} })) as unknown as typeof fetch;
+    const sockets = new Map<string, FakeWebSocket>();
+    const result = cmdMy(
+      ["webhooks", "subscribe", "custom"],
+      deps({
+        fetch: fetchImpl,
+        sleep: async () => {},
+        webSocket: (url) => {
+          const socket = new FakeWebSocket();
+          sockets.set(url, socket);
+          if (url === endpoint.streamUrl)
+            setTimeout(() => {
+              socket.open();
+              socket.close(4001, "unauthorized");
+            }, 0);
+          else setTimeout(() => socket.open(), 0);
+          return socket as unknown as WebSocket;
+        },
+      }),
+    );
+    await expect(result).rejects.toThrow(/rejected/);
+    // The healthy sibling was closed by the abort, not left connected.
+    expect(sockets.get(second.streamUrl)?.closed?.code).toBe(1000);
   });
 });

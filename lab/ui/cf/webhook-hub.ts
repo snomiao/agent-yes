@@ -85,6 +85,8 @@ export class WebhookHub {
          body TEXT NOT NULL
        )`,
     );
+    // Retention cleanup (DELETE ... WHERE at < ?, MIN(at)) must not scan every row.
+    this.state.storage.sql.exec("CREATE INDEX IF NOT EXISTS events_at_idx ON events (at)");
     // Endpoint usage that reached the event log but not yet D1 (retried on the
     // next write or alarm, so a D1 hiccup never fails an already stored event).
     this.state.storage.sql.exec(

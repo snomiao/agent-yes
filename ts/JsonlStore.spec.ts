@@ -189,6 +189,24 @@ describe("JsonlStore", () => {
     });
   });
 
+  describe("append tail inspection", () => {
+    it("propagates a non-ENOENT tail-inspection failure without truncating the store", async () => {
+      await store.load();
+      await store.append({ _id: "p1", name: "precious" } as any);
+      const before = await readFile(TEST_FILE, "utf-8");
+      const { chmod } = await import("fs/promises");
+      // Unreadable file: open(..., "r") fails with EACCES (skipped when running as root).
+      await chmod(TEST_FILE, 0o200);
+      try {
+        if (process.getuid?.() === 0) return;
+        await expect(store.append({ _id: "p2", name: "more" } as any)).rejects.toThrow();
+      } finally {
+        await chmod(TEST_FILE, 0o600);
+      }
+      expect(await readFile(TEST_FILE, "utf-8")).toBe(before);
+    });
+  });
+
   describe("compact", () => {
     it("should deduplicate entries", async () => {
       await store.load();

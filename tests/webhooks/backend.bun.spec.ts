@@ -744,6 +744,18 @@ describe("account webhook backend", () => {
     expect(socket.closed?.code).toBe(4003);
   });
 
+  it("indexes event timestamps for retention cleanup", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "indexed");
+    const endpoint = await createEndpoint(f, token);
+    await deliver(f, endpoint, pingPayload(), { delivery: "index-1" });
+    const row = f.hubs
+      .get(endpoint.id)!
+      .db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'events_at_idx'")
+      .get();
+    expect(row).toEqual({ name: "events_at_idx" });
+  });
+
   it("never restarts a hub sequence and never reuses a deleted endpoint id", async () => {
     const f = await fixture();
     const token = await addAccount(f, "sequence");

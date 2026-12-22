@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,6 +9,7 @@ import {
   acquireWebhookRouteLock,
   assertWebhookRouteId,
   webhookPointer,
+  webhookRouteDir,
   webhookRouteId,
   type WebhookEventValue,
   type WebhookRouteConfig,
@@ -496,12 +497,14 @@ async function endpointLog(rest: string[], deps: MyWebhooksDeps): Promise<number
 async function resolveEndpoints(
   client: WebhookApi,
   selector: string,
+  options: { allowEmpty?: boolean } = {},
 ): Promise<{ endpoints: Endpoint[]; accountId?: string }> {
   const { endpoints, accountId } = await client.list();
   const matches = endpoints.filter(
     (endpoint) => endpoint.id === selector || endpoint.kind === selector,
   );
-  if (!matches.length) throw new Error(`no owned webhook endpoint matched "${selector}"`);
+  if (!matches.length && !options.allowEmpty)
+    throw new Error(`no owned webhook endpoint matched "${selector}"`);
   return { endpoints: matches, accountId };
 }
 
@@ -550,7 +553,13 @@ async function subscribe(rest: string[], deps: MyWebhooksDeps): Promise<number> 
         ),
     }),
   );
-  await Promise.all(tasks);
+  try {
+    await Promise.all(tasks);
+  } finally {
+    // A terminal failure on one stream must not leave its siblings running.
+    abort.abort();
+    await Promise.allSettled(tasks);
+  }
   return 0;
 }
 
@@ -571,7 +580,8 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
   // persisted target) never depends on the directory the command was run from.
   const target = canonicalRouteTarget(rawTarget);
   const client = api(deps);
-  const { endpoints, accountId } = await resolveEndpoints(client, selector);
+  const resolved = await resolveEndpoints(client, selector, { allowEmpty: true });
+  const { endpoints, accountId } = resolved;
   const config: WebhookRouteConfig = {
     selector,
     target,
@@ -581,6 +591,12 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
     filters: filtersFrom(argv as Record<string, unknown>),
   };
   const routeId = webhookRouteId(config);
+  if (!endpoints.length) {
+    // Every matching endpoint is gone. That is only fine when this account's own
+    // spool still holds undelivered events to drain; otherwise it is a user error.
+    const backlog = accountId ? await pendingBacklog(routeId) : false;
+    if (!backlog) throw new Error(`no owned webhook endpoint matched "${selector}"`);
+  }
   // Take the exclusive lock before reading any mutable spool state.
   const release = await acquireWebhookRouteLock(routeId);
   let store: WebhookRouteStore;
@@ -607,7 +623,7 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
   let delivering = false;
   const retentionDays =
     Number(process.env.AGENT_YES_WEBHOOK_RETENTION_DAYS) ||
-    Math.min(...endpoints.map((endpoint) => endpoint.retentionDays));
+    (endpoints.length ? Math.min(...endpoints.map((endpoint) => endpoint.retentionDays)) : 7);
 
   const deliver = async () => {
     if (delivering || abort.signal.aborted) return;
@@ -720,6 +736,13 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
     await release();
   }
   return 0;
+}
+
+/** Whether a route's existing spool (never created here) still has undelivered work. */
+async function pendingBacklog(routeId: string): Promise<boolean> {
+  if (!existsSync(webhookRouteDir(routeId))) return false;
+  const store = await WebhookRouteStore.open(routeId);
+  return store.pending().length > 0 || store.inFlight() !== undefined;
 }
 
 async function routeInbox(rest: string[]): Promise<number> {

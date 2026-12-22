@@ -160,7 +160,12 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
   }
 
   private async endState(): Promise<{ size: number; terminated: boolean }> {
-    const handle = await open(this.filePath, "r").catch(() => null);
+    // Only a missing file is empty; any other failure must propagate before an
+    // append can later roll back (truncate) a store we could not even inspect.
+    const handle = await open(this.filePath, "r").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
     if (!handle) return { size: 0, terminated: true };
     try {
       const { size } = await handle.stat();
