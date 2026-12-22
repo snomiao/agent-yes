@@ -24,6 +24,7 @@ import {
   openControllingTty,
   waitForTurnToSettle,
   PASTE_DEFERRED,
+  pipeBoxOccupied,
   pasteAndSubmit,
   waitWhileBusy,
   waitWhileDraft,
@@ -860,6 +861,51 @@ describe.skipIf(process.platform === "win32")("AGENT_YES_STDIN=off", () => {
     expect(out.error).toBeUndefined();
     expect(out.status, out.stderr).toBe(0);
     expect(JSON.parse(out.stdout.trim())).toEqual({ fd: 0, device: true });
+  });
+});
+
+describe("pipeBoxOccupied", () => {
+  const free = {
+    hasDraft: async () => false,
+    isTyping: async () => false,
+    pendingCount: async () => 0,
+  };
+  it("is free when nothing holds the box", async () => {
+    expect(await pipeBoxOccupied(free)).toBe(false);
+  });
+  it("defers while the user typed recently", async () => {
+    expect(await pipeBoxOccupied({ ...free, isTyping: async () => true })).toBe(true);
+  });
+  it("defers while an earlier parked send is pending (keeps order)", async () => {
+    expect(await pipeBoxOccupied({ ...free, pendingCount: async () => 1 })).toBe(true);
+  });
+  it("defers on a draft", async () => {
+    expect(await pipeBoxOccupied({ ...free, hasDraft: async () => true })).toBe(true);
+  });
+  it("does not block when a probe cannot tell", async () => {
+    const boom = async (): Promise<never> => {
+      throw new Error("unreadable");
+    };
+    expect(await pipeBoxOccupied({ hasDraft: boom, isTyping: boom, pendingCount: boom })).toBe(
+      false,
+    );
+  });
+  it("makes the paste defer under the lock when typing starts while waiting for it", async () => {
+    let typing = false;
+    const log: string[] = [];
+    const code = await pasteAndSubmit({
+      payload: "PASTE",
+      signal: new AbortController().signal,
+      lock: async (fn) => {
+        typing = true; // the user types while another sender holds the lock
+        return fn();
+      },
+      ready: async () => !(await pipeBoxOccupied({ ...free, isTyping: async () => typing })),
+      write: (d) => log.push(d),
+      sleep: async () => {},
+    });
+    expect(code).toBe(PASTE_DEFERRED);
+    expect(log).toEqual([]);
   });
 });
 

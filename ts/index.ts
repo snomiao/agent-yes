@@ -26,6 +26,7 @@ import { acquireLock, releaseLock, shouldUseLock } from "./runningLock.ts";
 import { logger } from "./logger.ts";
 import { createFifoStream } from "./beta/fifo.ts";
 import { withIpcLock } from "./ipcLock.ts";
+import { listPending } from "./composerGuard.ts";
 import { PidStore } from "./pidStore.ts";
 import { TitlePublisher, TitleScanner } from "./titleScanner.ts";
 import { sendEnter, sendMessage, shouldHandleRobustExit, shutdownAgent } from "./core/messaging.ts";
@@ -66,6 +67,7 @@ import {
   releaseStdinToDevNull,
   waitForTurnToSettle,
   PASTE_DEFERRED,
+  pipeBoxOccupied,
   pasteAndSubmit,
   waitWhileBusy,
   waitWhileDraft,
@@ -1443,7 +1445,7 @@ export default async function agentYes({
           ? frameAsPaste(text)
           : text;
         const isBusy = () => Boolean(isStillWorkingQ());
-        const hasDraft = async () => {
+        const composerHasDraft = async () => {
           try {
             const mine = (await readGlobalPids({ liveOnly: true })).find(
               (r) => r.pid === shell.pid,
@@ -1457,6 +1459,14 @@ export default async function agentYes({
             return false; // cannot see the box: deliver, as `ay send` does
           }
         };
+        // Leave the box alone while the user has a draft or is typing, and while an
+        // earlier parked `ay send` message is still waiting (keeps delivery order).
+        const hasDraft = () =>
+          pipeBoxOccupied({
+            hasDraft: composerHasDraft,
+            isTyping: async () => (await import("./subcommands.ts")).isUserTyping(shell.pid),
+            pendingCount: async () => (await listPending(shell.pid)).length,
+          });
         // The paste, its settle wait and the Enter are one transaction, held
         // under the same per-agent lock `ay send` takes: neither a keyboard/FIFO
         // write (held by `pipeTx`) nor another `ay send` can land between them.

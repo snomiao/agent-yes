@@ -963,6 +963,9 @@ fn pump_send_command(launcher: &crate::cli::JsLauncher, args: &[String]) -> std:
     cmd.env_remove("AGENT_YES_PID");
     // A raw-send override would reject the `--source` remark.
     cmd.env_remove("AGENT_YES_SEND_RAW");
+    // These would switch off the busy-wait / typing back-off the pump relies on.
+    cmd.env_remove("AGENT_YES_SEND_NO_WAIT");
+    cmd.env_remove("AGENT_YES_FORCE_SEND");
     cmd
 }
 
@@ -2617,6 +2620,12 @@ mod tests {
             removed.contains(&"AGENT_YES_SEND_RAW".to_string()),
             "{removed:?}"
         );
+        for var in ["AGENT_YES_SEND_NO_WAIT", "AGENT_YES_FORCE_SEND"] {
+            assert!(
+                removed.contains(&var.to_string()),
+                "{var} not removed: {removed:?}"
+            );
+        }
     }
 
     #[cfg(unix)]

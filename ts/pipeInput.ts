@@ -700,6 +700,29 @@ export async function waitForTurnToSettle(opts: {
  * `begin`/`end` run inside the lock, around the writes only. Returns 0, or 1
  * when `signal` aborted before the Enter.
  */
+/**
+ * Whether the agent's input must be left alone right now: the user has a draft in
+ * the box, the user typed within the typing window, or an earlier `ay send` message
+ * is still parked (a piped batch must not jump ahead of it). Any probe that throws
+ * counts as "can't tell" and does not block, as `ay send` does.
+ */
+export async function pipeBoxOccupied(probe: {
+  hasDraft: () => Promise<boolean>;
+  isTyping: () => Promise<boolean>;
+  pendingCount: () => Promise<number>;
+}): Promise<boolean> {
+  const safe = async <T>(fn: () => Promise<T>, fallback: T): Promise<T> => {
+    try {
+      return await fn();
+    } catch {
+      return fallback;
+    }
+  };
+  if (await safe(probe.isTyping, false)) return true;
+  if ((await safe(probe.pendingCount, 0)) > 0) return true;
+  return safe(probe.hasDraft, false);
+}
+
 /** `pasteAndSubmit` returns this when `ready` found the box taken once the lock was held. */
 export const PASTE_DEFERRED = -1;
 
