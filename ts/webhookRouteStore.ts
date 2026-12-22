@@ -153,6 +153,8 @@ export class WebhookRouteStore {
   private readonly stateFile: string;
   private readonly metaFile: string;
   private state: WebhookRouteState = defaultState();
+  /** seq -> record id, so `event(seq)` never scans or sorts the index. */
+  private readonly seqIds = new Map<number, string>();
 
   private constructor(routeId: string) {
     assertWebhookRouteId(routeId);
@@ -206,6 +208,7 @@ export class WebhookRouteStore {
       }
     }
     await store.jsonl.load();
+    store.reindexSeqs();
     store.state = await store.readState();
     return store;
   }
@@ -294,11 +297,17 @@ export class WebhookRouteStore {
     return (this.jsonl.getAll() as unknown as WebhookSpoolRow[]).sort((a, b) => a.seq - b.seq);
   }
 
+  private reindexSeqs(): void {
+    this.seqIds.clear();
+    for (const row of this.jsonl.getAll() as unknown as WebhookSpoolRow[])
+      this.seqIds.set(row.seq, row._id);
+  }
+
   /** The full stored event for `seq`, read from disk on demand. */
   async event(seq: number): Promise<WebhookSpoolEvent | null> {
-    const row = this.events().find((candidate) => candidate.seq === seq);
-    if (!row) return null;
-    const full = (await this.jsonl.readFull(row._id)) as WebhookSpoolEvent | null;
+    const id = this.seqIds.get(seq);
+    if (id === undefined) return null;
+    const full = (await this.jsonl.readFull(id)) as WebhookSpoolEvent | null;
     if (!full) return null;
     const { _off: _o, _len: _l, ...clean } = full as WebhookSpoolEvent & Record<string, unknown>;
     return clean as WebhookSpoolEvent;
@@ -344,6 +353,7 @@ export class WebhookRouteStore {
       receivedAt,
       event,
     });
+    this.seqIds.set(seq, id);
     // Hand back the indexed (payload-free) row, exactly what a reopen would show.
     const row = this.jsonl.getById(id) as unknown as WebhookSpoolRow;
     this.state.lastSeq = seq;
@@ -453,7 +463,10 @@ export class WebhookRouteStore {
         const deliveredAt = boundaries[at]?.at ?? 0;
         return row.seq <= this.state.delivered && Math.max(row.receivedAt, deliveredAt) < cutoff;
       });
-    for (const row of removable) await this.jsonl.deleteById(row._id);
+    for (const row of removable) {
+      await this.jsonl.deleteById(row._id);
+      this.seqIds.delete(row.seq);
+    }
     // Expired rows leave every query at once, but the file is only rewritten once
     // enough dead weight built up (never per expiring row).
     if (removable.length) {

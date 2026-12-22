@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { existsSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -746,6 +747,14 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
   return 0;
 }
 
+/** Write to a stream, waiting for `drain` whenever its buffer is full (pipes, `| head`). */
+export async function writeStdout(
+  chunk: string,
+  stream: Pick<NodeJS.WriteStream, "write" | "once"> = process.stdout,
+): Promise<void> {
+  if (!stream.write(chunk)) await once(stream as NodeJS.EventEmitter, "drain");
+}
+
 /** Whether a route's existing spool (never created here) still has undelivered work. */
 async function pendingBacklog(routeId: string): Promise<boolean> {
   if (!existsSync(webhookRouteDir(routeId))) return false;
@@ -766,9 +775,9 @@ async function routeInbox(rest: string[]): Promise<number> {
     // One payload in memory at a time, read from the spool on demand.
     const row = await store.event(indexed.seq);
     if (!row) continue;
-    if (argv.json) process.stdout.write(JSON.stringify(row) + "\n");
+    if (argv.json) await writeStdout(JSON.stringify(row) + "\n");
     else
-      process.stdout.write(
+      await writeStdout(
         `${row.seq}  ${row.endpointId}:${row.serverSeq}  ` +
           `${row.event.kind}.${row.event.action} ${row.event.repo ?? ""}\n` +
           `${JSON.stringify(row.event, null, 2)}\n`,

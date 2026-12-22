@@ -1,4 +1,4 @@
-import { appendFile, mkdir, open, rename, truncate, unlink } from "fs/promises";
+import { appendFile, mkdir, open, rename, stat, truncate, unlink } from "fs/promises";
 import { createReadStream, existsSync } from "fs";
 import { createInterface } from "readline";
 import path from "path";
@@ -41,6 +41,8 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
   private lineCount = 0;
   /** Bytes of every line in the file (slim stores only). */
   private fileBytes = 0;
+  /** dev:ino of the file the in-memory offsets were built from (slim stores only). */
+  private fileId: string | null = null;
 
   constructor(filePath: string, options: { slim?: JsonlSlimOptions } = {}) {
     this.filePath = filePath;
@@ -67,20 +69,38 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
     };
   }
 
-  /** Read one record's full content (slim stores read its line from disk). */
+  private async identityOf(): Promise<string | null> {
+    const st = await stat(this.filePath).catch(() => null);
+    return st ? `${st.dev}:${st.ino}` : null;
+  }
+
+  /**
+   * Read one record's full content (slim stores read its line from disk). Offsets are
+   * only valid for the file they were indexed from: if another process compacted
+   * (replaced) the file since, the index is rebuilt from the new file first, so a
+   * stale offset can never return another record's bytes. A record pruned
+   * meanwhile reads as null.
+   */
   async readFull(id: string): Promise<(T & JsonlDoc) | null> {
-    const doc = this.docs.get(id);
-    if (!doc) return null;
-    if (!this.slim) return doc;
-    const { _off: off, _len: len } = doc as any;
-    const handle = await open(this.filePath, "r");
-    try {
-      const buf = Buffer.alloc(len);
-      const { bytesRead } = await handle.read(buf, 0, len, off);
-      const full = JSON.parse(buf.subarray(0, bytesRead).toString("utf8").trim());
-      return full as T & JsonlDoc;
-    } finally {
-      await handle.close();
+    if (!this.slim) return this.docs.get(id) ?? null;
+    for (let attempt = 0; ; attempt++) {
+      const doc = this.docs.get(id);
+      if (!doc) return null;
+      const { _off: off, _len: len } = doc as any;
+      const handle = await open(this.filePath, "r");
+      try {
+        const st = await handle.stat();
+        if (this.fileId !== null && `${st.dev}:${st.ino}` !== this.fileId && attempt < 2) {
+          await handle.close().catch(() => undefined);
+          await this.load();
+          continue;
+        }
+        const buf = Buffer.alloc(len);
+        const { bytesRead } = await handle.read(buf, 0, len, off);
+        return JSON.parse(buf.subarray(0, bytesRead).toString("utf8").trim()) as T & JsonlDoc;
+      } finally {
+        await handle.close().catch(() => undefined);
+      }
     }
   }
 
@@ -101,6 +121,8 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
     this.lineCount = 0;
     this.fileBytes = 0;
     if (!existsSync(this.filePath)) return this.docs;
+    // Identity first: a replacement during the scan is then caught by readFull.
+    this.fileId = this.slim ? await this.identityOf() : null;
 
     // Stream line by line: a spool of large records must never be materialised
     // as one string (V8 caps string length well below a busy spool's size).
@@ -319,6 +341,7 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
         }
         this.lineCount = this.docs.size;
         this.fileBytes = written;
+        if (this.slim) this.fileId = await this.identityOf();
       });
     } catch (error) {
       await unlink(ownTemp).catch(() => undefined);

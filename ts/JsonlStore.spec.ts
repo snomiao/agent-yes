@@ -207,6 +207,30 @@ describe("JsonlStore", () => {
     });
   });
 
+  describe("slim readFull across another process's compaction", () => {
+    it("rebuilds its index after the file was replaced, never reading another record's bytes", async () => {
+      const slimOpts = { slim: { drop: ["body"] } };
+      const writer = new JsonlStore(TEST_FILE, slimOpts);
+      await writer.load();
+      for (const name of ["a", "b", "c"])
+        await writer.append({ _id: name, body: `body-of-${name}-${"x".repeat(40)}` } as any);
+
+      const reader = new JsonlStore(TEST_FILE, slimOpts);
+      await reader.load();
+      expect((await reader.readFull("c"))?.body).toContain("body-of-c");
+
+      // Another process prunes `a` and compacts: every offset moves, the inode changes.
+      await writer.deleteById("a");
+      await writer.compact();
+      await writer.deleteById("b");
+      await writer.compact();
+
+      expect((await reader.readFull("c"))?.body).toContain("body-of-c");
+      expect(await reader.readFull("b")).toBeNull(); // pruned meanwhile
+      expect(await reader.readFull("a")).toBeNull();
+    });
+  });
+
   describe("compact", () => {
     it("should deduplicate entries", async () => {
       await store.load();

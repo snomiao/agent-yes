@@ -5,6 +5,7 @@ import {
   cmdMy,
   routeTargetMatches,
   settleSend,
+  writeStdout,
   trackDelivery,
   superviseStream,
   streamOnce,
@@ -978,5 +979,24 @@ describe("log argument validation", () => {
       }),
     ).rejects.toThrow(/--limit must be an integer/);
     expect(calls).toBe(0);
+  });
+});
+
+describe("writeStdout backpressure", () => {
+  it("waits for drain when write() reports a full buffer, and not otherwise", async () => {
+    const { EventEmitter } = await import("node:events");
+    const full = Object.assign(new EventEmitter(), { write: () => false });
+    let done = false;
+    const pending = writeStdout("x", full as never).then(() => {
+      done = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(done).toBe(false);
+    full.emit("drain");
+    await pending;
+    expect(done).toBe(true);
+
+    const open = Object.assign(new EventEmitter(), { write: () => true });
+    await expect(writeStdout("y", open as never)).resolves.toBeUndefined();
   });
 });
