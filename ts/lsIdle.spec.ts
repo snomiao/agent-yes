@@ -6,6 +6,7 @@ import {
   parseIdleOver,
   pickLastActive,
   rowLastActiveAt,
+  rowNow,
 } from "./lsIdle.ts";
 
 const H = 3_600_000;
@@ -236,5 +237,36 @@ describe("statusSnapshotFromLsRow log_mtime_ms", () => {
       10_000,
     );
     expect(noOutput.log_mtime_ms).toBeNull();
+  });
+});
+
+describe("remote clock skew (observed_at)", () => {
+  it("uses the server clock when present and the local clock otherwise", () => {
+    expect(rowNow({ observed_at: 5000 }, 9000)).toBe(5000);
+    expect(rowNow({}, 9000)).toBe(9000);
+    expect(rowNow({ observed_at: null }, 9000)).toBe(9000);
+  });
+  it("measures idle time against the server clock, not a skewed local one", () => {
+    // The local clock runs 10 h ahead; the row was 1 h idle by its own server.
+    const hosts = [
+      {
+        host: "alpha",
+        records: [
+          { pid: 1111, status: "idle", started_at: 0, last_active_at: 9 * H, observed_at: 10 * H },
+        ],
+      },
+    ];
+    applyFleetIdle(hosts, 20 * H, 2 * H);
+    expect(hosts[0]!.records).toEqual([]);
+    const again = [
+      {
+        host: "alpha",
+        records: [
+          { pid: 1111, status: "idle", started_at: 0, last_active_at: 9 * H, observed_at: 10 * H },
+        ],
+      },
+    ];
+    applyFleetIdle(again, 20 * H, null);
+    expect(again[0]!.records[0].idle_for_s).toBe(3600);
   });
 });

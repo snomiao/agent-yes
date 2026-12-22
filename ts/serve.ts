@@ -66,6 +66,7 @@ import { CLAUDE_SESSION_PIN_ENV } from "./sessionEnv.ts";
 import { MAX_CALLBACK_MSG_BYTES, frameVisitorMessage, verifyCapability } from "./callbackCore.ts";
 import { pickLastActive } from "./lsIdle.ts";
 import { eventFile } from "./stream/state.ts";
+import { touchStdinActivity } from "./stdinActivity.ts";
 import { isRedundantViewerReply, isTerminalReply } from "./terminalReply.ts";
 import { framePaste, shouldFramePaste } from "./bracketedPaste.ts";
 import * as serveSampler from "./serveSampler.ts";
@@ -3394,6 +3395,9 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
   // (so `anyDaemonWriteAt` is exactly our write's mtime — an external write bumps it
   // strictly higher, which is how resolveLastStdinAt tells them apart with no clock skew).
   const noteStdinWrite = async (pid: number, fifo: string, meaningful: boolean) => {
+    // Meaningful input also stamps the shared marker, so `ay ls` and the Rust
+    // server see it without this daemon's in-memory maps.
+    if (meaningful) await touchStdinActivity(pid);
     const mt = await stat(fifo)
       .then((s) => s.mtimeMs)
       .catch(() => null);
@@ -3469,6 +3473,9 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       // Output-only mtime (log / stream events), kept separate so status
       // snapshots' `log_mtime_ms` is not bumped by stdin.
       last_output_at: outputAt,
+      // Server clock at observation: lets a client with a skewed clock compute
+      // idle time against this host's own time.
+      observed_at: Date.now(),
       last_stdin_at: lastStdinAt,
       // Precedence: exited stays exited; the Rust supervisor's unresponsive flag is
       // an authoritative wedge signal (`stuck`); then a blocked menu (`needs_input`);

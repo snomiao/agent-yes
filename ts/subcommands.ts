@@ -6,6 +6,7 @@ import {
   parseIdleOver,
   pickLastActive,
   rowLastActiveAt,
+  rowNow,
 } from "./lsIdle.ts";
 import { addVersions } from "./agentVersions.ts";
 import { xmlAttribute, xmlText } from "./envelopeXml.ts";
@@ -53,6 +54,7 @@ import { formatIdentity, localHost, localUser } from "./identity.ts";
 import { hostedRoomMember, roomAliasPlaceholder } from "./roomReplyAlias.ts";
 import { buildAgentForest, flattenForest } from "./agentTree.ts";
 import { mayHoldTaskBlock, parseTaskCounts, type TaskCounts } from "./todoParse.ts";
+import { touchStdinActivity } from "./stdinActivity.ts";
 import { agentYesHome } from "./agentYesHome.ts";
 import { ayScriptOnPath } from "./ayScript.ts";
 import { PidStore } from "./pidStore.ts";
@@ -2033,11 +2035,15 @@ async function runRemoteLs(
           idleNow,
           (r) => rowLastActiveAt(r),
           (r) => r.status === "stopped" || r.status === "exited",
+          (r) => rowNow(r, idleNow),
         );
   if (opts.json) {
     await writeStdoutFlushed(
       JSON.stringify(
-        records.map((r: any) => ({ ...r, ...idleFields(rowLastActiveAt(r), idleNow) })),
+        records.map((r: any) => ({
+          ...r,
+          ...idleFields(rowLastActiveAt(r), rowNow(r, idleNow)),
+        })),
         null,
         2,
       ) + "\n",
@@ -2057,7 +2063,7 @@ async function runRemoteLs(
   process.stderr.write(`[remote ${remote.label}]\n`);
   const idleOf = (r: any) => {
     const at = rowLastActiveAt(r);
-    return at !== null ? humanizeAge(idleNow - at) : "-";
+    return at !== null ? humanizeAge(rowNow(r, idleNow) - at) : "-";
   };
   const termWidth = (process.stdout as any).columns ?? 120;
   const widths = {
@@ -7444,7 +7450,10 @@ async function cmdSend(
       write: (payload) =>
         withIpcLock(
           record.pid,
-          () => writeToIpc(fifoPath, payload),
+          async () => {
+            await writeToIpc(fifoPath, payload);
+            await touchStdinActivity(record.pid);
+          },
           (reason) => {
             throw new Error(`ay send: cannot lock stream input (${reason}); nothing sent`);
           },
@@ -7643,6 +7652,7 @@ async function cmdSend(
           screen: lastScreen,
           submission: receipt.submission,
         } = await deliverBody(record, fifoPath, fullBody, trailing, identity, canConfirm));
+        await touchStdinActivity(record.pid);
         if (dedupeKey) await noteRecentSend(record.pid, dedupeKey, body, "sent");
       },
       (why) =>

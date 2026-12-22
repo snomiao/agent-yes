@@ -634,6 +634,9 @@ fn with_meta(r: &PidRecord) -> Value {
     o.insert("last_active_at".into(), json!(effective_last_active));
     // Output-only mtime, so status snapshots' `log_mtime_ms` is not bumped by stdin.
     o.insert("last_output_at".into(), json!(last_active));
+    // Server clock at observation, so clients with a skewed clock can measure
+    // idle time against this host's own time.
+    o.insert("observed_at".into(), json!(crate::cli_read::now_ms()));
     o.insert("last_stdin_at".into(), json!(stdin_at));
     // Per-agent resource window (CPU-seconds/RSS/procs) from the background
     // sampler. Null until the sampler's first pass lands; the console degrades
@@ -2416,6 +2419,8 @@ mod tests {
         let meta = with_meta(&rec);
         assert_eq!(meta["last_stdin_at"], stdin_at);
         assert_eq!(meta["last_active_at"], stdin_at);
+        // Server clock for skew-safe remote idle math.
+        assert!(meta["observed_at"].as_i64().unwrap_or(0) > 1_700_000_000_000);
 
         match prev {
             Some(v) => std::env::set_var("AGENT_YES_HOME", v),

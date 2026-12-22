@@ -38,6 +38,16 @@ export function rowLastActiveAt(row: {
 }
 
 /**
+ * "Now" for one remote row: the server's own clock at observation
+ * (`observed_at`, so a skewed local clock cannot misjudge idle time), falling
+ * back to the local clock for older servers that do not send it.
+ */
+export function rowNow(row: { observed_at?: number | null }, fallback: number): number {
+  const t = row?.observed_at;
+  return typeof t === "number" && Number.isFinite(t) && t > 0 ? t : fallback;
+}
+
+/**
  * Decorate each fleet host's rows with `last_active` / `idle_for_s` and, when
  * `idleOverMs` is set, apply `--idle-over`. Stale / unconfirmed cached remote
  * hosts (`cached: true`) are excluded from `--idle-over` candidates so an old
@@ -57,7 +67,10 @@ export function applyFleetIdle<
     // A cached host's idle time is measured at its snapshot time, not today:
     // an old snapshot must not read as a day of confirmed inactivity.
     const at = h.cached && typeof h.asOf === "number" ? h.asOf : idleNow;
-    const out = h.records.map((r) => ({ ...r, ...idleFields(rowLastActiveAt(r), at) }));
+    const out = h.records.map((r) => ({
+      ...r,
+      ...idleFields(rowLastActiveAt(r), h.cached ? at : rowNow(r, at)),
+    }));
     h.records =
       idleOverMs == null
         ? out
@@ -67,6 +80,7 @@ export function applyFleetIdle<
             idleNow,
             (r) => rowLastActiveAt(r),
             (r) => r.status === "stopped" || r.status === "exited",
+            (r) => (h.cached ? at : rowNow(r, at)),
           );
   }
   return { skippedCachedHosts };
@@ -111,10 +125,13 @@ export function filterIdleOver<T>(
   now: number,
   lastActiveOf: (row: T) => number | null | undefined,
   isStopped: (row: T) => boolean,
+  nowOf?: (row: T) => number,
 ): T[] {
   return rows.filter((row) => {
     if (isStopped(row)) return false;
     const at = lastActiveOf(row);
-    return typeof at === "number" && Number.isFinite(at) && now - at >= minMs;
+    return (
+      typeof at === "number" && Number.isFinite(at) && (nowOf ? nowOf(row) : now) - at >= minMs
+    );
   });
 }
