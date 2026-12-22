@@ -66,7 +66,7 @@ import { CLAUDE_SESSION_PIN_ENV } from "./sessionEnv.ts";
 import { MAX_CALLBACK_MSG_BYTES, frameVisitorMessage, verifyCapability } from "./callbackCore.ts";
 import { pickLastActive } from "./lsIdle.ts";
 import { eventFile } from "./stream/state.ts";
-import { lastInputAt, touchInputActivity } from "./stdinActivity.ts";
+import { lastInputAt, newestInputAt, touchInputActivity } from "./stdinActivity.ts";
 import { isRedundantViewerReply, isTerminalReply } from "./terminalReply.ts";
 import { framePaste, shouldFramePaste } from "./bracketedPaste.ts";
 import * as serveSampler from "./serveSampler.ts";
@@ -3477,7 +3477,9 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       // Server clock at observation: lets a client with a skewed clock compute
       // idle time against this host's own time.
       observed_at: Date.now(),
-      last_stdin_at: lastStdinAt,
+      // Newest delivered input of either kind (human `.stdin`, automated `.input`),
+      // matching the Rust server; `is_user_typing` below stays `.stdin`-only.
+      last_stdin_at: newestInputAt(lastStdinAt, inputAt),
       // Precedence: exited stays exited; the Rust supervisor's unresponsive flag is
       // an authoritative wedge signal (`stuck`); then a blocked menu (`needs_input`);
       // else the base live status — so the console's dot matches `ay ls`. (A dead

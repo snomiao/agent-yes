@@ -31,3 +31,10 @@ export async function lastInputAt(pid: number): Promise<number | null> {
   const ms = Number(raw.trim());
   return Number.isFinite(ms) && ms > 0 ? ms : null;
 }
+
+/** Newest of the human-typed (`.stdin`) and automated (`.input`) timestamps, or null. */
+export function newestInputAt(stdinAt: number | null, inputAt: number | null): number | null {
+  if (stdinAt === null) return inputAt;
+  if (inputAt === null) return stdinAt;
+  return Math.max(stdinAt, inputAt);
+}

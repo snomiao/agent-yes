@@ -6956,6 +6956,8 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
             msg.identity,
             isSubmitCode(msg.trailing) && Boolean(record.log_file),
           );
+          // Delivered input advances the idle clock (`.input`, never `.stdin`).
+          await touchInputActivity(pid);
         });
       }
       if (result) {
