@@ -125,10 +125,8 @@ export function readAuthState(home = agentYesHome()): AuthState | null {
   let parsedRaw: unknown;
   try {
     parsedRaw = JSON.parse(raw);
-  } catch (e) {
-    throw new Error(
-      `Invalid auth state JSON (${file}): ${e instanceof Error ? e.message : String(e)}`,
-    );
+  } catch {
+    throw new Error(`Cannot parse auth config at ${file}: invalid JSON`);
   }
 
   if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
@@ -177,12 +175,24 @@ export function withAuthStateLock<T>(home: string, fn: () => T): T {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       try {
         const st = statSync(lockPath);
+        if (st.isDirectory()) {
+          throw new Error(`Auth state lock path is a directory (${lockPath})`);
+        }
         if (Date.now() - st.mtimeMs > AUTH_LOCK_STALE_MS) {
           rmSync(lockPath, { force: true });
-          continue;
         }
-      } catch {
-        continue;
+      } catch (cleanupErr) {
+        const cleanupCode = (cleanupErr as NodeJS.ErrnoException).code;
+        if (cleanupCode !== "ENOENT") {
+          if (
+            cleanupCode === "EISDIR" ||
+            cleanupCode === "EPERM" ||
+            cleanupCode === "EACCES" ||
+            cleanupCode === undefined
+          ) {
+            throw cleanupErr;
+          }
+        }
       }
       if (Date.now() >= deadline) {
         throw new Error(`Timed out waiting for auth state lock (${lockPath})`);
@@ -211,14 +221,26 @@ export function writeAuthState(state: AuthState, home = agentYesHome()): string 
   mkdirSync(home, { recursive: true });
   const file = authFilePath(home);
   const tmpFile = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
-  writeFileSync(tmpFile, `${JSON.stringify(state, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   try {
-    chmodSync(tmpFile, 0o600);
-  } catch {
-    // Windows ignores POSIX chmod
+    writeFileSync(tmpFile, `${JSON.stringify(state, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    try {
+      chmodSync(tmpFile, 0o600);
+    } catch {
+      // Windows ignores POSIX chmod
+    }
+    renameSync(tmpFile, file);
+    return file;
+  } catch (err) {
+    try {
+      rmSync(tmpFile, { force: true });
+    } catch {
+      // ignore temp cleanup errors
+    }
+    throw err;
   }
-  renameSync(tmpFile, file);
-  return file;
 }
 
 export function clearAuthState(home = agentYesHome()): boolean {
@@ -434,8 +456,12 @@ export async function resolveLoginTarget(
   return normalizeBaseUrl(custom);
 }
 
-function requireOptionValue(flag: string, value: string | undefined): string {
-  if (value === undefined || value.trim() === "" || value.startsWith("-")) {
+function requireOptionValue(
+  flag: string,
+  value: string | undefined,
+  allowLeadingDash = false,
+): string {
+  if (value === undefined || value.trim() === "" || (!allowLeadingDash && value.startsWith("-"))) {
     throw new Error(`Missing value for ${flag}`);
   }
   return value;
@@ -476,7 +502,7 @@ function parseFlags(args: string[]): {
     } else if (a === "--token") {
       opts.token = requireOptionValue("--token", args[++i]);
     } else if (a.startsWith("--token=")) {
-      opts.token = requireOptionValue("--token", a.slice("--token=".length));
+      opts.token = requireOptionValue("--token", a.slice("--token=".length), true);
     } else if (a.startsWith("-")) {
       throw new Error(`Unknown option: ${a}`);
     } else if (!sub) {

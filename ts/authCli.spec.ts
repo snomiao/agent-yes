@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -12,6 +20,7 @@ import {
   readAuthState,
   resolveLoginTarget,
   withAuthStateLock,
+  writeAuthState,
 } from "./authCli.ts";
 
 describe("authCli", () => {
@@ -467,6 +476,15 @@ describe("authCli", () => {
       // Saved credentials must remain completely intact after all invalid invocations
       expect(readAuthState(home)?.url).toBe(OFFICIAL_AUTH_URL);
       expect(readAuthState(home)?.token).toBe("tok-keep");
+
+      // Hyphen-prefixed tokens are accepted via --token=<val>
+      expect(
+        await cmdAuth(["login", "--official", "--token=-abc", "--no-open"], {
+          home,
+          stdout: () => {},
+        }),
+      ).toBe(0);
+      expect(readAuthState(home)?.token).toBe("-abc");
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -542,14 +560,15 @@ describe("authCli", () => {
     }
   });
 
-  it("surfaces corrupt or unreadable auth.json as an error without overwriting the file", async () => {
+  it("surfaces corrupt or unreadable auth.json without leaking tokens or overwriting the file", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
     try {
       const file = authFilePath(home);
-      const corrupt = "{not valid json";
+      const secretToken = "tok-super-secret-value-999";
+      const corrupt = `{"url":"https://agent-yes.com","token":"${secretToken}"`;
       writeFileSync(file, corrupt, "utf8");
 
-      expect(() => readAuthState(home)).toThrow(/Invalid auth state JSON/);
+      expect(() => readAuthState(home)).toThrow(/Cannot parse auth config.*invalid JSON/);
 
       const statusOut: string[] = [];
       const statusErr: string[] = [];
@@ -561,7 +580,8 @@ describe("authCli", () => {
         }),
       ).toBe(1);
       expect(statusOut).toEqual([]);
-      expect(statusErr.join("\n")).toContain("Invalid auth state JSON");
+      expect(statusErr.join("\n")).toContain("invalid JSON");
+      expect(statusErr.join("\n")).not.toContain(secretToken);
 
       const loginOut: string[] = [];
       const loginErr: string[] = [];
@@ -573,7 +593,8 @@ describe("authCli", () => {
         }),
       ).toBe(1);
       expect(loginOut).toEqual([]);
-      expect(loginErr.join("\n")).toContain("Invalid auth state JSON");
+      expect(loginErr.join("\n")).toContain("invalid JSON");
+      expect(loginErr.join("\n")).not.toContain(secretToken);
       // Corrupt file must remain untouched rather than being silently overwritten
       expect(readFileSync(file, "utf8")).toBe(corrupt);
 
@@ -589,12 +610,17 @@ describe("authCli", () => {
         }),
       ).toBe(1);
       expect(dirErr.join("\n")).toContain("Cannot read auth state");
+
+      // Failed writeAuthState must clean up its temporary credential file
+      expect(() => writeAuthState({ url: OFFICIAL_AUTH_URL, token: secretToken }, home)).toThrow();
+      const leftoverTmp = readdirSync(home).filter((name) => name.endsWith(".tmp"));
+      expect(leftoverTmp).toEqual([]);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
   });
 
-  it("serializes auth state updates with withAuthStateLock and recovers stale locks", () => {
+  it("serializes auth state updates with withAuthStateLock, recovers stale locks, and fails fast on a lock directory", () => {
     const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
     try {
       const lockPath = path.join(home, "auth.json.lock");
@@ -605,6 +631,10 @@ describe("authCli", () => {
 
       const result = withAuthStateLock(home, () => "acquired");
       expect(result).toBe("acquired");
+
+      // If auth.json.lock is a directory, withAuthStateLock fails cleanly instead of spinning forever
+      mkdirSync(lockPath);
+      expect(() => withAuthStateLock(home, () => "unreachable")).toThrow(/directory/i);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
