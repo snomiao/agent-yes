@@ -8278,7 +8278,7 @@ async function cmdSend(
     .usage(
       "Usage: ay send <keyword> <msg|-> [options]\n\n" +
         "Busy targets receive input without waiting for idle using native Enter input.\n" +
-        "Explicit --code=alt-m requests immediate send and may interrupt work.\n" +
+        "Explicit --code=alt-m or --code=ctrl-x-ctrl-s requests immediate send and may interrupt work.\n" +
         "Existing drafts are protected and may defer delivery.\n\n" +
         "Exit: 0 sent, 3 target unreachable (nothing sent; ay ls shows it as\n" +
         "'unreachable' — ay restart <pid> revives it), 4 QUEUED (accepted, not yet\n" +
@@ -8299,7 +8299,7 @@ async function cmdSend(
       type: "string",
       default: "enter",
       description:
-        "Trailing control code (enter|alt-m|esc|ctrl-c|ctrl-y|tab|none); alt-m may interrupt work",
+        "Trailing control code (enter|alt-m|ctrl-x-ctrl-s|esc|ctrl-c|ctrl-y|tab|none); alt-m/ctrl-x-ctrl-s may interrupt work",
     })
     .option("interrupt", {
       alias: "i",
@@ -8483,7 +8483,7 @@ async function cmdSend(
 
   if (!keyword)
     throw new Error(
-      "usage: ay send <keyword> <msg|-> [--code=enter|alt-m|esc|ctrl-c|ctrl-y|tab|none]",
+      "usage: ay send <keyword> <msg|-> [--code=enter|alt-m|ctrl-x-ctrl-s|esc|ctrl-c|ctrl-y|tab|none]",
     );
 
   // Second line of defence, independent of how the message went missing: never
@@ -9928,7 +9928,7 @@ export const GRACEFUL_EXIT_COMMANDS: Record<string, string> = {
 };
 
 export function isSubmitCode(code: string): boolean {
-  return code === "\r" || code === "\x1bm";
+  return code === "\r" || code === "\x1bm" || code === "\x18\x13";
 }
 
 export function controlCodeFromName(name: string): string {
@@ -9940,6 +9940,19 @@ export function controlCodeFromName(name: string): string {
     case "alt-m":
     case "alt+m":
       return "\x1bm";
+    case "ctrl-x-ctrl-s":
+    case "ctrl+x+ctrl+s":
+    case "ctrl-x ctrl-s":
+    case "ctrl+x ctrl+s":
+      return "\x18\x13";
+    case "ctrl-x":
+    case "ctrl+x":
+    case "ctrlx":
+      return "\x18";
+    case "ctrl-s":
+    case "ctrl+s":
+    case "ctrls":
+      return "\x13";
     case "esc":
     case "escape":
       return "\x1b";

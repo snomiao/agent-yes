@@ -90,6 +90,11 @@ pub fn control_code_from_name(name: &str) -> Result<String, String> {
     match name {
         "enter" | "cr" | "return" => Ok("\r".to_string()),
         "alt-m" | "alt+m" => Ok("\x1bm".to_string()),
+        "ctrl-x-ctrl-s" | "ctrl+x+ctrl+s" | "ctrl-x ctrl-s" | "ctrl+x ctrl+s" => {
+            Ok("\x18\x13".to_string())
+        }
+        "ctrl-x" | "ctrl+x" | "ctrlx" => Ok("\x18".to_string()),
+        "ctrl-s" | "ctrl+s" | "ctrls" => Ok("\x13".to_string()),
         "esc" | "escape" => Ok("\x1b".to_string()),
         "ctrl-c" | "ctrlc" => Ok("\x03".to_string()),
         "ctrl-y" | "ctrly" => Ok("\x19".to_string()),
@@ -3294,11 +3299,11 @@ const SEND_HELP: &str = "\
 Usage: ay send <keyword> <msg|-> [options]
 
 Busy targets receive input without waiting for idle using native Enter input.
-Explicit --code=alt-m requests immediate send and may interrupt work.
+Explicit --code=alt-m or --code=ctrl-x-ctrl-s requests immediate send and may interrupt work.
 Existing drafts are protected and may defer delivery.
 
 Options:
-      --code              Trailing control code (enter|alt-m|esc|ctrl-c|ctrl-y|tab|none)  [default: \"enter\"]
+      --code              Trailing control code (enter|alt-m|ctrl-x-ctrl-s|esc|ctrl-c|ctrl-y|tab|none)  [default: \"enter\"]
   -i, --interrupt         Stop a local target's current turn, wait for idle, then deliver
   -h, --help              Show send options
       --stdin             Read the body from stdin (alias for positional -); send once at EOF
@@ -4343,6 +4348,12 @@ mod tests {
         assert_eq!(control_code_from_name("enter").unwrap(), "\r");
         assert_eq!(control_code_from_name("cr").unwrap(), "\r");
         assert_eq!(control_code_from_name("alt-m").unwrap(), "\x1bm");
+        assert_eq!(control_code_from_name("ctrl-x-ctrl-s").unwrap(), "\x18\x13");
+        assert_eq!(control_code_from_name("ctrl+x+ctrl+s").unwrap(), "\x18\x13");
+        assert_eq!(control_code_from_name("ctrl-x ctrl-s").unwrap(), "\x18\x13");
+        assert_eq!(control_code_from_name("ctrl+x ctrl+s").unwrap(), "\x18\x13");
+        assert_eq!(control_code_from_name("ctrl-x").unwrap(), "\x18");
+        assert_eq!(control_code_from_name("ctrl-s").unwrap(), "\x13");
         assert_eq!(control_code_from_name("esc").unwrap(), "\x1b");
         assert_eq!(control_code_from_name("ctrl-c").unwrap(), "\x03");
         assert_eq!(control_code_from_name("up").unwrap(), "\x1b[A");

@@ -170,8 +170,9 @@ describe("subcommands.isAgentSendTarget (ay send non-agent guard)", () => {
 describe("subcommands.controlCodeFromName", () => {
   it("confirms submit codes while excluding cancellation and navigation", async () => {
     const { isSubmitCode } = await loadModule();
-    for (const code of ["\r", "\x1bm"]) expect(isSubmitCode(code)).toBe(true);
-    for (const code of ["\x1b", "\x03", "\t", ""]) expect(isSubmitCode(code)).toBe(false);
+    for (const code of ["\r", "\x1bm", "\x18\x13"]) expect(isSubmitCode(code)).toBe(true);
+    for (const code of ["\x1b", "\x03", "\x18", "\x13", "\t", ""])
+      expect(isSubmitCode(code)).toBe(false);
   });
   it("maps named codes to the right control bytes", async () => {
     const { controlCodeFromName } = await loadModule();
@@ -179,6 +180,12 @@ describe("subcommands.controlCodeFromName", () => {
     expect(controlCodeFromName("cr")).toBe("\r");
     expect(controlCodeFromName("alt-m")).toBe("\x1bm");
     expect(controlCodeFromName("alt+m")).toBe("\x1bm");
+    expect(controlCodeFromName("ctrl-x-ctrl-s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl+x+ctrl+s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl-x ctrl-s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl+x ctrl+s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl-x")).toBe("\x18");
+    expect(controlCodeFromName("ctrl-s")).toBe("\x13");
     expect(controlCodeFromName("esc")).toBe("\x1b");
     expect(controlCodeFromName("ctrl-c")).toBe("\x03");
     expect(controlCodeFromName("ctrl-y")).toBe("\x19");
