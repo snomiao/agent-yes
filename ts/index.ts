@@ -541,6 +541,8 @@ export default async function agentYes({
   // piped data. Whatever was read beyond the batch is streamed after the agent
   // is ready.
   let pipeComposed = false;
+  // Set while the pipe pump is inside its paste + settle + Enter transaction.
+  let pipeTx: Promise<void> | undefined;
   let pipeCarry = "";
   if (firstBatch && pipeInput) {
     const done = await firstBatch;
@@ -1470,14 +1472,24 @@ export default async function agentYes({
           if (!isBusy()) break;
         }
         if (pumpStop.signal.aborted) return 1;
-        ctx.nextStdout.unready();
-        shell.write(payload);
-        ctx.idleWaiter.ping();
-        await sleep(150); // let the paste land before the Enter that submits it
-        if (pumpStop.signal.aborted) return 1;
-        ctx.nextStdout.unready();
-        shell.write("\r"); // the Enter goes after the paste end marker, never inside it
-        ctx.idleWaiter.ping();
+        // The paste, its settle wait and the Enter are one transaction: keyboard
+        // and FIFO input is held (see the shell writable below) until it ends, so
+        // it can never land between the paste and its Enter.
+        let endTx!: () => void;
+        pipeTx = new Promise<void>((resolve) => (endTx = resolve));
+        try {
+          ctx.nextStdout.unready();
+          shell.write(payload);
+          ctx.idleWaiter.ping();
+          await sleep(150); // let the paste land before the Enter that submits it
+          if (pumpStop.signal.aborted) return 1;
+          ctx.nextStdout.unready();
+          shell.write("\r"); // the Enter goes after the paste end marker, never inside it
+          ctx.idleWaiter.ping();
+        } finally {
+          pipeTx = undefined;
+          endTx();
+        }
         // Give the agent a moment to start its turn and wait until it finishes
         // before accepting the next piped batch.
         if (!(await waitForTurnToSettle({ isBusy, signal: pumpStop.signal }))) return 1;
@@ -1621,6 +1633,8 @@ export default async function agentYes({
           // picker) must receive keys, not hold them until force-ready.
           if (!ctx.menuOnScreen.isReady)
             await Promise.race([ctx.stdinReady.wait(), ctx.menuOnScreen.wait()]);
+          // Hold keyboard/FIFO bytes while a piped paste + Enter is in flight.
+          while (pipeTx) await pipeTx;
           shell.write(data);
           // Forwarded user input counts as activity too (mirrors the Rust
           // runtime's ping on stdin forward) — the auto-retry idle gate below

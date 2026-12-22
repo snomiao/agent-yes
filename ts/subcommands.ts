@@ -7478,7 +7478,7 @@ async function cmdSend(
   // not read so the OS pipe fills and blocks the producer.
   const sourceBackpressure = Boolean(source && fullBody);
   const draftWaitMs = envNumber(process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS) ?? DRAFT_WAIT_MS;
-  const draftDeadline = Date.now() + draftWaitMs;
+  let draftWaited = 0;
   const draftPollMs = Math.min(500, Math.max(20, Math.floor(draftWaitMs / 4)));
   let draftTimedOut = false;
 
@@ -7513,13 +7513,17 @@ async function cmdSend(
         };
         await waitWhileBusy({ isBusy: targetWorking, signal: abort.signal, pollMs: 200 });
         if (!abort.signal.aborted) {
-          const remaining = Math.max(0, draftDeadline - Date.now());
+          // Only time spent waiting on a draft counts toward the timeout, not
+          // time the agent spent busy on a turn before the draft appeared.
+          const remaining = Math.max(0, draftWaitMs - draftWaited);
+          const waitStart = Date.now();
           const clear = await waitWhileDraft({
             hasDraft: targetHasDraftOrPending,
             signal: abort.signal,
             maxMs: remaining,
             pollMs: draftPollMs,
           });
+          draftWaited += Date.now() - waitStart;
           if (!clear && !abort.signal.aborted) {
             draftTimedOut = true;
             break;
@@ -7585,8 +7589,8 @@ async function cmdSend(
             if (parkReason) {
               if (sourceBackpressure && internal.stream) {
                 // Never park piped --lines batches into an unbounded pending queue:
-                // release the lock and keep waiting until draftDeadline, then stop.
-                if (Date.now() < draftDeadline) retryAfterDraft = true;
+                // release the lock and keep waiting until the draft budget is spent, then stop.
+                if (draftWaited < draftWaitMs) retryAfterDraft = true;
                 else draftTimedOut = true;
                 return;
               }

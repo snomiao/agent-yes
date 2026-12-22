@@ -907,6 +907,18 @@ fn is_draft_timeout(reason: &str) -> bool {
     reason.contains("held text for too long")
 }
 
+/// The `ay send --source` child the pump feeds. Scrubs inherited env that would
+/// change how piped text is attributed or wrapped.
+fn pump_send_command(launcher: &crate::cli::JsLauncher, args: &[String]) -> std::process::Command {
+    let mut cmd = launcher.command(args);
+    // `--source` marks the text as piped input; an inherited agent id would
+    // attribute it to whoever launched us.
+    cmd.env_remove("AGENT_YES_PID");
+    // A raw-send override would reject the `--source` remark.
+    cmd.env_remove("AGENT_YES_SEND_RAW");
+    cmd
+}
+
 /// Keeps the last lines an `ay send` child wrote to stderr, for the reason
 /// shown when it fails.
 #[derive(Clone, Default)]
@@ -1181,11 +1193,7 @@ impl PumpStarter {
             .name("ay-stdin-pump".into())
             .spawn(move || {
                 let mut spawn = || {
-                    launcher
-                        .command(&args)
-                        // `--source` marks the text as piped input; an inherited
-                        // agent id would attribute it to whoever launched us.
-                        .env_remove("AGENT_YES_PID")
+                    pump_send_command(&launcher, &args)
                         .stdin(std::process::Stdio::piped())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::piped())
@@ -2397,6 +2405,28 @@ mod tests {
         assert_eq!(result, PumpResult::Finished);
         assert_eq!(runs.load(Ordering::Relaxed), 1);
         assert!(shared.failure().is_none());
+    }
+
+    #[test]
+    fn pump_child_env_drops_pid_and_raw_overrides() {
+        let launcher = crate::cli::JsLauncher {
+            target: "/nonexistent/ay".into(),
+            name: "ay".into(),
+        };
+        let cmd = pump_send_command(&launcher, &["send".to_string()]);
+        let removed: Vec<_> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            removed.contains(&"AGENT_YES_PID".to_string()),
+            "{removed:?}"
+        );
+        assert!(
+            removed.contains(&"AGENT_YES_SEND_RAW".to_string()),
+            "{removed:?}"
+        );
     }
 
     #[cfg(unix)]
