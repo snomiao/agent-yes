@@ -2156,7 +2156,17 @@ const STREAM_BOOLEAN_FLAGS: &[&str] = &[
     "--stream-partial-output",
 ];
 
-pub fn launch_flags_from_argv(argv: &[String], cli: &str, _prompt: Option<&str>) -> LaunchFlags {
+pub fn launch_flags_from_argv(argv: &[String], cli: &str, prompt: Option<&str>) -> LaunchFlags {
+    launch_flags_from_argv_opts(argv, cli, prompt, false)
+}
+
+/// Same as [`launch_flags_from_argv`]; `stream` marks a recorded stream session.
+pub fn launch_flags_from_argv_opts(
+    argv: &[String],
+    cli: &str,
+    _prompt: Option<&str>,
+    stream: bool,
+) -> LaunchFlags {
     let mut i = 1usize;
     let mut script = argv.first().map(String::as_str).unwrap_or("");
     if is_interpreter_bin(script)
@@ -2176,9 +2186,20 @@ pub fn launch_flags_from_argv(argv: &[String], cli: &str, _prompt: Option<&str>)
     // `--stream` launches treat the first `--` as the wrapper separator and
     // parse what follows as native stream flags.
     let dash_at = rest.iter().position(|t| t == "--").unwrap_or(rest.len());
-    let stream_launch = rest[..dash_at]
-        .iter()
-        .any(|t| t == "--stream" || t == "--stream=true");
+    // Also stream when recorded as a stream session or when the native stream
+    // flags (`--output-format stream-json`) make the launch an implicit stream.
+    let implicit_stream = rest.iter().enumerate().any(|(idx, t)| {
+        ((t == "--output-format" || t == "--input-format")
+            && rest.get(idx + 1).is_some_and(|v| v == "stream-json"))
+            || t == "--output-format=stream-json"
+            || t == "--input-format=stream-json"
+    });
+    let stream_launch = stream
+        || implicit_stream
+        || rest[..dash_at]
+            .iter()
+            .any(|t| t == "--stream" || t == "--stream=true");
+    let cli_bound = is_cli_bound_script(script);
     let mut stream_sep_seen = false;
 
     let mut k = 0usize;
@@ -2261,11 +2282,16 @@ pub fn launch_flags_from_argv(argv: &[String], cli: &str, _prompt: Option<&str>)
 
             // Native flags replay after the positional CLI name, never after
             // `--` (the launch parsers treat everything after `--` as prompt).
-            let target = if after_positional_cli {
-                &mut native
-            } else {
-                &mut wrapper
-            };
+            // Unknown flags of a CLI-bound launcher (`cy --model m`) are the
+            // wrapped CLI's too: the generic `--cli=` relaunch would drop them.
+            let to_native = after_positional_cli || cli_bound;
+            // `-c` is Claude's continue shorthand (the resume args supply it);
+            // other CLIs use it for config overrides (`codex -c key=val`).
+            if to_native && cli == "claude" && a == "-c" {
+                k += 1;
+                continue;
+            }
+            let target = if to_native { &mut native } else { &mut wrapper };
             target.push(a.clone());
             let stream_bool =
                 stream_launch && after_positional_cli && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
@@ -2357,8 +2383,29 @@ pub fn build_restart_argv(
     restore_args: &[String],
     fresh: bool,
 ) -> Vec<String> {
+    build_restart_argv_opts(
+        cli,
+        live_argv,
+        prompt,
+        resume_args,
+        restore_args,
+        fresh,
+        false,
+    )
+}
+
+/// Same as [`build_restart_argv`]; `stream` marks a recorded stream session.
+pub fn build_restart_argv_opts(
+    cli: &str,
+    live_argv: Option<&[String]>,
+    prompt: Option<&str>,
+    resume_args: &[String],
+    restore_args: &[String],
+    fresh: bool,
+    stream: bool,
+) -> Vec<String> {
     let launch = match live_argv {
-        Some(argv) => launch_flags_from_argv(argv, cli, prompt),
+        Some(argv) => launch_flags_from_argv_opts(argv, cli, prompt, stream),
         None => LaunchFlags {
             wrapper: Vec::new(),
             native: Vec::new(),
@@ -2783,13 +2830,14 @@ fn run_restart(args: &[String]) -> CliOutcome {
         .and_then(|c| c.restore_args.clone());
     let plan = resolve_resume_args(restore_args.as_deref(), fresh, record.prompt.as_deref());
 
-    let relaunch_args = build_restart_argv(
+    let relaunch_args = build_restart_argv_opts(
         &record.cli,
         live_argv.as_deref(),
         record.prompt.as_deref(),
         &plan.args,
         restore_args.as_deref().unwrap_or(&[]),
         plan.kind == "fresh",
+        record.mode.as_deref() == Some("stream"),
     );
     let caller_env: HashMap<String, String> = std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
@@ -3825,6 +3873,94 @@ mod tests {
                 "claude",
                 "--verbose"
             ])
+        );
+
+        // Implicit stream-json and recorded stream launches keep native args after `--`
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "--",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose"
+                ])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&[
+                "--continue",
+                "claude",
+                "--output-format",
+                "stream-json",
+                "--verbose"
+            ])
+        );
+        assert_eq!(
+            build_restart_argv_opts(
+                "claude",
+                Some(&sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "--",
+                    "--model",
+                    "model-a"
+                ])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+                true,
+            ),
+            sv(&["--continue", "claude", "--model", "model-a"])
+        );
+
+        // Codex `-c key=val` stays native; Claude native `-c` is stripped;
+        // CLI-bound launcher flags become native
+        assert_eq!(
+            build_restart_argv(
+                "codex",
+                Some(&sv(&["/x/ay", "codex", "-p", "profile-a", "-c", "foo=bar"])),
+                None,
+                &resume,
+                &resume,
+                false,
+            ),
+            sv(&[
+                "--cli=codex",
+                "resume",
+                "--last",
+                "-p",
+                "profile-a",
+                "-c",
+                "foo=bar"
+            ])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/ay", "claude", "-c", "--model", "m"])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--continue", "claude", "--model", "m"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/cy", "--model", "m", "--", "hello"])),
+                Some("hello"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--continue", "claude", "--model", "m"])
         );
 
         // parse_environ and restart_launch_env

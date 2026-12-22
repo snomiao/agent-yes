@@ -503,7 +503,19 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
     // Parse prompt from remaining args (after --)
     let raw_cli_args = remaining_args.clone();
     let explicit_prompt = args.prompt.clone();
-    let (cli_args, prompt) = extract_prompt_from_args(remaining_args, args.prompt);
+    // `--cli=<cli> resume ...` (how `ay restart` relaunches Codex): `resume` is
+    // the wrapped CLI's own subcommand, not prompt text, so keep it native.
+    let resume_subcommand = trailing_cli.is_none()
+        && args.cli != "claude"
+        && remaining_args.first().is_some_and(|a| a == "resume");
+    let (cli_args, prompt) = if resume_subcommand {
+        let (mut cli_args, prompt) =
+            extract_prompt_from_args(remaining_args[1..].to_vec(), args.prompt);
+        cli_args.insert(0, "resume".to_string());
+        (cli_args, prompt)
+    } else {
+        extract_prompt_from_args(remaining_args, args.prompt)
+    };
 
     // Handle swarm mode: new --swarm flag takes precedence over deprecated flags
     let swarm = if args.swarm.is_some() {
@@ -895,6 +907,22 @@ mod tests {
         assert_eq!(result.cli, "claude");
         assert_eq!(result.cli_args, vec!["--some-flag", "value"]);
         assert_eq!(result.prompt, Some("fix the bug".into()));
+    }
+
+    #[test]
+    fn test_resolve_args_keeps_codex_resume_subcommand_native() {
+        let mut args = default_args();
+        args.cli = "codex".into();
+        args.args = vec![
+            "resume".into(),
+            "--last".into(),
+            "-p".into(),
+            "profile-a".into(),
+        ];
+        let result = resolve_args(args, "agent-yes").unwrap();
+        assert_eq!(result.cli, "codex");
+        assert_eq!(result.cli_args, vec!["resume", "--last", "-p", "profile-a"]);
+        assert_eq!(result.prompt, None);
     }
 
     #[test]

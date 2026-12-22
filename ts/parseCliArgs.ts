@@ -292,6 +292,10 @@ export function parseCliArgs(
   // Collect bare positional words as prompt text (e.g., `cy arg1 arg2` → prompt = "arg1 arg2")
   const positionalPromptWords: string[] = [];
 
+  // `--cli=<cli> resume …` (how `ay restart` relaunches Codex): `resume` is the
+  // wrapped CLI's own subcommand, not the positional CLI selector, so keep it.
+  const resumeSubcommand =
+    !cliName && Boolean(parsedArgv.cli) && String(parsedArgv._[0]) === "resume";
   const cliArgsForSpawn = (() => {
     if (parsedArgv._[0] && !cliName) {
       // Explicit CLI name provided as positional arg — separate flags from bare
@@ -299,7 +303,10 @@ export function parseCliArgs(
       // flags must stay reachable), but a flag that agent-yes also defines is a
       // likely misplacement — `ay claude --timeout=30s` would silently drop the
       // timeout (#349) — so warn on those without changing what's forwarded.
-      const allAfterCli = rawArgs.slice((cliArgIndex ?? 0) + 1, dashIndex ?? undefined);
+      const allAfterCli = rawArgs.slice(
+        (cliArgIndex ?? 0) + (resumeSubcommand ? 0 : 1),
+        dashIndex ?? undefined,
+      );
       const misplaced = allAfterCli.filter((arg) => {
         const [flag] = arg.split("=");
         return (
@@ -319,7 +326,9 @@ export function parseCliArgs(
       const result: string[] = [];
       for (let i = 0; i < allAfterCli.length; i++) {
         const arg = allAfterCli[i]!;
-        if (arg.startsWith("-")) {
+        if (resumeSubcommand && i === 0) {
+          result.push(arg);
+        } else if (arg.startsWith("-")) {
           result.push(arg);
           // Consume the next arg as the flag's value if separate (--flag value)
           if (!arg.includes("=") && i + 1 < allAfterCli.length) {
@@ -395,7 +404,7 @@ export function parseCliArgs(
     nativeArgs: (() => {
       const args =
         parsedArgv._[0] && !cliName
-          ? rawArgs.slice((cliArgIndex ?? 0) + 1)
+          ? rawArgs.slice((cliArgIndex ?? 0) + (resumeSubcommand ? 0 : 1))
           : [
               ...cliArgsForSpawn,
               ...positionalPromptWords,

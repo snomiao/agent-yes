@@ -4525,6 +4525,63 @@ describe("subcommands.buildRestartArgv", () => {
       }),
     ).toEqual(["--prompt", "run the task", "--stream", "claude", "--verbose"]);
   });
+  it("keeps native args after -- on implicit stream-json and recorded stream launches", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = [
+      "/x/agent-yes",
+      "--cli=claude",
+      "--",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+    ];
+    expect(buildRestartArgv("claude", argv, undefined, ["--continue"], ["--continue"])).toEqual([
+      "--continue",
+      "claude",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+    ]);
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "--cli=claude", "--", "--model", "model-a"],
+        undefined,
+        ["--continue"],
+        ["--continue"],
+        { stream: true },
+      ),
+    ).toEqual(["--continue", "claude", "--model", "model-a"]);
+  });
+  it("keeps Codex resume in cliArgsForSpawn and native -c config across restarts", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const { parseCliArgs } = await import("./parseCliArgs.ts");
+    const resume = ["resume", "--last"];
+    const first = buildRestartArgv(
+      "codex",
+      ["/x/ay", "codex", "-p", "profile-a", "-c", "foo=bar"],
+      undefined,
+      resume,
+      resume,
+    );
+    expect(first).toEqual(["--cli=codex", "resume", "--last", "-p", "profile-a", "-c", "foo=bar"]);
+    const parsed = parseCliArgs(["bun", "agent-yes", ...first], undefined, { quiet: true });
+    expect(parsed.cliArgs).toEqual(["resume", "--last", "-p", "profile-a", "-c", "foo=bar"]);
+    expect(
+      buildRestartArgv("codex", ["/x/agent-yes", ...first], undefined, resume, resume),
+    ).toEqual(first);
+  });
+  it("strips Claude native -c but keeps CLI-bound launcher flags as native", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv("claude", ["/x/ay", "claude", "-c", "--model", "m"], undefined, [
+        "--continue",
+      ]),
+    ).toEqual(["--continue", "claude", "--model", "m"]);
+    expect(
+      buildRestartArgv("claude", ["/x/cy", "--model", "m", "--", "hello"], "hello", ["--continue"]),
+    ).toEqual(["--continue", "claude", "--model", "m"]);
+  });
   it("strips wrapper -c on both normal and --fresh restarts", async () => {
     const { buildRestartArgv } = await loadModule();
     expect(

@@ -9053,6 +9053,7 @@ export function launchFlagsFromArgv(
   argv: string[],
   cli: string,
   _prompt?: string,
+  opts: { stream?: boolean } = {},
 ): { wrapper: string[]; native: string[]; passthrough: string[] } {
   let i = 1;
   let script = argv[0] ?? "";
@@ -9070,9 +9071,22 @@ export function launchFlagsFromArgv(
   // `--stream` launches treat the first `--` as the wrapper separator and parse
   // what follows as native stream flags (see `parseCliArgs().nativeArgs`).
   const dashAt = rest.indexOf("--");
-  const streamLaunch = rest
-    .slice(0, dashAt === -1 ? rest.length : dashAt)
-    .some((t) => t === "--stream" || t === "--stream=true");
+  // Also stream when recorded as a stream session or when the native stream
+  // flags (`--output-format stream-json`) make the launch an implicit stream.
+  const implicitStream = rest.some(
+    (t, idx) =>
+      (t === "--output-format" && rest[idx + 1] === "stream-json") ||
+      t === "--output-format=stream-json" ||
+      (t === "--input-format" && rest[idx + 1] === "stream-json") ||
+      t === "--input-format=stream-json",
+  );
+  const streamLaunch =
+    opts.stream === true ||
+    implicitStream ||
+    rest
+      .slice(0, dashAt === -1 ? rest.length : dashAt)
+      .some((t) => t === "--stream" || t === "--stream=true");
+  const cliBound = isCliBoundScript(script);
   let streamSepSeen = false;
 
   for (let k = 0; k < rest.length; k++) {
@@ -9137,7 +9151,12 @@ export function launchFlagsFromArgv(
       // re-parses them (e.g. `-p` as `--prompt`) on relaunch. They replay after
       // the positional CLI name, NOT after `--` (the launch parsers treat
       // everything after `--` as prompt text).
-      const target = afterPositionalCli ? native : wrapper;
+      // Unknown flags of a CLI-bound launcher (`cy --model m`) are the wrapped
+      // CLI's too: the generic `--cli=` relaunch would otherwise drop them.
+      const target = afterPositionalCli || cliBound ? native : wrapper;
+      // `-c` is Claude's continue shorthand (the resume args supply it); other
+      // CLIs use it for config overrides (`codex -c key=val`), which stay.
+      if (target === native && cli === "claude" && a === "-c") continue;
       target.push(a);
       const streamBool = streamLaunch && afterPositionalCli && STREAM_BOOLEAN_FLAGS.has(a);
       if (!hasEq && !streamBool && k + 1 < rest.length && !rest[k + 1]!.startsWith("-")) {
@@ -9216,10 +9235,10 @@ export function buildRestartArgv(
   prompt: string | undefined,
   resumeArgs: string[],
   restoreArgs: string[] = [],
-  opts: { fresh?: boolean } = {},
+  opts: { fresh?: boolean; stream?: boolean } = {},
 ): string[] {
   const launch = liveArgv
-    ? launchFlagsFromArgv(liveArgv, cli, prompt)
+    ? launchFlagsFromArgv(liveArgv, cli, prompt, { stream: opts.stream })
     : { wrapper: [], native: [], passthrough: [] };
   // On --fresh, `resumeArgs` is the replayed prompt, not resume flags.
   const resumeFlagArgs = opts.fresh === true ? [] : resumeArgs;
@@ -9649,6 +9668,7 @@ async function cmdRestart(rest: string[]): Promise<number> {
       Bun.which("agent-yes") ?? "agent-yes",
       ...buildRestartArgv(record.cli, live.argv, record.prompt, resumeArgs, conf?.restoreArgs, {
         fresh: resumeKind === "fresh",
+        stream: record.mode === "stream",
       }),
     ],
     {
