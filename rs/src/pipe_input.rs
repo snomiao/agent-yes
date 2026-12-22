@@ -479,6 +479,11 @@ impl FirstBatch {
         let Some(first) = self.first_byte_at else {
             return Some(self.start_ms + self.cfg.grace_ms);
         };
+        // Zero grace: only bytes already available join the batch, so once the first
+        // chunk is in, nothing further is waited for (idle/max-wait do not apply).
+        if self.cfg.grace_ms == 0 {
+            return Some(self.last_chunk_at.max(first));
+        }
         let max_wait = first + self.cfg.max_wait_ms;
         Some(if self.acc.is_empty() {
             max_wait
@@ -519,7 +524,7 @@ impl FirstBatch {
                 if now_ms < deadline {
                     return None;
                 }
-                if self.first_byte_at.is_none() {
+                if self.first_byte_at.is_none() || self.cfg.grace_ms == 0 {
                     return Some(self.finish(DoneReason::Grace, false));
                 }
                 if !self.acc.is_empty() && now_ms >= self.last_chunk_at + self.cfg.idle_ms {
@@ -780,9 +785,14 @@ pub fn collect_first_batch(
             Ok(Chunk::Data(bytes)) => {
                 let text = decoder.push(&bytes);
                 // A chunk that adds nothing still lets a due deadline fire.
-                machine
-                    .feed(clock(), Event::Chunk(text))
-                    .or_else(|| machine.feed(clock(), Event::Tick))
+                let fed = machine.feed(clock(), Event::Chunk(text));
+                if zero_grace {
+                    // Next loop polls with no wait: bytes already queued still join,
+                    // an open-but-quiet producer ends the batch at once.
+                    fed
+                } else {
+                    fed.or_else(|| machine.feed(clock(), Event::Tick))
+                }
             }
             Ok(Chunk::Eof) | Err(RecvTimeoutError::Disconnected) => {
                 reader_eof = true;
@@ -2292,6 +2302,28 @@ mod tests {
             collected.done
         );
         reader.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reader_zero_grace_does_not_wait_on_an_open_unterminated_producer() {
+        let mut pipe = Pipe::new();
+        pipe.write("partial without newline");
+        let reader = spawn_reader(pipe.read, false);
+        let mut decoder = TextDecoder::new();
+        let started = std::time::Instant::now();
+        // `pipe` keeps its write end open, like a producer that stays connected.
+        let collected = collect_first_batch(&reader, &mut decoder, BatchConfig::new(0, 16384));
+        assert_eq!(collected.done.reason, DoneReason::Grace);
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "must not wait for idle/max-wait: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(collected.done.batch, "");
+        assert_eq!(collected.done.carry, "partial without newline");
+        reader.stop.store(true, Ordering::Relaxed);
+        drop(pipe);
     }
 
     // -- the pump -------------------------------------------------------------

@@ -19,6 +19,16 @@ describe("bare prompt words (`ay codex explain all those msgs`)", () => {
     expect(config.nativeArgs).toEqual(["explain", "all", "those", "msgs"]);
   });
 
+  it("--cli <name> keeps numeric-looking first words verbatim ('1.0', '0')", () => {
+    for (const first of ["1.0", "0"]) {
+      const config = parse("--cli", "codex", first, "hello");
+      expect(config.cli).toBe("codex");
+      expect(config.prompt).toBe(`${first} hello`);
+      expect(config.cliArgs).toEqual([]);
+      expect(config.nativeArgs).toEqual([first, "hello"]);
+    }
+  });
+
   it("--cli=<name> keeps the first bare word too, and flags after it still reach the CLI", () => {
     const config = parse("--cli=codex", "explain", "--search", "x");
     expect(config.cli).toBe("codex");

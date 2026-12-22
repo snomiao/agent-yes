@@ -23,6 +23,7 @@ import {
   isNestedPid,
   openControllingTty,
   waitForTurnToSettle,
+  PASTE_DEFERRED,
   pasteAndSubmit,
   waitWhileBusy,
   waitWhileDraft,
@@ -291,7 +292,18 @@ describe("collectFirstBatch (real timers, fake pipe)", () => {
       graceMs: 0,
       idleMs: 30,
     });
-    expect(done).toMatchObject({ reason: "idle", batch: "ready\n" });
+    expect(done).toMatchObject({ reason: "grace", batch: "ready\n" });
+    input.destroy();
+  });
+  it("a zero grace does not wait on an open producer that wrote an unterminated chunk", async () => {
+    const input = new PassThrough();
+    input.write("partial without newline"); // the producer stays connected
+    const started = Date.now();
+    const src = new PipeSource(decodeStdin(input));
+    const done = await collectFirstBatch(src, { graceMs: 0 });
+    expect(Date.now() - started).toBeLessThan(250);
+    expect(done).toMatchObject({ reason: "grace", batch: "", eof: false });
+    expect(done.carry).toBe("partial without newline"); // kept for the pump
     input.destroy();
   });
   it("a zero grace is not raised to a grace period on a silent pipe", async () => {
@@ -895,6 +907,39 @@ describe("pasteAndSubmit", () => {
   it("holds the per-agent lock across the whole paste -> Enter transaction", async () => {
     const { log } = await run({});
     expect(log).toEqual(["lock+", "begin", "paste", "settle", "ENTER", "end", "lock-"]);
+  });
+
+  it("defers without typing when a draft appeared while waiting for the lock", async () => {
+    const log: string[] = [];
+    let draft = false;
+    const code = await pasteAndSubmit({
+      payload: "PASTE",
+      signal: new AbortController().signal,
+      // Another sender holds the lock; the user starts typing while we wait.
+      lock: async (fn) => {
+        draft = true;
+        return fn();
+      },
+      ready: async () => !draft,
+      begin: () => log.push("begin"),
+      write: (d) => log.push(d),
+      sleep: async () => {},
+    });
+    expect(code).toBe(PASTE_DEFERRED);
+    expect(log).toEqual([]); // nothing pasted, no Enter, no transaction started
+  });
+
+  it("pastes when the box is still free once the lock is held", async () => {
+    const log: string[] = [];
+    const code = await pasteAndSubmit({
+      payload: "PASTE",
+      signal: new AbortController().signal,
+      ready: async () => true,
+      write: (d) => log.push(d),
+      sleep: async () => {},
+    });
+    expect(code).toBe(0);
+    expect(log).toEqual(["PASTE", "\r"]);
   });
 
   it("does not send the Enter when the agent exited during the settle wait", async () => {

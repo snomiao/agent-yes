@@ -214,6 +214,9 @@ export class FirstBatch {
   nextDeadline(): number | undefined {
     if (this.finished) return undefined;
     if (this.firstByteAt === undefined) return this.startMs + this.options.graceMs;
+    // Zero grace: only bytes already available join the batch, so once the first
+    // chunk is in nothing further is waited for (idle / max-wait do not apply).
+    if (this.options.graceMs === 0) return Math.max(this.lastChunkAt, this.firstByteAt);
     const maxWait = this.firstByteAt + this.maxWaitMs;
     return this.acc ? Math.min(maxWait, this.lastChunkAt + this.idleMs) : maxWait;
   }
@@ -240,7 +243,8 @@ export class FirstBatch {
     }
     const deadline = this.nextDeadline();
     if (deadline === undefined || nowMs < deadline) return undefined;
-    if (this.firstByteAt === undefined) return this.finish("grace", false);
+    if (this.firstByteAt === undefined || this.options.graceMs === 0)
+      return this.finish("grace", false);
     if (this.acc && nowMs >= this.lastChunkAt + this.idleMs) return this.finish("idle", false);
     return this.finish("max-wait", false);
   }
@@ -346,6 +350,9 @@ export async function collectFirstBatch(
       done = machine.feed(clock(), { type: "tick" });
     } else {
       source.take();
+      // After a chunk a zero grace polls again: bytes already queued still join,
+      // an open-but-quiet producer ends the batch without waiting.
+      zeroPoll = options.graceMs === 0;
       done = outcome.done
         ? machine.feed(clock(), { type: "eof" })
         : machine.feed(clock(), { type: "chunk", text: outcome.value });
@@ -693,8 +700,17 @@ export async function waitForTurnToSettle(opts: {
  * `begin`/`end` run inside the lock, around the writes only. Returns 0, or 1
  * when `signal` aborted before the Enter.
  */
+/** `pasteAndSubmit` returns this when `ready` found the box taken once the lock was held. */
+export const PASTE_DEFERRED = -1;
+
 export async function pasteAndSubmit(opts: {
   payload: string;
+  /**
+   * Checked once the lock is held, before anything is written: false means the box
+   * was taken (a draft, a dialog, a new turn) while we waited, so nothing is typed
+   * and `PASTE_DEFERRED` is returned for the caller to retry.
+   */
+  ready?: () => Promise<boolean>;
   write: (data: string) => void;
   signal: AbortSignal;
   lock?: <T>(fn: () => Promise<T>) => Promise<T>;
@@ -707,6 +723,8 @@ export async function pasteAndSubmit(opts: {
   const lock = opts.lock ?? (<T>(fn: () => Promise<T>) => fn());
   const sleep = opts.sleep ?? ((ms: number) => abortableSleep(ms, opts.signal));
   return lock(async () => {
+    if (opts.signal.aborted) return 1;
+    if (opts.ready && !(await opts.ready())) return PASTE_DEFERRED;
     opts.begin?.();
     try {
       await opts.focus?.();

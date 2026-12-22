@@ -65,6 +65,7 @@ import {
   PUMP_EXIT_QUEUED,
   releaseStdinToDevNull,
   waitForTurnToSettle,
+  PASTE_DEFERRED,
   pasteAndSubmit,
   waitWhileBusy,
   waitWhileDraft,
@@ -1442,38 +1443,20 @@ export default async function agentYes({
           ? frameAsPaste(text)
           : text;
         const isBusy = () => Boolean(isStillWorkingQ());
-        // Wait until the agent is ready, idle (not mid-turn), and its input box
-        // holds no draft before writing the next batch. While we wait, later
-        // lines stay in the OS pipe and apply backpressure to the producer.
-        while (!pumpStop.signal.aborted) {
-          await ctx.stdinReady.wait(pumpStop.signal);
-          if (pumpStop.signal.aborted) return 1;
-          if (!(await waitWhileBusy({ isBusy, signal: pumpStop.signal }))) return 1;
-          // Never type into the user's own half-written message (the check
-          // `ay send` makes): wait for the box to be free, give up after a while.
-          const clear = await waitWhileDraft({
-            hasDraft: async () => {
-              try {
-                const mine = (await readGlobalPids({ liveOnly: true })).find(
-                  (r) => r.pid === shell.pid,
-                );
-                if (!mine) return false;
-                const { readComposerState } = await import("./subcommands.ts");
-                // Like `ay send`: a draft, or a box that holds one out of sight, parks it.
-                const { kind } = await readComposerState(mine);
-                return kind === "draft" || kind === "hidden";
-              } catch {
-                return false; // cannot see the box: deliver, as `ay send` does
-              }
-            },
-            signal: pumpStop.signal,
-          });
-          if (pumpStop.signal.aborted) return 1;
-          if (!clear) return PUMP_EXIT_QUEUED;
-          // Re-check busy in case the agent started a turn while waiting on a draft.
-          if (!isBusy()) break;
-        }
-        if (pumpStop.signal.aborted) return 1;
+        const hasDraft = async () => {
+          try {
+            const mine = (await readGlobalPids({ liveOnly: true })).find(
+              (r) => r.pid === shell.pid,
+            );
+            if (!mine) return false;
+            const { readComposerState } = await import("./subcommands.ts");
+            // Like `ay send`: a draft, or a box that holds one out of sight, parks it.
+            const { kind } = await readComposerState(mine);
+            return kind === "draft" || kind === "hidden";
+          } catch {
+            return false; // cannot see the box: deliver, as `ay send` does
+          }
+        };
         // The paste, its settle wait and the Enter are one transaction, held
         // under the same per-agent lock `ay send` takes: neither a keyboard/FIFO
         // write (held by `pipeTx`) nor another `ay send` can land between them.
@@ -1494,24 +1477,44 @@ export default async function agentYes({
                 }).catch(() => false);
               }
             : undefined;
-        const code = await pasteAndSubmit({
-          payload,
-          signal: pumpStop.signal,
-          lock: (fn) => withIpcLock(shell.pid, fn),
-          focus,
-          begin: () => {
-            pipeTx = new Promise<void>((resolve) => (endTx = resolve));
-          },
-          end: () => {
-            pipeTx = undefined;
-            endTx();
-          },
-          write: (data) => {
-            ctx.nextStdout.unready();
-            shell.write(data);
-            ctx.idleWaiter.ping();
-          },
-        });
+        // Wait until the agent is ready, idle (not mid-turn), and its input box
+        // holds no draft, then paste. The box is checked again once the send lock
+        // is held (another `ay send` may have held it while the user started
+        // typing); if it was taken meanwhile we go back to waiting.
+        // While we wait, later lines stay in the OS pipe and apply backpressure.
+        let code = PASTE_DEFERRED;
+        while (code === PASTE_DEFERRED) {
+          if (pumpStop.signal.aborted) return 1;
+          await ctx.stdinReady.wait(pumpStop.signal);
+          if (pumpStop.signal.aborted) return 1;
+          if (!(await waitWhileBusy({ isBusy, signal: pumpStop.signal }))) return 1;
+          // Never type into the user's own half-written message (the check
+          // `ay send` makes): wait for the box to be free, give up after a while.
+          const clear = await waitWhileDraft({ hasDraft, signal: pumpStop.signal });
+          if (pumpStop.signal.aborted) return 1;
+          if (!clear) return PUMP_EXIT_QUEUED;
+          // Re-check busy in case the agent started a turn while waiting on a draft.
+          if (isBusy()) continue;
+          code = await pasteAndSubmit({
+            payload,
+            signal: pumpStop.signal,
+            lock: (fn) => withIpcLock(shell.pid, fn),
+            ready: async () => !isBusy() && !(await hasDraft()),
+            focus,
+            begin: () => {
+              pipeTx = new Promise<void>((resolve) => (endTx = resolve));
+            },
+            end: () => {
+              pipeTx = undefined;
+              endTx();
+            },
+            write: (data) => {
+              ctx.nextStdout.unready();
+              shell.write(data);
+              ctx.idleWaiter.ping();
+            },
+          });
+        }
         if (code) return code;
         // Give the agent a moment to start its turn and wait until it finishes
         // before accepting the next piped batch.

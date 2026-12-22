@@ -213,6 +213,9 @@ export function buildParser(argv: string[], supportedClis?: readonly string[]) {
     .parserConfiguration({
       "unknown-options-as-args": true,
       "halt-at-non-option": true,
+      // Keep positional tokens verbatim: `1.0` must not become `1`, or its position
+      // in raw argv (the prompt boundary) can no longer be found.
+      "parse-positional-numbers": false,
     });
   return yargsInstance;
 }
@@ -311,7 +314,7 @@ export function parseCliArgs(
   const positionalPromptWords: string[] = [];
 
   const cliArgsForSpawn = (() => {
-    if (parsedArgv._[0] && !cliName) {
+    if (parsedArgv._[0] !== undefined && !cliName) {
       // Explicit CLI name provided as positional arg — separate flags from bare
       // words. Every flag here is forwarded to the wrapped CLI BY DESIGN (its
       // flags must stay reachable), but a flag that agent-yes also defines is a
@@ -412,7 +415,7 @@ export function parseCliArgs(
     // the original native tokens, including flags written after that separator.
     nativeArgs: (() => {
       const args =
-        parsedArgv._[0] && !cliName
+        parsedArgv._[0] !== undefined && !cliName
           ? rawArgs.slice(afterCliName)
           : [
               ...cliArgsForSpawn,
@@ -420,7 +423,7 @@ export function parseCliArgs(
               ...(dashIndex === undefined ? [] : rawArgs.slice(dashIndex + 1)),
             ];
       const separator = args.indexOf("--");
-      if (parsedArgv._[0] && !cliName && separator !== -1) args.splice(separator, 1);
+      if (parsedArgv._[0] !== undefined && !cliName && separator !== -1) args.splice(separator, 1);
       return args;
     })(),
     worktree: parsedArgv.worktree,
