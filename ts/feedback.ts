@@ -51,7 +51,7 @@ export async function cmdFeedback(args: string[], stdin = process.stdin): Promis
       pipe ? (!positionals.length && stdin.isTTY ? "" : await text(stdin)) : positionals.join(" ")
     ).trim();
     if (!message) throw new Error("Message cannot be empty.\n" + help);
-    if (message.length > 4000) throw new Error("Message exceeds 4000 characters");
+    if ([...message].length > 4000) throw new Error("Message exceeds 4000 characters");
     const payload = {
       message,
       category,

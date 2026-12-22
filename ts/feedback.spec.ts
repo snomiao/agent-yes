@@ -101,6 +101,17 @@ it("rejects invalid inputs before sending", async () => {
 it("accepts 4000 characters after trimming", async () => {
   expect(await run([" " + "x".repeat(4000)])).toBe(0);
 });
+it("counts supplementary Unicode code points up to 4000", async () => {
+  expect(await run(["😀".repeat(2001)])).toBe(0);
+  expect(await run(["😀".repeat(4000)])).toBe(0);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(await run(["--json", "😀".repeat(4001)])).toBe(1);
+  expect(JSON.parse(output.mock.lastCall![0])).toEqual({
+    ok: false,
+    error: "Message exceeds 4000 characters",
+  });
+  expect(request).toHaveBeenCalledTimes(2);
+});
 it("reports server, protocol and transport errors", async () => {
   request
     .mockResolvedValueOnce(Response.json({ ok: false, error: "invalid" }, { status: 400 }))
