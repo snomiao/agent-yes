@@ -2269,8 +2269,11 @@ pub fn launch_flags_from_argv_opts(
                     continue;
                 }
                 // Past the first native flag, clap's trailing args are the wrapped CLI's
-                // own: `-c key=val` (config override) and `-p profile` are native there.
-                let ambiguous_short = native_started && (a == "-c" || a == "-p");
+                // own: every later option (`--verbose`, `-c key=val`, `-p profile`, the
+                // attached `-p=x` forms) is native, never pulled back into the wrapper.
+                // `--prompt` stays the wrapper's: the prompt is replayed separately, so keeping it
+                // native would duplicate it on relaunch.
+                let ambiguous_short = native_started && name != "--prompt";
                 if !ambiguous_short && (name == "--prompt" || name == "-p") {
                     if !has_eq && k + 1 < rest.len() {
                         k += 1;
@@ -2301,7 +2304,7 @@ pub fn launch_flags_from_argv_opts(
                 }
                 // Past the first native flag after `--cli=<cli>`, `-r` is the wrapped CLI's
                 // own (Claude's resume shorthand), not the wrapper's `--robust`.
-                if (name == "-r" && !native_started) || name == "--robust" {
+                if !ambiguous_short && (name == "-r" || name == "--robust") {
                     wrapper.push(a.clone());
                     if !has_eq
                         && rest
@@ -4174,6 +4177,44 @@ mod tests {
             sv(&["--cli=claude", "hello"])
         );
 
+        // Every option after the first native flag is native (not pulled back into the wrapper).
+        assert_eq!(
+            launch_flags_from_argv(
+                &sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "--model",
+                    "opus",
+                    "--verbose"
+                ]),
+                "claude",
+                None,
+            ),
+            LaunchFlags {
+                wrapper: vec![],
+                native: sv(&["--model", "opus", "--verbose"]),
+                passthrough: vec![],
+            }
+        );
+        assert_eq!(
+            launch_flags_from_argv(
+                &sv(&[
+                    "/x/agent-yes",
+                    "--cli=codex",
+                    "--model",
+                    "x",
+                    "-p=profile-a",
+                    "-c=model=example"
+                ]),
+                "codex",
+                None,
+            ),
+            LaunchFlags {
+                wrapper: vec![],
+                native: sv(&["--model", "x", "-p=profile-a", "-c=model=example"]),
+                passthrough: vec![],
+            }
+        );
         // Native CLI flags after positional CLI stay in passthrough, and Codex
         // `resume --last` is NOT mistaken for a fresh prompt
         assert_eq!(

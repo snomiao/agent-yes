@@ -9241,9 +9241,12 @@ export function launchFlagsFromArgv(
           viaCliFlag = true;
           continue;
         }
-        // Past the first native flag, clap's trailing args are the wrapped CLI's own:
-        // `-c key=val` (config override) and `-p profile` are native there.
-        const ambiguousShort = nativeStarted && (a === "-c" || a === "-p");
+        // Past the first native flag, clap's trailing args are the wrapped CLI's own: every
+        // later option (`--verbose`, `-c key=val`, `-p profile`, the attached `-p=x` forms)
+        // is native, never pulled back into the wrapper.
+        // `--prompt` stays the wrapper's: the prompt is replayed separately, so keeping it
+        // native would duplicate it on relaunch.
+        const ambiguousShort = nativeStarted && name !== "--prompt";
         if (!ambiguousShort && (name === "--prompt" || name === "-p")) {
           if (!hasEq && k + 1 < rest.length) k++;
           continue;
@@ -9267,7 +9270,7 @@ export function launchFlagsFromArgv(
         }
         // Past the first native flag after `--cli=<cli>`, `-r` is the wrapped CLI's own
         // (Claude's resume shorthand), not the wrapper's `--robust`.
-        if ((name === "-r" && !nativeStarted) || name === "--robust") {
+        if (!ambiguousShort && (name === "-r" || name === "--robust")) {
           wrapper.push(a);
           if (!hasEq && (rest[k + 1] === "true" || rest[k + 1] === "false")) {
             wrapper.push(rest[++k]!);

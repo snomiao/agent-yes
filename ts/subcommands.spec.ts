@@ -4386,6 +4386,28 @@ describe("subcommands.cmdRead replays at the ptysize sidecar geometry", () => {
 });
 
 describe("subcommands.launchFlagsFromArgv", () => {
+  it("keeps every option after the first native flag native, long, short and attached", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    // `--verbose` is also a wrapper flag, but after `--model opus` it is claude's own.
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "--model", "opus", "--verbose"], "claude"),
+    ).toEqual({ wrapper: [], native: ["--model", "opus", "--verbose"], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=codex", "--model", "x", "-p=profile-a", "-c=model=example"],
+        "codex",
+      ),
+    ).toEqual({
+      wrapper: [],
+      native: ["--model", "x", "-p=profile-a", "-c=model=example"],
+      passthrough: [],
+    });
+    // Before any native flag the wrapper flag is still the wrapper's.
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "--verbose", "--model", "opus"], "claude")
+        .wrapper,
+    ).toEqual(["--verbose"]);
+  });
   it("keeps model flags and drops binary, --cli and the prompt", async () => {
     const { launchFlagsFromArgv } = await loadModule();
     expect(
