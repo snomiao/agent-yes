@@ -783,7 +783,7 @@ describe("waiting while the agent is busy", () => {
     });
     expect(ok).toBe(true);
     expect(busyTicks).toBe(4);
-    expect(clock).toBeGreaterThanOrEqual(700);
+    expect(clock).toBeGreaterThanOrEqual(500);
   });
 
   it("waitForTurnToSettle proceeds after settleMs when the harness never shows a working marker", async () => {

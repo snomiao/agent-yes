@@ -200,7 +200,10 @@ describe("ay send --source (text piped in by `producer | ay <cli>`)", () => {
       heldFds.push(reader);
       const logFile = path.join(testHome, "agent-draft.raw.log");
       // Boxed codex composer showing a live user draft.
-      fs.writeFileSync(logFile, "\r\n› my half-typed draft\r\n  gpt-5 · 90% context left\r\n");
+      fs.writeFileSync(
+        logFile,
+        "\x1b[2J\x1b[40;1H› my half-typed draft\r\n\r\n  ⏎ send   ⌃J newline   ⌃T transcript\r\n  90% context left\r\n",
+      );
       await appendGlobalPid({
         pid: process.pid,
         cli: "codex",
@@ -273,7 +276,10 @@ describe("ay send --source (text piped in by `producer | ay <cli>`)", () => {
         stdin2.write("delivered after clear\n");
         stdin2.end();
         setTimeout(() => {
-          fs.writeFileSync(logFile, "\x1b[2J\x1b[H› \r\n  gpt-5 · 90% context left\r\n");
+          fs.writeFileSync(
+            logFile,
+            "\x1b[2J\x1b[40;1H› \r\n\r\n  ⏎ send   ⌃J newline   ⌃T transcript\r\n  90% context left\r\n",
+          );
         }, 200);
         const code = await sent;
         expect(code, err2.text()).toBe(0);
