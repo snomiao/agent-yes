@@ -217,7 +217,8 @@ export async function confirmAgentStarted(
     // is actually running. Built from the RECORD's cwd, not ours — under `--cwd`
     // they differ, and that divergence is exactly what this path gets wrong.
     try {
-      if ((await stat(predictedLogPath(record.cwd, pid))).size > 0) return { ok: true };
+      if ((await stat(record.log_file ?? predictedLogPath(record.cwd, pid))).size > 0)
+        return { ok: true };
     } catch {
       // No raw log yet — normal this early; keep watching for death instead.
     }

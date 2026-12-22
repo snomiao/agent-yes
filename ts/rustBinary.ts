@@ -13,21 +13,27 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
 } from "fs";
 import { chmod, copyFile } from "fs/promises";
 import path from "path";
+import { isCommandPlace } from "./ayScript.ts";
 import { compareVersions, getInstalledPackage } from "./versionChecker.ts";
 
-// Platform/arch to binary name mapping
+// Platform/arch to binary name mapping: the name of the runner and of the
+// GitHub release archive it comes in (rust-build.yml's `artifact` of the build
+// leg whose `npm` is the key). Every platform of package.json's
+// rustify.platforms has one (ts/rustBinary.spec.ts holds the three together).
 const PLATFORM_MAP: Record<string, string> = {
   "linux-x64": "agent-yes-linux-x64-musl", // Use musl for better compatibility
   "linux-arm64": "agent-yes-linux-arm64-musl",
   "darwin-x64": "agent-yes-darwin-x64",
   "darwin-arm64": "agent-yes-darwin-arm64",
   "win32-x64": "agent-yes-win32-x64",
+  "win32-arm64": "agent-yes-win32-arm64",
 };
 
 /**
@@ -285,10 +291,20 @@ export interface BinaryGcResult {
   freedBytes: number;
 }
 
-function dirSizeBytes(dir: string): number {
+/**
+ * How rustify's launcher names the commands directories it keeps in a version
+ * dir of this cache (`<version>/commands-<hash>/`, see ts/ayScript.ts). They
+ * hold the native file that a package manager's shim for `ay` starts. They
+ * are the launcher's to remove, when their install is gone: never ours.
+ */
+const COMMANDS_DIR_PREFIX = "commands-";
+
+/** The bytes under `dir`; with `ownOnly`, without the launcher's commands directories in it. */
+function dirSizeBytes(dir: string, ownOnly = false): number {
   let total = 0;
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (ownOnly && entry.name.startsWith(COMMANDS_DIR_PREFIX)) continue;
       const p = path.join(dir, entry.name);
       if (entry.isDirectory()) total += dirSizeBytes(p);
       else if (entry.isFile()) {
@@ -315,6 +331,12 @@ function dirSizeBytes(dir: string): number {
  * dirs named `x.y.z` that compare strictly less than it (never pre-release /
  * dev, never anything newer or malformed). Idempotent and best-effort: a dir
  * that cannot be removed simply survives until the next run.
+ *
+ * A version dir is emptied of everything but the launcher's commands
+ * directories (COMMANDS_DIR_PREFIX), and removed only when it is empty then.
+ * An older install can still be in use beside this one (bun's and npm's, say),
+ * and on Windows bun's shim for its `ay` points into such a directory: bun
+ * cannot repair a shim whose target was deleted under it.
  */
 export function gcOldBinaryDirs(): BinaryGcResult {
   const result: BinaryGcResult = { removed: [], freedBytes: 0 };
@@ -334,13 +356,22 @@ export function gcOldBinaryDirs(): BinaryGcResult {
       if (!STRICT_SEMVER.test(name)) continue;
       if (compareVersions(name, current) >= 0) continue;
       const dir = path.join(root, name);
-      const size = dirSizeBytes(dir);
+      const size = dirSizeBytes(dir, true);
       try {
-        rmSync(dir, { recursive: true, force: true });
-        result.removed.push(name);
+        for (const entry of readdirSync(dir)) {
+          if (entry.startsWith(COMMANDS_DIR_PREFIX)) continue;
+          rmSync(path.join(dir, entry), { recursive: true, force: true });
+        }
         result.freedBytes += size;
       } catch {
         // locked/in-use dir — leave it for the next run
+        continue;
+      }
+      try {
+        rmdirSync(dir);
+        result.removed.push(name);
+      } catch {
+        // not empty: a commands directory stays in it
       }
     }
   }
@@ -348,9 +379,14 @@ export function gcOldBinaryDirs(): BinaryGcResult {
 }
 
 /**
- * Find the Rust binary, checking multiple locations
+ * Find the Rust binary, checking multiple locations. With `lookOnly`, nothing
+ * is copied or made executable: the platform package's binary is returned as
+ * it is (for `--version`, which only names it).
  */
-export function findRustBinary(verbose = false): string | undefined {
+export function findRustBinary(
+  verbose = false,
+  { lookOnly = false }: { lookOnly?: boolean } = {},
+): string | undefined {
   const binaryName = getBinaryName();
 
   const ext = process.platform === "win32" ? ".exe" : "";
@@ -360,7 +396,7 @@ export function findRustBinary(verbose = false): string | undefined {
   // download names it (see runFromCopy).
   const platformRunner =
     packaged && existsSync(packaged)
-      ? runFromCopy()
+      ? runFromCopy() && !lookOnly
         ? cachedCopy(packaged, binaryName)
         : packaged
       : undefined;
@@ -388,14 +424,36 @@ export function findRustBinary(verbose = false): string | undefined {
   }
 
   for (const p of searchPaths) {
+    const found = existsSync(p);
+    // A file at a command's place is the npm command `ay`, not the runner (see
+    // runnerOrNothing). None of the paths above is one.
+    const command = found && isCommandPlace(p);
     if (verbose) {
-      console.log(`[rust]   - ${p}: ${existsSync(p) ? "FOUND" : "not found"}`);
+      console.log(
+        `[rust]   - ${p}: ${command ? "skipped, it is a command's place" : found ? "FOUND" : "not found"}`,
+      );
     }
-    if (existsSync(p)) {
-      return p === platformRunner ? ensureExecutable(p) : p;
+    if (found && !command) {
+      return p === platformRunner && !lookOnly ? ensureExecutable(p) : p;
     }
   }
 
+  return undefined;
+}
+
+/**
+ * `binary` when it may be started as the agent runner, else undefined.
+ *
+ * In the packed native package the npm command `ay` is this same Rust binary,
+ * at a command's place (ts/ayScript.ts). Started there it is the command: it
+ * hands an agent start back to the JavaScript, which would start it again. So
+ * the JavaScript starts the runner only by a path that is no command's place,
+ * and treats any other as no runner at all: the start then falls to the
+ * TypeScript loop, as it does when the binary is missing.
+ */
+export function runnerOrNothing(binary: string, verbose = false): string | undefined {
+  if (!isCommandPlace(binary)) return binary;
+  if (verbose) console.error(`[rust] refusing to start a command file as the runner: ${binary}`);
   return undefined;
 }
 
@@ -810,6 +868,39 @@ export function devBuildInfo(
 }
 
 /**
+ * What runs the agents `ay <cli>` starts, for `--version`. `launch` is what
+ * the command line itself decides (launchRuntime in ts/launchRuntime.ts): the
+ * TypeScript stream runner, the TypeScript loop (--no-rust), or the Rust
+ * runner. For the Rust runner this names the binary getRustBinary would use:
+ * a dev build is debug or release by its target dir; the platform package's
+ * and the downloaded ones are release builds; with no binary yet, the first
+ * agent run downloads this version's.
+ *
+ * A launch that cannot get a Rust runner falls back to the TypeScript loop
+ * (ts/cli.ts), and so does the answer here: on a platform no runner is built
+ * for (freebsd-x64 for one), where the lookup throws, and when it fails for
+ * any other reason. It never throws itself, since `--version` is asked on
+ * exactly the machines where something is wrong. Only looks: nothing is
+ * copied, downloaded or rebuilt. (`lookup` is the look, replaceable in tests.)
+ */
+export function agentRuntime(
+  launch: "rust" | "ts" | "stream" = "rust",
+  lookup: () => string | undefined = () => findRustBinary(false, { lookOnly: true }),
+): string {
+  if (launch === "stream") return "ts (stream)";
+  if (launch === "ts") return "ts";
+  let found: string | undefined;
+  try {
+    found = lookup();
+  } catch {
+    const key = `${process.platform}-${process.arch}`;
+    return PLATFORM_MAP[key] ? "ts (rust lookup failed)" : `ts (no rust build for ${key})`;
+  }
+  if (!found) return "rust (release, downloaded on first run)";
+  return devBuildInfo(found)?.isRelease === false ? "rust (debug)" : "rust (release)";
+}
+
+/**
  * findAyrsBinary, downloading this version's release bundle (which carries
  * ayrs) when it is missing. The bundle used to arrive only with the first
  * `ay <cli>` run, so on a fresh install `ay serve` either fell back to the
@@ -890,9 +981,11 @@ function autoRebuildIfOutdated(binaryPath: string, verbose: boolean): boolean {
  * On Apple Silicon an arm64 Mach-O with no (or a broken) signature is SIGKILLed
  * at exec — no stderr, just exit 137 — so a cached download damaged on disk
  * makes every `ay <cli>` die silently right after the version banner. Release
- * binaries are linker-signed (ad-hoc), so `codesign --verify` passing is the
- * cheap "will this even start" check. Off macOS, or when `codesign` itself is
- * unavailable, report valid: never block a run on the probe.
+ * binaries are signed ad hoc (arm64 by the linker, x64 by rcodesign in
+ * rust-build.yml, which checks both with .github/scripts/macho-signed.mjs), so
+ * `codesign --verify` passing is the cheap "will this even start" check. Off
+ * macOS, or when `codesign` itself is unavailable, report valid: never block a
+ * run on the probe.
  */
 export function hasValidMacSignature(binaryPath: string): boolean {
   if (process.platform !== "darwin") return true;

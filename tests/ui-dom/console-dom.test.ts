@@ -80,6 +80,34 @@ describe("console DOM behaviour", () => {
     close?.();
   });
 
+  it("never probes local APIs on the public console even with a saved local token", async () => {
+    for (const origin of ["https://agent-yes.com", "https://beta.agent-yes.com"]) {
+      const ctx = await browser.newContext();
+      try {
+        const calls: string[] = [];
+        await ctx.route(`${origin}/**`, async (route) => {
+          const pathname = new URL(route.request().url()).pathname;
+          if (pathname.includes("/api/")) calls.push(pathname);
+          const response = await route.fetch({ url: url + pathname.replace(/^\/w\//, "/") });
+          await route.fulfill({ response });
+        });
+        await ctx.addInitScript(() =>
+          localStorage.setItem("ay.localToken", "synthetic-stale-token"),
+        );
+        const page = await ctx.newPage();
+        await page.goto(`${origin}/w/`);
+        await page.waitForFunction(
+          () => document.querySelector("#conn")?.textContent !== "● local",
+          null,
+          { timeout: 5000 },
+        );
+        expect(calls).toEqual([]);
+      } finally {
+        await ctx.close();
+      }
+    }
+  });
+
   it("reveals a deep-linked row once and keeps the list scrollable afterward", async () => {
     const fleet = Array.from({ length: 55 }, (_, i) => ({
       pid: 2000 + i,

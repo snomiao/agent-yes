@@ -353,6 +353,77 @@ export function roomFailHint(err) {
   return null;
 }
 
+// ---- agent-yes versions of a room's hosts ---------------------------------
+// A host's version is what its own /api/version says once connected, else
+// what it reported in its room hello (the roster, lab/ui/cf/roomRouting.ts).
+// A host is marked when it is older than the newest host in its room, or than
+// the release this page was built from (index.html's AY_VERSION, "" unknown).
+
+const VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+// -1 / 0 / 1 like a sort comparator; null when either is not a version. A
+// prerelease sorts below its release (the order roomRouting.ts uses too).
+export function compareVersions(a, b) {
+  const x = VERSION_RE.exec(String(a ?? ""));
+  const y = VERSION_RE.exec(String(b ?? ""));
+  if (!x || !y) return null;
+  for (let i = 1; i <= 3; i++) {
+    const d = Number(x[i]) - Number(y[i]);
+    if (d) return Math.sign(d);
+  }
+  if (!x[4] || !y[4]) return x[4] ? -1 : y[4] ? 1 : 0;
+  const p = x[4].split(".");
+  const q = y[4].split(".");
+  for (let i = 0; i < Math.max(p.length, q.length); i++) {
+    if (p[i] === undefined) return -1;
+    if (q[i] === undefined) return 1;
+    const pn = /^\d+$/.test(p[i]);
+    const qn = /^\d+$/.test(q[i]);
+    if (pn && qn && Number(p[i]) !== Number(q[i])) return Math.sign(Number(p[i]) - Number(q[i]));
+    if (pn !== qn) return pn ? -1 : 1;
+    if (!pn && p[i] !== q[i]) return p[i] < q[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+const UPDATE_HOW =
+  "restart it (agent-yes updates itself when it starts), or run " +
+  "bun add -g agent-yes@latest (or npm install -g agent-yes@latest) on it";
+
+// One host's version chip: null when its version is unknown, else
+// { label, old, tip }. `room`: the known versions of every host in its room.
+export function hostVersionMark(ver, room = [], page = "") {
+  if (compareVersions(ver, ver) === null) return null;
+  let newest = ver;
+  for (const v of room) if (compareVersions(v, newest) > 0) newest = v;
+  const fromPage = compareVersions(page, newest) > 0;
+  const ref = fromPage ? page : newest;
+  if (compareVersions(ver, ref) >= 0) return { label: ver, old: false, tip: `agent-yes ${ver}` };
+  const than = fromPage ? `this console's build (${ref})` : `the newest host in this room (${ref})`;
+  return {
+    label: ver,
+    old: true,
+    tip: `agent-yes ${ver} is older than ${than}. Update: ${UPDATE_HOW}.`,
+  };
+}
+
+// A room row's version chip from its hosts [{ name, ver }]: null when none has
+// a known version; else the version, or the "lowest–highest" range, `old` when
+// any host is marked, and a tooltip with one line per host.
+export function roomVersionMark(hosts, page = "") {
+  const known = (hosts || []).filter((h) => h && compareVersions(h.ver, h.ver) !== null);
+  if (!known.length) return null;
+  const vers = known.map((h) => h.ver).sort(compareVersions);
+  const lo = vers[0];
+  const hi = vers[vers.length - 1];
+  const marks = known.map((h) => ({ name: h.name, m: hostVersionMark(h.ver, vers, page) }));
+  return {
+    label: compareVersions(lo, hi) === 0 ? lo : `${lo}–${hi}`,
+    old: marks.some((x) => x.m.old),
+    tip: marks.map((x) => `${x.name || "host"}: ${x.m.tip}`).join("\n"),
+  };
+}
+
 export function taskLabel(e) {
   const t = e.tasks;
   if (!t || typeof t.total !== "number" || t.total <= 0) return "";

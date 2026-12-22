@@ -50,6 +50,8 @@ interface Hello {
   port?: number;
   claims?: string[]; // sha256 hex of unused claim tokens
   v?: number;
+  /** The daemon's agent-yes version (the room hello carries it too, roomRouting.ts). */
+  ver?: string;
 }
 
 export class Exposure {

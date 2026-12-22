@@ -4,6 +4,7 @@ import path from "path";
 import { logger } from "./logger.ts";
 import { JsonlStore } from "./JsonlStore.ts";
 import { agentYesHome } from "./agentYesHome.ts";
+import { createSessionLogBase, compactWorkspaceLogs } from "./logArchive.ts";
 import type { AgentPermissions } from "./agentPermissions.ts";
 import {
   appendGlobalPid,
@@ -46,6 +47,7 @@ export class PidStore {
    */
   private lastStatusWritten = new Map<number, string>();
   private backgroundTasks = new Set<Promise<unknown>>();
+  private logBases = new Map<number, string>();
 
   constructor(workingDir: string) {
     this.storeDir = path.resolve(workingDir, ".agent-yes");
@@ -61,6 +63,7 @@ export class PidStore {
       // sessions across all projects. Index-driven so scattered pwd logs are
       // still swept. Never block startup on it.
       this.trackBackground(pruneOldLogs());
+      this.trackBackground(compactWorkspaceLogs(path.dirname(this.storeDir)));
     } catch (error) {
       logger.warn("[pidStore] Failed to initialize:", error);
     }
@@ -224,14 +227,23 @@ export class PidStore {
     return path.resolve(this.storeDir, "logs");
   }
 
-  /** Raw PTY byte log (runtime), `<cwd>/.agent-yes/<pid>.raw.log`. */
+  /** Raw PTY byte log (runtime), `<cwd>/.agent-yes/<timestamp>.raw.log`. */
   getRawLogPath(pid: number) {
-    return path.resolve(this.storeDir, `${pid}.raw.log`);
+    return `${this.getLogBase(pid)}.raw.log`;
   }
 
-  /** Rendered plain-text log (final), `<cwd>/.agent-yes/<pid>.log`. */
+  /** Rendered plain-text log (final), `<cwd>/.agent-yes/<timestamp>.log`. */
   getRenderedLogPath(pid: number) {
-    return path.resolve(this.storeDir, `${pid}.log`);
+    return `${this.getLogBase(pid)}.log`;
+  }
+
+  private getLogBase(pid: number): string {
+    let base = this.logBases.get(pid);
+    if (!base) {
+      base = createSessionLogBase(this.storeDir, pid);
+      this.logBases.set(pid, base);
+    }
+    return base;
   }
 
   getFifoPath(pid: number) {

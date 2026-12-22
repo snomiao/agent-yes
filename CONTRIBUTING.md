@@ -37,6 +37,9 @@ bug with a minimal repro instead. See [`CLAUDE.md`](CLAUDE.md) for details.
 Prerequisites: [Bun](https://bun.sh) (latest), Node.js 22+, and — only for
 changes under `rs/` — a stable Rust toolchain (`cargo`).
 
+This project uses **Bun only** (`bun.lock`) as its package manager — do not
+run `npm install` or commit `package-lock.json`.
+
 ```bash
 git clone https://github.com/<you>/agent-yes
 cd agent-yes

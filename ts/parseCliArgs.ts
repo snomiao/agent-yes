@@ -2,11 +2,16 @@ import ms from "ms";
 import yargs from "yargs";
 import { hideBin } from "yargs/helpers";
 import { invokedCliName } from "./invokedCli.ts";
+
 /**
- * Parse CLI arguments the same way cli.ts does
- * This is a test helper that mirrors the parsing logic in cli.ts
+ * The yargs instance that reads an agent-yes command line: every option the
+ * launcher defines, and nothing parsed yet. `parseCliArgs` parses with it.
+ * Exported for what has to know the launcher's own options without running a
+ * command line: `agentYesFlagNames`, and the reference implementation of the
+ * native front door, which takes its table of known flags from the very
+ * instance the launcher parses with.
  */
-export function parseCliArgs(argv: string[], supportedClis?: readonly string[]) {
+export function buildParser(argv: string[], supportedClis?: readonly string[]) {
   // The agent CLI implied by the invoked binary name (cy/claude-yes → claude),
   // or undefined for the generic ay/agent-yes manager entry.
   const cliName = invokedCliName(argv);
@@ -27,6 +32,10 @@ export function parseCliArgs(argv: string[], supportedClis?: readonly string[]) 
     )
     // TODO: add a --docker option, will tell cli.ts to start docker process with tty and handles all stdio forwarding
 
+    .option("worktree", {
+      type: "string",
+      description: "Run in a named git worktree under .agent-yes/.worktrees",
+    })
     .option("stream", {
       type: "boolean",
       default: false,
@@ -201,18 +210,61 @@ export function parseCliArgs(argv: string[], supportedClis?: readonly string[]) 
       "unknown-options-as-args": true,
       "halt-at-non-option": true,
     });
-  const parsedArgv = yargsInstance.parseSync();
+  return yargsInstance;
+}
+
+/** Every option name of `parser`, canonical names and aliases, without the leading `--`. */
+function optionNames(parser: ReturnType<typeof buildParser>): string[] {
+  // getOptions is not in yargs' types.
+  const options = (
+    parser as unknown as {
+      getOptions(): { alias?: Record<string, string[]>; key?: Record<string, unknown> };
+    }
+  ).getOptions();
+  return Object.entries(options.alias ?? {})
+    .flatMap(([key, aliases]) => [key, ...aliases])
+    .concat(Object.keys(options.key ?? {}));
+}
+
+/**
+ * Every option name agent-yes defines, canonical names and aliases, without
+ * the leading `--`, each once: `timeout`, `t`, `idle-timeout`, …. They are the
+ * same for every command line.
+ */
+export function agentYesFlagNames(): string[] {
+  return [...new Set(optionNames(buildParser(["bun", "agent-yes"])))];
+}
+
+/**
+ * Parse CLI arguments the same way cli.ts does
+ * This is a test helper that mirrors the parsing logic in cli.ts
+ *
+ * `quiet` is for a caller that only asks what a command line decides and must
+ * leave no trace (the `--version` runtime note, ts/launchRuntime.ts): yargs
+ * then prints nothing and never exits, not for `--help` and not for a value it
+ * rejects, and the two warnings below stay unsaid. What was parsed comes back
+ * all the same.
+ */
+export function parseCliArgs(
+  argv: string[],
+  supportedClis?: readonly string[],
+  { quiet = false }: { quiet?: boolean } = {},
+) {
+  // The agent CLI implied by the invoked binary name (cy/claude-yes → claude),
+  // or undefined for the generic ay/agent-yes manager entry.
+  const cliName = invokedCliName(argv);
+
+  const yargsInstance = buildParser(argv, supportedClis);
+  // A callback is what keeps yargs from printing and from exiting.
+  const parsedArgv = quiet
+    ? yargsInstance.parseSync(hideBin(argv), {}, () => {})
+    : yargsInstance.parseSync();
 
   // Every option name agent-yes defines (canonical + aliases), as "--flag"
   // strings — used only for the misplaced-flag warning below. Unlike
   // `yargsConsumed`, this includes no-default options (--timeout, --prompt…)
   // whether or not they were passed.
-  const knownAyFlags = new Set<string>(
-    Object.entries(yargsInstance.getOptions().alias ?? {})
-      .flatMap(([key, aliases]) => [key, ...(aliases as string[])])
-      .concat(Object.keys(yargsInstance.getOptions().key ?? {}))
-      .map((k) => `--${k}`),
-  );
+  const knownAyFlags = new Set<string>(optionNames(yargsInstance).map((k) => `--${k}`));
 
   // Extract cli args and dash prompt (same logic as cli.ts:76-91)
   const optionalIndex = (e: number) => (0 <= e ? e : undefined);
@@ -257,7 +309,7 @@ export function parseCliArgs(argv: string[], supportedClis?: readonly string[]) 
           false
         );
       });
-      if (misplaced.length > 0) {
+      if (misplaced.length > 0 && !quiet) {
         const cli = String(parsedArgv._[0]);
         console.warn(
           `\x1b[33m⚠ ${misplaced.join(", ")}: agent-yes flags must come BEFORE the CLI name to apply ` +
@@ -330,7 +382,7 @@ export function parseCliArgs(argv: string[], supportedClis?: readonly string[]) 
     dashIndex === undefined ? undefined : rawArgs.slice(dashIndex + 1).join(" ");
 
   // Show deprecation warning for --exit-on-idle and -e flags
-  if (parsedArgv.exitOnIdle !== undefined) {
+  if (parsedArgv.exitOnIdle !== undefined && !quiet) {
     console.warn(
       "\x1b[33m⚠ Warning: --exit-on-idle and -e are deprecated. Please use --timeout instead.\x1b[0m",
     );
@@ -353,6 +405,7 @@ export function parseCliArgs(argv: string[], supportedClis?: readonly string[]) 
       if (parsedArgv._[0] && !cliName && separator !== -1) args.splice(separator, 1);
       return args;
     })(),
+    worktree: parsedArgv.worktree,
     explicitPrompt: parsedArgv.prompt,
     stream: parsedArgv.stream,
     cwd: process.cwd(),

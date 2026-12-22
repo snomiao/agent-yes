@@ -5,20 +5,21 @@ import { homedir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import bundledPkg from "../package.json" with { type: "json" };
-import { canUpdate, findGlobalInstall, installCommand, versionOf } from "./globalInstaller.ts";
+import {
+  canUpdate,
+  findGlobalInstall,
+  installCommand,
+  installLabel,
+  versionOf,
+} from "./globalInstaller.ts";
 
 const CACHE_DIR = path.join(homedir(), ".cache", "agent-yes");
 const CACHE_FILE = path.join(CACHE_DIR, "update-check.json");
 const TTL_MS = 60 * 60 * 1000; // 1 hour
 
-// The release pipeline publishes both `agent-yes` and `claude-yes` from the
-// same source by flipping `package.json#name` and re-running `npm publish`
-// (which now triggers `bun run build`, rebuilding dist with whichever name is
-// set), at the same version. The registry lookup and the shared cache file
-// stay pinned to the canonical package. The install names the package that is
-// installed: the two ship the same 21 commands, so installing `agent-yes` over
-// a `claude-yes` install fails with EEXIST under npm (on every run, as the
-// update is retried) and silently takes all 21 commands away from it under bun.
+// agent-yes is the canonical package. The final claude-yes compatibility
+// release points users here instead of trying to install unpublished versions
+// of the retired package or replacing conflicting global commands in place.
 const CANONICAL_PKG_NAME = "agent-yes";
 
 let cachedInstalledPkg: { name: string; version: string } | null = null;
@@ -140,6 +141,13 @@ export async function checkAndAutoUpdate(): Promise<void> {
     const scriptDir = path.dirname(fileURLToPath(import.meta.url));
     const repoRoot = path.resolve(scriptDir, "..");
     if (existsSync(path.join(repoRoot, ".git"))) return;
+  }
+
+  if (getInstalledPackage().name === "claude-yes") {
+    process.stderr.write(
+      "[agent-yes] The claude-yes package is deprecated. Uninstall claude-yes, install agent-yes with the same package manager, and use 'ay claude'. Automatic updates of claude-yes have stopped.\n",
+    );
+    return;
   }
 
   try {
@@ -348,9 +356,15 @@ export function compareVersions(v1: string, v2: string): number {
 }
 
 /**
- * Detect how agent-yes was installed.
- * Returns a short label: "git", "bun", "npm", "npx", "source", or "unknown".
- * A bun-link of a git checkout reports "git" (it runs the working tree).
+ * Detect how agent-yes was installed, for `--version`.
+ * Returns a short label: "git" or "source" for a checkout (a bun-link of a git
+ * checkout reports "git": it runs the working tree); for a package, where it
+ * is installed decides (installLabel): "bun", "npm" or "pnpm" for a global
+ * install, "npx", "bunx", "pnpm dlx", "yarn", "project", or "unknown".
+ *
+ * Not the runtime or the npm_* variables: every command is
+ * `#!/usr/bin/env bun`, so bun runs an npm install too, and those variables
+ * describe whatever started the process.
  */
 export function detectInstallMethod(): string {
   try {
@@ -379,31 +393,27 @@ export function detectInstallMethod(): string {
       // not a symlink — fall through to package-manager detection
     }
 
-    // A real package install — figure out the manager.
-    if (norm.includes("/.bun/")) return "bun";
-    if (norm.includes("/.npm/")) return "npx";
-    if (process.env.npm_config_user_agent?.startsWith("bun")) return "bun";
-    if (process.env.npm_execpath?.includes("bun")) return "bun";
-    if (process.env.npm_config_user_agent?.startsWith("npm")) return "npm";
-
-    return "npm";
+    // A real package install: where it sits says who installed it.
+    return installLabel(getInstalledPackageRoot());
   } catch {
     return "unknown";
   }
 }
 
 /**
- * Format version string with install method
+ * Format version string with install method, then `runtime` when given: what
+ * runs (cli.ts passes `ts; agents run in <agentRuntime()>`).
  */
-export function versionString(): string {
-  return `agent-yes v${getInstalledPackage().version} (${detectInstallMethod()})`;
+export function versionString(runtime?: string): string {
+  const line = `agent-yes v${getInstalledPackage().version} (${detectInstallMethod()})`;
+  return runtime ? `${line} ${runtime}` : line;
 }
 
 /**
  * Display version information with async latest version check
  */
-export async function displayVersion(): Promise<void> {
-  console.log(versionString());
+export async function displayVersion(runtime?: string): Promise<void> {
+  console.log(versionString(runtime));
 
   const latestVersion = await fetchLatestVersion();
 
