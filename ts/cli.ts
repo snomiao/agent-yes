@@ -350,6 +350,21 @@ if (config.useRust) {
       detachedChildEnv,
       forkedChildStdin,
     } = await import("./forkNested.ts");
+    // Help/version requests and a CLI that is not installed stay in the
+    // foreground: their output and exit code are the whole point.
+    const cliFound = await (async () => {
+      try {
+        const { loadSharedCliDefaults } = await import("./configShared.ts");
+        const binary =
+          streamCliConfig?.binary ?? (await loadSharedCliDefaults())[config.cli]?.binary;
+        const { binaryOnPath } = await import("./forkNested.ts");
+        return binaryOnPath(binary || config.cli, process.env.PATH, {
+          pathExt: process.env.PATHEXT,
+        });
+      } catch {
+        return undefined; // unknown: decide as before
+      }
+    })();
     if (
       !streamLaunch &&
       shouldForkNested({
@@ -357,6 +372,8 @@ if (config.useRust) {
         ayPid: process.env.AGENT_YES_PID,
         attach,
         detach: config.detach,
+        cliArgs: config.cliArgs,
+        cliFound,
       })
     ) {
       const { classifyStdin, isNestedPid } = await import("./pipeInput.ts");
@@ -383,16 +400,28 @@ if (config.useRust) {
       // union) — the callbacks run async, so control-flow analysis can't narrow a
       // union here anyway.
       let deathMsg: string | null = null;
+      // The wrapper's own exit code, once it is gone: 0 is an agent that already
+      // finished, anything else is passed on as this launcher's exit code.
+      let exitCode: number | null = null;
       forked.on("error", (err) => {
         deathMsg ??= `Failed to spawn agent: ${err.message}`;
       });
       forked.on("exit", (code, signal) => {
+        if (!signal) exitCode = code;
         deathMsg ??= `Agent exited immediately (${signal ?? `code ${code}`}). See: ay tail ${forkedPid}`;
       });
+      const finished = () => {
+        console.log(
+          `Spawned ${config.cli || "agent"} agent as pid ${forkedPid}; it already finished (exit 0).\n` +
+            `  ay tail ${forkedPid}    # read its output`,
+        );
+        process.exit(0);
+      };
       const registered = await waitForRegistration(forkedPid, 5000, () => deathMsg !== null);
       if (deathMsg) {
+        if (exitCode === 0) finished();
         console.error(deathMsg);
-        process.exit(1);
+        process.exit(exitCode || 1);
       }
       if (!registered) {
         forked.unref();
@@ -410,8 +439,16 @@ if (config.useRust) {
       const started = await confirmAgentStarted(forkedPid, 1500, () => deathMsg !== null);
       forked.unref();
       if (!started.ok) {
+        // The registry can say "exited" a moment before our exit event fires.
+        if (exitCode === null && forked.exitCode === null)
+          await new Promise((resolve) => {
+            forked.once("exit", resolve);
+            setTimeout(resolve, 1000);
+          });
+        exitCode ??= forked.exitCode;
+        if (exitCode === 0) finished();
         console.error(deathMsg ?? started.reason);
-        process.exit(1);
+        process.exit(exitCode || 1);
       }
       console.log(buildSpawnTutorial(config.cli || "agent", forkedPid));
       process.exit(0);

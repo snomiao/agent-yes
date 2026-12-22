@@ -536,7 +536,7 @@ same vector.
 | S4 | the platform is macOS and `AGENT_YES_TRAY` is exactly `1` | HandBack `tray-auto` | starts the tray process | `AY:ts/cli.ts:150-153`, `AY:ts/tray.ts:116-123` |
 | S4a | the platform is macOS and a variable whose name starts with `DYLD_` is set | HandBack `dyld-env` | today the command passes through `/usr/bin/env` (`AY:ts/postbuild.ts:26`), a protected system program for which macOS takes every `DYLD_*` variable out of the environment; bun, the runner and the agent never see them. A native start does not pass through it. **UNVERIFIED** (not run; it rests on the system's rule for protected programs). 10.6 measures it; if the JavaScript leg's agent still has the variable, the rule is dropped | `AY:ts/postbuild.ts:26`, `AY:ts/execReplace.ts:50-56` |
 | S5 | a file of T7 exists in the cwd | HandBack `env-files` | bun has put its values into `process.env`, which the runner and the agent inherit (D4) | `AY:ts/execReplace.ts:50-56`, `AY:ts/cli.ts:324` |
-| S6 | stdout is not a terminal and `AGENT_YES_ATTACH` is not exactly `1` (nested or not; `AGENT_YES_PID` plays no part) | HandBack `nested-background` | starts the runner detached, waits for its registration, prints the tutorial, exits (D6). The code keeps its name from when the rule also required `AGENT_YES_PID` | `AY:ts/cli.ts:246-314`, `AY:ts/forkNested.ts:20-30` |
+| S6 | stdout is not a terminal, `AGENT_YES_ATTACH` is not exactly `1` (nested or not; `AGENT_YES_PID` plays no part), no argument between the CLI name and `dash` is one of `-h`, `--help`, `-v`, `-V`, `--version`, and the CLI's binary is on PATH (the probe below) | HandBack `nested-background` | starts the runner detached, waits for its registration, prints the tutorial, exits (D6). The code keeps its name from when the rule also required `AGENT_YES_PID` | `AY:ts/cli.ts:246-314`, `AY:ts/forkNested.ts:20-30` |
 | S7 | the spawn gate is configured (3.8) | HandBack `spawn-gate`, or `ay-home-empty` | waits for capacity (D6) | `AY:ts/cli.ts:162-174`, `AY:ts/spawnGate.ts:41-43,95-102`, `AY:ts/workspaceConfig.ts:209-232` |
 | S7a | `AGENT_YES_UPDATED` is set and not empty | HandBack `post-update` | the update check itself does nothing then (`AY:ts/versionChecker.ts:138`), but the step of 7.9 may run the launcher once | 7.9 |
 | S8 | the update check would act (section 6) | HandBack `update-check-due` or `update-install-due` | fetches, installs, prints, starts again (D5) | `AY:ts/cli.ts:101`, `AY:ts/versionChecker.ts:134-200` |
@@ -698,6 +698,14 @@ with `AY:ts/globalPidIndex.ts:172-233`:
    the segment before it.
 
 The file is only read. (The runner itself cleans it later, on both paths.)
+
+**The CLI's binary** (S6): the `binary` of the CLI's config (the built-in defaults with the
+cascading config files merged, as the runner reads them), else the CLI name. Yes when that name
+holds a path separator and names an executable file, or when a directory of `PATH` holds an
+executable file of that name (on Windows also with each extension of `PATHEXT`). A config that
+cannot be read: yes. It is step 1 of the runner's pre-flight (`installer::binary_exists`) and
+`binaryOnPath` of `AY:ts/forkNested.ts`; a CLI not found there starts in the foreground, where the
+pre-flight prints the install hint and exits 127.
 
 **A registered ancestor** (S13), an upper bound of `inferParentAgentPid`
 (`AY:ts/spawnerAncestry.ts`), which the launcher runs only when `AGENT_YES_PID` is unset:
@@ -1149,7 +1157,7 @@ door writes `agent-yes: hand-back: <code>` to stderr before it hands back.
 | `tray-auto` | S4 | macOS, `AGENT_YES_TRAY=1` |
 | `dyld-env` | S4a | macOS, a `DYLD_*` variable |
 | `env-files` | S5 | a `.env` file of T7 in the working directory |
-| `nested-background` | S6 | a start whose stdout is not a terminal, without `AGENT_YES_ATTACH=1` |
+| `nested-background` | S6 | a start whose stdout is not a terminal, without `AGENT_YES_ATTACH=1`, of an installed CLI and not for its help or version |
 | `spawn-gate`, `ay-home-empty` | S7 | the spawn gate is configured |
 | `post-update` | S7a | `AGENT_YES_UPDATED` |
 | `update-check-due`, `update-install-due` | S8 | the update check would act |

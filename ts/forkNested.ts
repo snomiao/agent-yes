@@ -1,3 +1,4 @@
+import { accessSync, constants as fsConstants, statSync } from "fs";
 import path from "path";
 
 /**
@@ -16,6 +17,12 @@ import path from "path";
  * `attach` (the `--attach` flag or `AGENT_YES_ATTACH=1`) forces foreground —
  * use it to stream plain rendered text through a pipe; `detach` (the `--detach`
  * flag) forces the fork even on a TTY, e.g. `ssh host ay --detach claude -- …`.
+ *
+ * Never forked, whatever else holds: a help or version request to the CLI
+ * (`ay claude -h | less` must show the help, with the CLI's exit code), and a
+ * CLI whose binary is not on PATH (the runner's pre-flight prints the install
+ * hint and exits 127; detached, that would be lost and read as "exited
+ * immediately").
  */
 export function shouldForkNested(opts: {
   isTTY: boolean;
@@ -23,10 +30,69 @@ export function shouldForkNested(opts: {
   ayPid?: string | undefined;
   attach: boolean;
   detach?: boolean;
+  /** The arguments written between the CLI name and `--`, which go to the CLI. */
+  cliArgs?: readonly string[];
+  /** Is the CLI's binary on PATH? Unknown counts as found. */
+  cliFound?: boolean;
 }): boolean {
+  if (opts.cliFound === false) return false;
+  if (opts.cliArgs?.some((a) => CLI_INFO_FLAGS.has(a))) return false;
   if (opts.detach) return true;
   if (opts.attach) return false;
   return !opts.isTTY;
+}
+
+/**
+ * Flags that ask a CLI for its help or version and exit: the answer is the
+ * output, so such a launch always runs in the foreground. Mirrored by
+ * CLI_INFO_FLAGS in rs/src/front_door.rs.
+ */
+export const CLI_INFO_FLAGS: ReadonlySet<string> = new Set([
+  "-h",
+  "--help",
+  "-v",
+  "-V",
+  "--version",
+]);
+
+/**
+ * Is `binary` (a bare name or a path) an executable on `pathEnv`? On Windows a
+ * bare name also matches with each PATHEXT extension, as the runner's
+ * pre-flight does (rs/src/installer.rs binary_exists).
+ */
+export function binaryOnPath(
+  binary: string,
+  pathEnv: string | undefined,
+  opts: {
+    platform?: NodeJS.Platform;
+    pathExt?: string;
+    isFile?: (candidate: string) => boolean;
+  } = {},
+): boolean {
+  const platform = opts.platform ?? process.platform;
+  const isFile = opts.isFile ?? isExecutableFile;
+  const exts =
+    platform === "win32"
+      ? ["", ...(opts.pathExt ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)]
+      : [""];
+  const p = platform === "win32" ? path.win32 : path.posix;
+  if (binary.includes("/") || binary.includes("\\")) return exts.some((e) => isFile(binary + e));
+  for (const dir of (pathEnv ?? "").split(platform === "win32" ? ";" : ":")) {
+    if (!dir) continue;
+    if (exts.some((e) => isFile(p.join(dir, binary + e)))) return true;
+  }
+  return false;
+}
+
+function isExecutableFile(candidate: string): boolean {
+  try {
+    if (!statSync(candidate).isFile()) return false;
+    if (process.platform === "win32") return true;
+    accessSync(candidate, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
