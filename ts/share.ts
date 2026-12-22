@@ -523,12 +523,6 @@ export async function startShare(
     currentWs = ws;
     const signalStartedAt = performance.now();
     let ready = false;
-    let readyNotified = false;
-    const notifyReady = () => {
-      if (readyNotified) return;
-      readyNotified = true;
-      onReady();
-    };
     let lastRecv = Date.now();
     let hb: ReturnType<typeof setInterval> | undefined;
     let refresh: ReturnType<typeof setTimeout> | undefined;
@@ -579,7 +573,7 @@ export async function startShare(
           ws.close();
         } catch {}
       }, SIG_REFRESH_MS);
-      notifyReady();
+      onReady();
     };
     ws.onmessage = async (ev) => {
       if (closed) return;
@@ -636,8 +630,8 @@ export async function startShare(
       stopHb();
       if (closed) return; // shutting down — don't resurrect the rendezvous
       // Keep onReady alive across failed/timed-out initial handshakes so
-      // startShare() resolves once a retry opens, while still firing at most once.
-      const nextOnReady = ready ? () => {} : notifyReady;
+      // startShare() resolves once a retry opens. The caller wraps onReady once.
+      const nextOnReady = ready ? () => {} : onReady;
       // The signaling server pins a room to its first host's authToken+protocol.
       // A 1008 means a different generation already owns this room, so reusing it
       // can never succeed. For a persisted/auto-minted room, rotate to a fresh one
@@ -924,7 +918,14 @@ export async function startShare(
     }
   }
 
-  await new Promise<void>((resolve) => connectSignaling(resolve));
+  await new Promise<void>((resolve) => {
+    let done = false;
+    connectSignaling(() => {
+      if (done) return;
+      done = true;
+      resolve();
+    });
+  });
   void minted; // (informational) caller decides how to surface the link
 
   // Proactive restart to PREVENT the node-datachannel freeze (~60-90min onset):

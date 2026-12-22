@@ -146,6 +146,11 @@ describe("startShare signaling open timeout", () => {
       close: () => void;
     }> = [];
 
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    const firstSocketCreated = new Promise<void>((r) => (resolveFirst = r));
+    const secondSocketCreated = new Promise<void>((r) => (resolveSecond = r));
+
     class FakeWebSocket {
       url: string;
       sent: string[] = [];
@@ -157,8 +162,10 @@ describe("startShare signaling open timeout", () => {
       constructor(url: string) {
         this.url = url;
         sockets.push(this);
+        if (sockets.length === 1) resolveFirst();
         // Attempt 1 stalls forever (no onopen). Attempt 2 opens on reconnect.
         if (sockets.length === 2) {
+          resolveSecond();
           setTimeout(() => {
             if (!this.closed) this.onopen?.();
           }, 10);
@@ -187,10 +194,8 @@ describe("startShare signaling open timeout", () => {
       return handle;
     });
 
-    // Wait for async setup (deriveAuthToken + importRTC) to open the first socket.
-    for (let i = 0; i < 50 && sockets.length === 0; i++) {
-      await new Promise((r) => setImmediate(r));
-    }
+    // Wait deterministically for async setup (deriveAuthToken + importRTC) to open socket #1.
+    await firstSocketCreated;
     expect(sockets).toHaveLength(1);
     expect(resolved).toBe(false);
 
@@ -200,8 +205,10 @@ describe("startShare signaling open timeout", () => {
     expect(sockets[0]!.sent).toEqual([]);
     expect(resolved).toBe(false);
 
-    // Advance past the 2s reconnect backoff + 10ms open on attempt 2: startShare resolves.
-    await vi.advanceTimersByTimeAsync(2_020);
+    // Advance past the 2s reconnect backoff, wait for socket #2, then let it open: startShare resolves.
+    await vi.advanceTimersByTimeAsync(2_000);
+    await secondSocketCreated;
+    await vi.advanceTimersByTimeAsync(10);
     const handle = await sharePromise;
     expect(resolved).toBe(true);
     expect(sockets).toHaveLength(2);
