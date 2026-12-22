@@ -5692,9 +5692,26 @@ async function renderComposerRows(
       // or not (`❯ Continue` / `  Exit` + `Enter to select`): such a dialog is never
       // submitted into. A composer footer under the box means the chrome is not one.
       const footerDialog = afterBox.some((t) => DIALOG_FOOTER_RE.test(t));
+      // The cursor row of a valid box is skipped above, yet a SPECIFIC configured
+      // dialog pattern on it (`❯ Yes, I trust this folder`) is still a live dialog.
+      // Only the generic numbered-cursor pattern is exempt (an ordinary `1. ...` draft).
+      const cursorRowDialog =
+        boxed &&
+        promptIdx >= 0 &&
+        !!cfg?.needsInput?.length &&
+        !!classifyNeedsInput([texts[promptIdx]!], {
+          needsInput: cfg.needsInput.filter((rx: RegExp) => {
+            rx.lastIndex = 0;
+            const generic = rx.test("❯ 1. Review the changes");
+            rx.lastIndex = 0;
+            return !generic;
+          }),
+          working: [],
+        });
       const dialog =
         numberedMenu ||
         footerDialog ||
+        cursorRowDialog ||
         (cfg?.needsInput?.length
           ? classifyNeedsInput(below, { needsInput: cfg.needsInput, working: [] })
           : null);

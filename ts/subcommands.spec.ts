@@ -6297,6 +6297,13 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     expect(state).not.toHaveProperty("picker");
   });
 
+  it("blocks a boxed trust dialog whose cursor row matches a configured pattern", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Yes, I trust this folder", "  No, exit", rule].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
   it("blocks an unnumbered boxed selection dialog identified by its dialog footer", async () => {
     const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
     const log =

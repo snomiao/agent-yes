@@ -100,7 +100,10 @@ export function promptRe(cli?: string): RegExp {
 // Same chrome inspectSubmission stops at: the separator rule under the box and
 // the Claude/Codex footer rows.
 const SEPARATOR_RE = /^\s*[─━]{3,}/u;
-const BARE_RULE_RE = /^\s*[─━]{3,}\s*$/u;
+const BARE_RULE_RE = /^\s+[─━]{3,}\s*$/u;
+// Terminal chrome is an UNINDENTED rule; an indented or labelled one (`  ─── section`)
+// is a line of the draft itself.
+const CHROME_RULE_RE = /^[─━]{3,}/u;
 const FOOTER_RE =
   /^\s*(?:·\s*)?(?:[←→] .*agents|\? for shortcuts|esc to interrupt|ctrl\+t to|GPT-[^·]*·|gpt-[^·]*·|⏵⏵|⏸|⏎ send|\d+% context left)/iu;
 // Claude Code's status footer often LEADS with other `·`-separated segments
@@ -195,7 +198,7 @@ export function composerFingerprintRows(texts: string[], cli?: string): string[]
   const blank = (i: number) => texts[i]!.trim() === "" || BARE_RULE_RE.test(texts[i]!);
   const paragraphTop = (from: number) => {
     let t = from;
-    while (t > 0 && !blank(t - 1) && !SEPARATOR_RE.test(texts[t - 1]!)) t--;
+    while (t > 0 && !blank(t - 1) && !CHROME_RULE_RE.test(texts[t - 1]!)) t--;
     return t;
   };
   let top = paragraphTop(promptIdx);
@@ -215,7 +218,7 @@ export function composerFingerprintRows(texts: string[], cli?: string): string[]
     // Footer-like text inside a draft paragraph (an indented `  ? for shortcuts`
     // quoted in the draft) is content; only a paragraph made purely of chrome is.
     const pureChrome = para.every((r) => FOOTER_RE.test(r));
-    if (para.some((r) => /^[•◦]/u.test(r) || SEPARATOR_RE.test(r)) || pureChrome) break;
+    if (para.some((r) => /^[•◦]/u.test(r) || CHROME_RULE_RE.test(r)) || pureChrome) break;
     probe = t;
     if (isPromptRow(texts[t]!, cli)) top = t;
   }

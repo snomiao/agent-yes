@@ -602,4 +602,22 @@ describe("composerFingerprintRows", () => {
     const texts = ["› old", "", "  ? for shortcuts", "", "› draft", ...pad];
     expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
   });
+  it("keeps a labelled indented rule line inside the draft fingerprint", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› opening",
+      "  ─── section",
+      "  › continuation",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows.slice(0, 3)).toEqual(["› opening", "  ─── section", "  › continuation"]);
+    expect(rows).not.toContain("• finished turn output");
+  });
+  it("still stops at an unindented full-width rule", () => {
+    const texts = ["› old", "─".repeat(40), "› draft", ...pad];
+    expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
+  });
 });
