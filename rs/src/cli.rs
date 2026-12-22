@@ -87,6 +87,7 @@ pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     "cron",
     // prompt-word verbs
     "read",
+    "reply",
     "share",
     "connect",
     "kill",

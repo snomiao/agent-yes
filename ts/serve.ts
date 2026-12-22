@@ -2832,6 +2832,54 @@ export interface ServeCmdOptions {
   reinstall?: boolean;
 }
 
+/**
+ * Record a remote `/api/send` delivery in the recipient agent's durable inbox
+ * (for both stream-mode and PTY-mode targets) so `ay msgs` and `ay reply` see it.
+ */
+export async function recordWireSendInbox(params: {
+  record: { pid: number; cli: string; cwd: string; agent_id?: string | null };
+  from: { pid?: number; cli?: string; cwd?: string; agent_id?: string | null } | null;
+  msg: string;
+  code?: string;
+  raw?: boolean;
+  stream?: boolean;
+}): Promise<void> {
+  const { record, from, msg, code = "enter", raw = false, stream = false } = params;
+  if (!msg) return;
+  const senderParty: MailParty | null =
+    from && typeof from === "object" && typeof from.pid === "number"
+      ? {
+          pid: from.pid,
+          cli: String(from.cli ?? "?"),
+          cwd: String(from.cwd ?? ""),
+          agent_id: from.agent_id ?? undefined,
+        }
+      : null;
+  await recordInbox({
+    at: Date.now(),
+    // Unattributed HTTP, not a person: the console, a remote `ay send`
+    // that sent no `from`, any client at all. Recorded so a listing can
+    // never mistake it for the operator.
+    origin: senderParty ? undefined : "wire",
+    from: senderParty,
+    to: {
+      pid: record.pid,
+      cli: record.cli,
+      cwd: record.cwd,
+      agent_id: record.agent_id,
+    },
+    kind: raw === true ? "terminal" : undefined,
+    body: msg,
+    code: code.toLowerCase() === "enter" ? undefined : code.toLowerCase(),
+    // Stream deliveries write to the FIFO without waiting for a replay receipt,
+    // so do not mark them confirmed here.
+    confirmed: stream ? false : true,
+    submission: stream ? "unchecked" : undefined,
+    wrapped: false,
+    remote: senderParty ? "wire" : undefined,
+  });
+}
+
 export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Promise<number> {
   if (rest.includes("-h") || rest.includes("--help")) {
     process.stdout.write(
@@ -5296,6 +5344,15 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         if (mismatch) return new Response(mismatch, { status: 409 });
         if (!record.fifo_file)
           return new Response(`pid ${record.pid}: no fifo_file`, { status: 409 });
+        const recordWireInbox = () =>
+          recordWireSendInbox({
+            record,
+            from,
+            msg,
+            code,
+            raw,
+            stream: record.mode === "stream",
+          });
         const recheckLocked = () =>
           recheckGuardedSendTarget(record, body, {
             resolve: (kw) => resolveOne(kw, defaultOpts({ active: true })),
@@ -5339,6 +5396,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
             await writeToIpc(record.fifo_file!, lines.join("\n") + "\n");
           });
           if (streamGone) return new Response(streamGone, { status: 409 });
+          await recordWireInbox();
           return Response.json({
             ok: true,
             pid: record.pid,
@@ -5411,37 +5469,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         // reports — and marks those writes `raw`. `shouldRecord` drops them: the
         // mailbox is a message log, and mouse/keypress shapes are exactly the ones
         // no byte-level predicate may claim (ts/messageLog.ts).
-        if (msg) {
-          const senderParty: MailParty | null =
-            from && typeof from === "object" && typeof from.pid === "number"
-              ? {
-                  pid: from.pid,
-                  cli: String(from.cli ?? "?"),
-                  cwd: String(from.cwd ?? ""),
-                  agent_id: from.agent_id ?? undefined,
-                }
-              : null;
-          await recordInbox({
-            at: Date.now(),
-            // Unattributed HTTP, not a person: the console, a remote `ay send`
-            // that sent no `from`, any client at all. Recorded so a listing can
-            // never mistake it for the operator.
-            origin: senderParty ? undefined : "wire",
-            from: senderParty,
-            to: {
-              pid: record.pid,
-              cli: record.cli,
-              cwd: record.cwd,
-              agent_id: record.agent_id,
-            },
-            kind: raw === true ? "terminal" : undefined,
-            body: msg,
-            code: code.toLowerCase() === "enter" ? undefined : code.toLowerCase(),
-            confirmed: true,
-            wrapped: false,
-            remote: senderParty ? "wire" : undefined,
-          });
-        }
+        await recordWireInbox();
         return Response.json({
           ok: true,
           pid: record.pid,

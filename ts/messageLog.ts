@@ -70,6 +70,9 @@ export interface MailParty {
 export interface MessageRecord {
   /** Epoch ms the send was recorded. */
   at: number;
+  /** Epoch ms the send was first queued, on a completed record of a parked send.
+   * Survives mailbox rotation, unlike the `queued` placeholder row. */
+  queuedAt?: number;
   /** The per-send nonce from the `[ay-msg …]` wrapper, when the body was wrapped. */
   nonce?: string;
   /** Sender; `null` when no agent context was attributed to the write. `null`
@@ -107,9 +110,13 @@ export interface MessageRecord {
   code?: string;
   /** Whether `ay send` confirmed the CLI acted on it. */
   confirmed?: boolean;
-  /** Destination submission evidence; queued is accepted but not yet submitted,
-   * unconfirmed means written without a readable log to verify submission. */
-  submission?: "submitted" | "queued" | "not-submitted" | "unconfirmed" | "unchecked";
+  /**
+   * Destination submission evidence; queued is accepted but not yet submitted,
+   * unconfirmed means written without a readable log to verify submission.
+   * `retired`: the parked message was dropped without ever being written to the
+   * target (it exited, expired, or the pid changed session), so it is never routable.
+   */
+  submission?: "submitted" | "queued" | "not-submitted" | "unconfirmed" | "unchecked" | "retired";
   /** Whether the body was wrapped in an `[ay-msg …]` attribution block. */
   wrapped: boolean;
   /** The remote url/alias when this message crossed the wire (`ay send <remote>:<kw>`);
@@ -232,14 +239,15 @@ export function mailboxPath(cwd: string, box: Mailbox): string {
 }
 
 /** Whether a mail party is the agent identified by (agentId, pid). Prefers the
- * stable agent_id (survives restart); falls back to pid for legacy records. */
+ * stable agent_id (survives restart); falls back to pid only when either side
+ * lacks an agent_id (legacy records). */
 export function partyMatches(
   party: MailParty | null,
   agentId: string | null | undefined,
   pid: number | null | undefined,
 ): boolean {
   if (!party) return false;
-  if (agentId && party.agent_id && party.agent_id === agentId) return true;
+  if (agentId && party.agent_id) return party.agent_id === agentId;
   if (typeof pid === "number" && party.pid === pid) return true;
   return false;
 }

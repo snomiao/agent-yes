@@ -753,10 +753,11 @@ pub fn party_matches(party: Option<&MailParty>, agent_id: Option<&str>, pid: Opt
     let Some(p) = party else {
         return false;
     };
-    if let (Some(aid), Some(paid)) = (agent_id, p.agent_id.as_deref()) {
-        if !aid.is_empty() && aid == paid {
-            return true;
-        }
+    if let (Some(aid), Some(paid)) = (
+        agent_id.filter(|s| !s.is_empty()),
+        p.agent_id.as_deref().filter(|s| !s.is_empty()),
+    ) {
+        return aid == paid;
     }
     if let Some(target_pid) = pid {
         if p.pid == target_pid {
@@ -2838,8 +2839,16 @@ mod tests {
             cwd: "/tmp/demo".into(),
             agent_id: Some("abcdef123456".into()),
         };
+        let legacy = MailParty {
+            pid: 42,
+            cli: "claude".into(),
+            cwd: "/tmp/demo".into(),
+            agent_id: None,
+        };
         assert!(party_matches(Some(&party), Some("abcdef123456"), None));
         assert!(party_matches(Some(&party), None, Some(42)));
+        assert!(!party_matches(Some(&party), Some("other"), Some(42)));
+        assert!(party_matches(Some(&legacy), Some("other"), Some(42)));
         assert!(!party_matches(Some(&party), Some("other"), Some(99)));
         assert!(!party_matches(None, Some("abcdef123456"), Some(42)));
 
