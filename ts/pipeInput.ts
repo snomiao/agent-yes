@@ -723,6 +723,15 @@ export async function pipeBoxOccupied(probe: {
   return safe(probe.hasDraft, false);
 }
 
+/**
+ * Did the local keyboard (this process's own stdin handler) deliver real input within
+ * `windowMs`? `isUserTyping` only reads the activity file the Rust runtime stamps, so
+ * the TypeScript runtime tracks its own keystrokes. `lastAt` is 0 when none yet.
+ */
+export function localKeystrokeActive(lastAt: number, now: number, windowMs: number): boolean {
+  return lastAt > 0 && now - lastAt < windowMs;
+}
+
 /** `pasteAndSubmit` returns this when `ready` found the box taken once the lock was held. */
 export const PASTE_DEFERRED = -1;
 

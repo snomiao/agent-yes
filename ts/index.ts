@@ -32,7 +32,11 @@ import {
 } from "./resume/codexSessionManager.ts";
 import pty, { ptyPackage } from "./pty.ts";
 import { removeControlCharacters } from "./removeControlCharacters.ts";
-import { isTerminalQueryOnly } from "./terminalReply.ts";
+import {
+  isTerminalQueryOnly,
+  isTerminalReply,
+  isUnpromptedTerminalReply,
+} from "./terminalReply.ts";
 import { stripClaudeSessionPin } from "./sessionEnv.ts";
 import { acquireLock, releaseLock, shouldUseLock } from "./runningLock.ts";
 import { logger } from "./logger.ts";
@@ -103,6 +107,7 @@ import {
   openControllingTty,
   parseStdinEnv,
   runPipePump,
+  localKeystrokeActive,
   STDIN_REMARK_PLAIN,
   type PumpResult,
 } from "./pipeInput.ts";
@@ -1518,6 +1523,8 @@ export default async function agentYes({
   // a pipe (the pipe itself is read by the pump above, never as keystrokes).
   const keyInput: NodeJS.ReadableStream | undefined =
     stdinPlan.mode === "legacy" ? process.stdin : controllingTty?.stream;
+  // When the local keyboard last produced real input (see the data handler below).
+  let lastLocalKeystrokeAt = 0;
   const stdinStream = new ReadableStream<Buffer>(
     {
       start(controller) {
@@ -1531,6 +1538,10 @@ export default async function agentYes({
 
         // Handle data events
         const dataHandler = (chunk: Buffer) => {
+          // Real keystrokes (not a terminal answering a query) hold the pipe pump back.
+          const raw = chunk.toString("latin1");
+          if (!isTerminalReply(raw) && !isUnpromptedTerminalReply(raw))
+            lastLocalKeystrokeAt = Date.now();
           try {
             if (localRestart) {
               const keys = restartKeys.feed(chunk.toString("latin1"));
@@ -1632,7 +1643,15 @@ export default async function agentYes({
         const hasDraft = () =>
           pipeBoxOccupied({
             hasDraft: composerHasDraft,
-            isTyping: async () => (await import("./subcommands.ts")).isUserTyping(shell.pid),
+            isTyping: async () => {
+              const { isUserTyping, TYPING_WINDOW_MS } = await import("./subcommands.ts");
+              // The activity file only records the Rust runtime's input; the TS
+              // keyboard handler above tracks its own.
+              return (
+                localKeystrokeActive(lastLocalKeystrokeAt, Date.now(), TYPING_WINDOW_MS) ||
+                (await isUserTyping(shell.pid))
+              );
+            },
             pendingCount: async () => (await listPending(shell.pid)).length,
           });
         // The paste, its settle wait and the Enter are one transaction, held

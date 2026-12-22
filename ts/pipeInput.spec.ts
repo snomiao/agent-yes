@@ -24,6 +24,7 @@ import {
   openControllingTty,
   waitForTurnToSettle,
   PASTE_DEFERRED,
+  localKeystrokeActive,
   pipeBoxOccupied,
   pasteAndSubmit,
   waitWhileBusy,
@@ -999,5 +1000,29 @@ describe("pasteAndSubmit", () => {
     });
     expect(code).toBe(1);
     expect(log).toEqual(["PASTE"]);
+  });
+});
+
+describe("local keyboard input defers the pipe pump", () => {
+  it("is active only within the window and never before any keystroke", () => {
+    expect(localKeystrokeActive(0, 10_000, 3000)).toBe(false);
+    expect(localKeystrokeActive(9_000, 10_000, 3000)).toBe(true);
+    expect(localKeystrokeActive(5_000, 10_000, 3000)).toBe(false);
+  });
+
+  it("makes the box occupied even when the activity file shows nothing", async () => {
+    const lastAt = 9_000;
+    const probe = {
+      hasDraft: async () => false,
+      isTyping: async () => localKeystrokeActive(lastAt, 10_000, 3000) || false,
+      pendingCount: async () => 0,
+    };
+    expect(await pipeBoxOccupied(probe)).toBe(true);
+    expect(
+      await pipeBoxOccupied({
+        ...probe,
+        isTyping: async () => localKeystrokeActive(lastAt, 20_000, 3000),
+      }),
+    ).toBe(false);
   });
 });
