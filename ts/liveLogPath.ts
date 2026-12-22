@@ -15,7 +15,7 @@ import { constants as fsConstants, existsSync } from "node:fs";
 import { open, readdir, readlink, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 
-const PROC_FD_RE = /(?:^|\/)proc\/\d+\/fd\/\d+$/;
+const PROC_FD_RE = /(?:^|[\\/])proc[\\/]\d+[\\/]fd[\\/]\d+$/;
 
 /** Per-record expected original log path for records whose log_file was recovered via /proc fd. */
 const liveLogExpected = new WeakMap<object, string>();

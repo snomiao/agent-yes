@@ -25,8 +25,10 @@
   one shared room as members (`--join`). Mint the token once, anywhere:
 
   ```bash
-  ay serve join-secret --new > fleet.env   # AY_ROOM_URL=webrtc://r<12 hex>:e1.<64 hex>@s.agent-yes.com
-  chmod 600 fleet.env                      # AY_JOIN_SECRET=j1.<64 hex>
+  # Use a new file: noclobber refuses an existing file with unknown permissions.
+  (umask 077; set -C; ay serve join-secret --new > fleet.env)
+  # AY_ROOM_URL=webrtc://r<12 hex>:e1.<64 hex>@s.agent-yes.com
+  # AY_JOIN_SECRET=j1.<64 hex>
   ```
 
   It prints only those two env-file lines and writes no file (nothing under
