@@ -48,6 +48,7 @@ import {
   renderLogTailLines,
   renderRawLog,
   renderRawLogLines,
+  isPidAlive,
   resolveOne,
   snapshotStatus,
   writeToIpc,
@@ -118,6 +119,119 @@ import { readUntilExit } from "./readUntilExit.ts";
 const DEFAULT_PORT = 0;
 const PORTLESS_APP_NAME = "agent-yes";
 const PORTLESS_CHILD_ENV = "AGENT_YES_PORTLESS_CHILD";
+
+/**
+ * Guard a `POST /api/send` write against TOCTOU target drift between remote
+ * pre-send inspection and delivery. Returns a conflict message when the
+ * resolved record disagrees with the caller's `expectedPid`, `expectedCli`,
+ * `expectedAgentId`, or `expectedStartedAt`, or null when delivery may proceed.
+ */
+export function sendTargetMismatch(
+  record: {
+    pid: number;
+    cli?: string | null;
+    agent_id?: string | null;
+    started_at?: number | null;
+  },
+  expected: {
+    expectedPid?: unknown;
+    expectedCli?: unknown;
+    expectedAgentId?: unknown;
+    expectedStartedAt?: unknown;
+  },
+): string | null {
+  if (expected.expectedPid !== undefined && expected.expectedPid !== null) {
+    if (
+      typeof expected.expectedPid !== "number" ||
+      !Number.isSafeInteger(expected.expectedPid) ||
+      expected.expectedPid <= 0 ||
+      record.pid !== expected.expectedPid
+    ) {
+      return `target changed: expected pid ${String(expected.expectedPid)}, resolved pid ${record.pid}`;
+    }
+  }
+  if (expected.expectedCli !== undefined && expected.expectedCli !== null) {
+    const wantCli = typeof expected.expectedCli === "string" ? expected.expectedCli.trim() : "";
+    const actualCli = typeof record.cli === "string" ? record.cli.trim() : "";
+    if (!wantCli || actualCli.toLowerCase() !== wantCli.toLowerCase()) {
+      return `target changed: expected cli ${wantCli || String(expected.expectedCli)}, resolved cli ${actualCli || "unknown"}`;
+    }
+  }
+  if (expected.expectedAgentId !== undefined && expected.expectedAgentId !== null) {
+    const wantId =
+      typeof expected.expectedAgentId === "string" ? expected.expectedAgentId.trim() : "";
+    const actualId = typeof record.agent_id === "string" ? record.agent_id.trim() : "";
+    if (!wantId || !actualId || actualId.toLowerCase() !== wantId.toLowerCase()) {
+      return `target changed: expected agent_id ${wantId || String(expected.expectedAgentId)}, resolved agent_id ${actualId || "none"}`;
+    }
+  }
+  if (expected.expectedStartedAt !== undefined && expected.expectedStartedAt !== null) {
+    const actualStartedAt =
+      typeof record.started_at === "number" &&
+      Number.isSafeInteger(record.started_at) &&
+      record.started_at > 0
+        ? record.started_at
+        : null;
+    if (
+      typeof expected.expectedStartedAt !== "number" ||
+      !Number.isSafeInteger(expected.expectedStartedAt) ||
+      expected.expectedStartedAt <= 0 ||
+      actualStartedAt !== expected.expectedStartedAt
+    ) {
+      return `target changed: expected started_at ${String(expected.expectedStartedAt)}, resolved started_at ${actualStartedAt ?? "none"}`;
+    }
+  }
+  return null;
+}
+
+export function serveVersionPayload(): { version: string; sendTargetGuard: true } {
+  return { version: getInstalledPackage().version, sendTargetGuard: true };
+}
+
+const SEND_GUARD_FIELDS = [
+  "expectedPid",
+  "expectedCli",
+  "expectedAgentId",
+  "expectedStartedAt",
+] as const;
+
+/**
+ * Re-validate a guarded `/api/send` target INSIDE the per-agent input lock, right
+ * before the bytes are written: the target may have exited or been replaced while
+ * this request waited for the lock. Returns a 409 reason, or null to proceed.
+ * Unguarded sends (no `expected*` field) are never re-checked.
+ */
+export async function recheckGuardedSendTarget(
+  record: { pid: number },
+  body: {
+    keyword: string;
+    expectedPid?: unknown;
+    expectedCli?: unknown;
+    expectedAgentId?: unknown;
+    expectedStartedAt?: unknown;
+  },
+  deps: {
+    resolve: (keyword: string) => Promise<{
+      pid: number;
+      cli?: string | null;
+      agent_id?: string | null;
+      started_at?: number | null;
+    }>;
+    alive: (pid: number) => boolean;
+  },
+): Promise<string | null> {
+  if (!SEND_GUARD_FIELDS.some((k) => body[k] !== undefined && body[k] !== null)) return null;
+  if (!deps.alive(record.pid)) return `pid ${record.pid}: target agent has exited`;
+  let fresh;
+  try {
+    fresh = await deps.resolve(body.keyword);
+  } catch {
+    return `pid ${record.pid}: target agent is no longer live`;
+  }
+  if (fresh.pid !== record.pid)
+    return `target changed: resolved pid ${record.pid}, now resolves to pid ${fresh.pid}`;
+  return sendTargetMismatch(fresh, body);
+}
 
 export function portlessConsoleUrl(token?: string): string {
   return portlessConsoleUrlForOrigin(
@@ -366,12 +480,50 @@ async function scopedKeywordOk(keyword: string, scope: TermScope): Promise<boole
 }
 
 /**
+ * The status body for `record`, or null when a scoped token is not bound to that exact
+ * record. The pid is rechecked against the record the handler actually resolved (the
+ * gate resolved the keyword separately, and a fuzzy keyword can change owner between the
+ * two lookups). A scoped answer carries `scoped: true`, which tells a sender that this
+ * token can only ever address this one agent.
+ */
+export function scopedStatusBody(
+  scope: TermScope | undefined,
+  record: { pid: number | string },
+  snap: object,
+): Record<string, unknown> | null {
+  if (!scope) return snap as Record<string, unknown>;
+  if (String(record.pid) !== String(scope.pid)) return null;
+  return { ...scopedStatusAllowlist(snap), scoped: true };
+}
+
+/**
+ * The only status fields a scoped (send-inspection) token may read: identity and
+ * liveness. Notes, log paths, pending questions and the rest of the snapshot stay
+ * private to the master token.
+ */
+export function scopedStatusAllowlist(snap: object): Record<string, unknown> {
+  const s = snap as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const k of ["pid", "agent_id", "cli", "cwd", "started_at", "state", "status"])
+    if (s[k] !== undefined) out[k] = s[k];
+  if (typeof s.state === "string") out.alive = s.state !== "stopped";
+  return out;
+}
+
+/**
  * Confine a scoped token to its capability. Returns a 403 Response when the
  * request is outside the token's grant, or null when it's allowed to proceed.
  * Allowed: GET /api/tail|size/<kw> for the bound pid; POST /api/send for the bound
- * pid IFF the token is interactive (canSend). Everything else is denied.
+ * pid IFF the token is interactive (canSend), plus GET /api/status/<bound kw> and
+ * GET /api/version for such a token (the pre-send identity inspection). Everything
+ * else is denied.
  */
-async function scopedGate(scope: TermScope, method: string, p: string): Promise<Response | null> {
+export async function scopedGate(
+  scope: TermScope,
+  method: string,
+  p: string,
+  keywordOk: (keyword: string, scope: TermScope) => Promise<boolean> = scopedKeywordOk,
+): Promise<Response | null> {
   const forbid = (m: string) => new Response(m, { status: 403 });
   const needs = (cap: string) =>
     scope.caps.includes(cap) ? null : forbid(`scoped token lacks '${cap}'`);
@@ -379,7 +531,7 @@ async function scopedGate(scope: TermScope, method: string, p: string): Promise<
   if (method === "GET" && m) {
     return (
       needs("tail") ??
-      ((await scopedKeywordOk(decodeURIComponent(m[1]!), scope))
+      ((await keywordOk(decodeURIComponent(m[1]!), scope))
         ? null
         : forbid("scoped token: not bound to this agent"))
     );
@@ -387,13 +539,26 @@ async function scopedGate(scope: TermScope, method: string, p: string): Promise<
   if (method === "POST" && p === "/api/send") {
     return needs("send"); // pid binding enforced in the /api/send handler (it has the body)
   }
+  // An interactive (send-capable) token may inspect ONLY its own bound agent before a
+  // guarded send: its identity via /api/status/<kw>, and the daemon's capability flags
+  // via /api/version. /api/ls and every other agent stay forbidden.
+  if (method === "GET" && p === "/api/version") return needs("send");
+  const st = /^\/api\/status\/(.+)$/.exec(p);
+  if (method === "GET" && st) {
+    return (
+      needs("send") ??
+      ((await keywordOk(decodeURIComponent(st[1]!), scope))
+        ? null
+        : forbid("scoped token: not bound to this agent"))
+    );
+  }
   // Interactive viewers may renegotiate the agent's PTY size (drag-to-resize) —
   // needs the resize cap, bound pid. The keyword is in the path, so bind here.
   const rz = /^\/api\/resize\/(.+)$/.exec(p);
   if (method === "POST" && rz) {
     return (
       needs("resize") ??
-      ((await scopedKeywordOk(decodeURIComponent(rz[1]!), scope))
+      ((await keywordOk(decodeURIComponent(rz[1]!), scope))
         ? null
         : forbid("scoped token: not bound to this agent"))
     );
@@ -2667,6 +2832,54 @@ export interface ServeCmdOptions {
   reinstall?: boolean;
 }
 
+/**
+ * Record a remote `/api/send` delivery in the recipient agent's durable inbox
+ * (for both stream-mode and PTY-mode targets) so `ay msgs` and `ay reply` see it.
+ */
+export async function recordWireSendInbox(params: {
+  record: { pid: number; cli: string; cwd: string; agent_id?: string | null };
+  from: { pid?: number; cli?: string; cwd?: string; agent_id?: string | null } | null;
+  msg: string;
+  code?: string;
+  raw?: boolean;
+  stream?: boolean;
+}): Promise<void> {
+  const { record, from, msg, code = "enter", raw = false, stream = false } = params;
+  if (!msg) return;
+  const senderParty: MailParty | null =
+    from && typeof from === "object" && typeof from.pid === "number"
+      ? {
+          pid: from.pid,
+          cli: String(from.cli ?? "?"),
+          cwd: String(from.cwd ?? ""),
+          agent_id: from.agent_id ?? undefined,
+        }
+      : null;
+  await recordInbox({
+    at: Date.now(),
+    // Unattributed HTTP, not a person: the console, a remote `ay send`
+    // that sent no `from`, any client at all. Recorded so a listing can
+    // never mistake it for the operator.
+    origin: senderParty ? undefined : "wire",
+    from: senderParty,
+    to: {
+      pid: record.pid,
+      cli: record.cli,
+      cwd: record.cwd,
+      agent_id: record.agent_id,
+    },
+    kind: raw === true ? "terminal" : undefined,
+    body: msg,
+    code: code.toLowerCase() === "enter" ? undefined : code.toLowerCase(),
+    // Stream deliveries write to the FIFO without waiting for a replay receipt,
+    // so do not mark them confirmed here.
+    confirmed: stream ? false : true,
+    submission: stream ? "unchecked" : undefined,
+    wrapped: false,
+    remote: senderParty ? "wire" : undefined,
+  });
+}
+
 export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Promise<number> {
   if (rest.includes("-h") || rest.includes("--help")) {
     process.stdout.write(
@@ -4296,7 +4509,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     // `ay serve install` can tell whether the live daemon is stale and roll it
     // forward. A daemon too old to expose this just 404s → treated as outdated.
     if (req.method === "GET" && p === "/api/version") {
-      return Response.json({ version: getInstalledPackage().version });
+      return Response.json(serveVersionPayload());
     }
 
     // GET /api/spawn-config — read-only disclosure of WHETHER a host-local spawn
@@ -4578,7 +4791,13 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       try {
         const record = await resolveOne(keyword, defaultOpts({ all: true }));
         const snap = await snapshotStatus(record);
-        return Response.json(snap);
+        const body = scopedStatusBody(
+          authResult.kind === "scoped" ? authResult.scope : undefined,
+          record,
+          snap,
+        );
+        if (!body) return new Response("scoped token: not bound to this agent", { status: 403 });
+        return Response.json(body);
       } catch (e) {
         return new Response((e as Error).message, { status: 404 });
       }
@@ -5080,6 +5299,10 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     if (req.method === "POST" && p === "/api/send") {
       let body: {
         keyword: string;
+        expectedPid?: number;
+        expectedCli?: string;
+        expectedAgentId?: string;
+        expectedStartedAt?: number;
         msg?: string;
         code?: string;
         from?: MailParty | null;
@@ -5117,8 +5340,24 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       }
       try {
         const record = await resolveOne(keyword, defaultOpts());
+        const mismatch = sendTargetMismatch(record, body);
+        if (mismatch) return new Response(mismatch, { status: 409 });
         if (!record.fifo_file)
           return new Response(`pid ${record.pid}: no fifo_file`, { status: 409 });
+        const recordWireInbox = () =>
+          recordWireSendInbox({
+            record,
+            from,
+            msg,
+            code,
+            raw,
+            stream: record.mode === "stream",
+          });
+        const recheckLocked = () =>
+          recheckGuardedSendTarget(record, body, {
+            resolve: (kw) => resolveOne(kw, defaultOpts({ active: true })),
+            alive: isPidAlive,
+          });
         if (record.mode === "stream") {
           const { randomUUID } = await import("node:crypto");
           const lines: string[] = [];
@@ -5150,9 +5389,14 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
             );
           }
           if (!lines.length) return new Response("empty stream payload", { status: 400 });
+          let streamGone: string | null = null;
           await withIpcLock(record.pid, async () => {
+            streamGone = await recheckLocked();
+            if (streamGone) return;
             await writeToIpc(record.fifo_file!, lines.join("\n") + "\n");
           });
+          if (streamGone) return new Response(streamGone, { status: 409 });
+          await recordWireInbox();
           return Response.json({
             ok: true,
             pid: record.pid,
@@ -5186,12 +5430,19 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         // nothing spliced between them. The ~200ms settle gap below is a wide
         // window for another writer (a second viewer, an `ay send`) to land
         // bytes mid-message — see ts/ipcLock.ts.
+        let ptyGone: string | null = null;
         await withIpcLock(
           record.pid,
           async () => {
+            ptyGone = await recheckLocked();
+            if (ptyGone) return;
             if (text && trailing) {
               await writeToIpc(fifo, text);
               await new Promise((r) => setTimeout(r, 200));
+              // The settle gap is long enough for a guarded target to exit or be
+              // replaced; don't send its Enter to whatever now owns the fifo.
+              ptyGone = await recheckLocked();
+              if (ptyGone) return;
               await writeToIpc(fifo, trailing);
             } else {
               await writeToIpc(fifo, text + trailing);
@@ -5202,6 +5453,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
               `warning: /api/send writing pid ${record.pid} without the input lock (${why})\n`,
             ),
         );
+        if (ptyGone) return new Response(ptyGone, { status: 409 });
         // Record this write for the stdin flash / sort. A payload that is purely a
         // terminal auto-reply (xterm answering the TUI's cursor/DA query, forwarded
         // over this same wire) is protocol noise, not input — stamp anyDaemonWriteAt
@@ -5217,37 +5469,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         // reports — and marks those writes `raw`. `shouldRecord` drops them: the
         // mailbox is a message log, and mouse/keypress shapes are exactly the ones
         // no byte-level predicate may claim (ts/messageLog.ts).
-        if (msg) {
-          const senderParty: MailParty | null =
-            from && typeof from === "object" && typeof from.pid === "number"
-              ? {
-                  pid: from.pid,
-                  cli: String(from.cli ?? "?"),
-                  cwd: String(from.cwd ?? ""),
-                  agent_id: from.agent_id ?? undefined,
-                }
-              : null;
-          await recordInbox({
-            at: Date.now(),
-            // Unattributed HTTP, not a person: the console, a remote `ay send`
-            // that sent no `from`, any client at all. Recorded so a listing can
-            // never mistake it for the operator.
-            origin: senderParty ? undefined : "wire",
-            from: senderParty,
-            to: {
-              pid: record.pid,
-              cli: record.cli,
-              cwd: record.cwd,
-              agent_id: record.agent_id,
-            },
-            kind: raw === true ? "terminal" : undefined,
-            body: msg,
-            code: code.toLowerCase() === "enter" ? undefined : code.toLowerCase(),
-            confirmed: true,
-            wrapped: false,
-            remote: senderParty ? "wire" : undefined,
-          });
-        }
+        await recordWireInbox();
         return Response.json({
           ok: true,
           pid: record.pid,

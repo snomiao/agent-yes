@@ -88,6 +88,7 @@ pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     "my",
     // prompt-word verbs
     "read",
+    "reply",
     "share",
     "connect",
     "kill",

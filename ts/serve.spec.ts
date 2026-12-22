@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { readFile } from "fs/promises";
 import os from "os";
 import path from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ayrsServeEnv,
   daemonRegistration,
@@ -18,8 +18,12 @@ import {
   oxmgrVersionHasWindowsFix,
   parseGitUrl,
   portlessConsoleUrl,
+  recordWireSendInbox,
+  recheckGuardedSendTarget,
   runningDaemonVersion,
+  sendTargetMismatch,
   serveBanner,
+  serveVersionPayload,
   shareLinkStatus,
   vendorAssetType,
 } from "./serve.ts";
@@ -801,5 +805,152 @@ describe("daemonRegistration", () => {
       args,
       env: {},
     });
+  });
+});
+
+describe("recordWireSendInbox for remote stream deliveries", () => {
+  it("records wire messages in the recipient inbox so ay reply sees them and reports the provenance refusal", async () => {
+    const { readMailbox } = await import("./messageLog.ts");
+    const { resolveReplyRoute } = await import("./replyRoute.ts");
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "ay-stream-wire-inbox-"));
+    try {
+      const envelope =
+        `<ay-remote-msg-3f9a1c2e from="claude alice@box:/repo/alpha:main#1111" ` +
+        `reply='ay send fleet:pe000000bbbb "..."'>\nhi from remote\n</ay-remote-msg-3f9a1c2e>`;
+      await recordWireSendInbox({
+        record: { pid: 2222, cli: "claude", cwd, agent_id: "me000000aaaa" },
+        from: { pid: 1111, cli: "claude", cwd: "/repo/alpha", agent_id: "pe000000bbbb" },
+        msg: envelope,
+        stream: true,
+      });
+      const inbox = await readMailbox(cwd, "inbox");
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]).toMatchObject({
+        remote: "wire",
+        body: envelope,
+        confirmed: false,
+        submission: "unchecked",
+      });
+      const route = resolveReplyRoute(inbox, { agent_id: "me000000aaaa", pid: 2222 }, "3f9a1c2e");
+      expect(route.ok).toBe(false);
+      if (!route.ok) {
+        expect(route.error).toMatch(/remote delivery without verified transport provenance/);
+        expect(route.error).not.toMatch(/no message 3f9a1c2e/);
+      }
+
+      // Guard against regressing the stream /api/send early return before inbox recording.
+      const serveSrc = await readFile(path.join(__dirname, "serve.ts"), "utf-8");
+      const streamBranch = serveSrc.slice(
+        serveSrc.indexOf('if (record.mode === "stream") {'),
+        serveSrc.indexOf("if (isRedundantViewerReply(raw, msg))"),
+      );
+      expect(streamBranch).toContain("await recordWireInbox()");
+      expect(streamBranch.indexOf("await recordWireInbox()")).toBeLessThan(
+        streamBranch.indexOf('mode: "stream"'),
+      );
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("sendTargetMismatch", () => {
+  const rec = { pid: 2222, cli: "bash", agent_id: "a1b2c3d4e5f6", started_at: 1_700_000_000_000 };
+
+  it("allows sends with no expectations or matching pid, cli, agent_id and started_at", () => {
+    expect(sendTargetMismatch(rec, {})).toBeNull();
+    expect(
+      sendTargetMismatch(rec, {
+        expectedPid: 2222,
+        expectedCli: "BASH",
+        expectedAgentId: "A1B2C3D4E5F6",
+        expectedStartedAt: 1_700_000_000_000,
+      }),
+    ).toBeNull();
+  });
+
+  it("rejects pid, cli, agent_id, or started_at drift between inspection and delivery", () => {
+    expect(sendTargetMismatch(rec, { expectedPid: 1111 })).toContain("expected pid 1111");
+    expect(sendTargetMismatch(rec, { expectedPid: 2222, expectedCli: "codex" })).toContain(
+      "expected cli codex",
+    );
+    expect(
+      sendTargetMismatch(rec, { expectedPid: 2222, expectedAgentId: "deadbeef1234" }),
+    ).toContain("expected agent_id deadbeef1234");
+    expect(
+      sendTargetMismatch(rec, { expectedPid: 2222, expectedStartedAt: 1_700_000_000_999 }),
+    ).toContain("expected started_at 1700000000999");
+    expect(
+      sendTargetMismatch({ pid: 2222, cli: "bash" }, { expectedAgentId: "a1b2c3d4e5f6" }),
+    ).toContain("resolved agent_id none");
+    expect(
+      sendTargetMismatch({ pid: 2222, cli: "bash" }, { expectedStartedAt: 1_700_000_000_000 }),
+    ).toContain("resolved started_at none");
+  });
+});
+
+describe("serveVersionPayload", () => {
+  it("advertises sendTargetGuard: true alongside the package version", () => {
+    const payload = serveVersionPayload();
+    expect(typeof payload.version).toBe("string");
+    expect(payload.version.length).toBeGreaterThan(0);
+    expect(payload.sendTargetGuard).toBe(true);
+  });
+});
+
+describe("recheckGuardedSendTarget", () => {
+  const rec = { pid: 2222, cli: "codex", agent_id: "a1b2c3d4e5f6", started_at: 1_700_000_000_000 };
+  const body = { keyword: "2222", expectedPid: 2222, expectedCli: "codex" };
+  const alive = () => true;
+
+  it("skips unguarded sends entirely", async () => {
+    const resolve = vi.fn(async () => {
+      throw new Error("should not resolve");
+    });
+    expect(await recheckGuardedSendTarget(rec, { keyword: "x" }, { resolve, alive })).toBeNull();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("passes when the target is still the same live record", async () => {
+    expect(
+      await recheckGuardedSendTarget(rec, body, { resolve: async () => rec, alive }),
+    ).toBeNull();
+  });
+
+  it("rejects a target that exited while waiting on the lock", async () => {
+    const r = await recheckGuardedSendTarget(rec, body, {
+      resolve: async () => rec,
+      alive: () => false,
+    });
+    expect(r).toContain("exited");
+    const gone = await recheckGuardedSendTarget(rec, body, {
+      resolve: async () => {
+        throw new Error("no agent matches");
+      },
+      alive,
+    });
+    expect(gone).toContain("no longer live");
+  });
+
+  it("catches a target that exits during the paste-settle gap (second recheck)", async () => {
+    let calls = 0;
+    const deps = { resolve: async () => rec, alive: () => ++calls < 2 };
+    expect(await recheckGuardedSendTarget(rec, body, deps)).toBeNull(); // before the paste
+    expect(await recheckGuardedSendTarget(rec, body, deps)).toContain("exited"); // before Enter
+  });
+
+  it("rejects a target that changed while waiting on the lock", async () => {
+    expect(
+      await recheckGuardedSendTarget(rec, body, {
+        resolve: async () => ({ ...rec, pid: 3333 }),
+        alive,
+      }),
+    ).toContain("now resolves to pid 3333");
+    expect(
+      await recheckGuardedSendTarget(rec, body, {
+        resolve: async () => ({ ...rec, cli: "bash" }),
+        alive,
+      }),
+    ).toContain("expected cli codex");
   });
 });

@@ -100,6 +100,10 @@ export function promptRe(cli?: string): RegExp {
 // Same chrome inspectSubmission stops at: the separator rule under the box and
 // the Claude/Codex footer rows.
 const SEPARATOR_RE = /^\s*[─━]{3,}/u;
+const BARE_RULE_RE = /^\s+[─━]{3,}\s*$/u;
+// Terminal chrome is an UNINDENTED rule; an indented or labelled one (`  ─── section`)
+// is a line of the draft itself.
+const CHROME_RULE_RE = /^[─━]{3,}/u;
 const FOOTER_RE =
   /^\s*(?:·\s*)?(?:[←→] .*agents|\? for shortcuts|esc to interrupt|ctrl\+t to|GPT-[^·]*·|gpt-[^·]*·|⏵⏵|⏸|⏎ send|\d+% context left)/iu;
 // Claude Code's status footer often LEADS with other `·`-separated segments
@@ -172,6 +176,60 @@ export function composerPromptRow(texts: string[], cli?: string): number {
     if (SEPARATOR_RE.test(texts[i]!) && isPrompt(i + 1)) return i + 1;
   }
   return texts.findLastIndex((_, i) => isPrompt(i));
+}
+
+/**
+ * The rows whose text tells an edited draft from an untouched one. A boxed
+ * composer (Claude, agy) is covered from its prompt row, or the bottom 8 rows
+ * if that reaches further up. An unboxed one (Codex) has no rule to bound it:
+ * walk up from the prompt row through the contiguous non-blank, non-rule draft
+ * block (a tall draft, `›`-prefixed continuation lines included) and over blank
+ * rows (and unprefixed middle paragraphs) up to the draft's `›`-led first paragraph, so streaming output or a finished
+ * turn above a blank separator never perturbs the fingerprint. With no prompt
+ * row on screen, every row counts.
+ */
+export function composerFingerprintRows(texts: string[], cli?: string): string[] {
+  const promptIdx = composerPromptRow(texts, cli);
+  if (promptIdx < 0) return texts;
+  if (cli && BOXED_COMPOSER_CLIS.has(cli))
+    return texts.slice(Math.min(promptIdx, Math.max(0, texts.length - 8)));
+  // A gap is a blank row or a bare rule (`  ───`): a draft may contain either, so
+  // both are climbed over (tentatively, like unprefixed paragraphs below).
+  const blank = (i: number) => texts[i]!.trim() === "" || BARE_RULE_RE.test(texts[i]!);
+  const paragraphTop = (from: number) => {
+    let t = from;
+    while (t > 0 && !blank(t - 1) && !CHROME_RULE_RE.test(texts[t - 1]!)) t--;
+    return t;
+  };
+  let top = paragraphTop(promptIdx);
+  // A multi-paragraph draft has blank lines inside it, and its middle paragraphs
+  // need not start with a prompt glyph. Climb over blank rows through ordinary
+  // paragraphs, but only commit to them once a prompt-led paragraph (the draft's
+  // first line) is reached: unprefixed text with no prompt above it is output,
+  // not draft. Turn output (`•` bullets at column 0; a draft's own bullets sit
+  // indented under the prompt), rules and chrome end the climb.
+  let probe = top;
+  let ambiguous = false;
+  for (;;) {
+    let b = probe;
+    while (b > 0 && blank(b - 1)) b--;
+    if (b === probe || b === 0) break;
+    const t = paragraphTop(b - 1);
+    const para = texts.slice(t, b);
+    // Footer-like text inside a draft paragraph (an indented `  ? for shortcuts`
+    // quoted in the draft) is content; only a paragraph made purely of chrome is.
+    // Genuine chrome starts in column 0; an indented footer-like line is ambiguous
+    // (quoted draft text), so it is climbed over and the bottom-8 window kept below.
+    const pureChrome = para.every((r) => /^\S/u.test(r) && FOOTER_RE.test(r));
+    if (para.some((r) => /^[•◦]/u.test(r) || CHROME_RULE_RE.test(r)) || pureChrome) break;
+    if (para.some((r) => FOOTER_RE.test(r))) ambiguous = true;
+    probe = t;
+    if (isPromptRow(texts[t]!, cli)) top = t;
+  }
+  // The computed draft boundary itself: streaming status above a short draft near
+  // the bottom must never be pulled into the fingerprint.
+  // ...except when the boundary was ambiguous: then keep the bottom-8 window too.
+  return texts.slice(ambiguous ? Math.min(top, Math.max(0, texts.length - 8)) : top);
 }
 
 /**
@@ -367,6 +425,7 @@ type XtermLike = {
   buffer: {
     active: {
       length: number;
+      baseY: number;
       getLine(i: number):
         | {
             length: number;
@@ -391,15 +450,20 @@ type XtermLike = {
 /**
  * Read the bottom `n` rows of an xterm buffer as ComposerRows. With
  * `fromContent`, count them up from the last non-blank row (as `ay tail`
- * does), so a screen that has not filled the viewport yet keeps its top rows.
+ * does). Use `"viewport"` to trim trailing blanks and exclude scrollback.
  */
-export function rowsFromXterm(term: XtermLike, n: number, fromContent = false): ComposerRow[] {
+export function rowsFromXterm(
+  term: XtermLike,
+  n: number,
+  fromContent: boolean | "viewport" = false,
+): ComposerRow[] {
   const active = term.buffer.active;
   const blank = (i: number) => !active.getLine(i)?.translateToString(true).trim();
+  const first = fromContent === "viewport" ? active.baseY : 0;
   let end = active.length;
-  if (fromContent) while (end > 0 && blank(end - 1)) end--;
+  if (fromContent) while (end > first && blank(end - 1)) end--;
   const rows: ComposerRow[] = [];
-  for (let i = Math.max(0, end - n); i < end; i++) {
+  for (let i = Math.max(first, end - n); i < end; i++) {
     const line = active.getLine(i);
     if (!line) {
       rows.push({ text: "", cells: [] });
@@ -448,6 +512,12 @@ export interface PendingSend {
   /** False for `ay send --lines` batches: a stream may legitimately repeat a
    *  batch verbatim, so the drainer must not drop it as a resend. */
   dedupe?: boolean;
+  /** Nonce of the message an `ay reply` answers: scopes the drainer's resend dedupe
+   *  so identical replies to different messages are both delivered. */
+  replyNonce?: string;
+  /** Identity of the exact session the message was addressed to (a reply): the
+   *  drainer refuses delivery if the pid now belongs to a different session. */
+  expected?: { agentId?: string | null; startedAt?: number | null };
 }
 
 /** How long a parked message waits for the composer before it is given up. */
@@ -548,6 +618,24 @@ export function senderKey(
   if (!from) return null;
   if (from.agent_id) return `a:${from.agent_id}`;
   return typeof from.pid === "number" ? `p:${from.pid}` : null;
+}
+
+/**
+ * The dedupe lane for one send. A reply passes the nonce of the message it
+ * answers, so a retry of the same reply is still dropped while the same text
+ * answering a DIFFERENT message is delivered.
+ */
+/** Canonical form of a reply nonce, so `ABCDEF12` and `abcdef12` share one lane. */
+export function normalizeReplyNonce(nonce: string): string {
+  return nonce.toLowerCase();
+}
+
+export function dedupeLaneKey(
+  from: { agent_id?: string | null; pid?: number | null } | null | undefined,
+  replyNonce?: string,
+): string | null {
+  const key = senderKey(from);
+  return key && replyNonce ? `${key}|reply:${replyNonce}` : key;
 }
 
 export function bodyHash(body: string): string {

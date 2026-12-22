@@ -4261,6 +4261,17 @@ describe("subcommands.isAgentStuck / stuck state", () => {
     },
   );
 
+  it("snapshotStatus: includes the agent_id so remote senders can bind an exited target", async () => {
+    const mod = await loadModule();
+    const snap = await mod.snapshotStatus(
+      rec({ agent_id: "abcdef123456", status: "exited", log_file: null }),
+    );
+    expect(snap.agent_id).toBe("abcdef123456");
+    expect((await mod.snapshotStatus(rec({ agent_id: undefined, log_file: null }))).agent_id).toBe(
+      null,
+    );
+  });
+
   it.skipIf(!itUnix)(
     "snapshotStatus: reports 'stuck' for a long-silent busy agent (not 'idle')",
     async () => {
@@ -5406,6 +5417,142 @@ describe("subcommands.cmdSend unreachable exit status", () => {
     }
   });
 
+  it.skipIf(!itUnix)(
+    "parks a send, end to end, when the sparse viewport shows a live permission dialog",
+    async () => {
+      const fs = await import("fs");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { listPending, pendingDir } = await import("./composerGuard.ts");
+      const fifo = await liveFifo(process.pid);
+      if (!fifo) return;
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-dialog-send-"));
+      const savedForce = process.env.AGENT_YES_FORCE_SEND;
+      const savedAyPid = process.env.AGENT_YES_PID;
+      delete process.env.AGENT_YES_FORCE_SEND;
+      delete process.env.AGENT_YES_PID;
+      const cap = captureStderr();
+      try {
+        const rule = `\x1b[90m${"─".repeat(200)}\x1b[0m`;
+        const menus = [
+          ["  > Yes, I trust this folder", "    No, exit"],
+          // A numbered menu's own prompt-looking row makes the box invalid.
+          ["❯ 1. Allow", "  2. Deny"],
+        ];
+        for (const [i, menu] of menus.entries()) {
+          const log_file = path.join(dir, `dialog${i}.raw.log`);
+          await writeFile(
+            log_file,
+            "\x1b[2J\x1b[H" +
+              ["  Running tool… (esc to interrupt)", rule, "❯ ", rule, ...menu].join("\r\n"),
+          );
+          await appendGlobalPid({
+            pid: process.pid,
+            cli: "claude",
+            prompt: "dialog-test",
+            cwd: process.cwd(),
+            log_file,
+            fifo_file: fifo,
+            status: "active",
+            exit_code: null,
+            exit_reason: null,
+            started_at: Date.now(),
+          });
+          const mod = await loadModule();
+          await mod.runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            `hello-dialog-${i}`,
+            "--no-wait",
+          ]);
+          // Nothing may reach the dialog's stdin; the message waits in the queue.
+          const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+          const buf = Buffer.alloc(4096);
+          let got = 0;
+          try {
+            got = fs.readSync(fd, buf, 0, buf.length, null);
+          } catch (err: any) {
+            if (err?.code !== "EAGAIN") throw err;
+          } finally {
+            fs.closeSync(fd);
+          }
+          expect(got).toBe(0);
+          expect((await listPending(process.pid)).length).toBe(1);
+          // A queued message would park the next send by itself; start each fresh.
+          await rm(pendingDir(process.pid), { recursive: true, force: true });
+        }
+      } finally {
+        cap.restore();
+        if (savedForce !== undefined) process.env.AGENT_YES_FORCE_SEND = savedForce;
+        if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
+        await rm(dir, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
+  it.skipIf(!itUnix)(
+    "ay submit writes nothing when the sparse viewport shows a live permission dialog",
+    async () => {
+      const fs = await import("fs");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const fifo = await liveFifo(process.pid);
+      if (!fifo) return;
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-dialog-submit-"));
+      const savedForce = process.env.AGENT_YES_FORCE_SEND;
+      const savedAyPid = process.env.AGENT_YES_PID;
+      delete process.env.AGENT_YES_FORCE_SEND;
+      delete process.env.AGENT_YES_PID;
+      const cap = captureStderr();
+      try {
+        const rule = `\x1b[90m${"─".repeat(200)}\x1b[0m`;
+        const log_file = path.join(dir, "dialog.raw.log");
+        await writeFile(
+          log_file,
+          "\x1b[2J\x1b[H" +
+            [
+              "  Running tool… (esc to interrupt)",
+              rule,
+              "❯ ",
+              rule,
+              "  > Yes, I trust this folder",
+              "    No, exit",
+            ].join("\r\n"),
+        );
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "claude",
+          prompt: "dialog-test",
+          cwd: process.cwd(),
+          log_file,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+        });
+        const mod = await loadModule();
+        await mod.runSubcommand(["bun", "cli.js", "submit", String(process.pid)]);
+        const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+        const buf = Buffer.alloc(64);
+        let got = 0;
+        try {
+          got = fs.readSync(fd, buf, 0, buf.length, null);
+        } catch (err: any) {
+          if (err?.code !== "EAGAIN") throw err;
+        } finally {
+          fs.closeSync(fd);
+        }
+        expect(got).toBe(0);
+      } finally {
+        cap.restore();
+        if (savedForce !== undefined) process.env.AGENT_YES_FORCE_SEND = savedForce;
+        if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
+        await rm(dir, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
   it.skipIf(!itUnix)("exits the same way when the reader dies MID-SEND, end to end", async () => {
     // The window the preflight probe cannot cover, driven through cmdSend rather
     // than asserted on a predicate: reachable when the send starts, gone before
@@ -5605,6 +5752,294 @@ describe("drainerLauncher", () => {
   });
 });
 
+describe("send-drain recovery", () => {
+  it.skipIf(process.platform === "win32")(
+    "recovers a stale cached renderer after the reset deadline and delivers with no second send",
+    async () => {
+      const { cmdSendDrain, readComposerState } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-stale.raw.log");
+      await writeFile(fifo, "");
+      const padTo = (s: string, bytes: number) => {
+        const len = Buffer.byteLength(s, "utf-8");
+        return s + " ".repeat(Math.max(0, bytes - len));
+      };
+      const fixedBytes = 128;
+      // Start with a partial redraw showing only the background-agent footer.
+      await writeFile(log, padTo("  ← 2 agents · ↓ to manage", fixedBytes));
+      const record = {
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      };
+      await appendGlobalPid(record);
+      // Deterministically populate the incremental composer cache at fixedBytes,
+      // then overwrite the log in place at the exact same byte length so the
+      // cached renderer stays stale until the reset deadline drops it.
+      expect((await readComposerState(record)).kind).toBe("unknown");
+      await writeFile(
+        log,
+        padTo("\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage", fixedBytes),
+      );
+      expect((await readComposerState(record)).kind).toBe("unknown");
+
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const drain = cmdSendDrain([String(pid)], {
+        pollBaseMs: 20,
+        pollCapMs: 40,
+        rendererResetMs: 80,
+        onRendererReset: () => {
+          resets++;
+        },
+      });
+
+      // Crossing the reset deadline drops the stale cache, replays the log
+      // fresh, and delivers with no second send or manual restart.
+      expect(await drain).toBe(0);
+      expect(resets).toBeGreaterThanOrEqual(1);
+      expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+      expect(await listPending(pid)).toEqual([]);
+      await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps polling past the reset deadline without repeatedly resetting an unchanged log",
+    async () => {
+      const { cmdSendDrain } = await loadModule();
+      const { enqueuePending, listPending, readPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer.raw.log");
+      await writeFile(fifo, "");
+      // A partial redraw shows the background-agent footer but no composer.
+      await writeFile(log, "  ← 2 agents · ↓ to manage");
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      });
+      const message = await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const name = `${message.id}.json`;
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let settled = false;
+      let resets = 0;
+      let resolveFirstReset!: () => void;
+      const firstReset = new Promise<void>((r) => (resolveFirstReset = r));
+      const drain = cmdSendDrain([String(pid)], {
+        pollBaseMs: 20,
+        pollCapMs: 40,
+        rendererResetMs: 50,
+        onRendererReset: () => {
+          resets++;
+          if (resets === 1) resolveFirstReset();
+        },
+      }).finally(() => {
+        settled = true;
+      });
+
+      // Wait for the first reset, then across several more reset intervals
+      // while the log is unchanged: the drainer must stay alive and reset at most once.
+      await firstReset;
+      await new Promise((r) => setTimeout(r, 180));
+      expect(settled).toBe(false);
+      expect(resets).toBe(1);
+      expect((await readFile(lock, "utf-8")).trim()).toBe(String(pid));
+      expect(await listPending(pid)).toEqual([name]);
+      expect(await readPending(pid, name)).toEqual(message);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+
+      // Once a sparse visible empty prompt appears, the same drainer delivers
+      // the queued message with no second send and no manual restart.
+      appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      expect(await drain).toBe(0);
+      expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+      expect(await listPending(pid)).toEqual([]);
+      await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not reset a cached renderer while it sees an active draft",
+    async () => {
+      const { cmdSendDrain } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-draft.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(
+        log,
+        "\x1b[2J\x1b[H─────\r\n❯ keep typing\r\n─────\r\n  ← 2 agents · ↓ to manage",
+      );
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        interrupt: true,
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        const drain = cmdSendDrain([String(pid)], {
+          pollBaseMs: 20,
+          pollCapMs: 40,
+          rendererResetMs: 60,
+          onRendererReset: () => {
+            resets++;
+          },
+        });
+
+        // Append partial redraws while the draft stays active across multiple
+        // reset deadlines: the cached renderer must not be dropped.
+        await new Promise((r) => setTimeout(r, 100));
+        appendFileSync(log, "\x1b[2;3Hkeep typing more");
+        await new Promise((r) => setTimeout(r, 140));
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("");
+
+        // Once the draft clears to an empty prompt, the drainer delivers.
+        appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+        expect(await drain).toBe(0);
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+        expect(await listPending(pid)).toEqual([]);
+        await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refreshes the cached renderer before resetting when a draft appears after an unknown poll",
+    async () => {
+      const { cmdSendDrain, readComposerState } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-unknown-to-draft.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "  ← 2 agents · ↓ to manage");
+      const record = {
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      };
+      await appendGlobalPid(record);
+      // Pre-warm the cache on the initial unknown screen so poll 1 completes immediately.
+      expect((await readComposerState(record)).kind).toBe("unknown");
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        interrupt: true,
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        const drain = cmdSendDrain([String(pid)], {
+          pollBaseMs: 180,
+          pollCapMs: 180,
+          rendererResetMs: 100,
+          onRendererReset: () => {
+            resets++;
+          },
+        });
+
+        // Wait for the drainer lock + poll 1 (unknown) to enter the 180ms backoff,
+        // then append a draft before poll 2 crosses rendererResetMs (100ms).
+        await new Promise((r) => setTimeout(r, 90));
+        appendFileSync(
+          log,
+          "\x1b[2J\x1b[H─────\r\n❯ draft arrived before reset\r\n─────\r\n  ← 2 agents · ↓ to manage",
+        );
+        // Let poll 2 cross the reset deadline and refresh the cached renderer.
+        await new Promise((r) => setTimeout(r, 220));
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("");
+
+        // Once the draft clears, the drainer delivers with zero renderer resets.
+        appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+        expect(await drain).toBe(0);
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+        expect(await listPending(pid)).toEqual([]);
+        await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
+});
+
 describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () => {
   // A renderer that addresses rows absolutely and re-emits only the rows that
   // changed: the full frame (both rules, the empty prompt) is drawn once, then
@@ -5710,7 +6145,207 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       expect(await readFile(fifo_file, "utf-8")).toBe("");
     });
 
+    it("leaves a tall draft alone when an upper line above the last 8 rows changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+      const tallDraft = (firstLine: string) =>
+        [
+          "\x1b[2J\x1b[H",
+          rule,
+          `❯ ${firstLine}`,
+          ...Array.from({ length: 8 }, (_, i) => `  line ${i + 1}`),
+          rule,
+          `${GRAY}  ? for shortcuts\x1b[0m`,
+        ].join("\r\n");
+      await writeFile(log_file, tallDraft("draft head v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "claude", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, tallDraft("draft head v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("leaves a tall Codex draft alone when a line >8 rows up above a ›-prefixed continuation changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const codexDraft = (firstLine: string) =>
+        "\x1b[2J" +
+        [
+          at(37, "• done: ready"),
+          at(39, `› ${firstLine}`),
+          ...Array.from({ length: 6 }, (_, i) => at(40 + i, `  line ${i + 1}`)),
+          at(46, "› quoted continuation"),
+          at(49, "  gpt-x default · ~/repo"),
+          at(50, "  ? for shortcuts"),
+        ].join("");
+      await writeFile(log_file, codexDraft("first line v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, codexDraft("first line v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("leaves a blank-separated tall Codex draft alone when its first paragraph changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const codexDraft = (head: string) =>
+        "\x1b[2J" +
+        [
+          at(30, "• finished turn output"),
+          at(32, `› ${head}`),
+          ...Array.from({ length: 4 }, (_, i) => at(33 + i, `  first ${i + 1}`)),
+          at(38, "› second paragraph"),
+          ...Array.from({ length: 6 }, (_, i) => at(39 + i, `  second ${i + 1}`)),
+          at(49, "  gpt-x default · ~/repo"),
+          at(50, "  ? for shortcuts"),
+        ].join("");
+      await writeFile(log_file, codexDraft("head v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, codexDraft("head v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("leaves a three-paragraph tall Codex draft alone when its first or middle paragraph changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      for (const edited of ["first", "middle"]) {
+        const id = 2000 + logs++;
+        const log_file = path.join(testHome, `${id}.raw.log`);
+        const fifo_file = path.join(testHome, `${id}.fifo`);
+        const codexDraft = (v: string) =>
+          "\x1b[2J" +
+          [
+            at(20, "• finished turn output"),
+            at(22, `› first ${edited === "first" ? v : "v1"}`),
+            at(24, `plain middle ${edited === "middle" ? v : "v1"}`),
+            at(26, "› quoted paragraph"),
+            ...Array.from({ length: 8 }, (_, i) => at(27 + i, `  quoted ${i + 1}`)),
+            at(49, "  gpt-x default · ~/repo"),
+            at(50, "  ? for shortcuts"),
+          ].join("");
+        await writeFile(log_file, codexDraft("v1"));
+        await writeFile(fifo_file, "");
+        const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+        expect((await readComposerState(record)).kind).toBe("draft");
+        let n = 0;
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+          if (++n === 2) appendFileSync(log_file, codexDraft("v2"));
+        });
+        expect(sent).toBe(false);
+        expect(await readFile(fifo_file, "utf-8")).toBe("");
+      }
+    });
+
+    it("leaves a tall Codex draft alone when its opening paragraph above a bulleted paragraph changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const codexDraft = (v: string) =>
+        "\x1b[2J" +
+        [
+          at(20, "• finished turn output"),
+          at(22, `› opening ${v}`),
+          at(24, "  • bulleted draft item"),
+          at(26, "› continuation"),
+          ...Array.from({ length: 8 }, (_, i) => at(27 + i, `  more ${i + 1}`)),
+          at(49, "  gpt-x default · ~/repo"),
+          at(50, "  ? for shortcuts"),
+        ].join("");
+      await writeFile(log_file, codexDraft("v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, codexDraft("v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("never presses Enter on a permission dialog found on a sparse viewport", async () => {
+      const { submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+      await writeFile(
+        log_file,
+        "\x1b[2J\x1b[H" +
+          [
+            "  Running tool… (esc to interrupt)",
+            rule,
+            "❯ ",
+            rule,
+            "  > Yes, I trust this folder",
+            "    No, exit",
+          ].join("\r\n"),
+      );
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "claude", log_file, fifo_file } as never;
+      const waits: number[] = [];
+      expect(
+        await submitStableDraft(record, [1, 2, 4, 8], async (ms) => {
+          waits.push(ms);
+        }),
+      ).toBe(false);
+      expect(waits).toEqual([]);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
     // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
+    it.skipIf(process.platform === "win32")(
+      "submits a stable Codex draft although unrelated output changes above a blank separator",
+      async () => {
+        const { submitStableDraft } = await loadModule();
+        const id = 2000 + logs++;
+        const log_file = path.join(testHome, `${id}.raw.log`);
+        const fifo_file = path.join(testHome, `${id}.fifo`);
+        const codexScreen = (stream: string, draft = true) =>
+          "\x1b[2J" +
+          [
+            at(10, stream),
+            at(37, `• streaming ${stream}`),
+            ...(draft ? [at(39, "› stable draft"), at(40, "  second line")] : [at(39, "›")]),
+            at(49, "  gpt-x default · ~/repo"),
+            at(50, "  ? for shortcuts"),
+          ].join("");
+        await writeFile(log_file, codexScreen("tick 0"));
+        await writeFile(fifo_file, "");
+        const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+        let n = 0;
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+          if ((await readFile(fifo_file, "utf-8")).includes("\r"))
+            await writeFile(log_file, codexScreen("tick 9", false));
+          else await writeFile(log_file, codexScreen(`tick ${++n}`));
+        });
+        expect(sent).toBe(true);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      },
+    );
+
     it.skipIf(process.platform === "win32")(
       "submits ay's own envelope left in a codex box at once, without the stability waits",
       async () => {
@@ -5786,6 +6421,140 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
 
   it("still reads a typed draft in that composer", async () => {
     expect(await stateOf(idleLog("btw how"))).toEqual({ kind: "draft", chars: 6 });
+  });
+
+  it("widens past a top-of-viewport box in the 32 KB tail to find a real draft at the bottom", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    // Real draft at rows 47–49 drawn before the last 32 KB, followed by >32 KB
+    // of absolute-position redraws of an empty box at rows 1–3.
+    let log =
+      "\x1b[2J" +
+      at(47, rule) +
+      at(48, "❯ btw how") +
+      at(49, rule) +
+      at(50, `${GRAY}  ? for shortcuts\x1b[0m`);
+    for (let k = 0; log.length < 48 * 1024; k++) {
+      log += at(1, rule) + at(2, "❯ ") + at(3, rule) + at(4, `${GRAY}  status ${k % 10}\x1b[0m`);
+    }
+    expect(await stateOf(log)).toEqual({ kind: "draft", chars: 6 });
+  });
+
+  it("keeps the sparse viewport fallback when stale menu text sits above an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      ["  > Yes, I trust this folder", "  ❯ 1. Review", rule, "❯ ", rule].join("\r\n");
+    expect(await stateOf(log)).toEqual({ kind: "empty", ghost: false });
+  });
+
+  it("rejects the sparse viewport fallback for a boxed menu whose cursor row is the prompt row", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      [rule, "❯ 1. Yes", "  2. No", rule, "  > Yes, I trust this folder"].join("\r\n");
+    expect((await stateOf(log)).kind).not.toBe("empty");
+  });
+
+  it("rejects the sparse viewport fallback when a permission dialog sits below an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      [
+        "  Running tool… (esc to interrupt)",
+        rule,
+        "❯ ",
+        rule,
+        "  > Yes, I trust this folder",
+        "    No, exit",
+      ].join("\r\n");
+    expect((await stateOf(log)).kind).not.toBe("empty");
+  });
+
+  it("reads an ordinary boxed draft starting with `1. ` as a draft, not a dialog", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      ["  Running tool… (esc to interrupt)", rule, "❯ 1. Review the changes", rule].join("\r\n");
+    const state = await stateOf(log);
+    expect(state.kind).toBe("draft");
+    expect(state).not.toHaveProperty("picker");
+  });
+
+  it("blocks a boxed numbered permission menu with no trust banner, but not a lone `1.` draft", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const menu = "\x1b[2J\x1b[H" + [rule, "❯ 1. Allow", "  2. Deny", rule].join("\r\n");
+    expect(await stateOf(menu)).toMatchObject({ kind: "hidden", picker: true });
+    const lone = "\x1b[2J\x1b[H" + [rule, "❯ 1. Review the changes", rule].join("\r\n");
+    expect((await stateOf(lone)).kind).toBe("draft");
+  });
+
+  it("reads a two-item numbered boxed draft as a draft, a boxed Allow/Deny menu as blocked", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const draft =
+      "\x1b[2J\x1b[H" +
+      [rule, "❯ 1. Review the changes", "  2. Run the tests", rule, "  ? for shortcuts"].join(
+        "\r\n",
+      );
+    const st = await stateOf(draft);
+    expect(st.kind).toBe("draft");
+    expect(st).not.toHaveProperty("picker");
+    const menu =
+      "\x1b[2J\x1b[H" + [rule, "❯ 1. Allow", "  2. Deny", rule, "  Esc to cancel"].join("\r\n");
+    expect(await stateOf(menu)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("fails closed on an unrecognised boxed choice menu, whatever its wording", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const menu = "\x1b[2J\x1b[H" + [rule, "❯ 1. Continue", "  2. Exit", rule].join("\r\n");
+    expect(await stateOf(menu)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("ignores history above the box: an earlier 'permission' mention never blocks a real draft", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      [
+        "  The permission model works like this",
+        rule,
+        "❯ 1. Review the changes",
+        "  2. Run the tests",
+        rule,
+        "  ? for shortcuts",
+      ].join("\r\n");
+    const state = await stateOf(log);
+    expect(state.kind).toBe("draft");
+    expect(state).not.toHaveProperty("picker");
+  });
+
+  it("blocks a boxed trust dialog whose cursor row matches a configured pattern", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Yes, I trust this folder", "  No, exit", rule].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("blocks a boxed selection dialog whose chrome sits inside the box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Continue", "  Exit", "  Enter to select", rule].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("blocks an unnumbered boxed selection dialog identified by its dialog footer", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Continue", "  Exit", rule, "  Enter to select"].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("parks behind a sparse numbered permission menu drawn under an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      ["  Running tool… (esc to interrupt)", rule, "❯ ", rule, "❯ 1. Allow", "  2. Deny"].join(
+        "\r\n",
+      );
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
   });
 
   it("reads a Claude screen that never shows its box as hidden, not as a draft", async () => {
@@ -5973,6 +6742,792 @@ describe("subcommands quota-wait state", () => {
       "⏳ quota cap, back ~09:05 (next resend 09:01, 3 failed)",
     );
   });
+});
+
+// Windows has no `ps`: the caller's process ancestry is unreadable there, so AGENT_YES_PID can
+// never be corroborated and `ay reply` fails closed (env-uncorroborated) by design. Tests that
+// need a corroborated identity cannot run on it.
+const WINDOWS_NO_PS = process.platform === "win32";
+
+describe("subcommands.cmdReply", () => {
+  const envKey = "AGENT_YES_PID";
+  let savedEnv: string | undefined;
+  let stderr: string[];
+  let origErr: typeof process.stderr.write;
+
+  beforeEach(() => {
+    savedEnv = process.env[envKey];
+    delete process.env[envKey];
+    stderr = [];
+    origErr = process.stderr.write.bind(process.stderr);
+    (process.stderr as any).write = (s: any) => {
+      stderr.push(String(s));
+      return true;
+    };
+  });
+  afterEach(() => {
+    process.stderr.write = origErr;
+    if (savedEnv === undefined) delete process.env[envKey];
+    else process.env[envKey] = savedEnv;
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "a parked reply is dropped, not typed, when its target pid now belongs to another session",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "recycled.input");
+      const log = path.join(testHome, "recycled.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      const startedAt = Date.now() - 60_000;
+      // The pid is now held by a DIFFERENT session than the one addressed.
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: startedAt,
+        agent_id: "ee0000000002",
+      });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "reply for the old session",
+        trailing: "",
+        identity: "reply for the old session",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "reply" },
+        expected: { agentId: "ee0000000001", startedAt: startedAt - 120_000 },
+      });
+      expect(await runSubcommand(["bun", "cli.js", "send-drain", String(pid)])).toBe(0);
+      expect(await listPending(pid)).toEqual([]);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+    },
+  );
+
+  it("sessionChanged compares the exact addressed session, ignoring an absent expectation", async () => {
+    const { sessionChanged } = await loadModule();
+    const live = { agent_id: "ee0000000001", started_at: 1000 };
+    expect(sessionChanged(live, undefined)).toBe(false);
+    expect(sessionChanged(live, { agentId: "ee0000000001", startedAt: 1000 })).toBe(false);
+    expect(sessionChanged(live, { agentId: "ee0000000002" })).toBe(true);
+    expect(sessionChanged(live, { startedAt: 999 })).toBe(true);
+    expect(sessionChanged({ ...live, agent_id: null }, { agentId: "ee0000000001" })).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "retires a parked reply, writing nothing, when the pid changed session before the drainer ran",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { withIpcLock } = await import("./ipcLock.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "swap.input");
+      const log = path.join(testHome, "swap.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      const startedAt = Date.now() - 60_000;
+      const base = {
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: startedAt,
+      };
+      await appendGlobalPid({ ...base, agent_id: "ee0000000001" });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "reply for the first session",
+        trailing: "",
+        identity: "reply for the first session",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "reply" },
+        expected: { agentId: "ee0000000001", startedAt },
+      });
+      // The session changes hands before the drainer looks. (The under-lock re-read is
+      // `drainSessionMismatch`, unit-tested above: a lock held by THIS process cannot
+      // block an in-process drainer, so the lock window itself is not reproducible here.)
+      await withIpcLock(pid, async () => {
+        await appendGlobalPid({ ...base, agent_id: "ee0000000002" });
+      });
+      expect(await runSubcommand(["bun", "cli.js", "send-drain", String(pid)])).toBe(0);
+      expect(await listPending(pid)).toEqual([]);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "send-drain records a retired entry for every pending message dropped when the target exited",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { readMailbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-drain-gone-"));
+      try {
+        const pid = 2147483646; // not a live process
+        for (const [i, body] of ["first parked", "second parked"].entries()) {
+          await enqueuePending({
+            pid,
+            queuedAt: Date.now() + i,
+            fifoPath: path.join(cwd, "gone.input"),
+            fullBody: body,
+            trailing: "",
+            identity: body,
+            record: {
+              nonce: `0000000${i + 1}`,
+              from: null,
+              to: { pid, cli: "claude", cwd },
+              body,
+            },
+          });
+        }
+        expect(await runSubcommand(["bun", "cli.js", "send-drain", String(pid)])).toBe(1);
+        expect(await listPending(pid)).toEqual([]);
+        const retired = (await readMailbox(cwd, "inbox")).filter((r) => r.submission === "retired");
+        expect(retired.map((r) => r.body).sort()).toEqual(["first parked", "second parked"]);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("pinnedTargetChanged refuses a pinned send whose pid is gone or changed session", async () => {
+    // `withIpcLock` is re-entrant inside one process, so lock contention cannot be
+    // staged here; the check cmdSend runs under the lock is tested directly.
+    const { pinnedTargetChanged } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const started = Date.now() - 60_000;
+    const base = {
+      pid: process.pid,
+      cli: "claude",
+      prompt: null,
+      cwd: testHome,
+      log_file: null,
+      status: "active" as const,
+      exit_code: null,
+      exit_reason: null,
+      started_at: started,
+    };
+    await appendGlobalPid({ ...base, agent_id: "pe000000bbbb" });
+    const pinned = { pid: process.pid, agent_id: "pe000000bbbb", started_at: started };
+    expect(await pinnedTargetChanged(pinned)).toBeNull();
+    // Recycled pid: same pid, another session identity.
+    await appendGlobalPid({ ...base, agent_id: "pe000000cccc" });
+    expect(await pinnedTargetChanged(pinned)).toMatch(/different session/);
+    // Registration gone entirely.
+    expect(await pinnedTargetChanged({ ...pinned, pid: 2147483646 })).toMatch(/is gone/);
+  });
+
+  it("pinnedTargetChanged validates a legacy per-dir PID agent that is not in the global index", async () => {
+    const { pinnedTargetChanged } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-legacy-pin-"));
+    const cwd0 = process.cwd();
+    const started = Date.now() - 60_000;
+    try {
+      await mkdir(path.join(dir, ".agent-yes"), { recursive: true });
+      await writeFile(
+        path.join(dir, ".agent-yes", "pid-records.jsonl"),
+        JSON.stringify({
+          _id: "legacy",
+          pid: process.pid,
+          cli: "claude",
+          cwd: dir,
+          status: "active",
+          startedAt: started,
+        }) + "\n",
+      );
+      process.chdir(dir);
+      const pinned = { pid: process.pid, agent_id: null, started_at: started };
+      expect(await pinnedTargetChanged(pinned)).toBeNull();
+      expect(await pinnedTargetChanged({ ...pinned, started_at: started - 1000 })).toMatch(
+        /different session/,
+      );
+    } finally {
+      process.chdir(cwd0);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("assertPinnedTarget refuses a pinned stream reply or exit request whose target changed", async () => {
+    const { assertPinnedTarget } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const started = Date.now() - 60_000;
+    await appendGlobalPid({
+      pid: process.pid,
+      cli: "claude",
+      prompt: null,
+      cwd: testHome,
+      log_file: null,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: started,
+      agent_id: "pe000000bbbb",
+    });
+    const pinned = { pid: process.pid, agent_id: "pe000000bbbb", started_at: started };
+    await expect(assertPinnedTarget(pinned, true)).resolves.toBeUndefined();
+    // Another session now holds the pid, or the registration is gone: refuse (both the
+    // `sendStream` and `gracefulExitAgent` paths call this before acting).
+    await expect(assertPinnedTarget({ ...pinned, agent_id: "pe000000dddd" }, true)).rejects.toThrow(
+      /different session.*nothing was sent/,
+    );
+    await expect(assertPinnedTarget({ ...pinned, pid: 2147483646 }, true)).rejects.toThrow(
+      /is gone.*nothing was sent/,
+    );
+    // An unpinned send is never blocked by this.
+    await expect(
+      assertPinnedTarget({ ...pinned, pid: 2147483646 }, false),
+    ).resolves.toBeUndefined();
+  });
+
+  it("drainSessionMismatch treats a missing live registration as a mismatch", async () => {
+    const { drainSessionMismatch } = await loadModule();
+    const expected = { agentId: "pe000000bbbb", startedAt: 5 };
+    expect(drainSessionMismatch(undefined, expected)).toBe(true);
+    expect(drainSessionMismatch({ agent_id: "pe000000cccc", started_at: 5 }, expected)).toBe(true);
+    expect(drainSessionMismatch({ agent_id: "pe000000bbbb", started_at: 5 }, expected)).toBe(false);
+    // Unpinned messages keep draining without a registration check.
+    expect(drainSessionMismatch(undefined, undefined)).toBe(false);
+  });
+
+  // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
+  it.skipIf(process.platform === "win32")(
+    "submitStableDraft will not press Enter for a pinned reply whose registration is gone or changed",
+    async () => {
+      const { submitStableDraft } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-pinned-draft-"));
+      try {
+        const n = process.pid;
+        const log = path.join(dir, "1111.raw.log");
+        const fifo_file = path.join(dir, "in.fifo");
+        const rule = "\u2500".repeat(40);
+        await writeFile(
+          log,
+          "\x1b[2J" +
+            ["  done", rule, "\u276f half-typed reply", rule, "  ? for shortcuts"]
+              .map((t, i) => `\x1b[${40 + i};1H${t}`)
+              .join(""),
+        );
+        const started = Date.now() - 60_000;
+        const record = {
+          pid: n,
+          cli: "claude",
+          prompt: null,
+          cwd: testHome,
+          log_file: log,
+          fifo_file,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+          started_at: started,
+          agent_id: "pe000000bbbb",
+        };
+        const expected = { agentId: "pe000000bbbb", startedAt: started };
+        // The registration changed session: nothing may be written.
+        await appendGlobalPid({ ...record, agent_id: "pe000000cccc" });
+        await writeFile(fifo_file, "");
+        expect(await submitStableDraft(record as never, [], async () => {}, expected)).toBe(false);
+        expect(await readFile(fifo_file, "utf-8")).toBe("");
+        // The registration is back to the expected session: the stale draft is submitted.
+        await appendGlobalPid({ ...record });
+        await submitStableDraft(record as never, [], async () => {}, expected);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("is a manager subcommand (so `cy reply to the email` still reaches the agent)", async () => {
+    const mod = await loadModule();
+    expect(mod.isSubcommand("reply", true)).toBe(true);
+    expect(mod.isSubcommand("reply", false)).toBe(false);
+  });
+
+  it("rejects a missing or malformed nonce", async () => {
+    const { runSubcommand } = await loadModule();
+    expect(await runSubcommand(["bun", "cli.js", "reply"])).toBe(1);
+    expect(await runSubcommand(["bun", "cli.js", "reply", "not-a-nonce", "hi"])).toBe(1);
+    expect(stderr.join("")).toMatch(/not a message nonce/);
+  });
+
+  it("replyCorroborationError accepts only corroborated identities", async () => {
+    const { replyCorroborationError } = await loadModule();
+    expect(replyCorroborationError("env")).toBeNull();
+    expect(replyCorroborationError("ancestry")).toBeNull();
+    expect(replyCorroborationError("env-uncorroborated")).toMatch(/not corroborated/);
+    expect(replyCorroborationError("env-unverified")).toMatch(/not corroborated/);
+  });
+
+  it("ambiguousReplyIdentity flags two live sessions sharing the caller's agent_id", async () => {
+    const { ambiguousReplyIdentity } = await loadModule();
+    const me = { pid: 1111, agent_id: "dd0000000002" };
+    expect(ambiguousReplyIdentity([me], me)).toBeNull();
+    expect(ambiguousReplyIdentity([me, { pid: 2222, agent_id: "ee0000000003" }], me)).toBeNull();
+    expect(ambiguousReplyIdentity([me, { pid: 2222, agent_id: me.agent_id }], me)).toMatch(
+      /2 live agents share agent_id/,
+    );
+    expect(ambiguousReplyIdentity([], { pid: 1, agent_id: null })).toBeNull();
+  });
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "refuses to reply when two live agents share the sender's agent_id",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
+      // Duplicates only count while LIVE, so the second holder must be a real process.
+      const dupLive = (await import("child_process")).spawn(
+        process.execPath,
+        ["-e", "setTimeout(() => {}, 30000)"],
+        {
+          stdio: "ignore",
+        },
+      );
+      try {
+        const base = {
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now() - 60_000,
+          agent_id: "dd0000000001",
+        };
+        await appendGlobalPid({ ...base, pid: process.ppid });
+        await appendGlobalPid({ ...base, pid: dupLive.pid! });
+        await appendGlobalPid({
+          ...base,
+          cli: "codex",
+          pid: process.pid,
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          agent_id: "aaaa0000dddd",
+        });
+        process.env[envKey] = String(process.ppid);
+        await recordInbox({
+          at: Date.now() - 120_000,
+          nonce: "d00d0001",
+          from: { pid: process.ppid, cli: "claude", cwd, agent_id: "dd0000000001" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
+          body: "dup",
+          wrapped: true,
+        });
+        expect(await runSubcommand(["bun", "cli.js", "reply", "d00d0001", "--no-wait", "ok"])).toBe(
+          1,
+        );
+        expect(stderr.join("")).toMatch(/duplicate identity/);
+      } finally {
+        dupLive.kill();
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "a --cwd scope cannot hide a duplicate live sender identity",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
+      // Duplicates only count while LIVE, so the second holder must be a real process.
+      const dupLive = (await import("child_process")).spawn(
+        process.execPath,
+        ["-e", "setTimeout(() => {}, 30000)"],
+        {
+          stdio: "ignore",
+        },
+      );
+      try {
+        const base = {
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now() - 60_000,
+          agent_id: "dd0000000001",
+        };
+        await appendGlobalPid({ ...base, pid: process.ppid });
+        await appendGlobalPid({ ...base, pid: dupLive.pid!, cwd: "/repo/elsewhere" });
+        await appendGlobalPid({
+          ...base,
+          cli: "codex",
+          pid: process.pid,
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          agent_id: "aaaa0000dddd",
+        });
+        process.env[envKey] = String(process.ppid);
+        await recordInbox({
+          at: Date.now() - 120_000,
+          nonce: "d00d0002",
+          from: { pid: process.ppid, cli: "claude", cwd, agent_id: "dd0000000001" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
+          body: "dup",
+          wrapped: true,
+        });
+        expect(
+          await runSubcommand([
+            "bun",
+            "cli.js",
+            "reply",
+            "d00d0002",
+            "--no-wait",
+            "--cwd",
+            cwd,
+            "ok",
+          ]),
+        ).toBe(1);
+        expect(stderr.join("")).toMatch(/duplicate identity/);
+      } finally {
+        dupLive.kill();
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "waits briefly for a delivery record that is written just after the first read",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-late-"));
+      const savedRetry = process.env.AGENT_YES_REPLY_RETRY_MS;
+      process.env.AGENT_YES_REPLY_RETRY_MS = "40";
+      try {
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "codex",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          started_at: Date.now() - 60_000,
+          agent_id: "aaaa0000eeee",
+        });
+        process.env[envKey] = String(process.ppid);
+        const late = setTimeout(() => {
+          void recordInbox({
+            at: Date.now(),
+            nonce: "1a7e0001",
+            from: { pid: 999999, cli: "claude", cwd, agent_id: "bb0000000009" },
+            to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000eeee" },
+            body: "late",
+            wrapped: true,
+          });
+        }, 60);
+        await runSubcommand(["bun", "cli.js", "reply", "1a7e0001", "--no-wait", "ok"]);
+        clearTimeout(late);
+        expect(stderr.join("")).not.toMatch(/was delivered to you/);
+        expect(stderr.join("")).toMatch(/answering message 1a7e0001/);
+      } finally {
+        if (savedRetry === undefined) delete process.env.AGENT_YES_REPLY_RETRY_MS;
+        else process.env.AGENT_YES_REPLY_RETRY_MS = savedRetry;
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("--help prints usage and exits 0", async () => {
+    const { runSubcommand } = await loadModule();
+    const out: string[] = [];
+    const orig = process.stdout.write.bind(process.stdout);
+    (process.stdout as any).write = (s: any) => (out.push(String(s)), true);
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "reply", "--help"])).toBe(0);
+    } finally {
+      process.stdout.write = orig;
+    }
+    expect(out.join("")).toMatch(/Usage: ay reply <nonce>/);
+  });
+
+  it("refuses outside an agent", async () => {
+    const { runSubcommand } = await loadModule();
+    expect(await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "hi"])).toBe(1);
+    expect(stderr.join("")).toMatch(/run it from inside an agent/);
+  });
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "explains an unknown nonce, and routes a known one to the sender from the inbox",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-"));
+      try {
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "codex",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          agent_id: "aaaa0000cccc",
+        });
+        process.env[envKey] = String(process.ppid);
+        expect(await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "hi"])).toBe(1);
+        expect(stderr.join("")).toMatch(/no message 3f9a1c2e was delivered to you/);
+
+        await recordInbox({
+          at: Date.now(),
+          nonce: "3f9a1c2e",
+          from: { pid: 999991, cli: "claude", cwd: "/repo/alpha", agent_id: "pe000000bbbb" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "please review",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "--no-wait", "done"]);
+        // The route was chosen from the inbox record; delivery itself fails here
+        // because no such agent is registered — which is exactly what we stub.
+        expect(stderr.join("")).toMatch(/answering message 3f9a1c2e → pe000000bbbb/);
+
+        // Remote wire messages lack verified transport provenance, so `ay reply`
+        // fails closed and never dispatches automatically.
+        await recordInbox({
+          at: Date.now(),
+          from: { pid: 999992, cli: "claude", cwd: "/repo/remote", agent_id: "re000000eeee" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: `<ay-remote-msg-deadbeef from="claude remote@box:/repo:main#999992" reply='ay send fleet:re000000eeee "..."'>\nhi\n</ay-remote-msg-deadbeef>`,
+          wrapped: false,
+          remote: "wire",
+        });
+        stderr.length = 0;
+        expect(
+          await runSubcommand(["bun", "cli.js", "reply", "deadbeef", "--no-wait", "done"]),
+        ).toBe(1);
+        expect(stderr.join("")).toMatch(/remote delivery without verified transport provenance/);
+        expect(stderr.join("")).not.toMatch(/answering message deadbeef/);
+
+        // A legacy local PID reply must require exact PID match and never fall
+        // through to another live agent whose agent_id starts with those digits.
+        await appendGlobalPid({
+          pid: 888888,
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          agent_id: "777777abcdef",
+        });
+        await recordInbox({
+          at: Date.now(),
+          nonce: "cafe1234",
+          from: { pid: 777777, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "legacy pid ping",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "cafe1234", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/no live agent has exact pid 777777/);
+
+        // A legacy PID reply must be refused when the current live process holding
+        // that PID started AFTER the message was recorded (recycled sender PID).
+        const recycledSentAt = Date.now() - 60_000;
+        await appendGlobalPid({
+          pid: process.ppid,
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: recycledSentAt + 30_000,
+          agent_id: "re9999990000",
+        });
+        await recordInbox({
+          at: recycledSentAt,
+          nonce: "babe5678",
+          from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "from earlier pid holder",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "babe5678", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/restarted\/recycled after the message was sent/);
+
+        // A legacy PID target whose registration carries no start time
+        // (started_at 0) cannot be proven older than the message: refuse it.
+        const base = {
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+        };
+        await appendGlobalPid({
+          ...base,
+          pid: process.ppid,
+          started_at: 0,
+          agent_id: "00aa00000000",
+        });
+        await recordInbox({
+          at: Date.now() - 1000,
+          nonce: "0ff00001",
+          from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "no start time",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "0ff00001", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/no live agent has exact pid/);
+
+        // Two live sessions shared the sender's agent_id; the sender (pid 2_999_998)
+        // sent and exited. The surviving sibling was already running when the
+        // message was sent, so it must NOT receive the reply.
+        await appendGlobalPid({
+          ...base,
+          pid: process.ppid,
+          started_at: Date.now() - 300_000,
+          agent_id: "dd0000000002",
+        });
+        await recordInbox({
+          at: Date.now() - 1000,
+          nonce: "0ff00003",
+          from: { pid: 2_999_998, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000002" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "sibling survives",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "0ff00003", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/no live agent has exact id/);
+
+        // A genuine post-send restart of the same id still gets the reply.
+        await recordInbox({
+          at: Date.now() - 600_000,
+          nonce: "0ff00004",
+          from: { pid: 2_999_998, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000002" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "sender restarted",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await runSubcommand(["bun", "cli.js", "reply", "0ff00004", "--no-wait", "done"]).catch(
+          () => 1,
+        );
+        expect(stderr.join("")).toMatch(/answering message 0ff00004/);
+
+        // Two live holders of the sender's id, both already running when the message
+        // was sent: ambiguous, so refuse instead of filtering the sibling out.
+        const sib = (await import("child_process")).spawn(
+          process.execPath,
+          ["-e", "setTimeout(() => {}, 30000)"],
+          { stdio: "ignore" },
+        );
+        try {
+          await appendGlobalPid({
+            ...base,
+            pid: process.ppid,
+            started_at: Date.now() - 300_000,
+            agent_id: "dd0000000003",
+          });
+          await appendGlobalPid({
+            ...base,
+            pid: sib.pid!,
+            started_at: Date.now() - 290_000,
+            agent_id: "dd0000000003",
+          });
+          await recordInbox({
+            at: Date.now() - 1000,
+            nonce: "0ff00005",
+            from: { pid: 2_999_997, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000003" },
+            to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+            body: "two predating holders",
+            wrapped: true,
+          });
+          stderr.length = 0;
+          await expect(
+            runSubcommand(["bun", "cli.js", "reply", "0ff00005", "--no-wait", "done"]),
+          ).resolves.toBe(1);
+          expect(stderr.join("")).toMatch(/duplicate identity/);
+        } finally {
+          sib.kill();
+        }
+
+        // A dead stale registration sharing the sender's agent_id must not make the
+        // identity "duplicate" and block the reply to the sole live restarted session.
+        await appendGlobalPid({
+          ...base,
+          pid: 2_999_999,
+          started_at: Date.now() - 120_000,
+          agent_id: "dd0000000001",
+        });
+        await appendGlobalPid({
+          ...base,
+          pid: process.ppid,
+          started_at: Date.now() - 90_000,
+          agent_id: "dd0000000001",
+        });
+        await recordInbox({
+          at: Date.now() - 1000,
+          nonce: "0ff00002",
+          from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000001" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "restarted sender",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await runSubcommand(["bun", "cli.js", "reply", "0ff00002", "--no-wait", "done"]).catch(
+          () => 1,
+        );
+        expect(stderr.join("")).toMatch(/answering message 0ff00002/);
+        expect(stderr.join("")).not.toMatch(/duplicate identity|share agent_id/);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("agy slash commands: picker rows and in-place echoes", () => {
@@ -6500,5 +8055,38 @@ describe("ay attach replay formatting", () => {
     expect(formatAttachReplayOutput("line1\nline2", false)).toBe("line1\nline2\n");
     expect(formatAttachReplayOutput("line1\n", false)).toBe("line1\n");
     expect(formatAttachReplayOutput("", false)).toBe("");
+  });
+});
+
+describe("reply dedupe lanes", () => {
+  it("keeps identical queued replies to different nonces apart, and a retry together", async () => {
+    const { drainDupKey } = await loadModule();
+    const from = { agent_id: "alice", pid: 1111 };
+    const base = { record: { from, body: "done" } };
+    const a = drainDupKey({ ...base, replyNonce: "aaaaaaaa" });
+    const b = drainDupKey({ ...base, replyNonce: "bbbbbbbb" });
+    expect(a).not.toBeNull();
+    expect(a).not.toBe(b);
+    expect(drainDupKey({ ...base, replyNonce: "aaaaaaaa" })).toBe(a);
+    // A plain send (no nonce) keeps its own lane; streams stay exempt.
+    expect(drainDupKey(base)).not.toBe(a);
+    expect(drainDupKey({ ...base, dedupe: false })).toBeNull();
+  });
+
+  it("treats a mixed-case nonce retry as the same lane", async () => {
+    const { composerGuard } = { composerGuard: await import("./composerGuard.ts") };
+    const from = { agent_id: "alice", pid: 1111 };
+    const lane = (n: string) =>
+      composerGuard.dedupeLaneKey(from, composerGuard.normalizeReplyNonce(n));
+    expect(lane("ABCDEF12")).toBe(lane("abcdef12"));
+  });
+});
+
+describe("drainerStartFailedNote", () => {
+  it("names the manual drain command", async () => {
+    const { drainerStartFailedNote } = await loadModule();
+    expect(drainerStartFailedNote(1111)).toBe(
+      "ay send: the drainer did not start; run: ay send-drain 1111\n",
+    );
   });
 });

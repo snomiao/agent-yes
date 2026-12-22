@@ -2177,6 +2177,10 @@
 {"id":"B-f71bd7dd83","command":"ay","args":["--timeout","5s","my"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"B-67094a5c9b","command":"ay","args":["read"],"probes":{},"outcome":"native","runnerArgs":["read"]}
 {"id":"B-77dc773dcc","command":"ay","args":["read","x"],"probes":{},"outcome":"native","runnerArgs":["read","x"]}
+{"id":"B-2459765ff1","command":"ay","args":["reply"],"probes":{},"outcome":"handback","reason":"subcommand"}
+{"id":"B-7a8af83d6d","command":"ay","args":["reply","x"],"probes":{},"outcome":"handback","reason":"subcommand"}
+{"id":"B-2489913eab","command":"ay","args":["-y","reply"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
+{"id":"B-7e500b2e9e","command":"ay","args":["--timeout","5s","reply"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
 {"id":"B-10c4a39920","command":"ay","args":["share"],"probes":{},"outcome":"handback","reason":"subcommand"}
 {"id":"B-cde5b44db3","command":"ay","args":["share","x"],"probes":{},"outcome":"handback","reason":"subcommand"}
 {"id":"B-f507ab7031","command":"ay","args":["-y","share"],"probes":{},"outcome":"handback","reason":"grammar-no-cli"}
