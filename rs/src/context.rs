@@ -1836,7 +1836,13 @@ impl AgentContext {
             // Codex's own labelled lines, so a skipped update still captures the session.
             let updater_phase = self.codex_update_prompt_seen && !self.codex_session_ui_seen;
             let found = if updater_phase {
-                labelled_codex_session_id(output)
+                // Match over a bounded tail of the accumulated output, not just this
+                // chunk: `codex resume ` and its UUID can arrive in separate PTY reads.
+                let mut from = self.output_buffer.len().saturating_sub(1024);
+                while !self.output_buffer.is_char_boundary(from) {
+                    from += 1;
+                }
+                labelled_codex_session_id(&self.output_buffer[from..])
             } else {
                 codex_sessions::extract_session_id(output)
             };
@@ -3758,6 +3764,7 @@ mod tests {
     async fn skipped_update_still_captures_the_resume_session() {
         let mut h = Harness::with_cli("codex");
         h.ctx.codex_session_store = record_store_skip;
+        STORED_SKIP.lock().unwrap().clear();
         h.ctx
             .record_output(
                 "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n",
@@ -3775,6 +3782,34 @@ mod tests {
         assert_eq!(
             STORED_SKIP.lock().unwrap().as_slice(),
             ["123e4567-e89b-42d3-a456-426614174111"]
+        );
+    }
+    #[tokio::test]
+    async fn skipped_update_still_captures_the_resume_session_across_split_reads() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store_skip;
+        STORED_SKIP.lock().unwrap().clear();
+        h.ctx
+            .record_output(
+                "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n",
+                &h.tx,
+            )
+            .await;
+        assert!(h.ctx.codex_update_prompt_seen);
+        // The hint is split between two PTY reads: label first, UUID second.
+        h.ctx
+            .record_output(
+                "\x1b[?1049l\r\nTo continue this session, run codex resume ",
+                &h.tx,
+            )
+            .await;
+        assert!(STORED_SKIP.lock().unwrap().is_empty());
+        h.ctx
+            .record_output("123e4567-e89b-42d3-a456-426614174222\r\n", &h.tx)
+            .await;
+        assert_eq!(
+            STORED_SKIP.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174222"]
         );
     }
 }
