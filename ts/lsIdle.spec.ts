@@ -22,6 +22,10 @@ describe("parseIdleOver", () => {
     expect(parseIdleOver("120")).toBe(120_000);
     expect(parseIdleOver(60)).toBe(60_000);
   });
+  it("reads bare fractional seconds as seconds", () => {
+    expect(parseIdleOver(".5")).toBe(500);
+    expect(parseIdleOver("1.5")).toBe(1500);
+  });
   it("rejects junk, zero and negatives", () => {
     for (const v of ["", "soon", "0", "0s", "-5m", undefined, null])
       expect(parseIdleOver(v)).toBe(null);
@@ -192,5 +196,10 @@ describe("statusSnapshotFromLsRow log_mtime_ms", () => {
       10_000,
     );
     expect(legacy.log_mtime_ms).toBe(9000);
+    const noOutput = statusSnapshotFromLsRow(
+      { pid: 1111, status: "idle", started_at: 1, last_output_at: null, last_active_at: 9000 },
+      10_000,
+    );
+    expect(noOutput.log_mtime_ms).toBeNull();
   });
 });

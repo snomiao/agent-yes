@@ -92,7 +92,9 @@ export function parseIdleOver(value: unknown): number | null {
   if (value === undefined || value === null) return null;
   const s = String(value).trim();
   if (!s) return null;
-  const n = /^\d+(\.\d+)?$/.test(s) ? Number(s) * 1000 : (ms(s as ms.StringValue) as unknown);
+  const n = /^(\d+(\.\d*)?|\.\d+)$/.test(s)
+    ? Math.round(Number(s) * 1000)
+    : (ms(s as ms.StringValue) as unknown);
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : null;
 }
 

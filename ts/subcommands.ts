@@ -2001,7 +2001,7 @@ async function remotePost(
 
 async function runRemoteLs(
   remote: ResolvedRemote,
-  opts: { all: boolean; active: boolean; idleOverMs?: number | null },
+  opts: { all: boolean; active: boolean; idleOverMs?: number | null; json?: boolean },
 ): Promise<number> {
   const params = new URLSearchParams();
   if (remote.keyword) params.set("keyword", remote.keyword);
@@ -2034,6 +2034,16 @@ async function runRemoteLs(
           (r) => rowLastActiveAt(r),
           (r) => r.status === "stopped" || r.status === "exited",
         );
+  if (opts.json) {
+    process.stdout.write(
+      JSON.stringify(
+        records.map((r: any) => ({ ...r, ...idleFields(rowLastActiveAt(r), idleNow) })),
+        null,
+        2,
+      ) + "\n",
+    );
+    return 0;
+  }
   if (records.length === 0) {
     process.stderr.write(
       opts.idleOverMs != null
@@ -2615,7 +2625,12 @@ export function statusSnapshotFromLsRow(r: any, now = Date.now()): Record<string
     activity: r.status_text ?? null,
     question: r.question ?? null,
     note: r.note ?? null,
-    log_mtime_ms: state === "stopped" ? null : (r.last_output_at ?? r.last_active_at ?? null),
+    log_mtime_ms:
+      state === "stopped"
+        ? null
+        : "last_output_at" in r
+          ? (r.last_output_at ?? null)
+          : (r.last_active_at ?? null),
     started_at: r.started_at,
     age_ms: typeof r.started_at === "number" ? now - r.started_at : null,
     exit_code: r.exit_code ?? null,
@@ -3694,7 +3709,13 @@ async function cmdLs(rest: string[]): Promise<number> {
   // remote, regardless of the local/all-remotes default below.
   if (keyword) {
     const remote = await resolveRemoteSpec(keyword);
-    if (remote) return runRemoteLs(remote, { all: argv.all, active: argv.active, idleOverMs });
+    if (remote)
+      return runRemoteLs(remote, {
+        all: argv.all,
+        active: argv.active,
+        idleOverMs,
+        json: argv.json,
+      });
   }
   const opts: CommonOpts = {
     all: argv.all,
