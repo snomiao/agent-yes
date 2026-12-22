@@ -1016,10 +1016,17 @@ export default async function agentYes({
   const queuedImmediate = new QueuedImmediate();
   const subagentApproval = new SubagentApproval();
   const sendQueuedImmediately = (screen: string) => {
-    const blocked = conf.needsInput?.some((rx: RegExp) => rx.test(screen)) ?? false;
-    const enabled = cli === "agy" && ctx.autoYesEnabled;
-    const approval = subagentApproval.next(screen, enabled, blocked);
-    const queued = queuedImmediate.next(screen, enabled, blocked || subagentApproval.visible);
+    const blocked =
+      (conf.needsInput?.some((rx: RegExp) => rx.test(screen)) ?? false) ||
+      (conf.enterExclude?.some((rx: RegExp) => rx.test(screen)) ?? false);
+    const approval =
+      cli === "agy" ? subagentApproval.next(screen, ctx.autoYesEnabled, blocked) : null;
+    const queued = queuedImmediate.next(
+      cli,
+      screen,
+      ctx.autoYesEnabled,
+      blocked || (cli === "agy" && subagentApproval.visible),
+    );
     const shortcut = approval ?? queued;
     if (!shortcut) return;
     // Raw shortcut only: sendMessage would append an unrelated Enter.

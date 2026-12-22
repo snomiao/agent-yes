@@ -2455,11 +2455,19 @@ impl AgentContext {
             .iter()
             .any(|rx| rx.is_match(&buffer));
         self.menu_on_screen = blocked;
-        let enabled = self.cli == "agy" && self.auto_yes_enabled;
-        let approval = self.subagent_approval.next(&buffer, enabled, blocked);
-        let queued =
-            self.queued_immediate
-                .next(&buffer, enabled, blocked || self.subagent_approval.visible);
+        let excluded = self.auto_response_excluded(&buffer);
+        let approval = if self.cli == "agy" {
+            self.subagent_approval
+                .next(&buffer, self.auto_yes_enabled, blocked)
+        } else {
+            None
+        };
+        let queued = self.queued_immediate.next(
+            &self.cli,
+            &buffer,
+            self.auto_yes_enabled,
+            blocked || excluded || (self.cli == "agy" && self.subagent_approval.visible),
+        );
         if let Some(shortcut) = approval.or(queued) {
             {
                 let mut writer = msg_ctx
@@ -2913,6 +2921,7 @@ mod tests {
         h.tick(1200).await;
         assert_eq!(h.out.take(), "", "neither Enter nor repeated Alt+M is sent");
         h.screen("\u{1b}[2J\u{1b}[H> ").await;
+        h.tick(30).await;
         h.screen(frame).await;
         assert_eq!(h.out.take(), "\u{1b}m");
     }
@@ -2929,6 +2938,77 @@ mod tests {
         h.ctx.auto_yes_enabled = true;
         h.screen("\u{1b}[2J\u{1b}[H> 2. No\r\n▸ synthetic message (alt+m to send immediately)")
             .await;
+        h.tick(30).await;
+        assert_eq!(h.out.take(), "");
+    }
+
+    #[tokio::test]
+    async fn claude_queued_immediate_writes_only_ctrl_x_ctrl_s_despite_spinner_redraws() {
+        for cli in ["claude", "glm"] {
+            let mut h = Harness::with_cli(cli);
+            let frame = "\u{1b}[2J\u{1b}[H  synthetic queued message\r\n  ctrl+x ctrl+s to send now\r\n✻ Working… (5s)\r\n────────\r\n❯ Press up to edit queued messages\r\n────────";
+            h.screen(frame).await;
+            assert_eq!(
+                h.out.take(),
+                "\x18\x13",
+                "writes raw Ctrl+X Ctrl+S for {cli}"
+            );
+            h.screen("\u{1b}[3;1H✻ Working… (6s)").await;
+            h.tick(1200).await;
+            assert_eq!(
+                h.out.take(),
+                "",
+                "neither Enter nor repeated Ctrl+X Ctrl+S is sent for {cli}"
+            );
+            h.screen("\u{1b}[2J\u{1b}[H❯ ").await;
+            h.tick(30).await;
+            h.screen(frame).await;
+            assert_eq!(
+                h.out.take(),
+                "\x18\x13",
+                "re-arms after the queue hint clears for {cli}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_queued_immediate_respects_manual_mode_and_menus() {
+        let mut h = Harness::new();
+        h.ctx.auto_yes_enabled = false;
+        h.screen("\u{1b}[2J\u{1b}[H  ctrl+x ctrl+s to send now\r\n✻ Working… (5s)")
+            .await;
+        h.tick(30).await;
+        assert_eq!(h.out.take(), "");
+
+        h.ctx.auto_yes_enabled = true;
+        h.screen("\u{1b}[2J\u{1b}[H  ctrl+x ctrl+s to send now\r\n❯ 1. Yes, allow once\r\n  2. No")
+            .await;
+        h.tick(30).await;
+        assert_eq!(h.out.take(), "", "suppressed while permission menu is open");
+
+        h.screen(
+            "\u{1b}[2J\u{1b}[H  ctrl+x ctrl+s to send now\r\n❯ 1. Yes, proceed\r\n  2. Chat about this",
+        )
+        .await;
+        h.tick(30).await;
+        assert_eq!(h.out.take(), "", "suppressed while question menu is open");
+
+        h.screen("\u{1b}[2J\u{1b}[H  ctrl+x ctrl+s to send now\r\n✻ Working… (6s)")
+            .await;
+        h.tick(30).await;
+        assert_eq!(h.out.take(), "\x18\x13", "fires once menu clears");
+    }
+
+    #[tokio::test]
+    async fn claude_queued_immediate_ignores_agy_hint_and_prose() {
+        let mut h = Harness::new();
+        h.screen("\u{1b}[2J\u{1b}[H▸ synthetic message (alt+m to send immediately)")
+            .await;
+        h.tick(30).await;
+        assert_eq!(h.out.take(), "");
+        h.screen("\u{1b}[2J\u{1b}[HPress ctrl+x ctrl+s to send now\r\n❯ ")
+            .await;
+        h.tick(30).await;
         assert_eq!(h.out.take(), "");
     }
 
