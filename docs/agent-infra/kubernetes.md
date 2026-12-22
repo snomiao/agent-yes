@@ -228,6 +228,10 @@ spec:
       volumes:
         # Secret mounts as root:2000 (via pod fsGroup); defaultMode 0440 gives UID 1001
         # group-read access (0400 would deny non-root UID 1001). Not mounted in `agent`.
+        # Do NOT share one `ay-serve-token` Secret across sandboxes in a namespace: scoped
+        # tokens (`ts/termToken.ts`) bind to a PID without pod identity, and isolated PID
+        # namespaces reuse PIDs. Use a unique per-sandbox serve secret (warm-pool instances
+        # included), or bind scoped tokens to a verified sandbox identity.
         - { name: token, secret: { secretName: ay-serve-token, defaultMode: 0440 } }
         # ws / home: PVCs via volumeClaimTemplates on the Sandbox
 ---
