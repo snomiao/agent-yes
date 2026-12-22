@@ -533,6 +533,15 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
             } else if remaining_args.first().is_some_and(|a| a == "resume") && 0 < escaped_at {
                 n = 1;
             }
+            // `resume <session-id>`: the id right after `resume` is part of the native
+            // subcommand, not prompt text (`resume --last` has no id token).
+            if n > 0
+                && remaining_args[n - 1] == "resume"
+                && n < escaped_at
+                && remaining_args.get(n).is_some_and(|id| !id.starts_with('-'))
+            {
+                n += 1;
+            }
             n
         } else {
             0
@@ -1140,6 +1149,26 @@ mod tests {
         let r = resolve(&["--cli=codex", "--", "exec", "it"]);
         assert!(r.cli_args.is_empty());
         assert_eq!(r.prompt, Some("exec it".into()));
+    }
+
+    #[test]
+    fn explicit_resume_session_id_stays_native() {
+        let id = "01941234-5678-7abc-def0-123456789abc";
+        let r = resolve(&["--cli=codex", "resume", id]);
+        assert_eq!(r.cli_args, vec!["resume", id]);
+        assert_eq!(r.prompt, None);
+
+        let r = resolve(&["--cli=codex", "exec", "resume", id]);
+        assert_eq!(r.cli_args, vec!["exec", "resume", id]);
+        assert_eq!(r.prompt, None);
+
+        let r = resolve(&["--cli=codex", "resume", "--last"]);
+        assert_eq!(r.cli_args, vec!["resume", "--last"]);
+
+        // After `--` the same words are literal prompt text.
+        let r = resolve(&["--cli=codex", "--", "resume", id]);
+        assert!(r.cli_args.is_empty());
+        assert_eq!(r.prompt, Some(format!("resume {id}")));
     }
 
     #[test]

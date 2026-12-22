@@ -2156,6 +2156,23 @@ const STREAM_BOOLEAN_FLAGS: &[&str] = &[
     "--stream-partial-output",
 ];
 
+/// Codex's boolean flags: a bare word after one is the prompt (or a subcommand
+/// argument), never its value. Mirrors `CODEX_BOOLEAN_FLAGS` in `ts/subcommands.ts`.
+const CODEX_BOOLEAN_FLAGS: &[&str] = &[
+    "--json",
+    "--experimental-json",
+    "--full-auto",
+    "--oss",
+    "--skip-git-repo-check",
+    "--search",
+    "--yolo",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--ephemeral",
+    "--last",
+    "--all",
+    "--no-alt-screen",
+];
+
 pub fn launch_flags_from_argv(argv: &[String], cli: &str, prompt: Option<&str>) -> LaunchFlags {
     launch_flags_from_argv_opts(argv, cli, prompt, false)
 }
@@ -2294,11 +2311,20 @@ pub fn launch_flags_from_argv_opts(
                 k += 1;
                 continue;
             }
+            // The `--last` of an `exec resume --last` relaunch is re-supplied by restart.
+            if exec_seen && a == "--last" && k > 0 && rest[k - 1] == "resume" {
+                k += 1;
+                continue;
+            }
             let target = &mut native;
             target.push(a.clone());
             let stream_bool =
                 stream_launch && after_positional_cli && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
-            if !has_eq && !stream_bool && rest.get(k + 1).is_some_and(|next| !next.starts_with('-'))
+            let codex_bool = cli.starts_with("codex") && CODEX_BOOLEAN_FLAGS.contains(&a.as_str());
+            if !has_eq
+                && !stream_bool
+                && !codex_bool
+                && rest.get(k + 1).is_some_and(|next| !next.starts_with('-'))
             {
                 k += 1;
                 target.push(rest[k].clone());
@@ -2501,7 +2527,12 @@ pub fn build_restart_argv_opts(
         }
         let mut out = vec![cli_flag];
         out.extend(wrapper);
-        if resume_args[0].starts_with('-') {
+        // A dash-leading prompt, or one that reads as a Codex subcommand, must be
+        // literal prompt text: delimit it with `--`.
+        if resume_args[0].starts_with('-')
+            || (cli.starts_with("codex")
+                && (resume_args[0] == "resume" || resume_args[0] == "exec"))
+        {
             out.push("--".to_string());
         }
         out.extend(resume_args.iter().cloned());
@@ -3337,6 +3368,41 @@ mod tests {
         again.extend(argv);
         let flags = launch_flags_from_argv_opts(&again, "codex", None, true);
         assert_eq!(flags.native, sv(&["exec", "--json", "--model", "m"]));
+    }
+
+    #[test]
+    fn codex_boolean_flag_does_not_swallow_the_prompt() {
+        let live = sv(&["agent-yes", "codex", "exec", "--json", "review the changes"]);
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            Some("review the changes"),
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            true,
+        );
+        assert_eq!(
+            argv,
+            sv(&["--cli=codex", "exec", "resume", "--last", "--json"])
+        );
+    }
+
+    #[test]
+    fn fresh_codex_restart_keeps_resume_and_exec_as_literal_prompt() {
+        for word in ["resume", "exec"] {
+            let live = sv(&["agent-yes", "--cli=codex", "--", word]);
+            let argv = build_restart_argv_opts(
+                "codex",
+                Some(&live),
+                Some(word),
+                &sv(&[word]),
+                &[],
+                true,
+                false,
+            );
+            assert_eq!(argv, sv(&["--cli=codex", "--", word]), "{word}");
+        }
     }
 
     #[test]

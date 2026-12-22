@@ -492,7 +492,15 @@ describe("stream transport", () => {
   });
 
   it("keeps codex exec / exec resume native but treats `-- resume work` as prompt text", () => {
-    const exec = parseCliArgs(["node", "agent-yes", "--cli=codex", "exec", "--json", "--model", "m"]);
+    const exec = parseCliArgs([
+      "node",
+      "agent-yes",
+      "--cli=codex",
+      "exec",
+      "--json",
+      "--model",
+      "m",
+    ]);
     expect(exec.cliArgs).toEqual(["exec", "--json", "--model", "m"]);
     const both = parseCliArgs([
       "node",
@@ -507,5 +515,21 @@ describe("stream transport", () => {
     const literal = parseCliArgs(["node", "agent-yes", "--cli=codex", "--", "resume", "work"]);
     expect(literal.cliArgs).toEqual([]);
     expect(literal.prompt).toBe("resume work");
+  });
+
+  it("keeps an explicit resume session id native (resume <id>, exec resume <id>, --last)", () => {
+    const id = "01941234-5678-7abc-def0-123456789abc";
+    const resume = parseCliArgs(["node", "agent-yes", "--cli=codex", "resume", id]);
+    expect(resume.cliArgs).toEqual(["resume", id]);
+    expect(resume.prompt).toBeUndefined();
+    const execResume = parseCliArgs(["node", "agent-yes", "--cli=codex", "exec", "resume", id]);
+    expect(execResume.cliArgs).toEqual(["exec", "resume", id]);
+    expect(execResume.prompt).toBeUndefined();
+    const last = parseCliArgs(["node", "agent-yes", "--cli=codex", "resume", "--last"]);
+    expect(last.cliArgs).toEqual(["resume", "--last"]);
+    // A literal `resume <word>` after `--` is still prompt text.
+    const literal = parseCliArgs(["node", "agent-yes", "--cli=codex", "--", "resume", id]);
+    expect(literal.cliArgs).toEqual([]);
+    expect(literal.prompt).toBe(`resume ${id}`);
   });
 });

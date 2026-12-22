@@ -9161,9 +9161,18 @@ export function launchFlagsFromArgv(
       // `-c` is Claude's continue shorthand (the resume args supply it); other
       // CLIs use it for config overrides (`codex -c key=val`), which stay.
       if (target === native && cli === "claude" && a === "-c") continue;
+      // The `--last` of an `exec resume --last` relaunch is re-supplied by restart.
+      if (execSeen && a === "--last" && rest[k - 1] === "resume") continue;
       target.push(a);
       const streamBool = streamLaunch && afterPositionalCli && STREAM_BOOLEAN_FLAGS.has(a);
-      if (!hasEq && !streamBool && k + 1 < rest.length && !rest[k + 1]!.startsWith("-")) {
+      const codexBool = cli.startsWith("codex") && CODEX_BOOLEAN_FLAGS.has(a);
+      if (
+        !hasEq &&
+        !streamBool &&
+        !codexBool &&
+        k + 1 < rest.length &&
+        !rest[k + 1]!.startsWith("-")
+      ) {
         target.push(rest[++k]!);
       }
       continue;
@@ -9197,6 +9206,25 @@ export function launchFlagsFromArgv(
   }
   return { wrapper, native, passthrough };
 }
+
+/**
+ * Codex's boolean flags: a bare word after one is the prompt (or a subcommand
+ * argument), never its value. Mirrors CODEX_BOOLEAN_FLAGS in rs/src/cli_control.rs.
+ */
+const CODEX_BOOLEAN_FLAGS = new Set([
+  "--json",
+  "--experimental-json",
+  "--full-auto",
+  "--oss",
+  "--skip-git-repo-check",
+  "--search",
+  "--yolo",
+  "--dangerously-bypass-approvals-and-sandbox",
+  "--ephemeral",
+  "--last",
+  "--all",
+  "--no-alt-screen",
+]);
 
 /**
  * Drop session-resume flags from carried launch flags so a relaunch does not
@@ -9299,7 +9327,12 @@ export function buildRestartArgv(
         ? [...head, cli, ...native, ...tail]
         : ["--cli=" + cli, ...head, ...tail];
     }
-    if (resumeArgs[0]!.startsWith("-")) {
+    // A dash-leading prompt, or one that reads as a Codex subcommand (`resume`,
+    // `exec`), must be literal prompt text: delimit it with `--`.
+    if (
+      resumeArgs[0]!.startsWith("-") ||
+      (cli.startsWith("codex") && (resumeArgs[0] === "resume" || resumeArgs[0] === "exec"))
+    ) {
       return ["--cli=" + cli, ...wrapper, "--", ...resumeArgs];
     }
   }

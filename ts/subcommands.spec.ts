@@ -4364,6 +4364,33 @@ describe("subcommands.buildRestartArgv", () => {
       ),
     ).toEqual(argv);
   });
+  it('does not replay a Codex prompt as the value of a boolean flag (exec --json "...")', async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = buildRestartArgv(
+      "codex",
+      ["/x/agent-yes", "codex", "exec", "--json", "review the changes"],
+      "review the changes",
+      ["resume", "--last"],
+      ["resume", "--last"],
+      { stream: true },
+    );
+    expect(argv).toEqual(["--cli=codex", "exec", "resume", "--last", "--json"]);
+    expect(argv).not.toContain("review the changes");
+  });
+  it("keeps a literal Codex prompt `resume` / `exec` after -- on a fresh restart", async () => {
+    const { buildRestartArgv } = await loadModule();
+    for (const word of ["resume", "exec"]) {
+      const argv = buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "--cli=codex", "--", word],
+        word,
+        [word],
+        [],
+        { fresh: true },
+      );
+      expect(argv).toEqual(["--cli=codex", "--", word]);
+    }
+  });
   it("restores the model flag and drops the prompt", async () => {
     const { buildRestartArgv } = await loadModule();
     expect(

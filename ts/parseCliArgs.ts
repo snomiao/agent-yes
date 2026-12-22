@@ -302,10 +302,23 @@ export function parseCliArgs(
     const first = String(parsedArgv._[0]);
     // A positional that sits after an explicit `--` is literal prompt text.
     if (dashIndex !== undefined && (cliArgIndex ?? 0) > dashIndex) return 0;
-    if (first === "resume") return 1;
-    if (first !== "exec") return 0;
     const at = cliArgIndex ?? 0;
-    return rawArgs[at + 1] === "resume" ? 2 : 1;
+    let count: number;
+    if (first === "resume") count = 1;
+    else if (first !== "exec") return 0;
+    else count = rawArgs[at + 1] === "resume" ? 2 : 1;
+    // `resume <session-id>`: the id right after `resume` belongs to the native
+    // subcommand, not to the prompt (`resume --last` has no id token).
+    const id = rawArgs[at + count];
+    if (
+      rawArgs[at + count - 1] === "resume" &&
+      id !== undefined &&
+      !id.startsWith("-") &&
+      (dashIndex === undefined || at + count < dashIndex)
+    ) {
+      count++;
+    }
+    return count;
   })();
   const resumeSubcommand = nativeSubcommandCount > 0;
   const cliArgsForSpawn = (() => {
