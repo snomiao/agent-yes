@@ -73,7 +73,7 @@ describe("first-arg prompt placement", () => {
     expect(promptBelongsAfterSubcommand("codex", ["--model", "m"])).toBe(false);
     expect(promptBelongsAfterSubcommand("codex", ["--", "exec"])).toBe(false);
     expect(withFirstArgPrompt("codex", args, "fix it")).toEqual([...args, "fix it"]);
-    for (const word of ["resume", "review", "--help"])
+    for (const word of ["resume", "review", "help", "--help"])
       expect(withFirstArgPrompt("codex", args, word)).toEqual([...args, "--", word]);
   });
 

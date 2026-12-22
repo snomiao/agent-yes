@@ -280,7 +280,9 @@ export function withFirstArgPrompt(cli: string, cliArgs: string[], prompt: strin
   const sub = codexSubcommandIndex(cliArgs);
   const needsSeparator =
     prompt.startsWith("-") ||
-    (sub !== undefined && cliArgs[sub] === "exec" && (prompt === "resume" || prompt === "review"));
+    (sub !== undefined &&
+      cliArgs[sub] === "exec" &&
+      (prompt === "resume" || prompt === "review" || prompt === "help"));
   return needsSeparator && !hasSeparator ? [...cliArgs, "--", prompt] : [...cliArgs, prompt];
 }
 

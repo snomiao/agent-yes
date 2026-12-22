@@ -4943,6 +4943,39 @@ describe("subcommands.buildRestartArgv", () => {
     expect(argv).toContain("--dangerously-skip-permissions");
     expect(argv).not.toContain("implement the change");
   });
+  it("spells out -p / -c among the top-level options kept before exec / app-server", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const resume = ["resume", "--last"];
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "codex", "-p", "prof", "-c", "k=v", "exec", "--json"],
+        undefined,
+        resume,
+        resume,
+        { stream: true },
+      ),
+    ).toEqual(["--cli=codex", "--profile", "prof", "--config", "k=v", "exec", "--json", ...resume]);
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "codex", "-p", "prof", "app-server"],
+        undefined,
+        resume,
+        [],
+      ),
+    ).toEqual(["--cli=codex", "--profile", "prof", "app-server"]);
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "codex", "-c", "k=v", "exec", "review", "--uncommitted"],
+        undefined,
+        resume,
+        [],
+      ),
+    ).toEqual(["--cli=codex", "--config", "k=v", "exec", "review", "--uncommitted"]);
+  });
+
   it("keeps exec's own options in front of resume, which takes none of them", async () => {
     const { buildRestartArgv } = await loadModule();
     const argv = buildRestartArgv(

@@ -333,7 +333,9 @@ function codexPrefixArgs(
       }
       if (wrapper.boolOpts.has(name)) continue;
     } else if (wrapper && arg.startsWith("-") && arg.includes("=")) {
-      if (wrapper.valueOpts.has(arg.slice(0, arg.indexOf("=")).replace(/^-+/, ""))) continue;
+      // `--cli=codex` / `--yes=false`: a wrapper option written with `=`, value or boolean.
+      const key = arg.slice(0, arg.indexOf("=")).replace(/^-+/, "");
+      if (wrapper.valueOpts.has(key) || wrapper.boolOpts.has(key)) continue;
     }
     out.push(arg);
   }

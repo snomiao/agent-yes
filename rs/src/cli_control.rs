@@ -2687,7 +2687,10 @@ pub fn build_restart_argv_opts(
     let proto_lead: Option<String> = lead_at.map(|i| all_native[i].clone());
     let exec_lead = proto_lead.is_some();
     // Top-level Codex options that preceded `exec` / `app-server` stay in front of it.
-    let globals: Vec<String> = lead_at.map_or_else(Vec::new, |i| all_native[..i].to_vec());
+    // `-p` / `-c` are spelled out: behind `--cli=<cli>` they would read as the wrapper's own
+    // `--prompt` / `--continue`.
+    let globals: Vec<String> =
+        lead_at.map_or_else(Vec::new, |i| normalize_codex_short_flags(&all_native[..i]));
     let native: Vec<String> = match lead_at {
         Some(i) => all_native[i + 1..].to_vec(),
         None => all_native,
@@ -3928,6 +3931,60 @@ mod tests {
             Some(1)
         );
         assert_eq!(codex_lead_index(&sv(&["--model", "exec"])), None);
+    }
+
+    #[test]
+    fn short_flags_among_top_level_options_are_spelled_out_on_restart() {
+        let resume = sv(&["resume", "--last"]);
+        let live = sv(&[
+            "agent-yes",
+            "codex",
+            "-p",
+            "prof",
+            "-c",
+            "k=v",
+            "exec",
+            "--json",
+        ]);
+        assert_eq!(
+            build_restart_argv_opts("codex", Some(&live), None, &resume, &resume, false, true),
+            sv(&[
+                "--cli=codex",
+                "--profile",
+                "prof",
+                "--config",
+                "k=v",
+                "exec",
+                "--json",
+                "resume",
+                "--last"
+            ])
+        );
+        let server = sv(&["agent-yes", "codex", "-p", "prof", "app-server"]);
+        assert_eq!(
+            build_restart_argv_opts("codex", Some(&server), None, &resume, &[], false, false),
+            sv(&["--cli=codex", "--profile", "prof", "app-server"])
+        );
+        let review = sv(&[
+            "agent-yes",
+            "codex",
+            "-c",
+            "k=v",
+            "exec",
+            "review",
+            "--uncommitted",
+        ]);
+        assert_eq!(
+            build_restart_argv_opts("codex", Some(&review), None, &resume, &[], false, false),
+            sv(&[
+                "--cli=codex",
+                "--config",
+                "k=v",
+                "exec",
+                "review",
+                "--uncommitted"
+            ])
+        );
     }
 
     #[test]

@@ -1379,7 +1379,7 @@ fn place_first_arg_prompt(
     let sub = agent_yes::cli_control::codex_subcommand_index(cli_args);
     let needs_separator = prompt.starts_with('-')
         || (sub.is_some_and(|at| cli_args[at] == "exec")
-            && (prompt == "resume" || prompt == "review"));
+            && (prompt == "resume" || prompt == "review" || prompt == "help"));
 
     if needs_separator && !has_separator {
         cmd_args.push("--".to_string());
@@ -1511,7 +1511,7 @@ mod prompt_placement_tests {
             place("fix it"),
             sv(&["--model", "m", "exec", "--json", "fix it"])
         );
-        for word in ["resume", "review", "--help"] {
+        for word in ["resume", "review", "help", "--help"] {
             assert_eq!(
                 place(word),
                 sv(&["--model", "m", "exec", "--json", "--", word])

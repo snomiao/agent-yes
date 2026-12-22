@@ -894,4 +894,21 @@ describe("stream transport", () => {
     expect(esc.cliArgs).toEqual(["resume", "--model", "m"]);
     expect(esc.prompt).toBe("abc");
   });
+
+  it("drops wrapper options written with `=` (value or boolean) from Codex's prefix args", () => {
+    const r = parseCliArgs([
+      "node",
+      "agent-yes",
+      "--cli=codex",
+      "--yes=false",
+      "--timeout=5m",
+      "--model",
+      "m",
+      "exec",
+      "--json",
+      "go",
+    ]);
+    expect(r.cliArgs).toEqual(["--model", "m", "exec", "--json"]);
+    expect(r.prompt).toBe("go");
+  });
 });

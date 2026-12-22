@@ -10180,7 +10180,9 @@ export function buildRestartArgv(
   const leadAt = cli.startsWith("codex") ? codexLeadIndex(allNative) : undefined;
   const execLead = leadAt === undefined ? [] : [allNative[leadAt]!];
   // Top-level Codex options that preceded `exec` / `app-server` stay in front of it.
-  const globals = leadAt === undefined ? [] : allNative.slice(0, leadAt);
+  // `-p` / `-c` are spelled out: behind `--cli=<cli>` they would read as the wrapper's own
+  // `--prompt` / `--continue`.
+  const globals = leadAt === undefined ? [] : normalizeCodexShortFlags(allNative.slice(0, leadAt));
   const native = leadAt === undefined ? allNative : allNative.slice(leadAt + 1);
   // `exec review` is one-shot and never resumed: relaunch it as it was, parent options
   // in front of `review`, with no `resume` in its place. A fresh restart keeps the explicit
