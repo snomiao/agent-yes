@@ -494,6 +494,50 @@ describe("account webhook backend", () => {
     ).toEqual({ events: 2 });
   });
 
+  it("reconciles endpoint usage with absolute counts so repeated flushes never double-count", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "usage-idem");
+    const endpoint = await createEndpoint(f, token);
+    const authDb = f.env.AUTH_DB as any;
+    const originalPrepare = authDb.prepare.bind(authDb);
+    // D1 applies the write but the acknowledgement is lost, so the hub keeps it unsynced.
+    let loseAck = true;
+    authDb.prepare = (query: string) => {
+      const statement = originalPrepare(query);
+      if (!query.includes("webhook_endpoint_daily_usage")) return statement;
+      return {
+        bind: (...values: unknown[]) => {
+          const bound = statement.bind(...values);
+          return {
+            all: async () => {
+              await bound.all();
+              if (loseAck) throw new Error("synthetic lost acknowledgement");
+              return undefined;
+            },
+          };
+        },
+      };
+    };
+    const total = () =>
+      f.db
+        .query(
+          "SELECT SUM(events) AS events FROM webhook_endpoint_daily_usage WHERE endpoint_id = ?",
+        )
+        .get(endpoint.id);
+    expect((await deliver(f, endpoint, pingPayload(), { delivery: "idem-1" })).status).toBe(202);
+    expect((await deliver(f, endpoint, pingPayload(), { delivery: "idem-2" })).status).toBe(202);
+    // Every retry re-sent the whole day and D1 still holds the true total.
+    expect(total()).toEqual({ events: 2 });
+    loseAck = false;
+    const hub = f.hubs.get(endpoint.id)!.hub as any;
+    await hub.flushPendingUsage();
+    await hub.flushPendingUsage();
+    expect(total()).toEqual({ events: 2 });
+    await deliver(f, endpoint, pingPayload(), { delivery: "idem-3" });
+    await hub.flushPendingUsage();
+    expect(total()).toEqual({ events: 3 });
+  });
+
   it("replays from since with first/more, filters senders, and gates custom on all:true", async () => {
     const f = await fixture({ WEBHOOK_REPLAY_LIMIT: "1" });
     const token = await addAccount(f, "replay");

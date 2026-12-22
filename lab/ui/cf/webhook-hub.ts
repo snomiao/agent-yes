@@ -87,16 +87,29 @@ export class WebhookHub {
     );
     // Retention cleanup (DELETE ... WHERE at < ?, MIN(at)) must not scan every row.
     this.state.storage.sql.exec("CREATE INDEX IF NOT EXISTS events_at_idx ON events (at)");
-    // Endpoint usage that reached the event log but not yet D1 (retried on the
-    // next write or alarm, so a D1 hiccup never fails an already stored event).
+    // Absolute per-endpoint daily event count (`total`) plus how much of it D1 has
+    // acknowledged (`synced`). D1 is reconciled with an absolute MAX upsert, so a retried
+    // or repeated flush can never double-count (a delta `events + n` would).
     this.state.storage.sql.exec(
-      `CREATE TABLE IF NOT EXISTS pending_usage (
+      `CREATE TABLE IF NOT EXISTS endpoint_usage (
          endpoint_id TEXT NOT NULL,
          day TEXT NOT NULL,
-         events INTEGER NOT NULL,
+         total INTEGER NOT NULL,
+         synced INTEGER NOT NULL DEFAULT 0,
          PRIMARY KEY (endpoint_id, day)
        )`,
     );
+    // Older builds kept unflushed deltas in pending_usage; carry them over once.
+    const legacy = this.state.storage.sql
+      .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_usage'")
+      .toArray();
+    if (legacy.length > 0) {
+      this.state.storage.sql.exec(
+        `INSERT OR IGNORE INTO endpoint_usage (endpoint_id, day, total, synced)
+         SELECT endpoint_id, day, events, 0 FROM pending_usage`,
+      );
+      this.state.storage.sql.exec("DROP TABLE pending_usage");
+    }
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -392,11 +405,12 @@ export class WebhookHub {
       }
     }
     // The event is stored and broadcast; per-endpoint accounting is best effort.
-    // Record it durably first, then flush: a D1 failure leaves the delta pending
-    // for the next write or alarm instead of failing (and duplicating) the delivery.
+    // Bump the absolute daily counter durably first, then flush: a D1 failure leaves
+    // the day unsynced for the next write or alarm instead of failing (and
+    // duplicating) the delivery.
     this.state.storage.sql.exec(
-      `INSERT INTO pending_usage (endpoint_id, day, events) VALUES (?, ?, 1)
-       ON CONFLICT(endpoint_id, day) DO UPDATE SET events = events + 1`,
+      `INSERT INTO endpoint_usage (endpoint_id, day, total) VALUES (?, ?, 1)
+       ON CONFLICT(endpoint_id, day) DO UPDATE SET total = total + 1`,
       endpointId,
       day,
     );
@@ -404,14 +418,17 @@ export class WebhookHub {
     return jsonResponse({ stored: true, seq: inserted.seq }, 202);
   }
 
-  /** Push pending endpoint usage deltas to D1; failures keep them for the next attempt. */
+  /**
+   * Reconcile endpoint daily usage into D1 with absolute counts. Idempotent: repeating
+   * or retrying a flush writes the same total, so nothing is ever counted twice.
+   */
   private async flushPendingUsage(): Promise<void> {
     if (!this.env.AUTH_DB || this.flushing) return;
     this.flushing = true;
     try {
       const rows = this.state.storage.sql
-        .exec<{ endpoint_id: string; day: string; events: number }>(
-          "SELECT endpoint_id, day, events FROM pending_usage",
+        .exec<{ endpoint_id: string; day: string; total: number }>(
+          "SELECT endpoint_id, day, total FROM endpoint_usage WHERE total > synced",
         )
         .toArray();
       for (const row of rows) {
@@ -419,23 +436,27 @@ export class WebhookHub {
           await this.env.AUTH_DB.prepare(
             `INSERT INTO webhook_endpoint_daily_usage (endpoint_id, day, events)
              VALUES (?, ?, ?)
-             ON CONFLICT(endpoint_id, day) DO UPDATE SET events = events + excluded.events`,
+             ON CONFLICT(endpoint_id, day) DO UPDATE SET events = MAX(events, excluded.events)`,
           )
-            .bind(row.endpoint_id, row.day, row.events)
+            .bind(row.endpoint_id, row.day, row.total)
             .all();
         } catch (error) {
           console.error("webhook endpoint usage write failed; will retry", error);
           return;
         }
-        // Subtract only what was flushed: new deliveries may have added more meanwhile.
+        // Record what D1 now holds; deliveries that landed meanwhile stay unsynced.
         this.state.storage.sql.exec(
-          "UPDATE pending_usage SET events = events - ? WHERE endpoint_id = ? AND day = ?",
-          row.events,
+          "UPDATE endpoint_usage SET synced = MAX(synced, ?) WHERE endpoint_id = ? AND day = ?",
+          row.total,
           row.endpoint_id,
           row.day,
         );
-        this.state.storage.sql.exec("DELETE FROM pending_usage WHERE events <= 0");
       }
+      // Fully synced days are only needed while "today" can still grow.
+      this.state.storage.sql.exec(
+        "DELETE FROM endpoint_usage WHERE total <= synced AND day < ?",
+        utcDay(Date.now() - 2 * 86_400_000),
+      );
     } finally {
       this.flushing = false;
     }
@@ -526,7 +547,7 @@ export class WebhookHub {
       next = next === undefined ? expiry : Math.min(next, expiry);
     }
     const pendingUsage = this.state.storage.sql
-      .exec<{ n: number }>("SELECT COUNT(*) AS n FROM pending_usage")
+      .exec<{ n: number }>("SELECT COUNT(*) AS n FROM endpoint_usage WHERE total > synced")
       .one().n;
     if (pendingUsage > 0) next = next === undefined ? now + 60_000 : Math.min(next, now + 60_000);
     if (next !== undefined) await this.state.storage.setAlarm(Math.max(now + 1, next));
