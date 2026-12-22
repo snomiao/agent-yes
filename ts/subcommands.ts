@@ -5701,7 +5701,8 @@ async function composerFingerprint(record: GlobalPidRecord): Promise<string | nu
     if (!rows) return null;
     const texts = rows.map((r) => r.text);
     const promptIdx = composerPromptRow(texts, record.cli);
-    return (promptIdx >= 0 ? texts.slice(promptIdx) : texts).join("\n");
+    const start = promptIdx >= 0 ? Math.min(promptIdx, Math.max(0, texts.length - 8)) : 0;
+    return texts.slice(start).join("\n");
   } catch {
     return null;
   }

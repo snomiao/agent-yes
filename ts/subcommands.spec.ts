@@ -5733,6 +5733,32 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       expect(await readFile(fifo_file, "utf-8")).toBe("");
     });
 
+    it("leaves a Codex draft alone when the line above a ›-prefixed continuation changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const codexDraft = (firstLine: string) =>
+        "\x1b[2J" +
+        [
+          at(44, "• done: ready"),
+          at(46, `› ${firstLine}`),
+          at(47, "› quoted continuation"),
+          at(49, "  gpt-x default · ~/repo"),
+          at(50, "  ? for shortcuts"),
+        ].join("");
+      await writeFile(log_file, codexDraft("first line v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) await writeFile(log_file, codexDraft("first line v1 edited"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
     // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
     it.skipIf(process.platform === "win32")(
       "submits ay's own envelope left in a codex box at once, without the stability waits",
