@@ -155,6 +155,8 @@ export interface ShareOpts {
    *  this so the caller can refresh its stored link. Leave unset for explicit
    *  webrtc:// URLs, which must NOT be silently rotated. */
   onRotate?: (info: { room: string; link: string; joinLink: string }) => void | Promise<void>;
+  /** Optional RTCPeerConnection constructor (tests inject a stub to avoid native addon loading). */
+  RTCPeerConnection?: any;
 }
 
 // The room+token persist like the serve token, so the share link (and any
@@ -410,7 +412,7 @@ export async function startShare(
   let link = mkLink();
   let joinLink = mkJoinLink();
 
-  const RTCPeerConnection = await importRTC();
+  const RTCPeerConnection = opts.RTCPeerConnection ?? (await importRTC());
 
   // Auto-rotate a rejected persisted room to a fresh one. A signaling 1008 means
   // the room is pinned to a different generation/token (e.g. a pre-E2E room), so

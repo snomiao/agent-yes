@@ -14,10 +14,6 @@ import path from "path";
 import { parseWebrtcLink, toWebrtcUrl } from "./webrtcLink.ts";
 import { MARKER } from "../lab/ui/e2e.js";
 
-vi.mock("node-datachannel/polyfill", () => ({
-  RTCPeerConnection: class {},
-}));
-
 const S = "a".repeat(64); // a valid 64-hex room secret
 const TOK = `${MARKER}${S}`; // encrypted-room token (v2)
 
@@ -187,8 +183,9 @@ describe("startShare signaling open timeout", () => {
     let resolved = false;
     const sharePromise = startShare({
       url: `webrtc://room0:${TOK}@localhost:7778`,
-      apiBase: "http://127.0.0.1:1",
+      localFetch: async () => new Response("ok"),
       apiToken: "test-token",
+      RTCPeerConnection: class {},
     }).then((handle) => {
       resolved = true;
       return handle;
