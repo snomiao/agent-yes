@@ -94,6 +94,43 @@ describe("authCli", () => {
         },
       )) as unknown as typeof fetch;
     expect(await defaultProbe("https://agent-yes.localhost", 400, authScriptFetch)).toBe(true);
+
+    // 6. Cross-origin 3xx redirect to https://agent-yes.com/auth/ MUST be rejected
+    const crossOriginRedirectFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://agent-yes.com/auth/" },
+        }),
+    ) as unknown as typeof fetch;
+    expect(await defaultProbe("http://localhost:3000", 400, crossOriginRedirectFetch)).toBe(false);
+    expect(crossOriginRedirectFetch).toHaveBeenCalledTimes(1);
+
+    // 7. Followed response whose final res.url is on another origin MUST be rejected
+    const crossOriginResolvedFetch = (async () => {
+      const res = new Response(
+        "<!doctype html><html><head><title>Sign in · agent-yes</title></head></html>",
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+      Object.defineProperty(res, "url", { value: "https://agent-yes.com/auth/" });
+      return res;
+    }) as unknown as typeof fetch;
+    expect(await defaultProbe("http://localhost:3000", 400, crossOriginResolvedFetch)).toBe(false);
+
+    // 8. Same-origin redirect (e.g. /auth/ -> /auth/index.html) is still allowed
+    const sameOriginRedirectFetch = (async (input: string | URL | Request) => {
+      if (String(input).endsWith("/auth/")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "/auth/index.html" },
+        });
+      }
+      return new Response(
+        "<!doctype html><html><head><title>Sign in · agent-yes</title></head></html>",
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }) as unknown as typeof fetch;
+    expect(await defaultProbe("http://localhost:8787", 400, sameOriginRedirectFetch)).toBe(true);
   });
 
   it("lets interactive users choose official, discovered local, or custom URL", async () => {
@@ -125,24 +162,34 @@ describe("authCli", () => {
     ).toBe("https://fleet.internal:8443");
   });
 
-  it("persists auth state on login and clears on logout", async () => {
+  it("persists local token state (marked unverified) and clears on logout", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
     try {
       const lines: string[] = [];
       const code = await cmdAuth(
-        ["login", "--url", "http://localhost:7432", "--token", "tok123", "--no-open"],
+        ["login", "--url", "http://localhost:7432", "--token", "tok123", "--no-open", "--json"],
         {
           home,
           stdout: (l) => lines.push(l),
         },
       );
       expect(code).toBe(0);
+      expect(JSON.parse(lines.join("\n"))).toMatchObject({
+        url: "http://localhost:7432",
+        signInUrl: "http://localhost:7432/auth/",
+        targetSaved: true,
+        browserOpened: false,
+        tokenConfigured: true,
+        verified: false,
+      });
       expect(readAuthState(home)?.url).toBe("http://localhost:7432");
       expect(readAuthState(home)?.token).toBe("tok123");
 
       const statusLines: string[] = [];
       expect(await cmdAuth(["status"], { home, stdout: (l) => statusLines.push(l) })).toBe(0);
-      expect(statusLines.join("\n")).toContain("logged in");
+      expect(statusLines.join("\n")).toContain(
+        "configured (token stored locally; not verified against deployment)",
+      );
       expect(statusLines.join("\n")).toContain("http://localhost:7432");
       expect(statusLines.join("\n")).toContain("***");
 
@@ -150,12 +197,16 @@ describe("authCli", () => {
       expect(
         await cmdAuth(["status", "--json"], { home, stdout: (l) => statusJsonLines.push(l) }),
       ).toBe(0);
-      expect(JSON.parse(statusJsonLines.join("\n"))).toMatchObject({
-        loggedIn: true,
+      const statusJson = JSON.parse(statusJsonLines.join("\n"));
+      expect(statusJson).toMatchObject({
+        configured: true,
         url: "http://localhost:7432",
         mode: "token",
+        tokenConfigured: true,
+        verified: false,
         token: "***",
       });
+      expect(statusJson.loggedIn).toBeUndefined();
 
       expect(await cmdAuth(["logout"], { home, stdout: () => {} })).toBe(0);
       expect(readAuthState(home)).toBeNull();
@@ -164,7 +215,7 @@ describe("authCli", () => {
     }
   });
 
-  it("reports loggedIn: false when only a deployment target was chosen without a token", async () => {
+  it("reports browser-only target selection honestly without claiming CLI login completed", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
     try {
       const loginLines: string[] = [];
@@ -173,25 +224,42 @@ describe("authCli", () => {
         stdout: (l) => loginLines.push(l),
       });
       expect(code).toBe(0);
-      expect(JSON.parse(loginLines.join("\n"))).toMatchObject({
+      const loginJson = JSON.parse(loginLines.join("\n"));
+      expect(loginJson).toMatchObject({
         url: OFFICIAL_AUTH_URL,
-        loginUrl: `${OFFICIAL_AUTH_URL}/auth/`,
-        authenticated: false,
+        signInUrl: `${OFFICIAL_AUTH_URL}/auth/`,
+        targetSaved: true,
+        browserOpened: false,
+        tokenConfigured: false,
+        verified: false,
       });
+      expect(loginJson.authenticated).toBeUndefined();
+
+      const textLines: string[] = [];
+      expect(
+        await cmdAuth(["login", "--official", "--no-open"], {
+          home,
+          stdout: (l) => textLines.push(l),
+        }),
+      ).toBe(0);
+      expect(textLines.join("\n")).toContain("browser session only");
+      expect(textLines.join("\n")).toContain("ay share mcp login");
 
       const statusJsonLines: string[] = [];
       expect(
         await cmdAuth(["status", "--json"], { home, stdout: (l) => statusJsonLines.push(l) }),
       ).toBe(0);
       const statusJson = JSON.parse(statusJsonLines.join("\n"));
-      expect(statusJson.loggedIn).toBe(false);
+      expect(statusJson.configured).toBe(true);
+      expect(statusJson.tokenConfigured).toBe(false);
+      expect(statusJson.verified).toBe(false);
       expect(statusJson.url).toBe(OFFICIAL_AUTH_URL);
-      expect(statusJson.mode).toBe("unauthenticated");
+      expect(statusJson.mode).toBe("target-only");
       expect(statusJson.token).toBeUndefined();
 
       const statusTextLines: string[] = [];
       expect(await cmdAuth(["status"], { home, stdout: (l) => statusTextLines.push(l) })).toBe(0);
-      expect(statusTextLines.join("\n")).toContain("not logged in");
+      expect(statusTextLines.join("\n")).toContain("no CLI token stored");
       expect(statusTextLines.join("\n")).toContain(OFFICIAL_AUTH_URL);
     } finally {
       rmSync(home, { recursive: true, force: true });
@@ -222,7 +290,10 @@ describe("authCli", () => {
       expect(JSON.parse(sameLines.join("\n"))).toMatchObject({
         url: OFFICIAL_AUTH_URL,
         saved: null,
-        authenticated: false,
+        targetSaved: false,
+        browserOpened: false,
+        tokenConfigured: false,
+        verified: false,
         preservedCredentials: true,
         activeUrl: OFFICIAL_AUTH_URL,
       });
@@ -236,6 +307,7 @@ describe("authCli", () => {
           home,
           open: (u) => {
             openedUrls.push(u);
+            return true;
           },
           stdout: (l) => diffLines.push(l),
         }),
@@ -243,9 +315,12 @@ describe("authCli", () => {
       expect(openedUrls).toEqual(["http://localhost:7432/auth/"]);
       expect(JSON.parse(diffLines.join("\n"))).toMatchObject({
         url: "http://localhost:7432",
-        loginUrl: "http://localhost:7432/auth/",
+        signInUrl: "http://localhost:7432/auth/",
         saved: null,
-        authenticated: false,
+        targetSaved: false,
+        browserOpened: true,
+        tokenConfigured: false,
+        verified: false,
         preservedCredentials: true,
         activeUrl: OFFICIAL_AUTH_URL,
       });
@@ -384,8 +459,11 @@ describe("authCli", () => {
       expect(probeSpy).not.toHaveBeenCalled();
       expect(JSON.parse(outLines.join("\n"))).toMatchObject({
         url: "https://fleet.example.com",
-        loginUrl: "https://fleet.example.com/auth/",
-        authenticated: true,
+        signInUrl: "https://fleet.example.com/auth/",
+        targetSaved: true,
+        browserOpened: false,
+        tokenConfigured: true,
+        verified: false,
       });
       expect(readAuthState(home)?.url).toBe("https://fleet.example.com");
       expect(readAuthState(home)?.token).toBe("tok-custom-1");

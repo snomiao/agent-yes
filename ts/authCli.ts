@@ -17,7 +17,7 @@ export const DEFAULT_LOCAL_CANDIDATES = [
 export interface AuthState {
   url: string;
   token?: string;
-  loggedInAt?: string;
+  tokenSavedAt?: string;
   updatedAt?: string;
 }
 
@@ -73,7 +73,7 @@ export function normalizeBaseUrl(raw: string): string {
   return normalized;
 }
 
-export function isAuthenticated(state: AuthState | null | undefined): boolean {
+export function hasStoredToken(state: AuthState | null | undefined): boolean {
   return Boolean(state?.token);
 }
 
@@ -81,17 +81,24 @@ export function readAuthState(home = agentYesHome()): AuthState | null {
   const file = authFilePath(home);
   if (!existsSync(file)) return null;
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<AuthState>;
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<AuthState> & {
+      loggedInAt?: string;
+    };
     if (typeof parsed.url !== "string" || !parsed.url) return null;
     const token =
       typeof parsed.token === "string" && parsed.token.trim() ? parsed.token : undefined;
-    const rawLoggedInAt = typeof parsed.loggedInAt === "string" ? parsed.loggedInAt : undefined;
+    const rawSavedAt =
+      typeof parsed.tokenSavedAt === "string"
+        ? parsed.tokenSavedAt
+        : typeof parsed.loggedInAt === "string"
+          ? parsed.loggedInAt
+          : undefined;
     const rawUpdatedAt = typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined;
     return {
       url: parsed.url,
       token,
-      loggedInAt: token ? (rawLoggedInAt ?? rawUpdatedAt ?? new Date().toISOString()) : undefined,
-      updatedAt: rawUpdatedAt ?? rawLoggedInAt,
+      tokenSavedAt: token ? (rawSavedAt ?? rawUpdatedAt ?? new Date().toISOString()) : undefined,
+      updatedAt: rawUpdatedAt ?? rawSavedAt,
     };
   } catch {
     return null;
@@ -153,22 +160,62 @@ function isAgentYesAuthResponse(res: Response, body: string): boolean {
   return AGENT_YES_AUTH_HTML_RE.test(body);
 }
 
+function hasExpectedOrigin(candidateUrl: string, expectedOrigin: string): boolean {
+  try {
+    return new URL(candidateUrl).origin === expectedOrigin;
+  } catch {
+    return false;
+  }
+}
+
 export async function defaultProbe(
   url: string,
   timeoutMs = 400,
   fetchFn: typeof fetch = fetch,
 ): Promise<boolean> {
   const base = url.replace(/\/+$/, "");
+  let expectedOrigin: string;
+  try {
+    expectedOrigin = new URL(`${base}/auth/`).origin;
+  } catch {
+    return false;
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const authRes = await fetchFn(`${base}/auth/`, {
-      method: "GET",
-      headers: { accept: "text/html,application/xhtml+xml" },
-      signal: controller.signal,
-    });
-    if (!authRes.ok) {
-      await authRes.body?.cancel().catch(() => {});
+    let currentUrl = `${base}/auth/`;
+    let authRes: Response | null = null;
+    // Allow at most one same-origin redirect; reject all cross-origin redirects.
+    for (let hop = 0; hop < 2; hop++) {
+      const res = await fetchFn(currentUrl, {
+        method: "GET",
+        headers: { accept: "text/html,application/xhtml+xml" },
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      if (res.url && !hasExpectedOrigin(res.url, expectedOrigin)) {
+        await res.body?.cancel().catch(() => {});
+        return false;
+      }
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        await res.body?.cancel().catch(() => {});
+        if (!location || hop === 1) return false;
+        let resolved: URL;
+        try {
+          resolved = new URL(location, currentUrl);
+        } catch {
+          return false;
+        }
+        if (resolved.origin !== expectedOrigin) return false;
+        currentUrl = resolved.toString();
+        continue;
+      }
+      authRes = res;
+      break;
+    }
+    if (!authRes || !authRes.ok) {
+      await authRes?.body?.cancel().catch(() => {});
       return false;
     }
     const body = await readResponsePrefix(authRes);
@@ -207,7 +254,7 @@ export interface LoginDeps {
   home?: string;
   probe?: ProbeFn;
   prompt?: (question: string) => Promise<string>;
-  open?: (url: string) => Promise<void> | void;
+  open?: (url: string) => Promise<boolean | void> | boolean | void;
   stdout?: (line: string) => void;
   stderr?: (line: string) => void;
   isTTY?: boolean;
@@ -361,20 +408,25 @@ function authHelp(): string {
     "Usage: ay auth <login|status|logout> [options]",
     "",
     "Commands:",
-    "  ay auth login   Log in to official agent-yes.com, a local localhost deployment, or a custom URL",
-    "  ay auth status  Show the active deployment URL and login status",
-    "  ay auth logout  Clear saved auth credentials",
+    "  ay auth login   Select a deployment target and open its web /auth/ sign-in page, or store a CLI token with --token",
+    "  ay auth status  Show the configured deployment target and whether a local CLI token is stored",
+    "  ay auth logout  Clear saved local auth state",
+    "",
+    "Note:",
+    "  Browser sign-in opens the web console /auth/ page for a browser session only;",
+    "  it does not return a token to the CLI. Pass --token <TOKEN> to store a CLI token",
+    "  locally, or use `ay share mcp login` for device-code CLI authentication.",
     "",
     "Options (login):",
     "  --official       Use https://agent-yes.com without prompting",
     "  --local          Use the first detected localhost deployment",
     "  --url <URL>      Use a specific self-hosted deployment URL",
-    "  --token <TOKEN>  Save an auth token directly (non-interactive)",
-    "  --no-open        Print the login URL without opening a browser",
+    "  --token <TOKEN>  Store a CLI token locally (not verified remotely)",
+    "  --no-open        Print the web sign-in URL without opening a browser",
     "  --json           Output JSON (requires --official, --local, or --url)",
     "",
     "Options (status):",
-    "  --show           Show the full saved token instead of masking it",
+    "  --show           Show the full stored token instead of masking it",
     "  --json           Output JSON",
   ].join("\n");
 }
@@ -417,14 +469,14 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
               stdout: opts.json ? () => {} : out,
               isTTY: deps.isTTY,
             });
-      const loginUrl = `${baseUrl}/auth/`;
+      const signInUrl = `${baseUrl}/auth/`;
       const now = new Date().toISOString();
 
       if (opts.token) {
         const state: AuthState = {
           url: baseUrl,
           token: opts.token,
-          loggedInAt: now,
+          tokenSavedAt: now,
           updatedAt: now,
         };
         const file = writeAuthState(state, home);
@@ -432,27 +484,32 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
           out(
             JSON.stringify({
               url: baseUrl,
-              loginUrl,
+              signInUrl,
               saved: file,
-              authenticated: true,
+              targetSaved: true,
+              browserOpened: false,
+              tokenConfigured: true,
+              verified: false,
             }),
           );
         } else {
           out(`Deployment: ${baseUrl}`);
-          out(`Saved credentials to ${file}`);
+          out(`Stored CLI token in ${file} (not verified against deployment).`);
         }
         return 0;
       }
 
+      let browserOpened = false;
       if (!opts.noOpen) {
         try {
           if (deps.open) {
-            await deps.open(loginUrl);
+            const opened = await deps.open(signInUrl);
+            browserOpened = opened !== false;
           } else {
-            openInBrowser(loginUrl);
+            browserOpened = openInBrowser(signInUrl);
           }
         } catch {
-          // Best-effort browser open
+          browserOpened = false;
         }
       }
 
@@ -461,18 +518,21 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
           out(
             JSON.stringify({
               url: baseUrl,
-              loginUrl,
+              signInUrl,
               saved: null,
-              authenticated: false,
+              targetSaved: false,
+              browserOpened,
+              tokenConfigured: false,
+              verified: false,
               preservedCredentials: true,
               activeUrl: existing.url,
             }),
           );
         } else {
           out(`Deployment: ${baseUrl}`);
-          out(`Open in browser to finish login: ${loginUrl}`);
+          out(`Web sign-in URL (browser session only; does not return a CLI token): ${signInUrl}`);
           out(
-            `Existing credentials for ${existing.url} were preserved. Finish by running: ay auth login --url ${baseUrl} --token <TOKEN>`,
+            `Existing stored token for ${existing.url} was preserved. To store a CLI token for ${baseUrl}, run: ay auth login --url ${baseUrl} --token <TOKEN> (or use \`ay share mcp login\` for device-code CLI auth).`,
           );
         }
         return 0;
@@ -483,16 +543,19 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
         out(
           JSON.stringify({
             url: baseUrl,
-            loginUrl,
+            signInUrl,
             saved: file,
-            authenticated: false,
+            targetSaved: true,
+            browserOpened,
+            tokenConfigured: false,
+            verified: false,
           }),
         );
       } else {
         out(`Deployment: ${baseUrl}`);
-        out(`Open in browser to finish login: ${loginUrl}`);
+        out(`Web sign-in URL (browser session only; does not return a CLI token): ${signInUrl}`);
         out(
-          `Saved deployment target to ${file} (not logged in until credentials are saved with --token)`,
+          `Saved deployment target to ${file} (no CLI token stored; pass --token <TOKEN> to store one, or use \`ay share mcp login\` for device-code CLI auth).`,
         );
       }
       return 0;
@@ -504,49 +567,49 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
 
   if (sub === "status") {
     const state = readAuthState(home);
-    const loggedIn = isAuthenticated(state);
+    const tokenConfigured = hasStoredToken(state);
     if (opts.json) {
       out(
         JSON.stringify(
           state
             ? {
-                loggedIn,
+                configured: true,
                 url: state.url,
-                mode: loggedIn ? "token" : "unauthenticated",
-                token: loggedIn ? (show ? state.token : "***") : undefined,
-                loggedInAt: loggedIn ? state.loggedInAt : undefined,
-                updatedAt: state.updatedAt ?? state.loggedInAt,
+                mode: tokenConfigured ? "token" : "target-only",
+                tokenConfigured,
+                verified: false,
+                token: tokenConfigured ? (show ? state.token : "***") : undefined,
+                tokenSavedAt: tokenConfigured ? state.tokenSavedAt : undefined,
+                updatedAt: state.updatedAt ?? state.tokenSavedAt,
               }
-            : { loggedIn: false },
+            : { configured: false, tokenConfigured: false, verified: false },
         ),
       );
       return 0;
     }
     if (!state) {
-      out("Not logged in. Run `ay auth login` to choose a deployment.");
+      out("No deployment configured. Run `ay auth login` to select a deployment target.");
       return 0;
     }
-    if (!loggedIn) {
-      out(
-        "status:     not logged in (browser login not confirmed; pass --token <TOKEN> to save credentials)",
-      );
+    if (!tokenConfigured) {
+      out("status:     target configured only (no CLI token stored)");
       out(`deployment: ${state.url}`);
       if (state.updatedAt) out(`updated:    ${state.updatedAt}`);
       return 0;
     }
-    out("status:     logged in");
+    out("status:     configured (token stored locally; not verified against deployment)");
     out(`deployment: ${state.url}`);
     out(`token:      ${show ? state.token : "***"}`);
-    out(`updated:    ${state.loggedInAt ?? state.updatedAt ?? ""}`);
+    out(`updated:    ${state.tokenSavedAt ?? state.updatedAt ?? ""}`);
     return 0;
   }
 
   if (sub === "logout") {
     const removed = clearAuthState(home);
     if (opts.json) {
-      out(JSON.stringify({ loggedOut: removed }));
+      out(JSON.stringify({ cleared: removed }));
     } else {
-      out(removed ? "Logged out (cleared saved auth state)." : "Not logged in.");
+      out(removed ? "Cleared saved auth state." : "No saved auth state.");
     }
     return 0;
   }
