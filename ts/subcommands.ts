@@ -1772,19 +1772,19 @@ async function pickInteractive(matches: GlobalPidRecord[]): Promise<GlobalPidRec
   process.stderr.write(`Multiple matches — select with ↑↓ Enter (or type 1-${list.length}):\n`);
   render();
 
-  // Open /dev/tty directly so the picker works even when stdin is piped
-  // (e.g. `! ay tail foo` in Claude Code, or `ay tail foo | head`).
-  const { openSync } = await import("fs");
-  const { ReadStream } = await import("tty");
-  const fd = openSync("/dev/tty", "r+");
-  const tty = new ReadStream(fd);
-
+  // Unix can read the controlling terminal even with piped stdin. Windows
+  // borrows console stdin, which attach needs again after selection.
+  const borrowed = process.platform === "win32";
+  const tty = borrowed
+    ? process.stdin
+    : new (await import("tty")).ReadStream((await import("fs")).openSync("/dev/tty", "r+"));
+  const wasRaw = !!tty.isRaw;
+  const wasFlowing = tty.readableFlowing === true;
   const write = (s: string) => process.stderr.write(s);
 
   return new Promise((resolve) => {
     tty.setRawMode(true);
     tty.resume();
-    tty.setEncoding("utf8");
 
     const redraw = () => {
       write(`\x1b[${list.length}A\x1b[0J`);
@@ -1794,11 +1794,12 @@ async function pickInteractive(matches: GlobalPidRecord[]): Promise<GlobalPidRec
     const cleanup = () => {
       tty.off("data", onData);
       try {
-        tty.setRawMode(false);
+        tty.setRawMode(wasRaw);
       } catch {
         /* ignore */
       }
-      tty.destroy();
+      if (!borrowed) tty.destroy();
+      else if (!wasFlowing) tty.pause();
     };
 
     // Buffer partial escape sequences — arrow keys (\x1b[A/B) can arrive split
@@ -1938,7 +1939,7 @@ export async function resolveOne(
   if (byAgentId.length === 1) return byAgentId[0]!;
   if (matches.length === 1) return matches[0]!;
   if (opts.latest) return matches[0]!; // already sorted newest-first
-  if (process.stderr.isTTY && process.platform !== "win32") {
+  if (process.stderr.isTTY && (process.platform !== "win32" || process.stdin.isTTY)) {
     try {
       const chosen = await pickInteractive(matches);
       if (chosen) return chosen;

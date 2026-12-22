@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PASTE_END, PASTE_START } from "./bracketedPaste.ts";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "fs/promises";
 import { appendFileSync } from "fs";
+import { PassThrough } from "node:stream";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -707,6 +708,50 @@ describe("subcommands.matchKeyword", () => {
 
 describe("subcommands.resolveOne exact-identity precedence", () => {
   const opts = { all: false, active: false, json: true, latest: true, cwdScope: null };
+
+  it.runIf(process.platform === "win32")(
+    "picks on Windows and leaves stdin usable for attach",
+    async () => {
+      const { resolveOne } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      for (const pid of [1111, 2222]) {
+        await appendGlobalPid({
+          pid,
+          cli: "codex",
+          cwd: "/repo/alpha",
+          prompt: "pick-demo",
+          started_at: Date.now() - pid,
+          status: "active",
+          log_file: null,
+          exit_code: null,
+          exit_reason: null,
+        });
+      }
+      const input = Object.assign(new PassThrough(), {
+        isTTY: false,
+        isRaw: false,
+        setRawMode: vi.fn(),
+      });
+      const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+      const tty = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+      Object.defineProperty(process, "stdin", { configurable: true, value: input });
+      Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: true });
+      try {
+        const pick = () => resolveOne("pick-demo", { ...opts, latest: false });
+        await expect(pick()).rejects.toThrow(/disambiguate/);
+        input.isTTY = true;
+        input.write("\x1b[B\r");
+        expect((await pick()).pid).toBe(2222);
+        expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
+        expect(input.destroyed).toBe(false);
+        expect(input.listenerCount("data")).toBe(0);
+      } finally {
+        Object.defineProperty(process, "stdin", stdin);
+        if (tty) Object.defineProperty(process.stderr, "isTTY", tty);
+        else Reflect.deleteProperty(process.stderr, "isTTY");
+      }
+    },
+  );
 
   // Regression for the `/w/#room:206812` deep link rendering a sibling's terminal:
   // sharing the URL pastes the pid into other agents' prompts, so a bare pid

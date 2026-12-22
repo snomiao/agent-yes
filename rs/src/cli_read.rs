@@ -688,8 +688,8 @@ pub(crate) fn resolve_one(
         return Ok(matches[0].clone());
     }
 
-    // On interactive Unix TTY, hand back to JS for the arrow-key picker.
-    if std::io::stderr().is_terminal() && !cfg!(windows) {
+    // On an interactive terminal, hand back to JS for the arrow-key picker.
+    if std::io::stderr().is_terminal() && (!cfg!(windows) || std::io::stdin().is_terminal()) {
         return Err(ResolveError::HandBack);
     }
 
