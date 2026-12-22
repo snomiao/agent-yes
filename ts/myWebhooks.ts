@@ -83,6 +83,21 @@ export async function settleSend(
   }
 }
 
+/** Run one delivery pass, tracked for shutdown; a failure is logged, never an unhandled rejection. */
+export function trackDelivery(
+  active: Set<Promise<void>>,
+  deliver: () => Promise<void>,
+  log: (message: string) => void,
+): Promise<void> {
+  const run: Promise<void> = deliver()
+    .catch((error) => {
+      log(error instanceof Error ? error.message : String(error));
+    })
+    .finally(() => active.delete(run));
+  active.add(run);
+  return run;
+}
+
 class WebhookApiError extends Error {
   constructor(
     message: string,
@@ -634,8 +649,9 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
   // Track in-flight deliveries so shutdown can drain them before the lock is released.
   const active = new Set<Promise<void>>();
   const kick = () => {
-    const run: Promise<void> = deliver().finally(() => active.delete(run));
-    active.add(run);
+    trackDelivery(active, deliver, (message) =>
+      process.stderr.write(`route ${routeId}: delivery failed, will retry (${message})\n`),
+    );
   };
   const timer = setInterval(kick, 1_000);
   const tasks = endpoints.map((endpoint) =>

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cmdMy,
   settleSend,
+  trackDelivery,
   streamOnce,
   type Endpoint,
   type MyWebhooksDeps,
@@ -500,5 +501,46 @@ describe("settleSend", () => {
     const retry = await store.prepareDelivery("lane");
     expect(retry.send).toBe(false);
     expect(retry.batch?.batchId).toBe(batch.batchId);
+  });
+});
+
+describe("trackDelivery", () => {
+  it("logs a failing delivery instead of rejecting, and untracks it", async () => {
+    const active = new Set<Promise<void>>();
+    const logs: string[] = [];
+    const run = trackDelivery(
+      active,
+      async () => {
+        throw new Error("disk full");
+      },
+      (message) => logs.push(message),
+    );
+    expect(active.size).toBe(1);
+    await expect(run).resolves.toBeUndefined();
+    expect(logs).toEqual(["disk full"]);
+    expect(active.size).toBe(0);
+  });
+});
+
+describe("edit filters", () => {
+  it("sends only the filter keys the user gave", async () => {
+    const bodies: string[] = [];
+    const fetchMock = (async (_url: unknown, init?: RequestInit) => {
+      bodies.push(String(init?.body));
+      return new Response(JSON.stringify({ updated: true }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    captureStdout();
+    await cmdMy(["webhooks", "edit", "wh_synthetic1234567890", "--action", "opened"], {
+      ...deps(),
+      fetch: fetchMock,
+    });
+    await cmdMy(["webhooks", "edit", "wh_synthetic1234567890", "--kind", "pr"], {
+      ...deps(),
+      fetch: fetchMock,
+    });
+    expect(JSON.parse(bodies[0]!).filters).toEqual({ actions: ["opened"] });
+    expect(JSON.parse(bodies[1]!).filters).toEqual({ kinds: ["pr"] });
   });
 });

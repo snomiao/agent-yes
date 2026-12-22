@@ -172,7 +172,13 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
       try {
         for (const doc of this.docs.values()) {
           const { _id, $$deleted: _$$deleted, ...rest } = doc;
-          await handle.write(JSON.stringify({ _id, ...rest }) + "\n");
+          const buf = Buffer.from(JSON.stringify({ _id, ...rest }) + "\n", "utf8");
+          let offset = 0;
+          while (offset < buf.length) {
+            const { bytesWritten } = await handle.write(buf, offset, buf.length - offset);
+            if (bytesWritten === 0) throw new Error(`short write compacting ${target}`);
+            offset += bytesWritten;
+          }
         }
         if (sync) await handle.sync();
       } finally {

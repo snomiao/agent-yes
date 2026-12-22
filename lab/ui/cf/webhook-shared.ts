@@ -119,6 +119,25 @@ export function cleanStringList(value: unknown, limit = 50): string[] | undefine
   return result.length ? result : undefined;
 }
 
+/** Explicit validation for stored endpoint filters: reject instead of silently truncating. */
+export function filterListError(value: unknown, limit = 50): string | undefined {
+  if (value === undefined || value === null || typeof value !== "object") return undefined;
+  for (const key of ["repos", "kinds", "actions"] as const) {
+    const list = (value as Record<string, unknown>)[key];
+    if (!Array.isArray(list)) continue;
+    const items = new Set(
+      list
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    );
+    if (items.size > limit) return `filters.${key} accepts at most ${limit} entries`;
+    for (const item of items)
+      if (item.length > 200) return `filters.${key} entries must be at most 200 characters`;
+  }
+  return undefined;
+}
+
 export function cleanFilter(value: unknown): StreamFilter {
   const input = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
   return {

@@ -5,6 +5,7 @@ import { activeEndpoint, dbFirst, dbRows, type WebhookEndpointRow } from "./webh
 import type { WebhookHubEnv } from "./webhook-hub";
 import {
   cleanFilter,
+  filterListError,
   customEvent,
   deriveEndpointSecret,
   isDuplicateActionsCheck,
@@ -205,6 +206,8 @@ async function createEndpoint(
   const repo = cleanRepo(input.repo);
   if (input.repo != null && !repo) return jsonResponse({ error: "invalid repository" }, 400);
   const name = cleanName(input.name, `${kind} webhook`);
+  const filterError = filterListError(input.filters);
+  if (filterError) return jsonResponse({ error: filterError }, 400);
   const filters = endpointFilter(input.filters);
   const id = `wh_${randomToken(18)}`;
   const salt = randomToken(18);
@@ -263,10 +266,21 @@ async function editEndpoint(
   if (!name) return jsonResponse({ error: "name is required" }, 400);
   const repo = input.repo === undefined ? endpoint.repo : cleanRepo(input.repo);
   if (input.repo != null && !repo) return jsonResponse({ error: "invalid repository" }, 400);
-  const filters =
-    input.filters === undefined
-      ? endpointFilter(JSON.parse(endpoint.filters))
-      : endpointFilter(input.filters);
+  const filterError = filterListError(input.filters);
+  if (filterError) return jsonResponse({ error: filterError }, 400);
+  // Partial edit: only the filter keys present in the request change; an explicit
+  // empty list or null clears that key, omitted keys keep their stored value.
+  const stored = endpointFilter(JSON.parse(endpoint.filters));
+  const patch =
+    input.filters && typeof input.filters === "object"
+      ? (input.filters as Record<string, unknown>)
+      : {};
+  const requested = endpointFilter(patch);
+  const filters: Filter = {
+    repos: "repos" in patch ? requested.repos : stored.repos,
+    kinds: "kinds" in patch ? requested.kinds : stored.kinds,
+    actions: "actions" in patch ? requested.actions : stored.actions,
+  };
   const now = Date.now();
   await db
     .prepare(

@@ -190,10 +190,12 @@ export class WebhookRouteStore {
                 ([, value]) => Number.isSafeInteger(value) && value >= 0,
               ),
             ),
-            lastSeq: Math.max(
-              Number.isSafeInteger(state.lastSeq) && state.lastSeq! >= 0 ? state.lastSeq! : 0,
-              state.delivered!,
-              ...this.events().map((row) => row.seq),
+            lastSeq: this.events().reduce(
+              (max, row) => (row.seq > max ? row.seq : max),
+              Math.max(
+                Number.isSafeInteger(state.lastSeq) && state.lastSeq! >= 0 ? state.lastSeq! : 0,
+                state.delivered!,
+              ),
             ),
             delivered: state.delivered!,
             deliveries: Array.isArray(state.deliveries)
@@ -392,7 +394,8 @@ export class WebhookRouteStore {
     if (removable.length) await this.jsonl.compact();
     // Delivery boundaries live until their rows are pruned; drop those entirely
     // below the oldest remaining row, then sweep receipts of finished batches.
-    const oldest = Math.min(...this.events().map((row) => row.seq));
+    let oldest = Infinity;
+    for (const row of this.events()) if (row.seq < oldest) oldest = row.seq;
     const kept = (this.state.deliveries ?? []).filter((entry) => entry.toSeq >= oldest);
     if (kept.length !== (this.state.deliveries ?? []).length) {
       this.state.deliveries = kept;

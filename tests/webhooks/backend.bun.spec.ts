@@ -609,6 +609,41 @@ describe("account webhook backend", () => {
     expect(state.alarms[0]!).toBeLessThanOrEqual(Date.now() + 5);
   });
 
+  it("merges partial filter edits and rejects oversized filter lists", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "filters");
+    const endpoint = await createEndpoint(f, token, "github", {
+      filters: { kinds: ["pr"], actions: ["opened"] },
+    });
+    const edit = async (filters: unknown) =>
+      apiRequest(f, token, `/${endpoint.id}`, "PATCH", { filters });
+
+    let res = await edit({ actions: ["closed"] });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as any).filters).toMatchObject({
+      kinds: ["pr"],
+      actions: ["closed"],
+    });
+    res = await edit({ kinds: ["review"] });
+    expect(((await res.json()) as any).filters).toMatchObject({
+      kinds: ["review"],
+      actions: ["closed"],
+    });
+    res = await edit({ actions: [] });
+    const cleared = ((await res.json()) as any).filters;
+    expect(cleared.kinds).toEqual(["review"]);
+    expect(cleared.actions).toBeUndefined();
+
+    const tooMany = Array.from({ length: 51 }, (_, i) => `k${i}`);
+    expect((await edit({ kinds: tooMany })).status).toBe(400);
+    expect((await edit({ kinds: ["x".repeat(201)] })).status).toBe(400);
+    const create = await apiRequest(f, token, "", "POST", {
+      kind: "custom",
+      filters: { kinds: tooMany },
+    });
+    expect(create.status).toBe(400);
+  });
+
   it("never restarts a hub sequence and never reuses a deleted endpoint id", async () => {
     const f = await fixture();
     const token = await addAccount(f, "sequence");
