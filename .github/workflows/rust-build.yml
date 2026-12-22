@@ -540,8 +540,10 @@ jobs:
   # has no GitHub release, it can only pass with the binary from the platform
   # package. The room in the link is synthetic, so the runner's own room is
   # left alone. qwen is not installed on the runners, so a start of it stops
-  # at the runner's pre-flight with 127; `bash -- exit` is a real start that
-  # ends by itself.
+  # at the runner's pre-flight with 127, in the foreground (rule S6 never
+  # detaches a CLI that is not installed, nor a help or version request);
+  # `bash -- exit` is a real start that ends by itself, and with the smoke's
+  # piped stdout it is detached (S6), so the JavaScript prints the spawn line.
   npm:
     name: npm platform packages
     needs: [changes, build]
@@ -561,12 +563,9 @@ jobs:
       # and no agent start would be native (rule S8).
       # TERM: the runners have none, and rule SB2 hands an agent start back
       # where the colour of the banner line was not measured.
-      # ATTACH: the smoke test captures stdout, and a start without a TTY
-      # there detaches; the lines below read the agent's own output.
       smoke-env: |
         AGENT_YES_NO_UPDATE=1
         TERM=xterm-256color
-        AGENT_YES_ATTACH=1
       smoke-extra: |
         [native] ay --version => rust (release) !> ts; agents run in
         [native] ay -v => agent-yes v
@@ -579,7 +578,7 @@ jobs:
         [handback] ay claude -h => Usage:
         [native] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
         [native:linux,darwin] [handback:win32] [127] ay qwen => rust (release)
-        [native:linux,darwin] [handback:win32] ay --timeout 20s bash -- exit => rust (release)
+        [handback] ay --timeout 20s bash -- exit => Spawned bash agent as pid
       # On a machine with node and no bun (the launcher starts with
       # `#!/usr/bin/env node`): the binary answers --version itself; what it
       # hands back to dist/agent-yes.js runs on node there, as package.json's

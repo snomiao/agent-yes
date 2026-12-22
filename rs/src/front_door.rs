@@ -127,6 +127,10 @@ pub const ANYWHERE_TOKENS: &[&str] = &[
     "--cli=",
 ];
 
+/// Arguments to a CLI that ask for its help or version and exit (S6): such a
+/// start always runs in the foreground. CLI_INFO_FLAGS of ts/forkNested.ts.
+pub const CLI_INFO_FLAGS: &[&str] = &["-h", "--help", "-v", "-V", "--version"];
+
 /// T7: the modes whose `.env.M` and `.env.M.local` bun loads from the working
 /// directory, beside `.env`, `.env.local` and the mode NODE_ENV names.
 pub const ENV_FILE_MODES: &[&str] = &["development", "production", "test"];
@@ -317,6 +321,8 @@ pub trait Probes {
     fn cwd_occupied(&self) -> bool;
     /// AGENT_YES_PID unset and a live registered agent is an ancestor of this process.
     fn parent_inferable(&self) -> bool;
+    /// S6: the CLI's binary (its config's `binary`, else its name) is on PATH.
+    fn cli_found(&self, cli: &str) -> bool;
     fn stdout_kind(&self) -> StdoutKind;
     /// FORCE_COLOR or NO_COLOR set, or TERM unset or `dumb`.
     fn colour_env(&self) -> bool;
@@ -970,8 +976,8 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     }
 
     // The grammar.
-    let _cli = match grammar(&args, SUPPORTED_CLIS) {
-        Ok(i) => args[i].clone(),
+    let cli_at = match grammar(&args, SUPPORTED_CLIS) {
+        Ok(i) => i,
         Err(reason) => return Back(reason),
     };
 
@@ -1004,8 +1010,16 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
         return Back(Reason::EnvFiles);
     }
     // shouldForkNested (ts/forkNested.ts) with detach false: any start whose
-    // stdout is not a terminal is detached by the JavaScript, nested or not.
-    if !probes.attach_env() && !probes.stdout_tty() {
+    // stdout is not a terminal is detached by the JavaScript, nested or not,
+    // unless it asks the CLI for its help or version, or the CLI is not
+    // installed (the runner's pre-flight answers that, with 127).
+    if !probes.attach_env()
+        && !probes.stdout_tty()
+        && !args[cli_at + 1..dash]
+            .iter()
+            .any(|a| CLI_INFO_FLAGS.contains(&a.as_str()))
+        && probes.cli_found(&args[cli_at])
+    {
         return Back(Reason::NestedBackground);
     }
     match probes.spawn_gate() {
@@ -1899,6 +1913,9 @@ mod tests {
         }
         fn parent_inferable(&self) -> bool {
             self.b("parentInferable")
+        }
+        fn cli_found(&self, _cli: &str) -> bool {
+            self.b("cliFound")
         }
         fn stdout_kind(&self) -> StdoutKind {
             match self.s("stdoutKind").as_str() {
