@@ -806,17 +806,36 @@ describe("daemonRegistration", () => {
 });
 
 describe("sendTargetMismatch", () => {
-  const rec = { pid: 2222, cli: "bash" };
+  const rec = { pid: 2222, cli: "bash", agent_id: "a1b2c3d4e5f6", started_at: 1_700_000_000_000 };
 
-  it("allows sends with no expectations or matching pid and cli", () => {
+  it("allows sends with no expectations or matching pid, cli, agent_id and started_at", () => {
     expect(sendTargetMismatch(rec, {})).toBeNull();
-    expect(sendTargetMismatch(rec, { expectedPid: 2222, expectedCli: "BASH" })).toBeNull();
+    expect(
+      sendTargetMismatch(rec, {
+        expectedPid: 2222,
+        expectedCli: "BASH",
+        expectedAgentId: "A1B2C3D4E5F6",
+        expectedStartedAt: 1_700_000_000_000,
+      }),
+    ).toBeNull();
   });
 
-  it("rejects pid or cli drift between inspection and delivery", () => {
+  it("rejects pid, cli, agent_id, or started_at drift between inspection and delivery", () => {
     expect(sendTargetMismatch(rec, { expectedPid: 1111 })).toContain("expected pid 1111");
     expect(sendTargetMismatch(rec, { expectedPid: 2222, expectedCli: "codex" })).toContain(
       "expected cli codex",
     );
+    expect(
+      sendTargetMismatch(rec, { expectedPid: 2222, expectedAgentId: "deadbeef1234" }),
+    ).toContain("expected agent_id deadbeef1234");
+    expect(
+      sendTargetMismatch(rec, { expectedPid: 2222, expectedStartedAt: 1_700_000_000_999 }),
+    ).toContain("expected started_at 1700000000999");
+    expect(
+      sendTargetMismatch({ pid: 2222, cli: "bash" }, { expectedAgentId: "a1b2c3d4e5f6" }),
+    ).toContain("resolved agent_id none");
+    expect(
+      sendTargetMismatch({ pid: 2222, cli: "bash" }, { expectedStartedAt: 1_700_000_000_000 }),
+    ).toContain("resolved started_at none");
   });
 });

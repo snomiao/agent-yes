@@ -121,12 +121,22 @@ const PORTLESS_CHILD_ENV = "AGENT_YES_PORTLESS_CHILD";
 /**
  * Guard a `POST /api/send` write against TOCTOU target drift between remote
  * pre-send inspection and delivery. Returns a conflict message when the
- * resolved record disagrees with the caller's `expectedPid` or `expectedCli`,
- * or null when delivery may proceed.
+ * resolved record disagrees with the caller's `expectedPid`, `expectedCli`,
+ * `expectedAgentId`, or `expectedStartedAt`, or null when delivery may proceed.
  */
 export function sendTargetMismatch(
-  record: { pid: number; cli?: string | null },
-  expected: { expectedPid?: unknown; expectedCli?: unknown },
+  record: {
+    pid: number;
+    cli?: string | null;
+    agent_id?: string | null;
+    started_at?: number | null;
+  },
+  expected: {
+    expectedPid?: unknown;
+    expectedCli?: unknown;
+    expectedAgentId?: unknown;
+    expectedStartedAt?: unknown;
+  },
 ): string | null {
   if (expected.expectedPid !== undefined && expected.expectedPid !== null) {
     if (
@@ -143,6 +153,30 @@ export function sendTargetMismatch(
     const actualCli = typeof record.cli === "string" ? record.cli.trim() : "";
     if (!wantCli || actualCli.toLowerCase() !== wantCli.toLowerCase()) {
       return `target changed: expected cli ${wantCli || String(expected.expectedCli)}, resolved cli ${actualCli || "unknown"}`;
+    }
+  }
+  if (expected.expectedAgentId !== undefined && expected.expectedAgentId !== null) {
+    const wantId =
+      typeof expected.expectedAgentId === "string" ? expected.expectedAgentId.trim() : "";
+    const actualId = typeof record.agent_id === "string" ? record.agent_id.trim() : "";
+    if (!wantId || !actualId || actualId.toLowerCase() !== wantId.toLowerCase()) {
+      return `target changed: expected agent_id ${wantId || String(expected.expectedAgentId)}, resolved agent_id ${actualId || "none"}`;
+    }
+  }
+  if (expected.expectedStartedAt !== undefined && expected.expectedStartedAt !== null) {
+    const actualStartedAt =
+      typeof record.started_at === "number" &&
+      Number.isSafeInteger(record.started_at) &&
+      record.started_at > 0
+        ? record.started_at
+        : null;
+    if (
+      typeof expected.expectedStartedAt !== "number" ||
+      !Number.isSafeInteger(expected.expectedStartedAt) ||
+      expected.expectedStartedAt <= 0 ||
+      actualStartedAt !== expected.expectedStartedAt
+    ) {
+      return `target changed: expected started_at ${String(expected.expectedStartedAt)}, resolved started_at ${actualStartedAt ?? "none"}`;
     }
   }
   return null;
@@ -5083,6 +5117,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         keyword: string;
         expectedPid?: number;
         expectedCli?: string;
+        expectedAgentId?: string;
+        expectedStartedAt?: number;
         msg?: string;
         code?: string;
         from?: MailParty | null;

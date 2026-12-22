@@ -1381,6 +1381,46 @@ fn send_target_mismatch(rec: &PidRecord, req: &Value) -> Option<String> {
             ));
         }
     }
+    if let Some(v) = req.get("expectedAgentId").filter(|v| !v.is_null()) {
+        let expected_id = v.as_str().map(str::trim).unwrap_or("");
+        let actual_id = rec.agent_id.as_deref().map(str::trim).unwrap_or("");
+        if expected_id.is_empty()
+            || actual_id.is_empty()
+            || !actual_id.eq_ignore_ascii_case(expected_id)
+        {
+            return Some(format!(
+                "target changed: expected agent_id {}, resolved agent_id {}",
+                if expected_id.is_empty() {
+                    v.to_string()
+                } else {
+                    expected_id.to_string()
+                },
+                if actual_id.is_empty() {
+                    "none"
+                } else {
+                    actual_id
+                }
+            ));
+        }
+    }
+    if let Some(v) = req.get("expectedStartedAt").filter(|v| !v.is_null()) {
+        let Some(expected_started_at) = v.as_i64().filter(|ts| *ts > 0) else {
+            return Some(format!(
+                "target changed: expected started_at {v}, resolved started_at {}",
+                rec.started_at
+            ));
+        };
+        if rec.started_at <= 0 || rec.started_at != expected_started_at {
+            return Some(format!(
+                "target changed: expected started_at {expected_started_at}, resolved started_at {}",
+                if rec.started_at > 0 {
+                    rec.started_at.to_string()
+                } else {
+                    "none".to_string()
+                }
+            ));
+        }
+    }
     None
 }
 
@@ -2393,13 +2433,22 @@ mod tests {
             "pid": 2222,
             "cli": "bash",
             "cwd": "/repo/alpha",
+            "agent_id": "a1b2c3d4e5f6",
             "started_at": 1_700_000_000_000u64,
             "status": "active",
         }))
         .unwrap();
         assert_eq!(send_target_mismatch(&rec, &json!({})), None);
         assert_eq!(
-            send_target_mismatch(&rec, &json!({"expectedPid": 2222, "expectedCli": "BASH"})),
+            send_target_mismatch(
+                &rec,
+                &json!({
+                    "expectedPid": 2222,
+                    "expectedCli": "BASH",
+                    "expectedAgentId": "A1B2C3D4E5F6",
+                    "expectedStartedAt": 1_700_000_000_000u64,
+                })
+            ),
             None
         );
         let pid_err = send_target_mismatch(&rec, &json!({"expectedPid": 1111})).unwrap();
@@ -2410,6 +2459,39 @@ mod tests {
                 .unwrap();
         assert!(cli_err.contains("expected cli codex"), "{cli_err}");
         assert!(cli_err.contains("resolved cli bash"), "{cli_err}");
+        let id_err = send_target_mismatch(
+            &rec,
+            &json!({"expectedPid": 2222, "expectedAgentId": "deadbeef1234"}),
+        )
+        .unwrap();
+        assert!(
+            id_err.contains("expected agent_id deadbeef1234"),
+            "{id_err}"
+        );
+        let ts_err = send_target_mismatch(
+            &rec,
+            &json!({"expectedPid": 2222, "expectedStartedAt": 1_700_000_000_999u64}),
+        )
+        .unwrap();
+        assert!(
+            ts_err.contains("expected started_at 1700000000999"),
+            "{ts_err}"
+        );
+        let missing_id_rec: PidRecord = serde_json::from_value(json!({
+            "pid": 2222,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "started_at": 1_700_000_000_000u64,
+            "status": "active",
+        }))
+        .unwrap();
+        let missing_id_err =
+            send_target_mismatch(&missing_id_rec, &json!({"expectedAgentId": "a1b2c3d4e5f6"}))
+                .unwrap();
+        assert!(
+            missing_id_err.contains("resolved agent_id none"),
+            "{missing_id_err}"
+        );
     }
 
     #[tokio::test]

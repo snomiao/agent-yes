@@ -35,19 +35,19 @@ beforeEach(async () => {
       const url = new URL(input);
       if (init?.method === "POST") {
         posts.push(JSON.parse(String(init.body)));
-        return Response.json({ pid: 1111, cli, cwd: "/repo/alpha" });
+        return Response.json({ pid: 1111, cli, cwd: "/repo/target" });
       }
       if (url.pathname.startsWith("/api/status/")) {
         if (statusCode !== 200)
           return new Response(String(statusBody ?? "Not found"), { status: statusCode });
-        return Response.json(statusBody ?? { pid: 1111, cli, cwd: "/repo/alpha", state: "idle" });
+        return Response.json(statusBody ?? { pid: 1111, cli, cwd: "/repo/target", state: "idle" });
       }
       if (url.pathname === "/api/ls") {
         lsUrls.push(url.toString());
         return Response.json(
           rows ??
             (statusCode === 200
-              ? [statusBody ?? { pid: 1111, cli, cwd: "/repo/alpha", status: "active" }]
+              ? [statusBody ?? { pid: 1111, cli, cwd: "/repo/target", status: "active" }]
               : []),
         );
       }
@@ -123,20 +123,20 @@ it("unavailable CLI defaults cannot authorize a remote prompt", async () => {
 
 it("legacy hosts use their inventory to enforce the same shell guard", async () => {
   statusCode = 404;
-  rows = [{ pid: 1111, cli: "bash", cwd: "/repo/alpha", status: "active" }];
+  rows = [{ pid: 1111, cli: "bash", cwd: "/repo/target", status: "active" }];
   expect(await send()).toBe(1);
   expect(posts).toEqual([]);
   expect(stderr).toContain("--raw-keys");
 });
 
 it("missing or malformed target metadata never authorizes a remote write", async () => {
-  statusBody = { pid: 1111, cwd: "/repo/alpha" };
+  statusBody = { pid: 1111, cwd: "/repo/target" };
   expect(await send()).toBe(1);
   expect(posts).toEqual([]);
 });
 
 it("raw-keys permits an unidentified CLI only after the remote PID is resolved", async () => {
-  statusBody = { pid: 1111, cwd: "/repo/alpha" };
+  statusBody = { pid: 1111, cwd: "/repo/target" };
   expect(await send("--raw-keys")).toBe(0);
   expect(posts[0]).toMatchObject({ keyword: "1111", expectedPid: 1111 });
   expect(posts[0]?.expectedCli).toBeUndefined();
@@ -170,8 +170,8 @@ it("legacy exact agent identities win over additional fuzzy matches", async () =
 it("legacy fuzzy matches stay ambiguous instead of picking an arbitrary target", async () => {
   statusCode = 404;
   rows = [
-    { pid: 1111, cli: "codex", cwd: "/repo/alpha", status: "active" },
-    { pid: 2222, cli: "codex", cwd: "/repo/beta", status: "active" },
+    { pid: 1111, cli: "codex", cwd: "/repo/target-alpha", status: "active" },
+    { pid: 2222, cli: "codex", cwd: "/repo/target-beta", status: "active" },
   ];
   expect(await send()).toBe(1);
   expect(posts).toEqual([]);
@@ -201,8 +201,8 @@ it("fuzzy send resolves the live agent when /api/status fails on an exited prede
   statusCode = 404;
   statusBody = 'multiple agents match "target"';
   rows = [
-    { pid: 1111, cli: "codex", cwd: "/repo/alpha", status: "exited" },
-    { pid: 2222, cli: "codex", cwd: "/repo/alpha", status: "active" },
+    { pid: 1111, cli: "codex", cwd: "/repo/target", status: "exited" },
+    { pid: 2222, cli: "codex", cwd: "/repo/target", status: "active" },
   ];
   expect(await send()).toBe(0);
   expect(posts).toHaveLength(1);
@@ -213,10 +213,10 @@ it("fuzzy send resolves the live agent when /api/status fails on an exited prede
 });
 
 it("fuzzy send falls back to live inventory when /api/status returns an exited predecessor", async () => {
-  statusBody = { pid: 1111, cli: "codex", cwd: "/repo/alpha", state: "stopped" };
+  statusBody = { pid: 1111, cli: "codex", cwd: "/repo/target", state: "stopped" };
   rows = [
-    { pid: 1111, cli: "codex", cwd: "/repo/alpha", status: "exited" },
-    { pid: 2222, cli: "codex", cwd: "/repo/alpha", status: "active" },
+    { pid: 1111, cli: "codex", cwd: "/repo/target", status: "exited" },
+    { pid: 2222, cli: "codex", cwd: "/repo/target", status: "active" },
   ];
   expect(await send()).toBe(0);
   expect(posts).toHaveLength(1);
@@ -228,8 +228,8 @@ it("fuzzy send still rejects multiple live matches when /api/status reports ambi
   statusCode = 404;
   statusBody = 'multiple agents match "target"';
   rows = [
-    { pid: 1111, cli: "codex", cwd: "/repo/alpha", status: "active" },
-    { pid: 2222, cli: "codex", cwd: "/repo/beta", status: "active" },
+    { pid: 1111, cli: "codex", cwd: "/repo/target-alpha", status: "active" },
+    { pid: 2222, cli: "codex", cwd: "/repo/target-beta", status: "active" },
   ];
   expect(await send()).toBe(1);
   expect(posts).toEqual([]);
@@ -281,10 +281,10 @@ it("all-digit 12-char agent_id selectors succeed on status and inventory paths",
 
 it("fuzzy keyword matching multiple live agents on /api/ls is rejected even if /api/status returns 200", async () => {
   statusCode = 200;
-  statusBody = { pid: 2222, cli: "codex", cwd: "/repo/beta", state: "idle" };
+  statusBody = { pid: 2222, cli: "codex", cwd: "/repo/target-beta", state: "idle" };
   rows = [
-    { pid: 1111, cli: "codex", cwd: "/repo/alpha", status: "active" },
-    { pid: 2222, cli: "codex", cwd: "/repo/beta", status: "active" },
+    { pid: 1111, cli: "codex", cwd: "/repo/target-alpha", status: "active" },
+    { pid: 2222, cli: "codex", cwd: "/repo/target-beta", status: "active" },
   ];
   expect(await send()).toBe(1);
   expect(posts).toEqual([]);
@@ -321,13 +321,39 @@ it("id-shaped selector verifies uniqueness via /api/ls when /api/status omits ag
 
 it("short 6-char hex agent_id pins delivery to the inspected PID instead of the fuzzy ID", async () => {
   statusCode = 200;
-  statusBody = { pid: 1111, cli: "codex", agent_id: "abcdef", cwd: "/repo/alpha", state: "idle" };
-  rows = [{ pid: 1111, cli: "codex", agent_id: "abcdef", cwd: "/repo/alpha", status: "active" }];
+  statusBody = {
+    pid: 1111,
+    cli: "codex",
+    agent_id: "abcdef",
+    started_at: 1_700_000_000_000,
+    cwd: "/repo/alpha",
+    state: "idle",
+  };
+  rows = [
+    {
+      pid: 1111,
+      cli: "codex",
+      agent_id: "abcdef",
+      started_at: 1_700_000_000_000,
+      cwd: "/repo/alpha",
+      status: "active",
+    },
+  ];
   expect(await sendTo("abcdef")).toBe(0);
   expect(posts).toHaveLength(1);
   expect(posts[0]).toMatchObject({
     keyword: "1111",
     expectedPid: 1111,
     expectedCli: "codex",
+    expectedAgentId: "abcdef",
+    expectedStartedAt: 1_700_000_000_000,
   });
+});
+
+it("legacy /api/ls ignoring ?keyword= fails closed instead of pinning an unrelated lone agent", async () => {
+  statusCode = 404;
+  rows = [{ pid: 1111, cli: "codex", cwd: "/repo/alpha", status: "active" }];
+  expect(await sendTo("nonexistent")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(lsUrls).toHaveLength(1);
 });

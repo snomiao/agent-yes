@@ -2339,6 +2339,33 @@ function matchesAgentIdSelector(agentId: unknown, keyword: string): boolean {
   return id === kw || (isAgentIdShaped(keyword) && id.startsWith(kw));
 }
 
+function matchesRemoteInventoryKeyword(row: unknown, keyword: string): boolean {
+  if (!row || typeof row !== "object") return false;
+  const r = row as Record<string, unknown>;
+  const phrase = keyword.trim();
+  if (!phrase || phrase === "." || phrase === "./") return false;
+  const pid = typeof r.pid === "number" && Number.isSafeInteger(r.pid) ? r.pid : 0;
+  const record = {
+    pid,
+    cli: typeof r.cli === "string" ? r.cli : "",
+    cwd: typeof r.cwd === "string" ? r.cwd : "",
+    workdir: typeof r.workdir === "string" ? r.workdir : undefined,
+    prompt: typeof r.prompt === "string" ? r.prompt : undefined,
+    agent_id: typeof r.agent_id === "string" ? r.agent_id : undefined,
+  } as GlobalPidRecord;
+  if (matchKeyword(record, phrase)) return true;
+  if (isNumericPidSelector(phrase) || isAgentIdShaped(phrase)) return false;
+  const tokens = phrase.toLowerCase().split(/\s+/);
+  return tokens.every(
+    (t) =>
+      record.cwd.toLowerCase().includes(t) ||
+      (record.workdir?.toLowerCase().includes(t) ?? false) ||
+      record.cli.toLowerCase().includes(t) ||
+      (record.prompt?.toLowerCase().includes(t) ?? false) ||
+      (record.agent_id?.toLowerCase().startsWith(t) ?? false),
+  );
+}
+
 async function remoteSendTargetFromInventory(
   remote: ResolvedRemote,
   keyword: string,
@@ -2374,10 +2401,14 @@ async function remoteSendTargetFromInventory(
     throw new Error("remote send: target agent has exited; nothing sent");
   if (isAgentIdShaped(keyword))
     throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
-  if (live.length === 0)
+  // Filter client-side too so a legacy host whose `/api/ls` ignores `?keyword=`
+  // cannot cause an unrelated lone live agent to be pinned and written to.
+  const matched = live.filter((r) => matchesRemoteInventoryKeyword(r, keyword));
+  if (matched.length === 0)
     throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
-  if (live.length > 1) throw new Error("remote send: target is missing or ambiguous; nothing sent");
-  return live[0];
+  if (matched.length > 1)
+    throw new Error("remote send: target is missing or ambiguous; nothing sent");
+  return matched[0];
 }
 
 /** Inspect before writing; pin a fuzzy match to the inspected remote PID. */
@@ -2454,10 +2485,22 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
   } else {
     target.cli = reportedCli;
   }
+  const agentId =
+    typeof target.agent_id === "string" && target.agent_id.trim()
+      ? target.agent_id.trim()
+      : undefined;
+  const startedAt =
+    typeof target.started_at === "number" &&
+    Number.isSafeInteger(target.started_at) &&
+    target.started_at > 0
+      ? target.started_at
+      : undefined;
   return {
     pid: target.pid as number,
     cli: target.cli as string,
     reportedCli,
+    agentId,
+    startedAt,
     cwd: typeof target.cwd === "string" ? target.cwd : undefined,
   };
 }
@@ -2545,6 +2588,8 @@ async function runRemoteSend(
     keyword: String(target.pid),
     expectedPid: target.pid,
     ...(target.reportedCli ? { expectedCli: target.reportedCli } : {}),
+    ...(target.agentId ? { expectedAgentId: target.agentId } : {}),
+    ...(target.startedAt !== undefined ? { expectedStartedAt: target.startedAt } : {}),
     msg: wire,
     code,
     from,
