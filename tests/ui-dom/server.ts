@@ -119,6 +119,10 @@ export async function startServer(
       return file(res, join(UI, "room-client.js"), "text/javascript; charset=utf-8");
     if (req.method === "GET" && p === "/rtc.js")
       return file(res, join(UI, "rtc.js"), "text/javascript; charset=utf-8");
+    // ./turn.js (hosted TURN) is only ever imported lazily and guarded, so a
+    // 404 here would be harmless; serve it anyway so the real path runs.
+    if (req.method === "GET" && p === "/turn.js")
+      return file(res, join(UI, "turn.js"), "text/javascript; charset=utf-8");
     if (req.method === "GET" && p === "/qrcode.js")
       return file(res, join(UI, "qrcode.js"), "text/javascript; charset=utf-8");
     if (req.method === "GET" && /^\/vendor\/[\w.-]+\.min\.(js|css)$/.test(p))

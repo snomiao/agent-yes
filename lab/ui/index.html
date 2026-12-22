@@ -2731,13 +2731,22 @@
       // e2e.js internally). The console only needs the client class.
       import { RTCClient, sendRtcInput } from "./rtc.js";
       import { mountStreamView } from "./stream-view.js";
-      import { hostedTurnStatus } from "./turn.js";
 
       // Hosted TURN is opt-in server-side: offer GitHub sign-in only once the
-      // Worker reports it configured, and only to signed-out browsers.
-      hostedTurnStatus().then(({ configured, signedIn }) => {
-        const item = document.getElementById("turnsignin");
-        if (item) item.hidden = !configured || signedIn;
+      // Worker reports it configured, and only to signed-out browsers. The
+      // status probe is lazy (first time Settings opens, never at boot), loaded
+      // via a guarded dynamic import, so the console never waits on it.
+      let turnStatusAsked = false;
+      document.getElementById("viewmenubtn")?.addEventListener("click", () => {
+        if (turnStatusAsked) return;
+        turnStatusAsked = true;
+        import("./turn.js")
+          .then((m) => m.hostedTurnStatus())
+          .then(({ configured, signedIn }) => {
+            const item = document.getElementById("turnsignin");
+            if (item) item.hidden = !configured || signedIn;
+          })
+          .catch(() => {});
       });
 
       let entries = [];

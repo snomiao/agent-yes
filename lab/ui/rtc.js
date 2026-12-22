@@ -25,11 +25,25 @@ import {
   parseSecret,
   randomHex,
 } from "./e2e.js";
-import { hostedIceServersWithin } from "./turn.js";
 
 const SIG_DEFAULT = "s.agent-yes.com"; // signaling host (override in the hash with @host)
 const SUB = "ay-signal-1";
 const HOSTED_ICE_WAIT_MS = 1500; // max wait for hosted TURN creds at offer time
+
+// Hosted TURN (./turn.js) is loaded lazily and fully guarded: a missing module,
+// a hanging status fetch or any throw resolves to [] within `ms`, so the
+// anonymous ICE path never depends on it.
+function optionalHostedIce(ms) {
+  let timer;
+  const cap = new Promise((resolve) => {
+    timer = setTimeout(() => resolve([]), ms);
+  });
+  const hosted = import("./turn.js")
+    .then((m) => m.hostedIceServers())
+    .then((servers) => (Array.isArray(servers) ? servers : []))
+    .catch(() => []);
+  return Promise.race([hosted, cap]).finally(() => clearTimeout(timer));
+}
 export { SIG_DEFAULT };
 
 // The agent-yes release this page was built from (index.html's AY_VERSION), or
@@ -224,7 +238,7 @@ export class RTCClient {
     // Start in parallel with signaling; fall back to the host's ICE list if
     // signed out, unconfigured, or the hosted service is slow/unavailable. The
     // wait is capped so hosted TURN can never delay an anonymous connection.
-    const hostedIce = hostedIceServersWithin(HOSTED_ICE_WAIT_MS);
+    const hostedIce = optionalHostedIce(HOSTED_ICE_WAIT_MS);
     return new Promise((resolve, reject) => {
       // A local signaling server (wrangler dev) speaks plain ws, like ayrs's.
       const scheme = /^(localhost|127\.)/.test(this.host) ? "ws" : "wss";
