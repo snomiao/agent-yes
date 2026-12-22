@@ -66,7 +66,11 @@ and remote goes. There are two shapes:
   tool layer. So the whole wrapper + CLI goes into the pod
   ([kubernetes.md](./kubernetes.md)).
 - **Borrow B's main benefit inside A: keep credentials out of the pod.**
-  - Use keyless cloud identity (Vertex / Bedrock).
+  - Use keyless cloud identity (Vertex / Bedrock). This removes long-lived API keys,
+    but it is not remote-tool credential isolation: if the sandbox can reach the cloud
+    metadata endpoint, an auto-approved shell still receives temporary cloud authority.
+    Scope the workload identity narrowly (model invocation only), or proxy model calls
+    from outside the sandbox.
   - Or use an egress gateway that injects the model API key at the proxy, like AX's
     `Gateway` CRD. The pod then holds nothing worth stealing.
 - **Shape B becomes possible for harnesses that support it.** If dsh is added as a

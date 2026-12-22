@@ -347,8 +347,11 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
   recreate a deleted Pod; restore by scaling it back up against the retained PVC. Because the hub finds
   agents only through live pod labels, it must keep a durable workspace registry
   (agent identity, workspace/PVC name, CLI and resume metadata) that outlives the pods,
-  so a `send` after a hub restart can still resolve the keyword and resume. This costs a cold start of a few
-  seconds with a warm pool. Substrate (GKE) could make resume sub-second and keep
+  so a `send` after a hub restart can still resolve the keyword and resume. Scaling a
+  Sandbox back up against a retained PVC creates a replacement pod; warm-pool pods have
+  fixed volume mounts and cannot adopt an existing per-agent PVC, so restore costs a
+  standard cold pod start plus PVC reattach (a warm pool would need a separate
+  data-sync/provisioning path). Substrate (GKE) could make resume sub-second and keep
   in-memory state, but because suspend also drops open external connections, it
   requires both the quiescence check and an explicit reconnect contract
   ([google-ax.md](./google-ax.md)).
