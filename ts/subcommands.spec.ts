@@ -5781,6 +5781,30 @@ describe("ay send: a target blocked at a prompt", () => {
     expect(hint).toMatch(/ay select 1111 <N>/);
     expect(hint).toMatch(/delivered once it clears/);
   });
+
+  it("keeps stdin streaming running when batches are parked at a prompt (exit 6)", async () => {
+    const { SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, streamSendBatches } = await loadModule();
+    const sent: string[] = [];
+    const results = [SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, 0];
+    async function* chunks() {
+      yield "first\n";
+      await new Promise((r) => setTimeout(r, 20));
+      yield "second\n";
+      await new Promise((r) => setTimeout(r, 20));
+      yield "third\n";
+    }
+    const code = await streamSendBatches(
+      chunks(),
+      async (body) => {
+        sent.push(body);
+        return results.shift() ?? 0;
+      },
+      (body) => body.split("\n").length <= 2,
+      { debounceMs: 5, maxWaitMs: 15 },
+    );
+    expect(sent).toEqual(["first\n", "second\n", "third\n"]);
+    expect(code).toBe(SEND_EXIT_NEEDS_INPUT);
+  });
 });
 
 describe("subcommands quota-wait state", () => {

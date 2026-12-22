@@ -6832,10 +6832,11 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
 
 /**
  * Deliver an `ay send --lines` stream batch by batch. A parked or CLI-queued
- * batch (exit 4) is accepted, not a failure: it waits in the target's pending
- * queue and every later batch parks behind it, so the stream keeps going and
- * order is kept. Anything else nonzero (unreachable, error) stops the stream,
- * and the nonzero exit lets the producer see SIGPIPE.
+ * batch (exit 4, or exit 6 when blocked at a prompt) is accepted, not a
+ * failure: it waits in the target's pending queue and every later batch parks
+ * behind it, so the stream keeps going and order is kept. Anything else nonzero
+ * (unreachable, error) stops the stream, and the nonzero exit lets the producer
+ * see SIGPIPE.
  */
 export async function streamSendBatches(
   source: AsyncIterable<Uint8Array | string>,
@@ -6844,12 +6845,14 @@ export async function streamSendBatches(
   timing?: { debounceMs?: number; maxWaitMs?: number },
 ): Promise<number> {
   let queued = 0;
+  let needsInput = false;
   const code = await sendStdinLines(
     source,
     async (body) => {
       const rc = await send(body);
-      if (rc !== SEND_EXIT_QUEUED) return rc;
+      if (rc !== SEND_EXIT_QUEUED && rc !== SEND_EXIT_NEEDS_INPUT) return rc;
       queued++;
+      if (rc === SEND_EXIT_NEEDS_INPUT) needsInput = true;
       return 0;
     },
     fits,
@@ -6865,7 +6868,7 @@ export async function streamSendBatches(
     );
     return code;
   }
-  return queued ? SEND_EXIT_QUEUED : 0;
+  return needsInput ? SEND_EXIT_NEEDS_INPUT : queued ? SEND_EXIT_QUEUED : 0;
 }
 
 async function cmdSend(
@@ -6896,7 +6899,7 @@ async function cmdSend(
         "1 everything else.\n\n" +
         "`-`/--stdin waits for EOF. For a producer that never ends (a tail, a watcher,\n" +
         "an event subscription) add --lines: batches stream as they arrive, a busy\n" +
-        "target parks them in order (exit 4 does not stop the stream), and only a\n" +
+        "target parks them in order (exit 4 or 6 does not stop the stream), and only a\n" +
         "failed delivery stops it.",
     )
     .option("code", {
