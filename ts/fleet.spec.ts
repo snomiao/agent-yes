@@ -449,6 +449,7 @@ it("isolates fleet launch ancestry and classifies the send subprocess exit", () 
   expect(env.AGENT_YES_PARENT_PID).toBeUndefined();
   expect(env.AGENT_YES_AGENT_ID).toBe(ids.worker);
   expect(sendExitStatus(4)).toBe("queued");
+  expect(sendExitStatus(5)).toBe("unconfirmed");
   expect(
     sendExitStatus(1, "warning: couldn't confirm the CLI acted on this message\nexample screen"),
   ).toBe("unconfirmed");
