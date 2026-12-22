@@ -5970,6 +5970,50 @@ describe("subcommands.cmdReply", () => {
     }
   });
 
+  it("waits briefly for a delivery record that is written just after the first read", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const { recordInbox } = await import("./messageLog.ts");
+    const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-late-"));
+    const savedRetry = process.env.AGENT_YES_REPLY_RETRY_MS;
+    process.env.AGENT_YES_REPLY_RETRY_MS = "40";
+    try {
+      await appendGlobalPid({
+        pid: process.pid,
+        cli: "codex",
+        prompt: null,
+        cwd,
+        log_file: null,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        wrapper_pid: process.ppid,
+        parent_pid: null,
+        started_at: Date.now() - 60_000,
+        agent_id: "aaaa0000eeee",
+      });
+      process.env[envKey] = String(process.ppid);
+      const late = setTimeout(() => {
+        void recordInbox({
+          at: Date.now(),
+          nonce: "1a7e0001",
+          from: { pid: 999999, cli: "claude", cwd, agent_id: "bb0000000009" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000eeee" },
+          body: "late",
+          wrapped: true,
+        });
+      }, 60);
+      await runSubcommand(["bun", "cli.js", "reply", "1a7e0001", "--no-wait", "ok"]);
+      clearTimeout(late);
+      expect(stderr.join("")).not.toMatch(/was delivered to you/);
+      expect(stderr.join("")).toMatch(/answering message 1a7e0001/);
+    } finally {
+      if (savedRetry === undefined) delete process.env.AGENT_YES_REPLY_RETRY_MS;
+      else process.env.AGENT_YES_REPLY_RETRY_MS = savedRetry;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("--help prints usage and exits 0", async () => {
     const { runSubcommand } = await loadModule();
     const out: string[] = [];

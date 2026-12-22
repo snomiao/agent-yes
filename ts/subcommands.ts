@@ -58,7 +58,7 @@ import {
   senderLabel,
   type ObservedSender,
 } from "./messageLog.ts";
-import { isNonce, resolveReplyRoute, type ExactLocalTarget } from "./replyRoute.ts";
+import { isNonce, resolveReplyRouteWithRetry, type ExactLocalTarget } from "./replyRoute.ts";
 import { badgeLabel, matchBadges, TYPING_BADGE } from "./badges.ts";
 import {
   classifyNeedsInput,
@@ -6873,6 +6873,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         await recordMessage({
           at: Date.now(),
           ...(msg.record as Omit<MessageRecord, "at">),
+          queuedAt: msg.queuedAt,
           confirmed: d.confirmed,
           submission: d.submission,
         } as MessageRecord);
@@ -7867,7 +7868,15 @@ async function cmdReply(rest: string[]): Promise<number> {
     process.stderr.write(`ay reply: ${sharedId}\n`);
     return 1;
   }
-  const route = resolveReplyRoute(await readMailbox(agent.cwd, "inbox"), agent, nonce);
+  const envDelay = Number(process.env.AGENT_YES_REPLY_RETRY_MS);
+  const route = await resolveReplyRouteWithRetry(
+    () => readMailbox(agent.cwd, "inbox"),
+    agent,
+    nonce,
+    Number.isFinite(envDelay) && process.env.AGENT_YES_REPLY_RETRY_MS !== ""
+      ? { delayMs: envDelay }
+      : {},
+  );
   if (!route.ok) {
     process.stderr.write(`ay reply: ${route.error}\n`);
     return 1;

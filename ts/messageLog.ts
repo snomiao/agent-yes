@@ -70,6 +70,9 @@ export interface MailParty {
 export interface MessageRecord {
   /** Epoch ms the send was recorded. */
   at: number;
+  /** Epoch ms the send was first queued, on a completed record of a parked send.
+   * Survives mailbox rotation, unlike the `queued` placeholder row. */
+  queuedAt?: number;
   /** The per-send nonce from the `[ay-msg …]` wrapper, when the body was wrapped. */
   nonce?: string;
   /** Sender; `null` when no agent context was attributed to the write. `null`

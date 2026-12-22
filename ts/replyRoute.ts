@@ -50,7 +50,7 @@ export type ReplySelf = {
 
 export type ReplyRoute =
   | { ok: true; target: string; remote: false; local: ExactLocalTarget }
-  | { ok: false; error: string };
+  | { ok: false; error: string; /** No delivery record for the nonce (yet). */ missing?: true };
 
 /** Same party identity: the pid when both carry one, then agent_id, else the pid. */
 function sameParty(a: MessageRecord["from"], b: MessageRecord["from"]): boolean {
@@ -128,6 +128,7 @@ export function resolveReplyRoute(
     return {
       ok: false,
       error: `no message ${nonce} was delivered to you (it may be older than the mailbox keeps — see \`ay msgs --in\`)`,
+      missing: true,
     };
 
   const targets = new Map<string, { target: string; remote: false; local: ExactLocalTarget }>();
@@ -162,7 +163,7 @@ export function resolveReplyRoute(
             kind: "agent_id",
             value: from.agent_id,
             ...(senderPid !== undefined && { senderPid }),
-            sentAt: Math.min(prevSentAt, senderSentAt.get(rec) ?? rec.at),
+            sentAt: Math.min(prevSentAt, rec.queuedAt ?? senderSentAt.get(rec) ?? rec.at),
           },
         });
       }
@@ -176,7 +177,7 @@ export function resolveReplyRoute(
         local: {
           kind: "pid",
           value: from.pid,
-          sentAt: Math.min(prevSentAt, senderSentAt.get(rec) ?? rec.at),
+          sentAt: Math.min(prevSentAt, rec.queuedAt ?? senderSentAt.get(rec) ?? rec.at),
         },
       });
     } else {
@@ -196,4 +197,38 @@ export function resolveReplyRoute(
     };
   }
   return { ok: true, ...[...targets.values()][0]! };
+}
+
+/** Bounded retry knobs for {@link resolveReplyRouteWithRetry}. */
+export type ReplyRetry = {
+  retries?: number;
+  delayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+/** ~1.5 s in total: a fast-responding recipient can answer before the sender's
+ * delivery confirmation lets it record the inbox row. */
+export const DEFAULT_REPLY_RETRY = { retries: 6, delayMs: 250 };
+
+/**
+ * Resolve like {@link resolveReplyRoute}, but when the nonce is not in the inbox
+ * yet re-read a few times: `ay send` writes the envelope before it records the
+ * delivery, so an immediate reply can race the record. Only the "not delivered"
+ * outcome retries; every other refusal is final.
+ */
+export async function resolveReplyRouteWithRetry(
+  readInbox: () => Promise<MessageRecord[]>,
+  me: ReplySelf,
+  nonce: string,
+  retry: ReplyRetry = {},
+): Promise<ReplyRoute> {
+  const retries = retry.retries ?? DEFAULT_REPLY_RETRY.retries;
+  const delayMs = retry.delayMs ?? DEFAULT_REPLY_RETRY.delayMs;
+  const sleep = retry.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let route = resolveReplyRoute(await readInbox(), me, nonce);
+  for (let i = 0; i < retries && !route.ok && route.missing; i++) {
+    await sleep(delayMs);
+    route = resolveReplyRoute(await readInbox(), me, nonce);
+  }
+  return route;
 }

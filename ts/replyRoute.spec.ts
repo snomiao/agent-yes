@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MessageRecord } from "./messageLog";
-import { isNonce, resolveReplyRoute } from "./replyRoute";
+import { isNonce, resolveReplyRoute, resolveReplyRouteWithRetry } from "./replyRoute";
 
 const ME = { agent_id: "me000000aaaa", pid: 2222 };
 const mine = { pid: 2222, cli: "codex", cwd: "/repo/beta", agent_id: "me000000aaaa" };
@@ -301,5 +301,56 @@ describe("resolveReplyRoute", () => {
     const otherPid = rec({ at: 9000, to: { ...mine, pid: 3333 }, submission: "submitted" });
     const me = { ...ME, started_at: 1000 };
     expect(resolveReplyRoute([queued, otherPid], me, "3f9a1c2e").ok).toBe(true);
+  });
+});
+
+describe("completed record carries queuedAt", () => {
+  it("keeps the original send time when the queued placeholder was evicted by rotation", () => {
+    const legacyPeer = { pid: 1111, cli: "claude", cwd: "/repo/alpha" };
+    const delivered = rec({ at: 9000, queuedAt: 100, from: legacyPeer, submission: "submitted" });
+    // Only the completed record remains; sentAt is still the enqueue time.
+    expect(resolveReplyRoute([delivered], ME, "3f9a1c2e")).toMatchObject({
+      ok: true,
+      local: { kind: "pid", value: 1111, sentAt: 100 },
+    });
+  });
+});
+
+describe("resolveReplyRouteWithRetry", () => {
+  const noSleep = async () => {};
+
+  it("finds a delivery recorded after the first read", async () => {
+    let reads = 0;
+    const r = await resolveReplyRouteWithRetry(
+      async () => (++reads >= 3 ? [rec({ at: 9000, submission: "submitted" })] : []),
+      ME,
+      "3f9a1c2e",
+      { retries: 5, delayMs: 1, sleep: noSleep },
+    );
+    expect(r.ok).toBe(true);
+    expect(reads).toBe(3);
+  });
+
+  it("gives up after the bounded retries with the not-delivered error", async () => {
+    let reads = 0;
+    const r = await resolveReplyRouteWithRetry(async () => (reads++, []), ME, "3f9a1c2e", {
+      retries: 2,
+      delayMs: 1,
+      sleep: noSleep,
+    });
+    expect(r).toMatchObject({ ok: false, error: expect.stringMatching(/no message 3f9a1c2e/) });
+    expect(reads).toBe(3);
+  });
+
+  it("does not retry other refusals", async () => {
+    let reads = 0;
+    const human = rec({ from: null, submission: "submitted" });
+    const r = await resolveReplyRouteWithRetry(async () => (reads++, [human]), ME, "3f9a1c2e", {
+      retries: 4,
+      delayMs: 1,
+      sleep: noSleep,
+    });
+    expect(r.ok).toBe(false);
+    expect(reads).toBe(1);
   });
 });
