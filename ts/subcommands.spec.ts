@@ -6922,6 +6922,36 @@ describe("subcommands.cmdReply", () => {
     expect(await pinnedTargetChanged({ ...pinned, pid: 2147483646 })).toMatch(/is gone/);
   });
 
+  it("pinnedTargetChanged validates a legacy per-dir PID agent that is not in the global index", async () => {
+    const { pinnedTargetChanged } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-legacy-pin-"));
+    const cwd0 = process.cwd();
+    const started = Date.now() - 60_000;
+    try {
+      await mkdir(path.join(dir, ".agent-yes"), { recursive: true });
+      await writeFile(
+        path.join(dir, ".agent-yes", "pid-records.jsonl"),
+        JSON.stringify({
+          _id: "legacy",
+          pid: process.pid,
+          cli: "claude",
+          cwd: dir,
+          status: "active",
+          startedAt: started,
+        }) + "\n",
+      );
+      process.chdir(dir);
+      const pinned = { pid: process.pid, agent_id: null, started_at: started };
+      expect(await pinnedTargetChanged(pinned)).toBeNull();
+      expect(await pinnedTargetChanged({ ...pinned, started_at: started - 1000 })).toMatch(
+        /different session/,
+      );
+    } finally {
+      process.chdir(cwd0);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("assertPinnedTarget refuses a pinned stream reply or exit request whose target changed", async () => {
     const { assertPinnedTarget } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");

@@ -367,4 +367,18 @@ describe("resolveReplyRouteWithRetry", () => {
     expect(r.ok).toBe(false);
     expect(reads).toBe(1);
   });
+
+  it("treats a CLI-queued completed delivery (queuedAt set) as real, not as a placeholder", () => {
+    const placeholder = rec({ at: 100, submission: "queued" });
+    const cliQueued = rec({ at: 9000, submission: "queued", queuedAt: 100 });
+    // A duplicate holder of the agent id started between queue time and delivery time.
+    const sibling = { ...ME, pid: 3333, started_at: 5000 };
+    expect(resolveReplyRoute([placeholder], sibling, "3f9a1c2e").ok).toBe(true); // alone, fooled
+    expect(resolveReplyRoute([placeholder, cliQueued], sibling, "3f9a1c2e").ok).toBe(false);
+    expect(resolveReplyRoute([cliQueued, placeholder], sibling, "3f9a1c2e").ok).toBe(false);
+    // The original recipient still resolves.
+    expect(
+      resolveReplyRoute([placeholder, cliQueued], { ...ME, started_at: 1000 }, "3f9a1c2e").ok,
+    ).toBe(true);
+  });
 });

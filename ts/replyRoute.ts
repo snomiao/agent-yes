@@ -89,11 +89,14 @@ export function resolveReplyRoute(
   // placeholder's earlier time is kept as the SENDER-side `sentAt`, so a sender PID
   // recycled between enqueue and drain is still caught.
   const senderSentAt = new Map<MessageRecord, number>();
+  // An original parked placeholder is `queued` WITHOUT `queuedAt`; a completed delivery
+  // the CLI itself queued is also `queued` but carries `queuedAt`, so it is a real record.
+  const isPlaceholder = (r: MessageRecord) => r.submission === "queued" && r.queuedAt == null;
   const candidates = inbox.filter((rec) => {
-    if (rec.submission !== "queued" || typeof rec.nonce !== "string" || !rec.nonce) return true;
+    if (!isPlaceholder(rec) || typeof rec.nonce !== "string" || !rec.nonce) return true;
     let superseded = false;
     for (const done of inbox) {
-      if (done.submission === "queued" || typeof done.nonce !== "string") continue;
+      if (isPlaceholder(done) || typeof done.nonce !== "string") continue;
       if (done.nonce.toLowerCase() !== rec.nonce.toLowerCase()) continue;
       if (!sameParty(done.from, rec.from) || !sameParty(done.to, rec.to)) continue;
       superseded = true;

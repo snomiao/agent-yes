@@ -7160,7 +7160,16 @@ export async function pinnedTargetChanged(record: {
   agent_id?: string | null;
   started_at?: number;
 }): Promise<string | null> {
-  const live = (await readGlobalPids({ liveOnly: true })).find((r) => r.pid === record.pid);
+  // Both registries: legacy per-dir PID agents are not in the global index.
+  const live = (
+    await listRecords(undefined, {
+      all: false,
+      active: true,
+      json: false,
+      latest: false,
+      cwdScope: null,
+    })
+  ).find((r) => r.pid === record.pid);
   if (!live) return `pid ${record.pid} is gone`;
   return sessionChanged(live, {
     agentId: record.agent_id ?? null,
