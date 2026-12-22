@@ -406,7 +406,15 @@ export function parseCliArgs(
     return count;
   })();
   const resumeSubcommand = nativeSubcommandCount > 0;
-  const isCodexCli = parsedArgv.cli === "codex" || String(parsedArgv.cli ?? "").startsWith("codex-");
+  // The resolved CLI, however it was named: binary (`codex-yes`), `--cli=codex`, or the
+  // positional `ay codex …`.
+  const resolvedCli = String(
+    cliName ||
+      parsedArgv.cli ||
+      (dashIndex !== 0 ? parsedArgv._[0]?.toString()?.replace?.(/-yes$/, "") : "") ||
+      "",
+  );
+  const isCodexCli = resolvedCli === "codex" || resolvedCli.startsWith("codex-");
   const cliArgsForSpawn = (() => {
     if (parsedArgv._[0] && !cliName) {
       // Explicit CLI name provided as positional arg — separate flags from bare

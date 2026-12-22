@@ -4689,6 +4689,41 @@ describe("subcommands.buildRestartArgv", () => {
     ).toEqual(["--cli=codex", "app-server"]);
   });
 
+  it("a fresh Codex restart with -p survives both launch parsers (yargs and clap)", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const { parseCliArgs } = await import("./parseCliArgs.ts");
+    const { buildRustArgs } = await import("./buildRustArgs.ts");
+    const argv = buildRestartArgv(
+      "codex",
+      ["/x/ay", "codex", "-p", "profile-a", "-c", "k=v", "hello", "world"],
+      "hello world",
+      ["hello world"],
+      [],
+      { fresh: true },
+    );
+    expect(argv).toEqual([
+      "--prompt=hello world",
+      "codex",
+      "--profile",
+      "profile-a",
+      "--config",
+      "k=v",
+    ]);
+    // yargs: the prompt is exactly the replayed one and the profile stays native.
+    const parsed = parseCliArgs(["node", "agent-yes", ...argv]);
+    expect(parsed.prompt).toBe("hello world");
+    expect(parsed.cliArgs).toEqual(["--profile", "profile-a", "--config", "k=v"]);
+    // clap-bound handoff: the CLI selector is hoisted, every native flag stays in order.
+    expect(buildRustArgs(["node", "agent-yes", ...argv], undefined, ["claude", "codex"])).toEqual([
+      "--cli=codex",
+      "--prompt=hello world",
+      "--profile",
+      "profile-a",
+      "--config",
+      "k=v",
+    ]);
+  });
+
   it("keeps Codex exec leading when global flags precede it", async () => {
     const { buildRestartArgv } = await loadModule();
     const argv = buildRestartArgv(
@@ -5183,7 +5218,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["resume", "--last"],
         { fresh: true },
       ),
-    ).toEqual(["--prompt=hello world", "-y", "codex", "-p", "profile-a"]);
+    ).toEqual(["--prompt=hello world", "-y", "codex", "--profile", "profile-a"]);
   });
 });
 

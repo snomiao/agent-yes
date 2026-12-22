@@ -2503,6 +2503,21 @@ pub fn without_resume_flags(
     out
 }
 
+/// `-p x` / `-p=x` -> `--profile x` / `--profile=x`, `-c k=v` / `-c=k=v` -> `--config ...`.
+/// Mirrors `normalizeCodexShortFlags` in `ts/subcommands.ts`.
+pub fn normalize_codex_short_flags(flags: &[String]) -> Vec<String> {
+    flags
+        .iter()
+        .map(|flag| match flag.as_str() {
+            "-p" => "--profile".to_string(),
+            "-c" => "--config".to_string(),
+            f if f.starts_with("-p=") => format!("--profile={}", &f[3..]),
+            f if f.starts_with("-c=") => format!("--config={}", &f[3..]),
+            _ => flag.clone(),
+        })
+        .collect()
+}
+
 /// Build the argv (after the `agent-yes` executable) for `ay restart` (mirrors
 /// `buildRestartArgv` in `ts/subcommands.ts`).
 pub fn build_restart_argv(
@@ -2618,13 +2633,17 @@ pub fn build_restart_argv_opts(
         // launch parsers would otherwise swallow the first word as the CLI selector or
         // read a dash-leading / `resume` / `exec` prompt as a flag or subcommand.
         let text = resume_args.join(" ");
-        let mut head = if text.starts_with('-') {
+        // With native flags the CLI name is positional, so a prompt that equals a supported
+        // CLI name must be one `--prompt=<text>` token, never a separate word.
+        let mut head = if text.starts_with('-') || !native.is_empty() {
             vec![format!("--prompt={text}")]
         } else {
             vec!["--prompt".to_string(), text]
         };
         head.extend(wrapper);
-        // Native flags need the positional CLI name to reach the wrapped CLI.
+        // Native flags need the positional CLI name to reach the wrapped CLI. Past that name
+        // the launch parsers still read Codex's `-p` / `-c` as the wrapper's `--prompt` /
+        // `--continue` aliases, so spell them `--profile` / `--config` here.
         let mut out = Vec::new();
         if native.is_empty() {
             out.push(cli_flag);
@@ -2632,7 +2651,11 @@ pub fn build_restart_argv_opts(
         } else {
             out.extend(head);
             out.push(cli.to_string());
-            out.extend(native);
+            if cli.starts_with("codex") {
+                out.extend(normalize_codex_short_flags(&native));
+            } else {
+                out.extend(native);
+            }
         }
         out.extend(tail);
         return out;
@@ -3537,6 +3560,37 @@ mod tests {
     }
 
     #[test]
+    fn fresh_codex_restart_spells_out_profile_and_config() {
+        let live = sv(&[
+            "/x/ay",
+            "codex",
+            "-p",
+            "profile-a",
+            "-c=k=v",
+            "hello",
+            "world",
+        ]);
+        let argv = build_restart_argv(
+            "codex",
+            Some(&live),
+            Some("hello world"),
+            &sv(&["hello world"]),
+            &[],
+            true,
+        );
+        assert_eq!(
+            argv,
+            sv(&[
+                "--prompt=hello world",
+                "codex",
+                "--profile",
+                "profile-a",
+                "--config=k=v"
+            ])
+        );
+    }
+
+    #[test]
     fn codex_exec_restart_keeps_exec_before_resume() {
         let live = sv(&["agent-yes", "codex", "exec", "--json", "--model", "m"]);
         let argv = build_restart_argv_opts(
@@ -4210,7 +4264,7 @@ mod tests {
                 &sv(&["--continue"]),
                 true,
             ),
-            sv(&["--prompt", "hello world", "claude", "--model", "m-low"])
+            sv(&["--prompt=hello world", "claude", "--model", "m-low"])
         );
 
         // Wrapper `-c` alias is stripped on both normal and --fresh restarts
@@ -4343,7 +4397,13 @@ mod tests {
                 &sv(&["resume", "--last"]),
                 true,
             ),
-            sv(&["--prompt", "hello world", "-y", "codex", "-p", "profile-a"])
+            sv(&[
+                "--prompt=hello world",
+                "-y",
+                "codex",
+                "--profile",
+                "profile-a"
+            ])
         );
 
         // Two successive restarts keep native flags (`resume` is the native boundary)

@@ -10098,6 +10098,17 @@ export function splitResumeArgs(resumeArgs: string[]): { wrapper: string[]; nati
  * and places the replayed prompt after `--` so the launch parser does not
  * mistake the flags for prompt text. Pure.
  */
+/** `-p x` / `-p=x` → `--profile x` / `--profile=x`, `-c k=v` / `-c=k=v` → `--config …`. Pure. */
+export function normalizeCodexShortFlags(flags: string[]): string[] {
+  return flags.map((flag) => {
+    if (flag === "-p") return "--profile";
+    if (flag === "-c") return "--config";
+    if (flag.startsWith("-p=")) return "--profile=" + flag.slice(3);
+    if (flag.startsWith("-c=")) return "--config=" + flag.slice(3);
+    return flag;
+  });
+}
+
 export function buildRestartArgv(
   cli: string,
   liveArgv: string[] | null,
@@ -10156,9 +10167,12 @@ export function buildRestartArgv(
       ...(text.startsWith("-") || native.length > 0 ? ["--prompt=" + text] : ["--prompt", text]),
       ...wrapper,
     ];
-    // Native flags need the positional CLI name to reach the wrapped CLI.
+    // Native flags need the positional CLI name to reach the wrapped CLI. Past that name the
+    // launch parsers still read Codex's `-p` / `-c` as the wrapper's `--prompt` / `--continue`
+    // aliases, so spell them `--profile` / `--config` here.
+    const freshNative = cli.startsWith("codex") ? normalizeCodexShortFlags(native) : native;
     return native.length > 0
-      ? [...head, cli, ...native, ...tail]
+      ? [...head, cli, ...freshNative, ...tail]
       : ["--cli=" + cli, ...head, ...tail];
   }
   // Native flags replay after the positional CLI name (flags after `--` are
