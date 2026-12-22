@@ -726,6 +726,65 @@ describe("authCli", () => {
     }
   });
 
+  it("does not reclaim a >30s lock whose owner PID is alive, but reclaims a dead owner's", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      const lockPath = path.join(home, "auth.json.lock");
+      const old = new Date(Date.now() - 60_000);
+
+      // Live owner (this process): stale mtime alone must not steal the lock.
+      writeFileSync(lockPath, `${process.pid}:slow-owner\n`, "utf8");
+      utimesSync(lockPath, old, old);
+      expect(() => withAuthStateLock(home, () => "stolen")).toThrow(/Timed out/);
+      expect(readFileSync(lockPath, "utf8").trim()).toBe(`${process.pid}:slow-owner`);
+
+      // Dead owner: reclaimed.
+      writeFileSync(lockPath, "2147483646:dead-owner\n", "utf8");
+      utimesSync(lockPath, old, old);
+      expect(withAuthStateLock(home, () => "reclaimed")).toBe("reclaimed");
+
+      // Malformed owner: reclaimed.
+      writeFileSync(lockPath, "garbage\n", "utf8");
+      utimesSync(lockPath, old, old);
+      expect(withAuthStateLock(home, () => "reclaimed")).toBe("reclaimed");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("allows a first-time --token login when no deployment was saved before", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      expect(readAuthState(home)).toBeNull();
+      expect(
+        await cmdAuth(["login", "--token", "tok-fresh", "--official", "--no-open"], {
+          home,
+          stdout: () => {},
+        }),
+      ).toBe(0);
+      expect(readAuthState(home)?.token).toBe("tok-fresh");
+      // Implicit target (no flag) with no saved state: resolved via prompt, must still save.
+      const home2 = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+      try {
+        expect(
+          await cmdAuth(["login", "--token", "tok-fresh2", "--no-open"], {
+            home: home2,
+            isTTY: true,
+            prompt: async () => "1",
+            probe: async () => false,
+            stdout: () => {},
+          }),
+        ).toBe(0);
+        expect(readAuthState(home2)?.token).toBe("tok-fresh2");
+        expect(readAuthState(home2)?.url).toBe(OFFICIAL_AUTH_URL);
+      } finally {
+        rmSync(home2, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("recovers a stale lock together with a crashed stale .recover lock", () => {
     const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
     try {

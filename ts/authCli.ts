@@ -162,6 +162,16 @@ function sleepSync(ms: number): void {
   Atomics.wait(buf, 0, 0, ms);
 }
 
+/** True unless the PID is definitely gone: EPERM means alive, ESRCH means dead. */
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
 /**
  * Remove a stale lock without racing other waiters: recovery itself is serialized by an
  * exclusive `.recover` file, and the lock's mtime and owner token are re-verified while
@@ -189,6 +199,9 @@ function removeStaleAuthLock(lockPath: string): void {
     const st = statSync(lockPath);
     if (Date.now() - st.mtimeMs <= AUTH_LOCK_STALE_MS) return;
     if (readFileSync(lockPath, "utf8") !== before) return;
+    // An old mtime alone is not proof of a crash: a live owner may simply be slow.
+    const ownerPid = Number.parseInt(before.split(":")[0] ?? "", 10);
+    if (Number.isInteger(ownerPid) && ownerPid > 0 && isPidAlive(ownerPid)) return;
     rmSync(lockPath, { force: true });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
@@ -677,7 +690,7 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
               `Existing credentials are saved for ${latest.url}. Pass --url <URL>, --official, or --local with --token to confirm the target deployment.`,
             );
           }
-          if (!hasExplicitTarget && latest?.url !== baseUrl) {
+          if (!hasExplicitTarget && latest?.url !== existing?.url) {
             throw new Error(
               "The saved deployment changed while logging in. Pass --url <URL>, --official, or --local with --token to confirm the target deployment.",
             );
