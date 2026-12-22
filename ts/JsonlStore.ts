@@ -167,7 +167,7 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
    */
   async compact(): Promise<void> {
     // Stream one record per write so a large spool never becomes one giant string.
-    const writeTo = async (target: string, sync: boolean): Promise<void> => {
+    const writeTo = async (target: string): Promise<void> => {
       const handle = await open(target, "w");
       try {
         for (const doc of this.docs.values()) {
@@ -180,23 +180,22 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
             offset += bytesWritten;
           }
         }
-        if (sync) await handle.sync();
+        await handle.sync();
       } finally {
         await handle.close();
       }
     };
 
+    // Never fall back to rewriting the live file in place: a failed write or lock
+    // must leave the existing spool intact, so drop the partial temp and propagate.
     try {
       await this.withLock(async () => {
-        await writeTo(this.tempPath, true);
+        await writeTo(this.tempPath);
         await rename(this.tempPath, this.filePath);
       });
-    } catch {
-      // Fallback: direct overwrite (e.g. rename fails on Windows, or lock unavailable)
-      await writeTo(this.filePath, false);
-      await unlink(this.tempPath).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
+    } catch (error) {
+      await unlink(this.tempPath).catch(() => undefined);
+      throw error;
     }
   }
 

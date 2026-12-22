@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -9,7 +9,7 @@ import {
   webhookRouteId,
   type WebhookRouteConfig,
 } from "./webhookRouteStore.ts";
-import { writeWebhookRouteReceipt } from "./webhookRouteReceipt.ts";
+import { sweepWebhookRouteReceipts, writeWebhookRouteReceipt } from "./webhookRouteReceipt.ts";
 
 let root: string;
 let savedHome: string | undefined;
@@ -300,6 +300,26 @@ describe("durable webhook route spool", () => {
     // Rows 1-49 were delivered at t=0 (expired); row 50 was delivered recently.
     expect(await store.pruneDelivered(1, 3 * 86_400_000 + 1)).toBe(49);
     expect(store.events().map((row) => row.seq)).toEqual([50]);
+  });
+
+  it("keys the route on the account id, not the token", () => {
+    const a = webhookRouteId({ ...config, accountId: "acct_alice" });
+    const b = webhookRouteId({ ...config, accountId: "acct_bob" });
+    expect(a).not.toBe(b);
+    // The same account (e.g. after rotating its token) reopens the same spool.
+    expect(webhookRouteId({ ...config, accountId: "acct_alice" })).toBe(a);
+  });
+
+  it("keeps the in-flight batch's receipt and its temp files when sweeping", async () => {
+    const store = await open();
+    const dir = path.join(store.dir, "receipts");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "abc.json"), "{}");
+    await writeFile(path.join(dir, "abc.json.1234.tmp"), "{}");
+    await writeFile(path.join(dir, "old.json"), "{}");
+    await writeFile(path.join(dir, "old.json.99.tmp"), "{}");
+    expect(await sweepWebhookRouteReceipts(store.routeId, "abc")).toBe(2);
+    expect((await readdir(dir)).sort()).toEqual(["abc.json", "abc.json.1234.tmp"]);
   });
 
   it("uses a stable route id independent of filter ordering", () => {

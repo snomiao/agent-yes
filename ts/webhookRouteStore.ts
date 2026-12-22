@@ -42,6 +42,8 @@ export interface WebhookRouteConfig {
   target: string;
   wake: boolean;
   apiUrl: string;
+  /** Stable authenticated account id; keeps accounts' spools apart across token switches. */
+  accountId?: string;
   filters: WebhookRouteFilters;
 }
 
@@ -91,6 +93,7 @@ function canonicalConfig(config: WebhookRouteConfig): WebhookRouteConfig {
     target: config.target.trim(),
     wake: config.wake,
     apiUrl: config.apiUrl.replace(/\/+$/u, ""),
+    accountId: config.accountId?.trim() || undefined,
     filters: {
       repos: sort(config.filters.repos),
       kinds: sort(config.filters.kinds),

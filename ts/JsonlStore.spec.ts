@@ -194,6 +194,17 @@ describe("JsonlStore", () => {
       expect(JSON.parse(after[0]!).name).toBe("v3");
     });
 
+    it("keeps the live file intact and rethrows when the compaction write fails", async () => {
+      await store.load();
+      await store.append({ _id: "k1", name: "keep" } as any);
+      await store.append({ _id: "k2", name: "me" } as any);
+      const before = await readFile(TEST_FILE, "utf-8");
+      // A directory squatting on the temp path makes opening it for writing fail.
+      await mkdir(TEST_FILE + "~", { recursive: true });
+      await expect(store.compact()).rejects.toThrow();
+      expect(await readFile(TEST_FILE, "utf-8")).toBe(before);
+    });
+
     it("should handle empty store", async () => {
       await store.load();
       await store.compact();

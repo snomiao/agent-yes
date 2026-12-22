@@ -75,7 +75,9 @@ export async function sweepWebhookRouteReceipts(
   const names = await readdir(dir).catch(() => [] as string[]);
   let removed = 0;
   for (const name of names) {
-    if (keepBatchId && name === `${keepBatchId}.json`) continue;
+    // Keep the active batch's receipt and its in-progress temp files (<id>.json.<pid>.tmp).
+    if (keepBatchId && (name === `${keepBatchId}.json` || name.startsWith(`${keepBatchId}.json.`)))
+      continue;
     await unlink(path.join(dir, name)).then(
       () => removed++,
       () => undefined,

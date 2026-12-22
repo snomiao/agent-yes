@@ -3,6 +3,7 @@ import {
   cmdMy,
   settleSend,
   trackDelivery,
+  superviseStream,
   streamOnce,
   type Endpoint,
   type MyWebhooksDeps,
@@ -542,5 +543,40 @@ describe("edit filters", () => {
     });
     expect(JSON.parse(bodies[0]!).filters).toEqual({ actions: ["opened"] });
     expect(JSON.parse(bodies[1]!).filters).toEqual({ kinds: ["pr"] });
+  });
+});
+
+describe("superviseStream endpoint deletion", () => {
+  it("stops only the deleted endpoint (close 4010) and leaves sibling streams running", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const abort = new AbortController();
+    const sleep = async () => {};
+    const make = (id: string) => {
+      const socket = new FakeWebSocket();
+      sockets.push(socket);
+      return superviseStream({
+        ...streamOptions(socket, { endpoint: { ...endpoint, id } }),
+        deps: deps({ webSocket: () => socket as unknown as WebSocket, sleep }),
+        signal: abort.signal,
+      });
+    };
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    let siblingDone = false;
+    const deleted = make("wh_deleted00000000000");
+    const sibling = make("wh_sibling00000000000").then(() => {
+      siblingDone = true;
+    });
+    sockets[0]!.open();
+    sockets[1]!.open();
+    sockets[0]!.close(4010, "endpoint deleted");
+    await expect(deleted).resolves.toBeUndefined();
+    // The deleted endpoint never reconnects: still exactly one socket for it.
+    expect(sockets.length).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(siblingDone).toBe(false);
+    abort.abort();
+    sockets[1]!.close(1000, "done");
+    await sibling;
+    expect(siblingDone).toBe(true);
   });
 });

@@ -29,6 +29,7 @@ export type Endpoint = {
 };
 
 type EndpointList = {
+  accountId?: string;
   endpoints: Endpoint[];
   usage: {
     endpoints: number;
@@ -487,13 +488,16 @@ async function endpointLog(rest: string[], deps: MyWebhooksDeps): Promise<number
   return 0;
 }
 
-async function resolveEndpoints(client: WebhookApi, selector: string): Promise<Endpoint[]> {
-  const { endpoints } = await client.list();
+async function resolveEndpoints(
+  client: WebhookApi,
+  selector: string,
+): Promise<{ endpoints: Endpoint[]; accountId?: string }> {
+  const { endpoints, accountId } = await client.list();
   const matches = endpoints.filter(
     (endpoint) => endpoint.id === selector || endpoint.kind === selector,
   );
   if (!matches.length) throw new Error(`no owned webhook endpoint matched "${selector}"`);
-  return matches;
+  return { endpoints: matches, accountId };
 }
 
 async function subscribe(rest: string[], deps: MyWebhooksDeps): Promise<number> {
@@ -509,7 +513,7 @@ async function subscribe(rest: string[], deps: MyWebhooksDeps): Promise<number> 
   const argv = await y.parseAsync();
   const selector = requiredPosition(argv._[0], "webhook id or kind");
   const client = api(deps);
-  const endpoints = await resolveEndpoints(client, selector);
+  const { endpoints } = await resolveEndpoints(client, selector);
   const abort = new AbortController();
   let seen = false;
   const tasks = endpoints.map((endpoint) =>
@@ -559,12 +563,13 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
   const target = argv.to.trim();
   if (!target) throw new Error("ay my webhooks route: --to cannot be empty");
   const client = api(deps);
-  const endpoints = await resolveEndpoints(client, selector);
+  const { endpoints, accountId } = await resolveEndpoints(client, selector);
   const config: WebhookRouteConfig = {
     selector,
     target,
     wake: argv.wake,
     apiUrl: client.origin,
+    accountId,
     filters: filtersFrom(argv as Record<string, unknown>),
   };
   const routeId = webhookRouteId(config);
@@ -784,12 +789,19 @@ export type StreamOptions = {
   onGap: (from: number, to: number) => void;
 };
 
-async function superviseStream(options: StreamOptions): Promise<void> {
+export async function superviseStream(options: StreamOptions): Promise<void> {
   let since = options.since;
   let backoff = 500;
   while (!options.signal.aborted) {
     const outcome = await streamOnce({ ...options, since }).catch((error) => {
       if (options.signal.aborted) return { since, reconnect: false };
+      if (error instanceof WebhookApiError && error.status === 410) {
+        // Endpoint deleted: terminal for this endpoint only; siblings keep running.
+        process.stderr.write(
+          `webhook stream ${options.endpoint.id}: endpoint was deleted; stopping\n`,
+        );
+        return { since, reconnect: false };
+      }
       if (error instanceof WebhookApiError && (error.status === 401 || error.status === 400))
         throw error;
       process.stderr.write(
@@ -922,6 +934,10 @@ export async function streamOnce(
             null,
           ),
         );
+        return;
+      }
+      if (event.code === 4010) {
+        finish(new WebhookApiError("webhook endpoint was deleted", 410, null));
         return;
       }
       if (event.code === 4001) {

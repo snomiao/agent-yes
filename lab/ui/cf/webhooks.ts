@@ -178,6 +178,8 @@ async function listEndpoints(
   );
   const quota = webhookQuotas(env);
   return jsonResponse({
+    // Stable account identity (survives token rotation); route spools are keyed by it.
+    accountId: userId,
     endpoints: endpoints.map((endpoint) =>
       endpointView(endpoint, origin, Number(endpoint.events_today), quota),
     ),
