@@ -529,6 +529,8 @@ export interface PendingSend {
   identity: string;
   /** The mailbox record to append once the outcome is known. */
   record: Record<string, unknown>;
+  /** Private route batch receipt, written only after this parked send is delivered. */
+  webhookRouteReceipt?: { routeId: string; batchId: string };
   /** False for `ay send --lines` batches: a stream may legitimately repeat a
    *  batch verbatim, so the drainer must not drop it as a resend. */
   dedupe?: boolean;
