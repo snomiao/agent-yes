@@ -2411,6 +2411,19 @@ function matchesRemoteInventoryKeyword(row: unknown, keyword: string): boolean {
   );
 }
 
+/** Every pid / hex-id token of `selector` must name `target` itself (numeric = pid, hex = agent_id exact or prefix). */
+function scopedTargetOwnsIdentityTokens(target: any, selector: string): boolean {
+  const agentId = typeof target?.agent_id === "string" ? target.agent_id.trim().toLowerCase() : "";
+  for (const token of selector.trim().split(/\s+/)) {
+    if (isNumericPidSelector(token)) {
+      if (target?.pid !== Number(token)) return false;
+    } else if (isHexIdPrefixSelector(token)) {
+      if (!agentId || !agentId.startsWith(token.toLowerCase())) return false;
+    }
+  }
+  return true;
+}
+
 function sameInspectedRemoteTarget(statusTarget: any, inventoryTarget: any): boolean {
   if (
     Number.isSafeInteger(statusTarget?.pid) &&
@@ -2657,6 +2670,10 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
         // Only when the host declared single-agent scope in its status answer: an
         // arbitrary proxy 403 on /api/ls proves nothing, so that fails closed.
         if (!(e instanceof ScopedInventoryDenied) || target?.scoped !== true) throw e;
+        // The host resolved the selector fuzzily (a prompt/cwd mention can resolve
+        // `1111 claude` or an exited hex id to this agent): every identity token must
+        // belong to the bound agent itself, else fail closed.
+        if (!scopedTargetOwnsIdentityTokens(target, keyword)) throw e;
         verified = target;
       }
       if (!sameInspectedRemoteTarget(target, verified))

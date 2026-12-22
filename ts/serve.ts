@@ -486,14 +486,28 @@ async function scopedKeywordOk(keyword: string, scope: TermScope): Promise<boole
  * two lookups). A scoped answer carries `scoped: true`, which tells a sender that this
  * token can only ever address this one agent.
  */
-export function scopedStatusBody<T extends object>(
+export function scopedStatusBody(
   scope: TermScope | undefined,
   record: { pid: number | string },
-  snap: T,
-): (T & { scoped?: true }) | null {
-  if (!scope) return snap;
+  snap: object,
+): Record<string, unknown> | null {
+  if (!scope) return snap as Record<string, unknown>;
   if (String(record.pid) !== String(scope.pid)) return null;
-  return { ...snap, scoped: true };
+  return { ...scopedStatusAllowlist(snap), scoped: true };
+}
+
+/**
+ * The only status fields a scoped (send-inspection) token may read: identity and
+ * liveness. Notes, log paths, pending questions and the rest of the snapshot stay
+ * private to the master token.
+ */
+export function scopedStatusAllowlist(snap: object): Record<string, unknown> {
+  const s = snap as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const k of ["pid", "agent_id", "cli", "cwd", "started_at", "state", "status"])
+    if (s[k] !== undefined) out[k] = s[k];
+  if (typeof s.state === "string") out.alive = s.state !== "stopped";
+  return out;
 }
 
 /**

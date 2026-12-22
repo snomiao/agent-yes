@@ -32,11 +32,41 @@ describe("scopedStatusBody: the status handler rechecks the bound pid", () => {
     expect(scopedStatusBody(scope, { pid: 1111 }, { pid: 1111, state: "idle" })).toEqual({
       pid: 1111,
       state: "idle",
+      alive: true,
       scoped: true,
     });
   });
   it("refuses a record that is not the bound pid (keyword re-resolved to another agent)", () => {
     expect(scopedStatusBody(scope, { pid: 2222 }, { pid: 2222 })).toBeNull();
+  });
+  it("omits note, log paths and questions from a scoped answer (allowlist)", () => {
+    const snap = {
+      pid: 1111,
+      agent_id: "bound0000001",
+      cli: "codex",
+      cwd: "/repo/alpha",
+      started_at: 1700000000000,
+      state: "idle",
+      note: "private note",
+      log_file: "/x/alpha.log",
+      logPath: "/x/alpha.log",
+      question: "Proceed?",
+      pendingQuestion: "Proceed?",
+      activity: "editing",
+    };
+    const body = scopedStatusBody(scope, { pid: 1111 }, snap)!;
+    expect(body).toEqual({
+      pid: 1111,
+      agent_id: "bound0000001",
+      cli: "codex",
+      cwd: "/repo/alpha",
+      started_at: 1700000000000,
+      state: "idle",
+      alive: true,
+      scoped: true,
+    });
+    for (const k of ["note", "logPath", "log_file", "question", "pendingQuestion", "activity"])
+      expect(body).not.toHaveProperty(k);
   });
   it("leaves master-token status untouched (no scoped field)", () => {
     expect(scopedStatusBody(undefined, { pid: 2222 }, { pid: 2222 })).toEqual({ pid: 2222 });

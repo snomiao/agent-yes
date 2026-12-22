@@ -309,6 +309,39 @@ it("an interactive scoped token sends to its bound agent when /api/ls is forbidd
   expect(posts).toEqual([]);
 });
 
+it("a scoped token never accepts a selector whose pid token names another agent", async () => {
+  // The bound agent's prompt merely mentions `1111 claude`; its real pid is 2222.
+  lsCode = 403;
+  statusBody = {
+    pid: 2222,
+    agent_id: "bound0000001",
+    cli: "claude",
+    cwd: "/repo/target",
+    state: "idle",
+    scoped: true,
+  };
+  expect(await sendTo("1111 claude")).toBe(1);
+  expect(posts).toEqual([]);
+});
+
+it("a scoped token never accepts a selector whose hex id token is not its own", async () => {
+  // An exited agent's id appears in the bound agent's prompt.
+  lsCode = 403;
+  statusBody = {
+    pid: 1111,
+    agent_id: "bound0000001",
+    cli: "claude",
+    cwd: "/repo/target",
+    state: "idle",
+    scoped: true,
+  };
+  expect(await sendTo("deadbeef0001 claude")).toBe(1);
+  expect(posts).toEqual([]);
+  // Its own pid and id prefix still work.
+  expect(await sendTo("1111 claude")).toBe(0);
+  expect(await sendTo("bound0 claude")).toBe(0);
+});
+
 it("an unscoped host answering 403 on /api/ls (e.g. a proxy) fails closed", async () => {
   lsCode = 403;
   statusBody = {
