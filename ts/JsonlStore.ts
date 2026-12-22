@@ -155,9 +155,11 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
       let offset = 0;
       let pending: Buffer[] = [];
       let pendingLen = 0;
-      const takeLine = (line: Buffer) => {
+      const takeLine = (line: Buffer, hasNewline: boolean) => {
         const lineStart = offset;
-        const lineLen = line.length + 1; // an unterminated tail counts its newline too
+        // An unterminated final record has no newline byte: counting one would point
+        // `_off + _len` past EOF and make readFull() / compact() read short.
+        const lineLen = line.length + (hasNewline ? 1 : 0);
         offset += lineLen;
         const trimmed = line.toString("utf8").trim();
         if (!trimmed) return;
@@ -187,7 +189,7 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
         let start = 0;
         for (let nl = chunk.indexOf(0x0a, start); nl !== -1; nl = chunk.indexOf(0x0a, start)) {
           pending.push(chunk.subarray(start, nl));
-          takeLine(Buffer.concat(pending, pendingLen + (nl - start)));
+          takeLine(Buffer.concat(pending, pendingLen + (nl - start)), true);
           pending = [];
           pendingLen = 0;
           start = nl + 1;
@@ -197,7 +199,7 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
           pendingLen += chunk.length - start;
         }
       }
-      if (pendingLen > 0) takeLine(Buffer.concat(pending, pendingLen));
+      if (pendingLen > 0) takeLine(Buffer.concat(pending, pendingLen), false);
     } catch (err: any) {
       if (err.code === "ENOENT") return this.docs;
       throw err;

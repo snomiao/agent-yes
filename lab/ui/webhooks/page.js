@@ -129,12 +129,14 @@ function endpointCard(endpoint) {
   });
   node.querySelector(".remove").addEventListener("click", async (event) => {
     if (!confirm(`Delete “${endpoint.name}”? Subscribers will be disconnected.`)) return;
-    await act(
+    // `act` yields null on failure (e.g. a 502 when streams could not be closed): keep the
+    // warning and the endpoint visible so the delete can be retried.
+    const deleted = await act(
       event.currentTarget,
-      () => request(`/${endpoint.id}`, { method: "DELETE" }),
+      () => request(`/${endpoint.id}`, { method: "DELETE" }).then(() => true),
       "Endpoint deleted.",
     );
-    await refresh();
+    if (deleted) await refresh();
   });
   node.querySelector(".menu-edit").addEventListener("click", async (event) => {
     const name = prompt("Endpoint name", endpoint.name);
@@ -235,13 +237,19 @@ document.getElementById("token-create").addEventListener("click", async (event) 
 
 document.getElementById("token-revoke").addEventListener("click", async (event) => {
   if (!confirm("Revoke the CLI token? Existing subscribers will fail when they reconnect.")) return;
-  await act(
+  const revoked = await act(
     event.currentTarget,
-    () => request("/token", { method: "DELETE" }),
+    () => request("/token", { method: "DELETE" }).then(() => true),
     "CLI token revoked.",
   );
-  await refreshTokenStatus();
+  if (revoked) await refreshTokenStatus();
 });
 
-window.addEventListener("ay-auth-changed", refresh);
+window.addEventListener("ay-auth-changed", () => {
+  // A one-time secret belongs to the account that created it: never show it to the next one.
+  secretValue.textContent = "";
+  secretHelp.textContent = "";
+  secretPanel.hidden = true;
+  return refresh();
+});
 refresh();

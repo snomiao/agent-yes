@@ -211,6 +211,30 @@ describe("JsonlStore", () => {
     );
   });
 
+  describe("an unterminated final record", () => {
+    it("indexes it with its real length, so readFull and compaction never read past EOF", async () => {
+      const slimOpts = { slim: { drop: ["body"] } };
+      // A complete line, then a valid record whose newline never landed.
+      await writeFile(
+        TEST_FILE,
+        '{"_id":"a","body":"first"}\n{"_id":"b","body":"last without newline"}',
+      );
+      const slim = new JsonlStore(TEST_FILE, slimOpts);
+      await slim.load();
+      expect((await slim.readFull("b"))?.body).toBe("last without newline");
+      const doc = slim.getById("b") as any;
+      const size = (await readFile(TEST_FILE)).length;
+      // The record ends exactly at EOF: no phantom newline byte counted.
+      expect(doc._off + doc._len).toBe(size);
+      // Compaction copies each record by its byte range: a +1 would be a short read.
+      await slim.compact();
+      const reloaded = new JsonlStore(TEST_FILE, slimOpts);
+      await reloaded.load();
+      expect((await reloaded.readFull("a"))?.body).toBe("first");
+      expect((await reloaded.readFull("b"))?.body).toBe("last without newline");
+    });
+  });
+
   describe("slim readFull across another process's compaction", () => {
     it("rebuilds its index after the file was replaced, never reading another record's bytes", async () => {
       const slimOpts = { slim: { drop: ["body"] } };
