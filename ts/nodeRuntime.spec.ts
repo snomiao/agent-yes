@@ -50,6 +50,13 @@ describe("ensureNodeRuntime", () => {
     expect(process.env.PATH!.split(path.delimiter)[0]).toBe(path.join(home, "bin"));
   });
 
+  it("with the default lookup and write:false never creates a shim in the agent-yes home", async () => {
+    // Real `which`: Bun.which under Bun, "nothing found" under Node/Vitest.
+    // Either way an absent shim must not be materialized when write is false.
+    expect(await ensureNodeRuntime(undefined, { write: false })).toBeNull();
+    await expect(stat(path.join(home, "bin", "node"))).rejects.toThrow();
+  });
+
   it("does not duplicate the PATH entry", async () => {
     await ensureNodeRuntime(noNode);
     await ensureNodeRuntime(noNode);
