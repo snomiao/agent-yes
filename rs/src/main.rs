@@ -616,10 +616,13 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     // as an argv (that would run-and-exit, e.g. `bash -c`), it is typed into the
     // interactive session after the shell prompt is ready — see `initial_input`
     // below and its consumer in AgentContext::run_with_fifo.
+    let mut deferred_first_arg_prompt: Option<String> = None;
     if let Some(ref prompt) = delivered_prompt {
         match cli_config.prompt_arg.as_str() {
             "first-arg" => {
-                cmd_args.insert(0, prompt.clone());
+                // Placed below, once `-y` and restore/session args are in `cmd_args`: a
+                // `--` guard must come after every flag, or Codex reads them as positionals.
+                deferred_first_arg_prompt = Some(prompt.clone());
             }
             "last-arg" => {
                 cmd_args.push(prompt.clone());
@@ -665,6 +668,10 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         }
     } else if args.continue_session {
         cmd_args.extend(cli_config.restore_args.iter().cloned());
+    }
+
+    if let Some(prompt) = deferred_first_arg_prompt.as_deref() {
+        place_first_arg_prompt(&args.cli, &args.cli_args, &mut cmd_args, prompt);
     }
 
     // For an in-place `ay restart --foreground`: the launch argv as it was
@@ -1380,6 +1387,233 @@ mod cwd_passthrough_tests {
             build_cwd_migration("agent-yes", &args(&["claude", "--", "--cwd", "/ws/app"]))
                 .is_none()
         );
+    }
+}
+
+/// Where a `first-arg` prompt goes (mirrors `withFirstArgPrompt` in `ts/index.ts`): first, except
+/// after a leading Codex subcommand, where it follows the arguments. A dash-leading prompt there
+/// gets a `--` so Codex never reads it as a flag.
+fn place_first_arg_prompt(
+    cli: &str,
+    cli_args: &[String],
+    cmd_args: &mut Vec<String>,
+    prompt: &str,
+) {
+    let has_separator = cmd_args.iter().any(|a| a == "--");
+    if !prompt_belongs_after_subcommand(cli, cli_args) {
+        // A prompt that Codex would read as a flag or subcommand must not lead the argv: it
+        // goes last, behind `--`, so it stays literal prompt text.
+        if cli.starts_with("codex")
+            && (prompt.starts_with('-') || CODEX_SUBCOMMAND_WORDS.contains(&prompt))
+        {
+            if !has_separator {
+                cmd_args.push("--".to_string());
+            }
+            cmd_args.push(prompt.to_string());
+        } else {
+            cmd_args.insert(0, prompt.to_string());
+        }
+        return;
+    }
+    // After `exec` / `resume`: a dash-leading prompt, or `resume` / `review` after `exec` (which would be
+    // the nested subcommand), gets `--`.
+    let sub = agent_yes::cli_control::codex_subcommand_index(cli_args);
+    let needs_separator = prompt.starts_with('-')
+        || (sub.is_some_and(|at| cli_args[at] == "exec")
+            && (prompt == "resume" || prompt == "review" || prompt == "help"));
+
+    if needs_separator && !has_separator {
+        cmd_args.push("--".to_string());
+    }
+    cmd_args.push(prompt.to_string());
+}
+
+/// Words Codex reads as a subcommand when they lead its argv (mirrors `ts/index.ts`).
+const CODEX_SUBCOMMAND_WORDS: &[&str] = &[
+    "exec",
+    "resume",
+    "app-server",
+    "review",
+    "login",
+    "logout",
+    "mcp",
+    "fork",
+    "cloud",
+    "apply",
+    "sandbox",
+    "debug",
+    "features",
+    "completion",
+    "mcp-server",
+    // Aliases: `e` = exec, `a` = apply.
+    "e",
+    "a",
+    "help",
+];
+
+/// Does a leading Codex subcommand mean a first-arg prompt must go after the arguments?
+/// Mirrors `promptBelongsAfterSubcommand` in `ts/index.ts`.
+fn prompt_belongs_after_subcommand(cli: &str, cmd_args: &[String]) -> bool {
+    cli.starts_with("codex") && agent_yes::cli_control::codex_subcommand_index(cmd_args).is_some()
+}
+
+#[cfg(test)]
+mod prompt_placement_tests {
+    use super::prompt_belongs_after_subcommand;
+
+    fn sv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn dash_leading_codex_prompt_is_guarded_with_double_dash() {
+        let cli_args = sv(&["exec", "--json"]);
+        let mut cmd = cli_args.clone();
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "--help");
+        assert_eq!(cmd, sv(&["exec", "--json", "--", "--help"]));
+        let mut cmd = cli_args.clone();
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "fix it");
+        assert_eq!(cmd, sv(&["exec", "--json", "fix it"]));
+        let plain = sv(&["--model", "m"]);
+        let mut cmd = plain.clone();
+        super::place_first_arg_prompt("codex", &plain, &mut cmd, "hi");
+        assert_eq!(cmd, sv(&["hi", "--model", "m"]));
+    }
+
+    #[test]
+    fn codex_subcommand_aliases_are_escaped_as_literal_prompts() {
+        for word in ["e", "a", "help"] {
+            let cli_args = sv(&["--model", "m"]);
+            let mut cmd = cli_args.clone();
+            super::place_first_arg_prompt("codex", &cli_args, &mut cmd, word);
+            assert_eq!(cmd, sv(&["--model", "m", "--", word]));
+        }
+    }
+
+    #[test]
+    fn resume_and_review_after_exec_are_guarded_with_double_dash() {
+        for word in ["resume", "review"] {
+            let cli_args = sv(&["exec", "--json"]);
+            let mut cmd = cli_args.clone();
+            super::place_first_arg_prompt("codex", &cli_args, &mut cmd, word);
+            assert_eq!(cmd, sv(&["exec", "--json", "--", word]));
+        }
+        // A plain prompt after `exec` stays unguarded.
+        let cli_args = sv(&["exec"]);
+        let mut cmd = cli_args.clone();
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "fix it");
+        assert_eq!(cmd, sv(&["exec", "fix it"]));
+    }
+
+    #[test]
+    fn the_guard_goes_after_yes_and_session_args_assembled_beforehand() {
+        // main assembles yes/restore/session args BEFORE placing the prompt, so the `--`
+        // sits behind every flag instead of in front of them.
+        let cli_args = sv(&["--model", "m"]);
+        let mut cmd = cli_args.clone();
+        cmd.extend(sv(&[
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--session",
+            "abc",
+        ]));
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "--help");
+        assert_eq!(
+            cmd,
+            sv(&[
+                "--model",
+                "m",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--session",
+                "abc",
+                "--",
+                "--help"
+            ])
+        );
+    }
+
+    #[test]
+    fn subcommand_behind_global_options_takes_the_prompt_after_it() {
+        let args = sv(&["--model", "m", "exec", "--json"]);
+        assert!(super::prompt_belongs_after_subcommand("codex", &args));
+        assert!(!super::prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["--model", "exec"])
+        ));
+        assert!(!super::prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["--", "exec"])
+        ));
+        let place = |prompt: &str| {
+            let mut cmd = args.clone();
+            super::place_first_arg_prompt("codex", &args, &mut cmd, prompt);
+            cmd
+        };
+        assert_eq!(
+            place("fix it"),
+            sv(&["--model", "m", "exec", "--json", "fix it"])
+        );
+        for word in ["resume", "review", "help", "--help"] {
+            assert_eq!(
+                place(word),
+                sv(&["--model", "m", "exec", "--json", "--", word])
+            );
+        }
+    }
+
+    #[test]
+    fn literal_codex_prompts_are_escaped_at_the_spawn_boundary() {
+        let place = |cli_args: &[&str], prompt: &str| {
+            let cli_args = sv(cli_args);
+            let mut cmd = cli_args.clone();
+            super::place_first_arg_prompt("codex", &cli_args, &mut cmd, prompt);
+            cmd
+        };
+        // Plain launch: dash-leading or subcommand-looking prompts go last behind `--`.
+        assert_eq!(
+            place(&["--model", "m"], "--help"),
+            sv(&["--model", "m", "--", "--help"])
+        );
+        assert_eq!(place(&[], "resume"), sv(&["--", "resume"]));
+        assert_eq!(
+            place(&["--model", "m"], "exec"),
+            sv(&["--model", "m", "--", "exec"])
+        );
+        // An ordinary prompt still leads; an existing `--` is reused.
+        assert_eq!(
+            place(&["--model", "m"], "hello"),
+            sv(&["hello", "--model", "m"])
+        );
+        assert_eq!(place(&["--", "x"], "--help"), sv(&["--", "x", "--help"]));
+        // After exec: `resume` is the nested subcommand unless escaped.
+        assert_eq!(
+            place(&["exec", "--json"], "resume"),
+            sv(&["exec", "--json", "--", "resume"])
+        );
+        assert_eq!(
+            place(&["resume", "--last"], "resume"),
+            sv(&["resume", "--last", "resume"])
+        );
+        assert_eq!(
+            place(&["exec", "--", "a"], "resume"),
+            sv(&["exec", "--", "a", "resume"])
+        );
+    }
+
+    #[test]
+    fn codex_exec_prompt_goes_after_the_subcommand() {
+        assert!(prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["exec", "--json"])
+        ));
+        assert!(prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["resume", "--last"])
+        ));
+        assert!(!prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["--model", "m"])
+        ));
+        assert!(!prompt_belongs_after_subcommand("claude", &sv(&["exec"])));
     }
 }
 
