@@ -159,6 +159,7 @@ import {
 import { isWithin, resolveWorkDir } from "./workDir.ts";
 import {
   parseWebhookRouteReceipt,
+  receiptsDelivery,
   writeWebhookRouteReceipt,
   type WebhookRouteReceiptRef,
 } from "./webhookRouteReceipt.ts";
@@ -6902,7 +6903,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
       }
       if (result) {
         const d = result as Awaited<ReturnType<typeof deliverBody>>;
-        if (msg.webhookRouteReceipt && d.submission !== "not-submitted")
+        if (msg.webhookRouteReceipt && receiptsDelivery(d.submission))
           await writeWebhookRouteReceipt(msg.webhookRouteReceipt);
         if (dupKey) delivered.set(dupKey, Date.now());
         await recordMessage({
@@ -7622,7 +7623,7 @@ async function cmdSend(
           submission: receipt.submission,
           evidenceAvailable,
         } = await deliverBody(record, fifoPath, fullBody, trailing, identity, canConfirm));
-        if (webhookRouteReceipt && receipt.submission !== "not-submitted")
+        if (webhookRouteReceipt && receiptsDelivery(receipt.submission))
           await writeWebhookRouteReceipt(webhookRouteReceipt);
         if (dedupeKey) {
           const recentOutcome =

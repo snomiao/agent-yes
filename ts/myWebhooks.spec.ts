@@ -9,6 +9,7 @@ import {
   trackDelivery,
   superviseStream,
   streamOnce,
+  writeSubscribeRow,
   type Endpoint,
   type MyWebhooksDeps,
   type StreamOptions,
@@ -620,6 +621,64 @@ describe("superviseStream endpoint deletion", () => {
     sockets[1]!.close(1000, "done");
     await sibling;
     expect(siblingDone).toBe(true);
+  });
+});
+
+describe("superviseStream cursor after a callback failure", () => {
+  it("reconnects from the last processed event, not from where the connection began", async () => {
+    const sockets = [new FakeWebSocket(), new FakeWebSocket()];
+    const abort = new AbortController();
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const queue = [...sockets];
+    const run = superviseStream({
+      ...streamOptions(sockets[0]!, {
+        onEvent: async (seq) => {
+          if (seq === 3) throw new Error("synthetic callback failure");
+        },
+      }),
+      deps: deps({
+        webSocket: () => queue.shift() as unknown as WebSocket,
+        sleep: async () => {},
+      }),
+      signal: abort.signal,
+    });
+    const ev = (seq: number) =>
+      JSON.stringify({
+        type: "event",
+        seq,
+        event: { kind: "custom", action: "deploy", repo: "synthetic/repo" },
+      });
+    sockets[0]!.open();
+    sockets[0]!.message(ev(2));
+    sockets[0]!.message(ev(3)); // the callback throws here, after seq 2 succeeded
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    sockets[1]!.open();
+    // The second connection resumes after seq 2 instead of replaying from 0.
+    expect(JSON.parse(sockets[1]!.sent[0]!).since).toBe(2);
+    abort.abort();
+    sockets[1]!.close(1000, "done");
+    await run;
+  });
+});
+
+describe("subscribe stdout backpressure", () => {
+  it("waits for drain when stdout is full", async () => {
+    const { EventEmitter } = await import("node:events");
+    const out = Object.assign(new EventEmitter(), { write: vi.fn(() => false) });
+    let done = false;
+    const pending = writeSubscribeRow(
+      "wh_a",
+      4,
+      { kind: "custom", action: "deploy" },
+      false,
+      out as never,
+    ).then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(done).toBe(false); // still waiting for drain
+    out.emit("drain");
+    await pending;
+    expect(done).toBe(true);
+    expect(out.write).toHaveBeenCalledWith("wh_a 4 custom.deploy \n");
   });
 });
 

@@ -85,3 +85,13 @@ export async function sweepWebhookRouteReceipts(
   }
   return removed;
 }
+
+/**
+ * May a delivery with this submission outcome advance the durable webhook cursor?
+ * Only an outcome the target accepted (submitted, or queued inside the CLI) or one that
+ * cannot be checked by design (`unchecked`). `not-submitted` and `unconfirmed` (no
+ * evidence either way) must stay unreceipted so the batch is retried.
+ */
+export function receiptsDelivery(submission: string): boolean {
+  return submission === "submitted" || submission === "queued" || submission === "unchecked";
+}

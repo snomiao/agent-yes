@@ -547,12 +547,7 @@ async function subscribe(rest: string[], deps: MyWebhooksDeps): Promise<number> 
           if (seen) return;
           seen = true;
         }
-        const row = { endpointId: endpoint.id, seq, event };
-        process.stdout.write(
-          argv.json
-            ? JSON.stringify(row) + "\n"
-            : `${endpoint.id} ${seq} ${event.kind}.${event.action} ${event.repo ?? ""}\n`,
-        );
+        await writeSubscribeRow(endpoint.id, seq, event, argv.json);
         if (argv.once) abort.abort();
       },
       onCursor: async () => {},
@@ -755,6 +750,23 @@ export async function writeStdout(
   if (!stream.write(chunk)) await once(stream as NodeJS.EventEmitter, "drain");
 }
 
+/** One `subscribe` output row, waiting for `drain` like the other stdout writers. */
+export async function writeSubscribeRow(
+  endpointId: string,
+  seq: number,
+  event: { kind: string; action: string; repo?: string | null },
+  json: boolean,
+  stream?: Pick<NodeJS.WriteStream, "write" | "once">,
+): Promise<void> {
+  const row = { endpointId, seq, event };
+  await writeStdout(
+    json
+      ? JSON.stringify(row) + "\n"
+      : `${endpointId} ${seq} ${event.kind}.${event.action} ${event.repo ?? ""}\n`,
+    stream,
+  );
+}
+
 /** Whether a route's existing spool (never created here) still has undelivered work. */
 async function pendingBacklog(routeId: string): Promise<boolean> {
   if (!existsSync(webhookRouteDir(routeId))) return false;
@@ -916,6 +928,23 @@ async function endpointGone(options: StreamOptions): Promise<boolean> {
   }
 }
 
+/** Attach the last processed cursor to a stream error (non-objects pass through). */
+function withStreamCursor(error: unknown, cursor: number): unknown {
+  if (error && typeof error === "object") {
+    try {
+      Object.defineProperty(error, "streamCursor", { value: cursor, configurable: true });
+    } catch {
+      /* frozen error: fall back to the pre-failure cursor */
+    }
+  }
+  return error;
+}
+
+export function streamCursorOf(error: unknown): number | undefined {
+  const value = (error as { streamCursor?: unknown } | null)?.streamCursor;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 export async function superviseStream(options: StreamOptions): Promise<void> {
   let since = options.since;
   let backoff = 500;
@@ -934,7 +963,7 @@ export async function superviseStream(options: StreamOptions): Promise<void> {
       process.stderr.write(
         `webhook stream ${options.endpoint.id}: ${error instanceof Error ? error.message : String(error)}; reconnecting\n`,
       );
-      return { since, reconnect: true };
+      return { since: Math.max(since, streamCursorOf(error) ?? 0), reconnect: true };
     });
     const progressed = outcome.since > since;
     since = outcome.since;
@@ -976,9 +1005,12 @@ export async function streamOnce(
       if (openTimeout) clearTimeout(openTimeout);
       if (ping) clearInterval(ping);
       options.signal.removeEventListener("abort", abort);
+      // A failed stream still reports how far it got, so the supervisor reconnects from
+      // the last processed event instead of replaying everything this connection did.
       void frames.then(
-        () => (error ? reject(error) : resolve({ since: cursor, reconnect })),
-        (frameError) => reject(error ?? frameError),
+        () =>
+          error ? reject(withStreamCursor(error, cursor)) : resolve({ since: cursor, reconnect }),
+        (frameError) => reject(withStreamCursor(error ?? frameError, cursor)),
       );
     };
     const failFrame = (error: unknown) => {
