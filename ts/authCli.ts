@@ -148,7 +148,7 @@ export function readAuthState(home = agentYesHome()): AuthState | null {
   return {
     url: parsed.url,
     token,
-    tokenSavedAt: token ? (rawSavedAt ?? rawUpdatedAt ?? new Date().toISOString()) : undefined,
+    tokenSavedAt: token ? (rawSavedAt ?? rawUpdatedAt) : undefined,
     updatedAt: rawUpdatedAt ?? rawSavedAt,
   };
 }
@@ -160,6 +160,46 @@ const AUTH_LOCK_STALE_MS = 30_000;
 function sleepSync(ms: number): void {
   const buf = new Int32Array(new SharedArrayBuffer(4));
   Atomics.wait(buf, 0, 0, ms);
+}
+
+/**
+ * Remove a stale lock without racing other waiters: recovery itself is serialized by an
+ * exclusive `.recover` file, and the lock's mtime and owner token are re-verified while
+ * holding it, so a lock freshly acquired by another process is never removed.
+ */
+function removeStaleAuthLock(lockPath: string): void {
+  const recoverPath = `${lockPath}.recover`;
+  let recoverFd: number;
+  try {
+    recoverFd = openSync(recoverPath, "wx", 0o600);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    try {
+      // A crashed recoverer must not block recovery forever.
+      if (Date.now() - statSync(recoverPath).mtimeMs > AUTH_LOCK_STALE_MS) {
+        rmSync(recoverPath, { force: true });
+      }
+    } catch {
+      // ignore: retry on the next loop iteration
+    }
+    return;
+  }
+  try {
+    const before = readFileSync(lockPath, "utf8");
+    const st = statSync(lockPath);
+    if (Date.now() - st.mtimeMs <= AUTH_LOCK_STALE_MS) return;
+    if (readFileSync(lockPath, "utf8") !== before) return;
+    rmSync(lockPath, { force: true });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  } finally {
+    try {
+      closeSync(recoverFd);
+    } catch {
+      // ignore close errors
+    }
+    rmSync(recoverPath, { force: true });
+  }
 }
 
 export function withAuthStateLock<T>(home: string, fn: () => T): T {
@@ -196,15 +236,7 @@ export function withAuthStateLock<T>(home: string, fn: () => T): T {
           throw new Error(`Auth state lock path is a directory (${lockPath})`);
         }
         if (Date.now() - st.mtimeMs > AUTH_LOCK_STALE_MS) {
-          // Move the stale lock to a unique path before deleting so concurrent
-          // waiters cannot unlink a lock freshly acquired by another process.
-          const stalePath = `${lockPath}.stale.${randomUUID()}`;
-          renameSync(lockPath, stalePath);
-          try {
-            rmSync(stalePath, { force: true });
-          } catch {
-            // ignore cleanup errors on moved stale lock
-          }
+          removeStaleAuthLock(lockPath);
         }
       } catch (cleanupErr) {
         const cleanupCode = (cleanupErr as NodeJS.ErrnoException).code;

@@ -647,4 +647,35 @@ describe("authCli", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it("does not fabricate tokenSavedAt for legacy auth.json without a timestamp", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      writeFileSync(
+        path.join(home, "auth.json"),
+        JSON.stringify({ url: "https://ay.example.test", token: "tok" }),
+        "utf8",
+      );
+      const state = readAuthState(home);
+      expect(state?.token).toBe("tok");
+      expect(state?.tokenSavedAt).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers a stale lock together with a crashed stale .recover lock", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      const lockPath = path.join(home, "auth.json.lock");
+      const old = new Date(Date.now() - 60_000);
+      for (const p of [lockPath, `${lockPath}.recover`]) {
+        writeFileSync(p, "999999:dead\n", "utf8");
+        utimesSync(p, old, old);
+      }
+      expect(withAuthStateLock(home, () => "ok")).toBe("ok");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
