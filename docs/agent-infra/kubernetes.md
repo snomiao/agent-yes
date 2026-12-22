@@ -101,7 +101,7 @@ Shape the request so the mapping to AX stays trivial:
 | ------------------------ | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
 | Sandbox runtime          | GKE Sandbox (gVisor) node pool, `runtimeClassName: gvisor` | Install gVisor or Kata yourself (Kata needs bare-metal / nested-virt nodes); or **Fargate** (one microVM per pod, EFS only) | gVisor / Kata installed by you |
 | agent-sandbox controller | **Managed** GKE feature                                    | Open-source controller                                                                                                      | Open-source controller         |
-| Model auth without keys  | Claude on **Vertex AI** + Workload Identity                | Claude on **Bedrock** + EKS Pod Identity                                                                                    | API-key Secret                 |
+| Model auth without keys  | Claude on **Vertex AI** + Workload Identity                | Claude on **Bedrock** + EKS Pod Identity (EC2 nodes only; on **Fargate** use IRSA)                                          | API-key Secret                 |
 | Egress allowlist         | FQDN network policy (Dataplane V2)                         | Cilium FQDN policy, or an egress proxy                                                                                      | Cilium / egress proxy          |
 | Workspace volume         | PD / Filestore                                             | EBS / EFS (Fargate: EFS)                                                                                                    | local-path                     |
 | Idle suspend             | Agent Substrate (preview, see google-ax.md)                | not available → scale-to-zero by deleting idle pods                                                                         | same as EKS                    |
@@ -164,6 +164,8 @@ spec:
           # `workingDir` is fixed at creation, so the entrypoint reads the path the
           # init step wrote and changes into it before launching `ay`.
           command: ["sh", "-c", 'cd "$(cat /ws/.checkout-path)" && exec ay "$@"', "--"]
+          # The hub must escape `$` as `$$` in every arg it builds: Kubernetes expands
+          # `$(VAR)` in args before the shell runs, which would rewrite a literal prompt.
           args: ["claude", "--", "<prompt from spawn request>"]
           env:
             - { name: AGENT_YES_HOME, value: /agent-yes-home }
@@ -272,7 +274,8 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
 5. **Egress allowlist.** Allow only the model endpoint, GitHub and package registries,
    plus the infrastructure a default-deny policy would otherwise break: DNS (UDP/TCP 53
    to cluster DNS) and the cloud credential endpoints (GKE Workload Identity: the
-   metadata server; EKS Pod Identity: the node-local agent at `169.254.170.23`).
+   metadata server; EKS Pod Identity: the node-local agent at `169.254.170.23`; IRSA on Fargate: the
+   regional STS endpoint).
    Agents run auto-approved, so this is the main thing that limits prompt injection.
 6. **Gate on the hub.** The `provisionAllowlist` / `provisionHook` check runs on the
    hub before any pod exists. The pod's own `ay serve` should refuse `/api/spawn`
