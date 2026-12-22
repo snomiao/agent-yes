@@ -1,4 +1,4 @@
-import { appendFile, mkdir, open, rename, unlink } from "fs/promises";
+import { appendFile, mkdir, open, rename, truncate, unlink } from "fs/promises";
 import { createReadStream, existsSync } from "fs";
 import { createInterface } from "readline";
 import path from "path";
@@ -122,7 +122,17 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
     const { _id: _, ...rest } = doc;
     const fullDoc = { _id: id, ...rest } as T & JsonlDoc;
     return await this.withLock(async () => {
-      await appendFile(this.filePath, JSON.stringify(fullDoc) + "\n");
+      // Never append onto a partial record: isolate an unterminated tail first,
+      // and roll back this write if it fails midway (e.g. disk full).
+      const before = await this.endState();
+      if (before.size > 0 && !before.terminated) await appendFile(this.filePath, "\n");
+      const safeSize = before.size > 0 && !before.terminated ? before.size + 1 : before.size;
+      try {
+        await appendFile(this.filePath, JSON.stringify(fullDoc) + "\n");
+      } catch (error) {
+        await truncate(this.filePath, safeSize).catch(() => undefined);
+        throw error;
+      }
       // Update in-memory
       const existing = this.docs.get(fullDoc._id);
       if (existing) {
@@ -147,6 +157,20 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
         this.docs.set(id, { ...existing, ...patch } as T & JsonlDoc);
       }
     });
+  }
+
+  private async endState(): Promise<{ size: number; terminated: boolean }> {
+    const handle = await open(this.filePath, "r").catch(() => null);
+    if (!handle) return { size: 0, terminated: true };
+    try {
+      const { size } = await handle.stat();
+      if (size === 0) return { size, terminated: true };
+      const last = Buffer.alloc(1);
+      await handle.read(last, 0, 1, size - 1);
+      return { size, terminated: last[0] === 0x0a };
+    } finally {
+      await handle.close();
+    }
   }
 
   /**

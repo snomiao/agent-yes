@@ -122,7 +122,7 @@ export function cleanStringList(value: unknown, limit = 50): string[] | undefine
 /** Explicit validation for stored endpoint filters: reject instead of silently truncating. */
 export function filterListError(value: unknown, limit = 50): string | undefined {
   if (value === undefined || value === null || typeof value !== "object") return undefined;
-  for (const key of ["repos", "kinds", "actions"] as const) {
+  for (const key of ["repos", "kinds", "actions", "notSenders"] as const) {
     const list = (value as Record<string, unknown>)[key];
     if (!Array.isArray(list)) continue;
     const items = new Set(

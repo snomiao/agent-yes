@@ -2,6 +2,7 @@ import type { D1Database } from "@better-auth/core";
 import { activeEndpoint, dbFirst, dbRows } from "./webhook-db";
 import {
   cleanFilter,
+  filterListError,
   jsonResponse,
   sha256,
   streamEventVisible,
@@ -141,6 +142,12 @@ export class WebhookHub {
     // all authenticate concurrently and oversubscribe the endpoint.
     if (webhookSocketAdmission(this.env, this.state.getWebSockets()) === "authenticated") {
       socket.close(4013, "too many authenticated subscribers");
+      return;
+    }
+    // Reject oversized lists outright: silent truncation would drop subscriptions
+    // while hello.last still advances the client's cursor.
+    if (filterListError(hello)) {
+      socket.close(4003, "subscription filters too large");
       return;
     }
     const all = hello.all === true;

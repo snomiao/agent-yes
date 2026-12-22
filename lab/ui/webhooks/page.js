@@ -220,11 +220,16 @@ document.getElementById("token-create").addEventListener("click", async (event) 
     "CLI token created.",
   );
   if (!result) return;
+  const warning =
+    result.streamsClosed === false
+      ? " Warning: some streams using the previous token could not be disconnected yet and may stay connected until they reconnect. Create the token again to retry disconnecting them."
+      : "";
   revealSecret(
     "Copy the account token",
     result.token,
-    "Set it as AGENT_YES_TOKEN. It is shown once.",
+    `Set it as AGENT_YES_TOKEN. It is shown once.${warning}`,
   );
+  if (warning) setStatus(`CLI token created.${warning}`, true);
   await refreshTokenStatus();
 });
 

@@ -628,6 +628,7 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
       const receipt = store.receiptRef(batch);
       let code: number;
       try {
+        await serial.run(() => store.markDispatched(batch));
         code = await deps.send([
           agent.agent_id || String(agent.pid),
           pointer,

@@ -78,11 +78,29 @@ describe("durable webhook route spool", () => {
     expect(store.pending()).toEqual([]);
   });
 
+  it("retries an attempt that crashed before dispatch immediately, but respects a dispatched park", async () => {
+    let store = await open();
+    await store.spool("wh_endpoint", 1, { kind: "issue", action: "opened" });
+    const first = await store.prepareDelivery("lane", 10_000, 60_000);
+    // Crash before ay send was ever invoked: restart must not wait out the park window.
+    store = await open();
+    const retry = await store.prepareDelivery("lane", 10_100, 60_000);
+    expect(retry.send).toBe(true);
+    expect(retry.batch?.batchId).not.toBe(first.batch?.batchId);
+
+    await store.markDispatched(retry.batch!, 10_100);
+    store = await open();
+    const parked = await store.prepareDelivery("lane", 10_200, 60_000);
+    expect(parked.send).toBe(false);
+    expect(parked.batch?.batchId).toBe(retry.batch?.batchId);
+  });
+
   it("keeps a busy target's event past parked-send expiry and retries from the spool", async () => {
     const store = await open();
     await store.spool("wh_endpoint", 1, { kind: "issue", action: "opened" });
     const first = await store.prepareDelivery("busy", 10_000, 1_000);
     expect(first.send).toBe(true);
+    await store.markDispatched(first.batch!, 10_000);
 
     const parked = await store.prepareDelivery("busy", 10_999, 1_000);
     expect(parked.send).toBe(false);

@@ -662,6 +662,19 @@ describe("account webhook backend", () => {
     );
   });
 
+  it("closes with 4003 instead of truncating an oversized subscription filter", async () => {
+    const f = await fixture();
+    const owner = await addAccount(f, "filter-owner");
+    const endpoint = await createEndpoint(f, owner);
+    await deliver(f, endpoint, pingPayload(), { delivery: "filter-1" });
+    const { hub, state } = f.hubs.get(endpoint.id)!;
+    const socket = new FakeSocket({ endpointId: endpoint.id, authed: false, at: Date.now() });
+    state.sockets.push(socket);
+    const repos = Array.from({ length: 51 }, (_, i) => `o/r${i}`);
+    await hub.webSocketMessage(socket as never, JSON.stringify({ auth: owner, repos }));
+    expect(socket.closed?.code).toBe(4003);
+  });
+
   it("never restarts a hub sequence and never reuses a deleted endpoint id", async () => {
     const f = await fixture();
     const token = await addAccount(f, "sequence");

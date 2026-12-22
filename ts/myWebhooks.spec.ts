@@ -486,6 +486,7 @@ describe("settleSend", () => {
     const store = await WebhookRouteStore.open("route_0123456789abcdef");
     await store.spool("wh_e", 1, { kind: "custom", action: "received", body: "x" }, 1);
     const { batch } = await store.prepareDelivery("lane");
+    await store.markDispatched(batch!);
     return { store, batch: batch! };
   }
 

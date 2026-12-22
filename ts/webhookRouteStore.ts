@@ -61,6 +61,8 @@ export interface WebhookRouteBatch {
   count: number;
   target: string;
   attemptedAt: number;
+  /** Set right before `ay send` is invoked; absent means the attempt never reached the send queue. */
+  dispatchedAt?: number;
 }
 
 interface WebhookRouteState {
@@ -342,7 +344,10 @@ export class WebhookRouteStore {
     const existing = this.state.inFlight;
     if (existing) {
       if (await this.commitReceipt(existing)) return { send: false };
-      if (now - existing.attemptedAt < parkExpiryMs) return { batch: existing, send: false };
+      // Only an attempt that reached `ay send` can be parked; one that crashed before
+      // dispatch never left this process, so it is retried immediately.
+      if (existing.dispatchedAt !== undefined && now - existing.attemptedAt < parkExpiryMs)
+        return { batch: existing, send: false };
       delete this.state.inFlight;
       await this.saveState();
     }
@@ -359,6 +364,13 @@ export class WebhookRouteStore {
     this.state.inFlight = batch;
     await this.saveState();
     return { batch, send: true };
+  }
+
+  /** Persist that the batch is about to be handed to `ay send` (so a crash now counts as parked). */
+  async markDispatched(batch: WebhookRouteBatch, now = Date.now()): Promise<void> {
+    if (this.state.inFlight?.batchId !== batch.batchId) return;
+    this.state.inFlight = { ...this.state.inFlight, dispatchedAt: now };
+    await this.saveState();
   }
 
   receiptRef(batch: WebhookRouteBatch): WebhookRouteReceiptRef {

@@ -175,6 +175,20 @@ describe("JsonlStore", () => {
     });
   });
 
+  describe("append after a partial write", () => {
+    it("isolates an unterminated tail so the retried record stays readable", async () => {
+      await store.load();
+      await store.append({ _id: "a", name: "first" } as any);
+      // A previous append died midway (disk full): partial JSON, no newline.
+      await writeFile(TEST_FILE, (await readFile(TEST_FILE, "utf-8")) + '{"_id":"b","name":"hal');
+      await store.append({ _id: "b", name: "retried" } as any);
+      const reloaded = new JsonlStore(TEST_FILE);
+      const docs = await reloaded.load();
+      expect(docs.get("a")?.name).toBe("first");
+      expect(docs.get("b")?.name).toBe("retried");
+    });
+  });
+
   describe("compact", () => {
     it("should deduplicate entries", async () => {
       await store.load();
