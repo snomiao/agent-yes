@@ -2615,6 +2615,9 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
         // As on the live-status path: a short hex selector may name an exited agent by
         // id prefix, which must not hide behind a newer exited prompt mention.
         isHexIdPrefixSelector(keyword),
+        // The host resolved this selector (to the exited agent): a live replacement must
+        // satisfy the host's own matching, not a broader CLI substring (`code` -> `codex`).
+        true,
       );
     } else if (!isNumericPidSelector(keyword)) {
       // `/api/status/:keyword` picks the newest match (e.g. Rust `resolve_one`), even

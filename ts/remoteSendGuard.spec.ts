@@ -667,3 +667,13 @@ it("a compound selector's non-id tokens are strict after a host 404 (`abcdef cla
   expect(await sendTo("abcdef claud")).toBe(1);
   expect(posts).toEqual([]);
 });
+
+it("an exited fuzzy match is not replaced by a live agent that only matches by CLI substring", async () => {
+  statusBody = { pid: 1111, cli: "claude", cwd: "/repo/code", state: "stopped" };
+  rows = [
+    { pid: 1111, cli: "claude", cwd: "/repo/code", status: "exited" },
+    { pid: 2222, cli: "codex", cwd: "/repo/other", status: "active" },
+  ];
+  expect(await sendTo("code")).toBe(1);
+  expect(posts).toEqual([]);
+});
