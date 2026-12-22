@@ -59,6 +59,22 @@ describe("replyTargetFromEnvelope", () => {
     expect(replyTargetFromEnvelope(remoteBody("rm -rf /"), "3f9a1c2e").ok).toBe(false);
     expect(replyTargetFromEnvelope("plain text", "3f9a1c2e").ok).toBe(false);
   });
+  it("refuses local targets or CLI flags in a remote envelope reply attribute", () => {
+    for (const bad of [
+      "1111",
+      "pe000000bbbb",
+      ".",
+      "--force",
+      "-i",
+      "-bad:target",
+      "fleet:",
+      ":1111",
+    ]) {
+      const r = replyTargetFromEnvelope(remoteBody(`ay send ${bad} "..."`), "3f9a1c2e");
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toMatch(/not a valid remote target/);
+    }
+  });
 });
 
 describe("resolveReplyRoute", () => {
@@ -145,6 +161,33 @@ describe("resolveReplyRoute", () => {
     );
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toMatch(/different senders/);
+  });
+  it("refuses a nonce collision between a local message and an unroutable remote message", () => {
+    const unroutableRemote = rec({
+      nonce: undefined,
+      remote: "wire",
+      body: remoteBody('ay send &lt;alias-for-room-r000&gt;:m:1111 "..."'),
+    });
+    const r = resolveReplyRoute([rec({}), unroutableRemote], ME, "3f9a1c2e");
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/different senders/);
+  });
+  it("refuses a remote wire message whose reply attribute targets a local PID, agent_id, or CLI flag", () => {
+    for (const bad of ["1111", "pe000000bbbb", "--force", "-i"]) {
+      const r = resolveReplyRoute(
+        [
+          rec({
+            nonce: undefined,
+            remote: "wire",
+            body: remoteBody(`ay send ${bad} "..."`),
+          }),
+        ],
+        ME,
+        "3f9a1c2e",
+      );
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toMatch(/not a valid remote target/);
+    }
   });
   it("refuses a message with no agent sender", () => {
     const r = resolveReplyRoute([rec({ from: null, origin: "shell" })], ME, "3f9a1c2e");

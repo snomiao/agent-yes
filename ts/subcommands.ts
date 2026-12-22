@@ -6845,7 +6845,7 @@ export async function streamSendBatches(
 async function cmdSend(
   rest: string[],
   inputBody?: string,
-  internal: { stream?: boolean } = {},
+  internal: { stream?: boolean; resolvedRemote?: ResolvedRemote } = {},
 ): Promise<number> {
   const y = yargs(rest)
     .help(false)
@@ -7015,7 +7015,7 @@ async function cmdSend(
 
   const codeName = argv.code.toLowerCase();
   {
-    const remote = await resolveRemoteSpec(keyword);
+    const remote = internal.resolvedRemote ?? (await resolveRemoteSpec(keyword));
     // --raw / AGENT_YES_SEND_RAW means "deliver verbatim"; it has to be honoured
     // on this path too, now that the remote path wraps at all.
     if (remote && argv.interrupt)
@@ -7642,8 +7642,19 @@ async function cmdReply(rest: string[]): Promise<number> {
     process.stderr.write(`ay reply: ${route.error}\n`);
     return 1;
   }
+  let resolvedRemote: ResolvedRemote | undefined;
+  if (route.remote) {
+    const remote = await resolveRemoteSpec(route.target);
+    if (!remote) {
+      process.stderr.write(
+        `ay reply: remote target '${route.target}' does not match any configured remote — refusing to fall back to a local agent\n`,
+      );
+      return 1;
+    }
+    resolvedRemote = remote;
+  }
   process.stderr.write(`ay reply: answering message ${nonce} → ${route.target}\n`);
-  return await cmdSend([route.target, ...rest.slice(1)]);
+  return await cmdSend([route.target, ...rest.slice(1)], undefined, { resolvedRemote });
 }
 
 /**

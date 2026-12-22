@@ -39,6 +39,19 @@ function bodyHasNonce(body: string, nonce: string): boolean {
 }
 
 /**
+ * Whether `target` has the shape of a remote `ay send` target (and never a CLI
+ * flag or a bare local PID / agent_id / keyword):
+ *   - `<alias>:<keyword>` or `<alias>:<member>:<keyword>`
+ *   - `<token>@<host>:<port>[:<keyword>]`
+ *   - `webrtc://…` or `http(s)://…` share link
+ */
+export function isRemoteReplyTarget(target: string): boolean {
+  if (!target || target.startsWith("-")) return false;
+  const colon = target.indexOf(":");
+  return colon > 0 && colon < target.length - 1;
+}
+
+/**
  * The route named in a stored envelope's `reply='ay send <target> "..."'`, or a
  * reason it is unusable. Used for messages that crossed a host boundary: there
  * the sender's own cwd/pid mean nothing here, but the receiving daemon already
@@ -59,6 +72,11 @@ export function replyTargetFromEnvelope(
     return {
       ok: false,
       error: `its reply route still has a placeholder (${target}) — this host has no alias for the sender's host/room; add one, or reply with a full \`ay send\` target`,
+    };
+  if (!isRemoteReplyTarget(target))
+    return {
+      ok: false,
+      error: `its reply route (${target}) is not a valid remote target — refusing to route a remote message locally or as a CLI flag`,
     };
   return { ok: true, target };
 }
@@ -91,24 +109,32 @@ export function resolveReplyRoute(
     };
 
   const targets = new Map<string, { target: string; remote: boolean }>();
-  let lastError = "";
+  const unroutableErrors: string[] = [];
   for (const rec of hits) {
     if (rec.remote) {
       const r = replyTargetFromEnvelope(rec.body, nonce);
-      if (r.ok) targets.set(r.target, { target: r.target, remote: true });
-      else lastError = r.error;
+      if (r.ok) targets.set(`remote:${r.target}`, { target: r.target, remote: true });
+      else unroutableErrors.push(r.error);
       continue;
     }
     const from = rec.from;
     const target = from?.agent_id || (from?.pid ? String(from.pid) : "");
-    if (target) targets.set(target, { target, remote: false });
-    else lastError = "it has no agent sender (a human shell or the console wrote it)";
+    if (target && !target.startsWith("-"))
+      targets.set(`local:${target}`, { target, remote: false });
+    else if (target) unroutableErrors.push(`invalid local sender target (${target})`);
+    else unroutableErrors.push("it has no agent sender (a human shell or the console wrote it)");
   }
-  if (targets.size === 0) return { ok: false, error: `cannot reply to ${nonce}: ${lastError}` };
-  if (targets.size > 1)
+  if (targets.size === 0)
+    return { ok: false, error: `cannot reply to ${nonce}: ${unroutableErrors.at(-1)}` };
+  if (targets.size > 1 || unroutableErrors.length > 0) {
+    const names = [
+      ...[...targets.values()].map((t) => t.target),
+      ...(unroutableErrors.length > 0 ? ["unroutable sender"] : []),
+    ];
     return {
       ok: false,
-      error: `nonce ${nonce} matches different senders (${[...targets.keys()].join(", ")}) — use \`ay send <target> …\` explicitly`,
+      error: `nonce ${nonce} matches different senders (${names.join(", ")}) — use \`ay send <target> …\` explicitly`,
     };
+  }
   return { ok: true, ...[...targets.values()][0]! };
 }
