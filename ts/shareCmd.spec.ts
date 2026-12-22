@@ -1259,3 +1259,15 @@ describe("#637 review: failures, rooms and environments", () => {
     expect(nameAtProbe).toBeUndefined();
   });
 });
+
+describe("ay share mcp", () => {
+  it("hands off to the remote MCP CLI without touching the daemon", async () => {
+    expect(await share("mcp", "--help")).toBe(0);
+    expect(out).toContain("ay share mcp login");
+    expect(await share("mcp", "status")).toBe(1); // nothing signed in under this home
+    expect(out).toContain("not signed in");
+    expect(daemon.inspectServeDaemon).not.toHaveBeenCalled();
+    expect(await share("--help")).toBe(0);
+    expect(out).toContain("ay share mcp <login|status|logout>");
+  });
+});

@@ -1,6 +1,6 @@
 # Managing agents with a fleet file
 
-A fleet maps logical role names to agent CLIs and workspaces. Run `ay fleet` on the machine managing the fleet. Its registry lives in `$AGENT_YES_HOME/fleets/<fleet>.json`. Each running role keeps its own agent ID. Two roles can use the same CLI and directory.
+A fleet maps logical role names to agent CLIs and workspaces. Run `ay fleet` on the machine managing the fleet. Its registry lives in `$AGENT_YES_HOME/fleets/<fleet>.json`. Each running role keeps its own agent ID. Two roles can use the same CLI and directory. For canonical role/shape terminology, human-to-agent shorthand (`sub:`, `bg:`, `wt:`, `lead:`, `delegate:`, `swarm:`), and when to pick a subagent vs worktree agent vs fleet vs swarm, see [Fleet concepts, naming & shorthand](fleet-concepts.md).
 
 ```sh
 ay fleet init --preset builder-reviewer

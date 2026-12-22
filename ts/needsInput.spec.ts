@@ -229,6 +229,21 @@ test("claude login-method menu is needs_input and is never auto-answered", () =>
   expect(matchesAny(claudeEnter, LOGIN_MENU.join("\n"))).toBe(false);
 });
 
+test.each(["claude", "glm"])("%s onboarding prose neither types keys nor claims a menu", (cli) => {
+  const cfg = defaults[cli]!;
+  for (const text of [
+    "The example shows ❯ ✔ Auto (match terminal) when selected.",
+    "The example shows ❯ ✔ Dark mode when selected.",
+    "Discuss Select login method after the task completes.",
+    "Choose the text style that looks best with your terminal",
+    "Select login method:",
+  ]) {
+    const screen = [text, "", "❯", "? for shortcuts"];
+    expect(matchesAny(cfg.enter ?? [], screen.join("\n")), text).toBe(false);
+    expect(classifyNeedsInput(screen, cfg), text).toBeNull();
+  }
+});
+
 // agy's first-run login picker (signed out). While it is on screen the run loop
 // lets user keystrokes through before the first ready match, so it must match
 // needsInput — and auto-yes must never pick a sign-in method by itself.

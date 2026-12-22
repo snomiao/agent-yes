@@ -35,25 +35,30 @@ describe("pm2StartEnv", () => {
       AY_NAME: "beta",
       AGENT_YES_ICE_PUBLIC_IPS: "192.0.2.10",
       CF_TURN_KEY_ID: "turn-key",
-      AY_ROOM_URL: prior.AY_ROOM_URL,
     });
-    // the join secret belongs to one env-room join, not to every daemon
+    // room credentials belong to one env-room join, not to every daemon
     expect(env.AY_JOIN_SECRET).toBeUndefined();
     expect(env.AY_ROOM).toBeUndefined();
+    expect(env.AY_ROOM_URL).toBeUndefined();
     expect(env.AGENT_YES_PID).toBeUndefined();
   });
 
-  it("a member reading its room from its env keeps AY_ROOM / AY_JOIN_SECRET", async () => {
+  it("a member reading its room from its env keeps AY_ROOM / AY_ROOM_URL / AY_JOIN_SECRET", async () => {
     const { pm2StartEnv } = await load();
     const env = pm2StartEnv({}, prior, ["--webrtc", "--join"]);
-    expect(env).toMatchObject({ AY_JOIN_SECRET: "j1.synthetic", AY_ROOM: "room-link" });
-    // a member with its link on the args needs neither
+    expect(env).toMatchObject({
+      AY_JOIN_SECRET: "j1.synthetic",
+      AY_ROOM: "room-link",
+      AY_ROOM_URL: prior.AY_ROOM_URL,
+    });
+    // a member with its link on the args needs none of them
     const linked = pm2StartEnv({}, prior, [
       "--webrtc",
       "https://agent-yes.com/w/#r:e1.x:j1.y",
       "--join",
     ]);
     expect(linked.AY_JOIN_SECRET).toBeUndefined();
+    expect(linked.AY_ROOM_URL).toBeUndefined();
   });
 
   it("this shell's values win, and an empty one removes the setting", async () => {

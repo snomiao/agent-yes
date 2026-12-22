@@ -1,6 +1,6 @@
 {
   "name": "agent-yes",
-  "version": "1.326.1",
+  "version": "1.339.1",
   "description": "A meta-harness that drives agent harnesses: launch, automate, coordinate, and recover Claude Code, Codex, and other agent CLIs with ay <harness>.",
   "keywords": [
     "agent-harness",
@@ -67,6 +67,7 @@
     "!ts/terminal/*.spec.ts",
     "dist/**/*.js",
     "lab/ui/console-logic.js",
+    "lab/ui/stream-view.js",
     "lab/ui/device-sync.js",
     "lab/ui/device-transfer.js",
     "lab/ui/sync-storage.js",
@@ -191,9 +192,9 @@
     "typecheck": "tsrs --noEmit",
     "typecheck:tsgo": "tsgo --noEmit",
     "fmt": "oxlint --fix --fix-suggestions && oxfmt",
-    "verify-deps": "node ./scripts/verify-deps.js",
+    "verify-deps": "bun ./scripts/verify-deps.js",
     "_prepack": "bun run build",
-    "prepublishOnly": "bun run build && npm run verify-deps",
+    "prepublishOnly": "bun run build && bun run verify-deps",
     "prepare": "husky",
     "test": "vitest run",
     "test:bun": "bun test --timeout 30000 .bun.",
@@ -270,6 +271,7 @@
   "engines": {
     "node": ">=22.0.0"
   },
+  "packageManager": "bun@1.4.2",
   "rustify": {
     "mode": "hybrid",
     "bins": {

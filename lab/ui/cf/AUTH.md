@@ -58,6 +58,21 @@ bun test tests/auth/backend.bun.spec.ts
 The tests use synthetic data and an in-memory D1-compatible SQLite fixture;
 they do not call Google or a deployed database.
 
+## Remote MCP (`/mcp`)
+
+The remote MCP server (docs/remote-mcp.md) reuses this sign-in: its OAuth 2.1
+consent page and the `ay share mcp login` approval page at `/auth/device` both
+require the Google session. It adds:
+
+- D1 tables in `migrations/0002_mcp_relay.sql`. Apply it (same Wrangler D1
+  migrations command, same binding) before deploying a Worker that serves
+  `/mcp`; until it is applied the MCP routes answer 503 and the rest of the site
+  is unaffected.
+- The `MCP_RELAY` Durable Object (class `McpRelay`, migration tag `v4`), one per
+  account, created by `wrangler deploy` from `wrangler.jsonc`.
+
+No new secrets. Tests: `bun test tests/auth/` (the `mcp-*.bun.spec.ts` files).
+
 ## References
 
 - [Better Auth Cloudflare guide](https://better-auth.com/docs/guides/cloudflare)

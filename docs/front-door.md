@@ -340,9 +340,10 @@ launcher's own code, and a test fails when the two differ (section 10.3), so the
 send-drain submit msgs key select spawn attach stop exit restart note todo ask answer ch channels
 term widget mint serve tray schedule remote expose callback reap gc dsh-legacy help`.
 
-**T2, manager-only subcommand words (11)**: `cli::MANAGER_SUBCOMMANDS`, `AY:rs/src/cli.rs:75-88`,
-the mirror of `AY:ts/subcommands.ts:743-756`: `fleet setup worktree ws schedules sched cron read share
-connect kill`.
+**T2, manager-only subcommand words (12)**: `cli::MANAGER_SUBCOMMANDS`, `AY:rs/src/cli.rs:76-90`,
+the mirror of `AY:ts/subcommands.ts:768-783`: `box fleet setup worktree ws schedules sched cron read
+share connect kill`. (`ay box …` is handled in `ts/cli.ts` right after the version fast path; the
+front door hands it back like any subcommand.)
 
 The front door uses these two constants and holds no copy. They stay in their literal form
 (`pub const NAME: &[&str] = &[ … ];`) because two tests read the file as text
@@ -1243,12 +1244,23 @@ the `rust-build.yml` run of the release's tag packed (job `npm`, artifact
 - job `release`: semantic-release tags the release; the job dispatches
   `rust-build.yml` at the tag (`--ref <tag>`, `npm=true`), so that every job of
   that run, the pack job included, checks out the tagged commit; it waits for
-  the run and gives the job `publish` the tag, its commit and the run. It
+  the run and gives the job `publish-on-tag` the tag and its commit. It
   runs in the concurrency group `agent-yes-semantic-release-<ref>`, never
   cancelled while active, and checks out the branch as it is when it starts:
   a pending run that a third push cancels loses nothing, the one that stays
   releases every commit since the last tag;
-- job `publish`: `publish-packed.sh --guard-latest` (the script the rehearsal
+- job `publish-on-tag`: npm provenance names the commit of the run that
+  publishes (`github.sha`), and the run of a push is at the push's commit, not
+  at the release commit semantic-release made after it and tagged, which is
+  what was built and packed (1.326.0 attested `2a5b5e8`, two commits before
+  its tag `3db45cc`). So the run of a push publishes nothing: this job
+  dispatches `release.yml` on the tag (`--ref <tag> -f publish_tag=<tag>`),
+  whose commit is the tag's, and waits for that run, so that the run of the
+  push still fails when the release did not reach npm;
+- job `publish`, only in a run of the tag (`github.ref` is
+  `refs/tags/<publish_tag>`): it takes the `rust-build.yml` run of the tag made
+  from the run's own commit (and `publish-packed.sh` refuses a real publish
+  whose `--sha` is not `GITHUB_SHA`), then `publish-packed.sh --guard-latest` (the script the rehearsal
   and the native beta run), which publishes the six platform builds, waits
   until the registry serves them, and publishes the package users install,
   unless `latest` is already newer (an older pipeline finishing last), and
@@ -1284,8 +1296,9 @@ the `rust-build.yml` run of the release's tag packed (job `npm`, artifact
 proof on one platform, the registry's wait): open the run
 `Build Rust Binaries vX.Y.Z` and re-run its failed jobs (its artifacts live
 seven days); then
-`gh workflow run release.yml --ref main -f publish_tag=vX.Y.Z`. Without the
-first step the dispatch builds the tag again itself. A release that a newer
+`gh workflow run release.yml --ref vX.Y.Z -f publish_tag=vX.Y.Z`, on the tag:
+a dispatch on `main` publishes nothing. Without the first step the dispatch
+builds the tag again itself. A release that a newer
 one has overtaken needs nothing: the guard stops it.
 
 **Rollback**, when a native release X is bad:

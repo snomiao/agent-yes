@@ -296,7 +296,7 @@ jobs:
         run: |
           cargo test --release --target ${{ matrix.target }} --test spawn_hidden_detach
           cargo test --release --target ${{ matrix.target }} --bin ay-spawn-hidden
-          cargo test --release --target ${{ matrix.target }} --bin ayrs spawn_detached
+          cargo test --release --target ${{ matrix.target }} --lib spawn_detached
 
       # The serve token loader (rs/src/serve/token.rs) publishes the token with
       # a hard link, falls back to an exclusive create, and must agree with the
@@ -312,15 +312,35 @@ jobs:
         working-directory: rs
         shell: bash
         run: |
-          cargo test --release --target ${{ matrix.target }} --bin ayrs serve::token
-          cargo test --release --target ${{ matrix.target }} --bin ayrs serve::room_member
+          cargo test --release --target ${{ matrix.target }} --lib serve::token
+          cargo test --release --target ${{ matrix.target }} --lib serve::room_member
+
+      # Guards around unsafe signal, liveness, pipe and hostname calls: never
+      # signal pid 0/1 or a wrapped pid, report such pids dead, keep the
+      # pid-report pipe close-on-exec. Most are Unix-only, and the macOS
+      # targets here are cross-built, so they run on the native Linux leg.
+      # --exact with the count: a filter that matches nothing would pass.
+      - name: Test unsafe call guards (Unix)
+        if: github.event_name == 'pull_request' && matrix.target == 'x86_64-unknown-linux-gnu'
+        working-directory: rs
+        shell: bash
+        run: |
+          cargo test --release --target ${{ matrix.target }} --bin agent-yes -- --exact \
+            pty_spawner::tests::only_a_single_ordinary_pid_is_signalled \
+            front_door_os::tests::a_pid_that_names_no_single_process_is_not_alive \
+            2>&1 | tee /dev/stderr | grep -F 'test result: ok. 2 passed' >/dev/null
+          cargo test --release --target ${{ matrix.target }} --lib -- --exact \
+            pid_store::tests::a_pid_that_names_no_single_process_is_not_alive \
+            identity::tests::a_hostname_stops_at_its_first_nul \
+            serve::control::tests::the_pid_report_pipe_is_close_on_exec \
+            2>&1 | tee /dev/stderr | grep -F 'test result: ok. 3 passed' >/dev/null
 
       # The room claim, and the serve-token checks made while waiting for it
       # (share.rs claim_tests). Linux only: the tests park on a `sleep` child.
       - name: Test room claim and token checks (Linux)
         if: github.event_name == 'pull_request' && matrix.target == 'x86_64-unknown-linux-gnu'
         working-directory: rs
-        run: cargo test --release --target ${{ matrix.target }} --bin ayrs serve::share::claim_tests
+        run: cargo test --release --target ${{ matrix.target }} --lib serve::share::claim_tests
 
       # The native front door (docs/front-door.md): its decisions against the
       # fixture, the role on built layouts, the real probes, and the built
@@ -554,9 +574,18 @@ jobs:
         [handback] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
         [handback] [127] ay --verbose qwen => [rust] Using binary
         [handback] ay claude -h => Usage:
-        [handback] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+        [native] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
         [native:linux,darwin] [handback:win32] [127] ay qwen => rust (release)
         [native:linux,darwin] [handback:win32] ay --timeout 20s bash -- exit => rust (release)
+      # On a machine with node and no bun (the launcher starts with
+      # `#!/usr/bin/env node`): the binary answers --version itself; what it
+      # hands back to dist/agent-yes.js runs on node there, as package.json's
+      # engines names node (rustify's hand-back helper v8).
+      smoke-node-only: |
+        ay --version
+        [native:linux,darwin,win32-x64] ay -v => agent-yes v
+        [handback:linux,darwin,win32-x64] ay --help => ay setup
+        [handback:linux,darwin,win32-x64] ay help => ay - agent-yes CLI
       # The front door's proof, on the four systems on which the binary starts
       # an agent itself, with the binaries that are packed: the native leg
       # against the JavaScript leg, the hand-back matrix and the relink leg of

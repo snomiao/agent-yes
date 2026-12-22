@@ -111,7 +111,12 @@ pub fn register(body: &Value, pinned: Option<&str>) -> Value {
         caps,
         last_seen: now_ms(),
     };
-    broker().lock().unwrap().viewers.insert(id.clone(), v);
+    let mut b = broker().lock().unwrap();
+    // Expire viewers here too, not only when someone lists or reads them: a
+    // register without an id mints a new viewer every time.
+    let now = now_ms();
+    b.viewers.retain(|_, v| now - v.last_seen < TTL_MS);
+    b.viewers.insert(id.clone(), v);
     json!({ "viewerId": id })
 }
 
@@ -234,6 +239,18 @@ pub async fn read(
 
     let (tx, rx) = oneshot::channel();
     broker().lock().unwrap().waiters.insert(cmd_id.clone(), tx);
+    // Removes the waiter however this call ends, including when the caller
+    // goes away mid-wait and this future is dropped (the timeout branch below
+    // never runs then).
+    struct Waiter<'a>(&'a str);
+    impl Drop for Waiter<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut b) = broker().lock() {
+                b.waiters.remove(self.0);
+            }
+        }
+    }
+    let _waiter = Waiter(&cmd_id);
     let cmd = json!({ "cmdId": cmd_id, "kind": kind, "args": body.get("args").cloned().unwrap_or(json!({})) });
     let _ = push.send(format!("data: {cmd}\n\n").into_bytes()).await;
 
@@ -242,10 +259,7 @@ pub async fn read(
         std::time::Duration::from_millis(if kind == "screenshot" { 30_000 } else { 10_000 });
     let res = match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(v)) => v,
-        _ => {
-            broker().lock().unwrap().waiters.remove(&cmd_id);
-            json!({ "ok": false, "error": "timeout" })
-        }
+        _ => json!({ "ok": false, "error": "timeout" }),
     };
 
     let mut out = json!({ "viewer": vid, "url": url, "ts": now_ms() / 1000, "kind": kind });

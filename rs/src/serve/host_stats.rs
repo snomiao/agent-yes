@@ -115,6 +115,8 @@ mod imp {
         let cname = std::ffi::CString::new(name).ok()?;
         let mut out: u64 = 0;
         let mut len = std::mem::size_of::<u64>();
+        // SAFETY: `cname` is NUL-terminated and `out`/`len` describe a u64 the
+        // kernel may fill; no new value is written (null, 0).
         let rc = unsafe {
             libc::sysctlbyname(
                 cname.as_ptr(),
@@ -139,10 +141,13 @@ mod imp {
         // for `uv_get_free_memory`, and pulling in another crate just for one
         // symbol is not worth it. The port returned here is the host self port,
         // which is not owned by the caller, so there is nothing to deallocate.
+        // SAFETY: mach_host_self takes no arguments and returns a send right.
         #[allow(deprecated)]
         let host = unsafe { libc::mach_host_self() };
         let mut count = libc::HOST_VM_INFO64_COUNT;
+        // SAFETY: vm_statistics64 is plain integers; all-zero is valid.
         let mut st: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        // SAFETY: `st` holds `count` integer_t words, the size it reports.
         let rc = unsafe {
             libc::host_statistics64(
                 host,
@@ -158,7 +163,16 @@ mod imp {
                 available: 0,
             };
         }
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+        // SAFETY: sysconf only reads a configuration value.
+        let raw_page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if raw_page <= 0 {
+            return MemStats {
+                total,
+                free: 0,
+                available: 0,
+            };
+        }
+        let page = raw_page as u64;
         // free_count / inactive_count are natural_t (u32) page counts.
         let free = (st.free_count as u64).saturating_mul(page);
         let available =
@@ -177,8 +191,11 @@ mod imp {
             Ok(c) => c,
             Err(_) => return 0,
         };
+        // SAFETY: timeval is plain integers; all-zero is valid.
         let mut bt: libc::timeval = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::timeval>();
+        // SAFETY: `cname` is NUL-terminated and `bt`/`len` describe a timeval
+        // the kernel may fill; no new value is written (null, 0).
         let rc = unsafe {
             libc::sysctlbyname(
                 cname.as_ptr(),
@@ -225,8 +242,10 @@ mod imp {
     };
 
     pub fn mem_stats() -> MemStats {
+        // SAFETY: MEMORYSTATUSEX is plain integers; all-zero is valid.
         let mut s: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
         s.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: `s` is a MEMORYSTATUSEX with dwLength set, as required.
         if unsafe { GlobalMemoryStatusEx(&mut s) } == 0 {
             return MemStats::default();
         }
@@ -243,6 +262,7 @@ mod imp {
     }
 
     pub fn uptime_secs() -> u64 {
+        // SAFETY: GetTickCount64 takes no arguments and cannot fail.
         unsafe { GetTickCount64() / 1000 }
     }
 }

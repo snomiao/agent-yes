@@ -17,16 +17,22 @@
 // HONEST server fails a cross-generation join closed; that pin is a UX/migration
 // aid only — the real confidentiality/integrity guarantees are client-enforced.
 
+import { feedback } from "./feedback";
 import { AUTH_PATH, authFetch, type AuthEnv } from "./auth";
 import { handleWebhookRoutes, type WebhooksEnv } from "./webhooks";
 
 import { signal } from "./device-signal";
 export { DeviceSignal } from "./device-signal";
+import { mcpRoute } from "./mcpRelay";
+export { McpRelay } from "./mcpRelay";
 
 export interface Env extends AuthEnv, WebhooksEnv {
+  SLACK_FEEDBACK_BOT_TOKEN?: string;
+  SLACK_FEEDBACK_CHANNEL?: string;
   DEVICE_SIGNAL: DurableObjectNamespace;
   ROOMS: DurableObjectNamespace;
   EXPOSURES: DurableObjectNamespace;
+  MCP_RELAY?: DurableObjectNamespace;
   ASSETS: Fetcher;
 }
 
@@ -207,6 +213,22 @@ export default {
     // The lab subdomain is served entirely out of the /lab asset directory.
     if (host === LAB_HOST) return labFetch(url, req, env);
 
+    if (url.pathname === "/api/feedback") {
+      if (
+        url.origin !== "https://agent-yes.com" &&
+        !["localhost", "127.0.0.1"].includes(url.hostname)
+      ) {
+        return new Response("Not found", { status: 404 });
+      }
+      return feedback(req, env);
+    }
+
+    // Remote MCP (issue #728): /mcp, its OAuth 2.1 endpoints, `ay share mcp login`'s
+    // device flow, and the relay socket `ay serve --mcp` dials. Canonical origin
+    // only; every route there needs a Google-signed-in account.
+    const mcp = await mcpRoute(req, env);
+    if (mcp) return mcp;
+
     if (url.pathname === "/api/device-pair") return signal(req, env);
     if (url.pathname === AUTH_PATH || url.pathname.startsWith(`${AUTH_PATH}/`)) {
       return authFetch(req, env);
@@ -262,7 +284,7 @@ export default {
  * example in wrangler.jsonc.
  */
 interface RoomEnv {
-  MIN_AY_VERSION?: string;
+  MIN_AY_VERSION?: unknown;
 }
 
 // Say once per isolate that a MIN_AY_VERSION which is not a version is ignored.
@@ -330,9 +352,10 @@ export class Room {
         hostToken: await st.get<string>("hostToken"),
       };
       const min = this.env.MIN_AY_VERSION;
-      if (min?.trim() && !minVersion(min) && !warnedMinVersion) {
+      const configured = min != null && (typeof min !== "string" || min.trim() !== "");
+      if (configured && !minVersion(min) && !warnedMinVersion) {
         warnedMinVersion = true;
-        console.warn(`MIN_AY_VERSION ${JSON.stringify(min)} is not a version; no minimum applies`);
+        console.warn("MIN_AY_VERSION is not a version; no minimum applies");
       }
       const { effects, store } = onHello(
         ws,

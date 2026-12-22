@@ -18,6 +18,8 @@
     "WEBHOOK_MAX_PENDING_SOCKETS_PER_ENDPOINT": "20",
     "WEBHOOK_ROTATION_GRACE_SECONDS": "600",
   },
+  // Set SLACK_FEEDBACK_BOT_TOKEN and SLACK_FEEDBACK_CHANNEL with wrangler secret put.
+  // Anonymous feedback uses the rate limit table from migration 0002 when available.
   // OAuth credentials and BETTER_AUTH_SECRET are Worker secrets, never vars
   // or committed files. Apply the checked-in migration before first use.
   //
@@ -29,6 +31,11 @@
   // either in "vars" with a deploy:
   //   "MIN_AY_VERSION": "1.330.0",
   // or without one: `wrangler secret put MIN_AY_VERSION` (not both).
+  //
+  // Remote MCP (https://agent-yes.com/mcp, lab/ui/cf/mcpRelay.ts) keeps its
+  // OAuth grants and machine tokens in AUTH_DB: apply
+  // migrations/0002_mcp_relay.sql before deploying it. Webhooks (webhooks.ts)
+  // need migrations/0003_webhooks.sql.
   "d1_databases": [
     {
       "binding": "AUTH_DB",
@@ -74,6 +81,9 @@
       { "name": "ROOMS", "class_name": "Room" },
       { "name": "EXPOSURES", "class_name": "Exposure" },
       { "name": "WEBHOOK_HUB", "class_name": "WebhookHub" },
+      // Remote MCP relay (mcpRelay.ts): one per account; holds the hibernatable
+      // sockets of that account's `ay serve --mcp` machines.
+      { "name": "MCP_RELAY", "class_name": "McpRelay" },
     ],
   },
   // SQLite-backed DO classes (required on the free plan, fine on paid).
@@ -81,7 +91,8 @@
     { "tag": "v1", "new_sqlite_classes": ["Room"] },
     { "tag": "v2", "new_sqlite_classes": ["Exposure"] },
     { "tag": "v3", "new_sqlite_classes": ["DeviceSignal"] },
-    { "tag": "v4", "new_sqlite_classes": ["WebhookHub"] },
+    { "tag": "v4", "new_sqlite_classes": ["McpRelay"] },
+    { "tag": "v5", "new_sqlite_classes": ["WebhookHub"] },
   ],
   // One Worker, two custom domains: the UI on agent-yes.com, signaling on
   // s.agent-yes.com. Custom domains auto-provision DNS in the zone.

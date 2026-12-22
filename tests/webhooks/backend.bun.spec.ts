@@ -110,7 +110,7 @@ async function fixture(overrides: Partial<WebhooksEnv> = {}) {
     ).text(),
   );
   db.exec(
-    await Bun.file(new URL("../../lab/ui/cf/migrations/0002_webhooks.sql", import.meta.url)).text(),
+    await Bun.file(new URL("../../lab/ui/cf/migrations/0003_webhooks.sql", import.meta.url)).text(),
   );
   const prepare = (query: string, values: unknown[] = []) => ({
     bind: (...bound: unknown[]) => prepare(query, bound),

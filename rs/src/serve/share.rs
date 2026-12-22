@@ -31,6 +31,16 @@ const SUB: &str = "ay-signal-1";
 pub const DEFAULT_SIGHOST: &str = "s.agent-yes.com";
 const HOST_HEARTBEAT_MS: u64 = 20_000;
 const SIG_REFRESH_MS: u64 = 4 * 60_000;
+/// Ceiling on opening the signaling socket (TCP + TLS + WebSocket upgrade +
+/// hello) and on any single write to it. The reconnect loop only retries on an
+/// `Err`; a handshake that stalls without erroring (an edge proxy that accepts
+/// and never answers the upgrade, typically right after a network change) used
+/// to park the host outside its room forever — alive, silent, unreachable. The
+/// heartbeat can't catch it: it only starts once the socket is open.
+#[cfg(not(test))]
+const SIG_IO_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(test)]
+const SIG_IO_TIMEOUT: Duration = Duration::from_millis(500);
 /// Ceiling on one peer's WebRTC setup / answer handling. webrtc-rs can block
 /// indefinitely on its internal locks; without a ceiling a single stuck peer
 /// leaks its task and its UDP sockets forever. Generous — this is a crash
@@ -973,9 +983,9 @@ mod claim_tests {
 
     #[test]
     fn a_new_fleet_token_is_two_env_lines_in_the_expected_shapes() {
-        let out = format_new_fleet_token(DEFAULT_SIGHOST);
+        let out = format_new_fleet_token(DEFAULT_SIGHOST).unwrap();
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 2, "{out}");
+        assert_eq!(lines.len(), 2);
         let url = lines[0].strip_prefix("AY_ROOM_URL=").unwrap();
         let r = parse_share_url(url).unwrap();
         assert!(r.room.len() == 13 && r.room.starts_with('r'));
@@ -985,7 +995,48 @@ mod claim_tests {
         assert!(r.join.is_none());
         let j = lines[1].strip_prefix("AY_JOIN_SECRET=").unwrap();
         assert!(e2e::derive_host_token(j, &r.room, &r.host).is_ok());
-        assert_ne!(out, format_new_fleet_token(DEFAULT_SIGHOST));
+        assert_ne!(out, format_new_fleet_token(DEFAULT_SIGHOST).unwrap());
+    }
+
+    #[test]
+    fn fleet_token_hosts_are_safe_unquoted_shell_values() {
+        for host in [
+            "s.example",
+            "localhost:7778",
+            "127.0.0.1:3478",
+            "[::1]:7778",
+            "s.example.",
+        ] {
+            let out = format_new_fleet_token(host).expect("valid signaling host");
+            let url = out
+                .lines()
+                .next()
+                .unwrap()
+                .strip_prefix("AY_ROOM_URL=")
+                .unwrap();
+            assert_eq!(parse_share_url(url).unwrap().host, host);
+        }
+        for host in [
+            "",
+            "s.example space",
+            "s.example;echo",
+            "$(echo)",
+            "s.example\n",
+            "https://s.example",
+            "s.example/path",
+            "user@s.example",
+            "s.example:0",
+            "s.example:65536",
+            "s.example:",
+            "[invalid]:7778",
+            "-bad.example",
+            "s..example",
+        ] {
+            assert!(
+                format_new_fleet_token(host).is_err(),
+                "unsafe signaling host accepted"
+            );
+        }
     }
 
     #[test]
@@ -1159,32 +1210,113 @@ pub fn room_url_from_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<
     Ok(None)
 }
 
-/// `webrtc://…` as-is, or a console link `https://agent-yes.com/w/#room:e1.…`
-/// / `http://localhost:7778/w/#room:e1.…@host` turned into it.
-fn normalize_room_link(v: &str) -> Option<String> {
+/// `webrtc://…` as-is, a console link `https://agent-yes.com/w/#room:e1.…`
+/// / `http://localhost:7778/w/#room:e1.…@host`, or a `/room/#room=…&s=…` link
+/// turned into `webrtc://…`.
+pub fn normalize_room_link(v: &str) -> Option<String> {
     if v.starts_with("webrtc://") {
         return parse_share_url(v).ok().map(|_| v.to_string());
     }
-    let (base, frag) = v.split_once("/w/#")?;
-    let (roomtok, host) = match frag.rsplit_once('@') {
-        Some((rt, h)) => (rt, h.to_string()),
-        None if base == "https://agent-yes.com" => (frag, DEFAULT_SIGHOST.to_string()),
-        None => return None,
-    };
-    let u = format!("webrtc://{roomtok}@{host}");
-    parse_share_url(&u).ok().map(|_| u)
+    if let Some((base, frag)) = v.split_once("/w/#") {
+        let (roomtok, host) = match frag.rsplit_once('@') {
+            Some((rt, h)) => (rt, h.to_string()),
+            None if base == "https://agent-yes.com" => (frag, DEFAULT_SIGHOST.to_string()),
+            None => return None,
+        };
+        let u = format!("webrtc://{roomtok}@{host}");
+        return parse_share_url(&u).ok().map(|_| u);
+    }
+    if v.starts_with("https://") || v.starts_with("http://") {
+        if let Some((_, frag)) = v.split_once('#') {
+            let frag = frag.strip_prefix('?').unwrap_or(frag);
+            if frag.contains('=') && (frag.starts_with("room=") || frag.contains("&room=")) {
+                let mut room = None;
+                let mut s = None;
+                let mut j = None;
+                let mut sig = None;
+                for pair in frag.split('&') {
+                    if let Some((k, val)) = pair.split_once('=') {
+                        match k {
+                            "room" if !val.is_empty() => room = Some(val),
+                            "s" if !val.is_empty() => s = Some(val),
+                            "j" if !val.is_empty() => j = Some(val),
+                            "sig" if !val.is_empty() => sig = Some(val),
+                            _ => {}
+                        }
+                    }
+                }
+                if let (Some(room), Some(s)) = (room, s) {
+                    let host = sig.unwrap_or(DEFAULT_SIGHOST);
+                    let u = match j {
+                        Some(join) => format!("webrtc://{room}:{s}:{join}@{host}"),
+                        None => format!("webrtc://{room}:{s}@{host}"),
+                    };
+                    return parse_share_url(&u).ok().map(|_| u);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// `ayrs serve join-secret --new`: a fresh room link and join secret for a
 /// fleet that shares one room with no creator. Writes nothing: every member
 /// (this machine included) gets both from its environment.
-pub fn format_new_fleet_token(sighost: &str) -> String {
+fn validate_signaling_host(host: &str) -> Result<()> {
+    let invalid =
+        || anyhow!("invalid signaling host: use a hostname or IP address with an optional port");
+    let (name, port) = if let Some(bracketed) = host.strip_prefix('[') {
+        let (address, rest) = bracketed.split_once(']').ok_or_else(invalid)?;
+        address
+            .parse::<std::net::Ipv6Addr>()
+            .map_err(|_| invalid())?;
+        let port = if rest.is_empty() {
+            None
+        } else {
+            Some(rest.strip_prefix(':').ok_or_else(invalid)?)
+        };
+        (None, port)
+    } else {
+        let (name, port) = host
+            .split_once(':')
+            .map_or((host, None), |(name, port)| (name, Some(port)));
+        (Some(name), port)
+    };
+    if let Some(name) = name {
+        let name = name.strip_suffix('.').unwrap_or(name);
+        if name.is_empty()
+            || name.len() > 253
+            || name.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || !label.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    || !label.ends_with(|c: char| c.is_ascii_alphanumeric())
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return Err(invalid());
+        }
+    }
+    if let Some(port) = port {
+        if !port.bytes().all(|b| b.is_ascii_digit())
+            || port.parse::<u16>().ok().filter(|p| *p != 0).is_none()
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+pub fn format_new_fleet_token(sighost: &str) -> Result<String> {
+    validate_signaling_host(sighost)?;
     let room = mint_room(sighost);
-    format!(
+    Ok(format!(
         "AY_ROOM_URL={}\nAY_JOIN_SECRET={}\n",
         format_room_url(&room),
         e2e::mint_join_secret()
-    )
+    ))
 }
 
 pub async fn run_share(mut cfg: ShareConfig) -> Result<()> {
@@ -1433,8 +1565,10 @@ async fn connect_once(
         "Sec-WebSocket-Protocol",
         SUB.parse().expect("static subprotocol header"),
     );
-    let (ws, _resp) = tokio_tungstenite::connect_async(req)
+    let (ws, _resp) = tokio::time::timeout(SIG_IO_TIMEOUT, tokio_tungstenite::connect_async(req))
         .await
+        .map_err(|_| anyhow!("timed out after {SIG_IO_TIMEOUT:?}"))
+        .context("ws connect")?
         .context("ws connect")?;
     let (mut sink, mut stream) = ws.split();
 
@@ -1450,7 +1584,13 @@ async fn connect_once(
             hello["hostToken"] = json!(t);
         }
     }
-    sink.send(Message::Text(hello.to_string().into())).await?;
+    tokio::time::timeout(
+        SIG_IO_TIMEOUT,
+        sink.send(Message::Text(hello.to_string().into())),
+    )
+    .await
+    .map_err(|_| anyhow!("timed out after {SIG_IO_TIMEOUT:?}"))
+    .context("hello")??;
 
     // signaling writer fan-in: peer tasks (ICE candidates, offers) → socket
     let (sig_tx, mut sig_rx) = mpsc::unbounded_channel::<SigOut>();
@@ -1465,24 +1605,35 @@ async fn connect_once(
         tokio::select! {
             _ = cancel.changed() => {
                 if *cancel.borrow() {
-                    let _ = sink.close().await;
+                    let _ = tokio::time::timeout(SIG_IO_TIMEOUT, sink.close()).await;
                     return Ok(SessionEnd::Cancelled);
                 }
             }
             _ = &mut refresh => {
-                let _ = sink.close().await;
+                let _ = tokio::time::timeout(SIG_IO_TIMEOUT, sink.close()).await;
                 return Ok(SessionEnd::Refresh);
             }
             _ = hb.tick() => {
                 if last_recv.elapsed() > Duration::from_millis(HOST_HEARTBEAT_MS * 2 + 5000) {
-                    let _ = sink.close().await;
+                    let _ = tokio::time::timeout(SIG_IO_TIMEOUT, sink.close()).await;
                     return Ok(SessionEnd::Dropped);
                 }
-                let _ = sink.send(Message::Text(json!({"type":"ping"}).to_string().into())).await;
+                // A write that never drains (full send buffer, peer gone
+                // silent) would block this select — and the dead-socket check
+                // above with it — so a stuck write ends the session too.
+                let ping = Message::Text(json!({"type":"ping"}).to_string().into());
+                if tokio::time::timeout(SIG_IO_TIMEOUT, sink.send(ping)).await.is_err() {
+                    return Ok(SessionEnd::Dropped);
+                }
             }
             Some(out) = sig_rx.recv() => {
                 match out {
-                    SigOut::Send(text) => { let _ = sink.send(Message::Text(text.into())).await; }
+                    SigOut::Send(text) => {
+                        let msg = Message::Text(text.into());
+                        if tokio::time::timeout(SIG_IO_TIMEOUT, sink.send(msg)).await.is_err() {
+                            return Ok(SessionEnd::Dropped);
+                        }
+                    }
                 }
             }
             msg = stream.next() => {
@@ -2832,6 +2983,59 @@ mod latency_trace_tests {
         assert_eq!(
             request_trace_span(&json!({"trace":{"span":"x".repeat(97)}})),
             None
+        );
+    }
+}
+
+#[cfg(test)]
+mod signaling_tests {
+    use super::*;
+
+    /// A signaling endpoint that accepts the TCP connection, swallows the
+    /// upgrade request and never answers it — what a half-dead edge proxy looks
+    /// like from the host. Returns its `host:port`.
+    async fn silent_sighost() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock); // keep it open, never write a byte
+            }
+        });
+        addr.to_string()
+    }
+
+    /// The deaf-host failure: the reconnect loop only retries on an `Err`, so a
+    /// handshake that never completes (and never errors) parked the host
+    /// outside its room forever — alive, silent, and unreachable.
+    #[tokio::test]
+    async fn a_stalled_handshake_errors_instead_of_hanging() {
+        let room = RoomUrl {
+            room: "rtest".into(),
+            token: String::new(),
+            host: silent_sighost().await,
+            join: None,
+        };
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            connect_once(
+                &room,
+                "00".repeat(32).as_str(),
+                "",
+                None,
+                Arc::new(Mutex::new(HashMap::new())),
+                Arc::new(Mutex::new(HashMap::new())),
+                Arc::new(Scope::Full),
+                cancel_rx,
+            ),
+        )
+        .await
+        .expect("connect_once hung on a handshake that never completes");
+        assert!(
+            outcome.is_err(),
+            "a stalled handshake must surface as an error"
         );
     }
 }
