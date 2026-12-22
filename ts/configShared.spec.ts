@@ -11,6 +11,7 @@ import {
   loadSharedCliDefaults,
   matchFullScreenTypingRespond,
   matchLineTypingRespond,
+  matchesWorkingScreen,
   normalizeAgentYesConfig,
   normalizeCliConfig,
 } from "./configShared.ts";
@@ -234,6 +235,26 @@ describe("configShared", () => {
         "  The docs explain [stop], Ctrl+c:cancel, and Ctrl+;:queue.\n  Shift+Tab:mode  │  Ctrl+x:shortcuts\n",
       ),
     ).toBe(false);
+
+    // matchesWorkingScreen preserves line boundaries for `m`-flag Grok working patterns
+    // even when transcript lines appear above the footer, while keeping whitespace
+    // flattening for ordinary non-`m` working patterns.
+    expect(matchesWorkingScreen(undefined, "anything")).toBe(false);
+    expect(
+      matchesWorkingScreen(
+        grok.working,
+        "Transcript line 1\nTranscript line 2\n  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts\n",
+      ),
+    ).toBe(true);
+    expect(
+      matchesWorkingScreen(
+        grok.working,
+        "Transcript mentioning [stop] and Ctrl+c:cancel\n  Shift+Tab:mode  │  Ctrl+x:shortcuts\n",
+      ),
+    ).toBe(false);
+    expect(matchesWorkingScreen([/esc to interrupt/], "Working\n(10s • esc\n  to interrupt)")).toBe(
+      true,
+    );
   });
 
   it("finds the shared defaults file by walking upward", async () => {
@@ -265,8 +286,10 @@ describe("configShared", () => {
   it("recognizes valid and invalid regex source shapes", () => {
     expect(isRegexSource("^ready$")).toBe(true);
     expect(isRegexSource({ pattern: "^ready$", flags: "m" })).toBe(true);
+    expect(isRegexSource({ pattern: "^ready$", flags: "ms", raw: true })).toBe(true);
     expect(isRegexSource({ pattern: 123 })).toBe(false);
     expect(isRegexSource({ pattern: "^ready$", flags: 1 })).toBe(false);
+    expect(isRegexSource({ pattern: "^ready$", raw: "yes" })).toBe(false);
   });
 
   it("keeps single-line and m-only typingRespond per bottom line, and scopes full-screen matching to s-flag patterns", async () => {
@@ -297,7 +320,8 @@ describe("configShared", () => {
     expect(matchLineTypingRespond(undefined, "Confirm?")).toEqual([]);
     expect(matchFullScreenTypingRespond(undefined, "Confirm?")).toEqual([]);
 
-    // Multi-line (`ms` flag) Grok trust dialog matches against visibleScreen only.
+    // Multi-line (`ms` flag + `raw: true`) Grok trust dialog matches against visibleScreen
+    // with `raw: true`, while ordinary custom `s`-flag rules default to `raw: false`.
     const fullDialog = [
       "          Do you trust the contents of this directory?",
       "                      /tmp/sample-project",
@@ -309,6 +333,21 @@ describe("configShared", () => {
       "             No, quit                     n",
     ].join("\n");
     expect(matchLineTypingRespond(clis.grok?.typingRespond, fullDialog)).toEqual([]);
-    expect(matchFullScreenTypingRespond(clis.grok?.typingRespond, fullDialog)).toEqual(["y\x7f"]);
+    expect(matchFullScreenTypingRespond(clis.grok?.typingRespond, fullDialog)).toEqual([
+      { sendString: "y\x7f", raw: true },
+    ]);
+
+    const customFullScreen = normalizeCliConfig({
+      typingRespond: {
+        confirm: [{ pattern: "Approve.*continue", flags: "s" }],
+        k: [{ pattern: "Hotkey.*now", flags: "s", raw: true }],
+      },
+    });
+    expect(
+      matchFullScreenTypingRespond(customFullScreen.typingRespond, "Approve\nto continue"),
+    ).toEqual([{ sendString: "confirm", raw: false }]);
+    expect(matchFullScreenTypingRespond(customFullScreen.typingRespond, "Hotkey\nnow")).toEqual([
+      { sendString: "k", raw: true },
+    ]);
   });
 });

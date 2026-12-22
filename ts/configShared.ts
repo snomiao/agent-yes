@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import type { AgentCliConfig, AgentYesConfig } from "./index.ts";
 
-export type RegexSource = string | { pattern: string; flags?: string };
+export type RegexSource = string | { pattern: string; flags?: string; raw?: boolean };
+
+const rawTypingPatterns = new WeakSet<RegExp>();
 
 type RawCliConfig = Omit<
   AgentCliConfig,
@@ -42,20 +44,25 @@ type RawAgentYesConfig = {
   clis?: Record<string, RawCliConfig>;
 };
 
-function isRegexSourceObject(value: unknown): value is { pattern: string; flags?: string } {
+function isRegexSourceObject(
+  value: unknown,
+): value is { pattern: string; flags?: string; raw?: boolean } {
   return (
     !!value &&
     typeof value === "object" &&
     "pattern" in value &&
     typeof (value as { pattern?: unknown }).pattern === "string" &&
-    (!("flags" in value) || typeof (value as { flags?: unknown }).flags === "string")
+    (!("flags" in value) || typeof (value as { flags?: unknown }).flags === "string") &&
+    (!("raw" in value) || typeof (value as { raw?: unknown }).raw === "boolean")
   );
 }
 
 export function compileRegexSource(source: RegexSource | RegExp): RegExp {
   if (source instanceof RegExp) return source;
   if (typeof source === "string") return new RegExp(source);
-  return new RegExp(source.pattern, source.flags ?? "");
+  const compiled = new RegExp(source.pattern, source.flags ?? "");
+  if (source.raw) rawTypingPatterns.add(compiled);
+  return compiled;
 }
 
 function compileRegexList(sources?: (RegexSource | RegExp)[]): RegExp[] | undefined {
@@ -197,17 +204,32 @@ export function matchLineTypingRespond(
 }
 
 /**
+ * Check whether any `working` pattern matches the recent terminal tail.
+ * Multi-line (`m` flag) patterns test the raw newline-preserving tail so `^...$`
+ * row anchors still match when transcript lines sit above the footer; ordinary
+ * patterns test the whitespace-flattened string.
+ */
+export function matchesWorkingScreen(working: RegExp[] | undefined, tail: string): boolean {
+  if (!working?.length) return false;
+  const flattened = tail.replace(/\s+/g, " ");
+  return working.some((rgx) => rgx.test(rgx.multiline ? tail : flattened));
+}
+
+/**
  * Match full-screen `typingRespond` rules (patterns explicitly carrying the `s` /
  * `dotAll` flag, such as Grok's multi-line welcome trust dialog) against `visibleScreen`.
+ * Returns `raw: true` only when the matching pattern opted into raw key writes
+ * (`raw: true` in config) so custom `s`-flag rules continue sending via `sendMessage`.
  */
 export function matchFullScreenTypingRespond(
   typingRespond: Record<string, RegExp[]> | undefined,
   visibleScreen: string,
-): string[] {
+): { sendString: string; raw: boolean }[] {
   if (!typingRespond) return [];
-  const matched: string[] = [];
+  const matched: { sendString: string; raw: boolean }[] = [];
   for (const [sendString, patterns] of Object.entries(typingRespond)) {
-    if (patterns.some((rx) => rx.dotAll && rx.test(visibleScreen))) matched.push(sendString);
+    const hit = patterns.find((rx) => rx.dotAll && rx.test(visibleScreen));
+    if (hit) matched.push({ sendString, raw: rawTypingPatterns.has(hit) });
   }
   return matched;
 }

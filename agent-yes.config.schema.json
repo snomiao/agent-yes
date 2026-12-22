@@ -58,6 +58,10 @@
             "flags": {
               "type": "string",
               "description": "Regex flags such as 'm' or 'im'"
+            },
+            "raw": {
+              "type": "boolean",
+              "description": "If true on typingRespond, write the response bytes raw without appending an automatic Enter in the TypeScript runtime"
             }
           },
           "required": ["pattern"],

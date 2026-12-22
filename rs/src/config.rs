@@ -668,7 +668,10 @@ mod tests {
             "y  Yes, proceed\n",
             "n  No, quit\n",
         );
-        assert!(triggers_trust(full_dialog), "full trust dialog should match");
+        assert!(
+            triggers_trust(full_dialog),
+            "full trust dialog should match"
+        );
         assert!(
             triggers_trust(minimal_dialog),
             "minimal trust dialog should match"

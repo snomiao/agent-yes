@@ -54,6 +54,7 @@ import {
   hasFullScreenTypingRespond,
   matchFullScreenTypingRespond,
   matchLineTypingRespond,
+  matchesWorkingScreen,
 } from "./configShared.ts";
 
 export { removeControlCharacters };
@@ -1008,10 +1009,7 @@ export default async function agentYes({
     writeCurrentPtysize(cols, rows);
   });
 
-  const isStillWorkingQ = () => {
-    const rendered = xtermProxy.tail(24).replace(/\s+/g, " ");
-    return conf.working?.some((rgx) => rgx.test(rendered));
-  };
+  const isStillWorkingQ = () => matchesWorkingScreen(conf.working, xtermProxy.tail(24));
 
   const autoResponseAllowed = () =>
     ctx.autoYesEnabled && !conf.enterExclude?.some((rx) => rx.test(xtermProxy.visibleScreen()));
@@ -1193,14 +1191,22 @@ export default async function agentYes({
 
       // Multi-line (`s` flag) typingRespond matchers (such as Grok's folder-trust
       // dialog) run against the full visible screen only if no per-line action fired.
-      // Write raw keys without sendMessage's automatic Enter (matching Rust's send_text).
+      // Rules marked `raw: true` write raw keys without sendMessage's automatic Enter
+      // (matching Rust's send_text); other `s`-flag rules keep sendMessage semantics.
       if (!autoActed && checkFullScreen && autoResponseAllowed()) {
         const fullScreenMatched = matchFullScreenTypingRespond(conf.typingRespond, visible);
-        for (const sendString of fullScreenMatched) {
+        for (const { sendString, raw } of fullScreenMatched) {
           if (!autoResponseAllowed()) break;
-          ctx.nextStdout.unready();
-          shell.write(sendString);
-          ctx.idleWaiter.ping();
+          if (raw) {
+            ctx.nextStdout.unready();
+            shell.write(sendString);
+            ctx.idleWaiter.ping();
+          } else {
+            await sendMessage(ctx.messageContext, sendString, {
+              waitForReady: false,
+              canSend: autoResponseAllowed,
+            });
+          }
         }
       }
     } catch (error) {
