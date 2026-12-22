@@ -27,26 +27,46 @@ export async function readUntilExit(
   stream: ReadableStream<Uint8Array>,
   exited: Promise<unknown>,
   graceMs = 500,
+  maxBytes?: number,
 ): Promise<string> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let text = "";
+  let totalBytes = 0;
+  let overflowError: Error | undefined;
   const drained = (async () => {
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        totalBytes += value.byteLength;
+        if (maxBytes !== undefined && totalBytes > maxBytes) {
+          overflowError = new Error(`stdout exceeded maxBytes (${maxBytes})`);
+          break;
+        }
         text += decoder.decode(value, { stream: true });
       }
     } catch {
       /* cancelled or broken pipe: keep what was read */
     }
   })();
+  let finished = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const afterExit = exited.then(() => new Promise<void>((r) => (timer = setTimeout(r, graceMs))));
-  await Promise.race([drained, afterExit]);
-  clearTimeout(timer);
-  // Not awaited: on the abandoned path the cancel may itself wait on the pipe.
-  reader.cancel().catch(() => {});
+  const afterExit = exited.then(() => {
+    // Avoid scheduling a dangling grace timer if stdout already drained or overflowed.
+    if (finished) return;
+    return new Promise<void>((r) => {
+      timer = setTimeout(r, graceMs);
+    });
+  });
+  try {
+    await Promise.race([drained, afterExit]);
+  } finally {
+    finished = true;
+    clearTimeout(timer);
+    // Not awaited: on the abandoned path the cancel may itself wait on the pipe.
+    reader.cancel().catch(() => {});
+  }
+  if (overflowError) throw overflowError;
   return text + decoder.decode();
 }

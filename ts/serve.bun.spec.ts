@@ -329,6 +329,16 @@ describe("runManagerCmd", () => {
     expect(Date.now() - t0).toBeLessThan(5_000);
   });
 
+  it("rejects and stops reading when captured stdout exceeds maxBytes", async () => {
+    await expect(
+      runManagerCmd(["sh", "-c", "printf '0123456789abcdef'; sleep 30"], {
+        capture: true,
+        maxBytes: 8,
+        timeoutMs: 2_000,
+      }),
+    ).rejects.toThrow(/stdout exceeded maxBytes \(8\)/);
+  });
+
   it("reports a spawn failure as exit 1", async () => {
     const r = await runManagerCmd(["/nonexistent/oxmgr-binary", "status"]);
     expect(r).toEqual({ code: 1, stdout: "", timedOut: false });

@@ -126,6 +126,7 @@ export async function scheduleSummary() {
   const res = await runManagerCmd([ox, "list", "--json"], {
     capture: true,
     timeoutMs: 3000,
+    maxBytes: 8 * 1024 * 1024,
   });
   if (res.timedOut || res.code !== 0) {
     throw new Error(res.timedOut ? "oxmgr list timed out" : `oxmgr list exited ${res.code}`);
