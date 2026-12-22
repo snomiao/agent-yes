@@ -2934,7 +2934,7 @@ async function runAllRemotesLs(opts: {
 
   // Group by host in a stable order (local first, then each remote alias in
   // config order), so the aggregated table reads top-down per machine.
-  const byHost: { host: string; records: any[]; cached?: boolean }[] = [];
+  const byHost: { host: string; records: any[]; cached?: boolean; asOf?: number | null }[] = [];
   // Shared per-invocation caches so local agents in the same repo spawn
   // `git status` once (see gitStatusOnce).
   const gitRootCache = new Map<string, string>();
@@ -2975,7 +2975,12 @@ async function runAllRemotesLs(opts: {
     });
   }
   for (const s of sections)
-    byHost.push({ host: s.alias, records: s.snap?.records ?? [], cached: !s.live });
+    byHost.push({
+      host: s.alias,
+      records: s.snap?.records ?? [],
+      cached: !s.live,
+      asOf: s.snap?.fetchedAt ?? null,
+    });
   // `last_active` / `idle_for_s` on every row (remote rows combine
   // `last_active_at`, `last_stdin_at`, and `started_at`), then `--idle-over`.
   // Stale cached remote snapshots are excluded from `--idle-over` candidates so
@@ -3063,6 +3068,8 @@ async function runAllRemotesLs(opts: {
   const termWidth = (process.stdout as any).columns ?? 120;
   const now = Date.now();
   const ageOf = (rec: any) => {
+    // idle_for_s was measured by applyFleetIdle (at snapshot time for cached hosts).
+    if (typeof rec.idle_for_s === "number") return humanizeAge(rec.idle_for_s * 1000);
     const at = rowLastActiveAt(rec);
     return at !== null ? humanizeAge(now - at) : "-";
   };

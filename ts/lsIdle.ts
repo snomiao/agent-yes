@@ -44,11 +44,9 @@ export function rowLastActiveAt(row: {
  * snapshot of an active agent is never falsely flagged as idle; their host
  * names are returned in `skippedCachedHosts`.
  */
-export function applyFleetIdle<H extends { host: string; records: any[]; cached?: boolean }>(
-  hosts: H[],
-  idleNow: number,
-  idleOverMs?: number | null,
-): { skippedCachedHosts: string[] } {
+export function applyFleetIdle<
+  H extends { host: string; records: any[]; cached?: boolean; asOf?: number | null },
+>(hosts: H[], idleNow: number, idleOverMs?: number | null): { skippedCachedHosts: string[] } {
   const skippedCachedHosts: string[] = [];
   for (const h of hosts) {
     if (idleOverMs != null && h.cached) {
@@ -56,7 +54,10 @@ export function applyFleetIdle<H extends { host: string; records: any[]; cached?
       h.records = [];
       continue;
     }
-    const out = h.records.map((r) => ({ ...r, ...idleFields(rowLastActiveAt(r), idleNow) }));
+    // A cached host's idle time is measured at its snapshot time, not today:
+    // an old snapshot must not read as a day of confirmed inactivity.
+    const at = h.cached && typeof h.asOf === "number" ? h.asOf : idleNow;
+    const out = h.records.map((r) => ({ ...r, ...idleFields(rowLastActiveAt(r), at) }));
     h.records =
       idleOverMs == null
         ? out

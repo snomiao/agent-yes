@@ -163,6 +163,18 @@ describe("applyFleetIdle", () => {
     expect(hosts[2]!.records).toEqual([]);
   });
 
+  it("measures a cached host's idle time at its snapshot time", () => {
+    const hosts = [
+      {
+        host: "alpha",
+        cached: true,
+        asOf: 10 * H,
+        records: [{ pid: 1111, status: "idle", started_at: 0, last_active_at: 9 * H }],
+      },
+    ];
+    applyFleetIdle(hosts, 100 * H, null);
+    expect(hosts[0]!.records[0].idle_for_s).toBe(3600);
+  });
   it("keeps cached remote rows with idle fields when --idle-over is not set", () => {
     const hosts = [
       {
