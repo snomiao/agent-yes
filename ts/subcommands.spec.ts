@@ -5817,7 +5817,13 @@ describe("subcommands.cmdReply", () => {
     const { recordInbox } = await import("./messageLog.ts");
     const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
     // Duplicates only count while LIVE, so the second holder must be a real process.
-    const dupLive = (await import("child_process")).spawn("sleep", ["30"], { stdio: "ignore" });
+    const dupLive = (await import("child_process")).spawn(
+      process.execPath,
+      ["-e", "setTimeout(() => {}, 30000)"],
+      {
+        stdio: "ignore",
+      },
+    );
     try {
       const base = {
         cli: "claude",
@@ -5865,7 +5871,13 @@ describe("subcommands.cmdReply", () => {
     const { recordInbox } = await import("./messageLog.ts");
     const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
     // Duplicates only count while LIVE, so the second holder must be a real process.
-    const dupLive = (await import("child_process")).spawn("sleep", ["30"], { stdio: "ignore" });
+    const dupLive = (await import("child_process")).spawn(
+      process.execPath,
+      ["-e", "setTimeout(() => {}, 30000)"],
+      {
+        stdio: "ignore",
+      },
+    );
     try {
       const base = {
         cli: "claude",
@@ -6115,6 +6127,43 @@ describe("subcommands.cmdReply", () => {
         () => 1,
       );
       expect(stderr.join("")).toMatch(/answering message 0ff00004/);
+
+      // Two live holders of the sender's id, both already running when the message
+      // was sent: ambiguous, so refuse instead of filtering the sibling out.
+      const sib = (await import("child_process")).spawn(
+        process.execPath,
+        ["-e", "setTimeout(() => {}, 30000)"],
+        { stdio: "ignore" },
+      );
+      try {
+        await appendGlobalPid({
+          ...base,
+          pid: process.ppid,
+          started_at: Date.now() - 300_000,
+          agent_id: "dd0000000003",
+        });
+        await appendGlobalPid({
+          ...base,
+          pid: sib.pid!,
+          started_at: Date.now() - 290_000,
+          agent_id: "dd0000000003",
+        });
+        await recordInbox({
+          at: Date.now() - 1000,
+          nonce: "0ff00005",
+          from: { pid: 2_999_997, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000003" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "two predating holders",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "0ff00005", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/duplicate identity/);
+      } finally {
+        sib.kill();
+      }
 
       // A dead stale registration sharing the sender's agent_id must not make the
       // identity "duplicate" and block the reply to the sole live restarted session.

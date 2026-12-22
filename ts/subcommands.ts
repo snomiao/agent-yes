@@ -7144,6 +7144,15 @@ async function cmdSend(
           active: true,
           cwdScope: null,
         });
+        // Ambiguity first: two live holders of the id are a duplicate identity even
+        // when one of them predates the message and would be filtered out below.
+        if (target.kind === "agent_id") {
+          const sharing = candidates.filter((r) => r.agent_id === target.value).length;
+          if (sharing > 1)
+            throw new Error(
+              `ay send: ${sharing} live agents match agent_id "${target.value}" (duplicate identity); use \`ay send <pid> …\` explicitly`,
+            );
+        }
         const matches = candidates.filter((r) =>
           target.kind === "agent_id"
             ? r.agent_id === target.value &&
