@@ -5666,9 +5666,18 @@ async function renderComposerRows(
       // Checked even when the viewport has no valid box: a menu's own `❯ 1. Allow`
       // row under an empty composer makes composerBoxed reject the box, and the
       // dialog must still be seen.
-      const dialog = cfg?.needsInput?.length
-        ? classifyNeedsInput(below, { needsInput: cfg.needsInput, working: [] })
-        : null;
+      // A boxed `❯ 1. Allow` / `  2. Deny` list is a menu even though slicing past
+      // its cursor row (above) leaves nothing for the pattern to match: a cursor
+      // on option 1 followed by an option 2 is never an ordinary draft.
+      const numberedMenu =
+        promptIdx >= 0 &&
+        /^\s*[❯›>]\s*1\.\s+\S/u.test(texts[promptIdx]!) &&
+        texts.slice(promptIdx + 1).some((t) => /^\s*2\.\s+\S/u.test(t));
+      const dialog =
+        numberedMenu ||
+        (cfg?.needsInput?.length
+          ? classifyNeedsInput(below, { needsInput: cfg.needsInput, working: [] })
+          : null);
       if (boxed || dialog) {
         // A live dialog stays visible (never the blank tail): readComposerState
         // reads it as hidden, so a send parks instead of typing into the dialog.
