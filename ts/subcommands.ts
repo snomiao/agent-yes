@@ -5697,6 +5697,26 @@ export async function readComposerState(
   }
 }
 
+/**
+ * Is the row `readComposerState` took for the composer really the highlighted
+ * numbered option (`› 1. Allow`) of a live menu, with footer chrome below it? Such a
+ * row is the menu's cursor, not a composer drawn under the menu, so the menu is
+ * still blocking input.
+ */
+export async function composerIsMenuCursor(record: GlobalPidRecord): Promise<boolean> {
+  if (!record.log_file) return false;
+  try {
+    const rows = await renderComposerRows({ ...record, log_file: record.log_file });
+    if (!rows) return false;
+    const texts = rows.map((r) => r.text);
+    const prompt = composerPromptRow(texts, record.cli);
+    if (prompt < 0) return false;
+    return /^\s*[❯›>]\s*\d+\.\s/u.test(texts[prompt]!);
+  } catch {
+    return false;
+  }
+}
+
 /** Waits between re-reads of a draft before it counts as abandoned (~15 s in all). */
 export const DRAFT_STABLE_WAITS_MS = [1000, 2000, 4000, 8000];
 
@@ -5812,8 +5832,22 @@ export async function promptStillShown(logPath: string | undefined, cli: string)
   // prompt went away, so only a screen with visible content can release.
   if (!lines || !lines.some((l) => l.trim().length > 0)) return true;
   const cfg = (await cliDefaults())[cli];
-  if (!cfg?.needsInput?.length) return false;
-  return Boolean(classifyNeedsInput(lines, { needsInput: cfg.needsInput, working: cfg.working }));
+  if (!cfg) return true;
+  const text = lines.join("\n");
+  const matches = (patterns: RegExp[] = []) =>
+    patterns.some((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, "")).test(text));
+  if (
+    cfg.needsInput?.length &&
+    classifyNeedsInput(lines, { needsInput: cfg.needsInput, working: cfg.working })
+  )
+    return true;
+  // A dialog the CLI auto-answers (an `enter` pattern, e.g. OpenCode's
+  // "Allow once / Allow always / Reject") is still a prompt that swallows input.
+  if (matches(cfg.enter)) return true;
+  // "No prompt matched" is not "ready for input": a partial redraw or an
+  // unrecognized dialog matches nothing either. Release only on a positive ready
+  // marker; a CLI that configures none (`ready: []`) keeps the message queued.
+  return !matches(cfg.ready);
 }
 
 export async function extractNeedsInput(logPath: string, cli: string): Promise<NeedsInput | null> {
@@ -7547,7 +7581,10 @@ async function cmdSend(
           // its own reason, rather than as a blocked prompt (exit 6).
           if (atPrompt) {
             const kind = (await readComposerState(record)).kind;
-            if (kind === "empty" || kind === "draft") atPrompt = null;
+            // The highlighted `› 1. ...` row of a live menu is not a composer below
+            // it: only a composer strictly under the menu clears the prompt.
+            if ((kind === "empty" || kind === "draft") && !(await composerIsMenuCursor(record)))
+              atPrompt = null;
           }
           if (atPrompt) {
             blockedAtPrompt = true;

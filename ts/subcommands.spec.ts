@@ -2486,12 +2486,18 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
     }
   }
 
-  async function send(fifo: string, log: string, body: string, extraArgs: string[] = []) {
+  async function send(
+    fifo: string,
+    log: string,
+    body: string,
+    extraArgs: string[] = [],
+    cli = "claude",
+  ) {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     await appendGlobalPid({
       pid: process.pid,
-      cli: "claude",
+      cli,
       prompt: null,
       cwd: process.cwd(),
       log_file: log,
@@ -2676,6 +2682,42 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(!itUnix)(
+    "keeps a live numbered Codex menu with footer chrome blocked (exit 6), not a draft (exit 4)",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-blocked-send-"));
+      const log = path.join(dir, "session.log");
+      try {
+        const pendingDir = path.join(process.env.AGENT_YES_HOME!, "pending");
+        await mkdir(pendingDir, { recursive: true });
+        await writeFile(path.join(pendingDir, process.pid + ".drainer"), String(process.pid));
+        await writeFile(
+          log,
+          "\x1b[2J" +
+            [
+              "  Would you like to run this command?",
+              "\u203a 1. Allow",
+              "  2. Cancel",
+              "",
+              "  gpt-5 default \u00b7 /repo/alpha",
+            ]
+              .map((t, i) => `\x1b[${40 + i};1H${t}`)
+              .join(""),
+        );
+        await withDrainedFifo(
+          async (fifo) => {
+            const { code, stdout } = await send(fifo, log, "queued example", [], "codex");
+            expect(code).toBe(6);
+            expect(stdout).toContain("QUEUED");
+          },
+          () => {},
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.skipIf(!itUnix)("reports QUEUED with its distinct exit 4", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "ay-queue-e2e-"));
@@ -6468,6 +6510,26 @@ describe("prompt-parked drain safety", () => {
     await rm(pendingDir(pid), { recursive: true, force: true });
   });
 
+  it("does not release a prompt-parked message into an unrecognized or auto-answered dialog", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      await writeFile(
+        dialog,
+        "△ Permission required\r\n  Access external directory /repo/alpha\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      // OpenCode: dialog is under `enter`, and `ready: []` gives no positive evidence.
+      expect(await promptStillShown(dialog, "opencode")).toBe(true);
+      // Claude: a nonblank screen with no ready marker (unrecognized dialog) is not ready.
+      const unknown = path.join(dir, "unknown.log");
+      await writeFile(unknown, "Some unrecognized dialog\r\n  [A] accept  [B] decline\r\n");
+      expect(await promptStillShown(unknown, "claude")).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps waiting on a cleared screen, and releases only on a visible prompt-free screen", async () => {
     const { promptStillShown } = await import("./subcommands.ts");
     const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
@@ -6477,7 +6539,7 @@ describe("prompt-parked drain safety", () => {
       const clean = path.join(dir, "clean.log");
       await writeFile(prompt, "May I proceed?\r\n❯ 1. Allow\r\n  2. Cancel\r\n");
       await writeFile(cleared, "earlier text\x1b[2J\x1b[H");
-      await writeFile(clean, "all done\r\n");
+      await writeFile(clean, "all done\r\n? for shortcuts\r\n");
       // Interrupt did not dismiss the prompt: still shown.
       expect(await promptStillShown(prompt, "claude")).toBe(true);
       // Blank screen during a fullscreen redraw: no positive evidence, keep waiting.
