@@ -171,35 +171,43 @@ export function isRegexSource(value: unknown): value is RegexSource {
 
 /**
  * Whether any `typingRespond` pattern explicitly opts into multi-line / full-screen
- * matching (`m` or `s` regex flag).
+ * matching via the `s` (`dotAll`) regex flag. Note: `m` alone is used on single-line
+ * patterns (such as Claude's `❯ ?No, exit`), so it does NOT opt into full-screen scans.
  */
 export function hasFullScreenTypingRespond(typingRespond?: Record<string, RegExp[]>): boolean {
   if (!typingRespond) return false;
-  return Object.values(typingRespond).some((patterns) =>
-    patterns.some((rx) => rx.multiline || rx.dotAll),
-  );
+  return Object.values(typingRespond).some((patterns) => patterns.some((rx) => rx.dotAll));
 }
 
 /**
- * Match `typingRespond` rules against the current heartbeat frame:
- * - Ordinary single-line patterns (no `m`/`s` flag) match per line against the
- *   bottom rendered `lines`, preserving `^...$` line-anchored patterns and
- *   preventing scrolled-up prompts higher on the screen from replaying.
- * - Patterns explicitly carrying the `m` or `s` flag (e.g. multi-line dialog
- *   matchers like Grok's folder-trust prompt) match against `visibleScreen`.
+ * Match single-line `typingRespond` rules (patterns without `s` / `dotAll`) against
+ * a single rendered bottom line. Preserves `^...$` line-anchored patterns and avoids
+ * replaying scrolled-up prompts higher on the screen.
  */
-export function matchTypingRespond(
+export function matchLineTypingRespond(
   typingRespond: Record<string, RegExp[]> | undefined,
-  lines: string[],
+  line: string,
+): string[] {
+  if (!typingRespond) return [];
+  const matched: string[] = [];
+  for (const [sendString, patterns] of Object.entries(typingRespond)) {
+    if (patterns.some((rx) => !rx.dotAll && rx.test(line))) matched.push(sendString);
+  }
+  return matched;
+}
+
+/**
+ * Match full-screen `typingRespond` rules (patterns explicitly carrying the `s` /
+ * `dotAll` flag, such as Grok's multi-line welcome trust dialog) against `visibleScreen`.
+ */
+export function matchFullScreenTypingRespond(
+  typingRespond: Record<string, RegExp[]> | undefined,
   visibleScreen: string,
 ): string[] {
   if (!typingRespond) return [];
   const matched: string[] = [];
   for (const [sendString, patterns] of Object.entries(typingRespond)) {
-    const hit = patterns.some((rx) =>
-      rx.multiline || rx.dotAll ? rx.test(visibleScreen) : lines.some((line) => rx.test(line)),
-    );
-    if (hit) matched.push(sendString);
+    if (patterns.some((rx) => rx.dotAll && rx.test(visibleScreen))) matched.push(sendString);
   }
   return matched;
 }

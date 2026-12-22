@@ -9,7 +9,8 @@ import {
   hasFullScreenTypingRespond,
   isRegexSource,
   loadSharedCliDefaults,
-  matchTypingRespond,
+  matchFullScreenTypingRespond,
+  matchLineTypingRespond,
   normalizeAgentYesConfig,
   normalizeCliConfig,
 } from "./configShared.ts";
@@ -253,25 +254,35 @@ describe("configShared", () => {
     expect(isRegexSource({ pattern: "^ready$", flags: 1 })).toBe(false);
   });
 
-  it("matches single-line typingRespond per bottom line and multi-line patterns against visibleScreen", async () => {
+  it("keeps single-line and m-only typingRespond per bottom line, and scopes full-screen matching to s-flag patterns", async () => {
     const clis = await loadSharedCliDefaults(import.meta.url);
     expect(hasFullScreenTypingRespond(undefined)).toBe(false);
     expect(hasFullScreenTypingRespond({ "y\n": [/^Confirm\?$/] })).toBe(false);
+    // Claude's single-line `❯ ?No, exit` uses `m` without `s` and MUST stay per-line only.
+    expect(hasFullScreenTypingRespond(clis.claude?.typingRespond)).toBe(false);
+    expect(hasFullScreenTypingRespond(clis.glm?.typingRespond)).toBe(false);
     expect(hasFullScreenTypingRespond(clis.grok?.typingRespond)).toBe(true);
 
-    // Line-anchored pattern without `m`/`s` matches an active bottom line...
-    const singleLine = { "y\n": [/^Confirm\?$/], "1\n": [/1\. yes/] };
-    expect(matchTypingRespond(singleLine, ["Confirm?"], "header\nConfirm?\nfooter")).toEqual([
-      "y\n",
-    ]);
-    // ...but does NOT replay when the prompt only survives scrolled-up in visibleScreen.
+    // Claude's `❯ ?No, exit` matches on an active bottom line, NOT when scrolled up.
+    expect(matchLineTypingRespond(clis.claude?.typingRespond, "❯ No, exit")).toEqual(["\u001b[B"]);
     expect(
-      matchTypingRespond(singleLine, ["Done.", "❯ "], "1. yes\nConfirm?\nline3\nline4\nDone.\n❯ "),
+      matchFullScreenTypingRespond(
+        clis.claude?.typingRespond,
+        "❯ No, exit\nline2\nline3\nDone.\n❯ ",
+      ),
     ).toEqual([]);
-    expect(matchTypingRespond(undefined, ["Confirm?"], "Confirm?")).toEqual([]);
 
-    // Multi-line (`m` flag) Grok trust dialog matches against visibleScreen even
-    // when split across lines.
+    // Line-anchored pattern without `s` matches an active bottom line...
+    const singleLine = { "y\n": [/^Confirm\?$/], "1\n": [/1\. yes/] };
+    expect(matchLineTypingRespond(singleLine, "Confirm?")).toEqual(["y\n"]);
+    // ...and never matches via full-screen scan when scrolled up.
+    expect(matchFullScreenTypingRespond(singleLine, "1. yes\nConfirm?\nline3\nDone.\n❯ ")).toEqual(
+      [],
+    );
+    expect(matchLineTypingRespond(undefined, "Confirm?")).toEqual([]);
+    expect(matchFullScreenTypingRespond(undefined, "Confirm?")).toEqual([]);
+
+    // Multi-line (`ms` flag) Grok trust dialog matches against visibleScreen only.
     const fullDialog = [
       "          Do you trust the contents of this directory?",
       "                      /tmp/sample-project",
@@ -282,8 +293,7 @@ describe("configShared", () => {
       "             Yes, proceed                 y",
       "             No, quit                     n",
     ].join("\n");
-    expect(
-      matchTypingRespond(clis.grok?.typingRespond, fullDialog.split("\n"), fullDialog),
-    ).toEqual(["y\x7f"]);
+    expect(matchLineTypingRespond(clis.grok?.typingRespond, fullDialog)).toEqual([]);
+    expect(matchFullScreenTypingRespond(clis.grok?.typingRespond, fullDialog)).toEqual(["y\x7f"]);
   });
 });

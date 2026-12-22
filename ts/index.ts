@@ -50,7 +50,11 @@ import { readGlobalPids } from "./globalPidIndex.ts";
 import * as reaper from "./reaper.ts";
 import { derivePermissions } from "./agentPermissions.ts";
 import { usageRetryAllowed } from "./usagePace.ts";
-import { hasFullScreenTypingRespond, matchTypingRespond } from "./configShared.ts";
+import {
+  hasFullScreenTypingRespond,
+  matchFullScreenTypingRespond,
+  matchLineTypingRespond,
+} from "./configShared.ts";
 
 export { removeControlCharacters };
 export { AgentContext };
@@ -1123,22 +1127,7 @@ export default async function agentYes({
       lastHeartbeatVisible = visible;
 
       const lines = rendered.split("\n").filter((line) => line.trim());
-
-      // Match typingRespond: single-line patterns (no `m`/`s` flag) check only
-      // the bottom rendered `lines` (preserving `^...$` and avoiding stale
-      // scrolled-up prompts); `m`/`s` patterns match the full visible screen.
-      const typingRespondMatched = matchTypingRespond(conf.typingRespond, lines, visible);
-      if (autoResponseAllowed() && typingRespondMatched.length) {
-        await sflow(typingRespondMatched)
-          .map(
-            async (sendString) =>
-              await sendMessage(ctx.messageContext, sendString, {
-                waitForReady: false,
-                canSend: autoResponseAllowed,
-              }),
-          )
-          .toCount();
-      }
+      let autoActed = false;
 
       for (const line of lines) {
         // ready matcher: if matched, mark stdin ready
@@ -1148,10 +1137,30 @@ export default async function agentYes({
           ctx.stdinFirstReady.ready();
         }
 
-        // enter matchers: send Enter when any enter regex matches
+        // enter matchers: send Enter when any enter regex matches (takes precedence
+        // over typingRespond on the same line/frame so a prompt matching both never
+        // emits two actions).
         if (autoResponseAllowed() && conf.enter?.some((rx: RegExp) => rx.test(line))) {
           logger.debug(`heartbeat|sendEnter matched|${line}`);
+          autoActed = true;
           await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed);
+          continue;
+        }
+
+        // Single-line typingRespond matchers (no `s` flag): checked per bottom line
+        // to preserve `^...$` anchoring and avoid replaying scrolled-up prompts.
+        const lineTypingMatched = matchLineTypingRespond(conf.typingRespond, line);
+        if (autoResponseAllowed() && lineTypingMatched.length) {
+          autoActed = true;
+          await sflow(lineTypingMatched)
+            .map(
+              async (sendString) =>
+                await sendMessage(ctx.messageContext, sendString, {
+                  waitForReady: false,
+                  canSend: autoResponseAllowed,
+                }),
+            )
+            .toCount();
           continue;
         }
 
@@ -1179,6 +1188,23 @@ export default async function agentYes({
             logger.debug(`heartbeat|session|captured session ID: ${sessionId}`);
             await storeSessionForCwd(workingDir, sessionId);
           }
+        }
+      }
+
+      // Multi-line (`s` flag) typingRespond matchers (such as Grok's folder-trust
+      // dialog) run against the full visible screen only if no per-line action fired.
+      if (!autoActed && checkFullScreen && autoResponseAllowed()) {
+        const fullScreenMatched = matchFullScreenTypingRespond(conf.typingRespond, visible);
+        if (fullScreenMatched.length) {
+          await sflow(fullScreenMatched)
+            .map(
+              async (sendString) =>
+                await sendMessage(ctx.messageContext, sendString, {
+                  waitForReady: false,
+                  canSend: autoResponseAllowed,
+                }),
+            )
+            .toCount();
         }
       }
     } catch (error) {
