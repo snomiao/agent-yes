@@ -990,16 +990,41 @@ pub fn reveal_installed_console() -> Result<Option<String>> {
     let saved = oxmgr_room_path()
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok());
-    reveal_console_from(unit.as_deref(), saved.as_deref())
+    reveal_console_from(unit.as_deref(), saved.as_deref(), oxmgr_registered)
+}
+
+/// Whether oxmgr still lists the `ayrs serve` registration. False when oxmgr is
+/// missing or the entry was removed outside `ay serve uninstall`.
+fn oxmgr_registered() -> bool {
+    let Some(oxmgr) = oxmgr_bin() else {
+        return false;
+    };
+    Command::new(oxmgr)
+        .arg("list")
+        .output()
+        .map(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|l| l.contains(OXMGR_NAME))
+        })
+        .unwrap_or(false)
 }
 
 /// The reveal rule, over the already-read sources: the native unit's room link
-/// wins, then the one an oxmgr install saved.
-fn reveal_console_from(unit: Option<&str>, saved_room: Option<&str>) -> Result<Option<String>> {
+/// wins, then the one an oxmgr install saved, but only while `oxmgr_registered`
+/// says the oxmgr service is still there (the file outlives a registration removed
+/// outside `ay serve uninstall`).
+fn reveal_console_from(
+    unit: Option<&str>,
+    saved_room: Option<&str>,
+    oxmgr_registered: impl FnOnce() -> bool,
+) -> Result<Option<String>> {
     let room = unit.and_then(parse_unit_room_link).or_else(|| {
         saved_room
             .map(|r| r.trim().to_string())
             .filter(|r| !r.is_empty())
+            .filter(|_| oxmgr_registered())
     });
     let Some(room) = room else {
         return Ok(None);
@@ -2014,13 +2039,30 @@ mod tests {
         let secret = "ab".repeat(32);
         let room = format!("webrtc://r1:e1.{secret}@s.agent-yes.com");
         // No native unit, but the saved oxmgr room link is revealed.
-        let got = reveal_console_from(None, Some(&format!("{room}\n"))).unwrap();
+        let got = reveal_console_from(None, Some(&format!("{room}\n")), || true).unwrap();
         assert_eq!(
             got.as_deref(),
             Some(format!("https://agent-yes.com/w/#r1:e1.{secret}").as_str())
         );
         // Nothing saved and no unit: nothing to reveal.
-        assert_eq!(reveal_console_from(None, None).unwrap(), None);
-        assert_eq!(reveal_console_from(None, Some("  \n")).unwrap(), None);
+        assert_eq!(reveal_console_from(None, None, || true).unwrap(), None);
+        assert_eq!(
+            reveal_console_from(None, Some("  \n"), || true).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn stale_oxmgr_room_file_without_a_registration_is_not_revealed() {
+        let secret = "ab".repeat(32);
+        let room = format!("webrtc://r1:e1.{secret}@s.agent-yes.com");
+        // The service was removed from oxmgr outside `ay serve uninstall`, so the
+        // leftover room file must not be trusted.
+        let got = reveal_console_from(None, Some(&room), || false).unwrap();
+        assert_eq!(got, None);
+        // A native unit's own room link never consults oxmgr.
+        let unit = format!("@echo off\r\nset \"{ROOM_LINK_ENV}={room}\"\r\n");
+        let got = reveal_console_from(Some(&unit), None, || panic!("oxmgr not consulted")).unwrap();
+        assert!(got.is_some());
     }
 }

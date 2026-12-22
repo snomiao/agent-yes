@@ -2421,6 +2421,37 @@ export function shareLinkStatus(
   return { link: shareLink, stale: installed && !webrtcish };
 }
 
+/**
+ * The exact room link of a native (launchd/systemd/Task Scheduler/oxmgr) service
+ * installed with an explicit room link, for `ay serve status --json --show`: only
+ * the installed unit knows it, so ask `ayrs` (its hidden `--link-only` form prints
+ * the verified URL alone, or nothing). Null when there is none or ayrs is absent.
+ */
+export function parseRevealedLink(stdout: string): string | null {
+  const line = stdout.trim().split(/\r?\n/).pop()?.trim() ?? "";
+  return /^https?:\/\//.test(line) ? line : null;
+}
+
+async function nativeRevealedLink(): Promise<string | null> {
+  try {
+    const { findAyrsBinary } = await import("./rustBinary.ts");
+    const ayrs = findAyrsBinary();
+    if (!ayrs) return null;
+    const { execFile } = await import("node:child_process");
+    const text = await new Promise<string>((resolve) => {
+      execFile(
+        ayrs,
+        ["serve", "status", "--show", "--link-only"],
+        { timeout: 5000, windowsHide: true },
+        (_err, stdout) => resolve(String(stdout ?? "")),
+      );
+    });
+    return parseRevealedLink(text);
+  } catch {
+    return null;
+  }
+}
+
 // ay serve status — report whether the server is installed as a daemon and/or
 // currently reachable, plus its mode, port, version, token, and share link.
 // Read-only: never mints a token or disturbs the daemon. `--json` for scripts.
@@ -2444,7 +2475,10 @@ async function cmdServeStatus(args: string[]): Promise<number> {
   // Rust daemon it is stale or absent; keep it as the fallback for TS daemons
   // and for the uninstalled-but-left-over case shareLinkStatus flags.
   const { daemonShareLink, foregroundAyrsShareLink } = await import("./shareCmd.ts");
+  // `--json --show` prefers the verified link of a native service's own unit.
+  const nativeLink = json && show && !installed ? await nativeRevealedLink() : null;
   const shareLink =
+    nativeLink ??
     (installed ? await daemonShareLink(daemonArgs) : await foregroundAyrsShareLink()) ??
     (await readShareLink());
   // Manager-reported process state — the only up/down signal for webrtc daemons.
@@ -2467,7 +2501,9 @@ async function cmdServeStatus(args: string[]): Promise<number> {
     httpish && token ? await probeDaemon(port, token) : { kind: "down" as const };
   const runningVersion = probe.kind === "ok" ? probe.version : null;
   const current = getInstalledPackage().version;
-  const share = shareLinkStatus(shareLink, installed, webrtcish);
+  const share = nativeLink
+    ? { link: nativeLink, stale: false }
+    : shareLinkStatus(shareLink, installed, webrtcish);
   const shownArgs = displayServeArgs(a, show);
   const masked =
     (!reveal && (!!token || !!share.link || (httpish && !!localUrl))) ||

@@ -843,15 +843,13 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                     .is_some_and(looks_like_remote_token)
         }
         "serve" => {
-            // `status --show` goes to Rust first: it reveals a native service's
+            // Plain `status --show` goes to Rust first: it reveals a native service's
             // explicit room link, and hands back to TypeScript when there is none.
+            // `--json` always stays TypeScript's (the full status schema); it asks
+            // `ayrs` for the revealed link itself.
             if matches!(
                 rest,
                 [a, b] if a == "status" && b == "--show"
-            ) || matches!(
-                rest,
-                [a, b, c] if a == "status"
-                    && ((b == "--show" && c == "--json") || (b == "--json" && c == "--show"))
             ) {
                 return true;
             }
@@ -2319,8 +2317,6 @@ mod tests {
             &["serve", "status"][..],
             // Rust reveals a native service's room link first, else hands back to TS.
             &["serve", "status", "--show"][..],
-            &["serve", "status", "--show", "--json"][..],
-            &["serve", "status", "--json", "--show"][..],
             &["serve", "join-secret"][..],
             &["serve", "join-secret", "--new"][..],
         ] {
@@ -2331,6 +2327,8 @@ mod tests {
         }
         // TS-only serve invocations (must HandBack)
         for args in [
+            &["serve", "status", "--show", "--json"][..],
+            &["serve", "status", "--json", "--show"][..],
             &["serve", "logs"][..],
             &["serve", "healthcheck"][..],
             &["serve", "start"][..],

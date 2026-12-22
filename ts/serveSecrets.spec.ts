@@ -13,6 +13,11 @@ vi.mock("os", async () => ({
   ...(await vi.importActual("os")),
   homedir: () => home.value,
 }));
+const fakeAyrs = vi.hoisted(() => ({ path: undefined as string | undefined }));
+vi.mock("./rustBinary.ts", async () => ({
+  ...(await vi.importActual("./rustBinary.ts")),
+  findAyrsBinary: () => fakeAyrs.path,
+}));
 vi.mock("./nodeRuntime.ts", async () => ({
   ...(await vi.importActual("./nodeRuntime.ts")),
   resolveOxmgrBin: () => null,
@@ -211,5 +216,61 @@ describe("ay serve status", () => {
     } finally {
       delete process.env.PORTLESS_URL;
     }
+  });
+});
+
+describe("ay serve status --json --show with a native service room", () => {
+  let dir: string;
+  let savedHome: string | undefined;
+  let writes: string[];
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), "ay-serve-native-"));
+    home.value = dir;
+    savedHome = process.env.AGENT_YES_HOME;
+    process.env.AGENT_YES_HOME = dir;
+    delete process.env.PORTLESS_URL;
+    await writeFile(path.join(dir, ".serve-token"), TOK);
+    if (globalThis.Bun) vi.spyOn(Bun, "which").mockReturnValue(null);
+    writes = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((c: any) => {
+      writes.push(String(c));
+      return true;
+    });
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    fakeAyrs.path = undefined;
+    if (savedHome === undefined) delete process.env.AGENT_YES_HOME;
+    else process.env.AGENT_YES_HOME = savedHome;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("keeps the full JSON schema and carries the exact link ayrs reveals", async () => {
+    const fake = path.join(dir, "fake-ayrs");
+    await writeFile(
+      fake,
+      `#!/bin/sh\n[ "$*" = "serve status --show --link-only" ] && echo '${viewLink}'\n`,
+      { mode: 0o755 },
+    );
+    fakeAyrs.path = fake;
+    const { cmdServe } = await import("./serve.ts");
+    expect(await cmdServe(["status", "--json", "--show"])).toBe(0);
+    const j = JSON.parse(writes.join(""));
+    for (const k of ["running", "mode", "reachable", "args", "currentVersion", "hasToken"]) {
+      expect(j).toHaveProperty(k);
+    }
+    expect(j.shareLink).toBe(viewLink);
+    expect(j.shareLinkStale).toBe(false);
+  });
+
+  it("does not ask ayrs without --show, and ignores output that is not a link", async () => {
+    const { parseRevealedLink } = await import("./serve.ts");
+    expect(parseRevealedLink("")).toBeNull();
+    expect(parseRevealedLink("state = running\n")).toBeNull();
+    expect(parseRevealedLink(`${viewLink}\n`)).toBe(viewLink);
+    fakeAyrs.path = path.join(dir, "missing-ayrs");
+    const { cmdServe } = await import("./serve.ts");
+    expect(await cmdServe(["status", "--json"])).toBe(0);
+    expect(JSON.parse(writes.join("")).shareLink).toBeNull();
   });
 });

@@ -119,6 +119,10 @@ enum AyrsServeAction {
         /// Also print the installed service's console URL (its explicit room link)
         #[arg(long)]
         show: bool,
+        /// Internal: print only that URL (nothing when there is no explicit room),
+        /// for the TypeScript `ay serve status --json --show` to embed.
+        #[arg(long, hide = true, requires = "show")]
+        link_only: bool,
     },
     /// Print what another host needs to join this room as a member: the
     /// room link and its join secret (minted on first use; the room requires
@@ -143,8 +147,19 @@ pub fn run_ayrs_main() -> anyhow::Result<()> {
         token,
         action,
     } = cli.command;
-    if matches!(action, Some(AyrsServeAction::Status { show: true })) {
-        if let Ok(Some(url)) = serve::service::reveal_installed_console() {
+    if let Some(AyrsServeAction::Status {
+        show: true,
+        link_only,
+    }) = action
+    {
+        let revealed = serve::service::reveal_installed_console();
+        if link_only {
+            if let Ok(Some(url)) = revealed {
+                println!("{url}");
+            }
+            return Ok(());
+        }
+        if let Ok(Some(url)) = revealed {
             serve::service::status()?;
             println!("console: {url}");
             return Ok(());
@@ -444,27 +459,9 @@ pub fn parse_ay_serve(rest: &[String], no_rust_env: bool) -> ServeDispatch {
     })
 }
 
-/// `Some(json)` when `rest` is exactly `status --show` (`false`) or `status` with
-/// `--show` and `--json` in either order (`true`).
-fn status_show_form(rest: &[String]) -> Option<bool> {
-    let r: Vec<&str> = rest.iter().map(String::as_str).collect();
-    match r.as_slice() {
-        ["status", "--show"] => Some(false),
-        ["status", "--show", "--json"] | ["status", "--json", "--show"] => Some(true),
-        _ => None,
-    }
-}
-
-/// The `--json` status of a native service installed with an explicit room link:
-/// the subset of `ay serve status --json` that the installed unit can answer.
-fn room_status_json(console_url: &str) -> String {
-    serde_json::to_string_pretty(&serde_json::json!({
-        "installed": true,
-        "shareLink": console_url,
-        "shareLinkStale": false,
-        "masked": false,
-    }))
-    .unwrap_or_default()
+/// True when `rest` is exactly `status --show`.
+fn is_status_show(rest: &[String]) -> bool {
+    matches!(rest, [a, b] if a == "status" && b == "--show")
 }
 
 /// Dispatch `ay serve <rest>` natively in Rust.
@@ -475,20 +472,15 @@ fn room_status_json(console_url: &str) -> String {
 /// `AGENT_YES_ICE_*` before launching the async serve runtime.
 pub fn dispatch_ay_serve(rest: &[String], ui_dir_hint: Option<&Path>) -> CliOutcome {
     let no_rust_env = std::env::var("AGENT_YES_NO_RUST").as_deref() == Ok("1");
-    // `status --show` (with or without `--json`) is TypeScript's, except for a native
-    // service installed with an explicit room link, which only the installed unit
-    // knows: reveal it here. With no such room this falls through and hands back.
-    if !no_rust_env {
-        if let Some(json) = status_show_form(rest) {
-            if let Ok(Some(url)) = serve::service::reveal_installed_console() {
-                if json {
-                    println!("{}", room_status_json(&url));
-                } else {
-                    let _ = serve::service::status();
-                    println!("console: {url}");
-                }
-                return CliOutcome::Exit(0);
-            }
+    // `status --show` is TypeScript's, except for a native service installed with
+    // an explicit room link, which only the installed unit knows: reveal it here.
+    // With no such room this falls through and hands back. (`--json` never comes
+    // here: TypeScript prints the full schema and asks `ayrs` for the link.)
+    if !no_rust_env && is_status_show(rest) {
+        if let Ok(Some(url)) = serve::service::reveal_installed_console() {
+            let _ = serve::service::status();
+            println!("console: {url}");
+            return CliOutcome::Exit(0);
         }
     }
     match parse_ay_serve(rest, no_rust_env) {
@@ -763,23 +755,12 @@ mod tests {
     }
 
     #[test]
-    fn status_show_form_accepts_show_with_json_in_either_order() {
-        let f = |a: &[&str]| status_show_form(&s(a));
-        assert_eq!(f(&["status", "--show"]), Some(false));
-        assert_eq!(f(&["status", "--show", "--json"]), Some(true));
-        assert_eq!(f(&["status", "--json", "--show"]), Some(true));
-        assert_eq!(f(&["status", "--json"]), None);
-        assert_eq!(f(&["status"]), None);
-        assert_eq!(f(&["status", "--show", "--port", "1"]), None);
-    }
-
-    #[test]
-    fn room_status_json_carries_the_installed_room_url() {
-        let v: serde_json::Value =
-            serde_json::from_str(&room_status_json("https://rooms.example/#alpha")).unwrap();
-        assert_eq!(v["installed"], true);
-        assert_eq!(v["shareLink"], "https://rooms.example/#alpha");
-        assert_eq!(v["masked"], false);
+    fn status_show_is_only_the_plain_two_word_form() {
+        assert!(is_status_show(&s(&["status", "--show"])));
+        assert!(!is_status_show(&s(&["status", "--show", "--json"])));
+        assert!(!is_status_show(&s(&["status", "--json", "--show"])));
+        assert!(!is_status_show(&s(&["status", "--json"])));
+        assert!(!is_status_show(&s(&["status"])));
     }
 
     #[test]
@@ -788,13 +769,19 @@ mod tests {
         let AyrsCommand::Serve { action, .. } = cli.command;
         assert!(matches!(
             action,
-            Some(AyrsServeAction::Status { show: true })
+            Some(AyrsServeAction::Status {
+                show: true,
+                link_only: false
+            })
         ));
         let cli = AyrsCli::try_parse_from(["ayrs", "serve", "status"]).unwrap();
         let AyrsCommand::Serve { action, .. } = cli.command;
         assert!(matches!(
             action,
-            Some(AyrsServeAction::Status { show: false })
+            Some(AyrsServeAction::Status {
+                show: false,
+                link_only: false
+            })
         ));
     }
 
