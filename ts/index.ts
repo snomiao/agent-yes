@@ -1,3 +1,4 @@
+import { carryLineActed, claimLineTypingMatches } from "./heartbeatPrecedence.ts";
 import { homedir as codexUserHome } from "node:os";
 import { CodexRestart, RestartKeys } from "./resume/codexRestart.ts";
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
@@ -1046,6 +1047,7 @@ export default async function agentYes({
   const rawTypingGuard = new RawTypingGuard();
   const fullScreenRawGuard = new RawTypingGuard();
   let lastHeartbeatVisible = "";
+  let lastLineAutoActed = false;
   // Auto-retry backoff state (mirrors rs/src/context.rs). `streak` doubles the
   // backoff each consecutive failed retry; `startedAt` anchors the 8h give-up
   // window; `nextAt` is non-null while a retry is scheduled. `autoRetryScreen`
@@ -1175,10 +1177,8 @@ export default async function agentYes({
         for (const m of lineTypingAll)
           if (m.raw) activeRawKeys.add(RawTypingGuard.key(m.sendString, line));
         if (autoResponseAllowed() && lineTypingAll.length) {
-          const lineTypingMatched = lineTypingAll.filter(
-            (m) => !m.raw || rawTypingGuard.claim(m.sendString, line),
-          );
-          autoActed = true;
+          const lineTypingMatched = claimLineTypingMatches(rawTypingGuard, lineTypingAll, line);
+          if (lineTypingMatched.length) autoActed = true;
           await sflow(lineTypingMatched)
             .map(
               async (match) =>
@@ -1218,6 +1218,10 @@ export default async function agentYes({
       }
 
       if (renderedChanged) rawTypingGuard.retain(activeRawKeys);
+      // An upper-screen repaint skips the line loop; keep the previous verdict so a
+      // full-screen rule does not also fire on a prompt a line action already answered.
+      autoActed = carryLineActed(renderedChanged, autoActed, lastLineAutoActed);
+      lastLineAutoActed = autoActed;
 
       // Full-screen (`fullScreen: true`) typingRespond matchers (such as Grok's folder-trust
       // dialog) run against the full visible screen only if no per-line action fired.
