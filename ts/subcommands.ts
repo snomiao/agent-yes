@@ -6006,13 +6006,20 @@ async function cmdSpawn(rest: string[]): Promise<number> {
 // ay send / ay key / ay select — inject input into a live agent
 // ---------------------------------------------------------------------------
 
+function selfCorroborationError(platform: NodeJS.Platform = process.platform): string {
+  if (platform === "win32")
+    return "ay send: @myself requires process-ancestry verification (supported on macOS and Linux); on Windows, pass the explicit agent id from `ay whoami`";
+  return "ay send: @myself requires a corroborated agent-yes session";
+}
+
 export function assertSelfDelivery(
   sender: Pick<GlobalPidRecord, "pid" | "agent_id"> | null,
   target: Pick<GlobalPidRecord, "pid" | "agent_id">,
   via?: SenderVia,
+  platform: NodeJS.Platform = process.platform,
 ) {
   if (via !== undefined && via !== "env" && via !== "ancestry")
-    throw new Error("ay send: @myself requires a corroborated agent-yes session");
+    throw new Error(selfCorroborationError(platform));
   if (!sender?.agent_id || sender.agent_id !== target.agent_id || sender.pid !== target.pid)
     throw new Error("ay send: @myself session changed; refusing delivery");
 }
@@ -6989,8 +6996,15 @@ async function cmdSend(
   const selector = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   const self = selector === "@myself";
   const selfSender = self ? await resolveSenderVia() : null;
+  if (
+    self &&
+    process.platform === "win32" &&
+    selfSender?.via !== "env" &&
+    selfSender?.via !== "ancestry"
+  )
+    throw new Error(selfCorroborationError("win32"));
   if (selfSender?.agent && selfSender.via !== "env" && selfSender.via !== "ancestry")
-    throw new Error("ay send: @myself requires a corroborated agent-yes session");
+    throw new Error(selfCorroborationError());
   const { keyword, lines } = resolveSendInput(
     self ? selector : (internal.target ?? selector),
     argv.stdin,

@@ -105,7 +105,10 @@ describe("send stdin command interface", () => {
       /session changed/,
     );
     for (const via of ["env-uncorroborated", "env-unverified", "observed"] as const) {
-      expect(() => assertSelfDelivery(sender, { ...sender }, via)).toThrow(/corroborated/);
+      expect(() => assertSelfDelivery(sender, { ...sender }, via, "linux")).toThrow(/corroborated/);
+      expect(() => assertSelfDelivery(sender, { ...sender }, via, "win32")).toThrow(
+        /process-ancestry verification[\s\S]*ay whoami/,
+      );
     }
   });
   it.each([
@@ -119,7 +122,9 @@ describe("send stdin command interface", () => {
       const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       try {
         expect(await run(["bun", "cli.js", "send", "@myself", "hello"])).toBe(1);
-        expect(err.mock.calls.map(([text]) => String(text)).join("")).toContain("corroborated");
+        expect(err.mock.calls.map(([text]) => String(text)).join("")).toContain(
+          process.platform === "win32" ? "process-ancestry verification" : "corroborated",
+        );
       } finally {
         err.mockRestore();
       }
