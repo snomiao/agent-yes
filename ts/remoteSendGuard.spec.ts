@@ -626,3 +626,23 @@ it("a 5-char hex id in a compound selector keeps the exited-id protection of the
   expect(stderr).toContain("target agent has exited");
   expect(new URL(lsUrls[0]!).searchParams.get("all")).toBe("1");
 });
+
+it("an exited exact id in a compound selector beats a live longer id that merely starts with it", async () => {
+  statusCode = 404;
+  statusBody = 'no agent matches "abcdef123456 codex"';
+  rows = [
+    { pid: 1111, cli: "codex", cwd: "/repo/beta", agent_id: "abcdef123456", status: "exited" },
+    { pid: 2222, cli: "codex", cwd: "/repo/alpha", agent_id: "abcdef1234567890", status: "active" },
+  ];
+  expect(await sendTo("abcdef123456 codex")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("target agent has exited");
+});
+
+it("a host 404 for a CLI substring does not authorize delivery through a broader substring match", async () => {
+  statusCode = 404;
+  statusBody = 'no agent matches "claud"';
+  rows = [{ pid: 2222, cli: "claude", cwd: "/repo/other", status: "active" }];
+  expect(await sendTo("claud")).toBe(1);
+  expect(posts).toEqual([]);
+});

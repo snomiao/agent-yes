@@ -2359,6 +2359,25 @@ function matchesRemoteInventoryToken(record: GlobalPidRecord, token: string): bo
   return matchKeyword(record, token) || record.cli.toLowerCase().includes(token.toLowerCase());
 }
 
+/**
+ * The TS host's own selector semantics (`matchKeyword`: exact CLI name, cwd/prompt
+ * substring, ids), as opposed to the broader CLI-substring matching used to detect
+ * ambiguity. After a host answered 404 for a selector, only this may AUTHORIZE a send.
+ */
+function matchesHostKeyword(row: unknown, keyword: string): boolean {
+  if (!row || typeof row !== "object") return false;
+  const r = row as Record<string, unknown>;
+  const record = {
+    pid: typeof r.pid === "number" && Number.isSafeInteger(r.pid) ? r.pid : 0,
+    cli: typeof r.cli === "string" ? r.cli : "",
+    cwd: typeof r.cwd === "string" ? r.cwd : "",
+    workdir: typeof r.workdir === "string" ? r.workdir : undefined,
+    prompt: typeof r.prompt === "string" ? r.prompt : undefined,
+    agent_id: typeof r.agent_id === "string" ? r.agent_id : undefined,
+  } as GlobalPidRecord;
+  return matchKeyword(record, keyword);
+}
+
 function matchesRemoteInventoryKeyword(row: unknown, keyword: string): boolean {
   if (!row || typeof row !== "object") return false;
   const r = row as Record<string, unknown>;
@@ -2424,6 +2443,8 @@ async function remoteSendTargetFromInventory(
   keyword: string,
   emptyError?: string,
   includeExited = false,
+  /** The host already answered 404 for this selector: authorize only by its own semantics. */
+  strictAuthorize = false,
 ) {
   // Query live-only inventory (omit `all=1`) and still filter out exited/stopped
   // rows client-side in case an older or custom host includes exited records.
@@ -2499,6 +2520,12 @@ async function remoteSendTargetFromInventory(
       typeof r?.agent_id === "string" && r.agent_id.toLowerCase().startsWith(lower);
     if (!live.some(idHas) && rows.some((r) => isExitedRemoteTarget(r) && idHas(r)))
       throw new Error("remote send: target agent has exited; nothing sent");
+    // An exited agent with EXACTLY this id outranks a live agent whose longer id
+    // merely starts with it (`abcdef123456` vs `abcdef1234567890`).
+    const exactHas = (r: any) =>
+      typeof r?.agent_id === "string" && r.agent_id.trim().toLowerCase() === lower;
+    if (!live.some(exactHas) && rows.some((r) => isExitedRemoteTarget(r) && exactHas(r)))
+      throw new Error("remote send: target agent has exited; nothing sent");
   }
   if (isAgentIdShaped(keyword))
     throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
@@ -2534,6 +2561,10 @@ async function remoteSendTargetFromInventory(
     throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
   if (matched.length > 1)
     throw new Error("remote send: target is missing or ambiguous; nothing sent");
+  // Broad matching above only detects ambiguity; after a host 404 it must not widen
+  // what the host itself would resolve (`claud` is not the CLI `claude` on a TS host).
+  if (strictAuthorize && !matchesHostKeyword(matched[0], keyword))
+    throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
   return matched[0];
 }
 
@@ -2627,6 +2658,7 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
         ? undefined
         : `remote send: could not inspect target (HTTP ${res.status}: ${detail}); nothing sent`,
       isHexIdPrefixSelector(keyword) && !isNumericPidSelector(keyword),
+      !isMissingRoute(res.status, detail),
     );
   }
   if (isExitedRemoteTarget(target))
