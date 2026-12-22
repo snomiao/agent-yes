@@ -8232,3 +8232,23 @@ describe("drainerStartFailedNote", () => {
     );
   });
 });
+
+describe("remote --source bodies", () => {
+  it("flattens --source text for a remote harness that types instead of pasting", async () => {
+    const { remoteSourceBody } = await loadModule();
+    const known = {
+      codex: { bracketedPaste: true },
+      copilot: {},
+    } as Record<string, { bracketedPaste?: boolean } | undefined>;
+    const text = "first\nsecond\n/exit\n";
+    // A pasting harness keeps its line breaks (one paste, one Enter after it).
+    expect(remoteSourceBody(text, "codex", known)).toBe(text);
+    // A typing harness (copilot, or an unknown CLI) gets ONE line: no line break can submit.
+    for (const cli of ["copilot", "unknown-tui"]) {
+      const flat = remoteSourceBody(text, cli, known);
+      expect(flat).not.toContain("\n");
+      expect(flat).toContain("first");
+      expect(flat).toContain("/exit");
+    }
+  });
+});

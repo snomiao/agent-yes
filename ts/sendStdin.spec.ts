@@ -112,4 +112,43 @@ describe("stdin line delivery", () => {
     expect(text).toMatch(/\[\+70 chars truncated\]|\[\+\d+ chars truncated\]/);
     expect(text).toContain("next\n");
   });
+  it("fails explicitly when the budget cannot hold even the truncation marker", async () => {
+    const sent: string[] = [];
+    // Room for 5 characters: a long line cannot be cut to fit once the
+    // "...[+N chars truncated]" marker alone is longer than that.
+    const tooTight = (body: string) => body.length <= 5;
+    await expect(
+      sendStdinLines(
+        (async function* () {
+          yield "this line is far too long for the budget\n";
+        })(),
+        async (body) => {
+          sent.push(body);
+          return 0;
+        },
+        tooTight,
+        { oversize: "truncate" },
+      ),
+    ).rejects.toThrow(/too little room.*truncation marker/);
+    expect(sent).toEqual([]); // nothing was silently dropped and nothing half-sent
+  });
+
+  it("still truncates when the marker fits, and passes short lines through", async () => {
+    const sent: string[] = [];
+    const roomy = (body: string) => body.length <= 60;
+    await sendStdinLines(
+      (async function* () {
+        yield "short\n" + "x".repeat(200) + "\n";
+      })(),
+      async (body) => {
+        sent.push(body);
+        return 0;
+      },
+      roomy,
+      { oversize: "truncate" },
+    );
+    const text = sent.join("");
+    expect(text).toContain("short\n");
+    expect(text).toContain("chars truncated]");
+  });
 });

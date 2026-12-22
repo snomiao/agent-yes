@@ -2829,6 +2829,15 @@ async function assertRemoteSendTargetGuard(remote: ResolvedRemote): Promise<void
   );
 }
 
+/** The `--source` body for a remote harness: one line unless it takes a bracketed paste. */
+export function remoteSourceBody(
+  msg: string,
+  cli: string,
+  known: Record<string, { bracketedPaste?: boolean } | undefined>,
+): string {
+  return known[cli]?.bracketedPaste ? msg : flattenForTyping(msg);
+}
+
 async function runRemoteSend(
   remote: ResolvedRemote,
   msg: string,
@@ -2837,6 +2846,8 @@ async function runRemoteSend(
   fleetDelivery = false,
   rawKeys = false,
   remark?: string,
+  /** `--source` text: flattened to one line for a remote harness that types, not pastes. */
+  sourceText = false,
 ): Promise<number> {
   const keyword = remote.keyword ?? "";
   if (!keyword) {
@@ -2858,6 +2869,9 @@ async function runRemoteSend(
       );
     await assertRemoteSendTargetGuard(remote);
   }
+  // Piped (`--source`) text for a harness without bracketed paste would type each line
+  // break as an Enter and submit lines on their own: flatten it BEFORE the envelope.
+  if (sourceText) msg = remoteSourceBody(msg, target.cli, await cliDefaults());
   // Attribute the send so the remote can record its recipient's inbox with a real
   // sender (not an anonymous cross-wire write). Human shell → no `from`.
   const sender = await senderContext();
@@ -8051,6 +8065,7 @@ async function cmdSend(
         false,
         Boolean(argv["raw-keys"]),
         remark,
+        Boolean(source),
       );
   }
   const trailing = controlCodeFromName(codeName);

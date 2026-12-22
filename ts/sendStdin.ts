@@ -40,9 +40,17 @@ export async function sendStdinLines(
   };
   const tooLong = () =>
     new Error("ay send: stdin line exceeds the message limit; send a file path instead");
+  const noRoom = () =>
+    new Error(
+      "ay send: --source/--remark leaves too little room in the message for even the truncation marker; shorten the remark or send the text another way",
+    );
   const line = async (value: string) => {
     if (oversize === "truncate") {
-      value = truncateToFit(value, fits, dropped);
+      const cut = truncateToFit(value, fits, dropped);
+      // "" for a non-blank line means not even the truncation marker fits: dropping
+      // the record silently would lose data, so fail and say why.
+      if (!cut && (value.trim() || dropped > 0)) throw noRoom();
+      value = cut;
       dropped = 0;
       truncating = false;
     } else if (!fits(value)) throw tooLong();
