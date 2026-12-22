@@ -343,6 +343,37 @@ it("id-shaped selector verifies uniqueness via /api/ls when /api/status omits ag
   });
 });
 
+it("two live records sharing one exact agent_id fail closed even when /api/status echoes that id", async () => {
+  statusCode = 200;
+  statusBody = {
+    pid: 1111,
+    agent_id: "abcdef123456",
+    cli: "codex",
+    cwd: "/repo/alpha",
+    state: "idle",
+  };
+  rows = [
+    { pid: 1111, cli: "codex", agent_id: "abcdef123456", status: "active" },
+    { pid: 2222, cli: "codex", agent_id: "abcdef123456", status: "active" },
+  ];
+  expect(await sendTo("abcdef123456")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("missing or ambiguous");
+});
+
+it("a short id of an exited agent stays protected when /api/status returns 404", async () => {
+  statusCode = 404;
+  statusBody = "Not Found";
+  rows = [
+    { pid: 1111, cli: "codex", agent_id: "abcdef123456", status: "exited" },
+    { pid: 2222, cli: "codex", cwd: "/repo/alpha", prompt: "see abcdef", status: "active" },
+  ];
+  expect(await sendTo("abcdef")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("target agent has exited");
+  expect(new URL(lsUrls[0]!).searchParams.get("all")).toBe("1");
+});
+
 it("a unique exact agent_id beats a longer id sharing its prefix", async () => {
   statusCode = 200;
   statusBody = { pid: 1111, cli: "codex", cwd: "/repo/alpha", state: "idle" };

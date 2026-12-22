@@ -2418,10 +2418,14 @@ async function remoteSendTargetFromInventory(
   remote: ResolvedRemote,
   keyword: string,
   emptyError?: string,
+  includeExited = false,
 ) {
   // Query live-only inventory (omit `all=1`) and still filter out exited/stopped
   // rows client-side in case an older or custom host includes exited records.
+  // `includeExited` asks for exited rows too, so a short hex selector that names an
+  // exited agent is rejected instead of fuzzy-matching an unrelated live agent.
   const params = new URLSearchParams({ keyword });
+  if (includeExited) params.set("all", "1");
   const inventory = await remoteGet(remote, `/api/ls?${params}`);
   if (!inventory.ok)
     throw new Error("remote send: could not inspect target inventory; nothing sent");
@@ -2443,13 +2447,21 @@ async function remoteSendTargetFromInventory(
       typeof r?.agent_id === "string" && r.agent_id.trim().toLowerCase() === keyword.toLowerCase(),
   );
   if (exactId.length === 1) return exactId[0];
+  // Two live processes sharing one injected agent_id: never pick one of them.
+  if (exactId.length > 1)
+    throw new Error("remote send: target is missing or ambiguous; nothing sent");
   const byAgentId = live.filter((r) => matchesAgentIdSelector(r?.agent_id, keyword));
   if (byAgentId.length === 1) return byAgentId[0];
   if (
     rows.some(
       (r) =>
         isExitedRemoteTarget(r) &&
-        (isExactIdentityMatch(r, keyword) || matchesAgentIdSelector(r?.agent_id, keyword)),
+        (isExactIdentityMatch(r, keyword) ||
+          matchesAgentIdSelector(r?.agent_id, keyword) ||
+          // Short hex selectors (`abcdef`) name an exited agent by id prefix too.
+          (includeExited &&
+            typeof r?.agent_id === "string" &&
+            r.agent_id.toLowerCase().startsWith(keyword.toLowerCase()))),
     )
   )
     throw new Error("remote send: target agent has exited; nothing sent");
@@ -2500,17 +2512,11 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
         keyword,
         "remote send: target agent has exited; nothing sent",
       );
-    } else if (
-      !isNumericPidSelector(keyword) &&
-      (!isAgentIdShaped(keyword) ||
-        !(
-          typeof target?.agent_id === "string" &&
-          target.agent_id.trim().toLowerCase() === keyword.toLowerCase()
-        ))
-    ) {
-      // `/api/status/:keyword` picks the newest match on fuzzy keywords (e.g.
-      // Rust `resolve_one`); older hosts omit `agent_id` from its payload.
-      // Verify uniqueness and exact agent-id binding via live-only `/api/ls`,
+    } else if (!isNumericPidSelector(keyword)) {
+      // `/api/status/:keyword` picks the newest match (e.g. Rust `resolve_one`), even
+      // when two live processes share one exact `agent_id`; older hosts omit
+      // `agent_id` from its payload. Always verify uniqueness and exact agent-id
+      // binding via live-only `/api/ls`,
       // and fail closed if the target changed between the two inspection calls.
       const verified = await remoteSendTargetFromInventory(remote, keyword);
       if (!sameInspectedRemoteTarget(target, verified))
@@ -2540,12 +2546,16 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
     // Fall back to live-only `/api/ls` both for legacy hosts without
     // `/api/status/` and when `/api/status/` (which resolves with `all: true`)
     // failed with a 404 such as a multiple-match collision with an exited agent.
+    // A short hex selector may name an exited agent whose evidence `/api/status`
+    // would have supplied: also read exited inventory so it cannot fall through to
+    // fuzzy prompt/cwd matching (and refuse if that inventory cannot be read).
     target = await remoteSendTargetFromInventory(
       remote,
       keyword,
       isMissingRoute(res.status, detail)
         ? undefined
         : `remote send: could not inspect target (HTTP ${res.status}: ${detail}); nothing sent`,
+      /^[0-9a-f]+$/i.test(keyword) && !isNumericPidSelector(keyword),
     );
   }
   if (isExitedRemoteTarget(target))
