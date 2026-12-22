@@ -292,13 +292,22 @@ export function parseCliArgs(
   // Collect bare positional words as prompt text (e.g., `cy arg1 arg2` → prompt = "arg1 arg2")
   const positionalPromptWords: string[] = [];
 
-  // `--cli=<cli> resume …` (how `ay restart` relaunches Codex): `resume` is the
-  // wrapped CLI's own subcommand, not the positional CLI selector, so keep it.
-  const resumeSubcommand =
-    !cliName &&
-    Boolean(parsedArgv.cli) &&
-    (parsedArgv.cli === "codex" || String(parsedArgv.cli).startsWith("codex-")) &&
-    String(parsedArgv._[0]) === "resume";
+  // `--cli=<cli> resume …` / `--cli=codex exec [resume] …` (how `ay restart`
+  // relaunches Codex): these are the wrapped CLI's own subcommands, not the
+  // positional CLI selector or prompt text, so keep them native. An escaped
+  // `-- resume work` never reaches here: `_` only holds pre-`--` positionals.
+  const nativeSubcommandCount = (() => {
+    if (cliName || !parsedArgv.cli) return 0;
+    if (!(parsedArgv.cli === "codex" || String(parsedArgv.cli).startsWith("codex-"))) return 0;
+    const first = String(parsedArgv._[0]);
+    // A positional that sits after an explicit `--` is literal prompt text.
+    if (dashIndex !== undefined && (cliArgIndex ?? 0) > dashIndex) return 0;
+    if (first === "resume") return 1;
+    if (first !== "exec") return 0;
+    const at = cliArgIndex ?? 0;
+    return rawArgs[at + 1] === "resume" ? 2 : 1;
+  })();
+  const resumeSubcommand = nativeSubcommandCount > 0;
   const cliArgsForSpawn = (() => {
     if (parsedArgv._[0] && !cliName) {
       // Explicit CLI name provided as positional arg — separate flags from bare
@@ -329,7 +338,7 @@ export function parseCliArgs(
       const result: string[] = [];
       for (let i = 0; i < allAfterCli.length; i++) {
         const arg = allAfterCli[i]!;
-        if (resumeSubcommand && i === 0) {
+        if (i < nativeSubcommandCount) {
           result.push(arg);
         } else if (arg.startsWith("-")) {
           result.push(arg);

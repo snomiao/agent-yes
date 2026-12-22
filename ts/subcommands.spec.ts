@@ -4341,6 +4341,29 @@ describe("subcommands.withoutResumeFlags", () => {
 });
 
 describe("subcommands.buildRestartArgv", () => {
+  it("keeps Codex exec (and its --json protocol) ahead of the resume subcommand", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = buildRestartArgv(
+      "codex",
+      ["/x/agent-yes", "codex", "exec", "--json", "--model", "m"],
+      undefined,
+      ["resume", "--last"],
+      ["resume", "--last"],
+      { stream: true },
+    );
+    expect(argv).toEqual(["--cli=codex", "exec", "resume", "--last", "--json", "--model", "m"]);
+    // Restarting the relaunched agent again is a fixed point (no duplicated resume flags).
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", ...argv],
+        undefined,
+        ["resume", "--last"],
+        ["resume", "--last"],
+        { stream: true },
+      ),
+    ).toEqual(argv);
+  });
   it("restores the model flag and drops the prompt", async () => {
     const { buildRestartArgv } = await loadModule();
     expect(

@@ -451,6 +451,19 @@ pub(crate) struct Args {
     /// Additional arguments for the CLI tool
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     args: Vec<String>,
+
+    /// Index in `args` where an explicit `--` began (clap strips the `--`
+    /// itself); everything from there on is prompt text, never a native
+    /// subcommand. Filled by `parse_args` from the raw argv.
+    #[arg(skip)]
+    escape_at: Option<usize>,
+}
+
+/// Where in the parsed trailing args an explicit `--` started, from the raw argv.
+fn escape_index(raw: &[String], trailing_len: usize) -> Option<usize> {
+    let dash = raw.iter().position(|a| a == "--")?;
+    let after = raw.len() - dash - 1;
+    Some(trailing_len.saturating_sub(after))
 }
 
 /// Parse CLI arguments
@@ -461,7 +474,9 @@ pub fn parse_args() -> Result<CliArgs> {
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
         .unwrap_or_default();
 
-    let args = Args::parse();
+    let mut args = Args::parse();
+    let raw: Vec<String> = env::args().skip(1).collect();
+    args.escape_at = escape_index(&raw, args.args.len());
     resolve_args(args, &exe_name)
 }
 
@@ -503,15 +518,31 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
     // Parse prompt from remaining args (after --)
     let raw_cli_args = remaining_args.clone();
     let explicit_prompt = args.prompt.clone();
-    // `--cli=<cli> resume ...` (how `ay restart` relaunches Codex): `resume` is
-    // the wrapped CLI's own subcommand, not prompt text, so keep it native.
-    let resume_subcommand = trailing_cli.is_none()
-        && (args.cli == "codex" || args.cli.starts_with("codex-"))
-        && remaining_args.first().is_some_and(|a| a == "resume");
-    let (cli_args, prompt) = if resume_subcommand {
+    // `--cli=codex resume ...` / `--cli=codex exec [resume] ...` (how `ay restart`
+    // relaunches Codex): these are the wrapped CLI's own subcommands, not prompt
+    // text, so keep them native. Tokens at or after an explicit `--` are literal.
+    let native_subcommands =
+        if trailing_cli.is_none() && (args.cli == "codex" || args.cli.starts_with("codex-")) {
+            let escaped_at = args.escape_at.unwrap_or(usize::MAX);
+            let mut n = 0usize;
+            if remaining_args.first().is_some_and(|a| a == "exec") && 0 < escaped_at {
+                n = 1;
+                if remaining_args.get(1).is_some_and(|a| a == "resume") && 1 < escaped_at {
+                    n = 2;
+                }
+            } else if remaining_args.first().is_some_and(|a| a == "resume") && 0 < escaped_at {
+                n = 1;
+            }
+            n
+        } else {
+            0
+        };
+    let (cli_args, prompt) = if native_subcommands > 0 {
         let (mut cli_args, prompt) =
-            extract_prompt_from_args(remaining_args[1..].to_vec(), args.prompt);
-        cli_args.insert(0, "resume".to_string());
+            extract_prompt_from_args(remaining_args[native_subcommands..].to_vec(), args.prompt);
+        for (i, token) in remaining_args[..native_subcommands].iter().enumerate() {
+            cli_args.insert(i, token.clone());
+        }
         (cli_args, prompt)
     } else {
         extract_prompt_from_args(remaining_args, args.prompt)
@@ -980,6 +1011,7 @@ mod tests {
             child_pid: None,
             handoff_state: None,
             args: vec![],
+            escape_at: None,
         }
     }
 
@@ -1051,6 +1083,71 @@ mod tests {
         args.exit_on_idle = Some("30".into());
         let result = resolve_args(args, "agent-yes").unwrap();
         assert_eq!(result.timeout_ms, Some(30000));
+    }
+
+    /// Resolve an argv exactly as the binary would (clap parse, then resolve_args).
+    fn resolve(argv: &[&str]) -> CliArgs {
+        let mut full = vec!["agent-yes"];
+        full.extend_from_slice(argv);
+        let mut args = Args::try_parse_from(&full).unwrap();
+        let raw: Vec<String> = full.iter().skip(1).map(|a| a.to_string()).collect();
+        args.escape_at = escape_index(&raw, args.args.len());
+        resolve_args(args, "agent-yes").unwrap()
+    }
+
+    #[test]
+    fn restart_handoff_keeps_native_flags_after_cli_selector() {
+        // What buildRustArgs emits for `--continue claude --model opus`.
+        let r = resolve(&["--cli=claude", "--continue", "--model", "opus"]);
+        assert_eq!(r.cli, "claude");
+        assert!(r.continue_session);
+        assert_eq!(r.cli_args, vec!["--model", "opus"]);
+        assert_eq!(r.prompt, None);
+
+        let r = resolve(&["--cli=claude", "--model=opus", "--add-dir", "/x/alpha"]);
+        assert_eq!(r.cli_args, vec!["--model=opus", "--add-dir", "/x/alpha"]);
+    }
+
+    #[test]
+    fn native_resume_before_double_dash_stays_a_subcommand() {
+        let r = resolve(&["--cli=codex", "resume", "--last", "--", "do", "it"]);
+        assert_eq!(r.cli_args, vec!["resume", "--last"]);
+        assert_eq!(r.prompt, Some("do it".into()));
+    }
+
+    #[test]
+    fn codex_exec_and_exec_resume_stay_native() {
+        let r = resolve(&["--cli=codex", "exec", "--json", "--model", "m"]);
+        assert_eq!(r.cli_args, vec!["exec", "--json", "--model", "m"]);
+        assert_eq!(r.prompt, None);
+
+        let r = resolve(&[
+            "--cli=codex",
+            "exec",
+            "resume",
+            "--last",
+            "--json",
+            "--model",
+            "m",
+        ]);
+        assert_eq!(
+            r.cli_args,
+            vec!["exec", "resume", "--last", "--json", "--model", "m"]
+        );
+        assert_eq!(r.prompt, None);
+
+        // A literal `exec` after `--` is prompt text.
+        let r = resolve(&["--cli=codex", "--", "exec", "it"]);
+        assert!(r.cli_args.is_empty());
+        assert_eq!(r.prompt, Some("exec it".into()));
+    }
+
+    #[test]
+    fn literal_resume_after_double_dash_is_prompt_text() {
+        let r = resolve(&["--cli=codex", "--", "resume", "work"]);
+        assert_eq!(r.cli, "codex");
+        assert!(r.cli_args.is_empty());
+        assert_eq!(r.prompt, Some("resume work".into()));
     }
 
     #[test]

@@ -490,4 +490,22 @@ describe("stream transport", () => {
     expect(config.prompt).toBe("hello");
     expect(config.cliArgs).not.toContain("--stream");
   });
+
+  it("keeps codex exec / exec resume native but treats `-- resume work` as prompt text", () => {
+    const exec = parseCliArgs(["node", "agent-yes", "--cli=codex", "exec", "--json", "--model", "m"]);
+    expect(exec.cliArgs).toEqual(["exec", "--json", "--model", "m"]);
+    const both = parseCliArgs([
+      "node",
+      "agent-yes",
+      "--cli=codex",
+      "exec",
+      "resume",
+      "--last",
+      "--json",
+    ]);
+    expect(both.cliArgs).toEqual(["exec", "resume", "--last", "--json"]);
+    const literal = parseCliArgs(["node", "agent-yes", "--cli=codex", "--", "resume", "work"]);
+    expect(literal.cliArgs).toEqual([]);
+    expect(literal.prompt).toBe("resume work");
+  });
 });

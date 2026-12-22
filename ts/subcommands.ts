@@ -9068,6 +9068,7 @@ export function launchFlagsFromArgv(
   const passthrough: string[] = [];
   let cliSelected = isCliBoundScript(script);
   let afterPositionalCli = false;
+  let execSeen = false;
   // `--stream` launches treat the first `--` as the wrapper separator and parse
   // what follows as native stream flags (see `parseCliArgs().nativeArgs`).
   const dashAt = rest.indexOf("--");
@@ -9178,6 +9179,20 @@ export function launchFlagsFromArgv(
       // Restart relaunches as `--cli=<cli> resume … <native flags>`: the
       // positional resume subcommand is the native boundary on the next restart.
       afterPositionalCli = true;
+    } else if (
+      cli.startsWith("codex") &&
+      cliSelected &&
+      native.length === 0 &&
+      (a === "exec" || (a === "resume" && execSeen))
+    ) {
+      // Codex `exec` defines the protocol (non-interactive / `--json` stream). Keep it
+      // as the native head so a restart replays `exec [resume …] <flags>`; the
+      // `resume` of an `exec resume` relaunch is re-supplied by restart itself.
+      if (a === "exec") {
+        native.push("exec");
+        execSeen = true;
+      }
+      afterPositionalCli = true;
     }
   }
   return { wrapper, native, passthrough };
@@ -9246,13 +9261,31 @@ export function buildRestartArgv(
   // On --fresh, `resumeArgs` is the replayed prompt, not resume flags.
   const resumeFlagArgs = opts.fresh === true ? [] : resumeArgs;
   const wrapper = withoutResumeFlags(launch.wrapper, resumeFlagArgs, restoreArgs);
-  const native = withoutResumeFlags(launch.native, resumeFlagArgs, restoreArgs);
+  const allNative = withoutResumeFlags(launch.native, resumeFlagArgs, restoreArgs);
   const passthrough = withoutResumeFlags(launch.passthrough, resumeFlagArgs, restoreArgs);
+  // Codex `exec` defines the protocol: it must lead the relaunch, before any
+  // `resume` subcommand (`exec resume --last --json`), never be treated as prompt.
+  const execLead = cli.startsWith("codex") && allNative[0] === "exec" ? ["exec"] : [];
+  const native = execLead.length ? allNative.slice(1) : allNative;
   // Only treat `resumeArgs` as a replayed prompt when explicitly `--fresh`
   // (never guess from `!startsWith("-")`, because CLIs like Codex resume with
   // positional subcommands such as `["resume", "--last"]`).
   const isFreshPrompt = opts.fresh === true && resumeArgs.length > 0;
   const tail = passthrough.length ? ["--", ...passthrough] : [];
+  if (execLead.length) {
+    if (isFreshPrompt) {
+      const text = resumeArgs.join(" ");
+      return [
+        "--cli=" + cli,
+        ...(text.startsWith("-") ? ["--prompt=" + text] : ["--prompt", text]),
+        ...wrapper,
+        ...execLead,
+        ...native,
+        ...tail,
+      ];
+    }
+    return ["--cli=" + cli, ...wrapper, ...execLead, ...resumeArgs, ...native, ...tail];
+  }
   if (isFreshPrompt) {
     if (native.length > 0 || passthrough.length > 0) {
       const text = resumeArgs.join(" ");

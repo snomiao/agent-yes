@@ -2183,6 +2183,7 @@ pub fn launch_flags_from_argv_opts(
     let mut passthrough = Vec::new();
     let mut cli_selected = is_cli_bound_script(script);
     let mut after_positional_cli = false;
+    let mut exec_seen = false;
     // `--stream` launches treat the first `--` as the wrapper separator and
     // parse what follows as native stream flags.
     let dash_at = rest.iter().position(|t| t == "--").unwrap_or(rest.len());
@@ -2313,6 +2314,19 @@ pub fn launch_flags_from_argv_opts(
             // Restart relaunches as `--cli=<cli> resume ... <native flags>`: the
             // positional resume subcommand is the native boundary next time.
             after_positional_cli = true;
+        } else if cli.starts_with("codex")
+            && cli_selected
+            && native.is_empty()
+            && (a == "exec" || (a == "resume" && exec_seen))
+        {
+            // Codex `exec` defines the protocol (non-interactive / `--json`): keep
+            // it as the native head; the `resume` of an `exec resume` relaunch is
+            // re-supplied by restart itself.
+            if a == "exec" {
+                native.push("exec".to_string());
+                exec_seen = true;
+            }
+            after_positional_cli = true;
         }
         k += 1;
     }
@@ -2417,8 +2431,16 @@ pub fn build_restart_argv_opts(
     // On --fresh, `resume_args` is the replayed prompt, not resume flags.
     let resume_flag_args: &[String] = if fresh { &[] } else { resume_args };
     let wrapper = without_resume_flags(&launch.wrapper, resume_flag_args, restore_args);
-    let native = without_resume_flags(&launch.native, resume_flag_args, restore_args);
+    let all_native = without_resume_flags(&launch.native, resume_flag_args, restore_args);
     let passthrough = without_resume_flags(&launch.passthrough, resume_flag_args, restore_args);
+    // Codex `exec` defines the protocol: it leads the relaunch, before any
+    // `resume` subcommand (`exec resume --last --json`), never as prompt text.
+    let exec_lead = cli.starts_with("codex") && all_native.first().is_some_and(|a| a == "exec");
+    let native: Vec<String> = if exec_lead {
+        all_native[1..].to_vec()
+    } else {
+        all_native
+    };
     // Only treat `resume_args` as a replayed prompt when explicitly `fresh`
     // (never guess from `!starts_with('-')`, because CLIs like Codex resume
     // with positional subcommands such as `["resume", "--last"]`).
@@ -2431,6 +2453,28 @@ pub fn build_restart_argv_opts(
             .collect()
     };
     let cli_flag = format!("--cli={cli}");
+
+    if exec_lead {
+        let mut out = vec![cli_flag];
+        if is_fresh_prompt {
+            let text = resume_args.join(" ");
+            if text.starts_with('-') {
+                out.push(format!("--prompt={text}"));
+            } else {
+                out.push("--prompt".to_string());
+                out.push(text);
+            }
+            out.extend(wrapper);
+            out.push("exec".to_string());
+        } else {
+            out.extend(wrapper);
+            out.push("exec".to_string());
+            out.extend(resume_args.iter().cloned());
+        }
+        out.extend(native);
+        out.extend(tail);
+        return out;
+    }
 
     if is_fresh_prompt {
         if !native.is_empty() || !passthrough.is_empty() {
@@ -3262,6 +3306,37 @@ mod tests {
 
     fn sv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn codex_exec_restart_keeps_exec_before_resume() {
+        let live = sv(&["agent-yes", "codex", "exec", "--json", "--model", "m"]);
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            None,
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            true,
+        );
+        assert_eq!(
+            argv,
+            sv(&[
+                "--cli=codex",
+                "exec",
+                "resume",
+                "--last",
+                "--json",
+                "--model",
+                "m"
+            ])
+        );
+        // The relaunch argv itself scans back to the same shape (second restart).
+        let mut again = vec!["agent-yes".to_string()];
+        again.extend(argv);
+        let flags = launch_flags_from_argv_opts(&again, "codex", None, true);
+        assert_eq!(flags.native, sv(&["exec", "--json", "--model", "m"]));
     }
 
     #[test]

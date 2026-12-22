@@ -349,4 +349,20 @@ describe("buildRustArgs", () => {
       expect(result).toEqual(["--cli=claude", "rebuild", "and", "analyze", "problems"]);
     });
   });
+
+  describe("restart handoff keeps native flags intact", () => {
+    it("hoists the CLI selector without moving or dropping native flags", () => {
+      // `ay restart` relaunches `--continue claude --model opus`.
+      expect(
+        buildRustArgs(argv("--continue", "claude", "--model", "opus"), undefined, SUPPORTED_CLIS),
+      ).toEqual(["--cli=claude", "--continue", "--model", "opus"]);
+      // Rust's resolve_args round trip for this exact argv is asserted in
+      // rs/src/cli.rs (restart_handoff_keeps_native_flags_after_cli_selector).
+    });
+
+    it("passes Codex exec / exec resume restarts straight through", () => {
+      const restart = ["--cli=codex", "exec", "resume", "--last", "--json", "--model", "m"];
+      expect(buildRustArgs(argv(...restart), undefined, SUPPORTED_CLIS)).toEqual(restart);
+    });
+  });
 });
