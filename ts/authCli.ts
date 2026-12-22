@@ -17,7 +17,8 @@ export const DEFAULT_LOCAL_CANDIDATES = [
 export interface AuthState {
   url: string;
   token?: string;
-  loggedInAt: string;
+  loggedInAt?: string;
+  updatedAt?: string;
 }
 
 export interface LocalDeployment {
@@ -37,17 +38,25 @@ export function normalizeBaseUrl(raw: string): string {
   return parsed.origin + parsed.pathname.replace(/\/+$/, "");
 }
 
+export function isAuthenticated(state: AuthState | null | undefined): boolean {
+  return Boolean(state?.token);
+}
+
 export function readAuthState(home = agentYesHome()): AuthState | null {
   const file = authFilePath(home);
   if (!existsSync(file)) return null;
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<AuthState>;
     if (typeof parsed.url !== "string" || !parsed.url) return null;
+    const token =
+      typeof parsed.token === "string" && parsed.token.trim() ? parsed.token : undefined;
+    const rawLoggedInAt = typeof parsed.loggedInAt === "string" ? parsed.loggedInAt : undefined;
+    const rawUpdatedAt = typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined;
     return {
       url: parsed.url,
-      token: typeof parsed.token === "string" && parsed.token ? parsed.token : undefined,
-      loggedInAt:
-        typeof parsed.loggedInAt === "string" ? parsed.loggedInAt : new Date().toISOString(),
+      token,
+      loggedInAt: token ? (rawLoggedInAt ?? rawUpdatedAt ?? new Date().toISOString()) : undefined,
+      updatedAt: rawUpdatedAt ?? rawLoggedInAt,
     };
   } catch {
     return null;
@@ -75,12 +84,100 @@ export function clearAuthState(home = agentYesHome()): boolean {
 
 export type ProbeFn = (url: string, timeoutMs: number) => Promise<boolean>;
 
-export async function defaultProbe(url: string, timeoutMs = 400): Promise<boolean> {
+const PROBE_BODY_LIMIT = 16_384;
+const AGENT_YES_NAME_RE = /^agent[-_ ]?yes\b/i;
+const AGENT_YES_HTML_RE =
+  /<title[^>]*>[^<]*agent[\s-]?yes[^<]*<\/title>|\bdata-app\s*=\s*["']agent-yes["']|<meta[^>]+name\s*=\s*["']application-name["'][^>]+content\s*=\s*["']agent-yes["']/i;
+
+async function readResponsePrefix(res: Response, maxBytes = PROBE_BODY_LIMIT): Promise<string> {
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let out = "";
+    let total = 0;
+    try {
+      while (total < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done || !value) break;
+        const remaining = maxBytes - total;
+        const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+        total += slice.byteLength;
+        out += decoder.decode(slice, { stream: true });
+      }
+      out += decoder.decode();
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    return out;
+  }
+  const text = await res.text();
+  return text.slice(0, maxBytes);
+}
+
+function hasAgentYesHeader(res: Response): boolean {
+  return Boolean(res.headers.get("x-agent-yes")?.trim());
+}
+
+function isAgentYesHealthResponse(res: Response, body: string): boolean {
+  if (!res.ok) return false;
+  if (hasAgentYesHeader(res)) return true;
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const obj = parsed as Record<string, unknown>;
+    if (obj.agentYes === true) return true;
+    for (const key of ["service", "app", "name"] as const) {
+      const value = obj[key];
+      if (typeof value === "string" && AGENT_YES_NAME_RE.test(value.trim())) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isAgentYesRootResponse(res: Response, body: string): boolean {
+  if (!res.ok) return false;
+  if (hasAgentYesHeader(res)) return true;
+  return AGENT_YES_HTML_RE.test(body);
+}
+
+export async function defaultProbe(
+  url: string,
+  timeoutMs = 400,
+  fetchFn: typeof fetch = fetch,
+): Promise<boolean> {
+  const base = url.replace(/\/+$/, "");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { method: "HEAD", signal: controller.signal });
-    return res.status > 0 && res.status < 500;
+    try {
+      const healthRes = await fetchFn(`${base}/api/health`, {
+        method: "GET",
+        headers: { accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (healthRes.ok) {
+        const body = await readResponsePrefix(healthRes);
+        if (isAgentYesHealthResponse(healthRes, body)) return true;
+      } else {
+        await healthRes.body?.cancel().catch(() => {});
+      }
+    } catch {
+      if (controller.signal.aborted) return false;
+    }
+
+    const rootRes = await fetchFn(`${base}/`, {
+      method: "GET",
+      headers: { accept: "text/html,application/xhtml+xml" },
+      signal: controller.signal,
+    });
+    if (!rootRes.ok) {
+      await rootRes.body?.cancel().catch(() => {});
+      return false;
+    }
+    const body = await readResponsePrefix(rootRes);
+    return isAgentYesRootResponse(rootRes, body);
   } catch {
     return false;
   } finally {
@@ -121,12 +218,24 @@ export interface LoginDeps {
   isTTY?: boolean;
 }
 
+function assertSingleTargetOption(opts: LoginOptions): void {
+  const count = [opts.official, opts.local, opts.url !== undefined].filter(Boolean).length;
+  if (count > 1) {
+    throw new Error("Specify at most one of --official, --local, or --url");
+  }
+}
+
 export async function resolveLoginTarget(
   opts: LoginOptions,
   deps: Pick<LoginDeps, "probe" | "prompt" | "stdout" | "isTTY"> = {},
 ): Promise<string> {
+  assertSingleTargetOption(opts);
   if (opts.url) return normalizeBaseUrl(opts.url);
   if (opts.official) return OFFICIAL_AUTH_URL;
+
+  if (opts.json && !opts.local) {
+    throw new Error("--json cannot prompt interactively; pass --official, --local, or --url <URL>");
+  }
 
   const locals = await discoverLocalDeployments(DEFAULT_LOCAL_CANDIDATES, deps.probe);
   if (opts.local) {
@@ -179,6 +288,13 @@ export async function resolveLoginTarget(
   return normalizeBaseUrl(custom);
 }
 
+function requireOptionValue(flag: string, value: string | undefined): string {
+  if (value === undefined || value.trim() === "" || value.startsWith("-")) {
+    throw new Error(`Missing value for ${flag}`);
+  }
+  return value;
+}
+
 function parseFlags(args: string[]): {
   sub: string | undefined;
   opts: LoginOptions;
@@ -190,11 +306,14 @@ function parseFlags(args: string[]): {
   let show = false;
   let help = false;
 
+  if (args.includes("-h") || args.includes("--help")) {
+    const firstPositional = args.find((a) => !a.startsWith("-"));
+    return { sub: firstPositional, opts, show, help: true };
+  }
+
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === "-h" || a === "--help") {
-      help = true;
-    } else if (a === "--official") {
+    if (a === "--official") {
       opts.official = true;
     } else if (a === "--local") {
       opts.local = true;
@@ -204,18 +323,41 @@ function parseFlags(args: string[]): {
       opts.json = true;
     } else if (a === "--show") {
       show = true;
-    } else if (a === "--url" && args[i + 1]) {
-      opts.url = args[++i];
+    } else if (a === "--url") {
+      opts.url = requireOptionValue("--url", args[++i]);
     } else if (a.startsWith("--url=")) {
-      opts.url = a.slice("--url=".length);
-    } else if (a === "--token" && args[i + 1]) {
-      opts.token = args[++i];
+      opts.url = requireOptionValue("--url", a.slice("--url=".length));
+    } else if (a === "--token") {
+      opts.token = requireOptionValue("--token", args[++i]);
     } else if (a.startsWith("--token=")) {
-      opts.token = a.slice("--token=".length);
-    } else if (!a.startsWith("-") && !sub) {
+      opts.token = requireOptionValue("--token", a.slice("--token=".length));
+    } else if (a.startsWith("-")) {
+      throw new Error(`Unknown option: ${a}`);
+    } else if (!sub) {
       sub = a;
+    } else {
+      throw new Error(`Unexpected argument: ${a}`);
     }
   }
+
+  if (sub === "login") {
+    if (show) throw new Error("Unknown option for login: --show");
+    assertSingleTargetOption(opts);
+  } else if (sub === "status") {
+    if (opts.official) throw new Error("Unknown option for status: --official");
+    if (opts.local) throw new Error("Unknown option for status: --local");
+    if (opts.noOpen) throw new Error("Unknown option for status: --no-open");
+    if (opts.url !== undefined) throw new Error("Unknown option for status: --url");
+    if (opts.token !== undefined) throw new Error("Unknown option for status: --token");
+  } else if (sub === "logout") {
+    if (show) throw new Error("Unknown option for logout: --show");
+    if (opts.official) throw new Error("Unknown option for logout: --official");
+    if (opts.local) throw new Error("Unknown option for logout: --local");
+    if (opts.noOpen) throw new Error("Unknown option for logout: --no-open");
+    if (opts.url !== undefined) throw new Error("Unknown option for logout: --url");
+    if (opts.token !== undefined) throw new Error("Unknown option for logout: --token");
+  }
+
   return { sub, opts, show, help };
 }
 
@@ -234,6 +376,10 @@ function authHelp(): string {
     "  --url <URL>      Use a specific self-hosted deployment URL",
     "  --token <TOKEN>  Save an auth token directly (non-interactive)",
     "  --no-open        Print the login URL without opening a browser",
+    "  --json           Output JSON (requires --official, --local, or --url)",
+    "",
+    "Options (status):",
+    "  --show           Show the full saved token instead of masking it",
     "  --json           Output JSON",
   ].join("\n");
 }
@@ -242,7 +388,16 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
   const out = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`));
   const err = deps.stderr ?? ((line: string) => process.stderr.write(`${line}\n`));
   const home = deps.home ?? agentYesHome();
-  const { sub, opts, show, help } = parseFlags(args);
+
+  let parsed: ReturnType<typeof parseFlags>;
+  try {
+    parsed = parseFlags(args);
+  } catch (e) {
+    err(`ay auth: ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+
+  const { sub, opts, show, help } = parsed;
 
   if (help || !sub) {
     out(authHelp());
@@ -258,13 +413,34 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
         isTTY: deps.isTTY,
       });
       const loginUrl = `${baseUrl}/login`;
-      const state: AuthState = {
-        url: baseUrl,
-        token: opts.token,
-        loggedInAt: new Date().toISOString(),
-      };
-      const file = writeAuthState(state, home);
-      if (!opts.noOpen && !opts.token) {
+      const existing = readAuthState(home);
+      const now = new Date().toISOString();
+
+      if (opts.token) {
+        const state: AuthState = {
+          url: baseUrl,
+          token: opts.token,
+          loggedInAt: now,
+          updatedAt: now,
+        };
+        const file = writeAuthState(state, home);
+        if (opts.json) {
+          out(
+            JSON.stringify({
+              url: baseUrl,
+              loginUrl,
+              saved: file,
+              authenticated: true,
+            }),
+          );
+        } else {
+          out(`Deployment: ${baseUrl}`);
+          out(`Saved credentials to ${file}`);
+        }
+        return 0;
+      }
+
+      if (!opts.noOpen) {
         try {
           if (deps.open) {
             await deps.open(loginUrl);
@@ -275,23 +451,45 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
           // Best-effort browser open
         }
       }
+
+      if (existing?.token) {
+        if (opts.json) {
+          out(
+            JSON.stringify({
+              url: baseUrl,
+              loginUrl,
+              saved: null,
+              authenticated: false,
+              preservedCredentials: true,
+              activeUrl: existing.url,
+            }),
+          );
+        } else {
+          out(`Deployment: ${baseUrl}`);
+          out(`Open in browser to finish login: ${loginUrl}`);
+          out(
+            `Existing credentials for ${existing.url} were preserved until a new --token is saved.`,
+          );
+        }
+        return 0;
+      }
+
+      const file = writeAuthState({ url: baseUrl, updatedAt: now }, home);
       if (opts.json) {
         out(
           JSON.stringify({
             url: baseUrl,
             loginUrl,
             saved: file,
-            authenticated: Boolean(opts.token),
+            authenticated: false,
           }),
         );
       } else {
         out(`Deployment: ${baseUrl}`);
-        if (opts.token) {
-          out(`Saved credentials to ${file}`);
-        } else {
-          out(`Open in browser to finish login: ${loginUrl}`);
-          out(`Saved deployment target to ${file}`);
-        }
+        out(`Open in browser to finish login: ${loginUrl}`);
+        out(
+          `Saved deployment target to ${file} (not logged in until credentials are saved with --token)`,
+        );
       }
       return 0;
     } catch (e) {
@@ -302,15 +500,18 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
 
   if (sub === "status") {
     const state = readAuthState(home);
+    const loggedIn = isAuthenticated(state);
     if (opts.json) {
       out(
         JSON.stringify(
           state
             ? {
-                loggedIn: true,
+                loggedIn,
                 url: state.url,
-                token: show ? state.token : state.token ? "***" : undefined,
-                loggedInAt: state.loggedInAt,
+                mode: loggedIn ? "token" : "unauthenticated",
+                token: loggedIn ? (show ? state.token : "***") : undefined,
+                loggedInAt: loggedIn ? state.loggedInAt : undefined,
+                updatedAt: state.updatedAt ?? state.loggedInAt,
               }
             : { loggedIn: false },
         ),
@@ -321,15 +522,28 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
       out("Not logged in. Run `ay auth login` to choose a deployment.");
       return 0;
     }
+    if (!loggedIn) {
+      out(
+        "status:     not logged in (browser login not confirmed; pass --token <TOKEN> to save credentials)",
+      );
+      out(`deployment: ${state.url}`);
+      if (state.updatedAt) out(`updated:    ${state.updatedAt}`);
+      return 0;
+    }
+    out("status:     logged in");
     out(`deployment: ${state.url}`);
-    out(`token:      ${state.token ? (show ? state.token : "***") : "(browser session)"}`);
-    out(`updated:    ${state.loggedInAt}`);
+    out(`token:      ${show ? state.token : "***"}`);
+    out(`updated:    ${state.loggedInAt ?? state.updatedAt ?? ""}`);
     return 0;
   }
 
   if (sub === "logout") {
     const removed = clearAuthState(home);
-    out(removed ? "Logged out (cleared saved auth state)." : "Not logged in.");
+    if (opts.json) {
+      out(JSON.stringify({ loggedOut: removed }));
+    } else {
+      out(removed ? "Logged out (cleared saved auth state)." : "Not logged in.");
+    }
     return 0;
   }
 
