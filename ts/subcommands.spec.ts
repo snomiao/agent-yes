@@ -1541,6 +1541,100 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
     },
   );
 
+  it.skipIf(!itUnix)(
+    "preserves exit 5 UNCONFIRMED on an identical duplicate retry within 60s without re-writing to the FIFO",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { spawnSync } = await import("child_process");
+      const tmp = await mkdtemp(path.join(tmpdir(), "ay-fifo-dup-unconfirmed-"));
+      try {
+        const fifo = path.join(tmp, "test.fifo");
+        if (spawnSync("mkfifo", [fifo]).status !== 0) return;
+
+        const fs = await import("fs");
+        const rdwrFd = fs.openSync(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+        const senderPid = 919191;
+        await appendGlobalPid({
+          pid: senderPid,
+          cli: "claude",
+          prompt: null,
+          cwd: tmp,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          wrapper_pid: process.ppid,
+          agent_id: "aa1122334455",
+        });
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "claude",
+          prompt: null,
+          cwd: tmp,
+          log_file: null,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          agent_id: "bb1122334455",
+        });
+        // Satisfy the recency guard without --force (since --force bypasses dedupe).
+        await writeFile(
+          path.join(process.env.AGENT_YES_HOME!, "reads.jsonl"),
+          JSON.stringify({ by: `agent:${senderPid}`, target: process.pid, at: Date.now() }) + "\n",
+        );
+
+        const stdout: string[] = [];
+        const origOut = process.stdout.write.bind(process.stdout);
+        (process.stdout as any).write = (s: any) => (stdout.push(String(s)), true);
+        const origErr = process.stderr.write.bind(process.stderr);
+        (process.stderr as any).write = () => true;
+        const savedAyPid = process.env.AGENT_YES_PID;
+        process.env.AGENT_YES_PID = String(process.ppid);
+        try {
+          const first = await runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            "hello-dup-unconfirmed",
+          ]);
+          expect(first).toBe(5);
+          expect(stdout.join("")).toMatch(/UNCONFIRMED/);
+
+          // Drain the first write from the FIFO.
+          const buf = Buffer.alloc(4096);
+          const n = fs.readSync(rdwrFd, buf, 0, buf.length, null);
+          expect(n).toBeGreaterThan(0);
+
+          // An identical retry within 60s must suppress the write and keep exit 5.
+          stdout.length = 0;
+          const retry = await runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            "hello-dup-unconfirmed",
+          ]);
+          expect(retry).toBe(5);
+          expect(stdout.join("")).toMatch(/DUPLICATE/);
+          expect(() => fs.readSync(rdwrFd, buf, 0, buf.length, null)).toThrow();
+        } finally {
+          process.stdout.write = origOut;
+          process.stderr.write = origErr;
+          if (savedAyPid === undefined) delete process.env.AGENT_YES_PID;
+          else process.env.AGENT_YES_PID = savedAyPid;
+          fs.closeSync(rdwrFd);
+        }
+      } finally {
+        await rm(tmp, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
   // The two ways framing must NOT happen, checked on the wire rather than on the
   // predicate — a wiring mistake here is invisible to a unit test.
   const fifoCase = async (cli: string, body: string) => {

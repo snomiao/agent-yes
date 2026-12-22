@@ -7529,7 +7529,15 @@ async function cmdSend(
           submission: receipt.submission,
           evidenceAvailable,
         } = await deliverBody(record, fifoPath, fullBody, trailing, identity, canConfirm));
-        if (dedupeKey) await noteRecentSend(record.pid, dedupeKey, body, "sent");
+        if (dedupeKey) {
+          const recentOutcome =
+            receipt.submission === "queued"
+              ? "queued"
+              : !confirmed && !evidenceAvailable
+                ? "unconfirmed"
+                : "sent";
+          await noteRecentSend(record.pid, dedupeKey, body, recentOutcome);
+        }
       },
       (why) =>
         process.stderr.write(
@@ -7563,7 +7571,11 @@ async function cmdSend(
         `you sent this exact message to pid ${record.pid} ${ago}s ago and it was ${dup.outcome}`,
       ) + "\n",
     );
-    return dup.outcome === "queued" ? SEND_EXIT_QUEUED : 0;
+    return dup.outcome === "queued"
+      ? SEND_EXIT_QUEUED
+      : dup.outcome === "unconfirmed"
+        ? SEND_EXIT_UNCONFIRMED
+        : 0;
   }
   if (parked) {
     const drainer = await ensureSendDrainer(record.pid);
