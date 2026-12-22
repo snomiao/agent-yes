@@ -248,6 +248,42 @@ it("a short id of an exited agent never falls back to a live row that merely men
   expect(stderr).toContain("target agent has exited");
 });
 
+it("an exited id-prefix match is not hidden behind a newer exited prompt mention", async () => {
+  // /api/status answers with the NEWER exited agent whose prompt mentions the string.
+  statusBody = {
+    pid: 3333,
+    agent_id: "ffff00001111",
+    cli: "codex",
+    cwd: "/repo/gamma",
+    prompt: "see abcdef",
+    state: "stopped",
+  };
+  rows = [
+    { pid: 1111, agent_id: "abcdef123456", cli: "codex", cwd: "/repo/alpha", status: "exited" },
+    {
+      pid: 3333,
+      agent_id: "ffff00001111",
+      cli: "codex",
+      cwd: "/repo/gamma",
+      prompt: "see abcdef",
+      status: "exited",
+    },
+    {
+      pid: 2222,
+      agent_id: "eeee00002222",
+      cli: "codex",
+      cwd: "/repo/beta",
+      prompt: "see abcdef",
+      status: "active",
+    },
+  ];
+  expect(await sendTo("abcdef")).toBe(1);
+  expect(posts).toEqual([]);
+  // The fallback inventory asked for exited rows too, like the live-status path.
+  expect(new URL(lsUrls[0]!).searchParams.get("all")).toBe("1");
+  expect(stderr).toContain("target agent has exited");
+});
+
 it("fuzzy send still rejects multiple live matches when /api/status reports ambiguity", async () => {
   statusCode = 404;
   statusBody = 'multiple agents match "target"';

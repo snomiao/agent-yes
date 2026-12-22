@@ -2526,6 +2526,9 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
         remote,
         keyword,
         "remote send: target agent has exited; nothing sent",
+        // As on the live-status path: a short hex selector may name an exited agent by
+        // id prefix, which must not hide behind a newer exited prompt mention.
+        /^[0-9a-f]+$/i.test(keyword),
       );
     } else if (!isNumericPidSelector(keyword)) {
       // `/api/status/:keyword` picks the newest match (e.g. Rust `resolve_one`), even
