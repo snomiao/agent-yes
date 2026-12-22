@@ -126,6 +126,7 @@ const SHELL = [
   "./device-transfer.js",
   "./sync-storage.js",
   "./console-logic.js",
+  "./stream-view.js",
   "./rtc.js",
   "./e2e.js",
   "./qrcode.js",

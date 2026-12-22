@@ -292,6 +292,12 @@ pub use crate::supported_clis::SUPPORTED_CLIS;
 pub struct CliArgs {
     pub cli: String,
     pub cli_args: Vec<String>,
+    /// Unsplit args after the CLI name (preserving `--` and native flags after `--`
+    /// for stream-mode planning).
+    pub raw_cli_args: Vec<String>,
+    /// Prompt explicitly passed via `-p` / `--prompt` (excludes positional words
+    /// already present in `raw_cli_args`).
+    pub explicit_prompt: Option<String>,
     pub prompt: Option<String>,
     pub timeout_ms: Option<u64>,
     pub idle_action: Option<String>,
@@ -307,6 +313,8 @@ pub struct CliArgs {
     pub force_tty: bool,
     /// Force plain rendered text output even when stdout is a TTY.
     pub no_tty: bool,
+    /// Enable NDJSON / JSON-stream mode with inline human-interactive TUI.
+    pub stream: bool,
     /// Swarm mode: None = disabled, Some(value) = enabled with optional config
     /// Value can be: topic name, room code (XXX-XXX), ay:// URL, or multiaddr
     pub swarm: Option<String>,
@@ -396,6 +404,10 @@ pub(crate) struct Args {
     /// Force plain rendered text output even when stdout is a TTY
     #[arg(long = "no-tty", default_value = "false")]
     no_tty: bool,
+
+    /// Run in NDJSON / JSON-stream pipe mode with inline human-interactive TUI
+    #[arg(long = "stream", default_value = "false")]
+    stream: bool,
 
     /// Enable swarm mode for multi-agent P2P networking
     ///
@@ -488,6 +500,8 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
     let timeout_ms = timeout_str.map(|s| parse_duration(&s)).transpose()?;
 
     // Parse prompt from remaining args (after --)
+    let raw_cli_args = remaining_args.clone();
+    let explicit_prompt = args.prompt.clone();
     let (cli_args, prompt) = extract_prompt_from_args(remaining_args, args.prompt);
 
     // Handle swarm mode: new --swarm flag takes precedence over deprecated flags
@@ -503,6 +517,8 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
     Ok(CliArgs {
         cli,
         cli_args,
+        raw_cli_args,
+        explicit_prompt,
         prompt,
         timeout_ms,
         idle_action: args.idle_action,
@@ -516,6 +532,7 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
         skip_permissions: args.yes,
         force_tty: args.force_tty,
         no_tty: args.no_tty,
+        stream: args.stream,
         swarm,
         experimental_swarm: args.experimental_swarm,
         swarm_listen: args.swarm_listen,
@@ -916,6 +933,7 @@ mod tests {
             yes: false,
             force_tty: false,
             no_tty: false,
+            stream: false,
             swarm: None,
             experimental_swarm: false,
             swarm_listen: None,
