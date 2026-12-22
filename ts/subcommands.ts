@@ -2384,6 +2384,26 @@ function matchesHostKeyword(row: unknown, keyword: string): boolean {
   return matchKeyword(record, keyword);
 }
 
+/**
+ * The Rust host's `matches_keyword`: the WHOLE phrase (no token splitting) against the
+ * spawn cwd (never `workdir`), CLI substring, prompt, or an agent-id prefix; numeric and
+ * id-shaped selectors are identity-only. The host that answered 404 may be Rust, so a
+ * row it would not have matched must not authorize a send.
+ */
+function matchesRustHostKeyword(row: unknown, keyword: string): boolean {
+  if (!row || typeof row !== "object") return false;
+  if (keyword === "") return true;
+  const r = row as Record<string, unknown>;
+  const kw = keyword.toLowerCase();
+  const agentId = typeof r.agent_id === "string" ? r.agent_id.toLowerCase() : "";
+  if (/^\d+$/.test(keyword)) return String(r.pid) === keyword || agentId.startsWith(kw);
+  if (keyword.length >= 12 && keyword.length <= 32 && /^[0-9a-f]+$/i.test(keyword))
+    return agentId.startsWith(kw);
+  if (agentId.startsWith(kw)) return true;
+  const has = (v: unknown) => typeof v === "string" && v.toLowerCase().includes(kw);
+  return has(r.cwd) || has(r.cli) || has(r.prompt);
+}
+
 function matchesRemoteInventoryKeyword(row: unknown, keyword: string): boolean {
   if (!row || typeof row !== "object") return false;
   const r = row as Record<string, unknown>;
@@ -2600,7 +2620,12 @@ async function remoteSendTargetFromInventory(
     throw new Error("remote send: target is missing or ambiguous; nothing sent");
   // Broad matching above only detects ambiguity; after a host 404 it must not widen
   // what the host itself would resolve (`claud` is not the CLI `claude` on a TS host).
-  if (strictAuthorize && !matchesHostKeyword(matched[0], keyword))
+  // The host may be Rust, whose selector is narrower (no `workdir`, no token splitting):
+  // a row only the client's broader matching finds was explicitly rejected by the host.
+  if (
+    strictAuthorize &&
+    !(matchesHostKeyword(matched[0], keyword) && matchesRustHostKeyword(matched[0], keyword))
+  )
     throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
   return matched[0];
 }

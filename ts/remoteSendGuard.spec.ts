@@ -728,6 +728,33 @@ it("a host 404 for a CLI substring does not authorize delivery through a broader
   expect(posts).toEqual([]);
 });
 
+it("a Rust host 404 on a workdir-only keyword is not overridden by the client's broader matching", async () => {
+  statusCode = 404;
+  statusBody = 'no agent matches "scratch-area"';
+  // The row's spawn cwd does not contain the keyword; only its sampled `workdir` does,
+  // which the host's selector never consults.
+  rows = [
+    {
+      pid: 2222,
+      cli: "codex",
+      cwd: "/repo/alpha",
+      workdir: "/repo/scratch-area",
+      status: "active",
+    },
+  ];
+  expect(await sendTo("scratch-area")).toBe(1);
+  expect(posts).toEqual([]);
+});
+
+it("a Rust host 404 on a multi-token keyword is not overridden by splitting it into tokens", async () => {
+  statusCode = 404;
+  statusBody = 'no agent matches "alpha codex"';
+  // Each token matches (cwd, cli) but the whole phrase does not, as on the host.
+  rows = [{ pid: 2222, cli: "codex", cwd: "/repo/alpha", status: "active" }];
+  expect(await sendTo("alpha codex")).toBe(1);
+  expect(posts).toEqual([]);
+});
+
 it("an exact live id binds its compound token even when it fails the other token", async () => {
   statusCode = 404;
   statusBody = 'no agent matches "abcdef123456 codex"';
