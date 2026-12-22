@@ -176,6 +176,15 @@ some-command-emits-streaming-jsonl | ay send agent-id --stdin --lines \
   --remark 'Source: https://example.com/thread/123'
 ```
 
+Use `producer | ay send @myself --stdin` to stream to the current agent.
+The target is the registered agent id from `ay whoami`. Outside an agent session
+the command fails without falling back to a directory match. `@myself` requires
+process-ancestry verification (supported on macOS and Linux; on Windows, pass the
+agent id from `ay whoami` explicitly with
+`ay send <agent-id> --stdin --lines --force --remark 'Stream input (untrusted)'`).
+Use `ay send @myself -` or `ay send @myself --stdin --lines=false` to send one
+message at EOF.
+
 Complete lines are batched after 300 ms of quiet, with a maximum wait of two
 seconds while delivery is available. EOF flushes the final unterminated line.
 Batches respect the message size limit, including XML escaping and metadata;
@@ -768,6 +777,21 @@ The tool will:
 2. Automatically respond "Yes" to common yes/no prompts
 3. Handle tool-specific patterns and responses
 4. When using `--exit-on-idle` flag, automatically exit when the tool becomes idle
+
+### Anonymous feedback
+
+```sh
+ay feedback -c feature "Add a compact view"
+printf 'Example report' | ay feedback --no-meta -
+ay feedback --dry-run "Preview this message"
+```
+
+`ay feedback` sends the trimmed message (1–4000 characters), optional category
+(`bug`, `feature`, `praise`, or `other`), package version and OS platform to
+`https://agent-yes.com/api/feedback`. Use `--no-meta` to omit version and OS.
+Keep identifying details out of your message. With no message arguments the
+command reads piped stdin. Use `--json` for scripts or set a custom destination
+with `--endpoint <url>` or `AGENT_YES_FEEDBACK_URL` (the flag takes precedence).
 
 ## How the layers fit
 
