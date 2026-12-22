@@ -153,6 +153,7 @@ import {
   writeRemoteHealth,
 } from "./remoteHealth.ts";
 import { isWebrtcSpec } from "./webrtcLink.ts";
+import { CODEX_BOOLEAN_FLAGS } from "./codexFlags.ts";
 import { withIpcLock } from "./ipcLock.ts";
 import {
   isProcFdPath,
@@ -10514,6 +10515,615 @@ export function restartHintLines(
   };
 }
 
+// Known agent-yes wrapper boolean flags (do NOT consume a following token).
+// Derived from ts/parseCliArgs.ts and rs/src/cli.rs so bare prompt words right
+// after `-y`, `--verbose`, etc. are dropped as prompt text instead of kept as a
+// flag value.
+const WRAPPER_BOOL_FLAGS = new Set([
+  "-y",
+  "-c",
+  "-v",
+  "-h",
+  "--yes",
+  "--continue",
+  "--verbose",
+  "--stream",
+  "--attach",
+  "--foreground",
+  "--detach",
+  "--queue",
+  "--install",
+  "--use-skills",
+  "--swarm-hint",
+  "--stdpush",
+  "--ipc",
+  "--fifo",
+  "--tray",
+  "--rust",
+  "--force-tty",
+  "--no-tty",
+  "--experimental-swarm",
+  "--version",
+  "--help",
+]);
+
+// Known agent-yes wrapper value-taking flags (ALWAYS consume the next token
+// when passed without `=`).
+const WRAPPER_VALUE_FLAGS = new Set([
+  "-t",
+  "-e",
+  "-i",
+  "-a",
+  "--worktree",
+  "--logFile",
+  "--log-file",
+  "--timeout",
+  "--idle-timeout",
+  "--exit-on-idle",
+  "--idle",
+  "--idle-action",
+  "--ia",
+  "--append-prompt",
+  "--auto",
+  "--swarm",
+  "--swarm-topic",
+  "--swarm-listen",
+  "--swarm-bootstrap",
+]);
+
+// Internal hot-upgrade flags (never replayed across a restart).
+const INTERNAL_DROP_VALUE_FLAGS = new Set(["--adopt-pty-fd", "--child-pid", "--handoff-state"]);
+
+function isWrapperBoolFlag(name: string): boolean {
+  if (WRAPPER_BOOL_FLAGS.has(name)) return true;
+  if (name.startsWith("--no-")) {
+    const pos = `--${name.slice(5)}`;
+    return WRAPPER_BOOL_FLAGS.has(pos) || pos === "--robust";
+  }
+  return false;
+}
+
+function isCliBoundScript(script: string): boolean {
+  const base = path.basename(script).replace(/\.(js|ts|mjs|cjs|exe)$/i, "");
+  return !["", "agent-yes", "agent", "cli", "cli-yes", "ay"].includes(base);
+}
+
+/**
+ * Recover the launch flags (model, effort, -y, …) from a live agent's argv so
+ * `ay restart` relaunches with them instead of just `--cli=X --continue` — the
+ * registry stores no argv, so without this a restart silently fell back to the
+ * CLI's default model. Pure: walks the launch parser's argument structure to
+ * drop the interpreter/script, the binary, the `--cli` or positional CLI
+ * selector, explicit prompt options (`--prompt` / `-p`, separate or `=`), and
+ * bare positional prompt words (before or after `--`), while preserving genuine
+ * flag values even when they happen to equal the prompt. Returns the wrapper
+ * flags and the flags after `--` separately.
+ */
+// Boolean native flags of the Claude stream launch parser (`planClaudeStream` /
+// `plan_stream_launch`): a bare word after one of these is the prompt, never its value.
+const STREAM_BOOLEAN_FLAGS = new Set([
+  "-p",
+  "--print",
+  "--verbose",
+  "--replay-user-messages",
+  "--continue",
+  "-c",
+  "--dangerously-skip-permissions",
+  "--allow-dangerously-skip-permissions",
+  "--no-session-persistence",
+  "--strict-mcp-config",
+  "--disable-slash-commands",
+  "--include-partial-messages",
+  "--include-hook-events",
+  "-x",
+  "--stream-json",
+  "--stream-json-input",
+  "--stream-partial-output",
+]);
+
+export function launchFlagsFromArgv(
+  argv: string[],
+  cli: string,
+  _prompt?: string,
+  opts: { stream?: boolean } = {},
+): { wrapper: string[]; native: string[]; passthrough: string[] } {
+  let i = 1;
+  let script = argv[0] ?? "";
+  // `bun /path/agent-yes …` / `node /path/cli.js …`: skip the script too.
+  if (/(^|[/\\])(bun|node)(\.exe)?$/i.test(script) && argv[1] && !argv[1].startsWith("-")) {
+    script = argv[1];
+    i = 2;
+  }
+  const rest = argv.slice(i);
+  const wrapper: string[] = [];
+  const native: string[] = [];
+  const passthrough: string[] = [];
+  let cliSelected = isCliBoundScript(script);
+  let afterPositionalCli = false;
+  let execSeen = false;
+  let reviewSeen = false;
+  let sawBare = false;
+  // `--stream` launches treat the first `--` as the wrapper separator and parse
+  // what follows as native stream flags (see `parseCliArgs().nativeArgs`).
+  const dashAt = rest.indexOf("--");
+  // The Rust handoff `--cli=<cli> … -- <native>` ends wrapper flags at `--`. With a
+  // positional CLI (`ay --stream claude -- explain --model x`) everything after `--`
+  // is literal prompt text instead, and must neither promote flags nor imply a stream.
+  const beforeDash = dashAt === -1 ? rest : rest.slice(0, dashAt);
+  const cliFlagLaunch = beforeDash.some((t) => t === "--cli" || t.startsWith("--cli="));
+  let viaCliFlag = false;
+  // True once a native flag followed `--cli=<cli>`: the ambiguous short flags are native.
+  let nativeStarted = false;
+  // Also stream when recorded as a stream session or when the native stream
+  // flags (`--output-format stream-json`) make the launch an implicit stream.
+  const implicitStream = (cliFlagLaunch ? rest : beforeDash).some(
+    (t, idx) =>
+      (t === "--output-format" && rest[idx + 1] === "stream-json") ||
+      t === "--output-format=stream-json" ||
+      (t === "--input-format" && rest[idx + 1] === "stream-json") ||
+      t === "--input-format=stream-json",
+  );
+  const streamLaunch =
+    opts.stream === true ||
+    implicitStream ||
+    rest
+      .slice(0, dashAt === -1 ? rest.length : dashAt)
+      .some((t) => t === "--stream" || t === "--stream=true");
+  let streamSepSeen = false;
+
+  for (let k = 0; k < rest.length; k++) {
+    const a = rest[k]!;
+    if (a === "--" && streamLaunch && !streamSepSeen && cliFlagLaunch) {
+      streamSepSeen = true;
+      afterPositionalCli = true;
+      cliSelected = true;
+      continue;
+    }
+    if (a === "--") {
+      // Everything after `--` is prompt text to the launch parsers (the stored
+      // prompt replays it), never native flags: drop it all, whatever mix of
+      // --prompt / positional words / dash text the stored prompt combines.
+      break;
+    }
+
+    if (a.startsWith("-") && a !== "-") {
+      const eq = a.indexOf("=");
+      const name = eq > 0 ? a.slice(0, eq) : a;
+      const hasEq = eq > 0;
+
+      if (!afterPositionalCli) {
+        if (name === "--cli") {
+          if (!hasEq && k + 1 < rest.length) k++;
+          cliSelected = true;
+          viaCliFlag = true;
+          continue;
+        }
+        // Past the first native flag, clap's trailing args are the wrapped CLI's own: every
+        // later option (`--verbose`, `-c key=val`, `-p profile`, the attached `-p=x` forms)
+        // is native, never pulled back into the wrapper.
+        // `--prompt` stays the wrapper's: the prompt is replayed separately, so keeping it
+        // native would duplicate it on relaunch.
+        const ambiguousShort = nativeStarted && name !== "--prompt";
+        if (!ambiguousShort && (name === "--prompt" || name === "-p")) {
+          if (!hasEq && k + 1 < rest.length) k++;
+          continue;
+        }
+        // Wrapper resume flags (`-c` / `--continue`): always dropped so
+        // restart's own resumeArgs (or --fresh) decides without duplicates.
+        if (!ambiguousShort && (name === "-c" || name === "--continue")) {
+          continue;
+        }
+        if (INTERNAL_DROP_VALUE_FLAGS.has(name)) {
+          if (!hasEq && k + 1 < rest.length) k++;
+          continue;
+        }
+        if (!ambiguousShort && isWrapperBoolFlag(name)) {
+          wrapper.push(a);
+          // Keep an explicit `--yes false` / `--yes true` value paired with its flag.
+          if (!hasEq && (rest[k + 1] === "true" || rest[k + 1] === "false")) {
+            wrapper.push(rest[++k]!);
+          }
+          continue;
+        }
+        // Past the first native flag after `--cli=<cli>`, `-r` is the wrapped CLI's own
+        // (Claude's resume shorthand), not the wrapper's `--robust`.
+        if (!ambiguousShort && (name === "-r" || name === "--robust")) {
+          wrapper.push(a);
+          if (!hasEq && (rest[k + 1] === "true" || rest[k + 1] === "false")) {
+            wrapper.push(rest[++k]!);
+          }
+          continue;
+        }
+        if (!ambiguousShort && WRAPPER_VALUE_FLAGS.has(name)) {
+          wrapper.push(a);
+          if (!hasEq && k + 1 < rest.length) wrapper.push(rest[++k]!);
+          continue;
+        }
+      }
+
+      // After the positional CLI name (e.g. `ay codex -p profile-a`), flags
+      // belong to the wrapped CLI — keep them in `native` so the wrapper never
+      // re-parses them (e.g. `-p` as `--prompt`) on relaunch. They replay after
+      // the positional CLI name, NOT after `--` (the launch parsers treat
+      // everything after `--` as prompt text).
+      // Every other flag reaches the wrapped CLI: it must replay after the CLI
+      // selector, never among wrapper flags (`--cli=claude --model m` misparses).
+      const target = native;
+      // `-c` is Claude's continue shorthand (the resume args supply it); other
+      // CLIs use it for config overrides (`codex -c key=val`), which stay.
+      if (target === native && cli === "claude" && a === "-c") continue;
+      // The `--last` of an `exec resume --last` relaunch is re-supplied by restart.
+      if (execSeen && a === "--last" && rest[k - 1] === "resume") continue;
+      target.push(a);
+      // Rust's clap trailing args start at the first non-wrapper flag after `--cli=<cli>`:
+      // from here on `-c` / `-p` are the wrapped CLI's own flags, not wrapper ones.
+      if (viaCliFlag) nativeStarted = true;
+      // Claude's stream booleans only: `-c` / `-p` take values for Codex (`-c model=x`, `-p profile`).
+      const streamBool =
+        streamLaunch && afterPositionalCli && cli === "claude" && STREAM_BOOLEAN_FLAGS.has(a);
+      // Claude's boolean flags never take a value, interactive launches included:
+      // `ay claude --dangerously-skip-permissions 'do it'` must not replay the prompt.
+      const claudeBool = cli === "claude" && STREAM_BOOLEAN_FLAGS.has(a);
+      const codexBool = cli.startsWith("codex") && CODEX_BOOLEAN_FLAGS.has(a);
+      if (
+        !hasEq &&
+        !streamBool &&
+        !claudeBool &&
+        !codexBool &&
+        k + 1 < rest.length &&
+        !rest[k + 1]!.startsWith("-")
+      ) {
+        target.push(rest[++k]!);
+      }
+      continue;
+    }
+
+    // Bare positional before `--`: first one matching `cli` (when no `--cli` or
+    // cli-bound binary selected it yet) is the CLI selector; all other bare
+    // positionals are prompt words and are dropped.
+    if (!cliSelected && (a === cli || a === `${cli}-yes`)) {
+      cliSelected = true;
+      afterPositionalCli = true;
+    } else if (cliSelected && !afterPositionalCli && a === "resume") {
+      // Restart relaunches as `--cli=<cli> resume … <native flags>`: the
+      // positional resume subcommand is the native boundary on the next restart.
+      afterPositionalCli = true;
+    } else if (
+      cli.startsWith("codex") &&
+      cliSelected &&
+      !sawBare &&
+      (a === "exec" || a === "app-server" ? !execSeen : a === "resume" && execSeen && !reviewSeen)
+    ) {
+      // Codex `exec` defines the protocol (non-interactive / `--json` stream). Keep it
+      // as the native head so a restart replays `exec [resume …] <flags>`; the
+      // `resume` of an `exec resume` relaunch is re-supplied by restart itself.
+      if (a === "exec" || a === "app-server") {
+        // Global flags that came first (`codex --search exec --json`) stay in front of it:
+        // they are Codex's top-level options, which `exec` itself does not accept.
+        // `app-server` is likewise protocol-defining (a JSON-RPC server, never resumed).
+        native.push(a);
+        execSeen = true;
+      }
+      afterPositionalCli = true;
+    } else if (
+      cli.startsWith("codex") &&
+      cliSelected &&
+      !sawBare &&
+      execSeen &&
+      !reviewSeen &&
+      a === "review"
+    ) {
+      // `exec review` is the nested native review subcommand (a bare `review` here is never a
+      // flag's value: flags consume their values above), not prompt text. exec's own options
+      // that came first stay in front of it; its own flags follow.
+      native.push("review");
+      reviewSeen = true;
+      afterPositionalCli = true;
+    } else {
+      // Any other bare word is prompt text; a later `exec` is part of it, not a subcommand.
+      sawBare = true;
+    }
+  }
+  return { wrapper, native, passthrough };
+}
+
+/**
+ * Drop session-resume flags from carried launch flags so a relaunch does not
+ * pass them twice (or two conflicting ones): an agent that was itself started
+ * by `ay restart` already has `--continue` / `--resume <id>` in its argv, and
+ * restart appends a fresh resume. Always strips `--continue` and
+ * `--resume[=<id>]` (with its value); short flags like `-c` / `-r` only when
+ * this CLI's restoreArgs or the chosen resume args use them — `-c` means
+ * something else for other CLIs (e.g. a config override). Pure.
+ */
+export function withoutResumeFlags(
+  flags: string[],
+  resumeArgs: string[],
+  restoreArgs: string[] = [],
+): string[] {
+  const valued = new Set<string>(["--resume"]);
+  const bare = new Set<string>(["--continue"]);
+  for (const list of [resumeArgs, restoreArgs]) {
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i]!;
+      if (!a.startsWith("-")) continue;
+      const next = list[i + 1];
+      if (next !== undefined && !next.startsWith("-")) valued.add(a);
+      else bare.add(a);
+    }
+  }
+  const out: string[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const a = flags[i]!;
+    const eq = a.startsWith("--") ? a.indexOf("=") : -1;
+    const name = eq > 0 ? a.slice(0, eq) : a;
+    if (valued.has(name)) {
+      if (eq < 0 && flags[i + 1] !== undefined && !flags[i + 1]!.startsWith("-")) i++;
+      continue;
+    }
+    if (bare.has(a)) continue;
+    out.push(a);
+  }
+  return out;
+}
+
+/**
+ * Claude's own short resume flag `-r <session-id>` (or `-r=<id>`) and `--session-id <uuid>` (or `--session-id=<uuid>`), dropped from the
+ * NATIVE flags so a restart's resume args (or `--fresh`) decide the session. Only ever
+ * applied to native flags: the wrapper's `-r` is `--robust` and must survive. Pure.
+ */
+export function withoutClaudeShortResume(flags: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const a = flags[i]!;
+    if (a === "-r") {
+      if (flags[i + 1] !== undefined && !flags[i + 1]!.startsWith("-")) i++;
+      continue;
+    }
+    if (a.startsWith("-r=")) continue;
+    // `--session-id <uuid>` pins a session: with `--continue` Claude errors, and on
+    // `--fresh` it would reuse the old one.
+    if (a === "--session-id") {
+      if (flags[i + 1] !== undefined && !flags[i + 1]!.startsWith("-")) i++;
+      continue;
+    }
+    if (a.startsWith("--session-id=")) continue;
+    out.push(a);
+  }
+  return out;
+}
+
+/**
+ * Split resume args into wrapper flags (`--continue`, ...) and the wrapped CLI's own
+ * (`--resume <id>` / `--resume=<id>`), which the wrapper parser does not define.
+ */
+export function splitResumeArgs(resumeArgs: string[]): { wrapper: string[]; native: string[] } {
+  const wrapper: string[] = [];
+  const native: string[] = [];
+  for (let i = 0; i < resumeArgs.length; i++) {
+    const a = resumeArgs[i]!;
+    if (a === "--resume" || a.startsWith("--resume=")) {
+      native.push(a);
+      if (
+        a === "--resume" &&
+        resumeArgs[i + 1] !== undefined &&
+        !resumeArgs[i + 1]!.startsWith("-")
+      )
+        native.push(resumeArgs[++i]!);
+    } else wrapper.push(a);
+  }
+  return { wrapper, native };
+}
+
+/**
+ * The argv (after the `agent-yes` launcher) that `ay restart` relaunches with:
+ * the agent's own launch flags when its live argv could be read, its prompt
+ * dropped (the resume replaces it), any old resume flag dropped, then the
+ * chosen resume args, then the args the agent had after `--`. On a `--fresh`
+ * prompt replay with passthrough flags, keeps the passthrough flags before `--`
+ * and places the replayed prompt after `--` so the launch parser does not
+ * mistake the flags for prompt text. Pure.
+ */
+/** `-p x` / `-p=x` → `--profile x` / `--profile=x`, `-c k=v` / `-c=k=v` → `--config …`. Pure. */
+export function normalizeCodexShortFlags(flags: string[]): string[] {
+  return flags.map((flag) => {
+    if (flag === "-p") return "--profile";
+    if (flag === "-c") return "--config";
+    if (flag.startsWith("-p=")) return "--profile=" + flag.slice(3);
+    if (flag.startsWith("-c=")) return "--config=" + flag.slice(3);
+    return flag;
+  });
+}
+
+/**
+ * Index of the nested `resume` / `review` word among exec's carried args, past exec's own
+ * options and their values, or undefined. Mirrors `nested_word_index` in rs/src/cli_control.rs.
+ */
+export function codexNestedWordIndex(native: readonly string[]): number | undefined {
+  for (let i = 0; i < native.length; i++) {
+    const arg = native[i]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-") || arg === "-")
+      return arg === "resume" || arg === "review" ? i : undefined;
+    if (arg.includes("=") || CODEX_BOOLEAN_FLAGS.has(arg)) continue;
+    const next = native[i + 1];
+    if (next !== undefined && !next.startsWith("-")) i++;
+  }
+  return undefined;
+}
+
+/**
+ * Index of the `exec` / `app-server` word among carried Codex args, past the top-level options
+ * in front of it, or undefined. Mirrors `codex_lead_index` in rs/src/cli_control.rs.
+ */
+export function codexLeadIndex(args: readonly string[]): number | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-") || arg === "-")
+      return arg === "exec" || arg === "app-server" ? i : undefined;
+    if (arg.includes("=") || CODEX_BOOLEAN_FLAGS.has(arg)) continue;
+    const next = args[i + 1];
+    if (next !== undefined && !next.startsWith("-")) i++;
+  }
+  return undefined;
+}
+
+export function buildRestartArgv(
+  cli: string,
+  liveArgv: string[] | null,
+  prompt: string | undefined,
+  resumeArgs: string[],
+  restoreArgs: string[] = [],
+  opts: { fresh?: boolean; stream?: boolean } = {},
+): string[] {
+  const launch = liveArgv
+    ? launchFlagsFromArgv(liveArgv, cli, prompt, { stream: opts.stream })
+    : { wrapper: [], native: [], passthrough: [] };
+  // On --fresh, `resumeArgs` is the replayed prompt, not resume flags.
+  const resumeFlagArgs = opts.fresh === true ? [] : resumeArgs;
+  const wrapper = withoutResumeFlags(launch.wrapper, resumeFlagArgs, restoreArgs);
+  const nativeNoResume = withoutResumeFlags(launch.native, resumeFlagArgs, restoreArgs);
+  const allNative = cli === "claude" ? withoutClaudeShortResume(nativeNoResume) : nativeNoResume;
+  const passthrough = withoutResumeFlags(launch.passthrough, resumeFlagArgs, restoreArgs);
+  // Codex `exec` defines the protocol: it must lead the relaunch, before any
+  // `resume` subcommand (`exec resume --last --json`), never be treated as prompt.
+  const leadAt = cli.startsWith("codex") ? codexLeadIndex(allNative) : undefined;
+  const execLead = leadAt === undefined ? [] : [allNative[leadAt]!];
+  // Top-level Codex options that preceded `exec` / `app-server` stay in front of it.
+  // `-p` / `-c` are spelled out: behind `--cli=<cli>` they would read as the wrapper's own
+  // `--prompt` / `--continue`.
+  const globals = leadAt === undefined ? [] : normalizeCodexShortFlags(allNative.slice(0, leadAt));
+  const native = leadAt === undefined ? allNative : allNative.slice(leadAt + 1);
+  // `exec review` is one-shot and never resumed: relaunch it as it was, parent options
+  // in front of `review`, with no `resume` in its place. A fresh restart keeps the explicit
+  // instructions it was given; any other restart carries none.
+  const nestedAt = execLead[0] === "exec" ? codexNestedWordIndex(native) : undefined;
+  if (nestedAt !== undefined && native[nestedAt] === "review") {
+    const text = opts.fresh === true ? resumeArgs.join(" ") : "";
+    const instructions = text ? (text.startsWith("-") ? ["--", text] : [text]) : [];
+    const tailReview = passthrough.length ? ["--", ...passthrough] : [];
+    return [
+      "--cli=" + cli,
+      ...wrapper,
+      ...globals,
+      "exec",
+      ...native,
+      ...instructions,
+      ...tailReview,
+    ];
+  }
+  // Only treat `resumeArgs` as a replayed prompt when explicitly `--fresh`
+  // (never guess from `!startsWith("-")`, because CLIs like Codex resume with
+  // positional subcommands such as `["resume", "--last"]`).
+  const isFreshPrompt = opts.fresh === true && resumeArgs.length > 0;
+  const tail = passthrough.length ? ["--", ...passthrough] : [];
+  // `app-server` is a protocol server: no resume, no prompt — just the subcommand and its flags.
+  if (execLead[0] === "app-server") {
+    return ["--cli=" + cli, ...wrapper, ...globals, ...execLead, ...native, ...tail];
+  }
+  if (execLead.length) {
+    if (isFreshPrompt) {
+      const text = resumeArgs.join(" ");
+      return [
+        "--cli=" + cli,
+        ...(text.startsWith("-") ? ["--prompt=" + text] : ["--prompt", text]),
+        ...wrapper,
+        ...globals,
+        ...execLead,
+        ...native,
+        ...tail,
+      ];
+    }
+    // `exec`'s own options stay in front of `resume`: Codex's `exec resume` parser rejects
+    // parent `exec` options (`--sandbox`, `--json`, …) written after the subcommand.
+    return ["--cli=" + cli, ...wrapper, ...globals, ...execLead, ...native, ...resumeArgs, ...tail];
+  }
+  if (isFreshPrompt) {
+    // Always an explicit --prompt, never a bare positional or a `--` delimiter: the
+    // launch parsers would otherwise swallow the first word as the CLI selector or
+    // read a dash-leading / `resume` / `exec` prompt as a flag or subcommand.
+    const text = resumeArgs.join(" ");
+    // With native flags the CLI name is positional, so a prompt that equals a supported
+    // CLI name (`codex`) must be one `--prompt=<text>` token, never a separate word.
+    const head = [
+      ...(text.startsWith("-") || native.length > 0 ? ["--prompt=" + text] : ["--prompt", text]),
+      ...wrapper,
+    ];
+    // Native flags need the positional CLI name to reach the wrapped CLI. Past that name the
+    // launch parsers still read Codex's `-p` / `-c` as the wrapper's `--prompt` / `--continue`
+    // aliases, so spell them `--profile` / `--config` here.
+    const freshNative = cli.startsWith("codex") ? normalizeCodexShortFlags(native) : native;
+    return native.length > 0
+      ? [...head, cli, ...freshNative, ...tail]
+      : ["--cli=" + cli, ...head, ...tail];
+  }
+  // Native flags replay after the positional CLI name (flags after `--` are
+  // prompt text to the launch parsers). A positional resume subcommand (e.g.
+  // Codex `resume --last`) already selects the native side, so they follow it.
+  if (native.length > 0 && resumeArgs.length > 0 && !resumeArgs[0]!.startsWith("-")) {
+    return ["--cli=" + cli, ...wrapper, ...resumeArgs, ...native, ...tail];
+  }
+  if (native.length > 0) {
+    // Wrapper resume flags (`--continue`) lead; the CLI's own (`--resume <id>`) must follow
+    // the positional selector, or the launch parser reads the CLI name as prompt text.
+    const split = splitResumeArgs(resumeArgs);
+    return [...wrapper, ...split.wrapper, cli, ...split.native, ...native, ...tail];
+  }
+  return ["--cli=" + cli, ...wrapper, ...resumeArgs, ...tail];
+}
+
+/**
+ * The environment `ay restart` relaunches with: the agent's OWN launch
+ * environment when it could be read, else the caller's. Using the caller's env
+ * silently changed what a restarted agent ran as — a lane launched with a PATH
+ * shim or provider variables (e.g. a model endpoint override) came back without
+ * them, on different credentials, and with the restarting session's identity
+ * variables in its place. The stable agent id is always carried. Pure.
+ */
+export function restartEnv(
+  liveEnv: Record<string, string> | null,
+  callerEnv: Record<string, string | undefined>,
+  agentId: string | undefined,
+): Record<string, string | undefined> {
+  const base = liveEnv ?? callerEnv;
+  return agentId ? { ...base, AGENT_YES_AGENT_ID: agentId } : { ...base };
+}
+
+/** Parse a NUL-separated `/proc/<pid>/environ` blob. Pure. */
+export function parseEnviron(raw: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const kv of raw.split("\0")) {
+    const eq = kv.indexOf("=");
+    if (eq > 0) env[kv.slice(0, eq)] = kv.slice(eq + 1);
+  }
+  return env;
+}
+
+/**
+ * Linux-only best effort: a live pid's argv and launch environment, each null
+ * when unreadable (other platforms, another user's process, already gone).
+ */
+async function readLiveLaunch(
+  pid: number,
+  fallbackPid?: number,
+): Promise<{ argv: string[] | null; env: Record<string, string> | null }> {
+  const readOne = async (p: number) => {
+    const cmdline = await readFile(`/proc/${p}/cmdline`, "utf8").catch(() => "");
+    const parts = cmdline.split("\0");
+    if (parts.at(-1) === "") parts.pop();
+    const environ = await readFile(`/proc/${p}/environ`, "utf8").catch(() => "");
+    const env = parseEnviron(environ);
+    return {
+      argv: parts.length ? parts : null,
+      env: Object.keys(env).length ? env : null,
+    };
+  };
+  const primary = await readOne(pid);
+  if (primary.argv || primary.env || !fallbackPid || fallbackPid === pid) return primary;
+  return readOne(fallbackPid);
+}
+
 /**
  * Whether `ay restart` must detach before doing anything. When the caller runs
  * inside the target agent's own process tree (an agent restarting itself from
@@ -10744,6 +11354,13 @@ async function cmdRestart(rest: string[]): Promise<number> {
     }
   }
 
+  // Read the launch flags and environment BEFORE stopping it (or attempting
+  // in-place restart that may fall back after the wrapper exits) — /proc/<pid>
+  // vanishes on exit.
+  const live = isPidAlive(record.pid)
+    ? await readLiveLaunch(record.wrapper_pid ?? record.pid, record.pid)
+    : { argv: null, env: null };
+
   if (foreground) {
     if (!isPidAlive(record.pid)) {
       process.stderr.write(
@@ -10819,7 +11436,11 @@ async function cmdRestart(rest: string[]): Promise<number> {
   const conf = (await cliDefaults())[record.cli];
   const logText =
     !fresh && record.log_file ? await readFile(record.log_file, "utf8").catch(() => "") : "";
-  const { args: resumeArgs, strategy } = resolveResumeArgs(conf, logText, {
+  const {
+    args: resumeArgs,
+    strategy,
+    kind: resumeKind,
+  } = resolveResumeArgs(conf, logText, {
     fresh,
     prompt: record.prompt,
   });
@@ -10834,13 +11455,26 @@ async function cmdRestart(rest: string[]): Promise<number> {
   // the sender restarted. The Rust/TS wrapper adopts AGENT_YES_AGENT_ID for its
   // own record and strips it from the wrapped CLI's env (pty_spawner.rs /
   // index.ts), so subagents don't collide on the id.
-  Bun.spawn(["agent-yes", "--cli=" + record.cli, ...resumeArgs], {
-    cwd: record.cwd,
-    detached: true,
-    stdio: ["ignore", "ignore", "ignore"],
-    // Not the caller's env as-is: see restartLaunchEnv (parent self-link).
-    env: restartLaunchEnv(process.env, record, isPidAlive),
-  });
+  //
+  // The launcher is resolved on the CALLER's PATH (as before), so a restart
+  // picks up the installed agent-yes even when the agent's own PATH differs.
+  Bun.spawn(
+    [
+      Bun.which("agent-yes") ?? "agent-yes",
+      ...buildRestartArgv(record.cli, live.argv, record.prompt, resumeArgs, conf?.restoreArgs, {
+        fresh: resumeKind === "fresh",
+        stream: record.mode === "stream",
+      }),
+    ],
+    {
+      cwd: record.cwd,
+      detached: true,
+      stdio: ["ignore", "ignore", "ignore"],
+      // Start from the agent's own launch env when readable (falling back to
+      // the caller's), then strip parent self-links and carry stable agent_id.
+      env: restartLaunchEnv(live.env ?? process.env, record, isPidAlive),
+    },
+  );
 
   const { out, err } = restartHintLines(record.cli, record.cwd, strategy);
   process.stdout.write(out);

@@ -13,6 +13,7 @@ import {
 import { homedir as codexUserHome } from "node:os";
 import { CodexRestart, RestartKeys } from "./resume/codexRestart.ts";
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
+import { codexSubcommandIndex } from "./codexFlags.ts";
 import { randomBytes } from "node:crypto";
 import { QueuedImmediate } from "./queuedImmediate.ts";
 import { SubagentApproval } from "./subagentApproval.ts";
@@ -240,6 +241,59 @@ export { config, CLIS_CONFIG };
  * });
  * ```
  */
+/** Words Codex reads as a subcommand when they lead its argv. */
+const CODEX_SUBCOMMAND_WORDS: ReadonlySet<string> = new Set([
+  "exec",
+  "resume",
+  "app-server",
+  "review",
+  "login",
+  "logout",
+  "mcp",
+  "fork",
+  "cloud",
+  "apply",
+  "sandbox",
+  "debug",
+  "features",
+  "completion",
+  "mcp-server",
+  // Aliases: `e` = exec, `a` = apply.
+  "e",
+  "a",
+  "help",
+]);
+
+/** Does a leading Codex subcommand mean a first-arg prompt must go after the arguments? */
+export function promptBelongsAfterSubcommand(cli: string, cliArgs: readonly string[]): boolean {
+  return cli.startsWith("codex") && codexSubcommandIndex(cliArgs) !== undefined;
+}
+
+/**
+ * Where a `first-arg` prompt goes: first, except after a leading Codex subcommand, where it
+ * follows the arguments. A dash-leading prompt there gets a `--` so Codex never reads
+ * `--help` as a flag.
+ */
+export function withFirstArgPrompt(cli: string, cliArgs: string[], prompt: string): string[] {
+  const hasSeparator = cliArgs.includes("--");
+  if (!promptBelongsAfterSubcommand(cli, cliArgs)) {
+    // A prompt that Codex would read as a flag or subcommand must not lead the argv: it goes
+    // last, behind `--`, so it stays literal prompt text.
+    if (cli.startsWith("codex") && (prompt.startsWith("-") || CODEX_SUBCOMMAND_WORDS.has(prompt)))
+      return hasSeparator ? [...cliArgs, prompt] : [...cliArgs, "--", prompt];
+    return [prompt, ...cliArgs];
+  }
+  // After `exec` / `resume`: a dash-leading prompt, or `resume` / `review` after `exec` (which would be
+  // the nested subcommand), gets `--`.
+  const sub = codexSubcommandIndex(cliArgs);
+  const needsSeparator =
+    prompt.startsWith("-") ||
+    (sub !== undefined &&
+      cliArgs[sub] === "exec" &&
+      (prompt === "resume" || prompt === "review" || prompt === "help"));
+  return needsSeparator && !hasSeparator ? [...cliArgs, "--", prompt] : [...cliArgs, prompt];
+}
+
 export default async function agentYes({
   cli,
   cliArgs = [],
@@ -508,7 +562,9 @@ export default async function agentYes({
   // If possible pass prompt via cli args, its usually faster than stdin
   if (prompt && cliConf.promptArg) {
     if (cliConf.promptArg === "first-arg") {
-      cliArgs = [prompt, ...cliArgs];
+      // Codex subcommands (`exec`, `resume`) take the prompt AFTER them: `codex exec … <prompt>`,
+      // never `codex <prompt> exec …`.
+      cliArgs = withFirstArgPrompt(cli, cliArgs, prompt);
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg === "last-arg") {
       cliArgs = [...cliArgs, prompt];

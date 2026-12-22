@@ -1,6 +1,7 @@
 #!/usr/bin/env bun test
 import { describe, expect, it } from "vitest";
 import { buildRustArgs } from "./buildRustArgs";
+import { buildRestartArgv } from "./subcommands.ts";
 
 const SUPPORTED_CLIS = [
   "claude",
@@ -348,5 +349,38 @@ describe("buildRustArgs", () => {
       // CLI passed via --cli=, bare words passed through for Rust to interpret as prompt
       expect(result).toEqual(["--cli=claude", "rebuild", "and", "analyze", "problems"]);
     });
+  });
+
+  describe("restart handoff keeps native flags intact", () => {
+    it("hoists the CLI selector without moving or dropping native flags", () => {
+      // `ay restart` relaunches `--continue claude --model opus`.
+      expect(
+        buildRustArgs(argv("--continue", "claude", "--model", "opus"), undefined, SUPPORTED_CLIS),
+      ).toEqual(["--cli=claude", "--continue", "--model", "opus"]);
+      // Rust's resolve_args round trip for this exact argv is asserted in
+      // rs/src/cli.rs (restart_handoff_keeps_native_flags_after_cli_selector).
+    });
+
+    it("passes Codex exec / exec resume restarts straight through", () => {
+      const restart = ["--cli=codex", "exec", "resume", "--last", "--json", "--model", "m"];
+      expect(buildRustArgs(argv(...restart), undefined, SUPPORTED_CLIS)).toEqual(restart);
+    });
+  });
+});
+
+describe("fresh restart argv round-trips through buildRustArgs", () => {
+  it("keeps a prompt that equals a CLI name (`codex`) as the prompt of a Claude restart with native flags", () => {
+    const restart = buildRestartArgv(
+      "claude",
+      ["/x/agent-yes", "--cli=claude", "--model", "opus", "--prompt", "codex"],
+      "codex",
+      ["codex"],
+      [],
+      { fresh: true },
+    );
+    expect(restart).toEqual(["--prompt=codex", "claude", "--model", "opus"]);
+    const rust = buildRustArgs(argv(...restart), undefined, SUPPORTED_CLIS);
+    // The CLI stays claude; `codex` is only the prompt text.
+    expect(rust).toEqual(["--cli=claude", "--prompt=codex", "--model", "opus"]);
   });
 });
