@@ -172,7 +172,7 @@ pub fn snapshot_from_events(events: &[AyEvent]) -> StreamSnapshot {
                 snap.question = Some(message.clone());
                 snap.pending_req = None;
             }
-            AyEvent::User { .. } => {}
+            AyEvent::User { .. } | AyEvent::Meta { .. } => {}
         }
     }
     snap
