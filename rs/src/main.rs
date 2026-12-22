@@ -716,6 +716,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     // Track consecutive fast failures and give up after a few rather than
     // spinning forever.
     let mut fast_failures: u32 = 0;
+    let mut is_initial_launch = true;
 
     // In-place restart state. A marker left by a dead process that had our pid
     // number must never trigger a respawn, so start from a clean slate. The
@@ -784,6 +785,11 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         } else {
             None
         };
+        agent_ctx.codex_startup_update_eligible = crate::cli::is_codex_family(&args.cli)
+            && !is_noninteractive_codex_invocation(
+                &args.cli,
+                &effective_codex_args(&cli_config.default_args, &args.raw_cli_args),
+            );
         agent_ctx.codex_scope = codex_scope.clone();
         agent_ctx.resumed = resuming.take();
         if let Some(p) = launch_prompt {
@@ -905,6 +911,18 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         // Even an I/O error in the event loop must run finalization and cleanup.
         let exit_code = run_result.as_ref().copied().unwrap_or(1);
 
+        let restart_after_codex_update = is_initial_launch
+            && run_result.is_ok()
+            && exit_code == 0
+            && !agent_ctx.is_user_abort
+            && !agent_ctx.is_fatal
+            && !is_noninteractive_codex_invocation(
+                &args.cli,
+                &effective_codex_args(&cli_config.default_args, &args.raw_cli_args),
+            )
+            && agent_ctx.completed_codex_startup_update();
+        is_initial_launch = false;
+
         // Update PID store and send EXIT webhook
         // Consumed here (not after the status update) so the exit it asked for
         // is recorded as a restart rather than a completion or crash.
@@ -919,6 +937,8 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             "user_abort"
         } else if agent_ctx.is_fatal {
             "fatal"
+        } else if restart_after_codex_update {
+            "codex_updated"
         } else if exit_code == 0 {
             "completed"
         } else {
@@ -998,6 +1018,11 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
                 "In-place restart requested; respawning {} {:?}",
                 args.cli, cmd_args
             );
+            continue;
+        }
+
+        if restart_after_codex_update {
+            info!("Codex updated successfully; restarting with the same arguments");
             continue;
         }
 
@@ -1314,5 +1339,131 @@ mod cwd_passthrough_tests {
             build_cwd_migration("agent-yes", &args(&["claude", "--", "--cwd", "/ws/app"]))
                 .is_none()
         );
+    }
+}
+
+/// The Codex args as launched: the CLI config's `default_args` followed by the
+/// user's raw args, the same order `plan_stream_launch` is fed.
+fn effective_codex_args(default_args: &[String], raw_cli_args: &[String]) -> Vec<String> {
+    default_args.iter().chain(raw_cli_args).cloned().collect()
+}
+
+/// Codex subcommands that never show the interactive startup updater.
+fn is_noninteractive_codex_invocation(cli: &str, cli_args: &[String]) -> bool {
+    const NONINTERACTIVE: &[&str] = &[
+        "exec",
+        "e",
+        "review",
+        "apply",
+        "mcp",
+        "login",
+        "logout",
+        "completion",
+        "cloud",
+        "sandbox",
+        "update",
+    ];
+    if !crate::cli::is_codex_family(cli) {
+        return false;
+    }
+    // Codex options that take a separate value; every other flag is boolean and must
+    // not swallow a following subcommand (`codex --search exec task`).
+    const VALUE_OPTIONS: &[&str] = &[
+        "-c",
+        "--config",
+        "-m",
+        "--model",
+        "-p",
+        "--profile",
+        "-s",
+        "--sandbox",
+        "-a",
+        "--ask-for-approval",
+        "-C",
+        "--cd",
+        "-i",
+        "--image",
+        "--add-dir",
+        "--enable",
+        "--disable",
+        "--local-provider",
+        "--output-schema",
+        "-o",
+        "--output-last-message",
+    ];
+    // `cli_args` is the user's raw argument list (before prompt extraction, which moves
+    // a bare `exec` into the prompt). Skip option values like `--model exec` the same
+    // way prompt extraction does, and stop at a `--` separator (what follows is prompt).
+    let mut skip_next = false;
+    for (i, arg) in cli_args.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--" {
+            return false;
+        }
+        if arg.starts_with('-') {
+            if VALUE_OPTIONS.contains(&arg.as_str()) && i + 1 < cli_args.len() {
+                skip_next = true;
+            }
+            continue;
+        }
+        return NONINTERACTIVE.contains(&arg.as_str());
+    }
+    false
+}
+
+#[cfg(test)]
+mod noninteractive_codex_tests {
+    use super::effective_codex_args;
+    use super::is_noninteractive_codex_invocation as check;
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn covers_codex_variants() {
+        assert!(check("codex", &v(&["exec", "task"])));
+        assert!(check("codex-ds", &v(&["exec", "task"])));
+        assert!(check("codex-ds-direct", &v(&["exec"])));
+        assert!(!check("claude", &v(&["exec"])));
+    }
+
+    #[test]
+    fn explicit_update_is_noninteractive() {
+        assert!(check("codex", &v(&["update"])));
+        assert!(check("codex", &v(&["--search", "update"])));
+        assert!(!check("codex", &v(&["--model", "update"])));
+    }
+
+    #[test]
+    fn boolean_flags_do_not_swallow_the_subcommand() {
+        assert!(check("codex", &v(&["--search", "exec", "task"])));
+        assert!(check("codex", &v(&["--full-auto", "--oss", "exec"])));
+        assert!(check("codex", &v(&["--model", "gpt", "exec"])));
+        assert!(check("codex", &v(&["-c", "k=v", "--search", "review"])));
+    }
+
+    #[test]
+    fn value_options_hide_their_value_and_interactive_stays_interactive() {
+        assert!(!check("codex", &v(&["--model", "exec"])));
+        assert!(!check("codex", &v(&["resume"])));
+        assert!(!check("codex", &v(&["--", "exec"])));
+        assert!(!check("codex", &v(&[])));
+    }
+
+    #[test]
+    fn default_args_exec_is_noninteractive() {
+        let eff = effective_codex_args(&v(&["exec"]), &v(&["task"]));
+        assert_eq!(eff, v(&["exec", "task"]));
+        assert!(check("codex", &eff));
+        // Raw args alone would have been misclassified as interactive.
+        assert!(!check("codex", &v(&["task"])));
+        assert!(!check(
+            "codex",
+            &effective_codex_args(&v(&[]), &v(&["task"]))
+        ));
     }
 }
