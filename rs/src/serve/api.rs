@@ -507,12 +507,30 @@ fn git_status(cwd: Option<&str>) -> Value {
 fn with_meta(r: &PidRecord) -> Value {
     let alive = is_process_alive(r.pid);
     let exited = r.status == "exited" || !alive;
-    let last_active = r.log_file.as_deref().and_then(file_mtime_ms);
+    let is_stream = crate::stream::state::is_stream_record(r);
+    let stream_snap = if is_stream {
+        Some(crate::stream::state::read_stream_snapshot(r))
+    } else {
+        None
+    };
+    let last_active = if is_stream {
+        let ep = crate::stream::state::event_file_for(r.log_file.as_deref(), &r.cwd, r.pid);
+        ep.to_str()
+            .and_then(file_mtime_ms)
+            .or_else(|| r.log_file.as_deref().and_then(file_mtime_ms))
+    } else {
+        r.log_file.as_deref().and_then(file_mtime_ms)
+    };
     // "Waiting on you": alive, and parked on a menu it didn't auto-resolve.
     // Skipped when unresponsive — the Rust wedge signal (`stuck`) wins, which
     // is the same precedence deriveLiveState uses in `ay ls`.
     let question = if exited || r.unresponsive {
         Value::Null
+    } else if let Some(ref snap) = stream_snap {
+        snap.question
+            .as_ref()
+            .map(|q| json!(q))
+            .unwrap_or(Value::Null)
     } else {
         log_needs_input(r.log_file.as_deref(), &r.cli)
     };
@@ -520,6 +538,13 @@ fn with_meta(r: &PidRecord) -> Value {
         "exited"
     } else if r.unresponsive {
         "stuck"
+    } else if let Some(ref snap) = stream_snap {
+        match snap.state.as_str() {
+            "idle" => "idle",
+            "needs_input" => "needs_input",
+            "stuck" => "stuck",
+            _ => "active",
+        }
     } else if !question.is_null() {
         "needs_input"
     } else if last_active
@@ -536,15 +561,34 @@ fn with_meta(r: &PidRecord) -> Value {
         crate::workdir_sampler::resolve_workdir(r.pid, &r.cwd, r.agent_id.as_deref());
     let mut v = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
     let o = v.as_object_mut().unwrap();
+    if is_stream {
+        o.insert("mode".into(), json!("stream"));
+    }
     o.insert("status".into(), json!(status));
     o.insert("workdir_source".into(), json!(workdir_source));
     o.insert("workdir_at".into(), json!(workdir_at));
+    if let Some(ref snap) = stream_snap {
+        if let Some(cost) = snap.cost_usd {
+            o.insert("cost_usd".into(), json!(cost));
+        }
+        if let Some(ref pr) = snap.pending_req {
+            o.insert("pending_req".into(), json!(pr));
+        }
+        if let Some(ref m) = snap.model {
+            o.insert("stream_model".into(), json!(m));
+        }
+    }
     // Same sources as the TS daemon: OSC title + rendered-screen spinner line.
     o.insert("title".into(), json!(log_title(r.log_file.as_deref())));
     o.insert(
         "status_text".into(),
         if exited {
             Value::Null
+        } else if let Some(ref snap) = stream_snap {
+            snap.model
+                .as_ref()
+                .map(|m| json!(format!("stream · {m}")))
+                .unwrap_or(Value::Null)
         } else {
             json!(log_status_text(r.log_file.as_deref()))
         },
@@ -927,6 +971,125 @@ fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receive
     rx
 }
 
+/// SSE stream of normalized `AyEvent` JSON objects from `<base>.events.jsonl`.
+/// Replays the trailing 256 KiB of committed events, then tails newly appended lines.
+fn spawn_events(events_path: PathBuf) -> mpsc::Receiver<Vec<u8>> {
+    const EVENTS_SNAPSHOT_BYTES: u64 = 256 * 1024;
+    let (tx, rx) = mpsc::channel::<Vec<u8>>(128);
+    tokio::spawn(async move {
+        let mut offset: u64 = 0;
+        let mut pending = String::new();
+
+        // Initial snapshot replay
+        let init = tokio::task::spawn_blocking({
+            let path = events_path.clone();
+            move || -> std::io::Result<(u64, Vec<Value>)> {
+                let mut f = std::fs::File::open(&path)?;
+                let size = f.metadata()?.len();
+                let start = size.saturating_sub(EVENTS_SNAPSHOT_BYTES);
+                if start > 0 {
+                    f.seek(SeekFrom::Start(start))?;
+                }
+                let mut buf = Vec::new();
+                f.read_to_end(&mut buf)?;
+                let raw_len = buf.len();
+                let mut text = String::from_utf8_lossy(&buf).into_owned();
+                let mut skipped = 0usize;
+                if start > 0 {
+                    if let Some(nl) = text.find('\n') {
+                        skipped = nl + 1;
+                        text = text[skipped..].to_string();
+                    } else {
+                        return Ok((start + raw_len as u64, Vec::new()));
+                    }
+                }
+                let committed_end = text.rfind('\n').map(|i| i + 1).unwrap_or(0);
+                let mut vals = Vec::new();
+                for line in text[..committed_end].split('\n') {
+                    let t = line.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    if let Ok(v) = serde_json::from_str::<Value>(t) {
+                        vals.push(v);
+                    }
+                }
+                Ok((start + (skipped + committed_end) as u64, vals))
+            }
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+
+        if let Ok((next_off, vals)) = init {
+            offset = next_off;
+            for v in vals {
+                if tx.send(sse_frame(&v)).await.is_err() {
+                    return;
+                }
+            }
+        }
+
+        let mut tick = tokio::time::interval(Duration::from_millis(TAIL_FALLBACK_MS));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pings = {
+            let period = Duration::from_millis(SSE_PING_MS);
+            let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            timer
+        };
+
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    let path = events_path.clone();
+                    let cur = offset;
+                    let read = tokio::task::spawn_blocking(move || -> std::io::Result<(u64, Vec<u8>)> {
+                        let mut f = std::fs::File::open(&path)?;
+                        let size = f.metadata()?.len();
+                        let start = if size < cur { 0 } else { cur };
+                        if size == start {
+                            return Ok((start, Vec::new()));
+                        }
+                        f.seek(SeekFrom::Start(start))?;
+                        let to_read = (size - start).min(256 * 1024) as usize;
+                        let mut buf = vec![0u8; to_read];
+                        let n = f.read(&mut buf)?;
+                        buf.truncate(n);
+                        Ok((start + n as u64, buf))
+                    }).await;
+                    if let Ok(Ok((new_off, buf))) = read {
+                        if new_off < offset {
+                            pending.clear();
+                        }
+                        offset = new_off;
+                        if !buf.is_empty() {
+                            pending.push_str(&String::from_utf8_lossy(&buf));
+                            while let Some(nl) = pending.find('\n') {
+                                let line = pending[..nl].trim().to_string();
+                                pending.drain(..=nl);
+                                if line.is_empty() {
+                                    continue;
+                                }
+                                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                                    if tx.send(sse_frame(&v)).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ = pings.tick() => {
+                    if tx.send(b": ping\n\n".to_vec()).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
 // `pid` only feeds the unix live-output subscription below.
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> {
@@ -1219,6 +1382,61 @@ async fn handle_send(body: &str) -> ApiResponse {
     let Some(fifo) = rec.fifo_file.clone() else {
         return text(409, format!("pid {}: no fifo_file", rec.pid));
     };
+
+    // Stream-mode agents expect structured NDJSON envelopes on their FIFO
+    // (messages, interrupts, and permission/question answers) rather than raw
+    // terminal keystrokes.
+    if crate::stream::state::is_stream_record(&rec) {
+        let interrupt = req
+            .get("interrupt")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || matches!(code.as_str(), "ctrl-c" | "ctrl+c" | "esc" | "escape");
+        let answer = req.get("answer").and_then(|a| {
+            let req_id = a
+                .get("reqId")
+                .or_else(|| a.get("req_id"))
+                .and_then(|v| v.as_str())?
+                .to_string();
+            let choice = a.get("choice").and_then(|v| v.as_str())?.to_string();
+            Some((req_id, choice))
+        });
+        let text_opt = if msg.is_empty() { None } else { Some(msg) };
+        let stream_req = crate::stream::send::StreamSendRequest {
+            text: text_opt,
+            interrupt,
+            answer,
+            timeout_ms: 30_000,
+            wait_receipt: false,
+        };
+        let (receipt_id, payload) = match crate::stream::send::build_fifo_payload(&rec, &stream_req)
+        {
+            Ok(p) => p,
+            Err(e) => return text(400, e),
+        };
+        return match write_fifo(&fifo, payload.as_bytes()) {
+            Ok(()) => {
+                crate::fifo::touch_stdin_activity(rec.pid);
+                json_res(
+                    200,
+                    &json!({
+                        "ok": true,
+                        "pid": rec.pid,
+                        "cli": rec.cli,
+                        "cwd": rec.cwd,
+                        "agentId": rec.agent_id,
+                        "mode": "stream",
+                        "receiptId": receipt_id,
+                    }),
+                )
+            }
+            Err(e) => text(
+                409,
+                format!("pid {}: stream fifo write failed: {e}", rec.pid),
+            ),
+        };
+    }
+
     let trailing = control_code(&code);
     // The FIFO is opened O_NONBLOCK and a keystroke is only a few bytes. Moving
     // every write through Tokio's blocking pool added scheduler jitter larger
@@ -1571,6 +1789,21 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
                     content_type: "text/plain; charset=utf-8".into(),
                     body: Body::Full(body.into_bytes()),
                 },
+                Err(e) => text(404, e),
+            }
+        }
+        ("GET", p) if p.starts_with("/api/events/") => {
+            let kw = url_decode(&p["/api/events/".len()..]);
+            match resolve_one(&kw) {
+                Ok(r) => {
+                    let path =
+                        crate::stream::state::event_file_for(r.log_file.as_deref(), &r.cwd, r.pid);
+                    ApiResponse {
+                        status: 200,
+                        content_type: "text/event-stream".into(),
+                        body: Body::Stream(spawn_events(path)),
+                    }
+                }
                 Err(e) => text(404, e),
             }
         }

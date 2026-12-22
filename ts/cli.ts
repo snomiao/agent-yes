@@ -178,8 +178,8 @@ const config = parseCliArgs(process.argv);
 const { loadCascadingConfig } = await import("./configLoader.ts");
 const { planClaudeStream } = await import("./stream/launch.ts");
 const streamCliConfig = (await loadCascadingConfig()).clis?.[config.cli];
-if (config.stream && config.cli !== "claude")
-  throw new Error("--stream currently supports claude only");
+if (config.stream && !config.useRust && config.cli !== "claude")
+  throw new Error("--stream currently supports claude only in the TypeScript fallback runtime");
 const streamLaunch = planClaudeStream(
   config.cli,
   [...(streamCliConfig?.defaultArgs ?? []), ...config.nativeArgs],
@@ -253,36 +253,9 @@ if (!config.showVersion && !config.appendPrompt && !config.tray) {
   await warnIfCwdOccupied(process.argv);
 }
 
-// Native stream launches bypass PTY prompt/envelope construction entirely.
-if (streamLaunch) {
-  const { runStream } = await import("./stream/runner.ts");
-  const args = [...streamLaunch.args];
-  if (config.skipPermissions) args.push("--dangerously-skip-permissions");
-  if (config.resume) args.push("--continue");
-  if (config.detach) {
-    const { detachStream } = await import("./stream/detach.ts");
-    const record = await detachStream({
-      entry: process.argv[1]!,
-      args: process.argv.slice(2),
-      cwd: config.cwd,
-    });
-    console.log(`Spawned ${record.cli} stream session as pid ${record.pid}.`);
-    console.log(`  ay tail ${record.pid}\n  ay send ${record.pid} "message"`);
-    process.exit(0);
-  }
-  await (await import("./usageCli.ts")).prepareUsage(config.cwd, config.cli);
-  process.exit(
-    await runStream({
-      ...config,
-      ...streamLaunch,
-      cliArgs: args,
-      binary: streamCliConfig?.binary,
-      input: process.stdin.isTTY ? undefined : process.stdin,
-    }),
-  );
-}
-
-// Handle --rust: spawn the Rust binary instead, fall back to TypeScript if unavailable
+// Handle --rust (Rust-first): spawn the Rust binary first (including --stream
+// and NDJSON auto-detect sessions), falling back to TypeScript only when
+// --no-rust is passed or the Rust binary is unavailable.
 if (config.useRust) {
   let rustBinary: string | undefined;
 
@@ -427,6 +400,35 @@ if (config.useRust) {
 
     await new Promise(() => {}); // Never resolves, exits via child.on("exit")
   }
+}
+
+// TypeScript stream fallback (when --no-rust is set or Rust binary is unavailable).
+if (streamLaunch) {
+  const { runStream } = await import("./stream/runner.ts");
+  const args = [...streamLaunch.args];
+  if (config.skipPermissions) args.push("--dangerously-skip-permissions");
+  if (config.resume) args.push("--continue");
+  if (config.detach) {
+    const { detachStream } = await import("./stream/detach.ts");
+    const record = await detachStream({
+      entry: process.argv[1]!,
+      args: process.argv.slice(2),
+      cwd: config.cwd,
+    });
+    console.log(`Spawned ${record.cli} stream session as pid ${record.pid}.`);
+    console.log(`  ay tail ${record.pid}\n  ay send ${record.pid} "message"`);
+    process.exit(0);
+  }
+  await (await import("./usageCli.ts")).prepareUsage(config.cwd, config.cli);
+  process.exit(
+    await runStream({
+      ...config,
+      ...streamLaunch,
+      cliArgs: args,
+      binary: streamCliConfig?.binary,
+      input: process.stdin.isTTY ? undefined : process.stdin,
+    }),
+  );
 }
 
 // Handle --version: display version and exit (also reached when --version comes after other flags)

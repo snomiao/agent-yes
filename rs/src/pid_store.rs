@@ -224,6 +224,64 @@ impl PidStore {
         }
     }
 
+    /// Register a native Rust NDJSON stream session (`mode: Some("stream")`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_stream(
+        &self,
+        pid: u32,
+        cli: &str,
+        prompt: Option<&str>,
+        cwd: &str,
+        log_file: Option<&str>,
+        fifo_file: Option<&str>,
+        permissions: Option<AgentPermissions>,
+    ) {
+        let record = PidRecord {
+            mode: Some("stream".to_string()),
+            pid,
+            cli: cli.to_string(),
+            prompt: prompt.map(|s| s.to_string()),
+            cwd: cwd.to_string(),
+            log_file: log_file.map(|s| s.to_string()),
+            fifo_file: fifo_file.map(|s| s.to_string()),
+            status: "active".to_string(),
+            unresponsive: false,
+            exit_code: None,
+            exit_reason: None,
+            started_at: chrono::Utc::now().timestamp_millis(),
+            wrapper_pid: Some(std::process::id()),
+            parent_pid: std::env::var("AGENT_YES_PID")
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok()),
+            agent_id: Some(new_agent_id()),
+            title: None,
+            permissions,
+            quota_wait: None,
+        };
+        let _lock = acquire_lock(&self.path);
+        if let Err(e) = self.append(&record) {
+            warn!("PidStore: failed to register stream session: {}", e);
+        }
+    }
+
+    /// Promote an existing live session's transport mode (e.g. when runtime
+    /// first-line NDJSON auto-sniffing detects JSON lines on a PTY agent).
+    pub fn set_mode(&self, pid: u32, mode: &str) {
+        let _lock = acquire_lock(&self.path);
+        let result = (|| -> Result<()> {
+            let mut records = self.read_all()?;
+            for r in &mut records {
+                if r.pid == pid {
+                    r.mode = Some(mode.to_string());
+                }
+            }
+            self.write_all(&records)
+        })();
+        if let Err(e) = result {
+            warn!("PidStore: failed to set mode: {}", e);
+        }
+    }
+
     /// Resolve the agent record for `pid`, preferring a `wrapper_pid` match (the
     /// AGENT_YES_PID a child inherits IS the parent's `wrapper_pid`) and falling
     /// back to the raw pid. Mirrors `resolveSender` in ts/subcommands.ts.

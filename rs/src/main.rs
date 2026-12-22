@@ -1,7 +1,7 @@
 use agent_yes::{
     agent_permissions, build_info, cli_control, cli_read, config_loader, fifo, hot_upgrade,
-    identity, live_output, log_files, pid_store, reaper, running_lock, serve, supported_clis,
-    usage, utils, vterm, whoami, workdir_sampler,
+    identity, live_output, log_files, pid_store, reaper, running_lock, serve, stream,
+    supported_clis, usage, utils, vterm, whoami, workdir_sampler,
 };
 
 mod cli;
@@ -457,6 +457,71 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     let cli_config = get_runtime_cli_config(&args.cli)?;
     if let Err(error) = usage_monitor::prepare(cwd, &args.cli) {
         tracing::warn!("Workspace usage monitor setup failed: {error}");
+    }
+
+    // Rust-first NDJSON / JSON-stream pipe mode — checked BEFORE PTY `<ay-msg>`
+    // envelope wrapping so stream tasks stay verbatim, and inspecting `raw_cli_args`
+    // so native flags after `--` (e.g. `ay claude -- -p --output-format stream-json`)
+    // are recognized too.
+    let mut stream_candidate: Vec<String> = Vec::new();
+    stream_candidate.extend(cli_config.default_args.iter().cloned());
+    stream_candidate.extend(args.raw_cli_args.iter().cloned());
+    let explicit_stream_prompt = if args.raw_cli_args.iter().any(|a| a == "--") {
+        None
+    } else {
+        args.prompt.as_deref()
+    };
+    if let Some(mut plan) = crate::stream::detect::plan_stream_launch(
+        &args.cli,
+        &stream_candidate,
+        explicit_stream_prompt,
+        args.stream,
+    ) {
+        {
+            let binary = cli_config.binary.as_deref().unwrap_or(args.cli.as_str());
+            if !installer::ensure_cli_installed(
+                &args.cli,
+                binary,
+                &cli_config.install,
+                args.install,
+            ) {
+                return Ok(127);
+            }
+        }
+        if args.skip_permissions {
+            for ya in &cli_config.yes_args {
+                if !plan.args.contains(ya) {
+                    plan.args.push(ya.clone());
+                }
+            }
+            if cli_config.yes_args.is_empty()
+                && matches!(plan.protocol, crate::stream::types::StreamProtocol::Claude)
+            {
+                plan.args.push("--dangerously-skip-permissions".to_string());
+            }
+        }
+        if args.continue_session
+            && matches!(plan.protocol, crate::stream::types::StreamProtocol::Claude)
+            && !plan.args.iter().any(|a| a == "--continue" || a == "-c")
+        {
+            plan.args.push("--continue".to_string());
+        }
+        let perms = crate::agent_permissions::derive_permissions(
+            &plan.args,
+            &cli_config.yes_args,
+            false,
+            false,
+        );
+        return crate::stream::runner::run_stream(crate::stream::runner::StreamRunConfig {
+            plan,
+            cwd: cwd.to_string(),
+            binary: cli_config.binary.clone(),
+            extra_env: cli_config.env.clone(),
+            permissions: Some(perms),
+            no_tty: args.no_tty,
+            force_tty: args.force_tty,
+        })
+        .await;
     }
 
     // Wrap the initial spawn prompt in the same nonce-tagged `<ay-msg …>`
