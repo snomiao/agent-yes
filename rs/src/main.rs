@@ -785,6 +785,8 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         } else {
             None
         };
+        agent_ctx.codex_startup_update_eligible = crate::cli::is_codex_family(&args.cli)
+            && !is_noninteractive_codex_invocation(&args.cli, &args.raw_cli_args);
         agent_ctx.codex_scope = codex_scope.clone();
         agent_ctx.resumed = resuming.take();
         if let Some(p) = launch_prompt {

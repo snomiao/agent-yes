@@ -356,6 +356,11 @@ pub struct AgentContext {
 
     // Stop scanning for codex session ID after first one is found
     codex_session_found: bool,
+    /// Persists a captured Codex session id (swapped out in tests).
+    codex_session_store: fn(&str, &str),
+    /// False for noninteractive Codex invocations (`codex exec`, `review`, ...), which
+    /// never show the startup updater: skip all startup-update scanning for them.
+    pub codex_startup_update_eligible: bool,
     pub codex_restart: Option<crate::codex_restart::Restart>,
     pub codex_scope: Option<(std::path::PathBuf, std::path::PathBuf)>,
     pub resumed: Option<crate::codex_restart::Restart>,
@@ -510,6 +515,8 @@ impl AgentContext {
             cwd,
             stdin_line_buffer: String::new(),
             codex_session_found: false,
+            codex_session_store: codex_sessions::store_session,
+            codex_startup_update_eligible: true,
             codex_restart: None,
             codex_scope: None,
             resumed: None,
@@ -1759,6 +1766,20 @@ impl AgentContext {
         // Update buffers
         self.output_buffer.push_str(output);
 
+        // Extract and store the codex session ID (once per session). Lives in the
+        // shared path so the post-exit drain captures an ID in the final chunk too.
+        if crate::cli::is_codex_family(&self.cli)
+            && self.codex_restart.is_none()
+            && self.resumed.is_none()
+            && !self.codex_session_found
+        {
+            if let Some(session_id) = codex_sessions::extract_session_id(output) {
+                (self.codex_session_store)(&self.cwd, &session_id);
+                self.codex_session_found = true;
+                debug!("Stored codex session ID: {}", session_id);
+            }
+        }
+
         // Feed raw output to virtual terminal emulator for accurate screen state
         self.vterm.process(output.as_bytes());
         // Latch alt-screen usage so finalize_log knows whether the rendered
@@ -1770,7 +1791,10 @@ impl AgentContext {
         // normal screen on exit.
         self.non_tty_renderer.observe(&self.vterm);
 
-        if crate::cli::is_codex_family(&self.cli) && !self.codex_session_ui_seen {
+        if crate::cli::is_codex_family(&self.cli)
+            && self.codex_startup_update_eligible
+            && !self.codex_session_ui_seen
+        {
             let screen = self.vterm.contents();
             // The startup picker runs before Codex starts a thread. An update
             // requested from an already-running thread must not replay argv.
@@ -1809,7 +1833,10 @@ impl AgentContext {
 
         // Keep raw output buffer size reasonable
         if self.output_buffer.len() > 100000 {
-            if crate::cli::is_codex_family(&self.cli) && !self.codex_session_summary_seen {
+            if crate::cli::is_codex_family(&self.cli)
+                && self.codex_startup_update_eligible
+                && !self.codex_session_summary_seen
+            {
                 let plain = strip_ansi_escapes::strip_str(&self.output_buffer);
                 self.codex_session_summary_seen = has_codex_session_summary(&plain);
             }
@@ -1830,7 +1857,8 @@ impl AgentContext {
     fn detect_codex_startup_update(&self) -> bool {
         // Only the interactive TUI (alternate screen) offers the startup
         // updater; plain-text output can merely mention one.
-        if !self.used_alt_screen
+        if !self.codex_startup_update_eligible
+            || !self.used_alt_screen
             || self.codex_session_ui_seen
             || !self.codex_update_started
             || self.codex_session_found
@@ -1870,19 +1898,6 @@ impl AgentContext {
                 w.write_all(&response)?;
             }
             w.flush()?;
-        }
-
-        // Extract and store codex session ID (once per session)
-        if crate::cli::is_codex_family(&self.cli)
-            && self.codex_restart.is_none()
-            && self.resumed.is_none()
-            && !self.codex_session_found
-        {
-            if let Some(session_id) = codex_sessions::extract_session_id(output) {
-                codex_sessions::store_session(&self.cwd, &session_id);
-                self.codex_session_found = true;
-                debug!("Stored codex session ID: {}", session_id);
-            }
         }
 
         // Mark stdout received
@@ -3615,5 +3630,44 @@ mod tests {
         assert!(!tail.is_empty());
         // split_at should be on a char boundary (multiple of 3 for 门)
         assert_eq!(split_at % 3, 0);
+    }
+
+    use std::sync::Mutex;
+    static STORED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    fn record_store(_cwd: &str, id: &str) {
+        STORED.lock().unwrap().push(id.to_string());
+    }
+
+    const UPDATE_TRANSCRIPT: &str = "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n\x1b[?1049l\r\nUpdating Codex via `test package manager`...\r\n\u{1f389} Update ran successfully! Please restart Codex.\r\n";
+
+    #[tokio::test]
+    async fn post_exit_drain_captures_the_codex_session_id() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store;
+        // The same call the exit drain makes: record_output, not handle_output.
+        h.ctx
+            .record_output("resume 123e4567-e89b-42d3-a456-426614174000\r\n", &h.tx)
+            .await;
+        assert!(h.ctx.codex_session_found);
+        assert_eq!(
+            STORED.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174000"]
+        );
+    }
+
+    #[tokio::test]
+    async fn noninteractive_codex_skips_startup_update_detection() {
+        let mut interactive = Harness::with_cli("codex");
+        interactive
+            .ctx
+            .record_output(UPDATE_TRANSCRIPT, &interactive.tx)
+            .await;
+        assert!(interactive.ctx.detect_codex_startup_update());
+
+        let mut exec = Harness::with_cli("codex");
+        exec.ctx.codex_startup_update_eligible = false;
+        exec.ctx.record_output(UPDATE_TRANSCRIPT, &exec.tx).await;
+        assert!(!exec.ctx.detect_codex_startup_update());
+        assert!(!exec.ctx.codex_update_prompt_seen && !exec.ctx.codex_update_started);
     }
 }
