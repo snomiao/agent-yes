@@ -5566,6 +5566,10 @@ function dropComposerTerm(logPath: string) {
   composerTerms.delete(logPath);
 }
 
+/** Wording that marks a numbered list as a permission/choice menu, not a typed draft. */
+const MENU_EVIDENCE_RE =
+  /^\s*(?:[❯›>]\s*)?\d+\.\s+(?:yes|no|allow|deny|always|approve|reject|cancel|don't|do not)\b|esc to cancel|do you want to|\bpermission\b/iu;
+
 /** Row sets from a sparse viewport that positively shows a live dialog. */
 const liveDialogRows = new WeakSet<object>();
 
@@ -5672,7 +5676,10 @@ async function renderComposerRows(
       const numberedMenu =
         promptIdx >= 0 &&
         /^\s*[❯›>]\s*1\.\s+\S/u.test(texts[promptIdx]!) &&
-        texts.slice(promptIdx + 1).some((t) => /^\s*2\.\s+\S/u.test(t));
+        texts.slice(promptIdx + 1).some((t) => /^\s*2\.\s+\S/u.test(t)) &&
+        // ...and only with menu-specific evidence: an ordinary two-item numbered
+        // draft ("1. Review…" / "2. Run the tests") is still a draft.
+        texts.some((t) => MENU_EVIDENCE_RE.test(t));
       const dialog =
         numberedMenu ||
         (cfg?.needsInput?.length

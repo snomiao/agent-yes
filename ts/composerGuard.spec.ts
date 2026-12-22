@@ -569,4 +569,18 @@ describe("composerFingerprintRows", () => {
     expect(rows[0]).toBe("› opening paragraph");
     expect(rows).not.toContain("• finished turn output");
   });
+  it("leaves streaming status above a short unboxed draft near the bottom out", () => {
+    const texts = [
+      ...Array.from({ length: 30 }, () => ""),
+      "• Working (3s • esc to interrupt)",
+      "",
+      "› short draft",
+      "",
+      "  gpt-x default · ~/repo",
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› short draft");
+    expect(rows).not.toContain("• Working (3s • esc to interrupt)");
+  });
 });

@@ -188,8 +188,8 @@ export function composerPromptRow(texts: string[], cli?: string): number {
 export function composerFingerprintRows(texts: string[], cli?: string): string[] {
   const promptIdx = composerPromptRow(texts, cli);
   if (promptIdx < 0) return texts;
-  const bottom8 = Math.max(0, texts.length - 8);
-  if (cli && BOXED_COMPOSER_CLIS.has(cli)) return texts.slice(Math.min(promptIdx, bottom8));
+  if (cli && BOXED_COMPOSER_CLIS.has(cli))
+    return texts.slice(Math.min(promptIdx, Math.max(0, texts.length - 8)));
   // A gap is a blank row or a bare rule (`  ───`): a draft may contain either, so
   // both are climbed over (tentatively, like unprefixed paragraphs below).
   const blank = (i: number) => texts[i]!.trim() === "" || BARE_RULE_RE.test(texts[i]!);
@@ -216,7 +216,9 @@ export function composerFingerprintRows(texts: string[], cli?: string): string[]
     probe = t;
     if (isPromptRow(texts[t]!, cli)) top = t;
   }
-  return texts.slice(Math.min(top, bottom8));
+  // The computed draft boundary itself: streaming status above a short draft near
+  // the bottom must never be pulled into the fingerprint.
+  return texts.slice(top);
 }
 
 /**

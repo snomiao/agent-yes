@@ -6259,6 +6259,18 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     expect((await stateOf(lone)).kind).toBe("draft");
   });
 
+  it("reads a two-item numbered boxed draft as a draft, a boxed Allow/Deny menu as blocked", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const draft =
+      "\x1b[2J\x1b[H" + [rule, "❯ 1. Review the changes", "  2. Run the tests", rule].join("\r\n");
+    const st = await stateOf(draft);
+    expect(st.kind).toBe("draft");
+    expect(st).not.toHaveProperty("picker");
+    const menu =
+      "\x1b[2J\x1b[H" + [rule, "❯ 1. Allow", "  2. Deny", rule, "  Esc to cancel"].join("\r\n");
+    expect(await stateOf(menu)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
   it("parks behind a sparse numbered permission menu drawn under an empty Claude box", async () => {
     const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
     const log =
