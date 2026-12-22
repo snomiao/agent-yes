@@ -2134,7 +2134,7 @@ fn is_cli_bound_script(script: &str) -> bool {
 
 /// Recover the launch flags from a live agent's argv (mirrors
 /// `launchFlagsFromArgv` in `ts/subcommands.ts`).
-pub fn launch_flags_from_argv(argv: &[String], cli: &str, prompt: Option<&str>) -> LaunchFlags {
+pub fn launch_flags_from_argv(argv: &[String], cli: &str, _prompt: Option<&str>) -> LaunchFlags {
     let mut i = 1usize;
     let mut script = argv.first().map(String::as_str).unwrap_or("");
     if is_interpreter_bin(script)
@@ -2156,27 +2156,8 @@ pub fn launch_flags_from_argv(argv: &[String], cli: &str, prompt: Option<&str>) 
     while k < rest.len() {
         let a = &rest[k];
         if a == "--" {
-            let after = &rest[k + 1..];
-            if prompt.is_some_and(|p| !p.is_empty() && after.join(" ") == p) {
-                break;
-            }
-            let mut j = 0usize;
-            while j < after.len() {
-                let tok = &after[j];
-                if tok == "--" {
-                    break;
-                }
-                if tok.starts_with('-') && tok != "-" {
-                    passthrough.push(tok.clone());
-                    if !tok.contains('=')
-                        && after.get(j + 1).is_some_and(|next| !next.starts_with('-'))
-                    {
-                        j += 1;
-                        passthrough.push(after[j].clone());
-                    }
-                }
-                j += 1;
-            }
+            // Everything after `--` is prompt text to the launch parsers (the
+            // stored prompt replays it), never native flags: drop it all.
             break;
         }
 
@@ -2261,6 +2242,10 @@ pub fn launch_flags_from_argv(argv: &[String], cli: &str, prompt: Option<&str>) 
         if !cli_selected && (a == cli || a.strip_suffix("-yes") == Some(cli)) {
             cli_selected = true;
             after_positional_cli = true;
+        } else if cli_selected && !after_positional_cli && a == "resume" {
+            // Restart relaunches as `--cli=<cli> resume ... <native flags>`: the
+            // positional resume subcommand is the native boundary next time.
+            after_positional_cli = true;
         }
         k += 1;
     }
@@ -2341,9 +2326,11 @@ pub fn build_restart_argv(
             passthrough: Vec::new(),
         },
     };
-    let wrapper = without_resume_flags(&launch.wrapper, resume_args, restore_args);
-    let native = without_resume_flags(&launch.native, resume_args, restore_args);
-    let passthrough = without_resume_flags(&launch.passthrough, resume_args, restore_args);
+    // On --fresh, `resume_args` is the replayed prompt, not resume flags.
+    let resume_flag_args: &[String] = if fresh { &[] } else { resume_args };
+    let wrapper = without_resume_flags(&launch.wrapper, resume_flag_args, restore_args);
+    let native = without_resume_flags(&launch.native, resume_flag_args, restore_args);
+    let passthrough = without_resume_flags(&launch.passthrough, resume_flag_args, restore_args);
     // Only treat `resume_args` as a replayed prompt when explicitly `fresh`
     // (never guess from `!starts_with('-')`, because CLIs like Codex resume
     // with positional subcommands such as `["resume", "--last"]`).
@@ -2359,7 +2346,13 @@ pub fn build_restart_argv(
 
     if is_fresh_prompt {
         if !native.is_empty() || !passthrough.is_empty() {
-            let mut head = vec!["--prompt".to_string(), resume_args.join(" ")];
+            let text = resume_args.join(" ");
+            // A dash-leading prompt must be attached with `=` or it parses as a flag.
+            let mut head = if text.starts_with('-') {
+                vec![format!("--prompt={text}")]
+            } else {
+                vec!["--prompt".to_string(), text]
+            };
             head.extend(wrapper);
             // Native flags need the positional CLI name to reach the wrapped CLI.
             let mut out = Vec::new();
@@ -3566,7 +3559,7 @@ mod tests {
                 &[],
                 false,
             ),
-            sv(&["--cli=alpha", "--resume", "new", "--", "--settings", "{}"])
+            sv(&["--cli=alpha", "--resume", "new"])
         );
         assert_eq!(
             build_restart_argv(
@@ -3585,14 +3578,7 @@ mod tests {
                 &sv(&["--continue"]),
                 true,
             ),
-            sv(&[
-                "--cli=claude",
-                "--prompt",
-                "hello world",
-                "--",
-                "--settings",
-                "{}"
-            ])
+            sv(&["--cli=claude", "hello world"])
         );
         assert_eq!(
             build_restart_argv(
@@ -3706,6 +3692,56 @@ mod tests {
                 true,
             ),
             sv(&["--prompt", "hello world", "-y", "codex", "-p", "profile-a"])
+        );
+
+        // Two successive restarts keep native flags (`resume` is the native boundary)
+        let resume = sv(&["resume", "--last"]);
+        let first = build_restart_argv(
+            "codex",
+            Some(&sv(&["/x/ay", "-y", "codex", "-p", "profile-a", "hi"])),
+            Some("hi"),
+            &resume,
+            &resume,
+            false,
+        );
+        assert_eq!(
+            first,
+            sv(&["--cli=codex", "-y", "resume", "--last", "-p", "profile-a"])
+        );
+        let mut live = vec!["/x/agent-yes".to_string()];
+        live.extend(first.clone());
+        assert_eq!(
+            build_restart_argv("codex", Some(&live), Some("hi"), &resume, &resume, false),
+            first
+        );
+
+        // Fresh prompt text is not resume flags, and a dash prompt from several
+        // sources (--prompt plus after `--`) is replayed once, never as native flags
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/ay", "claude", "--model", "example", "--", "--model"
+                ])),
+                Some("--model"),
+                &sv(&["--model"]),
+                &sv(&["--continue"]),
+                true,
+            ),
+            sv(&["--prompt=--model", "claude", "--model", "example"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/ay", "--prompt", "explain", "claude", "--", "--model", "example"
+                ])),
+                Some("explain --model example"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--cli=claude", "--continue"])
         );
 
         // parse_environ and restart_launch_env

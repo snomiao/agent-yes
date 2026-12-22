@@ -4178,7 +4178,7 @@ describe("subcommands.launchFlagsFromArgv", () => {
       ),
     ).toEqual({ wrapper: ["--model", "m-low"], native: [], passthrough: [] });
   });
-  it("keeps args after -- and skips the bun script", async () => {
+  it("treats everything after -- as prompt text and skips the bun script", async () => {
     const { launchFlagsFromArgv } = await loadModule();
     expect(
       launchFlagsFromArgv(
@@ -4194,7 +4194,7 @@ describe("subcommands.launchFlagsFromArgv", () => {
         ],
         "agy",
       ),
-    ).toEqual({ wrapper: [], native: [], passthrough: ["--model", "m-high", "--effort", "high"] });
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
   });
   it("drops a positional cli name and keeps flags before vs after it on the right side of the boundary", async () => {
     const { launchFlagsFromArgv } = await loadModule();
@@ -4260,7 +4260,7 @@ describe("subcommands.launchFlagsFromArgv", () => {
         "claude",
         "hello world",
       ),
-    ).toEqual({ wrapper: [], native: [], passthrough: ["--model", "m-high"] });
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
   });
   it("preserves genuine flag values even when they equal the prompt", async () => {
     const { launchFlagsFromArgv } = await loadModule();
@@ -4291,7 +4291,7 @@ describe("subcommands.launchFlagsFromArgv", () => {
         "claude",
         "hello",
       ),
-    ).toEqual({ wrapper: [], native: [], passthrough: ["--model", "hello"] });
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
     // After a positional CLI name, `-p` belongs to the wrapped CLI (e.g. codex --profile)
     // and MUST stay in passthrough so relaunch never parses it as wrapper `--prompt`.
     expect(
@@ -4365,7 +4365,7 @@ describe("subcommands.buildRestartArgv", () => {
       ),
     ).toEqual(["--cli=alpha", "--model", "m", "--continue"]);
   });
-  it("keeps args after -- and replaces an old printed resume id", async () => {
+  it("drops args after -- (prompt text) and replaces an old printed resume id", async () => {
     const { buildRestartArgv } = await loadModule();
     expect(
       buildRestartArgv(
@@ -4374,7 +4374,7 @@ describe("subcommands.buildRestartArgv", () => {
         undefined,
         ["--resume", "new"],
       ),
-    ).toEqual(["--cli=alpha", "--resume", "new", "--", "--settings", "{}"]);
+    ).toEqual(["--cli=alpha", "--resume", "new"]);
   });
   it("falls back to the bare resume when the live argv is unreadable", async () => {
     const { buildRestartArgv } = await loadModule();
@@ -4455,7 +4455,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["--continue"],
         { fresh: true },
       ),
-    ).toEqual(["--cli=claude", "--prompt", "hello world", "--", "--settings", "{}"]);
+    ).toEqual(["--cli=claude", "hello world"]);
     expect(
       buildRestartArgv(
         "claude",
@@ -4466,6 +4466,43 @@ describe("subcommands.buildRestartArgv", () => {
         { fresh: true },
       ),
     ).toEqual(["--cli=claude", "--model", "m-low", "--", "-dash prompt"]);
+  });
+  it("keeps native flags across two successive Codex restarts", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const resume = ["resume", "--last"];
+    const first = buildRestartArgv(
+      "codex",
+      ["/x/ay", "-y", "codex", "-p", "profile-a", "hi"],
+      "hi",
+      resume,
+      resume,
+    );
+    expect(first).toEqual(["--cli=codex", "-y", "resume", "--last", "-p", "profile-a"]);
+    const second = buildRestartArgv("codex", ["/x/agent-yes", ...first], "hi", resume, resume);
+    expect(second).toEqual(first);
+  });
+  it("does not treat the fresh prompt as resume flags or as a dash prompt source", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "claude", "--model", "example", "--", "--model"],
+        "--model",
+        ["--model"],
+        ["--continue"],
+        { fresh: true },
+      ),
+    ).toEqual(["--prompt=--model", "claude", "--model", "example"]);
+    // prompt assembled from --prompt plus post-`--` text: all of it is replayed once
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "--prompt", "explain", "claude", "--", "--model", "example"],
+        "explain --model example",
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--cli=claude", "--continue"]);
   });
   it("strips wrapper -c on both normal and --fresh restarts", async () => {
     const { buildRestartArgv } = await loadModule();
