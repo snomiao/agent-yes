@@ -55,6 +55,7 @@ export function fleetLaunchEnv(id?: string, shared = false): NodeJS.ProcessEnv {
 
 export function sendExitStatus(code?: number, stderr = "") {
   if (code === 4) return "queued";
+  if (code === 5) return "unconfirmed";
   if (code === 1 && /^warning: couldn't confirm the CLI acted on this message/m.test(stderr))
     return "unconfirmed";
 }
