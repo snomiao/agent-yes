@@ -843,6 +843,11 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                     .is_some_and(looks_like_remote_token)
         }
         "serve" => {
+            // `status --show` goes to Rust first: it reveals a native service's
+            // explicit room link, and hands back to TypeScript when there is none.
+            if matches!(rest, [status, show] if status == "status" && show == "--show") {
+                return true;
+            }
             if matches!(
                 rest.first().map(String::as_str),
                 Some("logs" | "healthcheck" | "start" | "stop")
@@ -2305,6 +2310,8 @@ mod tests {
             &["serve", "uninstall"][..],
             &["serve", "restart"][..],
             &["serve", "status"][..],
+            // Rust reveals a native service's room link first, else hands back to TS.
+            &["serve", "status", "--show"][..],
             &["serve", "join-secret"][..],
             &["serve", "join-secret", "--new"][..],
         ] {
@@ -2331,7 +2338,6 @@ mod tests {
             &["serve", "--tls-cert", "c.pem", "--tls-key", "k.pem"][..],
             &["serve", "--webrtc", "--takeover"][..],
             &["serve", "status", "--json"][..],
-            &["serve", "status", "--show"][..],
         ] {
             assert!(
                 !is_native_subcommand(&s(args)),
