@@ -340,7 +340,8 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
   (confirming no running child processes, active model requests, or background
   work, since `idle` / `needs_input` are UI-derived — consistent with
   [deepseek.md](./deepseek.md)), release idle pods while keeping their PVCs, then
-  respawn with `--continue` on the next `send`. How to release depends on the owner:
+  respawn on the next `send` by resuming the session identifier recorded in the durable
+  registry (as in the pod-restart procedure above). How to release depends on the owner:
   delete a bare Pod directly, but for a controller-managed Sandbox scale the Sandbox
   down (zero replicas) rather than deleting its Pod, since the controller would
   recreate a deleted Pod; restore by scaling it back up against the retained PVC. Because the hub finds
