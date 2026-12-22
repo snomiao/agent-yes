@@ -1766,20 +1766,6 @@ impl AgentContext {
         // Update buffers
         self.output_buffer.push_str(output);
 
-        // Extract and store the codex session ID (once per session). Lives in the
-        // shared path so the post-exit drain captures an ID in the final chunk too.
-        if crate::cli::is_codex_family(&self.cli)
-            && self.codex_restart.is_none()
-            && self.resumed.is_none()
-            && !self.codex_session_found
-        {
-            if let Some(session_id) = codex_sessions::extract_session_id(output) {
-                (self.codex_session_store)(&self.cwd, &session_id);
-                self.codex_session_found = true;
-                debug!("Stored codex session ID: {}", session_id);
-            }
-        }
-
         // Feed raw output to virtual terminal emulator for accurate screen state
         self.vterm.process(output.as_bytes());
         // Latch alt-screen usage so finalize_log knows whether the rendered
@@ -1828,6 +1814,23 @@ impl AgentContext {
             if !self.codex_session_ui_seen {
                 self.codex_update_started |= self.codex_update_prompt_seen
                     && self.output_buffer.contains("Updating Codex via `");
+            }
+        }
+
+        // Extract and store the codex session ID (once per session). Lives in the
+        // shared path so the post-exit drain captures an ID in the final chunk too.
+        if crate::cli::is_codex_family(&self.cli)
+            && self.codex_restart.is_none()
+            && self.resumed.is_none()
+            && !self.codex_session_found
+            // Output while the startup updater runs (before any session UI) is package
+            // manager text; a UUID there (request id, temp path) is not a Codex session.
+            && !(self.codex_update_prompt_seen && !self.codex_session_ui_seen)
+        {
+            if let Some(session_id) = codex_sessions::extract_session_id(output) {
+                (self.codex_session_store)(&self.cwd, &session_id);
+                self.codex_session_found = true;
+                debug!("Stored codex session ID: {}", session_id);
             }
         }
 
@@ -3669,5 +3672,22 @@ mod tests {
         exec.ctx.record_output(UPDATE_TRANSCRIPT, &exec.tx).await;
         assert!(!exec.ctx.detect_codex_startup_update());
         assert!(!exec.ctx.codex_update_prompt_seen && !exec.ctx.codex_update_started);
+    }
+
+    static STORED_UPDATER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    fn record_store_updater(_cwd: &str, id: &str) {
+        STORED_UPDATER.lock().unwrap().push(id.to_string());
+    }
+
+    #[tokio::test]
+    async fn updater_uuids_are_not_codex_sessions() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store_updater;
+        let transcript = "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n\x1b[?1049l\r\nUpdating Codex via `test package manager`...\r\nrequest-id: 12345678-1234-4123-8123-123456789abc\r\n\u{1f389} Update ran successfully! Please restart Codex.\r\n";
+        h.ctx.record_output(transcript, &h.tx).await;
+        assert!(!h.ctx.codex_session_found);
+        assert!(STORED_UPDATER.lock().unwrap().is_empty());
+        // The startup-update restart still triggers.
+        assert!(h.ctx.detect_codex_startup_update());
     }
 }
