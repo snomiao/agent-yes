@@ -273,6 +273,7 @@ pub struct AgentContext {
     codex_update_started: bool,
     codex_update_completed: bool,
     codex_session_ui_seen: bool,
+    codex_session_summary_seen: bool,
 
     // State managers
     pub stdin_ready: ReadyManager,
@@ -473,6 +474,7 @@ impl AgentContext {
             codex_update_started: false,
             codex_update_completed: false,
             codex_session_ui_seen: false,
+            codex_session_summary_seen: false,
             stdin_ready: ReadyManager::new(),
             stdin_first_ready: ReadyManager::new(),
             menu_on_screen: false,
@@ -1775,14 +1777,42 @@ impl AgentContext {
             self.codex_session_ui_seen = screen.contains("⏎ send")
                 || screen.contains("? for shortcuts")
                 || screen.contains("esc to interrupt");
-            self.codex_update_prompt_seen |=
-                screen.contains("Update available") && screen.contains("Update now");
-            self.codex_update_started |= self.codex_update_prompt_seen
-                && self.output_buffer.contains("Updating Codex via `");
+            if !self.codex_session_ui_seen && !self.codex_update_prompt_seen {
+                let picker_on_screen =
+                    screen.contains("Update available") && screen.contains("Update now");
+                // The picker and alternate-screen teardown can arrive in the same
+                // PTY read, clearing vterm before we inspect it.
+                let picker_in_buffer = !picker_on_screen
+                    && (output.contains("\x1b[?1049l")
+                        || output.contains("\x1b[?1047l")
+                        || output.contains("\x1b[?47l")
+                        || self.output_buffer.contains("Update now"))
+                    && {
+                        let plain = strip_ansi_escapes::strip_str(&self.output_buffer);
+                        if plain.contains("⏎ send")
+                            || plain.contains("? for shortcuts")
+                            || plain.contains("esc to interrupt")
+                        {
+                            self.codex_session_ui_seen = true;
+                            false
+                        } else {
+                            plain.contains("Update available") && plain.contains("Update now")
+                        }
+                    };
+                self.codex_update_prompt_seen = picker_on_screen || picker_in_buffer;
+            }
+            if !self.codex_session_ui_seen {
+                self.codex_update_started |= self.codex_update_prompt_seen
+                    && self.output_buffer.contains("Updating Codex via `");
+            }
         }
 
         // Keep raw output buffer size reasonable
         if self.output_buffer.len() > 100000 {
+            if crate::cli::is_codex_family(&self.cli) && !self.codex_session_summary_seen {
+                let plain = strip_ansi_escapes::strip_str(&self.output_buffer);
+                self.codex_session_summary_seen = has_codex_session_summary(&plain);
+            }
             debug!(
                 "Output buffer truncated (was {} bytes)",
                 self.output_buffer.len()
@@ -1798,23 +1828,17 @@ impl AgentContext {
     }
 
     fn detect_codex_startup_update(&self) -> bool {
-        if self.codex_session_ui_seen || !self.codex_update_started || self.codex_session_found {
+        if self.codex_session_ui_seen
+            || !self.codex_update_started
+            || self.codex_session_found
+            || self.codex_session_summary_seen
+        {
             return false;
         }
         let output = strip_ansi_escapes::strip_str(&self.output_buffer);
         // A thread that was already open reports its exit summary before
         // running the updater, including when it cannot be resumed.
-        let has_session_summary = output.lines().map(str::trim).any(|line| {
-            [
-                "To continue this session",
-                "To reconnect, run:",
-                "Session ID:",
-                "Token usage:",
-            ]
-            .iter()
-            .any(|prefix| line.starts_with(prefix))
-        });
-        !has_session_summary
+        !has_codex_session_summary(&output)
             && output.trim_end().lines().last().is_some_and(|line| {
                 line.trim() == "🎉 Update ran successfully! Please restart Codex."
             })
@@ -2756,6 +2780,20 @@ fn hash_str(s: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut hasher);
     hasher.finish()
+}
+
+/// Whether ANSI-stripped Codex output contains an existing-session exit summary.
+fn has_codex_session_summary(plain: &str) -> bool {
+    plain.lines().map(str::trim).any(|line| {
+        [
+            "To continue this session",
+            "To reconnect, run:",
+            "Session ID:",
+            "Token usage:",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+    })
 }
 
 /// Find the nearest char boundary at or after `at`, so split_off won't panic on multi-byte UTF-8.

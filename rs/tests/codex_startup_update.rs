@@ -23,6 +23,10 @@ if [ "$AY_TEST_UPDATE" = normal ]; then
   printf 'Normal exit\n'
   exit 0
 fi
+if [ "$AY_TEST_UPDATE" = single_write ]; then
+  printf '\033[?1049h\033[1mUpdate available\033[0m\r\n1. Update now\r\n2. Skip\r\n\033[?1049l\r\nUpdating Codex via `test package manager`...\r\n\360\237\216\211 Update ran successfully! Please restart Codex.\r\n'
+  exit 0
+fi
 if [ "$AY_TEST_UPDATE" != explicit ]; then
   printf '\033[?1049h\033[1mUpdate available\033[0m\r\n1. Update now\r\n2. Skip\r\n'
   if [ "$AY_TEST_UPDATE" = interactive ]; then
@@ -32,10 +36,18 @@ if [ "$AY_TEST_UPDATE" != explicit ]; then
   fi
   printf '\033[?1049l\r\n'
 fi
-if [ "$AY_TEST_UPDATE" = already_started ]; then
+if [ "$AY_TEST_UPDATE" = already_started ] || [ "$AY_TEST_UPDATE" = already_started_verbose ]; then
   printf 'To continue this session, run codex resume example-session\r\n'
 fi
 printf 'Updating Codex via `test package manager`...\r\n'
+if [ "$AY_TEST_UPDATE" = already_started_verbose ]; then
+  i=0
+  line='updater progress 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789'
+  while [ "$i" -lt 1200 ]; do
+    printf '%s\r\n' "$line"
+    i=$((i + 1))
+  done
+fi
 if [ "$AY_TEST_UPDATE" = failure ]; then
   exit 42
 fi
@@ -164,6 +176,8 @@ fn retries_only_once_and_only_for_a_successful_startup_update() {
         ("failure", 42, false),
         ("explicit", 0, false),
         ("already_started", 0, false),
+        ("already_started_verbose", 0, false),
+        ("single_write", 0, true),
         ("repeat", 0, true),
     ] {
         let home = tempfile::tempdir().unwrap();
