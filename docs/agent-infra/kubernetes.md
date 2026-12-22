@@ -309,8 +309,12 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
 - **Pod restart:** PVCs keep `/ws` and `AGENT_YES_HOME`, so logs and wrapper
   metadata survive; resuming sessions across pod replacement also requires
   persisting the underlying CLI's own state directory (e.g. `CLAUDE_CONFIG_DIR`,
-  `CODEX_HOME`) on a PVC, not just `/ws` and `AGENT_YES_HOME`. Once persisted, the
-  agent can restart with `--continue` via the existing crash-recovery path.
+  `CODEX_HOME`) on a PVC, not just `/ws` and `AGENT_YES_HOME`. Pod replacement also
+  replaces the `ay` wrapper, so its in-process crash-recovery loop does not carry
+  over, and the manifest would re-run the original prompt. The entrypoint therefore
+  needs a marker on the PVC (for example `/agent-yes-home/.started`, written on first
+  launch): if it exists, launch with the CLI-specific resume arguments (such as
+  `--continue`) instead of the original prompt; if not, treat it as a fresh spawn.
 - **Done / idle:** with `--exit-on-idle`, the wrapper exits and the hub deletes the
   claim; the PVC is kept for N days for inspection. Note that with a default
   `restartPolicy: Always` pod and a long-running `ay-serve` sidecar, Kubernetes
