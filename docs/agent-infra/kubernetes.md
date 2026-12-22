@@ -65,8 +65,10 @@ Add a `target` to `/api/spawn`, with `local` as the default (today's path):
     a claim arrives, so repo/branch provisioning and agent start happen **post-claim**
     (for example, via a claim-time RPC or controller exec into the claimed pod rather
     than static init-container args).
-  - owner / repo / branch / requesting agent → labels (`agent-yes/repo`,
-    `agent-yes/branch`, `agent-yes/parent`).
+  - owner / repo / branch / requesting agent → Kubernetes labels disallow `/` and cap
+    values at 63 characters, so encode or hash `owner/repo` and `branch` for selector
+    labels (`agent-yes/repo`, `agent-yes/branch`, `agent-yes/parent`) and store the raw
+    values in pod annotations.
 - **Later, `ax`**: translate the same request into AX `Workspace` + `Task`
   ([google-ax.md](./google-ax.md)).
 
@@ -131,8 +133,10 @@ spec:
       automountServiceAccountToken: false
       # Keeping `shareProcessNamespace: false` hides sidecar argv/env from the agent,
       # but prevents cross-container `kill(pid, 0)` / signal delivery on `pids.jsonl`.
-      # Either set `shareProcessNamespace: true` (keeping secrets out of argv/env) or
-      # replace PID probing with a namespace-independent liveness/control protocol.
+      # Even with `shareProcessNamespace: true`, split UIDs (1001 vs 1000) without
+      # `CAP_KILL` receive `EPERM` on `kill(pid, 0)` / signals, so cross-container
+      # control requires either matching UIDs / `CAP_KILL` (keeping secrets out of
+      # argv/env) or an agent-side control protocol (e.g. lockfile/heartbeat + IPC).
       shareProcessNamespace: false
       securityContext: { fsGroup: 2000 } # mounts volumes root:2000; wrapper must still set group-rw modes on new files/FIFOs
       # Cold-start Sandbox / bare Pod only: in a SandboxWarmPool, initContainers run
