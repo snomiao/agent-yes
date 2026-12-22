@@ -6297,6 +6297,13 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     expect(state).not.toHaveProperty("picker");
   });
 
+  it("blocks an unnumbered boxed selection dialog identified by its dialog footer", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Continue", "  Exit", rule, "  Enter to select"].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
   it("parks behind a sparse numbered permission menu drawn under an empty Claude box", async () => {
     const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
     const log =

@@ -212,7 +212,10 @@ export function composerFingerprintRows(texts: string[], cli?: string): string[]
     if (b === probe || b === 0) break;
     const t = paragraphTop(b - 1);
     const para = texts.slice(t, b);
-    if (para.some((r) => /^[•◦]/u.test(r) || SEPARATOR_RE.test(r) || FOOTER_RE.test(r))) break;
+    // Footer-like text inside a draft paragraph (an indented `  ? for shortcuts`
+    // quoted in the draft) is content; only a paragraph made purely of chrome is.
+    const pureChrome = para.every((r) => FOOTER_RE.test(r));
+    if (para.some((r) => /^[•◦]/u.test(r) || SEPARATOR_RE.test(r)) || pureChrome) break;
     probe = t;
     if (isPromptRow(texts[t]!, cli)) top = t;
   }

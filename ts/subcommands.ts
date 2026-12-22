@@ -5568,7 +5568,8 @@ function dropComposerTerm(logPath: string) {
 
 const SEPARATOR_ROW_RE = /^\s*[─━]{3,}/u;
 /** Chrome only Claude's own composer draws under its input box (never under a modal). */
-const COMPOSER_FOOTER_RE = /\? for shortcuts|shift\+tab|bypass permissions|accept edits|plan mode/iu;
+const COMPOSER_FOOTER_RE =
+  /\? for shortcuts|shift\+tab|bypass permissions|accept edits|plan mode/iu;
 /** Chrome of a selection / permission dialog. */
 const DIALOG_FOOTER_RE = /esc to cancel|enter to select|tab to amend|to navigate/iu;
 
@@ -5687,8 +5688,13 @@ async function renderComposerRows(
           afterBox.some((t) => COMPOSER_FOOTER_RE.test(t)) &&
           !inBoxAndBelow.some((t) => DIALOG_FOOTER_RE.test(t))
         );
+      // Explicit dialog chrome under the box is positive evidence by itself, numbered
+      // or not (`❯ Continue` / `  Exit` + `Enter to select`): such a dialog is never
+      // submitted into. A composer footer under the box means the chrome is not one.
+      const footerDialog = afterBox.some((t) => DIALOG_FOOTER_RE.test(t));
       const dialog =
         numberedMenu ||
+        footerDialog ||
         (cfg?.needsInput?.length
           ? classifyNeedsInput(below, { needsInput: cfg.needsInput, working: [] })
           : null);

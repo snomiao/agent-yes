@@ -583,4 +583,23 @@ describe("composerFingerprintRows", () => {
     expect(rows[0]).toBe("› short draft");
     expect(rows).not.toContain("• Working (3s • esc to interrupt)");
   });
+  it("keeps an earlier paragraph whose indented line quotes footer-like text", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› first paragraph",
+      "  ? for shortcuts (quoted in the draft)",
+      "",
+      "› continuation",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› first paragraph");
+    expect(rows).not.toContain("• finished turn output");
+  });
+  it("still stops at a paragraph that is purely footer chrome", () => {
+    const texts = ["› old", "", "  ? for shortcuts", "", "› draft", ...pad];
+    expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
+  });
 });
