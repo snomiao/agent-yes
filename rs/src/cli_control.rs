@@ -2199,6 +2199,10 @@ pub fn launch_flags_from_argv(argv: &[String], cli: &str, prompt: Option<&str>) 
                     k += 1;
                     continue;
                 }
+                if name == "-c" || name == "--continue" {
+                    k += 1;
+                    continue;
+                }
                 if is_internal_drop_value_flag(name) {
                     if !has_eq && k + 1 < rest.len() {
                         k += 1;
@@ -2235,10 +2239,15 @@ pub fn launch_flags_from_argv(argv: &[String], cli: &str, prompt: Option<&str>) 
                 }
             }
 
-            wrapper.push(a.clone());
+            let target = if after_positional_cli {
+                &mut passthrough
+            } else {
+                &mut wrapper
+            };
+            target.push(a.clone());
             if !has_eq && rest.get(k + 1).is_some_and(|next| !next.starts_with('-')) {
                 k += 1;
-                wrapper.push(rest[k].clone());
+                target.push(rest[k].clone());
             }
             k += 1;
             continue;
@@ -2327,24 +2336,32 @@ pub fn build_restart_argv(
     };
     let wrapper = without_resume_flags(&launch.wrapper, resume_args, restore_args);
     let passthrough = without_resume_flags(&launch.passthrough, resume_args, restore_args);
-    let is_fresh_prompt = !resume_args.is_empty() && (fresh || !resume_args[0].starts_with('-'));
+    // Only treat `resume_args` as a replayed prompt when explicitly `fresh`
+    // (never guess from `!starts_with('-')`, because CLIs like Codex resume
+    // with positional subcommands such as `["resume", "--last"]`).
+    let is_fresh_prompt = fresh && !resume_args.is_empty();
 
     let mut out = Vec::new();
     out.push(format!("--cli={cli}"));
-    out.extend(wrapper);
     if is_fresh_prompt {
         if !passthrough.is_empty() {
-            out.extend(passthrough);
+            out.push("--prompt".to_string());
+            out.push(resume_args.join(" "));
+            out.extend(wrapper);
             out.push("--".to_string());
-            out.extend(resume_args.iter().cloned());
+            out.extend(passthrough);
             return out;
         }
+        out.extend(wrapper);
         if resume_args[0].starts_with('-') {
             out.push("--".to_string());
             out.extend(resume_args.iter().cloned());
             return out;
         }
+        out.extend(resume_args.iter().cloned());
+        return out;
     }
+    out.extend(wrapper);
     out.extend(resume_args.iter().cloned());
     if !passthrough.is_empty() {
         out.push("--".to_string());
@@ -2702,7 +2719,7 @@ fn run_restart(args: &[String]) -> CliOutcome {
         record.prompt.as_deref(),
         &plan.args,
         restore_args.as_deref().unwrap_or(&[]),
-        fresh,
+        plan.kind == "fresh",
     );
     let caller_env: HashMap<String, String> = std::env::vars().collect();
     let relaunch_env =
@@ -3528,7 +3545,14 @@ mod tests {
                 &sv(&["--continue"]),
                 true,
             ),
-            sv(&["--cli=claude", "--settings", "{}", "--", "hello world"])
+            sv(&[
+                "--cli=claude",
+                "--prompt",
+                "hello world",
+                "--",
+                "--settings",
+                "{}"
+            ])
         );
         assert_eq!(
             build_restart_argv(
@@ -3547,6 +3571,116 @@ mod tests {
                 true,
             ),
             sv(&["--cli=claude", "--model", "m-low", "hello world"])
+        );
+
+        // Wrapper `-c` alias is stripped on both normal and --fresh restarts
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/ay", "-c", "claude"])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--cli=claude", "--continue"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/ay", "-c", "claude"])),
+                Some("hello"),
+                &sv(&["hello"]),
+                &sv(&["--continue"]),
+                true,
+            ),
+            sv(&["--cli=claude", "hello"])
+        );
+
+        // Native CLI flags after positional CLI stay in passthrough, and Codex
+        // `resume --last` is NOT mistaken for a fresh prompt
+        assert_eq!(
+            launch_flags_from_argv(
+                &sv(&["/x/ay", "codex", "-p", "profile-a", "hello", "world"]),
+                "codex",
+                Some("hello world"),
+            ),
+            LaunchFlags {
+                wrapper: vec![],
+                passthrough: sv(&["-p", "profile-a"]),
+            }
+        );
+        assert_eq!(
+            build_restart_argv(
+                "codex",
+                Some(&sv(&[
+                    "/x/ay",
+                    "codex",
+                    "-p",
+                    "profile-a",
+                    "hello",
+                    "world"
+                ])),
+                Some("hello world"),
+                &sv(&["resume", "--last"]),
+                &sv(&["resume", "--last"]),
+                false,
+            ),
+            sv(&["--cli=codex", "resume", "--last", "--", "-p", "profile-a"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "codex",
+                Some(&sv(&[
+                    "/x/ay",
+                    "-y",
+                    "codex",
+                    "-p",
+                    "profile-a",
+                    "hello",
+                    "world"
+                ])),
+                Some("hello world"),
+                &sv(&["resume", "--last"]),
+                &sv(&["resume", "--last"]),
+                false,
+            ),
+            sv(&[
+                "--cli=codex",
+                "-y",
+                "resume",
+                "--last",
+                "--",
+                "-p",
+                "profile-a"
+            ])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "codex",
+                Some(&sv(&[
+                    "/x/ay",
+                    "-y",
+                    "codex",
+                    "-p",
+                    "profile-a",
+                    "hello",
+                    "world"
+                ])),
+                Some("hello world"),
+                &sv(&["hello world"]),
+                &sv(&["resume", "--last"]),
+                true,
+            ),
+            sv(&[
+                "--cli=codex",
+                "--prompt",
+                "hello world",
+                "-y",
+                "--",
+                "-p",
+                "profile-a"
+            ])
         );
 
         // parse_environ and restart_launch_env

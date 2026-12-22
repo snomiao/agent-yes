@@ -4196,11 +4196,15 @@ describe("subcommands.launchFlagsFromArgv", () => {
       ),
     ).toEqual({ wrapper: [], passthrough: ["--model", "m-high", "--effort", "high"] });
   });
-  it("drops a positional cli name", async () => {
+  it("drops a positional cli name and keeps flags before vs after it on the right side of the boundary", async () => {
     const { launchFlagsFromArgv } = await loadModule();
-    expect(launchFlagsFromArgv(["/x/ay", "claude", "-y"], "claude")).toEqual({
+    expect(launchFlagsFromArgv(["/x/ay", "-y", "claude"], "claude")).toEqual({
       wrapper: ["-y"],
       passthrough: [],
+    });
+    expect(launchFlagsFromArgv(["/x/ay", "claude", "-y"], "claude")).toEqual({
+      wrapper: [],
+      passthrough: ["-y"],
     });
   });
   it("strips explicit --prompt, -p, --prompt= and -p= with their values", async () => {
@@ -4286,14 +4290,31 @@ describe("subcommands.launchFlagsFromArgv", () => {
         "hello",
       ),
     ).toEqual({ wrapper: [], passthrough: ["--model", "hello"] });
-    // After a positional CLI name, `-p` belongs to the wrapped CLI (e.g. codex --profile).
+    // After a positional CLI name, `-p` belongs to the wrapped CLI (e.g. codex --profile)
+    // and MUST stay in passthrough so relaunch never parses it as wrapper `--prompt`.
     expect(
       launchFlagsFromArgv(
         ["/x/ay", "codex", "-p", "profile-a", "hello", "world"],
         "codex",
         "hello world",
       ),
-    ).toEqual({ wrapper: ["-p", "profile-a"], passthrough: [] });
+    ).toEqual({ wrapper: [], passthrough: ["-p", "profile-a"] });
+    expect(
+      launchFlagsFromArgv(
+        ["/x/ay", "-y", "codex", "-p", "profile-a", "hello", "world"],
+        "codex",
+        "hello world",
+      ),
+    ).toEqual({ wrapper: ["-y"], passthrough: ["-p", "profile-a"] });
+    // Wrapper `-c` alias is stripped before the positional CLI, while native `-c` after it stays in passthrough.
+    expect(launchFlagsFromArgv(["/x/ay", "-c", "claude"], "claude")).toEqual({
+      wrapper: [],
+      passthrough: [],
+    });
+    expect(launchFlagsFromArgv(["/x/ay", "codex", "-c", "model=x"], "codex")).toEqual({
+      wrapper: [],
+      passthrough: ["-c", "model=x"],
+    });
   });
 });
 
@@ -4430,7 +4451,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["--continue"],
         { fresh: true },
       ),
-    ).toEqual(["--cli=claude", "--settings", "{}", "--", "hello world"]);
+    ).toEqual(["--cli=claude", "--prompt", "hello world", "--", "--settings", "{}"]);
     expect(
       buildRestartArgv(
         "claude",
@@ -4441,6 +4462,54 @@ describe("subcommands.buildRestartArgv", () => {
         { fresh: true },
       ),
     ).toEqual(["--cli=claude", "--model", "m-low", "--", "-dash prompt"]);
+  });
+  it("strips wrapper -c on both normal and --fresh restarts", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "-c", "claude"],
+        undefined,
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--cli=claude", "--continue"]);
+    expect(
+      buildRestartArgv("claude", ["/x/ay", "-c", "claude"], "hello", ["hello"], ["--continue"], {
+        fresh: true,
+      }),
+    ).toEqual(["--cli=claude", "hello"]);
+  });
+  it("keeps native CLI flags after positional CLI in passthrough and preserves Codex resume --last", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/ay", "codex", "-p", "profile-a", "hello", "world"],
+        "hello world",
+        ["resume", "--last"],
+        ["resume", "--last"],
+      ),
+    ).toEqual(["--cli=codex", "resume", "--last", "--", "-p", "profile-a"]);
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/ay", "-y", "codex", "-p", "profile-a", "hello", "world"],
+        "hello world",
+        ["resume", "--last"],
+        ["resume", "--last"],
+      ),
+    ).toEqual(["--cli=codex", "-y", "resume", "--last", "--", "-p", "profile-a"]);
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/ay", "-y", "codex", "-p", "profile-a", "hello", "world"],
+        "hello world",
+        ["hello world"],
+        ["resume", "--last"],
+        { fresh: true },
+      ),
+    ).toEqual(["--cli=codex", "--prompt", "hello world", "-y", "--", "-p", "profile-a"]);
   });
 });
 

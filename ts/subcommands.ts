@@ -9014,6 +9014,11 @@ export function launchFlagsFromArgv(
           if (!hasEq && k + 1 < rest.length) k++;
           continue;
         }
+        // Wrapper resume flags (`-c` / `--continue`): always dropped so
+        // restart's own resumeArgs (or --fresh) decides without duplicates.
+        if (name === "-c" || name === "--continue") {
+          continue;
+        }
         if (INTERNAL_DROP_VALUE_FLAGS.has(name)) {
           if (!hasEq && k + 1 < rest.length) k++;
           continue;
@@ -9036,11 +9041,13 @@ export function launchFlagsFromArgv(
         }
       }
 
-      // Unknown / wrapped-CLI flag: matches parseCliArgs / extract_prompt_from_args
-      // by consuming the next non-flag token as its value when passed without `=`.
-      wrapper.push(a);
+      // After the positional CLI name (e.g. `ay codex -p profile-a`), flags
+      // belong to the wrapped CLI — keep them in `passthrough` so the wrapper
+      // never re-parses them (e.g. `-p` as `--prompt`) on relaunch.
+      const target = afterPositionalCli ? passthrough : wrapper;
+      target.push(a);
       if (!hasEq && k + 1 < rest.length && !rest[k + 1]!.startsWith("-")) {
-        wrapper.push(rest[++k]!);
+        target.push(rest[++k]!);
       }
       continue;
     }
@@ -9118,11 +9125,13 @@ export function buildRestartArgv(
     : { wrapper: [], passthrough: [] };
   const wrapper = withoutResumeFlags(launch.wrapper, resumeArgs, restoreArgs);
   const passthrough = withoutResumeFlags(launch.passthrough, resumeArgs, restoreArgs);
-  const isFreshPrompt =
-    resumeArgs.length > 0 && (opts.fresh === true || !resumeArgs[0]!.startsWith("-"));
+  // Only treat `resumeArgs` as a replayed prompt when explicitly `--fresh`
+  // (never guess from `!startsWith("-")`, because CLIs like Codex resume with
+  // positional subcommands such as `["resume", "--last"]`).
+  const isFreshPrompt = opts.fresh === true && resumeArgs.length > 0;
   if (isFreshPrompt) {
     if (passthrough.length > 0) {
-      return ["--cli=" + cli, ...wrapper, ...passthrough, "--", ...resumeArgs];
+      return ["--cli=" + cli, "--prompt", resumeArgs.join(" "), ...wrapper, "--", ...passthrough];
     }
     if (resumeArgs[0]!.startsWith("-")) {
       return ["--cli=" + cli, ...wrapper, "--", ...resumeArgs];
@@ -9498,7 +9507,11 @@ async function cmdRestart(rest: string[]): Promise<number> {
   const conf = (await cliDefaults())[record.cli];
   const logText =
     !fresh && record.log_file ? await readFile(record.log_file, "utf8").catch(() => "") : "";
-  const { args: resumeArgs, strategy } = resolveResumeArgs(conf, logText, {
+  const {
+    args: resumeArgs,
+    strategy,
+    kind: resumeKind,
+  } = resolveResumeArgs(conf, logText, {
     fresh,
     prompt: record.prompt,
   });
@@ -9520,7 +9533,7 @@ async function cmdRestart(rest: string[]): Promise<number> {
     [
       Bun.which("agent-yes") ?? "agent-yes",
       ...buildRestartArgv(record.cli, live.argv, record.prompt, resumeArgs, conf?.restoreArgs, {
-        fresh,
+        fresh: resumeKind === "fresh",
       }),
     ],
     {
