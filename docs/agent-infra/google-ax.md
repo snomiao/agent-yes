@@ -134,7 +134,10 @@ spec:
   The wrapper's PTY and the agent's in-memory state are snapshotted together, and
   that is better than `--continue`, which re-reads the transcript.
 - **Blocker:** Substrate has no egress policy, and our agents run auto-approved.
-  Pair it with an egress proxy, or wait.
+  A proxy alone is not enough: an agent with shell access can open direct
+  connections. Require an independently enforced network boundary (for example a
+  node or VPC level rule that drops all outbound traffic except to the proxy), or
+  keep this blocker until such enforcement exists.
 
 ## Sources
 

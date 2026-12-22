@@ -59,8 +59,12 @@ Add a `target` to `/api/spawn`, with `local` as the default (today's path):
 - **`k8s`**: the hub runs the existing gate (allowlist / `provisionHook`), then turns
   the request into a `SandboxClaim` from a template, or a bare Pod on clusters without
   agent-sandbox. Request fields map as follows:
-  - **Bare Pod / cold-start Sandbox:** `from` / `fork` → init-container args;
-    `cli` + `prompt` → main-container args.
+  - **Bare Pod / cold-start Sandbox:** `from` → init-container args;
+    `cli` + `prompt` → main-container args. **Cross-pod `fork` is out of scope for the
+    initial target:** `fork.fromCwd` names a local worktree whose path and Git
+    metadata do not exist on the new pod's independent PVC. Supporting it needs a
+    source-transfer step (push a branch, or clone from the hub) or a shared volume;
+    until then `fork` stays `target: local`.
   - **Warm pool (`SandboxWarmPool`):** warm pods run their `initContainers` _before_
     a claim arrives, so repo/branch provisioning and agent start happen **post-claim**
     (for example, via a claim-time RPC or controller exec into the claimed pod rather
@@ -151,6 +155,12 @@ spec:
         - name: agent
           image: docker.io/snomiao/agent-yes:latest
           securityContext: { runAsUser: 1000, runAsNonRoot: true }
+          # Override the image's default CMD (`ay serve --webrtc`) so this container
+          # runs the coding CLI, not a second control server; the cwd is the
+          # provisioned workspace. `claude` / the prompt come from the spawn request.
+          workingDir: /ws
+          command: ["ay"]
+          args: ["claude", "--", "<prompt from spawn request>"]
           env:
             - { name: AGENT_YES_HOME, value: /agent-yes-home }
             - { name: CLAUDE_CODE_USE_VERTEX, value: "1" } # or Bedrock / API-key Secret
