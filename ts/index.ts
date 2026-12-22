@@ -1570,16 +1570,15 @@ export default async function agentYes({
               return await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed); // wait for idle for a short while and then send Enter
             }
 
-            // typingRespond matcher: if matched, send the specified message
-            const typeingRespondMatched = Object.entries(conf.typingRespond ?? {}).filter(
-              ([_sendString, onThePatterns]) => onThePatterns.some((rx) => line.match(rx)),
-            );
+            // Single-line typingRespond matcher (excludes `s`-flag full-screen rules,
+            // which are handled once against the rendered screen via raw key writes).
+            const typeingRespondMatched = matchLineTypingRespond(conf.typingRespond, line);
             const typingResponded =
               autoResponseAllowed() &&
               typeingRespondMatched.length &&
               (await sflow(typeingRespondMatched)
                 .map(
-                  async ([sendString]) =>
+                  async (sendString) =>
                     await sendMessage(ctx.messageContext, sendString, {
                       waitForReady: false,
                       canSend: autoResponseAllowed,
