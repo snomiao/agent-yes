@@ -161,10 +161,23 @@ spec:
         - name: ay-serve
           image: ghcr.io/snomiao/agent-yes:latest
           securityContext: { runAsUser: 1001, runAsNonRoot: true } # reads token via pod fsGroup (gid 2000)
-          # `ay serve` defaults to 127.0.0.1: bind `--host 0.0.0.0` (gated by NetworkPolicy
-          # to hub ingress only) for Service DNS reachability, or omit the listener and use
-          # an outbound tunnel to the hub (see Security rule 4 and open question 1).
-          args: ["serve", "--no-rust", "--host", "0.0.0.0", "--token-file", "/run/ay/token"]
+          # `ay serve` defaults to 127.0.0.1 and picks a dynamic port when Portless is
+          # absent: pin `--host 0.0.0.0 --port 7777` (matching the Service targetPort,
+          # gated by NetworkPolicy to hub ingress only) for Service DNS reachability,
+          # or omit the listener and use an outbound tunnel to the hub (see Security
+          # rule 4 and open question 1).
+          args:
+            [
+              "serve",
+              "--no-rust",
+              "--host",
+              "0.0.0.0",
+              "--port",
+              "7777",
+              "--token-file",
+              "/run/ay/token",
+            ]
+          ports: [{ containerPort: 7777 }]
           env: [{ name: AGENT_YES_HOME, value: /agent-yes-home }]
           volumeMounts:
             - { name: home, mountPath: /agent-yes-home }
@@ -261,12 +274,14 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
   `OnFailure` with a native sidecar or explicit completion signaling to the hub).
   Without `--exit-on-idle`, `idle` / `needs_input` stays visible in the hub and a
   human decides.
-- **Scale-to-zero without Substrate:** delete idle pods but keep their PVCs, then
+- **Scale-to-zero without Substrate:** after an explicit quiescence check
+  (confirming no running child processes, active model requests, or background
+  work, since `idle` / `needs_input` are UI-derived — consistent with
+  [deepseek.md](./deepseek.md)), delete idle pods while keeping their PVCs, then
   respawn with `--continue` on the next `send`. This costs a cold start of a few
   seconds with a warm pool. Substrate (GKE) could make resume sub-second and keep
-  in-memory state, but because `idle` / `needs_input` are UI-derived states (not a
-  guarantee of quiescence) and suspend drops open external connections, it still
-  requires an explicit quiescence and reconnect contract
+  in-memory state, but because suspend also drops open external connections, it
+  requires both the quiescence check and an explicit reconnect contract
   ([google-ax.md](./google-ax.md)).
 
 ## Phased plan
