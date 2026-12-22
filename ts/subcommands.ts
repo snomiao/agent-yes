@@ -5649,11 +5649,13 @@ async function renderComposerRows(
       const viewport = rowsFromXterm(term as never, 40, "viewport");
       if (hasBox(viewport)) {
         const cfg = (await cliDefaults())[record.cli];
+        // Only rows BELOW the box can hold a live dialog; stale menu text above a
+        // valid empty box (e.g. `❯ 1. Review`) must not discard the composer.
+        const texts = viewport.map((r) => r.text);
+        const promptIdx = composerPromptRow(texts, record.cli);
+        const below = promptIdx >= 0 ? texts.slice(promptIdx + 1) : texts;
         const dialog = cfg?.needsInput?.length
-          ? classifyNeedsInput(
-              viewport.map((r) => r.text),
-              { needsInput: cfg.needsInput, working: [] },
-            )
+          ? classifyNeedsInput(below, { needsInput: cfg.needsInput, working: [] })
           : null;
         if (!dialog) rows = viewport;
       }

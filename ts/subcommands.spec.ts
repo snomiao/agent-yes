@@ -5928,6 +5928,14 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     expect(await stateOf(log)).toEqual({ kind: "draft", chars: 6 });
   });
 
+  it("keeps the sparse viewport fallback when stale menu text sits above an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      ["  > Yes, I trust this folder", "  ❯ 1. Review", rule, "❯ ", rule].join("\r\n");
+    expect(await stateOf(log)).toEqual({ kind: "empty", ghost: false });
+  });
+
   it("rejects the sparse viewport fallback when a permission dialog sits below an empty Claude box", async () => {
     const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
     const log =
