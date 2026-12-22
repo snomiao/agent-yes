@@ -334,9 +334,9 @@ The front door may read what follows. It must not write, create or delete any of
 One copy of each table exists in Rust. The TypeScript reference derives the same table from the
 launcher's own code, and a test fails when the two differ (section 10.3), so they cannot drift.
 
-**T1, shared subcommand words (44)**: `cli::SUBCOMMANDS`, `AY:rs/src/cli.rs:22-67`, the mirror of
-`AY:ts/subcommands.ts:683-728`:
-`ls ls-refresh list ps status whoami result notify notifyd cat tail head hist history send
+**T1, shared subcommand words (46)**: `cli::SUBCOMMANDS`, `AY:rs/src/cli.rs:22-69`, the mirror of
+`AY:ts/subcommands.ts:747-794`:
+`ls ls-refresh list ps usage status whoami on-idle result notify notifyd cat tail head hist history send
 send-drain submit msgs key select spawn attach stop exit restart note todo ask answer ch channels
 term widget mint serve tray schedule remote expose callback reap gc dsh-legacy help`.
 

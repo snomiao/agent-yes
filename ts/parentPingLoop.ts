@@ -83,6 +83,8 @@ export function startParentPingLoop(opts: {
   self: PingSelf;
   patterns: ScreenPatterns;
   screen: () => string[];
+  /** Maintenance output should not start a second completion episode. */
+  maintaining?: () => boolean;
   pollMs?: number;
   config?: PingConfig;
   /**
@@ -150,6 +152,7 @@ export function startParentPingLoop(opts: {
       target = replyTargetOf(spawner);
       parentAgentPid = spawner.pid;
       timer = setInterval(() => {
+        if (opts.maintaining?.()) return;
         let lines: string[] = [];
         try {
           lines = opts.screen();

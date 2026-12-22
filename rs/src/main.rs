@@ -15,6 +15,7 @@ mod context;
 mod cursor_query;
 mod front_door;
 mod front_door_os;
+mod idle_hooks;
 mod idle_waiter;
 mod init_msg;
 mod installer;

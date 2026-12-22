@@ -1946,6 +1946,28 @@ mod tests {
         );
     }
 
+    /// `ay on-idle …` belongs to the JavaScript, whatever its message says.
+    #[test]
+    fn on_idle_is_handed_back() {
+        let all_clear: BTreeMap<String, Value> =
+            serde_json::from_value(header()["allClear"].clone()).unwrap();
+        for args in [
+            &["on-idle"][..],
+            &["on-idle", "3m", "--name", "ci", "Check CI"],
+            &["on-idle", "25m", "/compact"],
+            &["on-idle", "3m", "codex"],
+            &["on-idle", "--cancel", "all"],
+        ] {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            match decide("ay", &args, &Values(all_clear.clone())) {
+                Outcome::HandBack(reason) => {
+                    assert_eq!(reason.code(), Reason::Subcommand.code(), "{args:?}")
+                }
+                other => panic!("{args:?}: {other:?}"),
+            }
+        }
+    }
+
     /// The tables of the fixture's header are this file's.
     #[test]
     fn tables() {

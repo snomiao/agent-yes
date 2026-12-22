@@ -27,6 +27,8 @@ pub const SUBCOMMANDS: &[&str] = &[
     "usage",
     "status",
     "whoami",
+    // CLI side in ts/onIdle.ts; the runner side is idle_hooks.rs.
+    "on-idle",
     "result",
     "notify",
     "notifyd",
@@ -860,6 +862,10 @@ mod tests {
             assert!(should_delegate(sub, "ay"));
             assert!(!should_delegate(sub, "cy"));
             assert!(!should_delegate(sub, "claude-yes"));
+        }
+        // `on-idle` is implemented in the JS CLI only, on every entry.
+        for exe in ["ay", "agent-yes", "cy", "codex-yes"] {
+            assert!(should_delegate("on-idle", exe), "{exe} on-idle");
         }
         // Their siblings stay universal — nobody opens a prompt with `cat`/`tail`.
         assert!(is_subcommand("cat", false));

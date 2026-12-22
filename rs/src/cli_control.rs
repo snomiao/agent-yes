@@ -287,6 +287,54 @@ pub fn with_ipc_lock<T, E>(
     f()
 }
 
+/// The per-pid IPC lock taken by [`try_ipc_lock`]; released on drop.
+pub struct IpcLock(Option<PathBuf>);
+
+impl IpcLock {
+    /// A lock on nothing: what failing open looks like.
+    pub fn none() -> Self {
+        Self(None)
+    }
+}
+
+impl Drop for IpcLock {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+}
+
+/// Take the per-pid IPC lock if it is free right now. Never waits, so the
+/// wrapper's own event loop can use it. `None` means another writer is in the
+/// middle of a transaction or the lock could not be created.
+pub fn try_ipc_lock(pid: u32) -> Option<IpcLock> {
+    try_lock_dir(ipc_lock_dir(pid))
+}
+
+fn try_lock_dir(dir: PathBuf) -> Option<IpcLock> {
+    if let Some(parent) = dir.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if lock_dir_is_stale(&dir, IPC_LOCK_STALE_MS) {
+        let _ = fs::remove_dir(&dir);
+    }
+    match fs::create_dir(&dir) {
+        Ok(()) => Some(IpcLock(Some(dir))),
+        Err(_) => None,
+    }
+}
+
+/// Whether `ay send` has messages parked for `pid`: one JSON file each under
+/// `$AGENT_YES_HOME/pending/<pid>/` (`listPending` in ts/composerGuard.ts).
+pub fn has_parked_messages(pid: u32) -> bool {
+    fs::read_dir(global_dir().join("pending").join(pid.to_string())).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+    })
+}
+
 /// Write `payload` bytes to a Unix stdin FIFO with O_NONBLOCK open and EAGAIN
 /// retry loop up to `IPC_WRITE_TIMEOUT_MS` (mirrors `writeToIpc` in
 /// `ts/subcommands.ts`).
@@ -4541,6 +4589,20 @@ mod tests {
             Some(CliOutcome::Exit(1))
         );
         assert_eq!(dispatch(&sv(&["unknown-cmd"])), None);
+    }
+
+    #[test]
+    fn a_free_lock_is_taken_once_and_released_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locks").join("ipc-1111.lock");
+        let held = try_lock_dir(path.clone()).expect("free");
+        assert!(path.is_dir());
+        assert!(try_lock_dir(path.clone()).is_none(), "already held");
+        drop(held);
+        assert!(!path.exists());
+        assert!(try_lock_dir(path.clone()).is_some());
+        fs::write(&path, "blocked").unwrap();
+        assert!(try_lock_dir(path.join("lock")).is_none());
     }
 
     #[cfg(unix)]
