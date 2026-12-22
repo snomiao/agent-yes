@@ -8359,16 +8359,37 @@ async function cmdExit(rest: string[]): Promise<number> {
 // ---------------------------------------------------------------------------
 
 /**
- * Render the initial screen snapshot for `ay attach` at the attach terminal's
- * geometry so wrapped lines match the user's viewport rather than defaulting to
- * 200 columns.
+ * Render the initial screen snapshot for `ay attach`.
+ *
+ * On a TTY (`isTTY = true`), reconstructs the styled viewport and parks the
+ * cursor at the application's exact `(cursorY, cursorX)` so live relative-cursor
+ * updates resume cleanly. `size` should reflect the geometry at which `buf` was
+ * produced (e.g. the agent's recorded PTY size), while `viewport` optionally
+ * clamps output to the attaching terminal's bounds.
  */
 export async function renderAttachReplay(
   buf: Uint8Array,
   size: { cols?: number; rows?: number },
+  isTTY = false,
+  viewport?: { cols?: number; rows?: number },
+  initialAltScreen = false,
 ): Promise<string> {
   const cols = size.cols && size.cols > 0 ? Math.floor(size.cols) : undefined;
   const rows = size.rows && size.rows > 0 ? Math.floor(size.rows) : 50;
+  if (isTTY) {
+    const { formatAttachViewport } = await import("./attachOutput.ts");
+    const Terminal = await loadXtermTerminal();
+    const term = new Terminal({ cols: cols ?? 200, rows, scrollback: 0, allowProposedApi: true });
+    try {
+      if (initialAltScreen) {
+        term.write("\x1b[?1049h");
+      }
+      await new Promise<void>((resolve) => term.write(buf, resolve));
+      return formatAttachViewport(term, viewport);
+    } finally {
+      term.dispose();
+    }
+  }
   return await renderRawLog(buf, { mode: "tail", n: rows, cols, rows });
 }
 
@@ -8392,8 +8413,14 @@ export function formatAttachReplayOutput(
 }
 
 async function cmdAttach(rest: string[]): Promise<number> {
-  const { detectAltScreenActive, followAttachOutput, formatAttachDetachReset } =
-    await import("./attachOutput.ts");
+  const {
+    ATTACH_KITTY_KEYBOARD_PUSH,
+    createKittyKeyboardTracker,
+    detectAltScreenActive,
+    disableStdoutOpost,
+    followAttachOutput,
+    formatAttachDetachReset,
+  } = await import("./attachOutput.ts");
   const y = yargs(rest)
     .usage("Usage: ay attach <keyword...> [--escape ctrl-\\]")
     .option("escape", {
@@ -8483,11 +8510,20 @@ async function cmdAttach(rest: string[]): Promise<number> {
         const { bytesRead } = await fh.read(buf, 0, buf.length, readStart);
         initialOffset = readStart + bytesRead;
         const tailSlice = buf.subarray(0, bytesRead);
+        const initialAltScreen = headBuf ? detectAltScreenActive(headBuf) : false;
         altScreenActive = detectAltScreenActive(tailSlice, headBuf);
-        replay = await renderAttachReplay(tailSlice, {
+        const stdoutSize = {
           cols: process.stdout.columns,
           rows: process.stdout.rows,
-        });
+        };
+        const agentPtysize = stdoutIsTty ? await readAgentPtysize(record).catch(() => null) : null;
+        replay = await renderAttachReplay(
+          tailSlice,
+          stdoutIsTty ? (agentPtysize ?? stdoutSize) : stdoutSize,
+          stdoutIsTty,
+          stdoutSize,
+          initialAltScreen,
+        );
       } finally {
         await fh.close();
       }
@@ -8525,9 +8561,20 @@ async function cmdAttach(rest: string[]): Promise<number> {
       `[detach: ${escapeName}]\n`,
   );
   resizeCtrl.logMode();
+  const kittyTracker = createKittyKeyboardTracker();
+  if (stdoutIsTty) {
+    // Push an attach-owned baseline on the normal screen before replay (and
+    // before entering alt-screen when active) so both screens' Kitty stacks
+    // stay isolated from the invoking terminal.
+    process.stdout.write(ATTACH_KITTY_KEYBOARD_PUSH);
+    kittyTracker.feed(ATTACH_KITTY_KEYBOARD_PUSH);
+  }
   const replayOutput = formatAttachReplayOutput(replay, stdoutIsTty, altScreenActive);
   if (replayOutput) {
     process.stdout.write(replayOutput);
+  }
+  if (stdoutIsTty && altScreenActive) {
+    kittyTracker.feed("\x1b[?1049h");
   }
 
   await resizeCtrl.nudgeForRedraw();
@@ -8535,7 +8582,9 @@ async function cmdAttach(rest: string[]): Promise<number> {
   resizeCtrl.startHeartbeat();
   await new Promise((r) => setTimeout(r, 50)); // let agent redraw
 
-  // 3. Raw TTY so per-keystroke bytes flow through unchanged.
+  // 3. Raw TTY so per-keystroke bytes flow through unchanged, and `-opost` on
+  //    stdout so raw PTY master bytes (including bare `\n` cursor-down from
+  //    `-opost` TUIs) pass through without kernel `\n` -> `\r\n` rewriting.
   const stdinIsTty = !!process.stdin.isTTY;
   if (stdinIsTty) {
     try {
@@ -8544,6 +8593,11 @@ async function cmdAttach(rest: string[]): Promise<number> {
       /* ignore */
     }
   }
+  const restoreOpost = disableStdoutOpost({
+    isTTY: stdoutIsTty,
+    stdinIsTTY: stdinIsTty,
+  });
+  process.once("exit", restoreOpost);
   process.stdin.resume();
 
   const onResize = () => {
@@ -8558,12 +8612,34 @@ async function cmdAttach(rest: string[]): Promise<number> {
   try {
     fifoFd = openSync(fifoPath, "w");
   } catch (err) {
+    void resizeCtrl.withdraw();
+    process.stdout.removeListener("resize", onResize);
+    process.off("exit", restoreOpost);
+    restoreOpost();
+    if (stdinIsTty) {
+      try {
+        process.stdin.setRawMode(false);
+      } catch {
+        /* ignore */
+      }
+    }
+    process.stdin.pause();
+    if (stdoutIsTty) {
+      const kitty = kittyTracker.depths();
+      process.stdout.write(formatAttachDetachReset(kitty.altScreen, kitty));
+    }
     throw new Error(`failed to open FIFO ${fifoPath}: ${(err as Error).message}`);
   }
 
   let detached = false;
   let stopOutput: (() => void) | undefined;
   let aliveCheck: NodeJS.Timeout | undefined;
+  if (stdoutIsTty && altScreenActive) {
+    // Also push an attach-owned baseline on the alternate screen so TUI
+    // `CSI = ... u` updates on alt-screen are isolated too.
+    process.stdout.write(ATTACH_KITTY_KEYBOARD_PUSH);
+    kittyTracker.feed(ATTACH_KITTY_KEYBOARD_PUSH);
+  }
 
   // 6. Stdin → FIFO, watching for detach byte.
   const triggerDetach = () => {
@@ -8576,6 +8652,8 @@ async function cmdAttach(rest: string[]): Promise<number> {
     void resizeCtrl.withdraw(); // release our size cap so the PTY re-negotiates without us
     process.stdout.removeListener("resize", onResize);
     process.stdin.removeListener("data", onStdinData);
+    process.off("exit", restoreOpost);
+    restoreOpost();
     if (stdinIsTty) {
       try {
         process.stdin.setRawMode(false);
@@ -8593,7 +8671,8 @@ async function cmdAttach(rest: string[]): Promise<number> {
       fifoFd = null;
     }
     if (stdoutIsTty) {
-      process.stdout.write(formatAttachDetachReset(altScreenActive));
+      const kitty = kittyTracker.depths();
+      process.stdout.write(formatAttachDetachReset(kitty.altScreen, kitty));
     }
     process.stderr.write(`\n[detached from pid ${record.pid} — agent still running]\n`);
   };
@@ -8641,6 +8720,7 @@ async function cmdAttach(rest: string[]): Promise<number> {
       initialOffset,
       (chunk) =>
         new Promise<void>((resolve, reject) => {
+          if (stdoutIsTty) kittyTracker.feed(chunk);
           process.stdout.write(chunk, (error) => (error ? reject(error) : resolve()));
         }),
       (error) => {
