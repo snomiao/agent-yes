@@ -9987,9 +9987,10 @@ export function launchFlagsFromArgv(
       // as the native head so a restart replays `exec [resume …] <flags>`; the
       // `resume` of an `exec resume` relaunch is re-supplied by restart itself.
       if (a === "exec" || a === "app-server") {
-        // Global flags may precede it (`codex --model m exec --json`): it still leads.
+        // Global flags that came first (`codex --search exec --json`) stay in front of it:
+        // they are Codex's top-level options, which `exec` itself does not accept.
         // `app-server` is likewise protocol-defining (a JSON-RPC server, never resumed).
-        native.unshift(a);
+        native.push(a);
         execSeen = true;
       }
       afterPositionalCli = true;
@@ -10140,6 +10141,23 @@ export function codexNestedWordIndex(native: readonly string[]): number | undefi
   return undefined;
 }
 
+/**
+ * Index of the `exec` / `app-server` word among carried Codex args, past the top-level options
+ * in front of it, or undefined. Mirrors `codex_lead_index` in rs/src/cli_control.rs.
+ */
+export function codexLeadIndex(args: readonly string[]): number | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-") || arg === "-")
+      return arg === "exec" || arg === "app-server" ? i : undefined;
+    if (arg.includes("=") || CODEX_BOOLEAN_FLAGS.has(arg)) continue;
+    const next = args[i + 1];
+    if (next !== undefined && !next.startsWith("-")) i++;
+  }
+  return undefined;
+}
+
 export function buildRestartArgv(
   cli: string,
   liveArgv: string[] | null,
@@ -10159,11 +10177,11 @@ export function buildRestartArgv(
   const passthrough = withoutResumeFlags(launch.passthrough, resumeFlagArgs, restoreArgs);
   // Codex `exec` defines the protocol: it must lead the relaunch, before any
   // `resume` subcommand (`exec resume --last --json`), never be treated as prompt.
-  const execLead =
-    cli.startsWith("codex") && (allNative[0] === "exec" || allNative[0] === "app-server")
-      ? [allNative[0]!]
-      : [];
-  const native = execLead.length ? allNative.slice(1) : allNative;
+  const leadAt = cli.startsWith("codex") ? codexLeadIndex(allNative) : undefined;
+  const execLead = leadAt === undefined ? [] : [allNative[leadAt]!];
+  // Top-level Codex options that preceded `exec` / `app-server` stay in front of it.
+  const globals = leadAt === undefined ? [] : allNative.slice(0, leadAt);
+  const native = leadAt === undefined ? allNative : allNative.slice(leadAt + 1);
   // `exec review` is one-shot and never resumed: relaunch it as it was, parent options
   // in front of `review`, with no `resume` in its place. A fresh restart keeps the explicit
   // instructions it was given; any other restart carries none.
@@ -10172,7 +10190,15 @@ export function buildRestartArgv(
     const text = opts.fresh === true ? resumeArgs.join(" ") : "";
     const instructions = text ? (text.startsWith("-") ? ["--", text] : [text]) : [];
     const tailReview = passthrough.length ? ["--", ...passthrough] : [];
-    return ["--cli=" + cli, ...wrapper, "exec", ...native, ...instructions, ...tailReview];
+    return [
+      "--cli=" + cli,
+      ...wrapper,
+      ...globals,
+      "exec",
+      ...native,
+      ...instructions,
+      ...tailReview,
+    ];
   }
   // Only treat `resumeArgs` as a replayed prompt when explicitly `--fresh`
   // (never guess from `!startsWith("-")`, because CLIs like Codex resume with
@@ -10181,7 +10207,7 @@ export function buildRestartArgv(
   const tail = passthrough.length ? ["--", ...passthrough] : [];
   // `app-server` is a protocol server: no resume, no prompt — just the subcommand and its flags.
   if (execLead[0] === "app-server") {
-    return ["--cli=" + cli, ...wrapper, ...execLead, ...native, ...tail];
+    return ["--cli=" + cli, ...wrapper, ...globals, ...execLead, ...native, ...tail];
   }
   if (execLead.length) {
     if (isFreshPrompt) {
@@ -10190,6 +10216,7 @@ export function buildRestartArgv(
         "--cli=" + cli,
         ...(text.startsWith("-") ? ["--prompt=" + text] : ["--prompt", text]),
         ...wrapper,
+        ...globals,
         ...execLead,
         ...native,
         ...tail,
@@ -10197,7 +10224,7 @@ export function buildRestartArgv(
     }
     // `exec`'s own options stay in front of `resume`: Codex's `exec resume` parser rejects
     // parent `exec` options (`--sandbox`, `--json`, …) written after the subcommand.
-    return ["--cli=" + cli, ...wrapper, ...execLead, ...native, ...resumeArgs, ...tail];
+    return ["--cli=" + cli, ...wrapper, ...globals, ...execLead, ...native, ...resumeArgs, ...tail];
   }
   if (isFreshPrompt) {
     // Always an explicit --prompt, never a bare positional or a `--` delimiter: the

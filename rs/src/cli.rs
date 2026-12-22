@@ -531,7 +531,7 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
         // Codex's global options may sit in front of the subcommand
         // (`codex --model m exec --json …`): find it past them, never past an escaped `--`.
         let scan_to = escaped_at.min(remaining_args.len());
-        let at = crate::cli_control::codex_subcommand_index(&remaining_args[..scan_to]);
+        let at = crate::cli_control::codex_native_subcommand_index(&remaining_args[..scan_to]);
         let mut n = 0usize;
         if let Some(at) = at {
             n = at + 1;
@@ -542,17 +542,34 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
                     n = at + 1 + nested + 1;
                 }
             }
-        } else if remaining_args.first().is_some_and(|a| a == "app-server") && 0 < escaped_at {
-            n = 1;
         }
-        // `resume <session-id>`: the id right after `resume` is part of the native
-        // subcommand, not prompt text (`resume --last` has no id token).
-        if n > 0
-            && remaining_args[n - 1] == "resume"
-            && n < escaped_at
-            && remaining_args.get(n).is_some_and(|id| !id.starts_with('-'))
-        {
-            n += 1;
+        // `resume <session-id>`: the id is the first bare word after `resume`'s own options
+        // (`resume --model m <id> go`) and is part of the native subcommand, not prompt text.
+        // With `--last` there is no id: the next bare word is the prompt.
+        if n > 0 && remaining_args[n - 1] == "resume" {
+            let limit = escaped_at.min(remaining_args.len());
+            let mut saw_last = false;
+            let mut i = n;
+            while i < limit {
+                let arg = &remaining_args[i];
+                if !arg.starts_with('-') || arg == "-" {
+                    if !saw_last {
+                        n = i + 1;
+                    }
+                    break;
+                }
+                if arg == "--last" {
+                    saw_last = true;
+                }
+                if !arg.contains('=')
+                    && !agent_yes::cli_control::CODEX_BOOLEAN_FLAGS.contains(&arg.as_str())
+                    && i + 1 < limit
+                    && !remaining_args[i + 1].starts_with('-')
+                {
+                    i += 1;
+                }
+                i += 1;
+            }
         }
         n
     } else {
@@ -1403,6 +1420,39 @@ mod tests {
         let r = resolve(&["codex", "-c", "k=v", "resume", "--last"]);
         assert_eq!(r.cli_args, vec!["-c", "k=v", "resume", "--last"]);
         assert!(!r.continue_session);
+    }
+
+    #[test]
+    fn app_server_behind_global_options_stays_native() {
+        let r = resolve(&["codex", "--search", "app-server", "--listen", "stdio://"]);
+        assert_eq!(
+            r.cli_args,
+            vec!["--search", "app-server", "--listen", "stdio://"]
+        );
+        assert_eq!(r.prompt, None);
+        let r = resolve(&["--cli=codex", "--model", "m", "app-server"]);
+        assert_eq!(r.cli_args, vec!["--model", "m", "app-server"]);
+    }
+
+    #[test]
+    fn resume_session_id_is_found_past_resume_options_unless_last() {
+        let r = resolve(&["codex", "resume", "--model", "m", "abc-123", "continue"]);
+        assert_eq!(r.cli_args, vec!["resume", "--model", "m", "abc-123"]);
+        assert_eq!(r.prompt, Some("continue".into()));
+        let r = resolve(&["codex", "exec", "resume", "--json", "abc-123", "go"]);
+        assert_eq!(r.cli_args, vec!["exec", "resume", "--json", "abc-123"]);
+        assert_eq!(r.prompt, Some("go".into()));
+        // `--last` means there is no id: the next bare word is the prompt.
+        let r = resolve(&["codex", "resume", "--last", "--model", "m", "go"]);
+        assert_eq!(r.cli_args, vec!["resume", "--last", "--model", "m"]);
+        assert_eq!(r.prompt, Some("go".into()));
+        // No id, or an escaped `--`, leaves the words to the prompt.
+        let r = resolve(&["codex", "resume", "--model", "m"]);
+        assert_eq!(r.cli_args, vec!["resume", "--model", "m"]);
+        assert_eq!(r.prompt, None);
+        let r = resolve(&["codex", "resume", "--model", "m", "--", "abc"]);
+        assert_eq!(r.cli_args, vec!["resume", "--model", "m"]);
+        assert_eq!(r.prompt, Some("abc".into()));
     }
 
     #[test]

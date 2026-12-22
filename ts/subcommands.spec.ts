@@ -4713,7 +4713,7 @@ describe("subcommands.buildRestartArgv", () => {
     expect(
       launchFlagsFromArgv(["/x/agent-yes", "codex", "--model", "m", "exec", "review"], "codex")
         .native,
-    ).toEqual(["exec", "--model", "m", "review"]);
+    ).toEqual(["--model", "m", "exec", "review"]);
     const withOpts = ["/x/agent-yes", "codex", "exec", "--json", "review", "--uncommitted"];
     expect(launchFlagsFromArgv(withOpts, "codex").native).toEqual([
       "exec",
@@ -4812,16 +4812,37 @@ describe("subcommands.buildRestartArgv", () => {
       ["resume", "--last"],
       { stream: true },
     );
+    // Top-level options stay in front of `exec` (it does not accept them itself).
     expect(argv).toEqual([
       "--cli=codex",
       "--stream",
-      "exec",
       "--model",
       "example",
+      "exec",
       "--json",
       "resume",
       "--last",
     ]);
+    // A boolean top-level flag (`--search`) never turns into an `exec` option.
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "codex", "--search", "exec", "--json"],
+        undefined,
+        ["resume", "--last"],
+        ["resume", "--last"],
+        { stream: true },
+      ),
+    ).toEqual(["--cli=codex", "--search", "exec", "--json", "resume", "--last"]);
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "codex", "--search", "app-server", "--listen", "stdio://"],
+        undefined,
+        ["resume", "--last"],
+        [],
+      ),
+    ).toEqual(["--cli=codex", "--search", "app-server", "--listen", "stdio://"]);
     // `exec` after a prompt word is prompt text, not the subcommand.
     expect(
       buildRestartArgv(

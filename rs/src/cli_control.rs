@@ -2222,6 +2222,52 @@ pub fn nested_word_index(native: &[String]) -> Option<usize> {
     None
 }
 
+/// Index of the `exec` / `app-server` word among carried Codex args, past the top-level options
+/// in front of it, or `None`. Mirrors `codexLeadIndex` in `ts/subcommands.ts`.
+pub fn codex_lead_index(args: &[String]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            return None;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            return (arg == "exec" || arg == "app-server").then_some(i);
+        }
+        if !arg.contains('=')
+            && !CODEX_BOOLEAN_FLAGS.contains(&arg.as_str())
+            && args.get(i + 1).is_some_and(|next| !next.starts_with('-'))
+        {
+            i += 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Like [`codex_subcommand_index`] but also finds `app-server` (the options-aware lookup the
+/// launch parser needs); `main.rs` prompt placement only cares about `exec` / `resume`.
+pub fn codex_native_subcommand_index(args: &[String]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            return None;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            return (arg == "exec" || arg == "resume" || arg == "app-server").then_some(i);
+        }
+        if !arg.contains('=')
+            && !CODEX_BOOLEAN_FLAGS.contains(&arg.as_str())
+            && args.get(i + 1).is_some_and(|next| !next.starts_with('-'))
+        {
+            i += 1;
+        }
+        i += 1;
+    }
+    None
+}
+
 pub fn launch_flags_from_argv(argv: &[String], cli: &str, prompt: Option<&str>) -> LaunchFlags {
     launch_flags_from_argv_opts(argv, cli, prompt, false)
 }
@@ -2440,9 +2486,10 @@ pub fn launch_flags_from_argv_opts(
             // it as the native head; the `resume` of an `exec resume` relaunch is
             // re-supplied by restart itself.
             if a == "exec" || a == "app-server" {
-                // Global flags may precede it (`codex --model m exec --json`): it still leads.
+                // Global flags that came first (`codex --search exec --json`) stay in front of
+                // it: they are Codex's top-level options, which `exec` itself does not accept.
                 // `app-server` is likewise protocol-defining (never resumed).
-                native.insert(0, a.clone());
+                native.push(a.clone());
                 exec_seen = true;
             }
             after_positional_cli = true;
@@ -2632,19 +2679,18 @@ pub fn build_restart_argv_opts(
     let passthrough = without_resume_flags(&launch.passthrough, resume_flag_args, restore_args);
     // Codex `exec` defines the protocol: it leads the relaunch, before any
     // `resume` subcommand (`exec resume --last --json`), never as prompt text.
-    let proto_lead: Option<String> = if cli.starts_with("codex") {
-        all_native
-            .first()
-            .filter(|a| *a == "exec" || *a == "app-server")
-            .cloned()
+    let lead_at = if cli.starts_with("codex") {
+        codex_lead_index(&all_native)
     } else {
         None
     };
+    let proto_lead: Option<String> = lead_at.map(|i| all_native[i].clone());
     let exec_lead = proto_lead.is_some();
-    let native: Vec<String> = if exec_lead {
-        all_native[1..].to_vec()
-    } else {
-        all_native
+    // Top-level Codex options that preceded `exec` / `app-server` stay in front of it.
+    let globals: Vec<String> = lead_at.map_or_else(Vec::new, |i| all_native[..i].to_vec());
+    let native: Vec<String> = match lead_at {
+        Some(i) => all_native[i + 1..].to_vec(),
+        None => all_native,
     };
     // `exec review` is one-shot and never resumed: relaunch it as it was, parent options in
     // front of `review`, with no `resume` in its place. A fresh restart keeps the explicit
@@ -2654,6 +2700,7 @@ pub fn build_restart_argv_opts(
             if native[at] == "review" {
                 let mut out = vec![format!("--cli={cli}")];
                 out.extend(wrapper);
+                out.extend(globals);
                 out.push("exec".to_string());
                 out.extend(native);
                 let text = if fresh {
@@ -2692,6 +2739,7 @@ pub fn build_restart_argv_opts(
     if proto_lead.as_deref() == Some("app-server") {
         let mut out = vec![cli_flag];
         out.extend(wrapper);
+        out.extend(globals);
         out.push("app-server".to_string());
         out.extend(native);
         out.extend(tail);
@@ -2709,9 +2757,11 @@ pub fn build_restart_argv_opts(
                 out.push(text);
             }
             out.extend(wrapper);
+            out.extend(globals);
             out.push("exec".to_string());
         } else {
             out.extend(wrapper);
+            out.extend(globals);
             out.push("exec".to_string());
             // `exec`'s own options stay in front of `resume`: Codex's `exec resume` parser
             // rejects parent `exec` options written after the subcommand.
@@ -3605,9 +3655,9 @@ mod tests {
             sv(&[
                 "--cli=codex",
                 "--stream",
-                "exec",
                 "--model",
                 "example",
+                "exec",
                 "--json",
                 "resume",
                 "--last"
@@ -3667,7 +3717,7 @@ mod tests {
         let led = sv(&["agent-yes", "codex", "--model", "m", "exec", "review"]);
         assert_eq!(
             launch_flags_from_argv(&led, "codex", None).native,
-            sv(&["exec", "--model", "m", "review"])
+            sv(&["--model", "m", "exec", "review"])
         );
         let expected = sv(&["--cli=codex", "exec", "review", "--uncommitted"]);
         let argv = build_restart_argv_opts(
@@ -3801,6 +3851,83 @@ mod tests {
             plain,
             sv(&["--cli=codex", "exec", "--json", "review", "--uncommitted"])
         );
+    }
+
+    #[test]
+    fn top_level_options_stay_in_front_of_exec_and_app_server_on_restart() {
+        let resume = sv(&["resume", "--last"]);
+        let exec_live = sv(&["agent-yes", "codex", "--search", "exec", "--json"]);
+        assert_eq!(
+            build_restart_argv_opts(
+                "codex",
+                Some(&exec_live),
+                None,
+                &resume,
+                &resume,
+                false,
+                true
+            ),
+            sv(&[
+                "--cli=codex",
+                "--search",
+                "exec",
+                "--json",
+                "resume",
+                "--last"
+            ])
+        );
+        let server_live = sv(&[
+            "agent-yes",
+            "codex",
+            "--search",
+            "app-server",
+            "--listen",
+            "stdio://",
+        ]);
+        assert_eq!(
+            build_restart_argv_opts(
+                "codex",
+                Some(&server_live),
+                None,
+                &resume,
+                &[],
+                false,
+                false
+            ),
+            sv(&[
+                "--cli=codex",
+                "--search",
+                "app-server",
+                "--listen",
+                "stdio://"
+            ])
+        );
+        // `exec`'s own options (after it) stay behind it, ahead of `resume`.
+        let both = sv(&[
+            "agent-yes",
+            "codex",
+            "--search",
+            "exec",
+            "--sandbox",
+            "read-only",
+        ]);
+        assert_eq!(
+            build_restart_argv_opts("codex", Some(&both), None, &resume, &resume, false, true),
+            sv(&[
+                "--cli=codex",
+                "--search",
+                "exec",
+                "--sandbox",
+                "read-only",
+                "resume",
+                "--last"
+            ])
+        );
+        assert_eq!(
+            codex_lead_index(&sv(&["--search", "app-server", "--listen", "x"])),
+            Some(1)
+        );
+        assert_eq!(codex_lead_index(&sv(&["--model", "exec"])), None);
     }
 
     #[test]

@@ -847,4 +847,51 @@ describe("stream transport", () => {
     expect(wrapped.prompt).toBe("go");
     expect(wrapped.exitOnIdle).toBeGreaterThan(0);
   });
+
+  it("keeps the resume session id native past resume's own options, unless --last is set", () => {
+    const withModel = parseCliArgs([
+      "node",
+      "agent-yes",
+      "codex",
+      "resume",
+      "--model",
+      "m",
+      "abc-123",
+      "continue",
+    ]);
+    expect(withModel.cliArgs).toEqual(["resume", "--model", "m", "abc-123"]);
+    expect(withModel.prompt).toBe("continue");
+    const nested = parseCliArgs([
+      "node",
+      "agent-yes",
+      "--cli=codex",
+      "exec",
+      "resume",
+      "--json",
+      "abc-123",
+      "go",
+    ]);
+    expect(nested.cliArgs).toEqual(["exec", "resume", "--json", "abc-123"]);
+    expect(nested.prompt).toBe("go");
+    // `--last` means there is no id: the next bare word is the prompt.
+    const last = parseCliArgs([
+      "node",
+      "agent-yes",
+      "codex",
+      "resume",
+      "--last",
+      "--model",
+      "m",
+      "go",
+    ]);
+    expect(last.cliArgs).toEqual(["resume", "--last", "--model", "m"]);
+    expect(last.prompt).toBe("go");
+    // No id at all, or an escaped `--`, leaves the words to the prompt.
+    const none = parseCliArgs(["node", "agent-yes", "codex", "resume", "--model", "m"]);
+    expect(none.cliArgs).toEqual(["resume", "--model", "m"]);
+    expect(none.prompt ?? "").toBe("");
+    const esc = parseCliArgs(["node", "agent-yes", "codex", "resume", "--model", "m", "--", "abc"]);
+    expect(esc.cliArgs).toEqual(["resume", "--model", "m"]);
+    expect(esc.prompt).toBe("abc");
+  });
 });

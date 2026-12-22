@@ -523,16 +523,23 @@ export function parseCliArgs(
       const nested = locateNestedExecSubcommand(rawArgs, at + 1);
       count = nested === undefined ? 1 : nested - at + 1;
     } else return 0;
-    // `resume <session-id>`: the id right after `resume` belongs to the native
-    // subcommand, not to the prompt (`resume --last` has no id token).
-    const id = rawArgs[at + count];
-    if (
-      rawArgs[at + count - 1] === "resume" &&
-      id !== undefined &&
-      !id.startsWith("-") &&
-      (dashIndex === undefined || at + count < dashIndex)
-    ) {
-      count++;
+    // `resume <session-id>`: the id is the first bare word after `resume`'s own options
+    // (`resume --model m <id> go`) and belongs to the native subcommand, not to the prompt.
+    // With `--last` there is no id: the next bare word is the prompt.
+    if (rawArgs[at + count - 1] === "resume") {
+      const limit = dashIndex ?? rawArgs.length;
+      let sawLast = false;
+      for (let i = at + count; i < limit; i++) {
+        const arg = rawArgs[i]!;
+        if (!arg.startsWith("-") || arg === "-") {
+          if (!sawLast) count = i - at + 1;
+          break;
+        }
+        if (arg === "--last") sawLast = true;
+        if (arg.includes("=") || CODEX_BOOLEAN_FLAGS.has(arg)) continue;
+        const next = rawArgs[i + 1];
+        if (next !== undefined && i + 1 < limit && !next.startsWith("-")) i++;
+      }
     }
     return count;
   })();
