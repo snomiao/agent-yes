@@ -39,43 +39,53 @@ const EMPTY_COMPOSER = (() => {
 })();
 
 describe("send-drain input stamping", () => {
-  it("stamps .input (not .stdin) when a parked message is delivered", async () => {
-    const { appendGlobalPid } = await import("./globalPidIndex.ts");
-    const { enqueuePending } = await import("./composerGuard.ts");
-    const { runSubcommand } = await import("./subcommands.ts");
-    const { inputActivityFile } = await import("./stdinActivity.ts");
+  // Unix-only: `writeToIpc` delivers through `net.connect(<named pipe>)` on Windows,
+  // so the regular file this test uses as a stand-in FIFO can never accept the
+  // delivery there and `send-drain` exits 1. Faking a Windows named-pipe server is
+  // out of scope here. (Inferred from the code path; not reproduced on Windows.)
+  it.skipIf(process.platform === "win32")(
+    "stamps .input (not .stdin) when a parked message is delivered",
+    async () => {
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { enqueuePending } = await import("./composerGuard.ts");
+      const { runSubcommand } = await import("./subcommands.ts");
+      const { inputActivityFile } = await import("./stdinActivity.ts");
 
-    const log = path.join(testHome, "agent.log");
-    const fifo = path.join(testHome, "agent.fifo");
-    await writeFile(log, EMPTY_COMPOSER);
-    await writeFile(fifo, "");
-    const pid = process.pid;
-    await appendGlobalPid({
-      pid,
-      cli: "claude",
-      prompt: null,
-      cwd: testHome,
-      log_file: log,
-      fifo_file: fifo,
-      status: "active",
-      exit_code: null,
-      exit_reason: null,
-      started_at: Date.now(),
-    });
-    await enqueuePending({
-      queuedAt: Date.now(),
-      pid,
-      fifoPath: fifo,
-      fullBody: "parked hello",
-      trailing: "",
-      identity: "parked hello",
-      record: { body: "parked hello" },
-    });
+      const log = path.join(testHome, "agent.log");
+      const fifo = path.join(testHome, "agent.fifo");
+      await writeFile(log, EMPTY_COMPOSER);
+      await writeFile(fifo, "");
+      const pid = process.pid;
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: null,
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      });
+      await enqueuePending({
+        queuedAt: Date.now(),
+        pid,
+        fifoPath: fifo,
+        fullBody: "parked hello",
+        trailing: "",
+        identity: "parked hello",
+        record: { body: "parked hello" },
+      });
 
-    const code = await runSubcommand(["bun", "cli.js", "send-drain", String(pid)]);
-    expect(code).toBe(0);
-    expect(await readFile(fifo, "utf-8")).toContain("parked hello");
-    expect(existsSync(inputActivityFile(pid))).toBe(true);
-    expect(existsSync(path.join(path.dirname(inputActivityFile(pid)), `${pid}.stdin`))).toBe(false);
-  }, 30_000);
+      const code = await runSubcommand(["bun", "cli.js", "send-drain", String(pid)]);
+      expect(code).toBe(0);
+      expect(await readFile(fifo, "utf-8")).toContain("parked hello");
+      expect(existsSync(inputActivityFile(pid))).toBe(true);
+      expect(existsSync(path.join(path.dirname(inputActivityFile(pid)), `${pid}.stdin`))).toBe(
+        false,
+      );
+    },
+    30_000,
+  );
 });
