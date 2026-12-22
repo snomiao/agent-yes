@@ -1,4 +1,4 @@
-{"format":2,"generator":"ts/frontDoor/corpus.ts","seed":20261205,"cases":6881,"allClear":{"platform":"linux","killSwitch":false,"homeKnown":true,"pkg":"ok","version":"9.9.9","build":"release","cwdGone":false,"bunStart":null,"envUtf8":true,"envFiles":"none","installLabel":"bun","noExec":false,"verboseEnv":false,"debugEnv":false,"trayEnv":false,"dyldEnv":false,"nested":false,"attachEnv":false,"stdoutTty":true,"spawnGate":"off","updatedEnv":false,"update":"noop","homeDir":true,"migrated":true,"config":null,"configStreamClis":[],"exeDirConfig":false,"cwdOccupied":false,"stdoutKind":"terminal","colourEnv":false},"tables":{"clis":["claude","glm","pi","agy","codex","codex-ds","codex-ds-direct","qwen","grok","copilot","cursor","auggie","amp","opencode","dsh-legacy","dsh","dsh-tui","bash","cmd","powershell"],"knownFlagNames":["robust","r","attach","foreground","prompt","p","timeout","t","idletimeout","exitonidle","e","idle","i","idleaction","ia","continue","c","stdpush","ipc","fifo","yes","y","version","v","worktree","stream","detach","logfile","verbose","useskills","swarmhint","queue","install","appendprompt","auto","tray","rust","swarm","experimentalswarm","swarmtopic","swarmlisten","swarmbootstrap","cli","help"],"pre":[{"id":"timeout","token":"--timeout","value":"separate"},{"id":"timeout","token":"--timeout=","value":"joined"},{"id":"timeout","token":"-t","value":"separate"},{"id":"timeout","token":"--idle-timeout","value":"separate"},{"id":"timeout","token":"--idle-timeout=","value":"joined"},{"id":"idle-action","token":"--idle-action","value":"separate"},{"id":"idle-action","token":"--idle-action=","value":"joined"},{"id":"robust","token":"--robust","value":"separate"},{"id":"robust","token":"--robust=","value":"joined"},{"id":"robust","token":"-r","value":"separate"},{"id":"continue","token":"--continue","value":"none"},{"id":"continue","token":"-c","value":"none"},{"id":"auto","token":"--auto","value":"separate"},{"id":"auto","token":"--auto=","value":"joined"},{"id":"install","token":"--install","value":"none"},{"id":"queue","token":"--queue","value":"none"},{"id":"use-skills","token":"--use-skills","value":"none"},{"id":"yes","token":"--yes","value":"none"},{"id":"yes","token":"-y","value":"none"},{"id":"stream","token":"--stream","value":"none"},{"id":"prompt","token":"--prompt","value":"separate"},{"id":"prompt","token":"--prompt=","value":"joined"},{"id":"prompt","token":"-p","value":"separate"}],"anywhere":["--version","-v","--rust","--rust=","--swarm","--swarm=","--cli","--cli="],"envFileModes":["development","production","test"],"bunEnvPrefixes":["BUN_","NODE_","MIMALLOC_","ICU_"],"patternKeys":["ready","fatal","working","enter","enterExclude","typingRespond","restartWithoutContinueArg","updateAvailable","autoRetry","needsInput","scrolledUp","resumeCommand"]}}
+{"format":2,"generator":"ts/frontDoor/corpus.ts","seed":20261205,"cases":6897,"allClear":{"platform":"linux","killSwitch":false,"homeKnown":true,"pkg":"ok","version":"9.9.9","build":"release","cwdGone":false,"bunStart":null,"envUtf8":true,"envFiles":"none","installLabel":"bun","noExec":false,"verboseEnv":false,"debugEnv":false,"trayEnv":false,"dyldEnv":false,"nested":false,"attachEnv":false,"stdoutTty":true,"spawnGate":"off","updatedEnv":false,"update":"noop","homeDir":true,"migrated":true,"config":null,"configStreamClis":[],"exeDirConfig":false,"cwdOccupied":false,"parentInferable":false,"stdoutKind":"terminal","colourEnv":false},"tables":{"clis":["claude","glm","pi","agy","codex","codex-ds","codex-ds-direct","qwen","grok","copilot","cursor","auggie","amp","opencode","dsh-legacy","dsh","dsh-tui","bash","cmd","powershell"],"knownFlagNames":["robust","r","attach","foreground","prompt","p","timeout","t","idletimeout","exitonidle","e","idle","i","idleaction","ia","continue","c","stdpush","ipc","fifo","yes","y","version","v","worktree","stream","detach","logfile","verbose","useskills","swarmhint","queue","install","appendprompt","auto","tray","rust","swarm","experimentalswarm","swarmtopic","swarmlisten","swarmbootstrap","cli","help"],"pre":[{"id":"timeout","token":"--timeout","value":"separate"},{"id":"timeout","token":"--timeout=","value":"joined"},{"id":"timeout","token":"-t","value":"separate"},{"id":"timeout","token":"--idle-timeout","value":"separate"},{"id":"timeout","token":"--idle-timeout=","value":"joined"},{"id":"idle-action","token":"--idle-action","value":"separate"},{"id":"idle-action","token":"--idle-action=","value":"joined"},{"id":"robust","token":"--robust","value":"separate"},{"id":"robust","token":"--robust=","value":"joined"},{"id":"robust","token":"-r","value":"separate"},{"id":"continue","token":"--continue","value":"none"},{"id":"continue","token":"-c","value":"none"},{"id":"auto","token":"--auto","value":"separate"},{"id":"auto","token":"--auto=","value":"joined"},{"id":"install","token":"--install","value":"none"},{"id":"queue","token":"--queue","value":"none"},{"id":"use-skills","token":"--use-skills","value":"none"},{"id":"yes","token":"--yes","value":"none"},{"id":"yes","token":"-y","value":"none"},{"id":"stream","token":"--stream","value":"none"},{"id":"prompt","token":"--prompt","value":"separate"},{"id":"prompt","token":"--prompt=","value":"joined"},{"id":"prompt","token":"-p","value":"separate"}],"anywhere":["--version","-v","--rust","--rust=","--swarm","--swarm=","--cli","--cli="],"envFileModes":["development","production","test"],"bunEnvPrefixes":["BUN_","NODE_","MIMALLOC_","ICU_"],"patternKeys":["ready","fatal","working","enter","enterExclude","typingRespond","restartWithoutContinueArg","updateAvailable","autoRetry","needsInput","scrolledUp","resumeCommand"]}}
 {"id":"A-030b195dc9","command":"ay","args":["--timeout","5s","claude"],"probes":{},"outcome":"native","runnerArgs":["--cli=claude","--timeout","5s"]}
 {"id":"A-76fa019db5","command":"ay","args":["--timeout","5s","glm"],"probes":{},"outcome":"native","runnerArgs":["--cli=glm","--timeout","5s"]}
 {"id":"A-de7af08bbc","command":"ay","args":["--timeout","5s","pi"],"probes":{},"outcome":"native","runnerArgs":["--cli=pi","--timeout","5s"]}
@@ -5843,7 +5843,7 @@
 {"id":"G-25f69ff6e4","command":"ay","args":["claude"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=claude"]}
 {"id":"G-7b72f4e93c","command":"ay","args":["claude"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=claude"]}
 {"id":"G-56eacb9452","command":"ay","args":["claude"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=claude"]}
-{"id":"G-a2cf15510d","command":"ay","args":["claude"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=claude"]}
+{"id":"G-a2cf15510d","command":"ay","args":["claude"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-44b7585fe1","command":"ay","args":["claude"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-2c7a7f7413","command":"ay","args":["claude"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-935daf390e","command":"ay","args":["claude"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -5861,6 +5861,7 @@
 {"id":"G-7d96d2f3ee","command":"ay","args":["claude"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=claude"]}
 {"id":"G-7f04c1f3d6","command":"ay","args":["claude"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-7ba77c47c7","command":"ay","args":["claude"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-e954e31283","command":"ay","args":["claude"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-ca17b3a96f","command":"ay","args":["claude"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=claude"]}
 {"id":"G-0c8db26fb5","command":"ay","args":["claude"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=claude"]}
 {"id":"G-6c09dbf78e","command":"ay","args":["claude"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -5901,7 +5902,7 @@
 {"id":"G-6cf72d0b21","command":"ay","args":["claude","--","fix it"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=claude","--","fix it"]}
 {"id":"G-2e8d9d060d","command":"ay","args":["claude","--","fix it"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=claude","--","fix it"]}
 {"id":"G-8a19214db4","command":"ay","args":["claude","--","fix it"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=claude","--","fix it"]}
-{"id":"G-913b29db8f","command":"ay","args":["claude","--","fix it"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=claude","--","fix it"]}
+{"id":"G-913b29db8f","command":"ay","args":["claude","--","fix it"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-247dc05739","command":"ay","args":["claude","--","fix it"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-2e21a5c49b","command":"ay","args":["claude","--","fix it"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-b432748439","command":"ay","args":["claude","--","fix it"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -5919,6 +5920,7 @@
 {"id":"G-7989da8194","command":"ay","args":["claude","--","fix it"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=claude","--","fix it"]}
 {"id":"G-af4087650b","command":"ay","args":["claude","--","fix it"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-901842f733","command":"ay","args":["claude","--","fix it"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-47c2f29ebd","command":"ay","args":["claude","--","fix it"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-abda9c18e2","command":"ay","args":["claude","--","fix it"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=claude","--","fix it"]}
 {"id":"G-6aa8176fb1","command":"ay","args":["claude","--","fix it"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=claude","--","fix it"]}
 {"id":"G-64f8060548","command":"ay","args":["claude","--","fix it"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -5959,7 +5961,7 @@
 {"id":"G-dab24bdb82","command":"ay","args":["-y","claude"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=claude","-y"]}
 {"id":"G-d674bda778","command":"ay","args":["-y","claude"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=claude","-y"]}
 {"id":"G-dc74810d2e","command":"ay","args":["-y","claude"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=claude","-y"]}
-{"id":"G-f8549c375e","command":"ay","args":["-y","claude"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=claude","-y"]}
+{"id":"G-f8549c375e","command":"ay","args":["-y","claude"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-f0ffd7bcd7","command":"ay","args":["-y","claude"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-63920a5684","command":"ay","args":["-y","claude"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-823fe37764","command":"ay","args":["-y","claude"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -5977,6 +5979,7 @@
 {"id":"G-55a26832b7","command":"ay","args":["-y","claude"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=claude","-y"]}
 {"id":"G-71bdd2f2a3","command":"ay","args":["-y","claude"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-63fc4daf89","command":"ay","args":["-y","claude"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-ed877af7f4","command":"ay","args":["-y","claude"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-6604cf3257","command":"ay","args":["-y","claude"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=claude","-y"]}
 {"id":"G-4f53ea799d","command":"ay","args":["-y","claude"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=claude","-y"]}
 {"id":"G-5773ff8937","command":"ay","args":["-y","claude"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -6017,7 +6020,7 @@
 {"id":"G-256b37b181","command":"ay","args":["--timeout","5s","codex"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=codex","--timeout","5s"]}
 {"id":"G-d4999334b9","command":"ay","args":["--timeout","5s","codex"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=codex","--timeout","5s"]}
 {"id":"G-81f01b5832","command":"ay","args":["--timeout","5s","codex"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=codex","--timeout","5s"]}
-{"id":"G-55be7ec702","command":"ay","args":["--timeout","5s","codex"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=codex","--timeout","5s"]}
+{"id":"G-55be7ec702","command":"ay","args":["--timeout","5s","codex"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-748b0a6375","command":"ay","args":["--timeout","5s","codex"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-045f10d246","command":"ay","args":["--timeout","5s","codex"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-fbdd791a06","command":"ay","args":["--timeout","5s","codex"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -6035,6 +6038,7 @@
 {"id":"G-c6739a771a","command":"ay","args":["--timeout","5s","codex"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=codex","--timeout","5s"]}
 {"id":"G-ff51c03393","command":"ay","args":["--timeout","5s","codex"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-ea514fdede","command":"ay","args":["--timeout","5s","codex"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-2b94764949","command":"ay","args":["--timeout","5s","codex"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-5d58053120","command":"ay","args":["--timeout","5s","codex"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=codex","--timeout","5s"]}
 {"id":"G-1043ffcf13","command":"ay","args":["--timeout","5s","codex"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=codex","--timeout","5s"]}
 {"id":"G-b544fd8a01","command":"ay","args":["--timeout","5s","codex"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -6075,7 +6079,7 @@
 {"id":"G-55e8674054","command":"ay","args":["-c","claude","--model","opus"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=claude","-c","--model","opus"]}
 {"id":"G-b8887609b4","command":"ay","args":["-c","claude","--model","opus"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=claude","-c","--model","opus"]}
 {"id":"G-7567f22842","command":"ay","args":["-c","claude","--model","opus"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=claude","-c","--model","opus"]}
-{"id":"G-7caabed933","command":"ay","args":["-c","claude","--model","opus"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=claude","-c","--model","opus"]}
+{"id":"G-7caabed933","command":"ay","args":["-c","claude","--model","opus"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-56c10e3af3","command":"ay","args":["-c","claude","--model","opus"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-14f4c62815","command":"ay","args":["-c","claude","--model","opus"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-50860f9176","command":"ay","args":["-c","claude","--model","opus"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -6093,6 +6097,7 @@
 {"id":"G-5e05302fd8","command":"ay","args":["-c","claude","--model","opus"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=claude","-c","--model","opus"]}
 {"id":"G-791320015b","command":"ay","args":["-c","claude","--model","opus"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-e217d16a17","command":"ay","args":["-c","claude","--model","opus"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-ab6926ca7f","command":"ay","args":["-c","claude","--model","opus"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-5036f993c5","command":"ay","args":["-c","claude","--model","opus"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=claude","-c","--model","opus"]}
 {"id":"G-35fe4e0a56","command":"ay","args":["-c","claude","--model","opus"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=claude","-c","--model","opus"]}
 {"id":"G-9b60b56a63","command":"ay","args":["-c","claude","--model","opus"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -6133,7 +6138,7 @@
 {"id":"G-860727e42d","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=qwen","--auto=no","--","go"]}
 {"id":"G-e15cbdb3ca","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=qwen","--auto=no","--","go"]}
 {"id":"G-71b8c6af87","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=qwen","--auto=no","--","go"]}
-{"id":"G-c556dd327d","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=qwen","--auto=no","--","go"]}
+{"id":"G-c556dd327d","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-d04f5ceb27","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-a06551d891","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-a1597d44c0","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -6151,6 +6156,7 @@
 {"id":"G-648f81aafd","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=qwen","--auto=no","--","go"]}
 {"id":"G-e3e3e4fc69","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-4099eec842","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-bc1ed29d2f","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-e64112e74d","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=qwen","--auto=no","--","go"]}
 {"id":"G-97708ec394","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=qwen","--auto=no","--","go"]}
 {"id":"G-a825359577","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -6191,7 +6197,7 @@
 {"id":"G-78502c88ad","command":"ay","args":["-p","hi","bash"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=bash","-p","hi"]}
 {"id":"G-f1ea218b92","command":"ay","args":["-p","hi","bash"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=bash","-p","hi"]}
 {"id":"G-403a511b1d","command":"ay","args":["-p","hi","bash"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=bash","-p","hi"]}
-{"id":"G-64d032994f","command":"ay","args":["-p","hi","bash"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=bash","-p","hi"]}
+{"id":"G-64d032994f","command":"ay","args":["-p","hi","bash"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-f8ba934f28","command":"ay","args":["-p","hi","bash"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-efbf964e70","command":"ay","args":["-p","hi","bash"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-6334b934b2","command":"ay","args":["-p","hi","bash"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -6209,6 +6215,7 @@
 {"id":"G-3e55e96f6c","command":"ay","args":["-p","hi","bash"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=bash","-p","hi"]}
 {"id":"G-8550a22441","command":"ay","args":["-p","hi","bash"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-ebd136e469","command":"ay","args":["-p","hi","bash"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-b68152f077","command":"ay","args":["-p","hi","bash"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-21ebe8b17b","command":"ay","args":["-p","hi","bash"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=bash","-p","hi"]}
 {"id":"G-9d6ffae34a","command":"ay","args":["-p","hi","bash"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=bash","-p","hi"]}
 {"id":"G-883953c78f","command":"ay","args":["-p","hi","bash"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -6249,7 +6256,7 @@
 {"id":"G-a938901d19","command":"ay","args":["--robust","false","claude","-c"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=claude","--robust","false","-c"]}
 {"id":"G-f055060a96","command":"ay","args":["--robust","false","claude","-c"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=claude","--robust","false","-c"]}
 {"id":"G-3a67ee22b5","command":"ay","args":["--robust","false","claude","-c"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=claude","--robust","false","-c"]}
-{"id":"G-1e536a4211","command":"ay","args":["--robust","false","claude","-c"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=claude","--robust","false","-c"]}
+{"id":"G-1e536a4211","command":"ay","args":["--robust","false","claude","-c"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-bc21b43bcb","command":"ay","args":["--robust","false","claude","-c"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-7e88c3bd6e","command":"ay","args":["--robust","false","claude","-c"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-7451f743ba","command":"ay","args":["--robust","false","claude","-c"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -6267,6 +6274,7 @@
 {"id":"G-ae1df78656","command":"ay","args":["--robust","false","claude","-c"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=claude","--robust","false","-c"]}
 {"id":"G-5a1391b81a","command":"ay","args":["--robust","false","claude","-c"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-38d67b31cd","command":"ay","args":["--robust","false","claude","-c"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-f299d312b0","command":"ay","args":["--robust","false","claude","-c"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-fe3787b177","command":"ay","args":["--robust","false","claude","-c"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=claude","--robust","false","-c"]}
 {"id":"G-da5fa3971f","command":"ay","args":["--robust","false","claude","-c"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=claude","--robust","false","-c"]}
 {"id":"G-ff43d7192a","command":"ay","args":["--robust","false","claude","-c"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -6307,7 +6315,7 @@
 {"id":"G-ae06ad5b57","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=cursor","--use-skills","--queue"]}
 {"id":"G-35bce4e27e","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=cursor","--use-skills","--queue"]}
 {"id":"G-5104d01924","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=cursor","--use-skills","--queue"]}
-{"id":"G-7aae870337","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=cursor","--use-skills","--queue"]}
+{"id":"G-7aae870337","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-3c4200ba4a","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-23a6b48cc7","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-18984dc7f8","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -6325,6 +6333,7 @@
 {"id":"G-d0698bbce3","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=cursor","--use-skills","--queue"]}
 {"id":"G-ae3dd15f3d","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-37b212691d","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-e9fe400173","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-400c95f08e","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=cursor","--use-skills","--queue"]}
 {"id":"G-e198ce32d5","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=cursor","--use-skills","--queue"]}
 {"id":"G-b79c23dc9e","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -6365,7 +6374,7 @@
 {"id":"G-40afe14456","command":"ay","args":["--install","glm"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=glm","--install"]}
 {"id":"G-a40c488574","command":"ay","args":["--install","glm"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=glm","--install"]}
 {"id":"G-b8e06063d5","command":"ay","args":["--install","glm"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=glm","--install"]}
-{"id":"G-3f16448db8","command":"ay","args":["--install","glm"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=glm","--install"]}
+{"id":"G-3f16448db8","command":"ay","args":["--install","glm"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-117d62898d","command":"ay","args":["--install","glm"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-b60e12dd22","command":"ay","args":["--install","glm"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-6f60b1a9e5","command":"ay","args":["--install","glm"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -6383,6 +6392,7 @@
 {"id":"G-1650cfd49b","command":"ay","args":["--install","glm"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=glm","--install"]}
 {"id":"G-f4c6b640fc","command":"ay","args":["--install","glm"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-84d3237238","command":"ay","args":["--install","glm"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-11f2d690e0","command":"ay","args":["--install","glm"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-dcdebe9f45","command":"ay","args":["--install","glm"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=glm","--install"]}
 {"id":"G-2976f7207d","command":"ay","args":["--install","glm"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=glm","--install"]}
 {"id":"G-15d588a6c1","command":"ay","args":["--install","glm"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -6423,7 +6433,7 @@
 {"id":"G-e59ded4682","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=codex","--idle-action","/exit","--","x"]}
 {"id":"G-cb99ed091a","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=codex","--idle-action","/exit","--","x"]}
 {"id":"G-75842cc80a","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=codex","--idle-action","/exit","--","x"]}
-{"id":"G-e7d560bf3f","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=codex","--idle-action","/exit","--","x"]}
+{"id":"G-e7d560bf3f","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-a3c750fa27","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-72c9efd023","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-35f968fb8e","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -6441,6 +6451,7 @@
 {"id":"G-c07f05b639","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=codex","--idle-action","/exit","--","x"]}
 {"id":"G-a4c38ae3d4","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-1e0e8b6c4a","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-695f9fc8bf","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-280d8001ca","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=codex","--idle-action","/exit","--","x"]}
 {"id":"G-19be6204d5","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=codex","--idle-action","/exit","--","x"]}
 {"id":"G-cbbdf49ec8","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -6481,7 +6492,7 @@
 {"id":"G-0bf6e08a05","command":"ay","args":["claude","codex","is","slow"],"probes":{"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=claude","codex","is","slow"]}
 {"id":"G-fa49a808b1","command":"ay","args":["claude","codex","is","slow"],"probes":{"nested":true},"outcome":"native","runnerArgs":["--cli=claude","codex","is","slow"]}
 {"id":"G-c2859f9a7a","command":"ay","args":["claude","codex","is","slow"],"probes":{"attachEnv":true},"outcome":"native","runnerArgs":["--cli=claude","codex","is","slow"]}
-{"id":"G-fd0054534e","command":"ay","args":["claude","codex","is","slow"],"probes":{"stdoutTty":false},"outcome":"native","runnerArgs":["--cli=claude","codex","is","slow"]}
+{"id":"G-fd0054534e","command":"ay","args":["claude","codex","is","slow"],"probes":{"stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-1175f40965","command":"ay","args":["claude","codex","is","slow"],"probes":{"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-0157bb611d","command":"ay","args":["claude","codex","is","slow"],"probes":{"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
 {"id":"G-7436a932b9","command":"ay","args":["claude","codex","is","slow"],"probes":{"updatedEnv":true},"outcome":"handback","reason":"post-update"}
@@ -6499,6 +6510,7 @@
 {"id":"G-04ab2a9eb0","command":"ay","args":["claude","codex","is","slow"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=claude","codex","is","slow"]}
 {"id":"G-009727bcb9","command":"ay","args":["claude","codex","is","slow"],"probes":{"exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
 {"id":"G-982f3b7fea","command":"ay","args":["claude","codex","is","slow"],"probes":{"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-759070deed","command":"ay","args":["claude","codex","is","slow"],"probes":{"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
 {"id":"G-5cf64c4692","command":"ay","args":["claude","codex","is","slow"],"probes":{"stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=claude","codex","is","slow"]}
 {"id":"G-5a38d96e22","command":"ay","args":["claude","codex","is","slow"],"probes":{"stdoutKind":"socket"},"outcome":"native","runnerArgs":["--cli=claude","codex","is","slow"]}
 {"id":"G-2e5f04c0a7","command":"ay","args":["claude","codex","is","slow"],"probes":{"stdoutKind":"other"},"outcome":"handback","reason":"banner-stdout"}
@@ -6557,6 +6569,7 @@
 {"id":"G-6420199878","command":"ay","args":["--version"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-cdf86a7bb4","command":"ay","args":["--version"],"probes":{"exeDirConfig":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-79cd601290","command":"ay","args":["--version"],"probes":{"cwdOccupied":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-9d660d7f4d","command":"ay","args":["--version"],"probes":{"parentInferable":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-09b76df118","command":"ay","args":["--version"],"probes":{"stdoutKind":"fifo"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-3946ffadd2","command":"ay","args":["--version"],"probes":{"stdoutKind":"socket"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-e242c8f8c3","command":"ay","args":["--version"],"probes":{"stdoutKind":"other"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
@@ -6615,6 +6628,7 @@
 {"id":"G-b6da4850e2","command":"ay","args":["-v"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-c099bf975a","command":"ay","args":["-v"],"probes":{"exeDirConfig":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-03fb1d75d8","command":"ay","args":["-v"],"probes":{"cwdOccupied":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-f0b1b39824","command":"ay","args":["-v"],"probes":{"parentInferable":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-6a593579c9","command":"ay","args":["-v"],"probes":{"stdoutKind":"fifo"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-05cbd0e846","command":"ay","args":["-v"],"probes":{"stdoutKind":"socket"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-7a7fccd0a7","command":"ay","args":["-v"],"probes":{"stdoutKind":"other"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
@@ -6673,6 +6687,7 @@
 {"id":"G-bb6e94e670","command":"ay","args":["claude","--","--version"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-043ce515d6","command":"ay","args":["claude","--","--version"],"probes":{"exeDirConfig":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-4b2f2a6242","command":"ay","args":["claude","--","--version"],"probes":{"cwdOccupied":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-ab1f6086a8","command":"ay","args":["claude","--","--version"],"probes":{"parentInferable":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-03deb65be9","command":"ay","args":["claude","--","--version"],"probes":{"stdoutKind":"fifo"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-9eb6716286","command":"ay","args":["claude","--","--version"],"probes":{"stdoutKind":"socket"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-4a8def7fc3","command":"ay","args":["claude","--","--version"],"probes":{"stdoutKind":"other"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
@@ -6731,6 +6746,7 @@
 {"id":"G-3b402aa840","command":"ay","args":["-y","claude","--version"],"probes":{"configStreamClis":["codex","qwen"]},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-c27ad60b7f","command":"ay","args":["-y","claude","--version"],"probes":{"exeDirConfig":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-1274cac7b8","command":"ay","args":["-y","claude","--version"],"probes":{"cwdOccupied":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-7cce0349e5","command":"ay","args":["-y","claude","--version"],"probes":{"parentInferable":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-657a381e96","command":"ay","args":["-y","claude","--version"],"probes":{"stdoutKind":"fifo"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-9ab5bea6cc","command":"ay","args":["-y","claude","--version"],"probes":{"stdoutKind":"socket"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-8a39ba9c15","command":"ay","args":["-y","claude","--version"],"probes":{"stdoutKind":"other"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
@@ -6781,102 +6797,102 @@
 {"id":"G-0a783fa02d","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"nested":true,"stdoutTty":false,"spawnGate":"configured"},"outcome":"handback","reason":"nested-background"}
 {"id":"G-f234cc91ea","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"nested":true,"attachEnv":true,"stdoutTty":false,"spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-b645515213","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"envUtf8":false,"configStreamClis":["claude"]},"outcome":"handback","reason":"env-not-utf8"}
-{"id":"G-7b9424dc41","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"update":"check-due","migrated":false},"outcome":"handback","reason":"update-check-due"}
-{"id":"G-7cb719ffbd","command":"ay","args":["-p","hi","bash"],"probes":{"version":"1.320.2","config":"patterns"},"outcome":"handback","reason":"config-patterns"}
-{"id":"G-01adaa8cfe","command":"ay","args":["-y","claude","--version"],"probes":{"attachEnv":true,"spawnGate":"ay-home-empty"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
-{"id":"G-7b14f1e0a4","command":"ay","args":["--install","glm"],"probes":{"nested":true,"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
-{"id":"G-da624661ef","command":"ay","args":["-v"],"probes":{"debugEnv":true,"dyldEnv":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
-{"id":"G-3984ae3298","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"homeKnown":false,"installLabel":"project"},"outcome":"handback","reason":"home-unknown"}
+{"id":"G-00b822307b","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"update":"check-due","config":"schema"},"outcome":"handback","reason":"update-check-due"}
+{"id":"G-6bb5f1ec9a","command":"ay","args":["-p","hi","bash"],"probes":{"version":"1.320.2","configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=bash","-p","hi"]}
+{"id":"G-1180739b52","command":"ay","args":["-y","claude","--version"],"probes":{"stdoutTty":false,"updatedEnv":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-3ba438232b","command":"ay","args":["--install","glm"],"probes":{"attachEnv":true,"updatedEnv":true},"outcome":"handback","reason":"post-update"}
+{"id":"G-4dd5241267","command":"ay","args":["-v"],"probes":{"trayEnv":true,"nested":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-257cfbacda","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"homeKnown":false,"noExec":true},"outcome":"handback","reason":"home-unknown"}
 {"id":"G-511c1e1cb1","command":"ay","args":["claude","codex","is","slow"],"probes":{"homeKnown":false,"envFiles":"install-vars"},"outcome":"handback","reason":"home-unknown"}
-{"id":"G-e798df7ddb","command":"ay","args":["-p","hi","bash"],"probes":{"installLabel":"pnpm","exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
+{"id":"G-11a0c95279","command":"ay","args":["-p","hi","bash"],"probes":{"installLabel":"pnpm","cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
 {"id":"G-27a31f08c4","command":"ay","args":["claude","--","fix it"],"probes":{"cwdGone":true,"envUtf8":false},"outcome":"handback","reason":"cwd-gone"}
 {"id":"G-1570d2713d","command":"ay","args":["claude","--","fix it"],"probes":{"installLabel":"pnpm","noExec":true},"outcome":"handback","reason":"no-exec"}
-{"id":"G-285a399061","command":"ay","args":["claude","--","fix it"],"probes":{"envFiles":"present","cwdOccupied":true},"outcome":"handback","reason":"env-files"}
-{"id":"G-160eff9e33","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"killSwitch":true,"nested":true},"outcome":"handback","reason":"kill-switch"}
-{"id":"G-ccd11f67c5","command":"ay","args":["claude","--","--version"],"probes":{"pkg":"name","stdoutTty":false},"outcome":"handback","reason":"package-name"}
+{"id":"G-3275d08981","command":"ay","args":["claude","--","fix it"],"probes":{"installLabel":"npm","parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
+{"id":"G-b60669ebf5","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"killSwitch":true,"attachEnv":true},"outcome":"handback","reason":"kill-switch"}
+{"id":"G-6158cd9b1b","command":"ay","args":["claude","--","--version"],"probes":{"version":"1.320.2","spawnGate":"ay-home-empty"},"outcome":"answer","stdout":"agent-yes v1.320.2 (bun) rust (release)\n"}
 {"id":"G-b4ad2ced0d","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"version":"1.320.2","verboseEnv":true},"outcome":"handback","reason":"verbose-env"}
-{"id":"G-2062c88e49","command":"ay","args":["--install","glm"],"probes":{"homeKnown":false,"cwdOccupied":true},"outcome":"handback","reason":"home-unknown"}
+{"id":"G-e1046c4446","command":"ay","args":["--install","glm"],"probes":{"homeKnown":false,"parentInferable":true},"outcome":"handback","reason":"home-unknown"}
 {"id":"G-77a18c932a","command":"ay","args":["claude","codex","is","slow"],"probes":{"update":"install-due","migrated":false},"outcome":"handback","reason":"update-install-due"}
 {"id":"G-0e9f750f1b","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"version":"1.320.2","envFiles":"present"},"outcome":"handback","reason":"env-files"}
-{"id":"G-a75c451077","command":"ay","args":["--version"],"probes":{"bunStart":"config-file","exeDirConfig":true},"outcome":"handback","reason":"bun-config-file"}
+{"id":"G-4c887aca76","command":"ay","args":["--version"],"probes":{"bunStart":"config-file","cwdOccupied":true},"outcome":"handback","reason":"bun-config-file"}
 {"id":"G-dae87d323e","command":"ay","args":["claude"],"probes":{"cwdGone":true,"dyldEnv":true},"outcome":"handback","reason":"cwd-gone"}
-{"id":"G-69eb81c5b7","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"killSwitch":true,"homeDir":false},"outcome":"handback","reason":"kill-switch"}
+{"id":"G-33df6816ca","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"killSwitch":true,"migrated":false},"outcome":"handback","reason":"kill-switch"}
 {"id":"G-137e26fc52","command":"ay","args":["-y","claude","--version"],"probes":{"killSwitch":true,"verboseEnv":true},"outcome":"handback","reason":"kill-switch"}
-{"id":"G-9c19f01afd","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"cwdGone":true,"migrated":false},"outcome":"handback","reason":"cwd-gone"}
+{"id":"G-d4084df399","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"cwdGone":true,"config":"patterns"},"outcome":"handback","reason":"cwd-gone"}
 {"id":"G-6d49020092","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"envFiles":"install-vars","config":"schema"},"outcome":"handback","reason":"env-files"}
 {"id":"G-d91a4d5755","command":"ay","args":["--timeout","5s","codex"],"probes":{"homeKnown":false,"colourEnv":true},"outcome":"handback","reason":"home-unknown"}
 {"id":"G-d36355e8e1","command":"ay","args":["claude","codex","is","slow"],"probes":{"envUtf8":false,"attachEnv":true},"outcome":"handback","reason":"env-not-utf8"}
-{"id":"G-0da28201a9","command":"ay","args":["claude","codex","is","slow"],"probes":{"envUtf8":false,"updatedEnv":true},"outcome":"handback","reason":"env-not-utf8"}
-{"id":"G-ac9e8f5490","command":"ay","args":["-y","claude","--version"],"probes":{"homeKnown":false,"homeDir":false},"outcome":"handback","reason":"home-unknown"}
-{"id":"G-a597173039","command":"ay","args":["--version"],"probes":{"homeKnown":false,"homeDir":false},"outcome":"handback","reason":"home-unknown"}
+{"id":"G-5060115ad0","command":"ay","args":["claude","codex","is","slow"],"probes":{"envUtf8":false,"update":"install-due"},"outcome":"handback","reason":"env-not-utf8"}
+{"id":"G-b7bcec9ad6","command":"ay","args":["-y","claude","--version"],"probes":{"homeKnown":false,"migrated":false},"outcome":"handback","reason":"home-unknown"}
+{"id":"G-e9230c1f03","command":"ay","args":["--version"],"probes":{"homeKnown":false,"migrated":false},"outcome":"handback","reason":"home-unknown"}
 {"id":"G-6eca823d8d","command":"ay","args":["--robust","false","claude","-c"],"probes":{"homeKnown":false,"pkg":"unmapped"},"outcome":"handback","reason":"home-unknown"}
-{"id":"G-c90fa3ccf1","command":"ay","args":["claude","codex","is","slow"],"probes":{"trayEnv":true,"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
-{"id":"G-19f4c7b8a3","command":"ay","args":["--version"],"probes":{"envFiles":"present","config":"shape"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
-{"id":"G-dfb84bb166","command":"ay","args":["-y","claude","--version"],"probes":{"updatedEnv":true,"colourEnv":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-dd4a00cdd6","command":"ay","args":["claude","codex","is","slow"],"probes":{"dyldEnv":true,"parentInferable":true},"outcome":"handback","reason":"parent-inferable"}
+{"id":"G-7d15f0956c","command":"ay","args":["--version"],"probes":{"envFiles":"present","configStreamClis":["claude"]},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-8989f27cd2","command":"ay","args":["-y","claude","--version"],"probes":{"updatedEnv":true,"stdoutKind":"fifo"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-dcb7e03d9f","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"envFiles":"present","dyldEnv":true},"outcome":"handback","reason":"env-files"}
 {"id":"G-2acbe0ae73","command":"ay","args":["claude"],"probes":{"platform":"darwin","stdoutKind":"fifo"},"outcome":"native","runnerArgs":["--cli=claude"]}
-{"id":"G-5b499642cb","command":"ay","args":["--robust","false","claude","-c"],"probes":{"noExec":true,"spawnGate":"configured"},"outcome":"handback","reason":"no-exec"}
-{"id":"G-1aa6904bfd","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"noExec":true,"update":"check-due"},"outcome":"handback","reason":"no-exec"}
-{"id":"G-5fb89f012f","command":"ay","args":["--timeout","5s","codex"],"probes":{"pkg":"git","cwdOccupied":true},"outcome":"handback","reason":"package-git"}
-{"id":"G-280c1ac4c6","command":"ay","args":["claude","--","--version"],"probes":{"homeDir":false,"configStreamClis":["claude"]},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-d41493042e","command":"ay","args":["--robust","false","claude","-c"],"probes":{"verboseEnv":true,"updatedEnv":true},"outcome":"handback","reason":"verbose-env"}
+{"id":"G-a4d668402c","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"verboseEnv":true,"homeDir":false},"outcome":"handback","reason":"verbose-env"}
+{"id":"G-370f8e3c18","command":"ay","args":["--timeout","5s","codex"],"probes":{"pkg":"git","parentInferable":true},"outcome":"handback","reason":"package-git"}
+{"id":"G-f414f51b98","command":"ay","args":["claude","--","--version"],"probes":{"migrated":false,"exeDirConfig":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-8bece274d4","command":"ay","args":["--timeout","5s","codex"],"probes":{"nested":true,"homeDir":false},"outcome":"handback","reason":"home-dir-missing"}
-{"id":"G-a044e0bc2d","command":"ay","args":["claude","codex","is","slow"],"probes":{"trayEnv":true,"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=claude","codex","is","slow"]}
+{"id":"G-80c7d67adc","command":"ay","args":["claude","codex","is","slow"],"probes":{"trayEnv":true,"nested":true},"outcome":"native","runnerArgs":["--cli=claude","codex","is","slow"]}
 {"id":"G-162b19d911","command":"ay","args":["claude","--","--version"],"probes":{"dyldEnv":true,"cwdOccupied":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
-{"id":"G-93d45675fb","command":"ay","args":["-y","claude","--version"],"probes":{"noExec":true,"cwdOccupied":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-5b6d58c4af","command":"ay","args":["-y","claude","--version"],"probes":{"verboseEnv":true,"parentInferable":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-2998501d3e","command":"ay","args":["--version"],"probes":{"envFiles":"present","noExec":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
-{"id":"G-3a3d3d1983","command":"ay","args":["claude","codex","is","slow"],"probes":{"migrated":false,"exeDirConfig":true},"outcome":"handback","reason":"migration-due"}
-{"id":"G-d609d11ea4","command":"ay","args":["-c","claude","--model","opus"],"probes":{"dyldEnv":true,"spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
-{"id":"G-30ffe7adcd","command":"ay","args":["claude","--","--version"],"probes":{"update":"check-due","colourEnv":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
-{"id":"G-8ac6e6ea82","command":"ay","args":["claude"],"probes":{"installLabel":"npm","exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
-{"id":"G-c10d6e3b3c","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"cwdGone":true,"colourEnv":true},"outcome":"handback","reason":"cwd-gone"}
-{"id":"G-8ab2be1c9e","command":"ay","args":["claude","--","--version"],"probes":{"noExec":true,"exeDirConfig":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-664f03705b","command":"ay","args":["claude","codex","is","slow"],"probes":{"config":"extra-cli","cwdOccupied":true},"outcome":"handback","reason":"config-extra-cli"}
+{"id":"G-9fbd42cc01","command":"ay","args":["-c","claude","--model","opus"],"probes":{"nested":true,"updatedEnv":true},"outcome":"handback","reason":"post-update"}
+{"id":"G-d8b368e294","command":"ay","args":["claude","--","--version"],"probes":{"homeDir":false,"colourEnv":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-2483de2cfd","command":"ay","args":["claude"],"probes":{"noExec":true,"exeDirConfig":true},"outcome":"handback","reason":"no-exec"}
+{"id":"G-feb33eef76","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"bunStart":"global-bunfig","colourEnv":true},"outcome":"handback","reason":"bun-global-bunfig"}
+{"id":"G-da6f1372fa","command":"ay","args":["claude","--","--version"],"probes":{"verboseEnv":true,"cwdOccupied":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
 {"id":"G-c18f60c28f","command":"ay","args":["--install","glm"],"probes":{"envUtf8":false,"nested":true},"outcome":"handback","reason":"env-not-utf8"}
 {"id":"G-9736e63e1b","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"nested":true,"update":"check-due"},"outcome":"handback","reason":"update-check-due"}
-{"id":"G-a034ed17e1","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"installLabel":"project","attachEnv":true},"outcome":"native","runnerArgs":["--cli=codex","--idle-action","/exit","--","x"]}
+{"id":"G-37c1b0f70b","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"installLabel":"project","stdoutTty":false},"outcome":"handback","reason":"nested-background"}
 {"id":"G-57464f54ae","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"cwdGone":true,"stdoutTty":false},"outcome":"handback","reason":"cwd-gone"}
-{"id":"G-bbc4c76c3e","command":"ay","args":["-c","claude","--model","opus"],"probes":{"pkg":"path","cwdGone":true},"outcome":"handback","reason":"package-path"}
-{"id":"G-5e79cdc4dd","command":"ay","args":["-y","claude"],"probes":{"pkg":"git","updatedEnv":true},"outcome":"handback","reason":"package-git"}
-{"id":"G-4e909b2e39","command":"ay","args":["claude","codex","is","slow"],"probes":{"cwdGone":true,"debugEnv":true},"outcome":"handback","reason":"cwd-gone"}
-{"id":"G-c278332d5a","command":"ay","args":["--install","glm"],"probes":{"build":"debug","verboseEnv":true},"outcome":"handback","reason":"verbose-env"}
+{"id":"G-e0305484b2","command":"ay","args":["-c","claude","--model","opus"],"probes":{"version":"1.320.2","cwdGone":true},"outcome":"handback","reason":"cwd-gone"}
+{"id":"G-cd8e2cfd78","command":"ay","args":["-y","claude"],"probes":{"pkg":"git","update":"install-due"},"outcome":"handback","reason":"package-git"}
+{"id":"G-b2a91e93a1","command":"ay","args":["claude","codex","is","slow"],"probes":{"cwdGone":true,"trayEnv":true},"outcome":"handback","reason":"cwd-gone"}
+{"id":"G-cdd9dce65c","command":"ay","args":["--install","glm"],"probes":{"build":"debug","debugEnv":true},"outcome":"handback","reason":"debug-env"}
 {"id":"G-13464dfc7f","command":"ay","args":["--timeout","5s","codex"],"probes":{"envUtf8":false,"verboseEnv":true},"outcome":"handback","reason":"env-not-utf8"}
-{"id":"G-ae0e6b3871","command":"ay","args":["--timeout","5s","codex"],"probes":{"update":"check-due","config":"patterns"},"outcome":"handback","reason":"update-check-due"}
-{"id":"G-540d0ab1b6","command":"ay","args":["-c","claude","--model","opus"],"probes":{"dyldEnv":true,"config":"extra-cli"},"outcome":"handback","reason":"config-extra-cli"}
-{"id":"G-6c5db903e7","command":"ay","args":["-c","claude","--model","opus"],"probes":{"killSwitch":true,"stdoutTty":false},"outcome":"handback","reason":"kill-switch"}
-{"id":"G-3c082ef1c6","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"debugEnv":true,"dyldEnv":true},"outcome":"handback","reason":"debug-env"}
-{"id":"G-e978e39c77","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"homeKnown":false,"trayEnv":true},"outcome":"handback","reason":"home-unknown"}
-{"id":"G-9590ca3118","command":"ay","args":["--timeout","5s","codex"],"probes":{"updatedEnv":true,"cwdOccupied":true},"outcome":"handback","reason":"post-update"}
-{"id":"G-3a634e48fc","command":"ay","args":["--robust","false","claude","-c"],"probes":{"debugEnv":true,"colourEnv":true},"outcome":"handback","reason":"debug-env"}
+{"id":"G-54272be4cf","command":"ay","args":["--timeout","5s","codex"],"probes":{"update":"check-due","configStreamClis":["codex","qwen"]},"outcome":"handback","reason":"update-check-due"}
+{"id":"G-d0c68460b6","command":"ay","args":["-c","claude","--model","opus"],"probes":{"dyldEnv":true,"configStreamClis":["codex","qwen"]},"outcome":"native","runnerArgs":["--cli=claude","-c","--model","opus"]}
+{"id":"G-eda9c225d3","command":"ay","args":["-c","claude","--model","opus"],"probes":{"homeKnown":false,"spawnGate":"configured"},"outcome":"handback","reason":"home-unknown"}
+{"id":"G-6400a5c8a7","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"debugEnv":true,"nested":true},"outcome":"handback","reason":"debug-env"}
+{"id":"G-ef95b6eb97","command":"ay","args":["--auto=no","qwen","--","go"],"probes":{"homeKnown":false,"dyldEnv":true},"outcome":"handback","reason":"home-unknown"}
+{"id":"G-e056c29d2d","command":"ay","args":["--timeout","5s","codex"],"probes":{"update":"install-due","parentInferable":true},"outcome":"handback","reason":"update-install-due"}
+{"id":"G-22e939ac93","command":"ay","args":["--robust","false","claude","-c"],"probes":{"trayEnv":true,"colourEnv":true},"outcome":"handback","reason":"banner-colour"}
 {"id":"G-2d883c214e","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"trayEnv":true,"homeDir":false},"outcome":"handback","reason":"home-dir-missing"}
 {"id":"G-181caf9356","command":"ay","args":["claude","--","fix it"],"probes":{"noExec":true,"spawnGate":"configured"},"outcome":"handback","reason":"no-exec"}
-{"id":"G-86c40e2291","command":"ay","args":["-p","hi","bash"],"probes":{"verboseEnv":true,"updatedEnv":true},"outcome":"handback","reason":"verbose-env"}
-{"id":"G-c1ee4fb64f","command":"ay","args":["claude"],"probes":{"attachEnv":true,"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-dbc62fb543","command":"ay","args":["-p","hi","bash"],"probes":{"verboseEnv":true,"update":"install-due"},"outcome":"handback","reason":"verbose-env"}
+{"id":"G-95cf70917c","command":"ay","args":["claude"],"probes":{"stdoutTty":false,"parentInferable":true},"outcome":"handback","reason":"nested-background"}
 {"id":"G-f9eff02411","command":"ay","args":["--timeout","5s","codex"],"probes":{"verboseEnv":true,"config":"patterns"},"outcome":"handback","reason":"verbose-env"}
 {"id":"G-6babe43ce9","command":"ay","args":["claude","codex","is","slow"],"probes":{"verboseEnv":true,"stdoutKind":"fifo"},"outcome":"handback","reason":"verbose-env"}
-{"id":"G-c6f72bd6c5","command":"ay","args":["-c","claude","--model","opus"],"probes":{"debugEnv":true,"dyldEnv":true},"outcome":"handback","reason":"debug-env"}
-{"id":"G-eb00ca8a34","command":"ay","args":["claude"],"probes":{"envFiles":"present","update":"install-due"},"outcome":"handback","reason":"env-files"}
+{"id":"G-bc76e777e7","command":"ay","args":["-c","claude","--model","opus"],"probes":{"trayEnv":true,"dyldEnv":true},"outcome":"native","runnerArgs":["--cli=claude","-c","--model","opus"]}
+{"id":"G-c6c238f774","command":"ay","args":["claude"],"probes":{"installLabel":"pnpm","update":"install-due"},"outcome":"handback","reason":"update-install-due"}
 {"id":"G-b6b2996704","command":"ay","args":["claude"],"probes":{"homeKnown":false,"colourEnv":true},"outcome":"handback","reason":"home-unknown"}
-{"id":"G-f4d0e8e992","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"envUtf8":false,"exeDirConfig":true},"outcome":"handback","reason":"env-not-utf8"}
-{"id":"G-dfeacd137a","command":"ay","args":["--robust","false","claude","-c"],"probes":{"update":"check-due","cwdOccupied":true},"outcome":"handback","reason":"update-check-due"}
-{"id":"G-44999c6d0f","command":"ay","args":["--timeout","5s","codex"],"probes":{"killSwitch":true,"dyldEnv":true},"outcome":"handback","reason":"kill-switch"}
-{"id":"G-e924047784","command":"ay","args":["-p","hi","bash"],"probes":{"update":"install-due","configStreamClis":["claude"]},"outcome":"handback","reason":"update-install-due"}
-{"id":"G-45e8629846","command":"ay","args":["--robust","false","claude","-c"],"probes":{"updatedEnv":true,"colourEnv":true},"outcome":"handback","reason":"post-update"}
-{"id":"G-eb4078892d","command":"ay","args":["-y","claude","--version"],"probes":{"build":"debug","homeDir":false},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (debug)\n"}
-{"id":"G-16cbf7f372","command":"ay","args":["--robust","false","claude","-c"],"probes":{"envUtf8":false,"envFiles":"install-vars"},"outcome":"handback","reason":"env-not-utf8"}
-{"id":"G-97edf55186","command":"ay","args":["-y","claude"],"probes":{"cwdGone":true,"config":"unreadable"},"outcome":"handback","reason":"cwd-gone"}
-{"id":"G-32b4f79e46","command":"ay","args":["claude"],"probes":{"installLabel":"npm","trayEnv":true},"outcome":"native","runnerArgs":["--cli=claude"]}
-{"id":"G-f7a5d657d7","command":"ay","args":["-p","hi","bash"],"probes":{"debugEnv":true,"attachEnv":true},"outcome":"handback","reason":"debug-env"}
-{"id":"G-4195dc0e28","command":"ay","args":["claude"],"probes":{"debugEnv":true,"config":"extra-cli"},"outcome":"handback","reason":"debug-env"}
-{"id":"G-7cbe0d03a6","command":"ay","args":["claude","codex","is","slow"],"probes":{"version":"1.320.2","spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
+{"id":"G-9bb9717ab4","command":"ay","args":["--idle-action","/exit","codex","--","x"],"probes":{"envUtf8":false,"cwdOccupied":true},"outcome":"handback","reason":"env-not-utf8"}
+{"id":"G-57c7fe9e0e","command":"ay","args":["--robust","false","claude","-c"],"probes":{"homeDir":false,"parentInferable":true},"outcome":"handback","reason":"home-dir-missing"}
+{"id":"G-2cb6d0f7d4","command":"ay","args":["--timeout","5s","codex"],"probes":{"killSwitch":true,"nested":true},"outcome":"handback","reason":"kill-switch"}
+{"id":"G-a8b2936805","command":"ay","args":["-p","hi","bash"],"probes":{"homeDir":false,"exeDirConfig":true},"outcome":"handback","reason":"home-dir-missing"}
+{"id":"G-62cc0561b5","command":"ay","args":["--robust","false","claude","-c"],"probes":{"update":"check-due","colourEnv":true},"outcome":"handback","reason":"update-check-due"}
+{"id":"G-1871633ba7","command":"ay","args":["-y","claude","--version"],"probes":{"cwdGone":true,"homeDir":false},"outcome":"handback","reason":"cwd-gone"}
+{"id":"G-79b5f672e5","command":"ay","args":["--robust","false","claude","-c"],"probes":{"envUtf8":false,"installLabel":"unknown"},"outcome":"handback","reason":"env-not-utf8"}
+{"id":"G-a6e83ddba5","command":"ay","args":["-y","claude"],"probes":{"cwdGone":true,"configStreamClis":["claude"]},"outcome":"handback","reason":"cwd-gone"}
+{"id":"G-103649bfbf","command":"ay","args":["claude"],"probes":{"noExec":true,"trayEnv":true},"outcome":"handback","reason":"no-exec"}
+{"id":"G-df7fc021da","command":"ay","args":["-p","hi","bash"],"probes":{"debugEnv":true,"stdoutTty":false},"outcome":"handback","reason":"debug-env"}
+{"id":"G-4a7fe55554","command":"ay","args":["claude"],"probes":{"debugEnv":true,"configStreamClis":["codex","qwen"]},"outcome":"handback","reason":"debug-env"}
+{"id":"G-64d5df6fe2","command":"ay","args":["claude","codex","is","slow"],"probes":{"build":"debug","spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
 {"id":"G-a6111888a0","command":"ay","args":["-v"],"probes":{"dyldEnv":true,"migrated":false},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
-{"id":"G-c2b2b5bc25","command":"ay","args":["claude","--","fix it"],"probes":{"version":"1.320.2","spawnGate":"configured"},"outcome":"handback","reason":"spawn-gate"}
-{"id":"G-ee08d7357e","command":"ay","args":["-v"],"probes":{"homeDir":false,"configStreamClis":["codex","qwen"]},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
-{"id":"G-b16e7c4ab2","command":"ay","args":["claude","--","fix it"],"probes":{"stdoutTty":false,"cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
-{"id":"G-003fc33d1d","command":"ay","args":["--timeout","5s","codex"],"probes":{"build":"debug","exeDirConfig":true},"outcome":"handback","reason":"exe-dir-config"}
-{"id":"G-10a0d8059e","command":"ay","args":["-y","claude"],"probes":{"noExec":true,"dyldEnv":true},"outcome":"handback","reason":"no-exec"}
-{"id":"G-7d51f7d9bd","command":"ay","args":["--timeout","5s","codex"],"probes":{"killSwitch":true,"cwdOccupied":true},"outcome":"handback","reason":"kill-switch"}
-{"id":"G-dff5602bc8","command":"ay","args":["--version"],"probes":{"verboseEnv":true,"spawnGate":"configured"},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
-{"id":"G-99e66e8c35","command":"ay","args":["claude"],"probes":{"envFiles":"install-vars","stdoutTty":false},"outcome":"handback","reason":"env-files"}
-{"id":"G-c4dab3060a","command":"ay","args":["claude"],"probes":{"envFiles":"present","update":"check-due"},"outcome":"handback","reason":"env-files"}
-{"id":"G-6a5eafabd0","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"version":"1.320.2","stdoutTty":false},"outcome":"native","runnerArgs":["--cli=cursor","--use-skills","--queue"]}
-{"id":"G-0e6832c47d","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"envFiles":"present","stdoutTty":false},"outcome":"handback","reason":"env-files"}
-{"id":"G-6b57f84dd0","command":"ay","args":["-c","claude","--model","opus"],"probes":{"verboseEnv":true,"exeDirConfig":true},"outcome":"handback","reason":"verbose-env"}
+{"id":"G-032a6c2b7a","command":"ay","args":["claude","--","fix it"],"probes":{"version":"1.320.2","updatedEnv":true},"outcome":"handback","reason":"post-update"}
+{"id":"G-4f15f88e41","command":"ay","args":["-v"],"probes":{"migrated":false,"exeDirConfig":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-5cac4f5294","command":"ay","args":["claude","--","fix it"],"probes":{"stdoutTty":false,"parentInferable":true},"outcome":"handback","reason":"nested-background"}
+{"id":"G-cb6f4457c3","command":"ay","args":["--timeout","5s","codex"],"probes":{"build":"debug","cwdOccupied":true},"outcome":"handback","reason":"cwd-occupied"}
+{"id":"G-baec79a0b3","command":"ay","args":["-y","claude"],"probes":{"noExec":true,"nested":true},"outcome":"handback","reason":"no-exec"}
+{"id":"G-1d7648ddb1","command":"ay","args":["--timeout","5s","codex"],"probes":{"killSwitch":true,"parentInferable":true},"outcome":"handback","reason":"kill-switch"}
+{"id":"G-7dd1226c00","command":"ay","args":["--version"],"probes":{"debugEnv":true,"updatedEnv":true},"outcome":"answer","stdout":"agent-yes v9.9.9 (bun) rust (release)\n"}
+{"id":"G-80ab960c43","command":"ay","args":["claude"],"probes":{"envFiles":"install-vars","spawnGate":"configured"},"outcome":"handback","reason":"env-files"}
+{"id":"G-8498fdb553","command":"ay","args":["claude"],"probes":{"envFiles":"present","homeDir":false},"outcome":"handback","reason":"env-files"}
+{"id":"G-106a451885","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"version":"1.320.2","spawnGate":"ay-home-empty"},"outcome":"handback","reason":"ay-home-empty"}
+{"id":"G-9498f22d8d","command":"ay","args":["--use-skills","--queue","cursor"],"probes":{"installLabel":"pnpm dlx","stdoutTty":false},"outcome":"handback","reason":"nested-background"}
+{"id":"G-f7a2d6bc96","command":"ay","args":["-c","claude","--model","opus"],"probes":{"verboseEnv":true,"cwdOccupied":true},"outcome":"handback","reason":"verbose-env"}

@@ -212,7 +212,7 @@ const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
   dyldEnv: [[true, NATIVE]], // S4a is macOS only
   nested: [[true, NATIVE]], // stdout is a terminal
   attachEnv: [[true, NATIVE]],
-  stdoutTty: [[false, NATIVE]], // not nested
+  stdoutTty: [[false, "nested-background"]], // nested or not
   spawnGate: [
     ["configured", "spawn-gate"],
     ["ay-home-empty", "ay-home-empty"],
@@ -238,6 +238,7 @@ const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
   ],
   exeDirConfig: [[true, "exe-dir-config"]],
   cwdOccupied: [[true, "cwd-occupied"]],
+  parentInferable: [[true, "parent-inferable"]],
   stdoutKind: [
     ["fifo", NATIVE],
     ["socket", NATIVE],
@@ -264,6 +265,8 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude"], { nested: true, stdoutTty: false }, "nested-background"],
   [["claude"], { nested: true, stdoutTty: false, attachEnv: true }, NATIVE],
   [["claude"], { nested: true, stdoutTty: false, spawnGate: "configured" }, "nested-background"],
+  [["claude"], { stdoutTty: false }, "nested-background"],
+  [["claude"], { stdoutTty: false, attachEnv: true }, NATIVE],
   [["claude"], { spawnGate: "configured", updatedEnv: true }, "spawn-gate"],
   [["claude"], { updatedEnv: true, update: "check-due" }, "post-update"],
   [["claude"], { update: "install-due", homeDir: false }, "update-install-due"],
@@ -272,7 +275,8 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude"], { config: "patterns", configStreamClis: ["claude"] }, "config-patterns"],
   [["claude"], { configStreamClis: ["claude"], exeDirConfig: true }, "exe-dir-config"],
   [["claude"], { exeDirConfig: true, cwdOccupied: true }, "exe-dir-config"],
-  [["claude"], { cwdOccupied: true, stdoutKind: "other" }, "cwd-occupied"],
+  [["claude"], { cwdOccupied: true, parentInferable: true }, "cwd-occupied"],
+  [["claude"], { parentInferable: true, stdoutKind: "other" }, "parent-inferable"],
   [["claude"], { stdoutKind: "other", colourEnv: true }, "banner-stdout"],
   [["codex"], { configStreamClis: ["claude"] }, NATIVE],
   // The shape comes before every probe but G0 and G1.

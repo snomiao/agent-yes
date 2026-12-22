@@ -22,6 +22,15 @@ pub struct StreamLaunchPlan {
     pub args: Vec<String>,
     pub prompt: Option<String>,
     pub caps: StreamCapabilities,
+    /// Optional model override extracted for protocols that configure model in RPC handshake
+    /// (e.g. `codex app-server` `thread/start.params.model`, `agy acp` `session/set_model`).
+    pub model: Option<String>,
+    /// Optional reasoning effort extracted for RPC protocols (`--effort <level>`).
+    pub effort: Option<String>,
+    /// Optional sandbox policy extracted for `codex app-server` `thread/start.params.sandbox`.
+    pub sandbox: Option<String>,
+    /// True when `-y` / `--dangerously-bypass-approvals-and-sandbox` was requested.
+    pub bypass_approvals: bool,
 }
 
 /// Read the last native flag value before `--`, supporting both `--flag val`
@@ -84,15 +93,18 @@ pub fn with_stream_flags(cli: &str, args: &[String]) -> Vec<String> {
             );
         }
         "codex" | "codex-ds" | "codex-ds-direct" => {
-            let has_exec = out.first().map(|s| s.as_str()) == Some("exec");
-            let has_app_server = out.first().map(|s| s.as_str()) == Some("app-server");
-            if !has_exec && !has_app_server {
-                let mut prefixed = vec!["exec".to_string(), "--json".to_string()];
+            // If the user explicitly asked for `exec`, keep `codex exec --json`
+            // (output-only). Otherwise use `codex app-server` so `--stream codex`
+            // gets live token-by-token streaming, persistent multi-turn inputbox,
+            // mid-turn steering (`turn/steer`), and interactive approvals!
+            let has_exec = out.iter().any(|s| s == "exec");
+            if has_exec {
+                return normalize_codex_exec_args(&out, true);
+            }
+            if !out.iter().any(|s| s == "app-server") {
+                let mut prefixed = vec!["app-server".to_string()];
                 prefixed.extend(out);
                 return prefixed;
-            }
-            if has_exec && !has_flag_before_sep(&out, "--json") {
-                out.insert(1, "--json".to_string());
             }
         }
         "opencode" => {
@@ -148,6 +160,31 @@ pub fn with_stream_flags(cli: &str, args: &[String]) -> Vec<String> {
                 .map(String::from),
             );
         }
+        "agy" => {
+            // If the user explicitly asked for `--output-format stream-json`, keep
+            // `agy --output-format stream-json`. Otherwise use `agy acp` (Agent Client
+            // Protocol JSON-RPC) so `ay --stream agy` gets live token streaming,
+            // 20ms `session/cancel` mid-turn steering, live `/model` & `/effort`
+            // switching, and interactive permissions!
+            if native_flag_value(&out, "--output-format") == Some("stream-json") {
+                if native_flag_value(&out, "--input-format").is_none() {
+                    out.extend(
+                        ["--input-format", "stream-json"]
+                            .into_iter()
+                            .map(String::from),
+                    );
+                }
+                if !out.iter().any(|a| {
+                    a == "-p" || a == "--print" || a.starts_with("-p=") || a.starts_with("--print=")
+                }) {
+                    out.extend(["-p", ""].into_iter().map(String::from));
+                }
+            } else if !out.iter().any(|a| a == "acp") {
+                let mut prefixed = vec!["acp".to_string()];
+                prefixed.extend(out);
+                return prefixed;
+            }
+        }
         _ => {
             // Unknown CLI with explicit `--stream`: pass through args unchanged
             // and let the pipe runner + universal NDJSON parser handle output.
@@ -173,8 +210,12 @@ pub fn detect_protocol_from_args(cli: &str, args: &[String]) -> Option<StreamPro
             if is_exec && has_flag_before_sep(args, "--json") {
                 return Some(StreamProtocol::Codex);
             }
-            if args.first().map(|s| s.as_str()) == Some("app-server") {
-                return Some(StreamProtocol::Codex);
+            if args
+                .iter()
+                .take_while(|a| a.as_str() != "--")
+                .any(|a| a == "app-server")
+            {
+                return Some(StreamProtocol::CodexAppServer);
             }
         }
         "opencode" => {
@@ -185,6 +226,15 @@ pub fn detect_protocol_from_args(cli: &str, args: &[String]) -> Option<StreamPro
         "pi" => {
             if matches!(native_flag_value(args, "--mode"), Some("json" | "rpc")) {
                 return Some(StreamProtocol::Pi);
+            }
+        }
+        "agy" => {
+            if args
+                .iter()
+                .take_while(|a| a.as_str() != "--")
+                .any(|a| a == "acp")
+            {
+                return Some(StreamProtocol::AgyAcp);
             }
         }
         _ => {}
@@ -217,6 +267,27 @@ pub fn derive_capabilities(protocol: StreamProtocol, args: &[String]) -> StreamC
                 stdio_permissions: false,
             }
         }
+        StreamProtocol::Agy => {
+            let json_stdin = native_flag_value(args, "--input-format") == Some("stream-json");
+            StreamCapabilities {
+                json_stdin,
+                replay_receipts: false,
+                json_interrupt: false,
+                stdio_permissions: false,
+            }
+        }
+        StreamProtocol::AgyAcp => StreamCapabilities {
+            json_stdin: true,
+            replay_receipts: false,
+            json_interrupt: true,
+            stdio_permissions: true,
+        },
+        StreamProtocol::CodexAppServer => StreamCapabilities {
+            json_stdin: true,
+            replay_receipts: true,
+            json_interrupt: true,
+            stdio_permissions: true,
+        },
         StreamProtocol::Codex | StreamProtocol::OpenCode | StreamProtocol::Generic => {
             StreamCapabilities::default()
         }
@@ -260,9 +331,49 @@ pub fn plan_stream_launch(
     // Split flags from positional prompt words for Claude/GLM/Gemini/Cursor/Amp
     // so bidirectional JSON stdin receives the initial prompt via `send()` rather
     // than as a positional CLI arg.
+    let mut model = None;
+    let mut effort = None;
+    let mut sandbox = None;
+    let mut bypass_approvals = false;
+
     let (args, prompt) = match protocol {
         StreamProtocol::Claude | StreamProtocol::Gemini => {
             split_claude_args(&candidate, explicit_prompt)
+        }
+        StreamProtocol::Agy => split_agy_args(&candidate, explicit_prompt),
+        StreamProtocol::AgyAcp => {
+            let (acp_args, prompt, m, e, yolo) = split_agy_acp_args(&candidate, explicit_prompt);
+            model = m;
+            effort = e;
+            bypass_approvals = yolo;
+            (acp_args, prompt)
+        }
+        StreamProtocol::CodexAppServer => {
+            let (app_args, prompt, m, s, yolo) =
+                split_codex_app_server_args(&candidate, explicit_prompt);
+            model = m;
+            sandbox = s;
+            bypass_approvals = yolo;
+            (app_args, prompt)
+        }
+        StreamProtocol::Codex => {
+            let mut args = Vec::new();
+            let mut words = Vec::new();
+            let mut after_sep = false;
+            for arg in &candidate {
+                if !after_sep && arg == "--" {
+                    after_sep = true;
+                    continue;
+                }
+                if after_sep {
+                    words.push(arg.clone());
+                } else {
+                    args.push(arg.clone());
+                }
+            }
+            args = normalize_codex_exec_args(&args, false);
+            let prompt = join_prompt(explicit_prompt, &words);
+            (args, prompt)
         }
         _ => {
             let mut args = Vec::new();
@@ -291,6 +402,10 @@ pub fn plan_stream_launch(
         args,
         prompt,
         caps,
+        model,
+        effort,
+        sandbox,
+        bypass_approvals,
     })
 }
 
@@ -345,6 +460,281 @@ fn split_claude_args(
         i += 1;
     }
     (args, join_prompt(explicit_prompt, &words))
+}
+
+/// Normalize `agy acp` arguments:
+/// - keeps flags accepted by `agy acp` (`--add-dir`, `--agent`, `--dangerously-skip-permissions`, `--log-file`, etc.)
+/// - extracts `--model` / `--effort` to apply via `session/set_model` after `session/new`
+/// - collects positional prompt words for the initial `session/prompt` RPC call
+fn split_agy_acp_args(
+    candidate: &[String],
+    explicit_prompt: Option<&str>,
+) -> (
+    Vec<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    bool,
+) {
+    let mut acp_args = vec!["acp".to_string()];
+    let mut words = Vec::new();
+    let mut model = None;
+    let mut effort = None;
+    let mut bypass = false;
+    let mut i = 0;
+    while i < candidate.len() {
+        let arg = &candidate[i];
+        if arg == "--" {
+            words.extend(candidate[i + 1..].iter().cloned());
+            break;
+        }
+        if arg == "acp" {
+            i += 1;
+            continue;
+        }
+        if arg == "--dangerously-skip-permissions" {
+            bypass = true;
+            acp_args.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        if arg == "-m" || arg == "--model" {
+            if i + 1 < candidate.len() {
+                model = Some(candidate[i + 1].clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(val) = arg.strip_prefix("--model=") {
+            model = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if arg == "--effort" {
+            if i + 1 < candidate.len() {
+                effort = Some(candidate[i + 1].clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(val) = arg.strip_prefix("--effort=") {
+            effort = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if matches!(
+            arg.as_str(),
+            "--add-dir" | "--agent" | "--log-file" | "--app-data-dir" | "--gemini-dir"
+        ) {
+            acp_args.push(arg.clone());
+            if i + 1 < candidate.len() {
+                acp_args.push(candidate[i + 1].clone());
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if arg.starts_with("--add-dir=")
+            || arg.starts_with("--agent=")
+            || arg.starts_with("--log-file=")
+        {
+            acp_args.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        if !arg.starts_with('-') {
+            words.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+    (
+        acp_args,
+        join_prompt(explicit_prompt, &words),
+        model,
+        effort,
+        bypass,
+    )
+}
+
+/// Split `agy` flags from positional prompt words while keeping `-p <val>` paired
+/// (since `agy`'s `-p` takes an argument, unlike Claude's boolean `-p`).
+fn split_agy_args(
+    candidate: &[String],
+    explicit_prompt: Option<&str>,
+) -> (Vec<String>, Option<String>) {
+    let booleans = [
+        "-c",
+        "--continue",
+        "--dangerously-skip-permissions",
+        "--disable-slash-commands",
+        "--hub",
+        "--new-project",
+        "--no-server",
+        "--remote-control",
+        "--sandbox",
+        "--server",
+    ];
+    let mut args = Vec::new();
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < candidate.len() {
+        let arg = &candidate[i];
+        if arg == "--" {
+            words.extend(candidate[i + 1..].iter().cloned());
+            break;
+        }
+        if !arg.starts_with('-') {
+            words.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        args.push(arg.clone());
+        let is_bool = booleans.contains(&arg.as_str());
+        if !arg.contains('=') && !is_bool && i + 1 < candidate.len() {
+            let next = &candidate[i + 1];
+            if arg == "-p" || arg == "--print" || arg == "--prompt" || !next.starts_with('-') {
+                args.push(next.clone());
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    (args, join_prompt(explicit_prompt, &words))
+}
+
+/// Normalize `codex app-server` arguments:
+/// - keeps flags accepted by `codex app-server` (`-c`/`--config`, `--enable`, `--disable`, `--listen`, `--stdio`, `--strict-config`, etc.)
+/// - strips interactive-only `--search` from `defaultArgs`
+/// - extracts `-m`/`--model`, `-s`/`--sandbox`, and `--dangerously-bypass-approvals-and-sandbox`
+///   to pass in the JSON-RPC `thread/start` params
+/// - collects positional prompt words for the initial `turn/start` RPC call
+fn split_codex_app_server_args(
+    candidate: &[String],
+    explicit_prompt: Option<&str>,
+) -> (
+    Vec<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    bool,
+) {
+    let mut app_args = vec!["app-server".to_string()];
+    let mut words = Vec::new();
+    let mut model = None;
+    let mut sandbox = None;
+    let mut bypass = false;
+    let mut i = 0;
+    while i < candidate.len() {
+        let arg = &candidate[i];
+        if arg == "--" {
+            words.extend(candidate[i + 1..].iter().cloned());
+            break;
+        }
+        if arg == "app-server" || arg == "--search" {
+            i += 1;
+            continue;
+        }
+        if arg == "--dangerously-bypass-approvals-and-sandbox" || arg == "--yolo" {
+            bypass = true;
+            i += 1;
+            continue;
+        }
+        if arg == "-m" || arg == "--model" {
+            if i + 1 < candidate.len() {
+                model = Some(candidate[i + 1].clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(val) = arg.strip_prefix("--model=") {
+            model = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if arg == "-s" || arg == "--sandbox" {
+            if i + 1 < candidate.len() {
+                sandbox = Some(candidate[i + 1].clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(val) = arg.strip_prefix("--sandbox=") {
+            sandbox = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if matches!(
+            arg.as_str(),
+            "-c" | "--config" | "--enable" | "--disable" | "--listen"
+        ) {
+            app_args.push(arg.clone());
+            if i + 1 < candidate.len() {
+                app_args.push(candidate[i + 1].clone());
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if arg.starts_with("--config=")
+            || arg.starts_with("--enable=")
+            || arg.starts_with("--disable=")
+            || arg.starts_with("--listen=")
+            || matches!(
+                arg.as_str(),
+                "--stdio" | "--strict-config" | "--analytics-default-enabled"
+            )
+        {
+            app_args.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        if !arg.starts_with('-') {
+            words.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        // Ignore unknown interactive-only flags rather than crashing `codex app-server`.
+        i += 1;
+    }
+    (
+        app_args,
+        join_prompt(explicit_prompt, &words),
+        model,
+        sandbox,
+        bypass,
+    )
+}
+
+/// Normalize `codex exec` arguments for NDJSON mode:
+/// - strips `--search` (an interactive-only flag from `defaultArgs` that `codex exec` rejects)
+/// - places `exec` at index 0 (even when `defaultArgs` prepended `-c ...`)
+/// - ensures `--json` is present right after `exec` when `ensure_json` is true
+fn normalize_codex_exec_args(raw: &[String], ensure_json: bool) -> Vec<String> {
+    let mut rest = Vec::with_capacity(raw.len());
+    let mut saw_exec = false;
+    let mut saw_json = false;
+    for arg in raw {
+        if arg == "--search" {
+            continue;
+        }
+        if !saw_exec && arg == "exec" {
+            saw_exec = true;
+            continue;
+        }
+        if arg == "--json" {
+            saw_json = true;
+            continue;
+        }
+        rest.push(arg.clone());
+    }
+    let mut out = Vec::with_capacity(rest.len() + 2);
+    out.push("exec".to_string());
+    if saw_json || ensure_json {
+        out.push("--json".to_string());
+    }
+    out.extend(rest);
+    out
 }
 
 fn join_prompt(explicit_prompt: Option<&str>, words: &[String]) -> Option<String> {
@@ -571,10 +961,44 @@ mod tests {
         assert_eq!(codex.protocol, StreamProtocol::Codex);
         assert!(!codex.caps.json_stdin);
 
-        let codex_sugar = plan_stream_launch("codex", &["fix bug".into()], None, true).unwrap();
-        assert_eq!(codex_sugar.protocol, StreamProtocol::Codex);
-        assert_eq!(codex_sugar.args[0], "exec");
-        assert_eq!(codex_sugar.args[1], "--json");
+        let codex_sugar = plan_stream_launch(
+            "codex",
+            &[
+                "--search".into(),
+                "-m".into(),
+                "gpt-5.4".into(),
+                "fix bug".into(),
+            ],
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(codex_sugar.protocol, StreamProtocol::CodexAppServer);
+        assert_eq!(codex_sugar.args, vec!["app-server"]);
+        assert_eq!(codex_sugar.prompt.as_deref(), Some("fix bug"));
+        assert_eq!(codex_sugar.model.as_deref(), Some("gpt-5.4"));
+        assert!(codex_sugar.caps.json_stdin);
+        assert!(codex_sugar.caps.json_interrupt);
+        assert!(codex_sugar.caps.stdio_permissions);
+
+        let codex_explicit_with_default_args = plan_stream_launch(
+            "codex-ds",
+            &[
+                "-c".into(),
+                "model=\"deepseek\"".into(),
+                "--search".into(),
+                "exec".into(),
+                "--json".into(),
+                "hi".into(),
+            ],
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            codex_explicit_with_default_args.args,
+            vec!["exec", "--json", "-c", "model=\"deepseek\"", "hi"]
+        );
 
         let oc = plan_stream_launch(
             "opencode",
@@ -592,5 +1016,34 @@ mod tests {
         let amp =
             plan_stream_launch("amp", &["-x".into(), "--stream-json".into()], None, false).unwrap();
         assert_eq!(amp.protocol, StreamProtocol::Claude);
+
+        let agy = plan_stream_launch(
+            "agy",
+            &["--effort".into(), "low".into(), "reply hi".into()],
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(agy.protocol, StreamProtocol::AgyAcp);
+        assert!(agy.caps.json_stdin);
+        assert!(agy.caps.json_interrupt);
+        assert!(agy.caps.stdio_permissions);
+        assert_eq!(agy.prompt.as_deref(), Some("reply hi"));
+        assert_eq!(agy.effort.as_deref(), Some("low"));
+        assert_eq!(agy.args, vec!["acp"]);
+
+        let agy_explicit = plan_stream_launch(
+            "agy",
+            &[
+                "--output-format".into(),
+                "stream-json".into(),
+                "-p".into(),
+                "reply hi".into(),
+            ],
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(agy_explicit.protocol, StreamProtocol::Agy);
     }
 }

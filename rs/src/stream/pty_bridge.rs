@@ -45,6 +45,9 @@ pub struct NdjsonPtyBridge {
     line_buf: String,
     fifo_buf: String,
     live_status: &'static str,
+    open_tools: usize,
+    pending_steer: Option<String>,
+    outbound_pty: Vec<u8>,
 }
 
 impl NdjsonPtyBridge {
@@ -80,6 +83,19 @@ impl NdjsonPtyBridge {
             line_buf: String::new(),
             fifo_buf: String::new(),
             live_status: "active",
+            open_tools: 0,
+            pending_steer: None,
+            outbound_pty: Vec::new(),
+        }
+    }
+
+    /// Drain any outbound bytes queued while processing stream output (e.g. a
+    /// parked mid-turn steer message flushed once `TurnEnd` arrives).
+    pub fn take_outbound_pty(&mut self) -> Option<Vec<u8>> {
+        if self.outbound_pty.is_empty() {
+            None
+        } else {
+            Some(std::mem::take(&mut self.outbound_pty))
         }
     }
 
@@ -131,10 +147,25 @@ impl NdjsonPtyBridge {
             let _ = tui.print_raw_line(display, trimmed);
         }
         let events = self.parser.parse_line(trimmed);
+        for wire in self.parser.take_outbound_messages() {
+            self.outbound_pty.extend_from_slice(wire.as_bytes());
+        }
         if let Some(ref mut tui) = self.tui {
             tui.set_protocol(self.parser.protocol());
         }
+        let mut saw_turn_end = false;
         for ev in &events {
+            match ev {
+                AyEvent::ToolCall { .. } => self.open_tools += 1,
+                AyEvent::ToolResult { .. } => {
+                    self.open_tools = self.open_tools.saturating_sub(1);
+                }
+                AyEvent::TurnEnd { .. } => {
+                    saw_turn_end = true;
+                    self.open_tools = 0;
+                }
+                _ => {}
+            }
             if let Some(f) = self.events_file.as_mut() {
                 if let Ok(json_line) = serde_json::to_string(ev) {
                     let _ = writeln!(f, "{json_line}");
@@ -142,12 +173,14 @@ impl NdjsonPtyBridge {
                 }
             }
             let plain = render_event_plain(ev);
-            if let Some(end_off) = log_writer.write(&plain) {
-                live_output::publish(self.pid, end_off, plain.as_bytes());
+            if !plain.is_empty() {
+                if let Some(end_off) = log_writer.write(&plain) {
+                    live_output::publish(self.pid, end_off, plain.as_bytes());
+                }
             }
             if let Some(ref mut tui) = self.tui {
                 let _ = tui.print_event(display, ev);
-            } else {
+            } else if !plain.is_empty() {
                 display.extend_from_slice(plain.as_bytes());
             }
             let next = match ev {
@@ -158,6 +191,14 @@ impl NdjsonPtyBridge {
             if next != self.live_status {
                 self.live_status = next;
                 PidStore::new().update_status(self.pid, next, None, None, None);
+            }
+        }
+        if saw_turn_end {
+            if let Some(steered) = self.pending_steer.take() {
+                let (_id, wire) = self.parser.encode_user_msg(&steered, None);
+                if !wire.is_empty() {
+                    self.outbound_pty.extend_from_slice(wire.as_bytes());
+                }
             }
         }
     }
@@ -177,6 +218,22 @@ impl NdjsonPtyBridge {
             match tui.handle_key(&mut ansi, key) {
                 Ok(TuiAction::None) => {}
                 Ok(TuiAction::SendMessage(text)) => {
+                    if self.parser.is_active()
+                        && self.open_tools == 0
+                        && self.parser.protocol() != StreamProtocol::CodexAppServer
+                    {
+                        if let Some(int_wire) = self.parser.encode_interrupt_msg() {
+                            pty_out.extend_from_slice(int_wire.as_bytes());
+                            match self.pending_steer.as_mut() {
+                                Some(prev) => {
+                                    prev.push('\n');
+                                    prev.push_str(&text);
+                                }
+                                None => self.pending_steer = Some(text),
+                            }
+                            continue;
+                        }
+                    }
                     let (_id, wire) = self.parser.encode_user_msg(&text, None);
                     pty_out.extend_from_slice(wire.as_bytes());
                 }
@@ -186,6 +243,20 @@ impl NdjsonPtyBridge {
                     } else {
                         pty_out.extend_from_slice(format!("{choice}\n").as_bytes());
                     }
+                }
+                Ok(TuiAction::SetModel(model)) => {
+                    let (wire, notice) = self.parser.apply_set_model(&model);
+                    if let Some(w) = wire {
+                        pty_out.extend_from_slice(w.as_bytes());
+                    }
+                    let _ = tui.print_notice(&mut ansi, &notice);
+                }
+                Ok(TuiAction::SetEffort(effort)) => {
+                    let (wire, notice) = self.parser.apply_set_effort(&effort);
+                    if let Some(w) = wire {
+                        pty_out.extend_from_slice(w.as_bytes());
+                    }
+                    let _ = tui.print_notice(&mut ansi, &notice);
                 }
                 Ok(TuiAction::Interrupt) => {
                     let wire = self.parser.encode_interrupt_msg().map(|w| w.into_bytes());
@@ -316,6 +387,10 @@ fn parse_raw_keys(bytes: &[u8]) -> Vec<KeyEvent> {
             }
             0x05 => {
                 out.push(make_key(KeyCode::Char('e'), KeyModifiers::CONTROL));
+                i += 1;
+            }
+            0x0f => {
+                out.push(make_key(KeyCode::Char('o'), KeyModifiers::CONTROL));
                 i += 1;
             }
             0x12 => {

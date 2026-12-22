@@ -57,6 +57,7 @@ pub fn render_event_plain(event: &AyEvent) -> String {
             Some(m) => format!("session: {session_id} ({m})\n"),
             None => format!("session: {session_id}\n"),
         },
+        AyEvent::Meta { .. } => String::new(),
     }
 }
 
@@ -134,6 +135,13 @@ pub fn render_event_ansi(event: &AyEvent) -> String {
             match model {
                 Some(m) => format!("{DIM}◆ session {short} · {m}{RESET}\n"),
                 None => format!("{DIM}◆ session {short}{RESET}\n"),
+            }
+        }
+        AyEvent::Meta { kind, summary } => {
+            if summary.is_empty() {
+                format!("{DIM}· {kind}{RESET}\n")
+            } else {
+                format!("{DIM}· {kind}: {summary}{RESET}\n")
             }
         }
     }

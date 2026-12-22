@@ -194,6 +194,10 @@ export function baseEnv(layout: Layout, legBin: string, home: string): Record<st
     HOME: home,
     TERM: "xterm-256color",
     LANG: "C.UTF-8",
+    // The runs capture stdout, and a start whose stdout is not a terminal is
+    // detached (S6) unless it opts into the foreground. The S6 rows of the
+    // hand-back matrix unset it.
+    AGENT_YES_ATTACH: "1",
   };
 }
 
@@ -1323,9 +1327,15 @@ function matrixRows(): MatrixRow[] {
       prepare: ({ work }) => write(path.join(work, ".env"), "FRONT_DOOR_E2E=1\n"),
     },
     {
+      state: "stdout a pipe",
+      code: "nested-background",
+      unset: ["AGENT_YES_ATTACH"],
+    },
+    {
       state: "AGENT_YES_PID=1, stdout a pipe",
       code: "nested-background",
       env: { AGENT_YES_PID: "1" },
+      unset: ["AGENT_YES_ATTACH"],
     },
     { state: "AGENT_YES_MAX_AGENTS=1", code: "spawn-gate", env: { AGENT_YES_MAX_AGENTS: "1" } },
     {

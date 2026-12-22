@@ -17,7 +17,8 @@ export type AyEvent =
   | { type: "needs_input"; reqId: string; question: string; options?: string[] }
   | { type: "turn_end"; turn: number; costUsd?: number; usage?: Usage; stopReason?: string }
   | { type: "error"; message: string; fatal: boolean }
-  | { type: "session"; sessionId: string; model?: string };
+  | { type: "session"; sessionId: string; model?: string }
+  | { type: "meta"; kind: string; summary: string };
 
 export interface StreamAdapter {
   spawn(opts: {

@@ -170,8 +170,9 @@ describe("subcommands.isAgentSendTarget (ay send non-agent guard)", () => {
 describe("subcommands.controlCodeFromName", () => {
   it("confirms submit codes while excluding cancellation and navigation", async () => {
     const { isSubmitCode } = await loadModule();
-    for (const code of ["\r", "\x1bm"]) expect(isSubmitCode(code)).toBe(true);
-    for (const code of ["\x1b", "\x03", "\t", ""]) expect(isSubmitCode(code)).toBe(false);
+    for (const code of ["\r", "\x1bm", "\x18\x13"]) expect(isSubmitCode(code)).toBe(true);
+    for (const code of ["\x1b", "\x03", "\x18", "\x13", "\t", ""])
+      expect(isSubmitCode(code)).toBe(false);
   });
   it("maps named codes to the right control bytes", async () => {
     const { controlCodeFromName } = await loadModule();
@@ -179,6 +180,12 @@ describe("subcommands.controlCodeFromName", () => {
     expect(controlCodeFromName("cr")).toBe("\r");
     expect(controlCodeFromName("alt-m")).toBe("\x1bm");
     expect(controlCodeFromName("alt+m")).toBe("\x1bm");
+    expect(controlCodeFromName("ctrl-x-ctrl-s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl+x+ctrl+s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl-x ctrl-s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl+x ctrl+s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl-x")).toBe("\x18");
+    expect(controlCodeFromName("ctrl-s")).toBe("\x13");
     expect(controlCodeFromName("esc")).toBe("\x1b");
     expect(controlCodeFromName("ctrl-c")).toBe("\x03");
     expect(controlCodeFromName("ctrl-y")).toBe("\x19");
@@ -1189,6 +1196,48 @@ describe("subcommands.cmdLs human table", () => {
     } finally {
       await rm(otherCwd, { recursive: true, force: true }).catch(() => null);
     }
+  });
+
+  it.each([".", "./"])("ls %s only lists this directory even with cached remotes", async (dot) => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const { writeRemoteAlias } = await import("./remotes.ts");
+    const { writeRemoteSnapshot } = await import("./remoteCache.ts");
+    const here = {
+      pid: process.pid,
+      cli: "codex",
+      prompt: null,
+      cwd: process.cwd(),
+      log_file: null,
+      status: "active" as const,
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+    };
+    await appendGlobalPid(here);
+    await appendGlobalPid({
+      ...here,
+      pid: here.pid + 1,
+      cli: "nested",
+      cwd: path.join(here.cwd, "child"),
+    });
+    await writeRemoteAlias("other", { url: "http://example.invalid", token: "test" });
+    await writeRemoteSnapshot({
+      version: 1,
+      alias: "other",
+      fetchedAt: Date.now(),
+      records: [{ ...here, cli: "remote" }],
+      error: null,
+    });
+
+    const cap = captureStdout();
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "ls", dot])).toBe(0);
+    } finally {
+      cap.restore();
+    }
+    expect(cap.text).toMatch(new RegExp(`^\\s*${here.pid}\\s+codex\\s`, "m"));
+    expect(cap.text).not.toMatch(/^HOST\s|^\s*\d+\s+nested\s|\d+\s+remote\s/m);
   });
 
   it("--local forces the rich local-only table (IDLE column, no HOST column)", async () => {

@@ -82,6 +82,14 @@ pub enum AyEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
     },
+    /// Auxiliary / telemetry / lifecycle event (e.g. `command_lifecycle`,
+    /// `rate_limit_event`, non-init `system` subtypes). Rendered in the
+    /// bounded TUI event tray rather than permanent conversation scrollback,
+    /// and never mutates turn or idle/active state.
+    Meta {
+        kind: String,
+        summary: String,
+    },
 }
 
 /// Detected or configured NDJSON dialect for a running agent.
@@ -90,14 +98,20 @@ pub enum AyEvent {
 pub enum StreamProtocol {
     /// Claude Code / GLM / Amp / Cursor / Qwen Anthropic-style stream-json.
     Claude,
-    /// OpenAI Codex (`codex exec --json` / `app-server`).
+    /// OpenAI Codex one-shot (`codex exec --json`).
     Codex,
+    /// OpenAI Codex bidirectional JSON-RPC (`codex app-server`) with live token streaming.
+    CodexAppServer,
     /// OpenCode (`opencode run --format json`).
     OpenCode,
     /// Pi (`pi --mode json` / `--mode rpc`).
     Pi,
     /// Gemini CLI (`gemini -p --output-format stream-json`).
     Gemini,
+    /// Google Antigravity CLI (`agy --input-format stream-json --output-format stream-json`).
+    Agy,
+    /// Google Antigravity CLI ACP JSON-RPC (`agy acp`) with live streaming & `session/cancel` steer.
+    AgyAcp,
     /// Any other CLI emitting NDJSON lines (auto-detected from line 1).
     Generic,
 }
@@ -110,6 +124,7 @@ impl StreamProtocol {
             "opencode" => Self::OpenCode,
             "pi" => Self::Pi,
             "gemini" | "qwen" => Self::Gemini,
+            "agy" => Self::Agy,
             _ => Self::Generic,
         }
     }
@@ -118,9 +133,12 @@ impl StreamProtocol {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::CodexAppServer => "codex-rpc",
             Self::OpenCode => "opencode",
             Self::Pi => "pi",
             Self::Gemini => "gemini",
+            Self::Agy => "agy",
+            Self::AgyAcp => "agy-acp",
             Self::Generic => "generic",
         }
     }

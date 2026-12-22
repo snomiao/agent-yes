@@ -142,13 +142,41 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
 
     let mut parser = NdjsonParser::new_with_context(cfg.plan.protocol, &cfg.plan.cli, &cfg.cwd);
 
-    // If bidirectional JSON stdin is active and we have an initial prompt, send it now.
-    if cfg.plan.caps.json_stdin {
+    // Start Codex app-server / AGY ACP JSON-RPC handshake or send initial prompt for bidirectional stdin.
+    if cfg.plan.protocol == StreamProtocol::CodexAppServer {
+        let init_wire = parser.start_codex_app_server(
+            cfg.cwd.clone(),
+            cfg.plan.model.clone(),
+            cfg.plan.sandbox.clone(),
+            cfg.plan.bypass_approvals,
+            cfg.plan.prompt.clone(),
+        );
+        if let Some(ref mut stdin) = child_stdin {
+            let _ = stdin.write_all(init_wire.as_bytes()).await;
+            let _ = stdin.flush().await;
+        }
+    } else if cfg.plan.protocol == StreamProtocol::AgyAcp {
+        let init_wire = parser.start_agy_acp(
+            cfg.cwd.clone(),
+            cfg.plan.model.clone(),
+            cfg.plan.effort.clone(),
+            cfg.plan.prompt.clone(),
+        );
+        if let Some(ref mut stdin) = child_stdin {
+            let _ = stdin.write_all(init_wire.as_bytes()).await;
+            let _ = stdin.flush().await;
+        }
+    } else if cfg.plan.caps.json_stdin {
         if let Some(ref prompt) = cfg.plan.prompt {
             let (_id, wire) = NdjsonParser::encode_user_message(cfg.plan.protocol, prompt, None);
             if let Some(ref mut stdin) = child_stdin {
                 let _ = stdin.write_all(wire.as_bytes()).await;
                 let _ = stdin.flush().await;
+            }
+            // In non-TTY one-shot mode on `agy` (no piped caller stdin), close stdin
+            // after sending the initial prompt so `agy` exits cleanly after turn 1.
+            if !use_tui && cfg.plan.protocol == StreamProtocol::Agy && io::stdin().is_terminal() {
+                child_stdin.take();
             }
         }
     }
@@ -210,12 +238,29 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
         drop(stdin_tx);
     }
 
+    // For output-only streams (`codex exec --json`, `opencode run --format json`,
+    // etc.) when no piped caller stdin is active, close child stdin immediately so
+    // CLIs that read optional extra prompt from piped stdin don't block forever.
+    if (!cfg.plan.caps.json_stdin || (!use_tui && cfg.plan.protocol == StreamProtocol::Agy))
+        && !stdin_pipe_active
+    {
+        child_stdin.take();
+    }
+
     let mut stdout_lines = BufReader::new(child_stdout).lines();
     let mut stderr_lines = BufReader::new(child_stderr).lines();
     let mut stdout_done = false;
     let mut stderr_done = false;
     let mut fifo_buf = String::new();
     let mut live_status = "active";
+    let mut plain_partial_open = false;
+    let mut open_tools: usize = 0;
+    // Tool-aware TUI steer for protocols without native `turn/steer` (Claude / Pi / AGY ACP):
+    // when no foreground tool is running (`open_tools == 0`), mid-turn Enter interrupts and
+    // flushes the steered message on `TurnEnd`; while a tool/bash is running, Enter queues
+    // safely without killing the command (`Esc` still interrupts anytime).
+    let mut pending_steer: Option<String> = None;
+    let mut steer_deadline: Option<tokio::time::Instant> = None;
     let mut exit_code: Option<i32> = None;
     let mut drain_deadline: Option<tokio::time::Instant> = None;
 
@@ -224,6 +269,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                       log_writer: &LogWriter,
                       tui: &mut Option<InlineTui>,
                       live_status: &mut &str,
+                      plain_partial_open: &mut bool,
                       pid_store: &PidStore| {
         if let Some(f) = events_file.as_mut() {
             if let Ok(line) = serde_json::to_string(event) {
@@ -231,14 +277,32 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                 let _ = f.flush();
             }
         }
-        let plain = render_event_plain(event);
-        if let Some(end_off) = log_writer.write(&plain) {
-            live_output::publish(pid, end_off, plain.as_bytes());
+        let is_partial = matches!(
+            event,
+            AyEvent::Text {
+                partial: Some(true),
+                ..
+            }
+        );
+        let raw_plain = render_event_plain(event);
+        let plain = if !raw_plain.is_empty() && !is_partial && *plain_partial_open {
+            *plain_partial_open = false;
+            format!("\n{raw_plain}")
+        } else {
+            if is_partial {
+                *plain_partial_open = !raw_plain.ends_with('\n');
+            }
+            raw_plain
+        };
+        if !plain.is_empty() {
+            if let Some(end_off) = log_writer.write(&plain) {
+                live_output::publish(pid, end_off, plain.as_bytes());
+            }
         }
         if let Some(ref mut t) = tui {
             let mut out = io::stdout();
             let _ = t.print_event(&mut out, event);
-        } else {
+        } else if !plain.is_empty() {
             let mut out = io::stdout();
             let _ = out.write_all(plain.as_bytes());
             let _ = out.flush();
@@ -268,11 +332,69 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                             let _ = t.print_raw_line(&mut out, &raw_line);
                         }
                         let events = parser.parse_line(&raw_line);
+                        for wire in parser.take_outbound_messages() {
+                            write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
+                        }
                         if let Some(ref mut t) = tui {
                             t.set_protocol(parser.protocol());
                         }
+                        let mut saw_turn_end = false;
                         for ev in &events {
-                            emit_event(ev, &mut events_file, &log_writer, &mut tui, &mut live_status, &pid_store);
+                            match ev {
+                                AyEvent::ToolCall { .. } => open_tools += 1,
+                                AyEvent::ToolResult { .. } => {
+                                    open_tools = open_tools.saturating_sub(1);
+                                }
+                                AyEvent::TurnEnd { .. } => {
+                                    saw_turn_end = true;
+                                    open_tools = 0;
+                                }
+                                _ => {}
+                            }
+                            emit_event(ev, &mut events_file, &log_writer, &mut tui, &mut live_status, &mut plain_partial_open, &pid_store);
+                        }
+                        // Flush any parked mid-turn steer message right after the interrupted turn ends.
+                        if saw_turn_end {
+                            if let Some(steered) = pending_steer.take() {
+                                steer_deadline = None;
+                                let (msg_id, wire) = parser.encode_user_msg(&steered, None);
+                                if matches!(
+                                    parser.protocol(),
+                                    StreamProtocol::Agy | StreamProtocol::AgyAcp
+                                ) {
+                                    let uev = AyEvent::User {
+                                        id: msg_id,
+                                        text: steered,
+                                    };
+                                    emit_event(
+                                        &uev,
+                                        &mut events_file,
+                                        &log_writer,
+                                        &mut tui,
+                                        &mut live_status,
+                                        &mut plain_partial_open,
+                                        &pid_store,
+                                    );
+                                }
+                                if !wire.is_empty() {
+                                    write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
+                                }
+                            }
+                        }
+                        // Non-TTY one-shot RPC (`codex app-server` / `agy acp`) run with an
+                        // initial prompt exits cleanly once its turn finishes (interactive TTY
+                        // stays open for follow-ups).
+                        if saw_turn_end
+                            && !use_tui
+                            && !stdin_pipe_active
+                            && matches!(
+                                cfg.plan.protocol,
+                                StreamProtocol::CodexAppServer | StreamProtocol::AgyAcp
+                            )
+                            && cfg.plan.prompt.is_some()
+                        {
+                            exit_code = Some(0);
+                            break;
                         }
                     }
                     Ok(None) | Err(_) => {
@@ -337,7 +459,9 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                                 let uuid = v.get("uuid").and_then(Value::as_str);
                                 if let Some(text) = content {
                                     let (_id, wire) = parser.encode_user_msg(text, uuid);
-                                    write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
+                                    if !wire.is_empty() {
+                                        write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
+                                    }
                                 }
                             }
                             "control_request" => {
@@ -367,7 +491,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                                     message: "Unsupported stream FIFO input".into(),
                                     fatal: false,
                                 };
-                                emit_event(&err, &mut events_file, &log_writer, &mut tui, &mut live_status, &pid_store);
+                                emit_event(&err, &mut events_file, &log_writer, &mut tui, &mut live_status, &mut plain_partial_open, &pid_store);
                             }
                         }
                     } else if !cfg.plan.caps.json_stdin {
@@ -379,7 +503,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                             message: "Invalid stream input JSON".into(),
                             fatal: false,
                         };
-                        emit_event(&err, &mut events_file, &log_writer, &mut tui, &mut live_status, &pid_store);
+                        emit_event(&err, &mut events_file, &log_writer, &mut tui, &mut live_status, &mut plain_partial_open, &pid_store);
                     }
                 }
             }
@@ -394,8 +518,100 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                         Ok(TuiAction::None) => {}
                         Ok(TuiAction::SendMessage(text)) => {
                             fifo::touch_stdin_activity(pid);
-                            let (_id, wire) = parser.encode_user_msg(&text, None);
-                            write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
+                            // Tool-aware mid-turn steer:
+                            // - Codex app-server always uses native `turn/steer` (safe during tools).
+                            // - Claude / Pi / AGY ACP: if no foreground tool is running (`open_tools == 0`),
+                            //   interrupt + flush steered message on `TurnEnd`. While a tool is running,
+                            //   never kill it on Enter: Claude delivers queued messages natively at the
+                            //   next step boundary, and AGY ACP queues until `TurnEnd`.
+                            if parser.is_active()
+                                && parser.protocol() != StreamProtocol::CodexAppServer
+                            {
+                                if open_tools == 0 {
+                                    if let Some(int_wire) = parser.encode_interrupt_msg() {
+                                        let already_steering = pending_steer.is_some();
+                                        match pending_steer.as_mut() {
+                                            Some(prev) => {
+                                                prev.push('\n');
+                                                prev.push_str(&text);
+                                            }
+                                            None => {
+                                                pending_steer = Some(text);
+                                            }
+                                        }
+                                        if !already_steering {
+                                            write_child_stdin(&mut child_stdin, int_wire.as_bytes())
+                                                .await;
+                                            steer_deadline = Some(
+                                                tokio::time::Instant::now()
+                                                    + std::time::Duration::from_millis(1500),
+                                            );
+                                            let meta = AyEvent::Meta {
+                                                kind: "steer".into(),
+                                                summary: "interrupting turn…".into(),
+                                            };
+                                            let _ = t.print_event(&mut out, &meta);
+                                        }
+                                        continue;
+                                    }
+                                } else if parser.protocol() == StreamProtocol::AgyAcp {
+                                    // ACP only allows one active `session/prompt` at a time; park until
+                                    // the running tool/turn completes rather than cancelling the tool.
+                                    match pending_steer.as_mut() {
+                                        Some(prev) => {
+                                            prev.push('\n');
+                                            prev.push_str(&text);
+                                        }
+                                        None => {
+                                            pending_steer = Some(text);
+                                        }
+                                    }
+                                    let meta = AyEvent::Meta {
+                                        kind: "steer".into(),
+                                        summary: "queued after running tool (esc to cancel)".into(),
+                                    };
+                                    let _ = t.print_event(&mut out, &meta);
+                                    continue;
+                                }
+                            }
+                            let (msg_id, wire) = parser.encode_user_msg(&text, None);
+                            if matches!(
+                                parser.protocol(),
+                                StreamProtocol::Agy | StreamProtocol::AgyAcp
+                            ) {
+                                // `agy` / `agy acp` don't echo user text back over stdout, so
+                                // show the user's message locally in scrollback immediately.
+                                let uev = AyEvent::User {
+                                    id: msg_id,
+                                    text: text.clone(),
+                                };
+                                emit_event(
+                                    &uev,
+                                    &mut events_file,
+                                    &log_writer,
+                                    &mut tui,
+                                    &mut live_status,
+                                    &mut plain_partial_open,
+                                    &pid_store,
+                                );
+                            }
+                            if !wire.is_empty() {
+                                write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
+                            }
+                        }
+                        Ok(TuiAction::SetModel(model)) => {
+                            let (wire, notice) = parser.apply_set_model(&model);
+                            if let Some(w) = wire {
+                                write_child_stdin(&mut child_stdin, w.as_bytes()).await;
+                            }
+                            let _ = t.print_notice(&mut out, &notice);
+                        }
+                        Ok(TuiAction::SetEffort(effort)) => {
+                            let (wire, notice) = parser.apply_set_effort(&effort);
+                            if let Some(w) = wire {
+                                write_child_stdin(&mut child_stdin, w.as_bytes()).await;
+                            }
+                            let _ = t.print_notice(&mut out, &notice);
                         }
                         Ok(TuiAction::Answer { req_id, choice }) => {
                             fifo::touch_stdin_activity(pid);
@@ -432,6 +648,21 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                 }
                 // Keep draining stdout/stderr inside select! until EOF or a bounded deadline.
                 drain_deadline = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(2));
+            }
+            _ = async {
+                if let Some(deadline) = steer_deadline {
+                    tokio::time::sleep_until(deadline).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if steer_deadline.is_some() => {
+                steer_deadline = None;
+                if let Some(steered) = pending_steer.take() {
+                    let (_id, wire) = parser.encode_user_msg(&steered, None);
+                    if !wire.is_empty() {
+                        write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
+                    }
+                }
             }
             _ = async {
                 if let Some(deadline) = drain_deadline {
