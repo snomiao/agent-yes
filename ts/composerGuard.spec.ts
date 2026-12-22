@@ -7,6 +7,7 @@ import {
   claimPending,
   classifyComposer,
   composerBoxed,
+  composerFingerprintRows,
   composerPromptRow,
   isKnownComposerHint,
   ownEnvelopeNonce,
@@ -34,6 +35,15 @@ async function classify(frame: string, cols = 60, cli?: string) {
 }
 
 const box = (inner: string) => `history\r\n${RULE}\r\n❯ ${inner}\x1b[0m\r\n${RULE}\r\n${FOOTER}`;
+
+it("does not revive a prompt from scrollback after the viewport is cleared", async () => {
+  const term = new Terminal({ cols: 60, rows: 8, allowProposedApi: true });
+  const frame = box("") + "\r\n".repeat(8) + "\x1b[2J\x1b[H";
+  await new Promise<void>((resolve) => term.write(frame, resolve));
+  expect(term.buffer.active.baseY).toBeGreaterThan(0);
+  expect(rowsFromXterm(term as never, 40, "viewport")).toEqual([]);
+  term.dispose();
+});
 
 describe("ownEnvelopeNonce", () => {
   it("recognizes XML envelopes only with their matching end id and closing tag", () => {
@@ -486,5 +496,163 @@ describe("composerBoxed", () => {
     expect(composerBoxed([RULE, "❯ first line", "  second line", "  third", RULE, FOOTER])).toBe(
       true,
     );
+  });
+});
+
+describe("composerFingerprintRows", () => {
+  const pad = Array.from({ length: 12 }, () => "");
+  it("stops an unboxed (Codex) draft at the blank row above it", () => {
+    const texts = ["stream A", "", "› head", "  body", "› quoted", ...pad, "  ? for shortcuts"];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› head");
+    expect(rows).not.toContain("stream A");
+  });
+  it("covers a tall unboxed draft up to its first line", () => {
+    const body = Array.from({ length: 10 }, (_, i) => `  line ${i}`);
+    const texts = ["old", "", "› head", ...body, "› quoted", ...pad];
+    expect(composerFingerprintRows(texts, "codex")[0]).toBe("› head");
+  });
+  it("uses every row when no prompt is on screen", () => {
+    expect(composerFingerprintRows(["a", "b"], "codex")).toEqual(["a", "b"]);
+  });
+  it("climbs over blank rows into an earlier ›-led draft paragraph", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› first paragraph",
+      "  more first",
+      "",
+      "› second paragraph",
+      "  more second",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› first paragraph");
+    expect(rows).not.toContain("• finished turn output");
+  });
+  it("does not climb past turn output into an older prompt", () => {
+    const texts = ["› old prompt", "", "• reply", "", "› draft", ...pad];
+    expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
+  });
+  it("covers unprefixed middle paragraphs up to the draft's first line", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› first",
+      "",
+      "plain middle paragraph",
+      "",
+      "› quoted",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› first");
+    expect(rows).toContain("plain middle paragraph");
+    expect(rows).not.toContain("• finished turn output");
+  });
+  it("leaves unprefixed output with no draft prompt above it out", () => {
+    const texts = ["stream A", "", "more stream", "", "› draft", ...pad];
+    expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
+  });
+  it("keeps an indented bulleted draft paragraph and the opening paragraph above it", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› opening paragraph",
+      "",
+      "  • bulleted draft item",
+      "",
+      "› continuation",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› opening paragraph");
+    expect(rows).not.toContain("• finished turn output");
+  });
+  it("climbs over a bare rule line inside a draft to its opening paragraph", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› opening paragraph",
+      "  ───",
+      "› continuation",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› opening paragraph");
+    expect(rows).not.toContain("• finished turn output");
+  });
+  it("leaves streaming status above a short unboxed draft near the bottom out", () => {
+    const texts = [
+      ...Array.from({ length: 30 }, () => ""),
+      "• Working (3s • esc to interrupt)",
+      "",
+      "› short draft",
+      "",
+      "  gpt-x default · ~/repo",
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› short draft");
+    expect(rows).not.toContain("• Working (3s • esc to interrupt)");
+  });
+  it("keeps an earlier paragraph whose indented line quotes footer-like text", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› first paragraph",
+      "  ? for shortcuts (quoted in the draft)",
+      "",
+      "› continuation",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› first paragraph");
+    expect(rows).not.toContain("• finished turn output");
+  });
+  it("still stops at a paragraph that is purely footer chrome", () => {
+    const texts = ["› old", "", "? for shortcuts", "", "› draft", ...pad];
+    expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
+  });
+  it("keeps a labelled indented rule line inside the draft fingerprint", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› opening",
+      "  ─── section",
+      "  › continuation",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows.slice(0, 3)).toEqual(["› opening", "  ─── section", "  › continuation"]);
+    expect(rows).not.toContain("• finished turn output");
+  });
+  it("still stops at an unindented full-width rule", () => {
+    const texts = ["› old", "─".repeat(40), "› draft", ...pad];
+    expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
+  });
+  it("keeps the opening paragraph when an indented footer-like paragraph sits inside a short draft", () => {
+    const texts = [
+      ...Array.from({ length: 12 }, () => ""),
+      "• streaming status",
+      "",
+      "› opening",
+      "",
+      "  ? for shortcuts",
+      "",
+      "  › continuation",
+      "",
+      "  gpt-x default · ~/repo",
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows).toContain("› opening");
+    expect(rows).toContain("  › continuation");
   });
 });
