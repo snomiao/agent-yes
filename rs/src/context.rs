@@ -463,6 +463,64 @@ pub struct AgentContext {
     ndjson_bridge: Option<crate::stream::pty_bridge::NdjsonPtyBridge>,
 }
 
+/// Is this terminal-input chunk something a person typed? Pure terminal auto-replies
+/// (CPR / DA / DSR and OSC colour answers to the TUI's own periodic queries) are
+/// protocol noise: stamping them would keep an idle session looking active.
+#[cfg(test)]
+fn is_human_input(chunk: &[u8]) -> bool {
+    StdinReplyTracker::default().is_human(chunk)
+}
+
+/// Most bytes of an unfinished reply held back between two stdin reads.
+const MAX_PENDING_REPLY: usize = 128;
+
+/// Classifies consecutive stdin reads as human typing or terminal chatter, carrying a
+/// small bounded prefix when a read ends in the middle of a reply (`ESC[12;` then
+/// `40R`). A bare ESC is never held: it is the Escape key.
+#[derive(Default)]
+struct StdinReplyTracker {
+    pending: Vec<u8>,
+}
+
+impl StdinReplyTracker {
+    /// True when this chunk contains something a person typed.
+    fn is_human(&mut self, chunk: &[u8]) -> bool {
+        let mut data = std::mem::take(&mut self.pending);
+        data.extend_from_slice(chunk);
+        let text = String::from_utf8_lossy(&data);
+        if crate::serve::api::is_terminal_reply(&text) {
+            return false;
+        }
+        if let Some(at) = incomplete_reply_tail(&data) {
+            let head = String::from_utf8_lossy(&data[..at]);
+            if data.len() - at <= MAX_PENDING_REPLY
+                && (head.is_empty() || crate::serve::api::is_terminal_reply(&head))
+            {
+                self.pending = data[at..].to_vec();
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Start of an unfinished CSI (`ESC[` + params) or OSC (`ESC]` without BEL / ST) at the end.
+fn incomplete_reply_tail(b: &[u8]) -> Option<usize> {
+    let at = b.iter().rposition(|&c| c == 0x1b)?;
+    match b.get(at + 1)? {
+        b'[' if b[at + 2..]
+            .iter()
+            .all(|c| c.is_ascii_digit() || matches!(c, b';' | b'?' | b'>')) =>
+        {
+            Some(at)
+        }
+        b']' if !b[at + 2..].contains(&0x07) && !b[at + 2..].windows(2).any(|w| w == b"\x1b\\") => {
+            Some(at)
+        }
+        _ => None,
+    }
+}
+
 impl AgentContext {
     pub fn new(
         cli: String,
@@ -953,13 +1011,14 @@ impl AgentContext {
                     let is_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
                     let my_pid = std::process::id();
                     let mut last_touch: Option<Instant> = None;
+                    let mut reply_tracker = StdinReplyTracker::default();
                     let mut stdin = tokio::io::stdin();
                     let mut buf = [0u8; 1024];
                     loop {
                         match stdin.read(&mut buf).await {
                             Ok(0) => break,
                             Ok(n) => {
-                                if is_tty {
+                                if is_tty && reply_tracker.is_human(&buf[..n]) {
                                     // Throttle: the first keystroke after a pause
                                     // stamps immediately (badge lights at once); a
                                     // fast burst coalesces to one write per window.
@@ -3857,6 +3916,59 @@ mod tests {
         assert!(!tail.is_empty());
         // split_at should be on a char boundary (multiple of 3 for 门)
         assert_eq!(split_at % 3, 0);
+    }
+
+    #[test]
+    fn terminal_auto_replies_are_not_human_input() {
+        for reply in [
+            &b"\x1b[0n"[..],
+            b"\x1b[12;40R",
+            b"\x1b]11;rgb:ffff/ffff/ffff\x07",
+            b"\x1b]10;rgb:0/0/0\x1b\\",
+        ] {
+            assert!(!is_human_input(reply), "{reply:?}");
+        }
+        for typed in [&b"ls\r"[..], b"\x1b[A", b"y", b"\x1b]0;title\x07"] {
+            assert!(is_human_input(typed), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn mixed_csi_and_osc_replies_in_one_chunk_are_not_human_input() {
+        assert!(!is_human_input(
+            b"\x1b[12;40R\x1b]11;rgb:ffff/ffff/ffff\x07"
+        ));
+        assert!(is_human_input(
+            b"\x1b[12;40R\x1b]11;rgb:ffff/ffff/ffff\x07y"
+        ));
+    }
+
+    #[test]
+    fn replies_split_across_reads_are_not_human_input() {
+        let mut t = StdinReplyTracker::default();
+        assert!(!t.is_human(b"\x1b[12;"));
+        assert!(!t.is_human(b"40R"));
+        assert!(t.is_human(b"a"), "nothing is held back afterwards");
+
+        let mut t = StdinReplyTracker::default();
+        assert!(!t.is_human(b"\x1b[12;40R\x1b]11;rgb:ff"));
+        assert!(!t.is_human(b"ff/ffff/ffff\x07"));
+
+        // Normal text after a held prefix flushes it as typing.
+        let mut t = StdinReplyTracker::default();
+        assert!(!t.is_human(b"\x1b[12;"));
+        assert!(t.is_human(b"hello"));
+
+        // A bare Escape and a complete key sequence are never held.
+        let mut t = StdinReplyTracker::default();
+        assert!(t.is_human(b"\x1b"));
+        assert!(t.is_human(b"\x1b[A"));
+
+        // The held prefix is bounded.
+        let mut t = StdinReplyTracker::default();
+        let mut long = b"\x1b]11;".to_vec();
+        long.extend(std::iter::repeat_n(b'a', 200));
+        assert!(t.is_human(&long));
     }
 
     use std::sync::Mutex;

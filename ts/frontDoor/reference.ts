@@ -514,6 +514,10 @@ export function isNativeSubcommand(args: string[]): boolean {
     return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
   }
   if (cmd === "serve") {
+    // Plain `status --show` goes to Rust first: it reveals a native service's
+    // explicit room link, and hands back to TypeScript when there is none. `--json`
+    // always stays TypeScript's (the full status schema).
+    if (rest.length === 2 && rest[0] === "status" && rest[1] === "--show") return true;
     const first = rest[0];
     if (first === "logs" || first === "healthcheck" || first === "start" || first === "stop") {
       return false;

@@ -844,6 +844,16 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                     .is_some_and(looks_like_remote_token)
         }
         "serve" => {
+            // Plain `status --show` goes to Rust first: it reveals a native service's
+            // explicit room link, and hands back to TypeScript when there is none.
+            // `--json` always stays TypeScript's (the full status schema); it asks
+            // `ayrs` for the revealed link itself.
+            if matches!(
+                rest,
+                [a, b] if a == "status" && b == "--show"
+            ) {
+                return true;
+            }
             if matches!(
                 rest.first().map(String::as_str),
                 Some("logs" | "healthcheck" | "start" | "stop")
@@ -2306,6 +2316,8 @@ mod tests {
             &["serve", "uninstall"][..],
             &["serve", "restart"][..],
             &["serve", "status"][..],
+            // Rust reveals a native service's room link first, else hands back to TS.
+            &["serve", "status", "--show"][..],
             &["serve", "join-secret"][..],
             &["serve", "join-secret", "--new"][..],
         ] {
@@ -2316,6 +2328,8 @@ mod tests {
         }
         // TS-only serve invocations (must HandBack)
         for args in [
+            &["serve", "status", "--show", "--json"][..],
+            &["serve", "status", "--json", "--show"][..],
             &["serve", "logs"][..],
             &["serve", "healthcheck"][..],
             &["serve", "start"][..],
@@ -2332,7 +2346,6 @@ mod tests {
             &["serve", "--tls-cert", "c.pem", "--tls-key", "k.pem"][..],
             &["serve", "--webrtc", "--takeover"][..],
             &["serve", "status", "--json"][..],
-            &["serve", "status", "--show"][..],
         ] {
             assert!(
                 !is_native_subcommand(&s(args)),

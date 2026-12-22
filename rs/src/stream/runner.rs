@@ -154,6 +154,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
     }
 
     // Activate interactive inline TUI (with persistent bordered inputbox) when on a TTY.
+    let mut last_key_touch: Option<std::time::Instant> = None;
     let mut tui = if use_tui {
         let _ = terminal::enable_raw_mode();
         let mut t = InlineTui::new(&cfg.plan.cli, cfg.plan.protocol, cfg.plan.caps.json_stdin);
@@ -383,6 +384,10 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                 }
             }
             Some(key) = key_rx.recv(), if tui.is_some() => {
+                // Human typing in the composer counts as stdin activity even before
+                // a message is sent, so `--idle-over` never treats an actively edited
+                // draft as idle.
+                stamp_keystroke_activity(pid, &mut last_key_touch, std::time::Instant::now());
                 if let Some(ref mut t) = tui {
                     let mut out = io::stdout();
                     match t.handle_key(&mut out, key) {
@@ -493,6 +498,26 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
     Ok(code)
 }
 
+/// Minimum gap between `.stdin` stamps for keystrokes (matches the PTY runtime).
+const KEYSTROKE_STAMP_THROTTLE_MS: u64 = 250;
+
+/// Stamp `.stdin` for a keystroke, throttled: the first key after a pause stamps at
+/// once, a fast burst coalesces to one write per window. Returns whether it stamped.
+fn stamp_keystroke_activity(
+    pid: u32,
+    last: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    let due = last.is_none_or(|t| {
+        now.duration_since(t) >= std::time::Duration::from_millis(KEYSTROKE_STAMP_THROTTLE_MS)
+    });
+    if due {
+        fifo::touch_stdin_activity(pid);
+        *last = Some(now);
+    }
+    due
+}
+
 async fn write_child_stdin(stdin: &mut Option<tokio::process::ChildStdin>, data: &[u8]) {
     if let Some(ref mut s) = stdin {
         let _ = s.write_all(data).await;
@@ -521,3 +546,58 @@ fn signal_child(pid: u32, kill: bool) {
 
 #[cfg(not(unix))]
 fn signal_child(_pid: u32, _kill: bool) {}
+
+#[cfg(test)]
+mod keystroke_stamp_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn keystrokes_stamp_stdin_activity_throttled() {
+        let _guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("AGENT_YES_HOME");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+
+        let pid = 4343;
+        let path = fifo::stdin_activity_path(pid).unwrap();
+        let mut last = None;
+        let t0 = Instant::now();
+
+        assert!(
+            stamp_keystroke_activity(pid, &mut last, t0),
+            "first key stamps"
+        );
+        assert!(path.exists());
+
+        // Replace the stamp with a sentinel: a key inside the window must not rewrite it.
+        std::fs::write(&path, "1").unwrap();
+        assert!(!stamp_keystroke_activity(
+            pid,
+            &mut last,
+            t0 + Duration::from_millis(100)
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1");
+
+        // After the window the next key stamps again, with a real timestamp.
+        assert!(stamp_keystroke_activity(
+            pid,
+            &mut last,
+            t0 + Duration::from_millis(400)
+        ));
+        let ms: i64 = std::fs::read_to_string(&path)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(ms > 1_000_000_000_000);
+
+        fifo::cleanup_stdin_activity(pid);
+        match prev {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
+    }
+}

@@ -38,6 +38,7 @@ import { acquireLock, releaseLock, shouldUseLock } from "./runningLock.ts";
 import { logger } from "./logger.ts";
 import { createFifoStream } from "./beta/fifo.ts";
 import { PidStore } from "./pidStore.ts";
+import { StdinReplyTracker } from "./terminalReply.ts";
 import { TitlePublisher, TitleScanner } from "./titleScanner.ts";
 import {
   sendEnter,
@@ -1439,6 +1440,23 @@ export default async function agentYes({
   // CRITICAL FIX: fromReadable() from 'from-node-stream' doesn't work properly with stdin
   // because it doesn't handle Node.js stream modes correctly. We create a custom ReadableStream
   // that properly manages stdin's flowing mode and event listeners.
+  // Stamp activity/<pid>.stdin on real terminal keystrokes (throttled), so
+  // `ay ls` IDLE / --idle-over see typing like they do for Rust-run agents.
+  let lastStdinStampAt = 0;
+  const replyTracker = new StdinReplyTracker();
+  const stampStdinActivity = (chunk: Buffer) => {
+    if (!process.stdin.isTTY) return;
+    // Terminal auto-replies (cursor-position / attribute reports) are not typing.
+    const text = chunk.toString("latin1");
+    if (!replyTracker.isHuman(text)) return;
+    const now = Date.now();
+    if (now - lastStdinStampAt < 1000) return;
+    lastStdinStampAt = now;
+    const dir = path.resolve(agentYesHome(), "activity");
+    mkdir(dir, { recursive: true })
+      .then(() => writeFile(path.join(dir, `${shell.pid}.stdin`), String(now)))
+      .catch(() => {});
+  };
   const stdinStream = new ReadableStream<Buffer>(
     {
       start(controller) {
@@ -1449,6 +1467,7 @@ export default async function agentYes({
 
         // Handle data events
         const dataHandler = (chunk: Buffer) => {
+          stampStdinActivity(chunk);
           try {
             if (localRestart) {
               const keys = restartKeys.feed(chunk.toString("latin1"));
