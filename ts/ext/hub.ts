@@ -355,7 +355,7 @@ export function startHub(opts: HubOpts = {}) {
 
       if (route === "version") {
         const f = path.join(distDir, "agent-yes.user.js");
-        return json({ mtime: existsSync(f) ? statSync(f).mtimeMs : null });
+        return json({ mtime: existsSync(f) ? statSync(f).mtimeMs : null, pid: process.pid });
       }
       if (route === "pair" && req.method === "POST") {
         // Only an extension context (no page Origin) gets here; it also must ask

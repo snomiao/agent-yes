@@ -28,6 +28,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
 th{color:var(--mut);font-weight:500}
 .try{border-left:3px solid var(--acc);padding:4px 14px}
 .mut{color:var(--mut)}
+a{color:var(--acc)}
 `;
 
 export function landingHtml(o: {
@@ -67,16 +68,15 @@ ${PAGE_CSS}</style>
   <p class="mut" style="margin:10px 0 0">Needs ScriptCat, Tampermonkey or Violentmonkey. In Chrome, the manager also needs “Allow User Scripts” turned on in its extension details. The dev build fetches the latest build on every page load.</p>
 </div>
 
-<h2>Lifecycle</h2>
+<h2>How to use it</h2>
 <div class="card">
 <ol class="steps" id="ay-ext-steps">
-  <li data-step="install"><strong>Install</strong> the userscript (button above).</li>
-  <li data-step="pair"><strong>Pair</strong> — happens automatically when this page loads with the script installed. The token stays in the userscript storage; pages never see it.</li>
-  <li data-step="open"><strong>Open the console</strong> on any page: the <code>ay</code> button at the bottom right, or <kbd>Alt</kbd>+<kbd>A</kbd>.</li>
-  <li data-step="send"><strong>Select and send</strong> — select text, click <em>+ selection</em> (or open the console with text already selected), pick an agent, type, Send. The agent gets an <code>&lt;ay-msg-…&gt;</code> envelope containing the selection as Markdown.</li>
-  <li data-step="grant"><strong>Allow eval</strong> — tick it before sending. That agent can then run <code>ay ext eval &lt;msg-id&gt; '&lt;js&gt;'</code> in <em>this tab only</em>. Each run is shown in the console's eval log.</li>
-  <li data-step="revoke"><strong>End it</strong> — the grant ends on <em>Revoke</em>, when you send without the box ticked, when the tab closes or leaves the origin, or after 30 min with no new message.</li>
-  <li data-step="unpair"><strong>Unpair / uninstall</strong> — <em>Unpair</em> in console settings forgets the token. <code>ay ext unpair</code> rotates it, which unpairs every browser. Remove the script in Tampermonkey to uninstall.</li>
+  <li data-step="install"><strong>Install</strong> the userscript (button above). It pairs with this hub the first time this page loads.</li>
+  <li data-step="open"><strong>Open the panel</strong> on any page: the <code>ay</code> button at the bottom right, or <kbd>Alt</kbd>+<kbd>A</kbd>. Drag its header to move it.</li>
+  <li data-step="connect"><strong>Connect an agent</strong>: drag one from the <a href="${o.pageBase.replace(/\/ext$/, "")}/w/">console</a> onto the page, or pick it from <strong>+</strong> in the panel (agents that match the page come first). <em>Page</em>, <em>Site</em> and <em>All</em> choose who hears you: this URL, this origin, or every page.</li>
+  <li data-step="send"><strong>Select and send</strong>: select text on the page, add it with <em>+ selection</em>, type, Send. Agents get it as Markdown and answer in <em>Chat</em>.</li>
+  <li data-step="grant"><strong>Let an agent act</strong>: tick <em>allow eval in this tab</em> before sending, and that agent can run JavaScript here. Each run shows in <em>Eval log</em>; a send without the tick ends it.</li>
+  <li data-step="watch"><strong>Watch agents work</strong>: each connected agent has a tab with its terminal; ✕ on the tab disconnects it from this page.</li>
 </ol>
 </div>
 

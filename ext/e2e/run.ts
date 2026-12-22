@@ -237,7 +237,7 @@ await sh('[data-k="addq"]').press("Enter");
 await waitShadow(`r.querySelector(".chs button.on .n")?.textContent === "1"`);
 check(
   "agent joined the page channel and got a terminal tab",
-  ((await sh(".tabs button.agent").first().textContent()) ?? "").includes("a1a1a1") &&
+  (await sh(".tabs button.agent").first().getAttribute("data-t")) === AGENTS[0] &&
     !(await sh(".addmenu").isVisible()),
 );
 await sh(".tabs button.agent").first().click();
@@ -476,7 +476,7 @@ await ayExt(["ch", "leave", pageCh, AGENTS[5]!]);
 // closing an agent's tab disconnects it from the channel
 await ayExt(["ch", "join", pageCh, AGENTS[1]!]);
 await waitShadow(
-  `[...r.querySelectorAll(".tabs button.agent")].some((b) => b.textContent.includes("b2b2b2"))`,
+  `[...r.querySelectorAll(".tabs button.agent")].some((b) => b.dataset.t === "${AGENTS[1]}")`,
 );
 await sh(".tabs button.agent .x").first().click();
 await waitShadow(`!r.querySelector(".tabs button.agent")`);

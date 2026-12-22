@@ -293,7 +293,12 @@ function start() {
     const a = agents.find((x) => x.agentId === id) ?? cur()?.members.find((m) => m.agentId === id);
     return a ? `${a.cli} ${id.slice(0, 6)}` : id.slice(0, 6);
   };
-  const dirOf = (cwd: string) => cwd.split("/").filter(Boolean).slice(-2).join("/");
+  /** "repo/branch" for …/repo/tree/branch worktrees, else the last two folders. */
+  const dirOf = (cwd: string) => {
+    const p = cwd.split("/").filter(Boolean);
+    const t = p.lastIndexOf("tree");
+    return t > 0 && t === p.length - 2 ? `${p[t - 1]}/${p[t + 1]}` : p.slice(-2).join("/");
+  };
 
   listen(document, "selectionchange", () => {
     const s = window.getSelection();
@@ -469,7 +474,7 @@ function start() {
     for (const m of members) {
       const b = mk(
         m.agentId,
-        `${m.cli} ${m.agentId.slice(0, 6)}`,
+        `${dirOf(m.cwd) || m.agentId.slice(0, 6)} · ${m.cli}`,
         `agent${m.alive ? "" : " dead"}`,
       );
       const dot = el("i", "adot");
@@ -496,6 +501,7 @@ function start() {
     renderTabs();
     if (id === "log") renderLog();
     if (isAgentTab()) {
+      GM_setValue("did_watch", true);
       $("term").textContent = "…";
       void refreshTerm();
     }
@@ -530,8 +536,8 @@ function start() {
       dot.style.background = avatarColor(a.agentId);
       b.append(
         dot,
-        el("b", "", `${a.cli} ${a.agentId.slice(0, 6)}`),
-        el("span", "mut", ` ${dirOf(a.cwd)}`),
+        el("b", "", dirOf(a.cwd) || a.agentId.slice(0, 6)),
+        el("span", "mut", ` ${a.cli} · ${a.agentId.slice(0, 6)}`),
       );
       if (!q && score > 0 && i < 3) b.append(el("span", "sug", "suggested"));
       const t = a.title.replace(/^[^\p{L}\p{N}]+/u, "");
@@ -567,6 +573,7 @@ function start() {
         `${route === "ch/join" ? "Join" : "Leave"} failed: ${r.data.error ?? r.status}`,
         "err",
       );
+    if (route === "ch/join") GM_setValue("did_connect", true);
     status(
       `${agentName(agentId)} ${route === "ch/join" ? "joined" : "left"} ${KIND_NAME[c.kind]}.`,
       "ok",
@@ -1007,6 +1014,7 @@ function start() {
       announce: true,
     });
     if (r.status !== 200) return status(`Couldn't connect: ${r.data.error ?? r.status}`, "err");
+    GM_setValue("did_connect", true);
     active = "url";
     GM_setValue("chKind", active);
     await loadAgents();
@@ -1049,8 +1057,9 @@ function start() {
       pair: paired,
       open: GM_getValue("did_open", false),
       send: GM_getValue("did_send", false),
+      connect: GM_getValue("did_connect", false),
       grant: GM_getValue("did_grant", false),
-      revoke: GM_getValue("did_revoke", false),
+      watch: GM_getValue("did_watch", false),
     };
     for (const li of document.querySelectorAll<HTMLElement>("#ay-ext-steps li"))
       li.classList.toggle("done", !!done[li.dataset.step ?? ""]);

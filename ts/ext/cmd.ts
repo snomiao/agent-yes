@@ -170,12 +170,16 @@ async function up(): Promise<number> {
     });
     child.unref();
     closeSync(fd);
-    writeFileSync(pidFile(), `${child.pid}\n`);
     for (let i = 0; i < 40 && !(await hubUp()); i++) await Bun.sleep(150);
     if (!(await hubUp())) {
       console.error(`ay ext: hub did not start — see ${logFile()}`);
       return 1;
     }
+    // The pid of whatever answers on the port (a failed start must not overwrite it).
+    try {
+      const v = (await (await fetch(`${local()}${API_PREFIX}/version`)).json()) as { pid?: number };
+      writeFileSync(pidFile(), `${v.pid ?? child.pid}\n`);
+    } catch {}
   }
   if (tailnetHost()) mount(true);
   console.log(`ay ext is up: ${publicBase()}${PAGE_PREFIX}/`);
@@ -184,12 +188,20 @@ async function up(): Promise<number> {
 
 async function down(): Promise<number> {
   if (tailnetHost()) mount(false);
-  if (existsSync(pidFile())) {
-    const pid = Number(readFileSync(pidFile(), "utf8").trim());
+  // Ask the hub on our port for its pid: the pid file can name a start that
+  // failed (port in use) while an older hub keeps serving.
+  const pids = new Set<number>();
+  try {
+    const r = await fetch(`${local()}${API_PREFIX}/version`, { signal: AbortSignal.timeout(1500) });
+    const pid = Number(((await r.json()) as { pid?: number }).pid);
+    if (pid) pids.add(pid);
+  } catch {}
+  if (existsSync(pidFile())) pids.add(Number(readFileSync(pidFile(), "utf8").trim()));
+  for (const pid of pids)
     try {
       process.kill(pid, "SIGTERM");
     } catch {}
-  }
+  for (let i = 0; i < 30 && (await hubUp()); i++) await Bun.sleep(100);
   console.log("ay ext is down");
   return 0;
 }
