@@ -3,6 +3,7 @@ import {
   applyFleetIdle,
   filterIdleOver,
   idleFields,
+  latestOfIdle,
   parseIdleOver,
   pickLastActive,
   rowLastActiveAt,
@@ -283,5 +284,28 @@ describe("remote clock skew (observed_at)", () => {
     ];
     applyFleetIdle(again, 20 * H, null);
     expect(again[0]!.records[0].idle_for_s).toBe(3600);
+  });
+});
+
+describe("latestOfIdle", () => {
+  it("keeps only the newest qualifying row under --latest, after --idle-over", () => {
+    const now = 100 * H;
+    const rows = [
+      { pid: 3, started_at: 90 * H },
+      { pid: 2, started_at: 50 * H },
+      { pid: 1, started_at: 10 * H },
+    ];
+    const idle = filterIdleOver(
+      rows,
+      1 * H,
+      now,
+      (r) => (r.pid === 3 ? now - 10 * 60_000 : now - 5 * H),
+      () => false,
+    );
+    expect(idle.map((r) => r.pid)).toEqual([2, 1]); // two agents qualify
+    expect(latestOfIdle(idle, true)).toHaveLength(1);
+    expect(latestOfIdle(idle, true)[0]!.pid).toBe(2);
+    expect(latestOfIdle(idle, false)).toHaveLength(2);
+    expect(latestOfIdle(idle, undefined)).toHaveLength(2);
   });
 });

@@ -3,6 +3,7 @@ import {
   applyFleetIdle,
   filterIdleOver,
   idleFields,
+  latestOfIdle,
   parseIdleOver,
   pickLastActive,
   rowLastActiveAt,
@@ -3918,6 +3919,7 @@ async function cmdLs(rest: string[]): Promise<number> {
       (r) => lastActive.get(r.pid),
       (r) => live.get(r.pid) === "exited",
     );
+    records = latestOfIdle(records, argv.latest);
   }
 
   if (opts.json) {

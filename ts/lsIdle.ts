@@ -136,3 +136,11 @@ export function filterIdleOver<T>(
     );
   });
 }
+
+/**
+ * `--latest` after `--idle-over`: keep only the newest qualifying row (the list is
+ * newest-first), matching the Rust `ay ls --idle-over … --latest`.
+ */
+export function latestOfIdle<T>(rows: T[], latest: boolean | undefined): T[] {
+  return latest ? rows.slice(0, 1) : rows;
+}
