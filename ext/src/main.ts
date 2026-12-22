@@ -3,7 +3,14 @@
 // Every page has three channels — this URL (hash included), this origin, and
 // all pages. A message goes to every agent that joined the channel; agents
 // reply with `ay ext say <ch>`, and everything lands in the channel history.
-import { GM_getTab, GM_getValue, GM_saveTab, GM_setValue, GM_xmlhttpRequest } from "$";
+import {
+  GM_getTab,
+  GM_getValue,
+  GM_openInTab,
+  GM_saveTab,
+  GM_setValue,
+  GM_xmlhttpRequest,
+} from "$";
 import { audience } from "../../ts/ext/envelope.ts";
 import { runJob } from "./runner";
 import { selectionToMd } from "./selection";
@@ -52,813 +59,893 @@ type Grant = {
 };
 type LogEntry = { at: number; kind: string; agentId?: string; detail: string; ok?: boolean };
 
-const ORIGIN = () => (GM_getValue<string>("origin", "") || __AY_EXT_ORIGIN__).replace(/\/$/, "");
-const API = () => `${ORIGIN()}/agent-yes/api/ext`;
-const token = () => GM_getValue<string>("token", "");
-const IS_LANDING = !!document.querySelector('meta[name="ay-ext-landing"]');
-const KIND_NAME = { url: "Page", origin: "Site", all: "All" } as const;
+/** A dev build stamps this in the shared storage on every page load. */
+const DEV_FRESH_MS = 10 * 60_000;
+const devActive = () => Date.now() - GM_getValue<number>("devActiveAt", 0) < DEV_FRESH_MS;
+/** Set by the dev loader on <html> before it fetches the build (no shared storage needed). */
+const devPresent = () => document.documentElement.dataset.ayExtDev === "1";
 
-// ---------- http ---------------------------------------------------------------
+function start() {
+  const ORIGIN = () => (GM_getValue<string>("origin", "") || __AY_EXT_ORIGIN__).replace(/\/$/, "");
+  const API = () => `${ORIGIN()}/agent-yes/api/ext`;
+  const token = () => GM_getValue<string>("token", "");
+  const IS_LANDING = !!document.querySelector('meta[name="ay-ext-landing"]');
+  const KIND_NAME = { url: "Page", origin: "Site", all: "All" } as const;
 
-function call<T = any>(
-  route: string,
-  body?: unknown,
-  timeout = 15_000,
-): Promise<{ status: number; data: T }> {
-  return new Promise((resolve) => {
-    GM_xmlhttpRequest({
-      method: body === undefined ? "GET" : "POST",
-      url: `${API()}/${route}`,
-      headers: {
-        "content-type": "application/json",
-        "x-ay-ext-token": token(),
-        ...(route === "pair" ? { "x-ay-ext-pair": "1" } : {}),
-      },
-      data: body === undefined ? undefined : JSON.stringify(body),
-      timeout,
-      onload: (r) => {
-        let data: any = {};
-        try {
-          data = JSON.parse(r.responseText);
-        } catch {}
-        resolve({ status: r.status, data });
-      },
-      onerror: () => resolve({ status: 0, data: { error: "hub unreachable" } as any }),
-      ontimeout: () => resolve({ status: 0, data: { error: "timeout" } as any }),
+  // ---------- http ---------------------------------------------------------------
+
+  function call<T = any>(
+    route: string,
+    body?: unknown,
+    timeout = 15_000,
+  ): Promise<{ status: number; data: T }> {
+    return new Promise((resolve) => {
+      GM_xmlhttpRequest({
+        method: body === undefined ? "GET" : "POST",
+        url: `${API()}/${route}`,
+        headers: {
+          "content-type": "application/json",
+          "x-ay-ext-token": token(),
+          ...(route === "pair" ? { "x-ay-ext-pair": "1" } : {}),
+        },
+        data: body === undefined ? undefined : JSON.stringify(body),
+        timeout,
+        onload: (r) => {
+          let data: any = {};
+          try {
+            data = JSON.parse(r.responseText);
+          } catch {}
+          resolve({ status: r.status, data });
+        },
+        onerror: () => resolve({ status: 0, data: { error: "hub unreachable" } as any }),
+        ontimeout: () => resolve({ status: 0, data: { error: "timeout" } as any }),
+      });
     });
-  });
-}
+  }
 
-async function pair(): Promise<boolean> {
-  const r = await call<{ token?: string }>("pair", {});
-  if (r.status === 200 && r.data.token) {
-    GM_setValue("token", r.data.token);
+  async function pair(): Promise<boolean> {
+    const r = await call<{ token?: string }>("pair", {});
+    if (r.status === 200 && r.data.token) {
+      GM_setValue("token", r.data.token);
+      return true;
+    }
+    return false;
+  }
+
+  // ---------- tab identity (survives same-tab navigation) -----------------------
+
+  let tabId = "";
+  let tabWantsPoll = false;
+  const tabReady = new Promise<void>((res) => {
+    try {
+      GM_getTab((t: any) => {
+        if (!t.ayTabId)
+          t.ayTabId =
+            Math.random().toString(16).slice(2, 10) + Math.random().toString(16).slice(2, 6);
+        tabId = t.ayTabId;
+        tabWantsPoll = !!t.ayPoll;
+        GM_saveTab(t);
+        res();
+      });
+    } catch {
+      tabId = Math.random().toString(16).slice(2, 14);
+      res();
+    }
+  });
+  function setTabPoll(on: boolean) {
+    tabWantsPoll = on;
+    try {
+      GM_getTab((t: any) => {
+        t.ayPoll = on;
+        GM_saveTab(t);
+      });
+    } catch {}
+  }
+
+  // ---------- DOM ----------------------------------------------------------------
+
+  // One console per page. Dev beats prod (prod never starts when the dev loader's
+  // marker or a dev console is present — see boot below); within a build the
+  // newest instance takes over and the old one retires. The DOM is the only thing
+  // two userscripts reliably share.
+  const existing = [...document.querySelectorAll<HTMLElement>("ay-ext-root")];
+  if (!IS_DEV && (devPresent() || existing.some((e) => e.dataset.build === "dev"))) return;
+  for (const e of existing) e.remove();
+
+  const host = document.createElement("ay-ext-root");
+  host.dataset.build = IS_DEV ? "dev" : "prod";
+  host.style.cssText = "all:initial;position:fixed;z-index:2147483647;inset:auto 0 0 auto;";
+  const root = host.attachShadow({ mode: "closed" });
+  root.innerHTML = `<style>${css}</style>
+  <button class="fab${IS_DEV ? " dev" : ""}" title="ay console${IS_DEV ? " (dev build)" : ""} (Alt+A)">ay<span class="dot"></span><span class="unread"></span>${IS_DEV ? '<span class="devtag">dev</span>' : ""}</button>
+  <section class="panel" hidden>
+    <header>
+      <strong>ay console</strong>${IS_DEV ? '<span class="pill dev">dev</span>' : ""}
+      <span class="pill" data-k="conn">…</span>
+      <span class="grow"></span>
+      <button class="icon" data-k="gear" title="Settings">⚙</button>
+      <button class="icon" data-k="close" title="Close (Esc)">✕</button>
+    </header>
+    <div class="settings" hidden>
+      <label>Hub <input data-k="origin" placeholder="https://host"></label>
+      <div class="row"><button data-k="save">Save</button><button data-k="unpair" class="ghost">Unpair</button><button data-k="pairbtn" class="ghost">Pair</button></div>
+      <label class="chk"><input type="checkbox" data-k="keepw"> keep the /w/ console open in a background tab</label>
+    <p class="mut">Hotkey Alt+A. Unpair forgets the token in this browser.</p>
+    </div>
+    <div class="unpaired" hidden>
+      <p>Not paired with the ay hub.</p>
+      <div class="row"><button data-k="pair">Pair now</button><a data-k="landing" target="_blank">Open ext page</a></div>
+      <p class="mut" data-k="pairerr"></p>
+    </div>
+    <div class="main">
+      <nav class="chs" data-k="chs"></nav>
+      <div class="chkey mut sm" data-k="chkey"></div>
+      <div class="members" data-k="members"></div>
+      <div class="grant" hidden>
+        <span>⚡ eval in this tab: <b data-k="gagents"></b> · <span data-k="gexp"></span></span>
+        <button class="ghost sm" data-k="revoke">Revoke</button>
+      </div>
+      <div class="hist" data-k="hist"></div>
+      <div class="ctxs"></div>
+      <div class="row"><button class="ghost sm" data-k="addsel" title="Add the current page selection">+ selection</button><span class="mut sm" data-k="selhint"></span></div>
+      <div class="composer">
+        <div class="avatars" data-k="avatars"></div>
+        <textarea data-k="text" rows="2" placeholder="Message the channel… (⌘/Ctrl+Enter)"></textarea>
+      </div>
+      <div class="row">
+        <label class="chk"><input type="checkbox" data-k="eval"> allow eval in this tab</label>
+        <span class="grow"></span>
+        <button data-k="send">Send</button>
+      </div>
+      <p class="status" data-k="status"></p>
+      <nav class="tabs"><button data-t="log" class="on">Eval log</button><button data-t="term">Terminal</button></nav>
+      <div class="out log" data-p="log"></div>
+      <div data-p="term" hidden><select data-k="termagent"></select><pre class="out" data-k="term"></pre></div>
+    </div>
+  </section>`;
+
+  const $ = <T extends Element = HTMLElement>(k: string) =>
+    root.querySelector(`[data-k="${k}"]`) as unknown as T;
+  const fab = root.querySelector(".fab") as HTMLButtonElement;
+  const panel = root.querySelector(".panel") as HTMLElement;
+  const ctxBox = root.querySelector(".ctxs") as HTMLElement;
+  const grantBox = root.querySelector(".grant") as HTMLElement;
+  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  };
+
+  /**
+   * Stop this instance completely: timers, listeners, observer, poll loop and its
+   * DOM. Runs when a newer console replaced ours, or (prod) when dev showed up.
+   */
+  let retired = false;
+  const timers: number[] = [];
+  const offs: (() => void)[] = [];
+  function retire() {
+    if (retired) return;
+    retired = true;
+    tabWantsPoll = false;
+    clearInterval(openTimer);
+    for (const t of timers) clearInterval(t);
+    for (const off of offs) off();
+    host.remove();
+  }
+  const every = (fn: () => void, ms: number) =>
+    timers.push(window.setInterval(() => !retired && fn(), ms));
+  function listen(target: EventTarget, type: string, fn: (e: any) => void, capture = false) {
+    target.addEventListener(type, fn, capture);
+    offs.push(() => target.removeEventListener(type, fn, capture));
+  }
+  const mo = new MutationObserver(() => {
+    if (
+      !host.isConnected ||
+      (!IS_DEV && (devPresent() || document.querySelector('ay-ext-root[data-build="dev"]')))
+    )
+      retire();
+  });
+  mo.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["data-ay-ext-dev"],
+  });
+  offs.push(() => mo.disconnect());
+
+  // Keep page hotkeys (GitHub "s", YouTube "k", …) from seeing our typing.
+  for (const ev of ["keydown", "keyup", "keypress"])
+    host.addEventListener(ev, (e) => e.stopPropagation());
+
+  // ---------- state ----------------------------------------------------------------
+
+  let agents: Agent[] = [];
+  let chans: Chan[] = [];
+  let active: Chan["kind"] = GM_getValue<Chan["kind"]>("chKind", "url");
+  let hist: Entry[] = [];
+  let histFor = "";
+  let ctxs: Ctx[] = [];
+  let grants: Grant[] = [];
+  let evalLog: LogEntry[] = [];
+  let lastRange: Range | null = null;
+  let tab: "log" | "term" = "log";
+
+  const originKey = `evalAllowed:${location.origin}`;
+  $<HTMLInputElement>("eval").checked = GM_getValue<boolean>(originKey, false);
+  $<HTMLAnchorElement>("landing").href = `${ORIGIN()}/agent-yes/ext/`;
+
+  const cur = () => chans.find((c) => c.kind === active);
+  const seenKey = (id: string) => `seen:${id}`;
+  const unread = (c: Chan) =>
+    c.lastFrom === "agent" && (c.lastAt ?? 0) > GM_getValue<number>(seenKey(c.id), 0);
+  const agentName = (id: string) => {
+    const a = agents.find((x) => x.agentId === id) ?? cur()?.members.find((m) => m.agentId === id);
+    return a ? `${a.cli} ${id.slice(0, 6)}` : id.slice(0, 6);
+  };
+  const dirOf = (cwd: string) => cwd.split("/").filter(Boolean).slice(-2).join("/");
+
+  listen(document, "selectionchange", () => {
+    const s = window.getSelection();
+    if (!s || s.isCollapsed || s.rangeCount === 0) return;
+    const r = s.getRangeAt(0);
+    if (host.contains(r.commonAncestorContainer)) return;
+    lastRange = r.cloneRange();
+    const t = s.toString().trim();
+    $("selhint").textContent = `${t.slice(0, 40)}${t.length > 40 ? "…" : ""}`;
+  });
+
+  function status(msg: string, kind: "" | "ok" | "err" = "") {
+    const e = $("status");
+    e.textContent = msg;
+    e.className = `status ${kind}`;
+  }
+
+  function captureSelection(): boolean {
+    let md: string | null = null;
+    const s = window.getSelection();
+    if (s && !s.isCollapsed && !host.contains(s.anchorNode)) md = selectionToMd(s);
+    if (!md && lastRange) {
+      const range = lastRange;
+      const sel = {
+        isCollapsed: false,
+        rangeCount: 1,
+        getRangeAt: () => range,
+        toString: () => range.toString(),
+      } as unknown as Selection;
+      md = selectionToMd(sel);
+    }
+    if (!md) return false;
+    if (!ctxs.some((c) => c.md === md))
+      ctxs.push({ src: location.href, title: document.title, md });
+    lastRange = null;
+    $("selhint").textContent = "";
+    renderCtxs();
     return true;
   }
-  return false;
-}
 
-// ---------- tab identity (survives same-tab navigation) -----------------------
-
-let tabId = "";
-let tabWantsPoll = false;
-const tabReady = new Promise<void>((res) => {
-  try {
-    GM_getTab((t: any) => {
-      if (!t.ayTabId)
-        t.ayTabId =
-          Math.random().toString(16).slice(2, 10) + Math.random().toString(16).slice(2, 6);
-      tabId = t.ayTabId;
-      tabWantsPoll = !!t.ayPoll;
-      GM_saveTab(t);
-      res();
+  function renderCtxs() {
+    ctxBox.innerHTML = "";
+    ctxs.forEach((c, i) => {
+      const d = el("div", "ctx");
+      const x = el("button", "icon sm", "✕");
+      x.title = "Remove";
+      x.onclick = () => {
+        ctxs.splice(i, 1);
+        renderCtxs();
+      };
+      d.append(
+        x,
+        el("div", "ctxmd", c.md.length > 220 ? `${c.md.slice(0, 220)}…` : c.md),
+        el("div", "mut sm", `${c.md.length} chars · Markdown`),
+      );
+      ctxBox.append(d);
     });
-  } catch {
-    tabId = Math.random().toString(16).slice(2, 14);
-    res();
   }
-});
-function setTabPoll(on: boolean) {
-  tabWantsPoll = on;
-  try {
-    GM_getTab((t: any) => {
-      t.ayPoll = on;
-      GM_saveTab(t);
-    });
-  } catch {}
-}
 
-// ---------- DOM ----------------------------------------------------------------
+  // ---------- channels ----------------------------------------------------------------
 
-// Dev and prod may both be installed. Dev wins: it removes a prod console it
-// finds, and a prod console stands down once its root is gone or a dev one
-// exists. The DOM is the only thing two userscripts reliably share.
-const existing = [...document.querySelectorAll<HTMLElement>("ay-ext-root")];
-if (!IS_DEV && existing.some((e) => e.dataset.build === "dev"))
-  throw new Error("[ay ext] dev build active — prod stands down");
-if (IS_DEV) for (const e of existing) if (e.dataset.build !== "dev") e.remove();
-
-const host = document.createElement("ay-ext-root");
-host.dataset.build = IS_DEV ? "dev" : "prod";
-host.style.cssText = "all:initial;position:fixed;z-index:2147483647;inset:auto 0 0 auto;";
-const root = host.attachShadow({ mode: "closed" });
-root.innerHTML = `<style>${css}</style>
-<button class="fab${IS_DEV ? " dev" : ""}" title="ay console${IS_DEV ? " (dev build)" : ""} (Alt+A)">ay<span class="dot"></span><span class="unread"></span>${IS_DEV ? '<span class="devtag">dev</span>' : ""}</button>
-<section class="panel" hidden>
-  <header>
-    <strong>ay console</strong>${IS_DEV ? '<span class="pill dev">dev</span>' : ""}
-    <span class="pill" data-k="conn">…</span>
-    <span class="grow"></span>
-    <button class="icon" data-k="gear" title="Settings">⚙</button>
-    <button class="icon" data-k="close" title="Close (Esc)">✕</button>
-  </header>
-  <div class="settings" hidden>
-    <label>Hub <input data-k="origin" placeholder="https://host"></label>
-    <div class="row"><button data-k="save">Save</button><button data-k="unpair" class="ghost">Unpair</button><button data-k="pairbtn" class="ghost">Pair</button></div>
-    <p class="mut">Hotkey Alt+A. Unpair forgets the token in this browser.</p>
-  </div>
-  <div class="unpaired" hidden>
-    <p>Not paired with the ay hub.</p>
-    <div class="row"><button data-k="pair">Pair now</button><a data-k="landing" target="_blank">Open ext page</a></div>
-    <p class="mut" data-k="pairerr"></p>
-  </div>
-  <div class="main">
-    <nav class="chs" data-k="chs"></nav>
-    <div class="chkey mut sm" data-k="chkey"></div>
-    <div class="members" data-k="members"></div>
-    <div class="grant" hidden>
-      <span>⚡ eval in this tab: <b data-k="gagents"></b> · <span data-k="gexp"></span></span>
-      <button class="ghost sm" data-k="revoke">Revoke</button>
-    </div>
-    <div class="hist" data-k="hist"></div>
-    <div class="ctxs"></div>
-    <div class="row"><button class="ghost sm" data-k="addsel" title="Add the current page selection">+ selection</button><span class="mut sm" data-k="selhint"></span></div>
-    <div class="composer">
-      <div class="avatars" data-k="avatars"></div>
-      <textarea data-k="text" rows="2" placeholder="Message the channel… (⌘/Ctrl+Enter)"></textarea>
-    </div>
-    <div class="row">
-      <label class="chk"><input type="checkbox" data-k="eval"> allow eval in this tab</label>
-      <span class="grow"></span>
-      <button data-k="send">Send</button>
-    </div>
-    <p class="status" data-k="status"></p>
-    <nav class="tabs"><button data-t="log" class="on">Eval log</button><button data-t="term">Terminal</button></nav>
-    <div class="out log" data-p="log"></div>
-    <div data-p="term" hidden><select data-k="termagent"></select><pre class="out" data-k="term"></pre></div>
-  </div>
-</section>`;
-
-const $ = <T extends Element = HTMLElement>(k: string) =>
-  root.querySelector(`[data-k="${k}"]`) as unknown as T;
-const fab = root.querySelector(".fab") as HTMLButtonElement;
-const panel = root.querySelector(".panel") as HTMLElement;
-const ctxBox = root.querySelector(".ctxs") as HTMLElement;
-const grantBox = root.querySelector(".grant") as HTMLElement;
-const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text) e.textContent = text;
-  return e;
-};
-
-/** A prod console whose root was removed by the dev build stops everything. */
-let retired = false;
-function retire() {
-  retired = true;
-  panel.hidden = true;
-  clearInterval(openTimer);
-  for (const t of timers) clearInterval(t);
-  tabWantsPoll = false;
-}
-const timers: number[] = [];
-const every = (fn: () => void, ms: number) =>
-  timers.push(window.setInterval(() => !retired && fn(), ms));
-if (!IS_DEV)
-  new MutationObserver(() => {
-    if (!host.isConnected || document.querySelector('ay-ext-root[data-build="dev"]')) retire();
-  }).observe(document.documentElement, { childList: true, subtree: true });
-
-// Keep page hotkeys (GitHub "s", YouTube "k", …) from seeing our typing.
-for (const ev of ["keydown", "keyup", "keypress"])
-  host.addEventListener(ev, (e) => e.stopPropagation());
-
-// ---------- state ----------------------------------------------------------------
-
-let agents: Agent[] = [];
-let chans: Chan[] = [];
-let active: Chan["kind"] = GM_getValue<Chan["kind"]>("chKind", "url");
-let hist: Entry[] = [];
-let histFor = "";
-let ctxs: Ctx[] = [];
-let grants: Grant[] = [];
-let evalLog: LogEntry[] = [];
-let lastRange: Range | null = null;
-let tab: "log" | "term" = "log";
-
-const originKey = `evalAllowed:${location.origin}`;
-$<HTMLInputElement>("eval").checked = GM_getValue<boolean>(originKey, false);
-$<HTMLAnchorElement>("landing").href = `${ORIGIN()}/agent-yes/ext/`;
-
-const cur = () => chans.find((c) => c.kind === active);
-const seenKey = (id: string) => `seen:${id}`;
-const unread = (c: Chan) =>
-  c.lastFrom === "agent" && (c.lastAt ?? 0) > GM_getValue<number>(seenKey(c.id), 0);
-const agentName = (id: string) => {
-  const a = agents.find((x) => x.agentId === id) ?? cur()?.members.find((m) => m.agentId === id);
-  return a ? `${a.cli} ${id.slice(0, 6)}` : id.slice(0, 6);
-};
-const dirOf = (cwd: string) => cwd.split("/").filter(Boolean).slice(-2).join("/");
-
-document.addEventListener("selectionchange", () => {
-  const s = window.getSelection();
-  if (!s || s.isCollapsed || s.rangeCount === 0) return;
-  const r = s.getRangeAt(0);
-  if (host.contains(r.commonAncestorContainer)) return;
-  lastRange = r.cloneRange();
-  const t = s.toString().trim();
-  $("selhint").textContent = `${t.slice(0, 40)}${t.length > 40 ? "…" : ""}`;
-});
-
-function status(msg: string, kind: "" | "ok" | "err" = "") {
-  const e = $("status");
-  e.textContent = msg;
-  e.className = `status ${kind}`;
-}
-
-function captureSelection(): boolean {
-  let md: string | null = null;
-  const s = window.getSelection();
-  if (s && !s.isCollapsed && !host.contains(s.anchorNode)) md = selectionToMd(s);
-  if (!md && lastRange) {
-    const range = lastRange;
-    const sel = {
-      isCollapsed: false,
-      rangeCount: 1,
-      getRangeAt: () => range,
-      toString: () => range.toString(),
-    } as unknown as Selection;
-    md = selectionToMd(sel);
-  }
-  if (!md) return false;
-  if (!ctxs.some((c) => c.md === md)) ctxs.push({ src: location.href, title: document.title, md });
-  lastRange = null;
-  $("selhint").textContent = "";
-  renderCtxs();
-  return true;
-}
-
-function renderCtxs() {
-  ctxBox.innerHTML = "";
-  ctxs.forEach((c, i) => {
-    const d = el("div", "ctx");
-    const x = el("button", "icon sm", "✕");
-    x.title = "Remove";
-    x.onclick = () => {
-      ctxs.splice(i, 1);
-      renderCtxs();
-    };
-    d.append(
-      x,
-      el("div", "ctxmd", c.md.length > 220 ? `${c.md.slice(0, 220)}…` : c.md),
-      el("div", "mut sm", `${c.md.length} chars · Markdown`),
-    );
-    ctxBox.append(d);
-  });
-}
-
-// ---------- channels ----------------------------------------------------------------
-
-let chansSig = "";
-function renderChans() {
-  // Polled every few seconds: rebuild only on change, or an open <select> closes under the user.
-  const sig = JSON.stringify([
-    active,
-    chans.map((c) => [c.id, c.members.map((m) => [m.agentId, m.alive]), unread(c)]),
-    agents.map((a) => a.agentId),
-  ]);
-  if (sig === chansSig) return;
-  chansSig = sig;
-  const nav = $("chs");
-  nav.innerHTML = "";
-  for (const c of chans) {
-    const b = el("button", c.kind === active ? "on" : "");
-    b.append(el("span", "", KIND_NAME[c.kind]), el("span", "n", String(c.members.length)));
-    if (unread(c) && c.kind !== active) b.append(el("span", "udot"));
-    b.title = `${c.label}\n${c.members.length} agent(s) listening`;
-    b.onclick = () => {
-      chansSig = "";
-      active = c.kind;
-      GM_setValue("chKind", active);
-      renderChans();
-      void loadHistory(true);
-    };
-    nav.append(b);
-  }
-  const c = cur();
-  $("chkey").textContent = c
-    ? c.kind === "all"
-      ? "every page · all agents in this channel"
-      : c.key
-    : "";
-  renderMembers();
-  renderAvatars();
-  fab.classList.toggle("has-unread", chans.some(unread));
-}
-
-const AVATAR_MAX = 5;
-function avatarColor(id: string) {
-  let h = 0;
-  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return `hsl(${h % 360} 55% 45%)`;
-}
-/** Every agent connected to this page (any of its three channels), stacked. */
-function renderAvatars() {
-  const box = $("avatars");
-  box.innerHTML = "";
-  const where = new Map<string, { m: Member; kinds: Chan["kind"][] }>();
-  for (const c of chans)
-    for (const m of c.members) {
-      const w = where.get(m.agentId) ?? { m, kinds: [] };
-      w.kinds.push(c.kind);
-      where.set(m.agentId, w);
+  let chansSig = "";
+  function renderChans() {
+    // Polled every few seconds: rebuild only on change, or an open <select> closes under the user.
+    const sig = JSON.stringify([
+      active,
+      chans.map((c) => [c.id, c.members.map((m) => [m.agentId, m.alive]), unread(c)]),
+      agents.map((a) => a.agentId),
+    ]);
+    if (sig === chansSig) return;
+    chansSig = sig;
+    const nav = $("chs");
+    nav.innerHTML = "";
+    for (const c of chans) {
+      const b = el("button", c.kind === active ? "on" : "");
+      b.append(el("span", "", KIND_NAME[c.kind]), el("span", "n", String(c.members.length)));
+      if (unread(c) && c.kind !== active) b.append(el("span", "udot"));
+      b.title = `${c.label}\n${c.members.length} agent(s) listening`;
+      b.onclick = () => {
+        chansSig = "";
+        active = c.kind;
+        GM_setValue("chKind", active);
+        renderChans();
+        void loadHistory(true);
+      };
+      nav.append(b);
     }
-  const all = [...where.values()].sort(
-    (a, b) => Number(b.kinds.includes(active)) - Number(a.kinds.includes(active)),
-  );
-  box.hidden = all.length === 0;
-  for (const { m, kinds } of all.slice(0, AVATAR_MAX)) {
-    const a = el(
-      "span",
-      `av${kinds.includes(active) ? "" : " off"}${m.alive ? "" : " dead"}`,
-      m.agentId.slice(0, 2),
-    );
-    a.style.background = avatarColor(m.agentId);
-    a.title = `${m.cli} ${m.agentId}${kinds.includes(active) ? " — receives this message" : ""}\n${m.cwd}\nin: ${kinds.map((k) => KIND_NAME[k]).join(", ")}`;
-    box.append(a);
+    const c = cur();
+    $("chkey").textContent = c
+      ? c.kind === "all"
+        ? "every page · all agents in this channel"
+        : c.key
+      : "";
+    renderMembers();
+    renderAvatars();
+    fab.classList.toggle("has-unread", chans.some(unread));
   }
-  if (all.length > AVATAR_MAX) {
-    const more = el("span", "av more", `+${all.length - AVATAR_MAX}`);
-    more.title = all
-      .slice(AVATAR_MAX)
-      .map(({ m }) => `${m.cli} ${m.agentId}`)
-      .join("\n");
-    box.append(more);
+
+  const AVATAR_MAX = 5;
+  function avatarColor(id: string) {
+    let h = 0;
+    for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return `hsl(${h % 360} 55% 45%)`;
   }
-  const n = all.filter((w) => w.kinds.includes(active)).length;
-  box.append(
-    el(
-      "span",
-      "avn mut sm",
-      n ? `→ ${n} listening in ${KIND_NAME[active]}` : `nobody in ${KIND_NAME[active]}`,
-    ),
-  );
-}
-
-function renderMembers() {
-  const box = $("members");
-  box.innerHTML = "";
-  const c = cur();
-  if (!c) return;
-  for (const m of c.members) {
-    const chip = el("span", `chip${m.alive ? "" : " dead"}`);
-    chip.title = `${m.cli} ${m.agentId}\n${m.cwd}\n${m.title}`;
-    const x = el("button", "icon sm", "✕");
-    x.title = "Remove from this channel";
-    x.onclick = () => void memberOp("ch/leave", m.agentId);
-    chip.append(el("span", "", `${m.cli} ${m.agentId.slice(0, 6)}`), x);
-    box.append(chip);
-  }
-  const add = el("select", "add") as HTMLSelectElement;
-  const others = agents.filter((a) => !c.members.some((m) => m.agentId === a.agentId));
-  add.append(new Option(c.members.length ? "+ agent" : "+ add an agent to listen here", ""));
-  for (const a of others)
-    add.append(
-      new Option(
-        `${a.cli} · ${dirOf(a.cwd)} · ${a.title.replace(/^[^\w]+/, "").slice(0, 30)} (${a.agentId.slice(0, 6)})`,
-        a.agentId,
-      ),
-    );
-  add.onchange = () => add.value && void memberOp("ch/join", add.value);
-  box.append(add);
-  renderTermSelect();
-}
-
-async function memberOp(route: "ch/join" | "ch/leave", agentId: string) {
-  const c = cur();
-  if (!c) return;
-  const r = await call(route, { url: location.href, chId: c.id, agentId });
-  if (r.status !== 200)
-    return status(
-      `${route === "ch/join" ? "Join" : "Leave"} failed: ${r.data.error ?? r.status}`,
-      "err",
-    );
-  status(
-    `${agentName(agentId)} ${route === "ch/join" ? "joined" : "left"} ${KIND_NAME[c.kind]}.`,
-    "ok",
-  );
-  await loadChans();
-}
-
-async function loadAgents() {
-  const r = await call<Agent[]>("agents");
-  if (r.status === 401) return showPaired(false);
-  if (r.status !== 200) return setConn(false, (r.data as any)?.error);
-  setConn(true);
-  agents = r.data;
-}
-
-async function loadChans() {
-  const r = await call<Chan[]>(`ch?url=${encodeURIComponent(location.href)}`);
-  if (r.status === 401) return showPaired(false);
-  if (r.status !== 200) return setConn(false, (r.data as any)?.error);
-  setConn(true);
-  chans = r.data;
-  renderChans();
-}
-
-function renderEntry(e: Entry): HTMLElement {
-  const d = el("div", `m ${e.from.kind}`);
-  const h = el("div", "mh");
-  h.append(
-    el("b", "", e.from.kind === "user" ? e.from.label : agentName(e.from.agentId ?? e.from.label)),
-  );
-  h.append(
-    el(
-      "span",
-      "mut",
-      ` · ${new Date(e.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
-    ),
-  );
-  const to = el("span", "to", ` → ${audience(e.to)}`);
-  to.title = e.to.length ? e.to.map(agentName).join("\n") : "nobody was listening";
-  h.append(to);
-  if (e.eval) h.append(el("span", "ev", " ⚡"));
-  d.append(h);
-  if (e.text) d.append(el("div", "mt", e.text));
-  for (const c of e.ctx ?? []) {
-    const det = el("details");
-    det.append(
-      el("summary", "mut sm", `📎 selection · ${c.md.length} chars`),
-      el("pre", "ctxmd", c.md),
-    );
-    d.append(det);
-  }
-  return d;
-}
-
-async function loadHistory(reset = false) {
-  const c = cur();
-  if (!c) return;
-  if (reset || histFor !== c.id) {
-    hist = [];
-    histFor = c.id;
-    $("hist").innerHTML = "";
-  }
-  const since = hist.length ? hist[hist.length - 1]!.t : 0;
-  const r = await call<Entry[]>(`ch/history?id=${c.id}&since=${since}`);
-  if (r.status !== 200 || histFor !== c.id) return;
-  const box = $("hist");
-  if (!hist.length && !r.data.length) {
+  /** Every agent connected to this page (any of its three channels), stacked. */
+  function renderAvatars() {
+    const box = $("avatars");
     box.innerHTML = "";
+    const where = new Map<string, { m: Member; kinds: Chan["kind"][] }>();
+    for (const c of chans)
+      for (const m of c.members) {
+        const w = where.get(m.agentId) ?? { m, kinds: [] };
+        w.kinds.push(c.kind);
+        where.set(m.agentId, w);
+      }
+    const all = [...where.values()].sort(
+      (a, b) => Number(b.kinds.includes(active)) - Number(a.kinds.includes(active)),
+    );
+    box.hidden = all.length === 0;
+    for (const { m, kinds } of all.slice(0, AVATAR_MAX)) {
+      const a = el(
+        "span",
+        `av${kinds.includes(active) ? "" : " off"}${m.alive ? "" : " dead"}`,
+        m.agentId.slice(0, 2),
+      );
+      a.style.background = avatarColor(m.agentId);
+      a.title = `${m.cli} ${m.agentId}${kinds.includes(active) ? " — receives this message" : ""}\n${m.cwd}\nin: ${kinds.map((k) => KIND_NAME[k]).join(", ")}`;
+      box.append(a);
+    }
+    if (all.length > AVATAR_MAX) {
+      const more = el("span", "av more", `+${all.length - AVATAR_MAX}`);
+      more.title = all
+        .slice(AVATAR_MAX)
+        .map(({ m }) => `${m.cli} ${m.agentId}`)
+        .join("\n");
+      box.append(more);
+    }
+    const n = all.filter((w) => w.kinds.includes(active)).length;
     box.append(
       el(
-        "p",
-        "mut sm empty",
-        c.members.length
-          ? "No messages yet."
-          : "No messages yet. Add an agent above so someone is listening.",
+        "span",
+        "avn mut sm",
+        n ? `→ ${n} listening in ${KIND_NAME[active]}` : `nobody in ${KIND_NAME[active]}`,
       ),
     );
   }
-  if (r.data.length) box.querySelector(".empty")?.remove();
-  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 12;
-  for (const e of r.data) {
-    if (hist.some((x) => x.mid === e.mid)) continue;
-    hist.push(e);
-    box.append(renderEntry(e));
+
+  function renderMembers() {
+    const box = $("members");
+    box.innerHTML = "";
+    const c = cur();
+    if (!c) return;
+    for (const m of c.members) {
+      const chip = el("span", `chip${m.alive ? "" : " dead"}`);
+      chip.title = `${m.cli} ${m.agentId}\n${m.cwd}\n${m.title}`;
+      const x = el("button", "icon sm", "✕");
+      x.title = "Remove from this channel";
+      x.onclick = () => void memberOp("ch/leave", m.agentId);
+      chip.append(el("span", "", `${m.cli} ${m.agentId.slice(0, 6)}`), x);
+      box.append(chip);
+    }
+    const add = el("select", "add") as HTMLSelectElement;
+    const others = agents.filter((a) => !c.members.some((m) => m.agentId === a.agentId));
+    add.append(new Option(c.members.length ? "+ agent" : "+ add an agent to listen here", ""));
+    for (const a of others)
+      add.append(
+        new Option(
+          `${a.cli} · ${dirOf(a.cwd)} · ${a.title.replace(/^[^\w]+/, "").slice(0, 30)} (${a.agentId.slice(0, 6)})`,
+          a.agentId,
+        ),
+      );
+    add.onchange = () => add.value && void memberOp("ch/join", add.value);
+    box.append(add);
+    renderTermSelect();
   }
-  if (r.data.length && (atBottom || reset)) box.scrollTop = box.scrollHeight;
-  if (hist.length) GM_setValue(seenKey(c.id), hist[hist.length - 1]!.t);
-  c.lastAt = hist[hist.length - 1]?.t ?? c.lastAt;
-  fab.classList.toggle("has-unread", chans.some(unread));
-}
 
-// ---------- connection / grants / log ----------------------------------------------
+  async function memberOp(route: "ch/join" | "ch/leave", agentId: string) {
+    const c = cur();
+    if (!c) return;
+    const r = await call(route, { url: location.href, chId: c.id, agentId });
+    if (r.status !== 200)
+      return status(
+        `${route === "ch/join" ? "Join" : "Leave"} failed: ${r.data.error ?? r.status}`,
+        "err",
+      );
+    status(
+      `${agentName(agentId)} ${route === "ch/join" ? "joined" : "left"} ${KIND_NAME[c.kind]}.`,
+      "ok",
+    );
+    await loadChans();
+  }
 
-function setConn(ok: boolean, why?: string) {
-  const p = $("conn");
-  p.textContent = ok ? "connected" : why || "offline";
-  p.className = `pill ${ok ? "ok" : "bad"}`;
-}
+  async function loadAgents() {
+    const r = await call<Agent[]>("agents");
+    if (r.status === 401) return showPaired(false);
+    if (r.status !== 200) return setConn(false, (r.data as any)?.error);
+    setConn(true);
+    agents = r.data;
+  }
 
-function showPaired(paired: boolean) {
-  (root.querySelector(".unpaired") as HTMLElement).hidden = paired;
-  (root.querySelector(".main") as HTMLElement).hidden = !paired;
-  if (!paired) {
-    setConn(false, "unpaired");
+  async function loadChans() {
+    const r = await call<Chan[]>(`ch?url=${encodeURIComponent(location.href)}`);
+    if (r.status === 401) return showPaired(false);
+    if (r.status !== 200) return setConn(false, (r.data as any)?.error);
+    setConn(true);
+    chans = r.data;
+    renderChans();
+  }
+
+  function renderEntry(e: Entry): HTMLElement {
+    const d = el("div", `m ${e.from.kind}`);
+    const h = el("div", "mh");
+    h.append(
+      el(
+        "b",
+        "",
+        e.from.kind === "user" ? e.from.label : agentName(e.from.agentId ?? e.from.label),
+      ),
+    );
+    h.append(
+      el(
+        "span",
+        "mut",
+        ` · ${new Date(e.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
+      ),
+    );
+    const to = el("span", "to", ` → ${audience(e.to)}`);
+    to.title = e.to.length ? e.to.map(agentName).join("\n") : "nobody was listening";
+    h.append(to);
+    if (e.eval) h.append(el("span", "ev", " ⚡"));
+    d.append(h);
+    if (e.text) d.append(el("div", "mt", e.text));
+    for (const c of e.ctx ?? []) {
+      const det = el("details");
+      det.append(
+        el("summary", "mut sm", `📎 selection · ${c.md.length} chars`),
+        el("pre", "ctxmd", c.md),
+      );
+      d.append(det);
+    }
+    return d;
+  }
+
+  async function loadHistory(reset = false) {
+    const c = cur();
+    if (!c) return;
+    if (reset || histFor !== c.id) {
+      hist = [];
+      histFor = c.id;
+      $("hist").innerHTML = "";
+    }
+    const since = hist.length ? hist[hist.length - 1]!.t : 0;
+    const r = await call<Entry[]>(`ch/history?id=${c.id}&since=${since}`);
+    if (r.status !== 200 || histFor !== c.id) return;
+    const box = $("hist");
+    if (!hist.length && !r.data.length) {
+      box.innerHTML = "";
+      box.append(
+        el(
+          "p",
+          "mut sm empty",
+          c.members.length
+            ? "No messages yet."
+            : "No messages yet. Add an agent above so someone is listening.",
+        ),
+      );
+    }
+    if (r.data.length) box.querySelector(".empty")?.remove();
+    const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 12;
+    for (const e of r.data) {
+      if (hist.some((x) => x.mid === e.mid)) continue;
+      hist.push(e);
+      box.append(renderEntry(e));
+    }
+    if (r.data.length && (atBottom || reset)) box.scrollTop = box.scrollHeight;
+    if (hist.length) GM_setValue(seenKey(c.id), hist[hist.length - 1]!.t);
+    c.lastAt = hist[hist.length - 1]?.t ?? c.lastAt;
+    fab.classList.toggle("has-unread", chans.some(unread));
+  }
+
+  // ---------- connection / grants / log ----------------------------------------------
+
+  function setConn(ok: boolean, why?: string) {
+    const p = $("conn");
+    p.textContent = ok ? "connected" : why || "offline";
+    p.className = `pill ${ok ? "ok" : "bad"}`;
+  }
+
+  function showPaired(paired: boolean) {
+    (root.querySelector(".unpaired") as HTMLElement).hidden = paired;
+    (root.querySelector(".main") as HTMLElement).hidden = !paired;
+    if (!paired) {
+      setConn(false, "unpaired");
+      grants = [];
+      renderGrant();
+    }
+  }
+
+  function renderGrant() {
+    fab.classList.toggle("live", grants.length > 0);
+    grantBox.hidden = grants.length === 0;
+    if (!grants.length) return;
+    $("gagents").textContent = audience(grants.map((g) => g.agentId));
+    $("gagents").title = grants.map((g) => agentName(g.agentId)).join("\n");
+    const m = Math.max(
+      0,
+      Math.round((Math.max(...grants.map((g) => g.expiresAt)) - Date.now()) / 60000),
+    );
+    $("gexp").textContent = m >= 1 ? `expires in ${m}m` : "expires in <1m";
+  }
+
+  function renderLog() {
+    const box = root.querySelector('[data-p="log"]') as HTMLElement;
+    const rows = evalLog
+      .filter((e) => e.kind !== "msg")
+      .slice()
+      .reverse();
+    box.innerHTML = "";
+    if (!rows.length) box.append(el("p", "mut", "No eval activity in this tab yet."));
+    for (const e of rows)
+      box.append(
+        el(
+          "div",
+          `le ${e.kind} ${e.ok === false ? "bad" : ""}`,
+          `${new Date(e.at).toLocaleTimeString()} ${e.kind}${e.agentId ? ` ${e.agentId.slice(0, 6)}` : ""}: ${e.detail}`,
+        ),
+      );
+  }
+
+  // ---------- terminal (agent output) --------------------------------------------------
+
+  function renderTermSelect() {
+    const sel = $<HTMLSelectElement>("termagent");
+    const prev = sel.value;
+    sel.innerHTML = "";
+    const ids = cur()?.members.map((m) => m.agentId) ?? [];
+    if (!ids.length) sel.append(new Option("no agents in this channel", ""));
+    for (const id of ids) sel.append(new Option(agentName(id), id));
+    if (ids.includes(prev)) sel.value = prev;
+  }
+
+  async function refreshTerm() {
+    const agentId = $<HTMLSelectElement>("termagent").value;
+    if (!agentId || panel.hidden || tab !== "term") return;
+    const r = await call<{ text: string }>(`tail?agent=${agentId}&n=40`);
+    if (r.status !== 200) return;
+    const pre = $("term");
+    const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+    pre.textContent = r.data.text.replace(/\s+$/, "") || "(no output yet)";
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+  }
+
+  // ---------- poll loop (eval jobs) ---------------------------------------------------
+
+  let polling = false;
+  let flashTimer = 0;
+  async function pollLoop() {
+    if (polling) return;
+    polling = true;
+    let fails = 0;
+    while (tabWantsPoll && token() && !retired) {
+      const q = new URLSearchParams({ tab: tabId, url: location.href, title: document.title });
+      const r = await call<{
+        jobs: { jobId: string; code: string; timeoutMs: number }[];
+        grants: Grant[];
+        log: LogEntry[];
+      }>(`poll?${q}`, undefined, 30_000);
+      if (r.status !== 200) {
+        if (r.status === 401) break;
+        fails++;
+        await new Promise((res) => setTimeout(res, Math.min(30_000, 1000 * 2 ** fails)));
+        continue;
+      }
+      fails = 0;
+      grants = r.data.grants;
+      evalLog = r.data.log;
+      renderGrant();
+      renderLog();
+      for (const j of r.data.jobs) {
+        fab.classList.add("flash");
+        clearTimeout(flashTimer);
+        flashTimer = window.setTimeout(() => fab.classList.remove("flash"), 1200);
+        const res = await runJob(j.code, j.timeoutMs);
+        await call("result", { jobId: j.jobId, ...res });
+      }
+      if (grants.length === 0 && r.data.jobs.length === 0) {
+        setTabPoll(false);
+        break;
+      }
+    }
+    polling = false;
+  }
+
+  // ---------- actions ------------------------------------------------------------------
+
+  async function send() {
+    const c = cur();
+    const text = $<HTMLTextAreaElement>("text").value;
+    const allowEval = $<HTMLInputElement>("eval").checked;
+    if (!c) return status("Not connected.", "err");
+    if (!text.trim() && ctxs.length === 0)
+      return status("Nothing to send — type a message or add a selection.", "err");
+    const btn = $<HTMLButtonElement>("send");
+    btn.disabled = true;
+    status("Sending…");
+    await tabReady;
+    const r = await call<{ entry: Entry; failed: string[]; grants: Grant[]; error?: string }>(
+      "ch/send",
+      { tabId, url: location.href, title: document.title, chId: c.id, ctx: ctxs, text, allowEval },
+      45_000,
+    );
+    btn.disabled = false;
+    if (r.status !== 200) return status(`Send failed: ${r.data.error ?? r.status}`, "err");
+    GM_setValue("did_send", true);
+    const to = r.data.entry.to;
+    if (allowEval && to.length) GM_setValue("did_grant", true);
+    status(
+      to.length
+        ? `Sent to ${audience(to)}${allowEval ? " — eval granted" : ""}${r.data.failed.length ? `; failed: ${audience(r.data.failed)}` : ""}.`
+        : "Saved to the channel — no agent is listening here yet.",
+      to.length && !r.data.failed.length ? "ok" : "err",
+    );
+    ctxs = [];
+    renderCtxs();
+    $<HTMLTextAreaElement>("text").value = "";
+    grants = r.data.grants;
+    renderGrant();
+    await loadHistory();
+    if (grants.length) {
+      setTabPoll(true);
+      void pollLoop();
+    }
+  }
+
+  async function revoke() {
+    await tabReady;
+    await call("revoke", { tabId, why: "revoked in console" });
+    GM_setValue("did_revoke", true);
     grants = [];
     renderGrant();
+    status("Eval revoked for this tab.", "ok");
   }
-}
 
-function renderGrant() {
-  fab.classList.toggle("live", grants.length > 0);
-  grantBox.hidden = grants.length === 0;
-  if (!grants.length) return;
-  $("gagents").textContent = audience(grants.map((g) => g.agentId));
-  $("gagents").title = grants.map((g) => agentName(g.agentId)).join("\n");
-  const m = Math.max(
-    0,
-    Math.round((Math.max(...grants.map((g) => g.expiresAt)) - Date.now()) / 60000),
-  );
-  $("gexp").textContent = m >= 1 ? `expires in ${m}m` : "expires in <1m";
-}
-
-function renderLog() {
-  const box = root.querySelector('[data-p="log"]') as HTMLElement;
-  const rows = evalLog
-    .filter((e) => e.kind !== "msg")
-    .slice()
-    .reverse();
-  box.innerHTML = "";
-  if (!rows.length) box.append(el("p", "mut", "No eval activity in this tab yet."));
-  for (const e of rows)
-    box.append(
-      el(
-        "div",
-        `le ${e.kind} ${e.ok === false ? "bad" : ""}`,
-        `${new Date(e.at).toLocaleTimeString()} ${e.kind}${e.agentId ? ` ${e.agentId.slice(0, 6)}` : ""}: ${e.detail}`,
-      ),
-    );
-}
-
-// ---------- terminal (agent output) --------------------------------------------------
-
-function renderTermSelect() {
-  const sel = $<HTMLSelectElement>("termagent");
-  const prev = sel.value;
-  sel.innerHTML = "";
-  const ids = cur()?.members.map((m) => m.agentId) ?? [];
-  if (!ids.length) sel.append(new Option("no agents in this channel", ""));
-  for (const id of ids) sel.append(new Option(agentName(id), id));
-  if (ids.includes(prev)) sel.value = prev;
-}
-
-async function refreshTerm() {
-  const agentId = $<HTMLSelectElement>("termagent").value;
-  if (!agentId || panel.hidden || tab !== "term") return;
-  const r = await call<{ text: string }>(`tail?agent=${agentId}&n=40`);
-  if (r.status !== 200) return;
-  const pre = $("term");
-  const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
-  pre.textContent = r.data.text.replace(/\s+$/, "") || "(no output yet)";
-  if (atBottom) pre.scrollTop = pre.scrollHeight;
-}
-
-// ---------- poll loop (eval jobs) ---------------------------------------------------
-
-let polling = false;
-let flashTimer = 0;
-async function pollLoop() {
-  if (polling) return;
-  polling = true;
-  let fails = 0;
-  while (tabWantsPoll && token() && !retired) {
-    const q = new URLSearchParams({ tab: tabId, url: location.href, title: document.title });
-    const r = await call<{
-      jobs: { jobId: string; code: string; timeoutMs: number }[];
-      grants: Grant[];
-      log: LogEntry[];
-    }>(`poll?${q}`, undefined, 30_000);
-    if (r.status !== 200) {
-      if (r.status === 401) break;
-      fails++;
-      await new Promise((res) => setTimeout(res, Math.min(30_000, 1000 * 2 ** fails)));
-      continue;
-    }
-    fails = 0;
-    grants = r.data.grants;
-    evalLog = r.data.log;
-    renderGrant();
-    renderLog();
-    for (const j of r.data.jobs) {
-      fab.classList.add("flash");
-      clearTimeout(flashTimer);
-      flashTimer = window.setTimeout(() => fab.classList.remove("flash"), 1200);
-      const res = await runJob(j.code, j.timeoutMs);
-      await call("result", { jobId: j.jobId, ...res });
-    }
-    if (grants.length === 0 && r.data.jobs.length === 0) {
-      setTabPoll(false);
-      break;
-    }
-  }
-  polling = false;
-}
-
-// ---------- actions ------------------------------------------------------------------
-
-async function send() {
-  const c = cur();
-  const text = $<HTMLTextAreaElement>("text").value;
-  const allowEval = $<HTMLInputElement>("eval").checked;
-  if (!c) return status("Not connected.", "err");
-  if (!text.trim() && ctxs.length === 0)
-    return status("Nothing to send — type a message or add a selection.", "err");
-  const btn = $<HTMLButtonElement>("send");
-  btn.disabled = true;
-  status("Sending…");
-  await tabReady;
-  const r = await call<{ entry: Entry; failed: string[]; grants: Grant[]; error?: string }>(
-    "ch/send",
-    { tabId, url: location.href, title: document.title, chId: c.id, ctx: ctxs, text, allowEval },
-    45_000,
-  );
-  btn.disabled = false;
-  if (r.status !== 200) return status(`Send failed: ${r.data.error ?? r.status}`, "err");
-  GM_setValue("did_send", true);
-  const to = r.data.entry.to;
-  if (allowEval && to.length) GM_setValue("did_grant", true);
-  status(
-    to.length
-      ? `Sent to ${audience(to)}${allowEval ? " — eval granted" : ""}${r.data.failed.length ? `; failed: ${audience(r.data.failed)}` : ""}.`
-      : "Saved to the channel — no agent is listening here yet.",
-    to.length && !r.data.failed.length ? "ok" : "err",
-  );
-  ctxs = [];
-  renderCtxs();
-  $<HTMLTextAreaElement>("text").value = "";
-  grants = r.data.grants;
-  renderGrant();
-  await loadHistory();
-  if (grants.length) {
-    setTabPoll(true);
-    void pollLoop();
-  }
-}
-
-async function revoke() {
-  await tabReady;
-  await call("revoke", { tabId, why: "revoked in console" });
-  GM_setValue("did_revoke", true);
-  grants = [];
-  renderGrant();
-  status("Eval revoked for this tab.", "ok");
-}
-
-let tick = 0;
-async function refreshOpen() {
-  await loadChans();
-  await loadHistory();
-  if (++tick % 5 === 0) await loadAgents().then(renderChans);
-  void refreshTerm();
-}
-
-let openTimer = 0;
-function open(withSelection = true) {
-  panel.hidden = false;
-  GM_setValue("did_open", true);
-  if (withSelection) captureSelection();
-  showPaired(!!token());
-  if (token()) {
-    void loadAgents().then(refreshOpen);
-    clearInterval(openTimer);
-    openTimer = window.setInterval(refreshOpen, 2500);
-  }
-  $<HTMLTextAreaElement>("text").focus();
-}
-function close() {
-  panel.hidden = true;
-  clearInterval(openTimer);
-}
-
-// The FAB must not steal the page selection before we read it.
-fab.addEventListener("pointerdown", (e) => e.preventDefault());
-fab.addEventListener("click", () => (panel.hidden ? open() : close()));
-$("addsel").addEventListener("pointerdown", (e) => e.preventDefault());
-$("addsel").addEventListener("click", () => {
-  if (!captureSelection()) status("Select something on the page first.", "err");
-});
-$("close").addEventListener("click", close);
-$("send").addEventListener("click", send);
-$("revoke").addEventListener("click", revoke);
-$("termagent").addEventListener("change", () => void refreshTerm());
-$<HTMLInputElement>("eval").addEventListener("change", (e) =>
-  GM_setValue(originKey, (e.target as HTMLInputElement).checked),
-);
-$("text").addEventListener("keydown", (e) => {
-  const k = e as KeyboardEvent;
-  if (k.key === "Enter" && (k.metaKey || k.ctrlKey)) {
-    k.preventDefault();
-    void send();
-  }
-});
-$("gear").addEventListener("click", () => {
-  const s = root.querySelector(".settings") as HTMLElement;
-  s.hidden = !s.hidden;
-  $<HTMLInputElement>("origin").value = ORIGIN();
-});
-$("save").addEventListener("click", () => {
-  GM_setValue("origin", $<HTMLInputElement>("origin").value.trim());
-  status("Saved.", "ok");
-  void refreshOpen();
-});
-$("unpair").addEventListener("click", () => {
-  GM_setValue("token", "");
-  showPaired(false);
-  status("");
-});
-const doPair = async () => {
-  $("pairerr").textContent = "Pairing…";
-  if (await pair()) {
-    $("pairerr").textContent = "";
-    showPaired(true);
-    void loadAgents().then(refreshOpen);
-  } else
-    $("pairerr").textContent = `Could not reach the hub at ${ORIGIN()} — is \`ay ext up\` running?`;
-};
-$("pair").addEventListener("click", doPair);
-$("pairbtn").addEventListener("click", doPair);
-for (const b of root.querySelectorAll<HTMLButtonElement>(".tabs button"))
-  b.addEventListener("click", () => {
-    tab = b.dataset.t as typeof tab;
-    for (const x of root.querySelectorAll<HTMLButtonElement>(".tabs button"))
-      x.classList.toggle("on", x === b);
-    for (const p of root.querySelectorAll<HTMLElement>("[data-p]")) p.hidden = p.dataset.p !== tab;
+  let tick = 0;
+  async function refreshOpen() {
+    await loadChans();
+    await loadHistory();
+    if (++tick % 5 === 0) await loadAgents().then(renderChans);
     void refreshTerm();
+  }
+
+  let openTimer = 0;
+  function open(withSelection = true) {
+    panel.hidden = false;
+    GM_setValue("did_open", true);
+    if (withSelection) captureSelection();
+    showPaired(!!token());
+    if (token()) {
+      void loadAgents().then(refreshOpen);
+      clearInterval(openTimer);
+      openTimer = window.setInterval(refreshOpen, 2500);
+    }
+    $<HTMLTextAreaElement>("text").focus();
+  }
+  function close() {
+    panel.hidden = true;
+    clearInterval(openTimer);
+  }
+
+  // The FAB must not steal the page selection before we read it.
+  fab.addEventListener("pointerdown", (e) => e.preventDefault());
+  fab.addEventListener("click", () => (panel.hidden ? open() : close()));
+  $("addsel").addEventListener("pointerdown", (e) => e.preventDefault());
+  $("addsel").addEventListener("click", () => {
+    if (!captureSelection()) status("Select something on the page first.", "err");
   });
-
-document.addEventListener(
-  "keydown",
-  (e) => {
-    if (e.altKey && e.code === "KeyA" && !e.metaKey && !e.ctrlKey) {
-      e.preventDefault();
-      if (retired) return;
-      panel.hidden ? open() : close();
-    } else if (e.key === "Escape" && !panel.hidden && e.composedPath().includes(host)) close();
-  },
-  true,
-);
-every(() => grants.length && renderGrant(), 30_000);
-// Closed console: a light check for agent replies, shown as a dot on the button.
-every(() => panel.hidden && token() && !document.hidden && void loadChans(), 20_000);
-// SPA / hash navigation moves the page into another url channel.
-let lastHref = location.href;
-every(() => {
-  if (location.href === lastHref) return;
-  lastHref = location.href;
-  if (!panel.hidden) void loadChans().then(() => loadHistory(true));
-}, 1000);
-
-// ---------- landing page integration -------------------------------------------------
-
-async function landing() {
-  const pill = document.getElementById("ay-ext-status");
-  if (!token()) await pair();
-  const r = await call<any>("state");
-  const paired = r.status === 200;
-  if (pill) {
-    pill.textContent = paired
-      ? `installed${IS_DEV ? " (dev)" : ""} · paired`
-      : r.status === 401
-        ? "installed · pairing failed"
-        : "installed · hub unreachable";
-    pill.className = `pill ${paired ? "ok" : "warn"}`;
-  }
-  const done: Record<string, boolean> = {
-    install: true,
-    pair: paired,
-    open: GM_getValue("did_open", false),
-    send: GM_getValue("did_send", false),
-    grant: GM_getValue("did_grant", false),
-    revoke: GM_getValue("did_revoke", false),
+  $("close").addEventListener("click", close);
+  $("send").addEventListener("click", send);
+  $("revoke").addEventListener("click", revoke);
+  $("termagent").addEventListener("change", () => void refreshTerm());
+  $<HTMLInputElement>("eval").addEventListener("change", (e) =>
+    GM_setValue(originKey, (e.target as HTMLInputElement).checked),
+  );
+  $("text").addEventListener("keydown", (e) => {
+    const k = e as KeyboardEvent;
+    if (k.key === "Enter" && (k.metaKey || k.ctrlKey)) {
+      k.preventDefault();
+      void send();
+    }
+  });
+  $("gear").addEventListener("click", () => {
+    const s = root.querySelector(".settings") as HTMLElement;
+    s.hidden = !s.hidden;
+    $<HTMLInputElement>("origin").value = ORIGIN();
+  });
+  $("save").addEventListener("click", () => {
+    GM_setValue("origin", $<HTMLInputElement>("origin").value.trim());
+    status("Saved.", "ok");
+    void refreshOpen();
+  });
+  $("unpair").addEventListener("click", () => {
+    GM_setValue("token", "");
+    showPaired(false);
+    status("");
+  });
+  const doPair = async () => {
+    $("pairerr").textContent = "Pairing…";
+    if (await pair()) {
+      $("pairerr").textContent = "";
+      showPaired(true);
+      void loadAgents().then(refreshOpen);
+    } else
+      $("pairerr").textContent =
+        `Could not reach the hub at ${ORIGIN()} — is \`ay ext up\` running?`;
   };
-  for (const li of document.querySelectorAll<HTMLElement>("#ay-ext-steps li"))
-    li.classList.toggle("done", !!done[li.dataset.step ?? ""]);
-  const live = document.getElementById("ay-ext-live");
-  if (live && paired) {
-    const chs = await call<any[]>("ch/list");
-    const s = r.data;
-    const esc = (x: string) =>
-      x.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);
+  $("pair").addEventListener("click", doPair);
+  $("pairbtn").addEventListener("click", doPair);
+  for (const b of root.querySelectorAll<HTMLButtonElement>(".tabs button"))
+    b.addEventListener("click", () => {
+      tab = b.dataset.t as typeof tab;
+      for (const x of root.querySelectorAll<HTMLButtonElement>(".tabs button"))
+        x.classList.toggle("on", x === b);
+      for (const p of root.querySelectorAll<HTMLElement>("[data-p]"))
+        p.hidden = p.dataset.p !== tab;
+      void refreshTerm();
+    });
+
+  listen(
+    document,
+    "keydown",
+    (e) => {
+      if (e.altKey && e.code === "KeyA" && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        if (retired) return;
+        panel.hidden ? open() : close();
+      } else if (e.key === "Escape" && !panel.hidden && e.composedPath().includes(host)) close();
+    },
+    true,
+  );
+  every(() => grants.length && renderGrant(), 30_000);
+  // Closed console: a light check for agent replies, shown as a dot on the button.
+  every(() => panel.hidden && token() && !document.hidden && void loadChans(), 20_000);
+  // SPA / hash navigation moves the page into another url channel.
+  let lastHref = location.href;
+  every(() => {
+    if (location.href === lastHref) return;
+    lastHref = location.href;
+    if (!panel.hidden) void loadChans().then(() => loadHistory(true));
+  }, 1000);
+
+  // ---------- landing page integration -------------------------------------------------
+
+  async function landing() {
+    const pill = document.getElementById("ay-ext-status");
+    if (!token()) await pair();
+    const r = await call<any>("state");
+    const paired = r.status === 200;
+    if (pill) {
+      pill.textContent = paired
+        ? `installed${IS_DEV ? " (dev)" : ""} · paired`
+        : r.status === 401
+          ? "installed · pairing failed"
+          : "installed · hub unreachable";
+      pill.className = `pill ${paired ? "ok" : "warn"}`;
+    }
+    const done: Record<string, boolean> = {
+      install: true,
+      pair: paired,
+      open: GM_getValue("did_open", false),
+      send: GM_getValue("did_send", false),
+      grant: GM_getValue("did_grant", false),
+      revoke: GM_getValue("did_revoke", false),
+    };
+    for (const li of document.querySelectorAll<HTMLElement>("#ay-ext-steps li"))
+      li.classList.toggle("done", !!done[li.dataset.step ?? ""]);
+    const live = document.getElementById("ay-ext-live");
+    if (live && paired) {
+      const chs = await call<any[]>("ch/list");
+      const s = r.data;
+      const esc = (x: string) =>
+        x.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);
+      const now = Date.now();
+      const chRows = (chs.data ?? [])
+        .map(
+          (c: any) =>
+            `<tr><td>${c.id}</td><td>${esc(c.label)}</td><td>${esc(audience(c.members.map((m: any) => m.agentId)))}</td><td>${c.messages}</td></tr>`,
+        )
+        .join("");
+      const tabRows = s.tabs
+        .map((t: any) => {
+          const gs = s.grants.filter((g: any) => g.tabId === t.tabId);
+          return `<tr><td>${t.tabId}${t.tabId === tabId ? " (this)" : ""}</td><td>${esc(t.url)}</td><td>${
+            gs
+              .map(
+                (g: any) =>
+                  `${g.agentId.slice(0, 6)} · ${Math.round((g.expiresAt - now) / 60000)}m left`,
+              )
+              .join("<br>") || "—"
+          }</td></tr>`;
+        })
+        .join("");
+      live.innerHTML = `<table><tr><th>channel</th><th>where</th><th>listening</th><th>msgs</th></tr>${
+        chRows || `<tr><td colspan="4" class="mut">No channels yet.</td></tr>`
+      }</table><table style="margin-top:12px"><tr><th>tab</th><th>page</th><th>eval grant</th></tr>${
+        tabRows ||
+        `<tr><td colspan="3" class="mut">No tabs connected. A tab connects when you send from it.</td></tr>`
+      }</table>`;
+    }
+  }
+
+  // ---------- keep /w/ open --------------------------------------------------------------
+  // The /w/ console holds the WebRTC rooms to agents; userscripts and MV3 workers
+  // can't, so one /w/ tab is kept alive. It stamps a heartbeat in the shared
+  // storage; a page that finds it stale opens /w/ in the background, under a lock
+  // so many tabs loading at once open only one.
+  const RELAY_PATH = "/agent-yes/w/";
+  const BEAT_MS = 5_000;
+  const STALE_MS = 20_000;
+  const keepW = () => GM_getValue<boolean>("keepW", true);
+  $<HTMLInputElement>("keepw").checked = keepW();
+  $<HTMLInputElement>("keepw").addEventListener("change", (e) =>
+    GM_setValue("keepW", (e.target as HTMLInputElement).checked),
+  );
+  const isRelay = () => location.href.startsWith(`${ORIGIN()}${RELAY_PATH}`);
+  function ensureRelay() {
+    if (!keepW() || !token() || isRelay() || document.hidden) return;
     const now = Date.now();
-    const chRows = (chs.data ?? [])
-      .map(
-        (c: any) =>
-          `<tr><td>${c.id}</td><td>${esc(c.label)}</td><td>${esc(audience(c.members.map((m: any) => m.agentId)))}</td><td>${c.messages}</td></tr>`,
-      )
-      .join("");
-    const tabRows = s.tabs
-      .map((t: any) => {
-        const gs = s.grants.filter((g: any) => g.tabId === t.tabId);
-        return `<tr><td>${t.tabId}${t.tabId === tabId ? " (this)" : ""}</td><td>${esc(t.url)}</td><td>${
-          gs
-            .map(
-              (g: any) =>
-                `${g.agentId.slice(0, 6)} · ${Math.round((g.expiresAt - now) / 60000)}m left`,
-            )
-            .join("<br>") || "—"
-        }</td></tr>`;
-      })
-      .join("");
-    live.innerHTML = `<table><tr><th>channel</th><th>where</th><th>listening</th><th>msgs</th></tr>${
-      chRows || `<tr><td colspan="4" class="mut">No channels yet.</td></tr>`
-    }</table><table style="margin-top:12px"><tr><th>tab</th><th>page</th><th>eval grant</th></tr>${
-      tabRows ||
-      `<tr><td colspan="3" class="mut">No tabs connected. A tab connects when you send from it.</td></tr>`
-    }</table>`;
+    if (now - GM_getValue<number>("relayBeat", 0) < STALE_MS) return;
+    if (now - GM_getValue<number>("relayOpening", 0) < 60_000) return;
+    GM_setValue("relayOpening", now);
+    GM_openInTab(`${ORIGIN()}${RELAY_PATH}`, { active: false, insert: true, setParent: true });
+  }
+  if (isRelay()) {
+    const beat = () => GM_setValue("relayBeat", Date.now());
+    beat();
+    every(beat, BEAT_MS);
+  } else {
+    setTimeout(() => !retired && ensureRelay(), 3_000);
+    every(ensureRelay, STALE_MS);
+  }
+
+  // ---------- boot -----------------------------------------------------------------------
+
+  (document.body ?? document.documentElement).appendChild(host);
+  void tabReady.then(() => {
+    if (tabWantsPoll && token()) void pollLoop();
+  });
+  if (token()) void loadChans();
+  if (IS_LANDING) {
+    void tabReady.then(landing);
+    every(landing, 4000);
   }
 }
 
-// ---------- boot -----------------------------------------------------------------------
-
-(document.body ?? document.documentElement).appendChild(host);
-void tabReady.then(() => {
-  if (tabWantsPoll && token()) void pollLoop();
-});
-if (token()) void loadChans();
-if (IS_LANDING) {
-  void tabReady.then(landing);
-  every(landing, 4000);
-}
+// Prod never starts while dev is active: the shared-storage stamp answers at
+// once; without it (another manager, first load) wait one tick so a dev loader
+// injected right after us can raise its DOM marker first.
+if (IS_DEV) {
+  GM_setValue("devActiveAt", Date.now());
+  start();
+} else if (!devActive())
+  setTimeout(
+    () => !devPresent() && !document.querySelector('ay-ext-root[data-build="dev"]') && start(),
+    30,
+  );

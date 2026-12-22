@@ -134,6 +134,10 @@ export function devLoader(built: string, scriptUrl: string, versionUrl: string):
 // rebuild is live on the next reload — no reinstall.
 (function () {
   "use strict";
+  // Tell a prod build to stay off: shared storage (ScriptCat @storageName) for
+  // later page loads, and a DOM marker for this one.
+  document.documentElement.dataset.ayExtDev = "1";
+  try { GM_setValue("devActiveAt", Date.now()); } catch {}
   const url = ${JSON.stringify(scriptUrl)} + "?t=" + Date.now();
   GM_xmlhttpRequest({
     method: "GET",

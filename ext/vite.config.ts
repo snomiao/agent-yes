@@ -25,6 +25,9 @@ export default defineConfig({
         match: ["*://*/*"],
         noframes: true,
         "run-at": "document-idle",
+        // ScriptCat: dev and prod share one storage — one pairing, and prod can
+        // see the dev build is active without probing the page.
+        $extra: { storageName: "agent-yes-ext" },
         connect: [host, "127.0.0.1", "localhost"],
         updateURL: `${origin}/agent-yes/ext/agent-yes.user.js`,
         downloadURL: `${origin}/agent-yes/ext/agent-yes.user.js`,

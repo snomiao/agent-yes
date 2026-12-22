@@ -118,17 +118,26 @@ await ctx.exposeFunction(
 );
 await ctx.addInitScript(`window.__hubBase = ${JSON.stringify(base)}`);
 await ctx.addInitScript(() => {
-  const store: Record<string, unknown> = JSON.parse(sessionStorage.getItem("__gm") || "{}");
+  const store: Record<string, unknown> = JSON.parse(localStorage.getItem("__gm") || "{}");
   store.origin ??= (window as any).__hubBase;
   const tabStore: Record<string, unknown> = JSON.parse(sessionStorage.getItem("__gmtab") || "{}");
   const w = window as any;
-  w.GM_getValue = (k: string, d: unknown) => (k in store ? store[k] : d);
+  w.GM_getValue = (k: string, d: unknown) => {
+    const cur = { ...store, ...JSON.parse(localStorage.getItem("__gm") || "{}") };
+    return k in cur ? cur[k] : d;
+  };
   w.GM_setValue = (k: string, v: unknown) => {
+    // localStorage: shared by every tab, like a manager's script storage.
     store[k] = v;
-    sessionStorage.setItem("__gm", JSON.stringify(store));
+    localStorage.setItem(
+      "__gm",
+      JSON.stringify({ ...JSON.parse(localStorage.getItem("__gm") || "{}"), [k]: v }),
+    );
   };
   w.GM_getTab = (cb: (t: object) => void) => cb(tabStore);
   w.GM_saveTab = (t: object) => sessionStorage.setItem("__gmtab", JSON.stringify(t));
+  w.__opened = [];
+  w.GM_openInTab = (url: string, o: unknown) => w.__opened.push({ url, o });
   w.GM_xmlhttpRequest = (o: any) => {
     w.__gmFetch({ method: o.method, url: o.url, headers: o.headers, data: o.data }).then(
       o.onload,
@@ -151,6 +160,7 @@ await ctx.route("https://shop.example/**", (r) =>
 const page = await ctx.newPage();
 await page.goto("https://shop.example/prices");
 await page.addScriptTag({ content: prod });
+await page.waitForSelector("ay-ext-root", { state: "attached" });
 
 const sh = (sel: string) => page.locator(`ay-ext-root >> ${sel}`);
 const waitShadow = (src: string) =>
@@ -175,6 +185,13 @@ await sh('[data-k="pair"]').click();
 await waitShadow(`r.querySelectorAll(".chs button").length === 3`);
 const chTabs = await sh(".chs button").allTextContents();
 check("three channels: Page / Site / All", chTabs.join("|") === "Page0|Site0|All0", chTabs);
+await page.waitForTimeout(3_300);
+const opened = await page.evaluate(() => (window as any).__opened.map((x: any) => x.url));
+check(
+  "no /w/ heartbeat → opens /w/ in a background tab, once",
+  opened.length === 1 && opened[0] === `${base}/agent-yes/w/`,
+  opened,
+);
 check("no avatars while nobody is connected", !(await sh('[data-k="avatars"]').isVisible()));
 
 // join one agent to the page channel from the console
@@ -371,7 +388,8 @@ const evil = await fetch(`${base}/agent-yes/api/ext/pair`, {
 });
 check("page-origin pair refused", evil.status === 403);
 
-// dev supersedes prod, whichever loads first
+// dev supersedes prod, whichever loads first; prod unloads completely
+await page.evaluate(() => ((window as any).__prodTimers = performance.now()));
 await page.addScriptTag({ content: dev });
 await page.waitForTimeout(300);
 const roots = await page.evaluate(() =>
@@ -379,15 +397,30 @@ const roots = await page.evaluate(() =>
 );
 check("dev loaded after prod → only dev remains", roots.join() === "dev", roots);
 check("dev badge on the button", (await sh(".devtag").count()) === 1);
+await page.addScriptTag({ content: dev });
+await page.waitForTimeout(300);
+check(
+  "a second dev instance replaces the first (one console)",
+  (await page.locator("ay-ext-root").count()) === 1,
+);
+await page.keyboard.press("Alt+KeyA");
+await page.waitForTimeout(300);
+const panels = await page.evaluate(
+  () =>
+    [...document.querySelectorAll("ay-ext-root")].filter(
+      (e) => !e.shadowRoot!.querySelector(".panel")!.hasAttribute("hidden"),
+    ).length,
+);
+check("Alt+A opens exactly one panel", panels === 1, panels);
+await page.keyboard.press("Alt+KeyA");
 const p2 = await ctx.newPage();
 await p2.goto("https://shop.example/other");
-await p2.addScriptTag({ content: dev });
-await p2.addScriptTag({ content: prod }).catch(() => {});
+await p2.addScriptTag({ content: prod });
 await p2.waitForTimeout(300);
-const roots2 = await p2.evaluate(() =>
-  [...document.querySelectorAll("ay-ext-root")].map((e) => (e as HTMLElement).dataset.build),
+check(
+  "prod never starts while dev is active (shared storage)",
+  (await p2.locator("ay-ext-root").count()) === 0,
 );
-check("prod loaded after dev → stands down", roots2.join() === "dev", roots2);
 await p2.close();
 
 // unpair: token rotation drops the browser
