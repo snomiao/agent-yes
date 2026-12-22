@@ -198,6 +198,69 @@ describe("authCli", () => {
     ).toBe("https://fleet.internal:8443");
   });
 
+  it("rejects repeated conflicting --url values but accepts identical repeats", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      const errLines: string[] = [];
+      expect(
+        await cmdAuth(
+          ["login", "--url", "https://one.example", "--url=https://two.example", "--token", "t"],
+          { home, stdout: () => {}, stderr: (l) => errLines.push(l) },
+        ),
+      ).toBe(1);
+      expect(errLines.join("\n")).toContain("Conflicting --url");
+      expect(readAuthState(home)).toBeNull();
+
+      expect(
+        await cmdAuth(
+          ["login", "--url", "https://one.example", "--url", "https://one.example", "--token", "t"],
+          { home, stdout: () => {} },
+        ),
+      ).toBe(0);
+      expect(readAuthState(home)?.url).toBe("https://one.example");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("surfaces an inaccessible auth path during logout instead of reporting no state", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      // auth.json is a directory: unlink fails with EISDIR/EPERM, which must not be hidden.
+      mkdirSync(path.join(home, "auth.json"));
+      const errLines: string[] = [];
+      const outLines: string[] = [];
+      expect(
+        await cmdAuth(["logout"], {
+          home,
+          stdout: (l) => outLines.push(l),
+          stderr: (l) => errLines.push(l),
+        }),
+      ).toBe(1);
+      expect(errLines.join("\n")).toContain("ay auth logout:");
+      expect(outLines.join("\n")).not.toContain("No saved auth state");
+
+      // A home path under a regular file (ENOTDIR) is also surfaced.
+      const blocker = path.join(home, "blocker");
+      writeFileSync(blocker, "x");
+      errLines.length = 0;
+      expect(
+        await cmdAuth(["logout"], {
+          home: path.join(blocker, "sub"),
+          stdout: () => {},
+          stderr: (l) => errLines.push(l),
+        }),
+      ).toBe(1);
+
+      // A genuinely missing home is still "no saved state".
+      expect(
+        await cmdAuth(["logout"], { home: path.join(home, "missing"), stdout: () => {} }),
+      ).toBe(0);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("rejects non-integer interactive menu selections", async () => {
     const probe = async () => false;
     for (const answer of ["1.5", "2abc", "-1", "1e1"]) {

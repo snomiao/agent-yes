@@ -25,18 +25,27 @@ export function resolveOpener(
   return { cmd: "xdg-open", args: [url] };
 }
 
-/** Fire-and-forget launch of the browser. Returns false when we can't open. */
-export function openInBrowser(url: string): boolean {
-  const opener = resolveOpener(url);
-  if (!opener) return false;
-  try {
-    const child = spawn(opener.cmd, opener.args, { stdio: "ignore", detached: true });
-    child.on("error", () => {}); // missing opener binary → swallow, never crash the caller
-    child.unref();
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * Launch the browser opener detached. Resolves true only once the child has actually
+ * spawned, false when there is no opener or the spawn fails (e.g. missing binary).
+ */
+export function openInBrowser(
+  url: string,
+  opener: { cmd: string; args: string[] } | null = resolveOpener(url),
+): Promise<boolean> {
+  if (!opener) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    try {
+      const child = spawn(opener.cmd, opener.args, { stdio: "ignore", detached: true });
+      child.once("error", () => resolve(false)); // missing opener binary
+      child.once("spawn", () => {
+        child.unref();
+        resolve(true);
+      });
+    } catch {
+      resolve(false);
+    }
+  });
 }
 
 /**

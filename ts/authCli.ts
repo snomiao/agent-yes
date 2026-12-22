@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
-  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
   renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -317,9 +317,14 @@ export function writeAuthState(state: AuthState, home = agentYesHome()): string 
 
 export function clearAuthState(home = agentYesHome()): boolean {
   const file = authFilePath(home);
-  if (!existsSync(file)) return false;
-  rmSync(file, { force: true });
-  return true;
+  try {
+    unlinkSync(file);
+    return true;
+  } catch (e) {
+    // Only a genuinely missing file means "no saved state"; surface EACCES/EPERM/EISDIR/etc.
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw e;
+  }
 }
 
 export type ProbeFn = (url: string, timeoutMs: number) => Promise<boolean>;
@@ -458,6 +463,13 @@ export interface LoginDeps {
   isTTY?: boolean;
 }
 
+function setUrlOption(opts: LoginOptions, value: string): void {
+  if (opts.url !== undefined && opts.url !== value) {
+    throw new Error(`Conflicting --url values: ${opts.url} and ${value}. Pass --url only once.`);
+  }
+  opts.url = value;
+}
+
 function assertSingleTargetOption(opts: LoginOptions): void {
   const count = [opts.official, opts.local, opts.url !== undefined].filter(Boolean).length;
   if (count > 1) {
@@ -576,9 +588,9 @@ function parseFlags(args: string[]): {
     } else if (a === "--show") {
       show = true;
     } else if (a === "--url") {
-      opts.url = requireOptionValue("--url", args[++i]);
+      setUrlOption(opts, requireOptionValue("--url", args[++i]));
     } else if (a.startsWith("--url=")) {
-      opts.url = requireOptionValue("--url", a.slice("--url=".length));
+      setUrlOption(opts, requireOptionValue("--url", a.slice("--url=".length)));
     } else if (a === "--token") {
       opts.token = requireOptionValue("--token", args[++i]);
     } else if (a.startsWith("--token=")) {
@@ -729,7 +741,7 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
             const opened = await deps.open(signInUrl);
             browserOpened = opened !== false;
           } else {
-            browserOpened = openInBrowser(signInUrl);
+            browserOpened = await openInBrowser(signInUrl);
           }
         } catch {
           browserOpened = false;
@@ -846,9 +858,14 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
 
   if (sub === "logout") {
     try {
-      const removed = existsSync(home)
-        ? withAuthStateLock(home, () => clearAuthState(home))
-        : false;
+      let homeExists = true;
+      try {
+        statSync(home);
+      } catch (statErr) {
+        if ((statErr as NodeJS.ErrnoException).code !== "ENOENT") throw statErr;
+        homeExists = false;
+      }
+      const removed = homeExists ? withAuthStateLock(home, () => clearAuthState(home)) : false;
       if (opts.json) {
         out(JSON.stringify({ cleared: removed }));
       } else {
