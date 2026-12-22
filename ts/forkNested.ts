@@ -1,32 +1,32 @@
 import path from "path";
 
 /**
- * Should a nested agent-run detach (fork) instead of blocking the caller?
+ * Should this launch detach (fork) instead of blocking the caller?
  *
- * A claude/codex agent that runs `ay <cli> -- <task>` inside its Bash tool would
- * otherwise block that Bash call for the whole (possibly very long) session and
- * time out. When we detect that context we spawn the agent detached, print a
- * tutorial, and return immediately so the parent stays responsive.
+ * Whenever stdout is not a TTY, nobody is watching a terminal: the caller is a
+ * tool's Bash (a claude/codex agent running `ay <cli> -- <task>`), a script, a
+ * pipe, or a non-interactive ssh channel. Blocking for the agent's whole
+ * (possibly very long) session would time out the caller's tool call, so we spawn
+ * the agent detached, print a tutorial, and return immediately. The agent keeps
+ * running and stays reachable through `ay tail` / `ay send`.
  *
- * The context is: we are NESTED inside another agent (`AGENT_YES_PID` is injected
- * into an agent's environment by its wrapper — a human shell never has it) AND
- * stdout is not a TTY (captured/piped, e.g. a tool's Bash). A human piping output
- * (`ay claude | cat`) has no `AGENT_YES_PID`, so they still block as before.
- * `attach` (the `--attach` flag or `AGENT_YES_ATTACH=1`) forces foreground;
- * `detach` (the `--detach` flag) forces the fork in any context — e.g. a human
- * spawning an agent over `ssh host ay --detach claude -- …`, where the session
- * would otherwise stay open for the agent's whole life.
+ * This deliberately does NOT depend on `AGENT_YES_PID`. A nested agent often
+ * loses that env var (the harness scrubs it, or the session was resumed outside
+ * the wrapper), and keying the fork on it left exactly those callers blocked.
+ * `attach` (the `--attach` flag or `AGENT_YES_ATTACH=1`) forces foreground —
+ * use it to stream plain rendered text through a pipe; `detach` (the `--detach`
+ * flag) forces the fork even on a TTY, e.g. `ssh host ay --detach claude -- …`.
  */
 export function shouldForkNested(opts: {
   isTTY: boolean;
-  ayPid: string | undefined;
+  /** Retained for callers; no longer part of the decision. */
+  ayPid?: string | undefined;
   attach: boolean;
   detach?: boolean;
 }): boolean {
   if (opts.detach) return true;
   if (opts.attach) return false;
-  if (opts.isTTY) return false;
-  return Boolean(opts.ayPid && opts.ayPid.trim());
+  return !opts.isTTY;
 }
 
 /**
@@ -237,4 +237,19 @@ export async function confirmAgentStarted(
 export function detachedChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const term = env.TERM?.trim();
   return !term || term === "dumb" ? { ...env, TERM: "xterm-256color" } : env;
+}
+
+/**
+ * stdin for the detached agent. A shell pipeline such as
+ * `producer | ay <cli> "prompt" > out.log` now forks too (stdout is not a TTY),
+ * and its piped text must still reach the agent, so a pipe or file on fd 0 is
+ * handed to the child. A nested spawn (`AGENT_YES_PID` is a pid) keeps the
+ * previous behaviour: its stdin is the parent tool's, never meant as messages.
+ */
+export function forkedChildStdin(opts: {
+  stdinKind: "tty" | "pipe" | "file" | "null" | "closed";
+  nested: boolean;
+}): "inherit" | "ignore" {
+  if (opts.nested) return "ignore";
+  return opts.stdinKind === "pipe" || opts.stdinKind === "file" ? "inherit" : "ignore";
 }

@@ -654,10 +654,6 @@ impl Probes for RealProbes {
             .any(|(n, _)| n.to_string_lossy().starts_with("DYLD_"))
     }
 
-    fn nested(&self) -> bool {
-        self.set_not_empty("AGENT_YES_PID")
-    }
-
     fn attach_env(&self) -> bool {
         self.var_os("AGENT_YES_ATTACH") == Some(OsStr::new("1"))
     }
