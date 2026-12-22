@@ -7036,6 +7036,54 @@ describe("prompt-parked drain safety", () => {
     }
   });
 
+  it("reads a ruleless Codex numbered draft under its footer as a draft, but a menu with dialog chrome as a menu", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-codex-draft-"));
+    try {
+      const write = async (name: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli: "codex", log_file: file } as never;
+      };
+      const draft = await write("draft.log", [
+        "  done with the last step",
+        "",
+        "\u203a 1. First",
+        "  2. Second",
+        "",
+        "  ? for shortcuts                                   100% context left",
+      ]);
+      expect(await composerIsMenuCursor(draft)).toBe(false);
+      const menu = await write("menu.log", [
+        "  Would you like to run this command?",
+        "\u203a 1. First",
+        "  2. Second",
+        "",
+        "  Esc to cancel",
+      ]);
+      expect(await composerIsMenuCursor(menu)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("matches Grok's line-anchored ready/enter patterns on any row, not just the first", async () => {
+    const { enterDialogShown, promptStillShown } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-grok-rows-"));
+    try {
+      const filler = Array.from({ length: 5 }, (_, i) => `  output row ${i}`);
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(dialog, "\x1b[2J\x1b[H" + [...filler, "   1. Yes", "   2. No"].join("\r\n"));
+      await writeFile(ready, "\x1b[2J\x1b[H" + [...filler, "  │ ❯ Ask anything"].join("\r\n"));
+      expect(await enterDialogShown(dialog, "grok")).toBe(true);
+      // The ready marker on row 5+ releases a parked message.
+      expect(await promptStillShown(ready, "grok")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reads a boxed multi-line numbered draft under composer footer chrome as a draft", async () => {
     const { composerIsMenuCursor } = await loadModule();
     const dir = await mkdtemp(path.join(tmpdir(), "ay-boxed-draft-"));

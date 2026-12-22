@@ -5756,9 +5756,19 @@ export async function composerIsMenuCursor(record: GlobalPidRecord): Promise<boo
       // composer footer chrome and no dialog footer is a draft, not a menu.
       const below = texts.slice(prompt + 1).join("\n");
       if (
-        // a ruled box (rule above the prompt row), not merely a footer under it
-        composerBoxed(texts, record.cli, true) &&
-        /\? for shortcuts|shift\+tab|bypass permissions|accept edits|plan mode/i.test(below) &&
+        // a ruled box (rule above the prompt row) for Claude/agy; ruleless Codex composers
+        // are recognised by the footer chrome under them instead
+        composerBoxed(texts, record.cli, BOXED_COMPOSER_CLIS.has(record.cli)) &&
+        // without a rule, a question/dialog text on another row still marks a menu
+        (BOXED_COMPOSER_CLIS.has(record.cli) ||
+          !(
+            texts.some((t, i) => i !== prompt && matchesNeedsInput(t)) ||
+            // a question directly above the options is a dialog, not history
+            /\?\s*$/u.test(texts.slice(0, prompt).findLast((t) => t.trim()) ?? "")
+          )) &&
+        /\? for shortcuts|shift\+tab|bypass permissions|accept edits|plan mode|\d+% context left|⏎ send/i.test(
+          below,
+        ) &&
         !/esc to cancel|enter to select|tab to amend/i.test(below)
       )
         return false;
@@ -5909,6 +5919,16 @@ async function readLogTailBytes(
 }
 
 /**
+ * Does a configured pattern match the rendered screen? Tried against the joined text (for
+ * multi-row patterns) AND each row alone, so a line-anchored pattern without `/m`
+ * (`^   1. Yes`, `^  │ ❯ +`) matches on any row, not only the first.
+ */
+function screenMatches(re: RegExp, lines: string[]): boolean {
+  const rx = new RegExp(re.source, re.flags.replace(/[gy]/g, ""));
+  return rx.test(lines.join("\n")) || lines.some((line) => rx.test(line));
+}
+
+/**
  * Is an auto-answered dialog (an `enter` pattern, e.g. OpenCode's "Allow once /
  * Allow always / Reject") on screen? It swallows pasted input like a needsInput
  * menu does, so initial sends park at it the way `promptStillShown` holds a
@@ -5924,8 +5944,7 @@ export async function enterDialogShown(logPath: string | undefined, cli: string)
   if (!hasSupportedComposer(cli) && !cfg?.ready?.length && !DRAIN_READY_MARKERS[cli]) return false;
   const lines = await renderLogTailLines(logPath, 40);
   if (!lines) return false;
-  const text = lines.join("\n");
-  return enter.some((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, "")).test(text));
+  return enter.some((re) => screenMatches(re, lines));
 }
 
 /**
@@ -5950,9 +5969,7 @@ export async function promptStillShown(logPath: string | undefined, cli: string)
   if (!lines || !lines.some((l) => l.trim().length > 0)) return true;
   const cfg = (await cliDefaults())[cli];
   if (!cfg) return true;
-  const text = lines.join("\n");
-  const matches = (patterns: RegExp[] = []) =>
-    patterns.some((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, "")).test(text));
+  const matches = (patterns: RegExp[] = []) => patterns.some((re) => screenMatches(re, lines));
   if (
     cfg.needsInput?.length &&
     classifyNeedsInput(lines, { needsInput: cfg.needsInput, working: cfg.working })
