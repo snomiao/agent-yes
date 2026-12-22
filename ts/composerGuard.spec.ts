@@ -13,6 +13,7 @@ import {
   ownEnvelopeNonce,
   DUPLICATE_WINDOW_MS,
   enqueuePending,
+  dedupeLaneKey,
   findRecentDuplicate,
   listPending,
   noteRecentSend,
@@ -414,6 +415,22 @@ describe("duplicate suppression at the sink", () => {
     expect(await findRecentDuplicate(4242, lane, "report v2", T + 1_000)).toBeNull();
     expect(await findRecentDuplicate(4343, lane, "report", T + 1_000)).toBeNull();
     expect(await findRecentDuplicate(4242, lane, "report", T + DUPLICATE_WINDOW_MS + 1)).toBeNull();
+  });
+
+  it("scopes a reply's duplicate check to the nonce it answers", async () => {
+    const from = { agent_id: "alice-1", pid: 1111 };
+    const laneA = dedupeLaneKey(from, "aaaa0001")!;
+    const laneB = dedupeLaneKey(from, "bbbb0002")!;
+    expect(laneA).not.toBe(laneB);
+    expect(dedupeLaneKey(from)).toBe(lane);
+    expect(dedupeLaneKey(null, "aaaa0001")).toBeNull();
+    // "done" answering nonce A, then "done" answering nonce B inside the window.
+    await noteRecentSend(4242, laneA, "done", "sent", T);
+    expect(await findRecentDuplicate(4242, laneB, "done", T + 1_000)).toBeNull();
+    // A retry of the same reply nonce is still dropped.
+    expect(await findRecentDuplicate(4242, laneA, "done", T + 1_000)).toMatchObject({
+      outcome: "sent",
+    });
   });
 
   it("a person at a shell (no agent) is never deduped", () => {

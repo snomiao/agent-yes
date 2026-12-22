@@ -18,6 +18,7 @@ import {
   oxmgrVersionHasWindowsFix,
   parseGitUrl,
   portlessConsoleUrl,
+  recordWireSendInbox,
   recheckGuardedSendTarget,
   runningDaemonVersion,
   sendTargetMismatch,
@@ -804,6 +805,52 @@ describe("daemonRegistration", () => {
       args,
       env: {},
     });
+  });
+});
+
+describe("recordWireSendInbox for remote stream deliveries", () => {
+  it("records wire messages in the recipient inbox so ay reply sees them and reports the provenance refusal", async () => {
+    const { readMailbox } = await import("./messageLog.ts");
+    const { resolveReplyRoute } = await import("./replyRoute.ts");
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "ay-stream-wire-inbox-"));
+    try {
+      const envelope =
+        `<ay-remote-msg-3f9a1c2e from="claude alice@box:/repo/alpha:main#1111" ` +
+        `reply='ay send fleet:pe000000bbbb "..."'>\nhi from remote\n</ay-remote-msg-3f9a1c2e>`;
+      await recordWireSendInbox({
+        record: { pid: 2222, cli: "claude", cwd, agent_id: "me000000aaaa" },
+        from: { pid: 1111, cli: "claude", cwd: "/repo/alpha", agent_id: "pe000000bbbb" },
+        msg: envelope,
+        stream: true,
+      });
+      const inbox = await readMailbox(cwd, "inbox");
+      expect(inbox).toHaveLength(1);
+      expect(inbox[0]).toMatchObject({
+        remote: "wire",
+        body: envelope,
+        confirmed: false,
+        submission: "unchecked",
+      });
+      const route = resolveReplyRoute(inbox, { agent_id: "me000000aaaa", pid: 2222 }, "3f9a1c2e");
+      expect(route.ok).toBe(false);
+      if (!route.ok) {
+        expect(route.error).toMatch(/remote delivery without verified transport provenance/);
+        expect(route.error).not.toMatch(/no message 3f9a1c2e/);
+      }
+
+      // Guard against regressing the stream /api/send early return before inbox recording.
+      const serveSrc = await readFile(path.join(__dirname, "serve.ts"), "utf-8");
+      const streamBranch = serveSrc.slice(
+        serveSrc.indexOf('if (record.mode === "stream") {'),
+        serveSrc.indexOf("if (isRedundantViewerReply(raw, msg))"),
+      );
+      expect(streamBranch).toContain("await recordWireInbox()");
+      expect(streamBranch.indexOf("await recordWireInbox()")).toBeLessThan(
+        streamBranch.indexOf('mode: "stream"'),
+      );
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });
 

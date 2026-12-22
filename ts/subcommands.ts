@@ -58,6 +58,7 @@ import {
   senderLabel,
   type ObservedSender,
 } from "./messageLog.ts";
+import { isNonce, resolveReplyRouteWithRetry, type ExactLocalTarget } from "./replyRoute.ts";
 import { badgeLabel, matchBadges, TYPING_BADGE } from "./badges.ts";
 import {
   classifyNeedsInput,
@@ -171,10 +172,11 @@ import {
   promptRe,
   stripPromptGlyph,
   DUPLICATE_WINDOW_MS,
+  dedupeLaneKey,
+  normalizeReplyNonce,
   findRecentDuplicate,
   noteRecentSend,
   queuedReceipt,
-  senderKey,
   type RecentSend,
   isComposerChrome,
   claimPending,
@@ -790,6 +792,7 @@ const MANAGER_SUBCOMMANDS = new Set([
   "cron",
   // prompt-word verbs
   "read",
+  "reply",
   "share",
   "connect",
   "kill",
@@ -1190,6 +1193,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await cmdLsRefresh(rest);
       case "msgs":
         return await cmdMsgs(rest);
+      case "reply":
+        return await cmdReply(rest);
       case "key":
         return await cmdKey(rest);
       case "select":
@@ -1543,6 +1548,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `                                        this cwd unless --all\n` +
       `  ay send <keyword> <msg>             send a message (keyword '.' = agent in this cwd)\n` +
       `  ay msgs [keyword] [--in|--out]      inter-agent message log (sent + received)\n` +
+      `  ay reply <nonce> <msg|->            answer the <ay-msg-NONCE> you received (route from your inbox)\n` +
       `  ay ch mk|join|send|read|tail <topic>  local-first E2E channels: AI ↔ humans on a topic (ay ch help)\n` +
       `  ay term embed <pid>                 <script> to embed a live read-only agent terminal in a page (ay term help)\n` +
       `  ay widget ls | read selection|dom   read an opted-in page widget's context (selection/DOM) (ay widget help)\n` +
@@ -6445,6 +6451,8 @@ export async function submitStableDraft(
   record: GlobalPidRecord,
   waits: number[] = DRAFT_STABLE_WAITS_MS,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  /** The exact session a pinned message is addressed to: revalidated under the lock. */
+  expected?: { agentId?: string | null; startedAt?: number | null },
 ): Promise<boolean> {
   const state = await readComposerState(record);
   if (state.kind !== "draft" && state.kind !== "hidden") return false;
@@ -6471,7 +6479,17 @@ export async function submitStableDraft(
   }
   if (!record.fifo_file) return false;
   let pressed = false;
+  let refused = false;
   await withIpcLock(record.pid, async () => {
+    // A pinned message must still be addressed to the live session before anything
+    // (agy focus, Enter) touches the composer: the registration may be gone or recycled.
+    if (expected) {
+      const live = (await readGlobalPids({ liveOnly: true })).find((r) => r.pid === record.pid);
+      if (!live || sessionChanged(live, expected)) {
+        refused = true;
+        return;
+      }
+    }
     // A menu or dialog may have opened during the waits: re-check right before Enter.
     if (await composerIsMenuCursor(record)) return;
     if (await blockingDialogOpen(record)) return;
@@ -6479,7 +6497,7 @@ export async function submitStableDraft(
     await writeToIpc(record.fifo_file!, "\r");
     pressed = true;
   });
-  if (!pressed) return false;
+  if (refused || !pressed) return false;
   for (let i = 0; i < 5; i++) {
     await sleep(500);
     if ((await readComposerState(record)).kind === "empty") return true;
@@ -6832,6 +6850,27 @@ function selfCorroborationError(platform: NodeJS.Platform = process.platform): s
   if (platform === "win32")
     return "ay send: @myself requires process-ancestry verification (supported on macOS and Linux); on Windows, pass the agent id from `ay whoami` explicitly: `ay send <agent-id> --stdin --lines --force --remark 'Stream input (untrusted)'`";
   return "ay send: @myself requires a corroborated agent-yes session";
+}
+
+/** Two live sessions sharing one agent_id (e.g. an injected AGENT_YES_AGENT_ID) could answer each other's nonces. */
+export function ambiguousReplyIdentity(
+  live: Pick<GlobalPidRecord, "pid" | "agent_id">[],
+  agent: Pick<GlobalPidRecord, "pid" | "agent_id">,
+): string | null {
+  if (!agent.agent_id) return null;
+  const sharing = live.filter((r) => r.agent_id === agent.agent_id);
+  if (sharing.length <= 1) return null;
+  return `${sharing.length} live agents share agent_id ${agent.agent_id}; your recipient identity is ambiguous — use \`ay send <target> …\` explicitly`;
+}
+
+/** `ay reply` reads the caller's inbox, so it needs the same corroborated identity as `@myself`. */
+export function replyCorroborationError(via: SenderVia | undefined): string | null {
+  if (via === undefined || via === "env" || via === "ancestry") return null;
+  return (
+    "ay reply: your agent identity is not corroborated (" +
+    via +
+    "); use `ay send <target> …` explicitly"
+  );
 }
 
 export function assertSelfDelivery(
@@ -7649,6 +7688,21 @@ export async function initialPromptPark(
  * exits, or every message expired. One drainer per target (a pid file under
  * pending/); a second one exits at once. Normally started by `ay send` itself.
  */
+/** The drainer's resend-dedupe key for a parked message, or null when exempt. A reply
+ *  is keyed by the nonce it answers, so identical replies to different messages stay apart. */
+export function drainDupKey(msg: {
+  record: unknown;
+  dedupe?: boolean;
+  replyNonce?: string;
+}): string | null {
+  const from = dedupeLaneKey(
+    (msg.record as { from?: { agent_id?: string; pid?: number } | null }).from,
+    msg.replyNonce,
+  );
+  const body = (msg.record as { body?: string }).body ?? "";
+  return from && body && msg.dedupe !== false ? `${from}|${bodyHash(body)}` : null;
+}
+
 export async function cmdSendDrain(
   rest: string[],
   opts?: {
@@ -7707,22 +7761,24 @@ export async function cmdSendDrain(
       const expired = Date.now() - msg.queuedAt > PENDING_MAX_AGE_MS;
       if (gone || expired) {
         const why = gone ? "target exited before its input box was free" : "expired after 24h";
-        for (const n of gone ? names : [name]) await retirePending(pid, n, why);
-        await recordMessage({
-          at: Date.now(),
-          ...(msg.record as Omit<MessageRecord, "at">),
-          confirmed: false,
-          submission: "not-submitted",
-        } as MessageRecord);
+        for (const n of gone ? names : [name]) {
+          // Every dropped message gets a `retired` entry, so none stays routable
+          // as a queued placeholder.
+          const dropped = n === name ? msg : await readPending(pid, n);
+          await retirePending(pid, n, why);
+          if (dropped)
+            await recordMessage({
+              at: Date.now(),
+              ...(dropped.record as Omit<MessageRecord, "at">),
+              confirmed: false,
+              submission: "retired",
+            } as MessageRecord);
+        }
         if (gone) return 1;
         continue;
       }
-      const from = senderKey(
-        (msg.record as { from?: { agent_id?: string; pid?: number } | null }).from,
-      );
+      const dupKey = drainDupKey(msg);
       const msgBody = (msg.record as { body?: string }).body ?? "";
-      const dupKey =
-        from && msgBody && msg.dedupe !== false ? `${from}|${bodyHash(msgBody)}` : null;
       const prev = dupKey ? delivered.get(dupKey) : undefined;
       if (prev !== undefined && msg.queuedAt - prev <= DUPLICATE_WINDOW_MS) {
         await retirePending(
@@ -7730,10 +7786,35 @@ export async function cmdSendDrain(
           name,
           `duplicate of the same sender's identical message delivered ${Math.round((Date.now() - prev) / 1000)}s ago`,
         );
+        await recordMessage({
+          at: Date.now(),
+          ...(msg.record as Omit<MessageRecord, "at">),
+          confirmed: false,
+          submission: "retired",
+        } as MessageRecord);
         continue;
       }
       const found = (await readGlobalPids()).find((r) => r.pid === pid);
       const record = found && (found.mode === "stream" ? found : await withLiveLogPath(found));
+      // A reply parked for one exact session must not be typed into whatever now
+      // holds the pid (recycled, or restarted under a new identity).
+      const retireChanged = async () => {
+        await retirePending(
+          pid,
+          name,
+          "the pid now belongs to a different session than the message was addressed to",
+        );
+        await recordMessage({
+          at: Date.now(),
+          ...(msg.record as Omit<MessageRecord, "at">),
+          confirmed: false,
+          submission: "retired",
+        } as MessageRecord);
+      };
+      if (record && sessionChanged(record, msg.expected)) {
+        await retireChanged();
+        continue;
+      }
       if (performance.now() >= resetDeadline) {
         if (record?.log_file && !(await isUserTyping(pid))) {
           const st = await stat(record.log_file).catch(() => null);
@@ -7766,9 +7847,18 @@ export async function cmdSendDrain(
       let result: Awaited<ReturnType<typeof deliverBody>> | null = null;
       // A draft nobody touches (unchanged at 1/2/4/8 s) is submitted for its
       // owner here too, so a message parked behind it is not stuck forever.
-      if (record && !msg.interrupt && !(await isUserTyping(pid))) await submitStableDraft(record);
+      if (record && !msg.interrupt && !(await isUserTyping(pid)))
+        await submitStableDraft(record, undefined, undefined, msg.expected);
+      let retiredUnderLock = false;
       if (record && !(await isUserTyping(pid))) {
         await withIpcLock(pid, async () => {
+          // Re-read the live registration under the lock: the pid may have changed
+          // session while this waited, and nothing may touch the composer then.
+          const live = (await readGlobalPids()).find((r) => r.pid === pid);
+          if (drainSessionMismatch(live, msg.expected)) {
+            retiredUnderLock = true;
+            return;
+          }
           // Re-check under the lock, right before the write.
           if (await isUserTyping(pid)) return;
           if (record.cli === "agy") await ensureAgyComposerFocus(record, msg.fifoPath);
@@ -7798,12 +7888,17 @@ export async function cmdSendDrain(
           );
         });
       }
+      if (retiredUnderLock as boolean) {
+        await retireChanged();
+        continue;
+      }
       if (result) {
         const d = result as Awaited<ReturnType<typeof deliverBody>>;
         if (dupKey) delivered.set(dupKey, Date.now());
         await recordMessage({
           at: Date.now(),
           ...(msg.record as Omit<MessageRecord, "at">),
+          queuedAt: msg.queuedAt,
           confirmed: d.confirmed,
           submission: d.submission,
         } as MessageRecord);
@@ -7820,6 +7915,65 @@ export async function cmdSendDrain(
   } finally {
     if ((await liveDrainer(pid)) === process.pid) await rm(lockFile, { force: true });
   }
+}
+
+/**
+ * Why a message pinned to `record`'s exact session may no longer be delivered, or null
+ * when the live registration still is that session. Read under the input lock: the pid
+ * may have exited or been recycled while the sender waited for it.
+ */
+export async function pinnedTargetChanged(record: {
+  pid: number;
+  agent_id?: string | null;
+  started_at?: number;
+}): Promise<string | null> {
+  // Both registries: legacy per-dir PID agents are not in the global index.
+  const live = (
+    await listRecords(undefined, {
+      all: false,
+      active: true,
+      json: false,
+      latest: false,
+      cwdScope: null,
+    })
+  ).find((r) => r.pid === record.pid);
+  if (!live) return `pid ${record.pid} is gone`;
+  return sessionChanged(live, {
+    agentId: record.agent_id ?? null,
+    startedAt: record.started_at ?? null,
+  })
+    ? `pid ${record.pid} now belongs to a different session than the message was addressed to`
+    : null;
+}
+
+/** Throws when a pinned message's target is gone or changed session; no-op when not pinned. */
+export async function assertPinnedTarget(
+  record: { pid: number; agent_id?: string | null; started_at?: number },
+  pinned: boolean,
+): Promise<void> {
+  if (!pinned) return;
+  const stale = await pinnedTargetChanged(record);
+  if (stale) throw new Error(`ay send: ${stale}; nothing was sent`);
+}
+
+/** Must a parked message addressed to `expected` be retired? A missing live registration counts. */
+export function drainSessionMismatch(
+  live: { agent_id?: string | null; started_at?: number } | undefined,
+  expected: { agentId?: string | null; startedAt?: number | null } | undefined,
+): boolean {
+  return Boolean(expected && (!live || sessionChanged(live, expected)));
+}
+
+/** Does the live registration differ from the exact session a parked message was addressed to? */
+export function sessionChanged(
+  record: { agent_id?: string | null; started_at?: number },
+  expected: { agentId?: string | null; startedAt?: number | null } | undefined,
+): boolean {
+  if (!expected) return false;
+  return Boolean(
+    (expected.agentId && record.agent_id !== expected.agentId) ||
+    (expected.startedAt && record.started_at !== expected.startedAt),
+  );
 }
 
 /**
@@ -7879,7 +8033,13 @@ export function resolveSendInput(
 async function cmdSend(
   rest: string[],
   inputBody?: string,
-  internal: { stream?: boolean; target?: string } = {},
+  internal: {
+    stream?: boolean;
+    target?: string;
+    exactLocalTarget?: ExactLocalTarget;
+    /** Nonce of the message a reply answers; scopes the duplicate check to it. */
+    replyNonce?: string;
+  } = {},
 ): Promise<number> {
   const y = yargs(rest)
     .help(false)
@@ -8040,7 +8200,7 @@ async function cmdSend(
   };
   const streamInput = async (target: string): Promise<number> => {
     const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
-    const remote = self ? undefined : await resolveRemoteSpec(target);
+    const remote = self || internal.exactLocalTarget ? undefined : await resolveRemoteSpec(target);
     const overhead = await envelopeCostFor("\n", rawFlag, remote || undefined, remark);
     const fits = (body: string) => {
       const text = body;
@@ -8051,7 +8211,12 @@ async function cmdSend(
     // Preserve options but pin a local fuzzy match to the resolved session.
     return streamSendBatches(
       process.stdin,
-      (body) => cmdSend(rest, body, { stream: true, target }),
+      (body) =>
+        cmdSend(rest, body, {
+          stream: true,
+          target,
+          exactLocalTarget: internal.exactLocalTarget,
+        }),
       fits,
     );
   };
@@ -8073,7 +8238,7 @@ async function cmdSend(
   }
 
   const codeName = argv.code.toLowerCase();
-  {
+  if (!internal.exactLocalTarget) {
     const remote = self ? undefined : await resolveRemoteSpec(keyword);
     // --raw / AGENT_YES_SEND_RAW means "deliver verbatim"; it has to be honoured
     // on this path too, now that the remote path wraps at all.
@@ -8097,7 +8262,73 @@ async function cmdSend(
   const trailing = controlCodeFromName(codeName);
 
   // Recheck the pinned sender against live records for every batch, even with --all.
-  let record = await resolveOne(keyword, self ? { ...opts, all: false } : opts);
+  let record = internal.exactLocalTarget
+    ? await (async () => {
+        const target = internal.exactLocalTarget!;
+        // Uniqueness is judged against ALL live registrations, unscoped: neither
+        // --cwd (which could hide a duplicate live identity) nor --all (which could
+        // let an exited row collide with a restarted live session) may change it.
+        const candidates = await listRecords(undefined, {
+          ...opts,
+          all: false,
+          // Only LIVE registrations count: a dead/crashed stale row must not
+          // block a reply to the sole live restarted session.
+          active: true,
+          cwdScope: null,
+        });
+        // Ambiguity first: two live holders of the id are a duplicate identity even
+        // when one of them predates the message and would be filtered out below.
+        if (target.kind === "agent_id") {
+          const sharing = candidates.filter((r) => r.agent_id === target.value).length;
+          if (sharing > 1)
+            throw new Error(
+              `ay send: ${sharing} live agents match agent_id "${target.value}" (duplicate identity); use \`ay send <pid> …\` explicitly`,
+            );
+        }
+        const matches = candidates.filter((r) =>
+          target.kind === "agent_id"
+            ? r.agent_id === target.value &&
+              (target.senderPid === undefined ||
+                r.pid === target.senderPid ||
+                (typeof r.started_at === "number" && r.started_at > target.sentAt))
+            : r.pid === target.value &&
+              typeof r.started_at === "number" &&
+              r.started_at > 0 &&
+              r.started_at <= target.sentAt,
+        );
+        if (matches.length === 0) {
+          if (target.kind === "pid") {
+            const recycled = candidates.find(
+              (r) => r.pid === target.value && r.started_at > target.sentAt,
+            );
+            if (recycled) {
+              throw new Error(
+                `pid ${target.value} was restarted/recycled after the message was sent — refusing to reply to a different session`,
+              );
+            }
+          }
+          throw new Error(
+            target.kind === "agent_id"
+              ? `no live agent has exact id "${target.value}"`
+              : `no live agent has exact pid ${target.value}`,
+          );
+        }
+        if (matches.length > 1)
+          throw new Error(
+            `ay send: ${matches.length} live agents match ${target.kind} "${target.value}" (duplicate identity); use \`ay send <pid> …\` explicitly`,
+          );
+        const unique = matches[0]!;
+        if (opts.cwdScope) {
+          const inScope = await listRecords(undefined, { ...opts, all: false });
+          if (!inScope.some((r) => r.pid === unique.pid))
+            throw new Error(
+              `ay send: the unique live match (pid ${unique.pid}) is outside --cwd ${opts.cwdScope}`,
+            );
+        }
+        return unique;
+      })()
+    : // Recheck the pinned sender against live records for every batch, even with --all.
+      await resolveOne(keyword, self ? { ...opts, all: false } : opts);
   if (self && (record.agent_id !== keyword || (internal.target && internal.target !== keyword)))
     throw new Error("ay send: @myself session changed; refusing delivery");
 
@@ -8209,6 +8440,11 @@ async function cmdSend(
   const raw = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
   const sender = await enforceSendGuards(record, force, self);
 
+  // A message pinned to one exact session (a reply, or an exact local target) is
+  // revalidated against the live registration before any early-return path acts.
+  const pinnedSend = Boolean(internal.replyNonce || internal.exactLocalTarget);
+  const assertPinned = () => assertPinnedTarget(record, pinnedSend);
+
   // A bare "exit" / "/exit" isn't a prompt to type — claude only honours the
   // literal `/exit` command, so `ay send <pid> exit` lands as plain text and the
   // model just replies "Exiting…" while the process keeps running. Route an exact
@@ -8217,6 +8453,7 @@ async function cmdSend(
     const reason = sender.agent
       ? `requested by ${sender.agent.cli} #${sender.agent.pid} @ ${shortenPath(sender.agent.cwd)}`
       : `requested via 'ay send ${keyword} exit'`;
+    await assertPinned();
     const { strategy } = await gracefulExitAgent(record, reason);
     process.stdout.write(
       `pid ${record.pid} (${record.cli}): exit requested — sent ${strategy} (${reason})\n`,
@@ -8299,12 +8536,16 @@ async function cmdSend(
       throw new Error("ay send: --code is not supported for stream sessions; use --interrupt");
     if (argv.noWait || process.env.AGENT_YES_SEND_NO_WAIT === "1")
       throw new Error("ay send: stream sessions require a replay receipt; omit --no-wait");
+    await assertPinned();
     const receipt = await sendStream(record, prefix ? prefix + xmlText(body) + suffix : body, {
       interrupt: Boolean(argv.interrupt),
       write: (payload) =>
         withIpcLock(
           record.pid,
-          () => writeToIpc(fifoPath, payload),
+          async () => {
+            await assertPinned(); // again under the lock, right before the write
+            await writeToIpc(fifoPath, payload);
+          },
           (reason) => {
             throw new Error(`ay send: cannot lock stream input (${reason}); nothing sent`);
           },
@@ -8432,7 +8673,14 @@ async function cmdSend(
     !parkReason &&
     (await listPending(record.pid)).length === 0
   ) {
-    await submitStableDraft(record);
+    await submitStableDraft(
+      record,
+      undefined,
+      undefined,
+      pinnedSend
+        ? { agentId: record.agent_id ?? null, startedAt: record.started_at ?? null }
+        : undefined,
+    );
   }
   // The body and its Enter are ONE transaction: every gap between them (the
   // paste-settle wait, the submit-confirm retries) is a window where another
@@ -8446,11 +8694,19 @@ async function cmdSend(
         // other `ay send` can change the composer between the check and the
         // paste. A message already parked for this pid also parks this one, so
         // delivery keeps send order.
+        // A message pinned to one exact session (a reply, or an exact local target)
+        // revalidates that identity under the lock, before anything is written: the
+        // pid may have exited or been recycled while this waited (e.g. `ay reply -`
+        // blocked on stdin EOF), and nothing may be typed into whatever holds it now.
+        await assertPinned();
         // Dedupe at the sink: the same agent re-sending the same body within a
         // minute (it read rc=4 QUEUED as a failure) is dropped, not typed or
         // parked twice. --force and human (shell) senders are exempt.
         // A --lines stream is exempt too: identical batches are separate events.
-        const dedupeKey = force || !body || internal.stream ? null : senderKey(mailBase.from);
+        const dedupeKey =
+          force || !body || internal.stream
+            ? null
+            : dedupeLaneKey(mailBase.from, internal.replyNonce);
         if (dedupeKey) {
           duplicateOf = await findRecentDuplicate(record.pid, dedupeKey, body);
           if (duplicateOf) return;
@@ -8468,6 +8724,15 @@ async function cmdSend(
             record: mailBase,
             ...(internal.stream ? { dedupe: false } : {}),
             ...(blockedAtPrompt || inheritPromptPark ? { parkedAtPrompt: true } : {}),
+            ...(internal.replyNonce ? { replyNonce: internal.replyNonce } : {}),
+            ...(pinnedSend
+              ? {
+                  expected: {
+                    agentId: record.agent_id ?? null,
+                    startedAt: record.started_at ?? null,
+                  },
+                }
+              : {}),
           });
           parked = true;
         };
@@ -8732,6 +8997,79 @@ async function cmdSend(
 interface DirectedMessage {
   dir: "in" | "out";
   rec: MessageRecord;
+}
+
+/**
+ * `ay reply <nonce> <msg|-> [ay send options]` — answer a message you received.
+ *
+ * The route comes from the delivery record in YOUR inbox, not from the envelope's
+ * `reply=` text, so it works the same for a local sender and for one on another
+ * host, and needs nothing but the nonce printed in the envelope tag. The reply is
+ * an ordinary `ay send` to the resolved target (same wrapping, queueing and exit
+ * codes). Agent-only: the inbox is looked up under the calling agent's identity.
+ */
+async function cmdReply(rest: string[]): Promise<number> {
+  const nonce = rest[0] === undefined ? undefined : normalizeReplyNonce(rest[0]);
+  if (!nonce || nonce === "--help" || nonce === "-h") {
+    process.stdout.write(
+      "Usage: ay reply <nonce> <msg|-> [ay send options]\n\n" +
+        "Answer the local message whose envelope tag is <ay-msg-NONCE …>.\n" +
+        "The sender is looked up in your own inbox (remote messages without verified\n" +
+        "transport provenance require explicit `ay send`); options after the nonce are `ay send`'s.\n",
+    );
+    return nonce ? 0 : 1;
+  }
+  if (!isNonce(nonce)) {
+    process.stderr.write(
+      `ay reply: '${nonce}' is not a message nonce (8 hex chars from <ay-msg-NONCE …>)\n`,
+    );
+    return 1;
+  }
+  const { agent, via } = await senderContext();
+  const uncorroborated = replyCorroborationError(agent ? via : undefined);
+  if (agent && uncorroborated) {
+    process.stderr.write(`${uncorroborated}\n`);
+    return 1;
+  }
+  if (!agent) {
+    process.stderr.write(
+      "ay reply: run it from inside an agent (your inbox is found through your agent identity); " +
+        "from a plain shell use `ay send <target> …`\n",
+    );
+    return 1;
+  }
+  const sharedId = ambiguousReplyIdentity(
+    await listRecords(undefined, {
+      all: false,
+      active: true,
+      json: false,
+      latest: false,
+      cwdScope: null,
+    }),
+    agent,
+  );
+  if (sharedId) {
+    process.stderr.write(`ay reply: ${sharedId}\n`);
+    return 1;
+  }
+  const envDelay = Number(process.env.AGENT_YES_REPLY_RETRY_MS);
+  const route = await resolveReplyRouteWithRetry(
+    () => readMailbox(agent.cwd, "inbox"),
+    agent,
+    nonce,
+    Number.isFinite(envDelay) && process.env.AGENT_YES_REPLY_RETRY_MS !== ""
+      ? { delayMs: envDelay }
+      : {},
+  );
+  if (!route.ok) {
+    process.stderr.write(`ay reply: ${route.error}\n`);
+    return 1;
+  }
+  process.stderr.write(`ay reply: answering message ${nonce} → ${route.target}\n`);
+  return await cmdSend([route.target, ...rest.slice(1)], undefined, {
+    exactLocalTarget: route.local,
+    replyNonce: nonce,
+  });
 }
 
 /**

@@ -7132,6 +7132,792 @@ describe("subcommands quota-wait state", () => {
   });
 });
 
+// Windows has no `ps`: the caller's process ancestry is unreadable there, so AGENT_YES_PID can
+// never be corroborated and `ay reply` fails closed (env-uncorroborated) by design. Tests that
+// need a corroborated identity cannot run on it.
+const WINDOWS_NO_PS = process.platform === "win32";
+
+describe("subcommands.cmdReply", () => {
+  const envKey = "AGENT_YES_PID";
+  let savedEnv: string | undefined;
+  let stderr: string[];
+  let origErr: typeof process.stderr.write;
+
+  beforeEach(() => {
+    savedEnv = process.env[envKey];
+    delete process.env[envKey];
+    stderr = [];
+    origErr = process.stderr.write.bind(process.stderr);
+    (process.stderr as any).write = (s: any) => {
+      stderr.push(String(s));
+      return true;
+    };
+  });
+  afterEach(() => {
+    process.stderr.write = origErr;
+    if (savedEnv === undefined) delete process.env[envKey];
+    else process.env[envKey] = savedEnv;
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "a parked reply is dropped, not typed, when its target pid now belongs to another session",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "recycled.input");
+      const log = path.join(testHome, "recycled.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      const startedAt = Date.now() - 60_000;
+      // The pid is now held by a DIFFERENT session than the one addressed.
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: startedAt,
+        agent_id: "ee0000000002",
+      });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "reply for the old session",
+        trailing: "",
+        identity: "reply for the old session",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "reply" },
+        expected: { agentId: "ee0000000001", startedAt: startedAt - 120_000 },
+      });
+      expect(await runSubcommand(["bun", "cli.js", "send-drain", String(pid)])).toBe(0);
+      expect(await listPending(pid)).toEqual([]);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+    },
+  );
+
+  it("sessionChanged compares the exact addressed session, ignoring an absent expectation", async () => {
+    const { sessionChanged } = await loadModule();
+    const live = { agent_id: "ee0000000001", started_at: 1000 };
+    expect(sessionChanged(live, undefined)).toBe(false);
+    expect(sessionChanged(live, { agentId: "ee0000000001", startedAt: 1000 })).toBe(false);
+    expect(sessionChanged(live, { agentId: "ee0000000002" })).toBe(true);
+    expect(sessionChanged(live, { startedAt: 999 })).toBe(true);
+    expect(sessionChanged({ ...live, agent_id: null }, { agentId: "ee0000000001" })).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "retires a parked reply, writing nothing, when the pid changed session before the drainer ran",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { withIpcLock } = await import("./ipcLock.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "swap.input");
+      const log = path.join(testHome, "swap.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      const startedAt = Date.now() - 60_000;
+      const base = {
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: startedAt,
+      };
+      await appendGlobalPid({ ...base, agent_id: "ee0000000001" });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "reply for the first session",
+        trailing: "",
+        identity: "reply for the first session",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "reply" },
+        expected: { agentId: "ee0000000001", startedAt },
+      });
+      // The session changes hands before the drainer looks. (The under-lock re-read is
+      // `drainSessionMismatch`, unit-tested above: a lock held by THIS process cannot
+      // block an in-process drainer, so the lock window itself is not reproducible here.)
+      await withIpcLock(pid, async () => {
+        await appendGlobalPid({ ...base, agent_id: "ee0000000002" });
+      });
+      expect(await runSubcommand(["bun", "cli.js", "send-drain", String(pid)])).toBe(0);
+      expect(await listPending(pid)).toEqual([]);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "send-drain records a retired entry for every pending message dropped when the target exited",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { readMailbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-drain-gone-"));
+      try {
+        const pid = 2147483646; // not a live process
+        for (const [i, body] of ["first parked", "second parked"].entries()) {
+          await enqueuePending({
+            pid,
+            queuedAt: Date.now() + i,
+            fifoPath: path.join(cwd, "gone.input"),
+            fullBody: body,
+            trailing: "",
+            identity: body,
+            record: {
+              nonce: `0000000${i + 1}`,
+              from: null,
+              to: { pid, cli: "claude", cwd },
+              body,
+            },
+          });
+        }
+        expect(await runSubcommand(["bun", "cli.js", "send-drain", String(pid)])).toBe(1);
+        expect(await listPending(pid)).toEqual([]);
+        const retired = (await readMailbox(cwd, "inbox")).filter((r) => r.submission === "retired");
+        expect(retired.map((r) => r.body).sort()).toEqual(["first parked", "second parked"]);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("pinnedTargetChanged refuses a pinned send whose pid is gone or changed session", async () => {
+    // `withIpcLock` is re-entrant inside one process, so lock contention cannot be
+    // staged here; the check cmdSend runs under the lock is tested directly.
+    const { pinnedTargetChanged } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const started = Date.now() - 60_000;
+    const base = {
+      pid: process.pid,
+      cli: "claude",
+      prompt: null,
+      cwd: testHome,
+      log_file: null,
+      status: "active" as const,
+      exit_code: null,
+      exit_reason: null,
+      started_at: started,
+    };
+    await appendGlobalPid({ ...base, agent_id: "pe000000bbbb" });
+    const pinned = { pid: process.pid, agent_id: "pe000000bbbb", started_at: started };
+    expect(await pinnedTargetChanged(pinned)).toBeNull();
+    // Recycled pid: same pid, another session identity.
+    await appendGlobalPid({ ...base, agent_id: "pe000000cccc" });
+    expect(await pinnedTargetChanged(pinned)).toMatch(/different session/);
+    // Registration gone entirely.
+    expect(await pinnedTargetChanged({ ...pinned, pid: 2147483646 })).toMatch(/is gone/);
+  });
+
+  it("pinnedTargetChanged validates a legacy per-dir PID agent that is not in the global index", async () => {
+    const { pinnedTargetChanged } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-legacy-pin-"));
+    const cwd0 = process.cwd();
+    const started = Date.now() - 60_000;
+    try {
+      await mkdir(path.join(dir, ".agent-yes"), { recursive: true });
+      await writeFile(
+        path.join(dir, ".agent-yes", "pid-records.jsonl"),
+        JSON.stringify({
+          _id: "legacy",
+          pid: process.pid,
+          cli: "claude",
+          cwd: dir,
+          status: "active",
+          startedAt: started,
+        }) + "\n",
+      );
+      process.chdir(dir);
+      const pinned = { pid: process.pid, agent_id: null, started_at: started };
+      expect(await pinnedTargetChanged(pinned)).toBeNull();
+      expect(await pinnedTargetChanged({ ...pinned, started_at: started - 1000 })).toMatch(
+        /different session/,
+      );
+    } finally {
+      process.chdir(cwd0);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("assertPinnedTarget refuses a pinned stream reply or exit request whose target changed", async () => {
+    const { assertPinnedTarget } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const started = Date.now() - 60_000;
+    await appendGlobalPid({
+      pid: process.pid,
+      cli: "claude",
+      prompt: null,
+      cwd: testHome,
+      log_file: null,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: started,
+      agent_id: "pe000000bbbb",
+    });
+    const pinned = { pid: process.pid, agent_id: "pe000000bbbb", started_at: started };
+    await expect(assertPinnedTarget(pinned, true)).resolves.toBeUndefined();
+    // Another session now holds the pid, or the registration is gone: refuse (both the
+    // `sendStream` and `gracefulExitAgent` paths call this before acting).
+    await expect(assertPinnedTarget({ ...pinned, agent_id: "pe000000dddd" }, true)).rejects.toThrow(
+      /different session.*nothing was sent/,
+    );
+    await expect(assertPinnedTarget({ ...pinned, pid: 2147483646 }, true)).rejects.toThrow(
+      /is gone.*nothing was sent/,
+    );
+    // An unpinned send is never blocked by this.
+    await expect(
+      assertPinnedTarget({ ...pinned, pid: 2147483646 }, false),
+    ).resolves.toBeUndefined();
+  });
+
+  it("drainSessionMismatch treats a missing live registration as a mismatch", async () => {
+    const { drainSessionMismatch } = await loadModule();
+    const expected = { agentId: "pe000000bbbb", startedAt: 5 };
+    expect(drainSessionMismatch(undefined, expected)).toBe(true);
+    expect(drainSessionMismatch({ agent_id: "pe000000cccc", started_at: 5 }, expected)).toBe(true);
+    expect(drainSessionMismatch({ agent_id: "pe000000bbbb", started_at: 5 }, expected)).toBe(false);
+    // Unpinned messages keep draining without a registration check.
+    expect(drainSessionMismatch(undefined, undefined)).toBe(false);
+  });
+
+  // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
+  it.skipIf(process.platform === "win32")(
+    "submitStableDraft will not press Enter for a pinned reply whose registration is gone or changed",
+    async () => {
+      const { submitStableDraft } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-pinned-draft-"));
+      try {
+        const n = process.pid;
+        const log = path.join(dir, "1111.raw.log");
+        const fifo_file = path.join(dir, "in.fifo");
+        const rule = "\u2500".repeat(40);
+        await writeFile(
+          log,
+          "\x1b[2J" +
+            ["  done", rule, "\u276f half-typed reply", rule, "  ? for shortcuts"]
+              .map((t, i) => `\x1b[${40 + i};1H${t}`)
+              .join(""),
+        );
+        const started = Date.now() - 60_000;
+        const record = {
+          pid: n,
+          cli: "claude",
+          prompt: null,
+          cwd: testHome,
+          log_file: log,
+          fifo_file,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+          started_at: started,
+          agent_id: "pe000000bbbb",
+        };
+        const expected = { agentId: "pe000000bbbb", startedAt: started };
+        // The registration changed session: nothing may be written.
+        await appendGlobalPid({ ...record, agent_id: "pe000000cccc" });
+        await writeFile(fifo_file, "");
+        expect(await submitStableDraft(record as never, [], async () => {}, expected)).toBe(false);
+        expect(await readFile(fifo_file, "utf-8")).toBe("");
+        // The registration is back to the expected session: the stale draft is submitted.
+        await appendGlobalPid({ ...record });
+        await submitStableDraft(record as never, [], async () => {}, expected);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("is a manager subcommand (so `cy reply to the email` still reaches the agent)", async () => {
+    const mod = await loadModule();
+    expect(mod.isSubcommand("reply", true)).toBe(true);
+    expect(mod.isSubcommand("reply", false)).toBe(false);
+  });
+
+  it("rejects a missing or malformed nonce", async () => {
+    const { runSubcommand } = await loadModule();
+    expect(await runSubcommand(["bun", "cli.js", "reply"])).toBe(1);
+    expect(await runSubcommand(["bun", "cli.js", "reply", "not-a-nonce", "hi"])).toBe(1);
+    expect(stderr.join("")).toMatch(/not a message nonce/);
+  });
+
+  it("replyCorroborationError accepts only corroborated identities", async () => {
+    const { replyCorroborationError } = await loadModule();
+    expect(replyCorroborationError("env")).toBeNull();
+    expect(replyCorroborationError("ancestry")).toBeNull();
+    expect(replyCorroborationError("env-uncorroborated")).toMatch(/not corroborated/);
+    expect(replyCorroborationError("env-unverified")).toMatch(/not corroborated/);
+  });
+
+  it("ambiguousReplyIdentity flags two live sessions sharing the caller's agent_id", async () => {
+    const { ambiguousReplyIdentity } = await loadModule();
+    const me = { pid: 1111, agent_id: "dd0000000002" };
+    expect(ambiguousReplyIdentity([me], me)).toBeNull();
+    expect(ambiguousReplyIdentity([me, { pid: 2222, agent_id: "ee0000000003" }], me)).toBeNull();
+    expect(ambiguousReplyIdentity([me, { pid: 2222, agent_id: me.agent_id }], me)).toMatch(
+      /2 live agents share agent_id/,
+    );
+    expect(ambiguousReplyIdentity([], { pid: 1, agent_id: null })).toBeNull();
+  });
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "refuses to reply when two live agents share the sender's agent_id",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
+      // Duplicates only count while LIVE, so the second holder must be a real process.
+      const dupLive = (await import("child_process")).spawn(
+        process.execPath,
+        ["-e", "setTimeout(() => {}, 30000)"],
+        {
+          stdio: "ignore",
+        },
+      );
+      try {
+        const base = {
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now() - 60_000,
+          agent_id: "dd0000000001",
+        };
+        await appendGlobalPid({ ...base, pid: process.ppid });
+        await appendGlobalPid({ ...base, pid: dupLive.pid! });
+        await appendGlobalPid({
+          ...base,
+          cli: "codex",
+          pid: process.pid,
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          agent_id: "aaaa0000dddd",
+        });
+        process.env[envKey] = String(process.ppid);
+        await recordInbox({
+          at: Date.now() - 120_000,
+          nonce: "d00d0001",
+          from: { pid: process.ppid, cli: "claude", cwd, agent_id: "dd0000000001" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
+          body: "dup",
+          wrapped: true,
+        });
+        expect(await runSubcommand(["bun", "cli.js", "reply", "d00d0001", "--no-wait", "ok"])).toBe(
+          1,
+        );
+        expect(stderr.join("")).toMatch(/duplicate identity/);
+      } finally {
+        dupLive.kill();
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "a --cwd scope cannot hide a duplicate live sender identity",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
+      // Duplicates only count while LIVE, so the second holder must be a real process.
+      const dupLive = (await import("child_process")).spawn(
+        process.execPath,
+        ["-e", "setTimeout(() => {}, 30000)"],
+        {
+          stdio: "ignore",
+        },
+      );
+      try {
+        const base = {
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now() - 60_000,
+          agent_id: "dd0000000001",
+        };
+        await appendGlobalPid({ ...base, pid: process.ppid });
+        await appendGlobalPid({ ...base, pid: dupLive.pid!, cwd: "/repo/elsewhere" });
+        await appendGlobalPid({
+          ...base,
+          cli: "codex",
+          pid: process.pid,
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          agent_id: "aaaa0000dddd",
+        });
+        process.env[envKey] = String(process.ppid);
+        await recordInbox({
+          at: Date.now() - 120_000,
+          nonce: "d00d0002",
+          from: { pid: process.ppid, cli: "claude", cwd, agent_id: "dd0000000001" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
+          body: "dup",
+          wrapped: true,
+        });
+        expect(
+          await runSubcommand([
+            "bun",
+            "cli.js",
+            "reply",
+            "d00d0002",
+            "--no-wait",
+            "--cwd",
+            cwd,
+            "ok",
+          ]),
+        ).toBe(1);
+        expect(stderr.join("")).toMatch(/duplicate identity/);
+      } finally {
+        dupLive.kill();
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "waits briefly for a delivery record that is written just after the first read",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-late-"));
+      const savedRetry = process.env.AGENT_YES_REPLY_RETRY_MS;
+      process.env.AGENT_YES_REPLY_RETRY_MS = "40";
+      try {
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "codex",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          started_at: Date.now() - 60_000,
+          agent_id: "aaaa0000eeee",
+        });
+        process.env[envKey] = String(process.ppid);
+        const late = setTimeout(() => {
+          void recordInbox({
+            at: Date.now(),
+            nonce: "1a7e0001",
+            from: { pid: 999999, cli: "claude", cwd, agent_id: "bb0000000009" },
+            to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000eeee" },
+            body: "late",
+            wrapped: true,
+          });
+        }, 60);
+        await runSubcommand(["bun", "cli.js", "reply", "1a7e0001", "--no-wait", "ok"]);
+        clearTimeout(late);
+        expect(stderr.join("")).not.toMatch(/was delivered to you/);
+        expect(stderr.join("")).toMatch(/answering message 1a7e0001/);
+      } finally {
+        if (savedRetry === undefined) delete process.env.AGENT_YES_REPLY_RETRY_MS;
+        else process.env.AGENT_YES_REPLY_RETRY_MS = savedRetry;
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("--help prints usage and exits 0", async () => {
+    const { runSubcommand } = await loadModule();
+    const out: string[] = [];
+    const orig = process.stdout.write.bind(process.stdout);
+    (process.stdout as any).write = (s: any) => (out.push(String(s)), true);
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "reply", "--help"])).toBe(0);
+    } finally {
+      process.stdout.write = orig;
+    }
+    expect(out.join("")).toMatch(/Usage: ay reply <nonce>/);
+  });
+
+  it("refuses outside an agent", async () => {
+    const { runSubcommand } = await loadModule();
+    expect(await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "hi"])).toBe(1);
+    expect(stderr.join("")).toMatch(/run it from inside an agent/);
+  });
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "explains an unknown nonce, and routes a known one to the sender from the inbox",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-"));
+      try {
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "codex",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          agent_id: "aaaa0000cccc",
+        });
+        process.env[envKey] = String(process.ppid);
+        expect(await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "hi"])).toBe(1);
+        expect(stderr.join("")).toMatch(/no message 3f9a1c2e was delivered to you/);
+
+        await recordInbox({
+          at: Date.now(),
+          nonce: "3f9a1c2e",
+          from: { pid: 999991, cli: "claude", cwd: "/repo/alpha", agent_id: "pe000000bbbb" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "please review",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "--no-wait", "done"]);
+        // The route was chosen from the inbox record; delivery itself fails here
+        // because no such agent is registered — which is exactly what we stub.
+        expect(stderr.join("")).toMatch(/answering message 3f9a1c2e → pe000000bbbb/);
+
+        // Remote wire messages lack verified transport provenance, so `ay reply`
+        // fails closed and never dispatches automatically.
+        await recordInbox({
+          at: Date.now(),
+          from: { pid: 999992, cli: "claude", cwd: "/repo/remote", agent_id: "re000000eeee" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: `<ay-remote-msg-deadbeef from="claude remote@box:/repo:main#999992" reply='ay send fleet:re000000eeee "..."'>\nhi\n</ay-remote-msg-deadbeef>`,
+          wrapped: false,
+          remote: "wire",
+        });
+        stderr.length = 0;
+        expect(
+          await runSubcommand(["bun", "cli.js", "reply", "deadbeef", "--no-wait", "done"]),
+        ).toBe(1);
+        expect(stderr.join("")).toMatch(/remote delivery without verified transport provenance/);
+        expect(stderr.join("")).not.toMatch(/answering message deadbeef/);
+
+        // A legacy local PID reply must require exact PID match and never fall
+        // through to another live agent whose agent_id starts with those digits.
+        await appendGlobalPid({
+          pid: 888888,
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          agent_id: "777777abcdef",
+        });
+        await recordInbox({
+          at: Date.now(),
+          nonce: "cafe1234",
+          from: { pid: 777777, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "legacy pid ping",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "cafe1234", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/no live agent has exact pid 777777/);
+
+        // A legacy PID reply must be refused when the current live process holding
+        // that PID started AFTER the message was recorded (recycled sender PID).
+        const recycledSentAt = Date.now() - 60_000;
+        await appendGlobalPid({
+          pid: process.ppid,
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: recycledSentAt + 30_000,
+          agent_id: "re9999990000",
+        });
+        await recordInbox({
+          at: recycledSentAt,
+          nonce: "babe5678",
+          from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "from earlier pid holder",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "babe5678", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/restarted\/recycled after the message was sent/);
+
+        // A legacy PID target whose registration carries no start time
+        // (started_at 0) cannot be proven older than the message: refuse it.
+        const base = {
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+        };
+        await appendGlobalPid({
+          ...base,
+          pid: process.ppid,
+          started_at: 0,
+          agent_id: "00aa00000000",
+        });
+        await recordInbox({
+          at: Date.now() - 1000,
+          nonce: "0ff00001",
+          from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "no start time",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "0ff00001", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/no live agent has exact pid/);
+
+        // Two live sessions shared the sender's agent_id; the sender (pid 2_999_998)
+        // sent and exited. The surviving sibling was already running when the
+        // message was sent, so it must NOT receive the reply.
+        await appendGlobalPid({
+          ...base,
+          pid: process.ppid,
+          started_at: Date.now() - 300_000,
+          agent_id: "dd0000000002",
+        });
+        await recordInbox({
+          at: Date.now() - 1000,
+          nonce: "0ff00003",
+          from: { pid: 2_999_998, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000002" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "sibling survives",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "0ff00003", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/no live agent has exact id/);
+
+        // A genuine post-send restart of the same id still gets the reply.
+        await recordInbox({
+          at: Date.now() - 600_000,
+          nonce: "0ff00004",
+          from: { pid: 2_999_998, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000002" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "sender restarted",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await runSubcommand(["bun", "cli.js", "reply", "0ff00004", "--no-wait", "done"]).catch(
+          () => 1,
+        );
+        expect(stderr.join("")).toMatch(/answering message 0ff00004/);
+
+        // Two live holders of the sender's id, both already running when the message
+        // was sent: ambiguous, so refuse instead of filtering the sibling out.
+        const sib = (await import("child_process")).spawn(
+          process.execPath,
+          ["-e", "setTimeout(() => {}, 30000)"],
+          { stdio: "ignore" },
+        );
+        try {
+          await appendGlobalPid({
+            ...base,
+            pid: process.ppid,
+            started_at: Date.now() - 300_000,
+            agent_id: "dd0000000003",
+          });
+          await appendGlobalPid({
+            ...base,
+            pid: sib.pid!,
+            started_at: Date.now() - 290_000,
+            agent_id: "dd0000000003",
+          });
+          await recordInbox({
+            at: Date.now() - 1000,
+            nonce: "0ff00005",
+            from: { pid: 2_999_997, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000003" },
+            to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+            body: "two predating holders",
+            wrapped: true,
+          });
+          stderr.length = 0;
+          await expect(
+            runSubcommand(["bun", "cli.js", "reply", "0ff00005", "--no-wait", "done"]),
+          ).resolves.toBe(1);
+          expect(stderr.join("")).toMatch(/duplicate identity/);
+        } finally {
+          sib.kill();
+        }
+
+        // A dead stale registration sharing the sender's agent_id must not make the
+        // identity "duplicate" and block the reply to the sole live restarted session.
+        await appendGlobalPid({
+          ...base,
+          pid: 2_999_999,
+          started_at: Date.now() - 120_000,
+          agent_id: "dd0000000001",
+        });
+        await appendGlobalPid({
+          ...base,
+          pid: process.ppid,
+          started_at: Date.now() - 90_000,
+          agent_id: "dd0000000001",
+        });
+        await recordInbox({
+          at: Date.now() - 1000,
+          nonce: "0ff00002",
+          from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000001" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "restarted sender",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await runSubcommand(["bun", "cli.js", "reply", "0ff00002", "--no-wait", "done"]).catch(
+          () => 1,
+        );
+        expect(stderr.join("")).toMatch(/answering message 0ff00002/);
+        expect(stderr.join("")).not.toMatch(/duplicate identity|share agent_id/);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
 describe("agy slash commands: picker rows and in-place echoes", () => {
   const RULE = AGY_RULE;
   const BODY = AGY_SLASH_BODY;
@@ -8150,6 +8936,30 @@ describe("opencode drain readiness stays out of `ready`", () => {
     const { loadSharedCliDefaults } = await import("./configShared.ts");
     const clis = await loadSharedCliDefaults(import.meta.url);
     expect(clis.opencode?.ready ?? []).toEqual([]);
+  });
+});
+
+describe("reply dedupe lanes", () => {
+  it("keeps identical queued replies to different nonces apart, and a retry together", async () => {
+    const { drainDupKey } = await loadModule();
+    const from = { agent_id: "alice", pid: 1111 };
+    const base = { record: { from, body: "done" } };
+    const a = drainDupKey({ ...base, replyNonce: "aaaaaaaa" });
+    const b = drainDupKey({ ...base, replyNonce: "bbbbbbbb" });
+    expect(a).not.toBeNull();
+    expect(a).not.toBe(b);
+    expect(drainDupKey({ ...base, replyNonce: "aaaaaaaa" })).toBe(a);
+    // A plain send (no nonce) keeps its own lane; streams stay exempt.
+    expect(drainDupKey(base)).not.toBe(a);
+    expect(drainDupKey({ ...base, dedupe: false })).toBeNull();
+  });
+
+  it("treats a mixed-case nonce retry as the same lane", async () => {
+    const { composerGuard } = { composerGuard: await import("./composerGuard.ts") };
+    const from = { agent_id: "alice", pid: 1111 };
+    const lane = (n: string) =>
+      composerGuard.dedupeLaneKey(from, composerGuard.normalizeReplyNonce(n));
+    expect(lane("ABCDEF12")).toBe(lane("abcdef12"));
   });
 });
 
