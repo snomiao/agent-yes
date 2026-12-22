@@ -270,9 +270,11 @@ export function withFirstArgPrompt(cli: string, cliArgs: string[], prompt: strin
       return hasSeparator ? [...cliArgs, prompt] : [...cliArgs, "--", prompt];
     return [prompt, ...cliArgs];
   }
-  // After `exec` / `resume`: a dash-leading prompt, or `resume` after `exec` (which would be
+  // After `exec` / `resume`: a dash-leading prompt, or `resume` / `review` after `exec` (which would be
   // the nested subcommand), gets `--`.
-  const needsSeparator = prompt.startsWith("-") || (cliArgs[0] === "exec" && prompt === "resume");
+  const needsSeparator =
+    prompt.startsWith("-") ||
+    (cliArgs[0] === "exec" && (prompt === "resume" || prompt === "review"));
   return needsSeparator && !hasSeparator ? [...cliArgs, "--", prompt] : [...cliArgs, prompt];
 }
 

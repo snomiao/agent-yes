@@ -594,10 +594,13 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     // as an argv (that would run-and-exit, e.g. `bash -c`), it is typed into the
     // interactive session after the shell prompt is ready — see `initial_input`
     // below and its consumer in AgentContext::run_with_fifo.
+    let mut deferred_first_arg_prompt: Option<String> = None;
     if let Some(ref prompt) = delivered_prompt {
         match cli_config.prompt_arg.as_str() {
             "first-arg" => {
-                place_first_arg_prompt(&args.cli, &args.cli_args, &mut cmd_args, prompt);
+                // Placed below, once `-y` and restore/session args are in `cmd_args`: a
+                // `--` guard must come after every flag, or Codex reads them as positionals.
+                deferred_first_arg_prompt = Some(prompt.clone());
             }
             "last-arg" => {
                 cmd_args.push(prompt.clone());
@@ -643,6 +646,10 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         }
     } else if args.continue_session {
         cmd_args.extend(cli_config.restore_args.iter().cloned());
+    }
+
+    if let Some(prompt) = deferred_first_arg_prompt.as_deref() {
+        place_first_arg_prompt(&args.cli, &args.cli_args, &mut cmd_args, prompt);
     }
 
     // For an in-place `ay restart --foreground`: the launch argv as it was
@@ -1367,10 +1374,11 @@ fn place_first_arg_prompt(
         }
         return;
     }
-    // After `exec` / `resume`: a dash-leading prompt, or `resume` after `exec` (which would be
+    // After `exec` / `resume`: a dash-leading prompt, or `resume` / `review` after `exec` (which would be
     // the nested subcommand), gets `--`.
     let needs_separator = prompt.starts_with('-')
-        || (cli_args.first().is_some_and(|a| a == "exec") && prompt == "resume");
+        || (cli_args.first().is_some_and(|a| a == "exec")
+            && (prompt == "resume" || prompt == "review"));
     if needs_separator && !has_separator {
         cmd_args.push("--".to_string());
     }
@@ -1426,6 +1434,47 @@ mod prompt_placement_tests {
         let mut cmd = plain.clone();
         super::place_first_arg_prompt("codex", &plain, &mut cmd, "hi");
         assert_eq!(cmd, sv(&["hi", "--model", "m"]));
+    }
+
+    #[test]
+    fn resume_and_review_after_exec_are_guarded_with_double_dash() {
+        for word in ["resume", "review"] {
+            let cli_args = sv(&["exec", "--json"]);
+            let mut cmd = cli_args.clone();
+            super::place_first_arg_prompt("codex", &cli_args, &mut cmd, word);
+            assert_eq!(cmd, sv(&["exec", "--json", "--", word]));
+        }
+        // A plain prompt after `exec` stays unguarded.
+        let cli_args = sv(&["exec"]);
+        let mut cmd = cli_args.clone();
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "fix it");
+        assert_eq!(cmd, sv(&["exec", "fix it"]));
+    }
+
+    #[test]
+    fn the_guard_goes_after_yes_and_session_args_assembled_beforehand() {
+        // main assembles yes/restore/session args BEFORE placing the prompt, so the `--`
+        // sits behind every flag instead of in front of them.
+        let cli_args = sv(&["--model", "m"]);
+        let mut cmd = cli_args.clone();
+        cmd.extend(sv(&[
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--session",
+            "abc",
+        ]));
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "--help");
+        assert_eq!(
+            cmd,
+            sv(&[
+                "--model",
+                "m",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--session",
+                "abc",
+                "--",
+                "--help"
+            ])
+        );
     }
 
     #[test]

@@ -35,6 +35,35 @@ describe("first-arg prompt placement", () => {
     expect(withFirstArgPrompt("codex", ["--model", "m"], "hi")).toEqual(["hi", "--model", "m"]);
   });
 
+  it("guards `resume` and `review` after `exec` with `--` (they would be nested subcommands)", () => {
+    for (const word of ["resume", "review"])
+      expect(withFirstArgPrompt("codex", ["exec", "--json"], word)).toEqual([
+        "exec",
+        "--json",
+        "--",
+        word,
+      ]);
+    expect(withFirstArgPrompt("codex", ["exec"], "fix it")).toEqual(["exec", "fix it"]);
+  });
+
+  it("puts the `--` behind yes and session flags that were already in the args", () => {
+    expect(
+      withFirstArgPrompt(
+        "codex",
+        ["--model", "m", "--dangerously-bypass-approvals-and-sandbox", "--session", "abc"],
+        "--help",
+      ),
+    ).toEqual([
+      "--model",
+      "m",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "--session",
+      "abc",
+      "--",
+      "--help",
+    ]);
+  });
+
   it("escapes literal Codex prompts at the spawn boundary", () => {
     // Plain launch: dash-leading or subcommand-looking prompts go last, behind `--`.
     expect(withFirstArgPrompt("codex", ["--model", "m"], "--help")).toEqual([
