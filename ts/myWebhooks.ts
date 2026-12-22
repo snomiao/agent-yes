@@ -603,6 +603,11 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
         process.stderr.write(
           `route ${routeId}: delivery attempt failed; the spool is intact (${error instanceof Error ? error.message : String(error)})\n`,
         );
+        // A thrown send never parked anything: keep the batch only if its receipt
+        // proves delivery, otherwise retry promptly instead of waiting out the park window.
+        await serial.run(async () => {
+          if (!(await store.commitReceipt(batch))) await store.abandonDelivery(batch);
+        });
         return;
       }
       if (code === SEND_EXIT_UNREACHABLE) {
@@ -767,8 +772,14 @@ async function superviseStream(options: StreamOptions): Promise<void> {
       );
       return { since, reconnect: true };
     });
+    const progressed = outcome.since > since;
     since = outcome.since;
     if (!outcome.reconnect || options.signal.aborted) return;
+    if (progressed) {
+      // Replay pagination or a healthy session: continue immediately, reset backoff.
+      backoff = 500;
+      continue;
+    }
     await (options.deps.sleep ?? ((ms: number) => sleep(ms)))(backoff);
     backoff = Math.min(10_000, Math.round(backoff * 1.618));
   }

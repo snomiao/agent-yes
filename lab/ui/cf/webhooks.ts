@@ -80,7 +80,21 @@ async function managementRequest(req: Request, env: WebhooksEnv, url: URL): Prom
 
   if (!action) {
     if (req.method === "GET")
-      return jsonResponse(endpointView(endpoint, url.origin, 0, webhookQuotas(env)));
+      return jsonResponse(
+        endpointView(
+          endpoint,
+          url.origin,
+          (
+            await dbFirst<{ events: number }>(
+              env.AUTH_DB,
+              "SELECT events FROM webhook_endpoint_daily_usage WHERE endpoint_id = ? AND day = ?",
+              endpoint.id,
+              utcDay(),
+            )
+          )?.events ?? 0,
+          webhookQuotas(env),
+        ),
+      );
     if (req.method === "PATCH") return editEndpoint(req, env.AUTH_DB, endpoint);
     if (req.method === "DELETE") return deleteEndpoint(env, endpoint);
     return methodNotAllowed("GET, PATCH, DELETE");
@@ -110,7 +124,11 @@ async function tokenRequest(req: Request, env: WebhooksEnv): Promise<Response> {
     await env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE user_id = ?")
       .bind(account.id)
       .all();
-    await revokeLiveStreams(env, account.id);
+    if (!(await revokeLiveStreams(env, account.id)))
+      return jsonResponse(
+        { error: "token deleted, but live streams could not all be closed; retry the request" },
+        502,
+      );
     return new Response(null, { status: 204 });
   }
   if (req.method !== "POST") return methodNotAllowed("GET, POST, DELETE");
@@ -126,8 +144,8 @@ async function tokenRequest(req: Request, env: WebhooksEnv): Promise<Response> {
        VALUES (?, ?, ?, ?)`,
     ).bind(`tok_${randomToken(18)}`, account.id, tokenHash, now),
   ]);
-  await revokeLiveStreams(env, account.id);
-  return jsonResponse({ token, createdAt: now }, 201);
+  const streamsClosed = await revokeLiveStreams(env, account.id);
+  return jsonResponse({ token, createdAt: now, ...(streamsClosed ? {} : { streamsClosed }) }, 201);
 }
 
 async function listEndpoints(
@@ -614,13 +632,21 @@ async function readBoundedBody(req: Request, max: number): Promise<ArrayBuffer |
 }
 
 /** Close live subscriber sockets of every endpoint the account owns. */
-async function revokeLiveStreams(env: WebhooksEnv, userId: string): Promise<void> {
-  const rows = await dbRows<{ id: string }>(
-    env.AUTH_DB!,
-    "SELECT id FROM webhook_endpoint WHERE user_id = ? AND deleted_at IS NULL",
-    userId,
-  ).catch(() => []);
-  await Promise.allSettled(
+async function revokeLiveStreams(env: WebhooksEnv, userId: string): Promise<boolean> {
+  // Failures are surfaced (the caller returns an error) so a revocation that could
+  // not reach a hub is never reported as complete; the token row is already gone,
+  // so a retry of the same request only has to finish closing the sockets.
+  let rows: { id: string }[];
+  try {
+    rows = await dbRows<{ id: string }>(
+      env.AUTH_DB!,
+      "SELECT id FROM webhook_endpoint WHERE user_id = ? AND deleted_at IS NULL",
+      userId,
+    );
+  } catch {
+    return false;
+  }
+  const results = await Promise.allSettled(
     rows.map((row) =>
       endpointStub(env, row.id).fetch("https://webhook.internal/_revoke", {
         method: "POST",
@@ -628,4 +654,5 @@ async function revokeLiveStreams(env: WebhooksEnv, userId: string): Promise<void
       }),
     ),
   );
+  return results.every((result) => result.status === "fulfilled" && result.value.ok);
 }
