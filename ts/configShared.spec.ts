@@ -362,4 +362,17 @@ describe("configShared", () => {
       { sendString: "k", raw: true },
     ]);
   });
+
+  it("matches stateful /g and /y regexes on every call", () => {
+    const typingRespond = { y: [/Trust/g], n: [/Trust/y] };
+    for (let i = 0; i < 3; i++) {
+      expect(matchLineTypingRespond(typingRespond, "Trust Other")).toEqual([
+        { sendString: "y", raw: false },
+        { sendString: "n", raw: false },
+      ]);
+    }
+    const working = [/busy/g];
+    expect(matchesWorkingScreen(working, "busy")).toBe(true);
+    expect(matchesWorkingScreen(working, "busy")).toBe(true);
+  });
 });

@@ -1126,11 +1126,15 @@ export default async function agentYes({
       // Skip if output hasn't changed since last heartbeat
       const checkFullScreen = hasFullScreenTypingRespond(conf.typingRespond);
       const visible = checkFullScreen ? removeControlCharacters(xtermProxy.visibleScreen()) : "";
-      if (rendered === lastHeartbeatRendered && visible === lastHeartbeatVisible) return;
+      const renderedChanged = rendered !== lastHeartbeatRendered;
+      const visibleChanged = checkFullScreen && visible !== lastHeartbeatVisible;
+      if (!renderedChanged && !visibleChanged) return;
       lastHeartbeatRendered = rendered;
       lastHeartbeatVisible = visible;
 
-      const lines = rendered.split("\n").filter((line) => line.trim());
+      // Bottom-line matchers only run when the bottom lines changed, so an upper-screen
+      // repaint never replays their responses.
+      const lines = renderedChanged ? rendered.split("\n").filter((line) => line.trim()) : [];
       let autoActed = false;
 
       for (const line of lines) {
@@ -1198,7 +1202,7 @@ export default async function agentYes({
       // dialog) run against the full visible screen only if no per-line action fired.
       // Rules marked `raw: true` write raw keys without sendMessage's automatic Enter
       // (matching Rust's send_text); other `s`-flag rules keep sendMessage semantics.
-      if (!autoActed && checkFullScreen && autoResponseAllowed()) {
+      if (!autoActed && visibleChanged && autoResponseAllowed()) {
         const fullScreenMatched = matchFullScreenTypingRespond(conf.typingRespond, visible);
         for (const match of fullScreenMatched) {
           if (!autoResponseAllowed()) break;

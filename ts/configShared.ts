@@ -202,6 +202,14 @@ export function hasFullScreenTypingRespond(typingRespond?: Record<string, RegExp
  * a single rendered bottom line. Preserves `^...$` line-anchored patterns and avoids
  * replaying scrolled-up prompts higher on the screen. `raw` follows the matching rule.
  */
+/** `test` that is safe for stateful (`g` / `y`) regexes: always starts from index 0. */
+function testFresh(rx: RegExp, input: string): boolean {
+  rx.lastIndex = 0;
+  const hit = rx.test(input);
+  rx.lastIndex = 0;
+  return hit;
+}
+
 export function matchLineTypingRespond(
   typingRespond: Record<string, RegExp[]> | undefined,
   line: string,
@@ -209,7 +217,7 @@ export function matchLineTypingRespond(
   if (!typingRespond) return [];
   const matched: TypingMatch[] = [];
   for (const [sendString, patterns] of Object.entries(typingRespond)) {
-    const hit = patterns.find((rx) => !fullScreenTypingPatterns.has(rx) && rx.test(line));
+    const hit = patterns.find((rx) => !fullScreenTypingPatterns.has(rx) && testFresh(rx, line));
     if (hit) matched.push({ sendString, raw: rawTypingPatterns.has(hit) });
   }
   return matched;
@@ -224,7 +232,7 @@ export function matchLineTypingRespond(
 export function matchesWorkingScreen(working: RegExp[] | undefined, tail: string): boolean {
   if (!working?.length) return false;
   const flattened = tail.replace(/\s+/g, " ");
-  return working.some((rgx) => rgx.test(rgx.multiline ? tail : flattened));
+  return working.some((rgx) => testFresh(rgx, rgx.multiline ? tail : flattened));
 }
 
 /**
@@ -239,7 +247,9 @@ export function matchFullScreenTypingRespond(
   if (!typingRespond) return [];
   const matched: TypingMatch[] = [];
   for (const [sendString, patterns] of Object.entries(typingRespond)) {
-    const hit = patterns.find((rx) => fullScreenTypingPatterns.has(rx) && rx.test(visibleScreen));
+    const hit = patterns.find(
+      (rx) => fullScreenTypingPatterns.has(rx) && testFresh(rx, visibleScreen),
+    );
     if (hit) matched.push({ sendString, raw: rawTypingPatterns.has(hit) });
   }
   return matched;
