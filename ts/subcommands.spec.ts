@@ -6467,4 +6467,25 @@ describe("prompt-parked drain safety", () => {
     const { pendingDir } = await import("./composerGuard.ts");
     await rm(pendingDir(pid), { recursive: true, force: true });
   });
+
+  it("keeps waiting on a cleared screen, and releases only on a visible prompt-free screen", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
+    try {
+      const prompt = path.join(dir, "prompt.log");
+      const cleared = path.join(dir, "cleared.log");
+      const clean = path.join(dir, "clean.log");
+      await writeFile(prompt, "May I proceed?\r\n❯ 1. Allow\r\n  2. Cancel\r\n");
+      await writeFile(cleared, "earlier text\x1b[2J\x1b[H");
+      await writeFile(clean, "all done\r\n");
+      // Interrupt did not dismiss the prompt: still shown.
+      expect(await promptStillShown(prompt, "claude")).toBe(true);
+      // Blank screen during a fullscreen redraw: no positive evidence, keep waiting.
+      expect(await promptStillShown(cleared, "claude")).toBe(true);
+      // Prompt dismissed and the screen has content: release.
+      expect(await promptStillShown(clean, "claude")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

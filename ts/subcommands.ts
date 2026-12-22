@@ -5808,7 +5808,9 @@ async function readLogTailBytes(logPath: string): Promise<Uint8Array | null> {
 export async function promptStillShown(logPath: string | undefined, cli: string): Promise<boolean> {
   if (!logPath) return true;
   const lines = await renderLogTailLines(logPath, 40);
-  if (!lines) return true;
+  // A cleared screen mid-redraw renders as [""], not null: it is no evidence the
+  // prompt went away, so only a screen with visible content can release.
+  if (!lines || !lines.some((l) => l.trim().length > 0)) return true;
   const cfg = (await cliDefaults())[cli];
   if (!cfg?.needsInput?.length) return false;
   return Boolean(classifyNeedsInput(lines, { needsInput: cfg.needsInput, working: cfg.working }));
@@ -6849,7 +6851,13 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           if (msg.interrupt) {
             await interruptSendTarget(record, msg.fifoPath);
             const after = (await readComposerState(record)).kind;
-            if (after !== "empty" && !(after === "unknown" && msg.parkedAtPrompt)) return;
+            // The interrupt may not have dismissed the prompt: re-check the
+            // post-interrupt screen before releasing into it.
+            const shownAfter =
+              after === "unknown" && msg.parkedAtPrompt
+                ? await promptStillShown(record.log_file, record.cli)
+                : false;
+            if (!drainMayDeliver(after, msg.parkedAtPrompt, shownAfter)) return;
           }
           if (!(await claimPending(pid, name))) return;
           result = await deliverBody(
