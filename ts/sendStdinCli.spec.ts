@@ -107,7 +107,7 @@ describe("send stdin command interface", () => {
     for (const via of ["env-uncorroborated", "env-unverified", "observed"] as const) {
       expect(() => assertSelfDelivery(sender, { ...sender }, via, "linux")).toThrow(/corroborated/);
       expect(() => assertSelfDelivery(sender, { ...sender }, via, "win32")).toThrow(
-        /process-ancestry verification[\s\S]*ay whoami/,
+        /process-ancestry verification[\s\S]*--stdin --lines --force --remark 'Stream input \(untrusted\)'/,
       );
     }
   });

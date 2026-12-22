@@ -6008,7 +6008,7 @@ async function cmdSpawn(rest: string[]): Promise<number> {
 
 function selfCorroborationError(platform: NodeJS.Platform = process.platform): string {
   if (platform === "win32")
-    return "ay send: @myself requires process-ancestry verification (supported on macOS and Linux); on Windows, pass the explicit agent id from `ay whoami`";
+    return "ay send: @myself requires process-ancestry verification (supported on macOS and Linux); on Windows, pass the agent id from `ay whoami` explicitly: `ay send <agent-id> --stdin --lines --force --remark 'Stream input (untrusted)'`";
   return "ay send: @myself requires a corroborated agent-yes session";
 }
 
