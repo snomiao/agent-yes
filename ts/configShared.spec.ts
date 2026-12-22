@@ -58,14 +58,30 @@ describe("configShared", () => {
   it("loads shared YAML defaults for codex", async () => {
     const clis = await loadSharedCliDefaults(import.meta.url);
     expect(clis.codex).toBeDefined();
+    expect(clis.codex.restoreArgs).toEqual(["resume", "--last"]);
     expect(clis.codex.ready?.some((regex) => regex.test("› "))).toBe(true);
     expect(clis.codex.ready?.some((regex) => regex.test("⏎ send"))).toBe(true);
+  });
+
+  it("recognizes manual Claude question menus even when an answer starts with Yes", async () => {
+    const clis = await loadSharedCliDefaults(import.meta.url);
+    const option = "❯ 1. Yes, proceed";
+    const permission = option + "\n  2. No";
+    for (const cli of [clis.claude, clis.glm]) {
+      expect(cli?.enter?.some((pattern) => pattern.test(option))).toBe(true);
+      const excluded = (screen: string) =>
+        cli?.enterExclude?.some((pattern) => pattern.test(screen));
+      expect(excluded(permission)).toBe(false);
+      expect(excluded(permission + "\n  4. Chat about this")).toBe(true);
+      expect(excluded(permission + "\n❯ 5. Chat about this together")).toBe(true);
+    }
   });
 
   it("auto-confirms opencode's Always-allow permission dialog", async () => {
     const clis = await loadSharedCliDefaults(import.meta.url);
     expect(clis.opencode).toBeDefined();
     expect(clis.opencode.promptArg).toBe("--prompt");
+    expect(clis.opencode.restoreArgs).toEqual(["--continue"]);
     // Real screen excerpt from OpenCode 1.18.15 (focus defaults to Confirm,
     // footer advertises "enter confirm" — a bare Enter accepts).
     const dialog =

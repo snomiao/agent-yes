@@ -43,7 +43,10 @@ cp ../setup.sh ../setup.ps1 ./public/
 # and any agent — verify which frontend a browser is actually running, even
 # an offline-cached PWA shell. sed-into-tmp keeps this POSIX (BSD/GNU) safe.
 build=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
-sed "s/__AY_BUILD__/$build/g" ./public/w/index.html > ./public/w/index.html.tmp
+# The agent-yes release the commit carries (AY_VERSION), so the console can mark
+# hosts older than itself. Empty if it can't be read: the page then doesn't know.
+version=$(sed -n 's/^  "version": "\([0-9][0-9A-Za-z.+-]*\)",$/\1/p' ../../../package.json | head -1)
+sed -e "s/__AY_BUILD__/$build/g" -e "s/__AY_VERSION__/$version/g" ./public/w/index.html > ./public/w/index.html.tmp
 mv ./public/w/index.html.tmp ./public/w/index.html
 
 # Build a channel-specific installer without forking the canonical scripts.

@@ -191,3 +191,66 @@ test("prose mentioning the trust dialog is not a trust prompt", () => {
   ];
   expect(classifyNeedsInput(screen, claude)).toBeNull();
 });
+
+// First-run onboarding: a fresh HOME (no hasCompletedOnboarding) shows the
+// theme picker before the prompt; a HOME with no credentials then shows the
+// login-method menu. Captured screen text (claude 2.1.x).
+const THEME_PICKER =
+  "Let's get started.\n Choose the text style that looks best with your terminal\n To change this later, run /theme\n   Auto (match terminal)\n ❯ ✔ Dark mode\n   Light mode\n   Dark mode (colorblind-friendly)";
+const LOGIN_MENU = [
+  "Select login method:",
+  "",
+  " ❯ 1. Claude account with subscription · Individual, Team, or Enterprise",
+  "   2. Anthropic Console account · API usage billing",
+  "   3. 3rd-party platform · Bedrock, Microsoft Foundry, Google Vertex AI",
+];
+const claudeEnter = (defaults.claude?.enter ?? []) as RegExp[];
+const matchesAny = (res: RegExp[], text: string) =>
+  text
+    .split("\n")
+    .some((line) => res.some((re) => new RegExp(re.source, re.flags.replace("g", "")).test(line)));
+
+test("claude first-run theme picker is auto-answered with Enter (default theme)", () => {
+  expect(matchesAny(claudeEnter, THEME_PICKER)).toBe(true);
+  // The default-cursor variant on a fresh HOME.
+  expect(matchesAny(claudeEnter, " ❯ ✔ Auto (match terminal)")).toBe(true);
+});
+
+test("claude theme picker left on screen is needs_input, not idle", () => {
+  const r = classifyNeedsInput(THEME_PICKER.split("\n"), claude);
+  expect(r).not.toBeNull();
+  expect(r!.question).toContain("text style");
+});
+
+test("claude login-method menu is needs_input and is never auto-answered", () => {
+  const r = classifyNeedsInput(LOGIN_MENU, claude);
+  expect(r).not.toBeNull();
+  expect(r!.question).toContain("Select login method");
+  expect(matchesAny(claudeEnter, LOGIN_MENU.join("\n"))).toBe(false);
+});
+
+test.each(["claude", "glm"])("%s onboarding prose neither types keys nor claims a menu", (cli) => {
+  const cfg = defaults[cli]!;
+  for (const text of [
+    "The example shows ❯ ✔ Auto (match terminal) when selected.",
+    "The example shows ❯ ✔ Dark mode when selected.",
+    "Discuss Select login method after the task completes.",
+    "Choose the text style that looks best with your terminal",
+    "Select login method:",
+  ]) {
+    const screen = [text, "", "❯", "? for shortcuts"];
+    expect(matchesAny(cfg.enter ?? [], screen.join("\n")), text).toBe(false);
+    expect(classifyNeedsInput(screen, cfg), text).toBeNull();
+  }
+});
+
+// agy's first-run login picker (signed out). While it is on screen the run loop
+// lets user keystrokes through before the first ready match, so it must match
+// needsInput — and auto-yes must never pick a sign-in method by itself.
+test("agy login picker is needs_input and is never auto-answered", () => {
+  const screen =
+    " Welcome to the Antigravity CLI. You are currently not signed in.\n\n Select login method:\n > 1. Google OAuth\n   2. Use a Google Cloud project\n\n ↑/↓ Navigate · enter Select";
+  const agy = defaults.agy!;
+  expect((agy.needsInput ?? []).some((rx: RegExp) => rx.test(screen))).toBe(true);
+  expect((agy.enter ?? []).some((rx: RegExp) => rx.test(screen))).toBe(false);
+});

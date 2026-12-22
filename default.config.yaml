@@ -46,6 +46,10 @@ clis:
       # and `ay ls` called it idle — a lane silently stuck on the dialog.
       - pattern: '(❯|>) ?(\d\. ?)?(Yes, I trust this folder|No, exit)'
         flags: m
+      # Match the active theme cursor, not onboarding headings that can also
+      # occur in ordinary output. Login menus use the numbered cursor above.
+      - pattern: '^[ \t]*❯ ?✔ ?(Auto \(match terminal\)|(Dark|Light) mode)[ \t]*$'
+        flags: m
     typingRespond:
       "1\n":
         - '│ Do you want to use this API key\?'
@@ -57,12 +61,21 @@ clis:
       "\u001b[B":
         - pattern: "❯ ?No, exit"
           flags: m
+    enterExclude:
+      # A question menu can have a first option starting with "Yes" just
+      # like a permission dialog. Leave the whole question menu to the user.
+      - pattern: '^[ \t│┃]*(?:[❯›>][ \t]*)?[1-9]\d*\.[ \t]+Chat about this(?: together)?[ \t│┃]*$'
+        flags: m
     enter:
       # Trust dialog, legacy numbered layout (cursor already on Yes).
       - pattern: ' > 1\. Yes, I trust this folder'
         flags: m
       # Trust dialog, current layout — after the Down above moved the cursor.
       - pattern: "❯ ?Yes, I trust this folder"
+        flags: m
+      # First-run theme picker, current un-numbered layout
+      # ("❯ ✔ Auto (match terminal)" / "❯ ✔ Dark mode"): accept the default.
+      - pattern: '^[ \t]*❯ ?✔ ?(Auto \(match terminal\)|(Dark|Light) mode)[ \t]*$'
         flags: m
       - pattern: '❯ ?1\. ?Dark mode ?✔'
         flags: m
@@ -214,6 +227,10 @@ clis:
       # and `ay ls` called it idle — a lane silently stuck on the dialog.
       - pattern: '(❯|>) ?(\d\. ?)?(Yes, I trust this folder|No, exit)'
         flags: m
+      # Match the active theme cursor, not onboarding headings that can also
+      # occur in ordinary output. Login menus use the numbered cursor above.
+      - pattern: '^[ \t]*❯ ?✔ ?(Auto \(match terminal\)|(Dark|Light) mode)[ \t]*$'
+        flags: m
     typingRespond:
       "1\n":
         - '│ Do you want to use this API key\?'
@@ -225,12 +242,21 @@ clis:
       "\u001b[B":
         - pattern: "❯ ?No, exit"
           flags: m
+    enterExclude:
+      # A question menu can have a first option starting with "Yes" just
+      # like a permission dialog. Leave the whole question menu to the user.
+      - pattern: '^[ \t│┃]*(?:[❯›>][ \t]*)?[1-9]\d*\.[ \t]+Chat about this(?: together)?[ \t│┃]*$'
+        flags: m
     enter:
       # Trust dialog, legacy numbered layout (cursor already on Yes).
       - pattern: ' > 1\. Yes, I trust this folder'
         flags: m
       # Trust dialog, current layout — after the Down above moved the cursor.
       - pattern: "❯ ?Yes, I trust this folder"
+        flags: m
+      # First-run theme picker, current un-numbered layout
+      # ("❯ ✔ Auto (match terminal)" / "❯ ✔ Dark mode"): accept the default.
+      - pattern: '^[ \t]*❯ ?✔ ?(Auto \(match terminal\)|(Dark|Light) mode)[ \t]*$'
         flags: m
       - pattern: '❯ ?1\. ?Dark mode ?✔'
         flags: m
@@ -360,6 +386,11 @@ clis:
       - 'Generating\.\.\.'
       - 'Running command\.\.\.'
     wedgeTimeoutSecs: 1800
+    # "⚠ Individual quota reached … Resets in 4m56s" ends the turn and leaves the
+    # request dropped. Wait it out: read /usage, resend the interrupted input on
+    # a 1, 2, 4, 8 … minute ladder capped at the reset, and show `quota-wait` in
+    # `ay ls` meanwhile. See rs/src/quota_wait.rs.
+    quotaWait: true
     # A permission/selection menu the `enter` list below did NOT auto-resolve —
     # the cursor `>` sits on a numbered option other than the auto-accepted "1.".
     needsInput:
@@ -391,6 +422,9 @@ clis:
 
   codex:
     promptArg: first-arg
+    restoreArgs:
+      - resume
+      - --last
     # Verified the same way as claude's — codex's PTY log carries ESC[?2004h,
     # so it honours a framed paste. That is the claim being made here; codex was
     # NOT observed splitting an unframed burst the way claude does. Sending one
@@ -613,6 +647,8 @@ clis:
     # one makes it try to `cd` into it and die. The prompt goes via --prompt,
     # which starts the TUI with the message already sent.
     promptArg: --prompt
+    restoreArgs:
+      - --continue
     install:
       bash: "curl -fsSL https://opencode.ai/install | bash"
       npm: "npm i -g opencode-ai"
@@ -626,6 +662,13 @@ clis:
       # footer — so prose merely mentioning Confirm/Cancel can't trigger it.
       # [\s\S]{0,4000} spans the heading→button gap across the wide TUI rows.
       - pattern: 'Always allow[\s\S]{0,4000}Confirm\s+Cancel[^\n]*⇆ select\s+enter confirm'
+      # The first-stage permission dialog ("△ Permission required ← Access
+      # external directory …" with "Allow once  Allow always  Reject"). Focus
+      # starts on "Allow once"; a bare Enter allows this one call and the run
+      # resumes, no second dialog (verified live on OpenCode 1.18.33). Anchored
+      # on the heading plus the three-button row; the footer is not required
+      # because it is cut short ("enter con") on narrower screens.
+      - pattern: 'Permission required[\s\S]{0,4000}Allow once\s+Allow always\s+Reject'
     # Any other OpenCode confirm dialog (one the enter list doesn't auto-accept)
     # still surfaces as needs_input instead of hanging silently.
     needsInput:

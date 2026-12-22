@@ -14,6 +14,9 @@ import {
   memPct,
   resLabel,
   roomFailHint,
+  compareVersions,
+  hostVersionMark,
+  roomVersionMark,
   age,
   matches,
   nextIndex,
@@ -1479,5 +1482,66 @@ describe("roomFailHint", () => {
     expect(roomFailHint(null)).toBeNull();
     expect(roomFailHint("")).toBeNull();
     expect(roomFailHint("signaling closed")).toBeNull();
+  });
+});
+
+// Each share-room machine shows its agent-yes version, and an old one is marked.
+describe("host versions", () => {
+  it("orders versions like semver and gives null for anything else", () => {
+    expect(compareVersions("1.330.0", "1.330.0")).toBe(0);
+    expect(compareVersions("1.9.0", "1.330.0")).toBe(-1);
+    expect(compareVersions("1.330.0-beta.10", "1.330.0-beta.2")).toBe(1);
+    expect(compareVersions("1.330.0-beta.2", "1.330.0")).toBe(-1);
+    expect(compareVersions("1.330.0-1", "1.330.0-beta")).toBe(-1);
+    expect(compareVersions("1.330.0-beta", "1.330.0-beta.1")).toBe(-1);
+    expect(compareVersions("v1.330.1", "1.330.0+build.7")).toBe(1);
+    expect(compareVersions("", "1.330.0")).toBeNull();
+    expect(compareVersions(undefined, "1.330.0")).toBeNull();
+    expect(compareVersions("1.330", "1.330.0")).toBeNull();
+  });
+
+  it("marks a host older than the newest in its room, or than this page's build", () => {
+    const room = ["1.320.0", "1.330.0"];
+    expect(hostVersionMark("1.330.0", room)).toEqual({
+      label: "1.330.0",
+      old: false,
+      tip: "agent-yes 1.330.0",
+    });
+    const old = hostVersionMark("1.320.0", room)!;
+    expect(old).toMatchObject({ label: "1.320.0", old: true });
+    expect(old.tip).toMatch(/older than the newest host in this room \(1\.330\.0\)/);
+    expect(old.tip).toMatch(/bun add -g agent-yes@latest/);
+    const behindPage = hostVersionMark("1.330.0", room, "1.331.0")!;
+    expect(behindPage.old).toBe(true);
+    expect(behindPage.tip).toMatch(/this console's build \(1\.331\.0\)/);
+    // A page that is not newer, or does not know its version, changes nothing.
+    expect(hostVersionMark("1.330.0", room, "1.325.0")!.old).toBe(false);
+    expect(hostVersionMark("1.330.0", room, "")!.old).toBe(false);
+  });
+
+  it("shows nothing for a host whose version is unknown", () => {
+    expect(hostVersionMark("", ["1.330.0"])).toBeNull();
+    expect(hostVersionMark(undefined)).toBeNull();
+  });
+
+  it("sums up a room: its version or range, marked when any machine is old", () => {
+    expect(roomVersionMark([{ name: "alpha", ver: "1.330.0" }])).toEqual({
+      label: "1.330.0",
+      old: false,
+      tip: "alpha: agent-yes 1.330.0",
+    });
+    const mixed = roomVersionMark([
+      { name: "alpha", ver: "1.330.0" },
+      { name: "beta", ver: "1.320.0" },
+      { name: "gamma", ver: "" },
+    ])!;
+    expect(mixed.label).toBe("1.320.0–1.330.0");
+    expect(mixed.old).toBe(true);
+    expect(mixed.tip.split("\n")).toHaveLength(2);
+    expect(mixed.tip).toMatch(/^alpha: agent-yes 1\.330\.0\nbeta: agent-yes 1\.320\.0 is older/);
+    expect(roomVersionMark([{ name: "", ver: "1.330.0" }], "1.331.0")!.tip).toMatch(/^host: /);
+    expect(roomVersionMark([{ name: "alpha", ver: "" }])).toBeNull();
+    expect(roomVersionMark([])).toBeNull();
+    expect(roomVersionMark(null)).toBeNull();
   });
 });

@@ -12,16 +12,17 @@ const base = {
 describe("buildEnvelope", () => {
   it("wraps a local send with a reply route that works locally", () => {
     const { prefix, suffix } = buildEnvelope(base);
-    expect(prefix).toContain("<ay-msg deadbeef from claude alice@box:/repo/alpha:main#1111");
-    expect(prefix).toContain(`reply: ay send 24db968a3ab1 "..."`);
-    expect(suffix).toBe("\n</ay-msg deadbeef>");
+    expect(prefix).toContain('<ay-msg-deadbeef from="claude alice@box:/repo/alpha:main#1111"');
+    expect(prefix).toContain(`reply='ay send 24db968a3ab1 "..."`);
+    expect(suffix).toBe("\n</ay-msg-deadbeef>");
+    expect(prefix + suffix).not.toContain("<!--");
   });
 
   it("marks a message that crossed a host boundary", () => {
     // The receiver has to know the sender is not on its own host, because that
     // changes how it can answer.
     const { prefix } = buildEnvelope({ ...base, remote: { senderHost: "box" } });
-    expect(prefix).toContain("via remote");
+    expect(prefix).toContain("<ay-remote-msg-deadbeef ");
   });
 
   it("does NOT hand a remote receiver a bare local reply command", () => {
@@ -29,7 +30,7 @@ describe("buildEnvelope", () => {
     // SENDER's host. A bare `ay send <id>` on the receiving side addresses
     // nothing there — or, worse, a local agent whose id shares the prefix.
     const { prefix } = buildEnvelope({ ...base, remote: { senderHost: "box" } });
-    expect(prefix).not.toMatch(/reply: ay send 24db968a3ab1 "/);
+    expect(prefix).not.toContain("reply='ay send 24db968a3ab1 ");
     expect(prefix).toContain("24db968a3ab1"); // the id is still there to route to
     expect(prefix).toContain("box"); // and the host to route through
   });
@@ -67,6 +68,24 @@ describe("buildEnvelope", () => {
       ...base,
       remote: { senderHost: "box", room: { id: "r1", member: "worker-d" } },
     });
-    expect(prefix).toContain(`reply: ay send <alias-for-room-r1>:worker-d:24db968a3ab1 "..."`);
+    expect(prefix).toContain(
+      `reply='ay send &lt;alias-for-room-r1&gt;:worker-d:24db968a3ab1 "..."`,
+    );
+  });
+
+  it("emits a UTC ISO-8601 seconds timestamp t=... by default and accepts explicit instants", () => {
+    const def = buildEnvelope(base);
+    expect(def.prefix).toMatch(
+      /^<ay-msg-deadbeef from="claude alice@box:\/repo\/alpha:main#1111" t="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z" reply='/,
+    );
+
+    const ts = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
+    expect(buildEnvelope({ ...base, at: new Date(ts) }).prefix).toContain(
+      ' t="2026-01-02T03:04:05Z" ',
+    );
+    expect(buildEnvelope({ ...base, at: ts }).prefix).toContain(' t="2026-01-02T03:04:05Z" ');
+    expect(
+      buildEnvelope({ ...base, remote: { senderHost: "box" }, at: new Date(ts) }).prefix,
+    ).toContain(' t="2026-01-02T03:04:05Z" ');
   });
 });

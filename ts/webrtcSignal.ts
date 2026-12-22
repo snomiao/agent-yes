@@ -100,6 +100,12 @@ export function socketError(state: SignalState, detail: string): ConnectError {
 }
 
 /**
+ * How the signaling server words refusing a hello older than the room's
+ * minimum agent-yes version (lab/ui/cf/roomRouting.ts outdatedReason).
+ */
+export const OUTDATED_REASON = /agent-yes \S+\+ required/;
+
+/**
  * The operator-facing explanation. `sandboxHint` is the HTTPS-probe-derived
  * note from signalingHint.ts and is consulted ONLY for a socket that never
  * opened: every later phase proves the WebSocket upgrade worked, so blaming a
@@ -118,16 +124,23 @@ export function describeConnectFailure(
       return Promise.resolve(
         `no host in the room at ${host}: ${cause}\n` +
           `  The signaling server is reachable and accepted the join — the daemon on the\n` +
-          `  other machine is not attached to this room. There, run \`ay share status\`:\n` +
-          `  if it prints a different link, the room rotated (or the daemon was\n` +
+          `  other machine is not attached to this room. There, run \`ay share ls\`:\n` +
+          `  if it shows a different room or link, the room rotated (or the daemon was\n` +
           `  reinstalled) and this saved remote is stale — re-add it with the new link.`,
       );
     case "rejected":
+      if (OUTDATED_REASON.test(cause))
+        return Promise.resolve(
+          `join refused by the signaling host ${host}: ${cause}\n` +
+            `  This agent-yes is older than the room admits. Update it: bun add -g\n` +
+            `  agent-yes@latest (or npm install -g agent-yes@latest). With automatic\n` +
+            `  updates on, it also updates itself the next time it starts.`,
+        );
       return Promise.resolve(
         `join rejected by the signaling host ${host}: ${cause}\n` +
           `  The room id or secret in this saved remote no longer matches what the host\n` +
           `  serves (it rotated, or the link was copied from a different machine).\n` +
-          `  On the host run \`ay share status\` and re-add the remote with that link.`,
+          `  On the host run \`ay share ls\` and re-add the remote with that link.`,
       );
     case "ice-timeout":
       return Promise.resolve(
@@ -151,6 +164,15 @@ export function describeConnectFailure(
 export interface RoomMember {
   peer: string;
   name: string;
+  /** The agent-yes version it reported to the room, when the server passed one on. */
+  ver?: string;
+}
+
+/** A roster entry or host-join from the signaling server, as a member. */
+export function rosterMember(h: any): RoomMember {
+  const m: RoomMember = { peer: String(h.peer), name: String(h.name ?? "") };
+  if (typeof h.ver === "string" && h.ver) m.ver = h.ver;
+  return m;
 }
 
 /**

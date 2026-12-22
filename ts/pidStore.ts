@@ -4,6 +4,7 @@ import path from "path";
 import { logger } from "./logger.ts";
 import { JsonlStore } from "./JsonlStore.ts";
 import { agentYesHome } from "./agentYesHome.ts";
+import { createSessionLogBase, compactWorkspaceLogs } from "./logArchive.ts";
 import type { AgentPermissions } from "./agentPermissions.ts";
 import {
   appendGlobalPid,
@@ -36,6 +37,17 @@ export interface PidRecord {
 export class PidStore {
   private storeDir: string;
   private store: JsonlStore<PidRecord>;
+  /**
+   * Signature of the last status patch this process wrote, per pid, so
+   * `updateStatus` can skip an identical write. The runtime calls
+   * `updateStatus(pid, "active")` for every PTY chunk (an idle Claude polls
+   * `ESC[?6n` ~5x/s), and each call used to append to the project store AND
+   * lock, re-read and append to the global index — for a value no reader could
+   * tell apart from the previous one.
+   */
+  private lastStatusWritten = new Map<number, string>();
+  private backgroundTasks = new Set<Promise<unknown>>();
+  private logBases = new Map<number, string>();
 
   constructor(workingDir: string) {
     this.storeDir = path.resolve(workingDir, ".agent-yes");
@@ -50,7 +62,8 @@ export class PidStore {
       // Best-effort, fire-and-forget: reclaim raw/rendered logs of long-dead
       // sessions across all projects. Index-driven so scattered pwd logs are
       // still swept. Never block startup on it.
-      pruneOldLogs().catch(() => null);
+      this.trackBackground(pruneOldLogs());
+      this.trackBackground(compactWorkspaceLogs(path.dirname(this.storeDir)));
     } catch (error) {
       logger.warn("[pidStore] Failed to initialize:", error);
     }
@@ -109,6 +122,9 @@ export class PidStore {
       agentId,
     };
 
+    // Registration rewrites the whole record, so forget any earlier status
+    // write: the next updateStatus for this pid goes to disk again.
+    this.lastStatusWritten.delete(pid);
     if (existing) {
       await this.store.updateById(existing._id!, record);
     } else {
@@ -127,24 +143,24 @@ export class PidStore {
 
     // Mirror to the cross-runtime global index (~/.agent-yes/pids.jsonl).
     // Fire-and-forget — failures must not block agent startup.
-    appendGlobalPid({
-      pid,
-      cli,
-      prompt: prompt ?? null,
-      cwd,
-      log_file: logFile,
-      fifo_file: fifoFile,
-      status: "active",
-      exit_code: null,
-      exit_reason: null,
-      started_at: now,
-      wrapper_pid: wrapperPid ?? null,
-      parent_pid: parentPid ?? null,
-      agent_id: agentId,
-      permissions: permissions ?? null,
-    })
-      .then(() => maybeCompactGlobalPids())
-      .catch(() => null);
+    this.trackBackground(
+      appendGlobalPid({
+        pid,
+        cli,
+        prompt: prompt ?? null,
+        cwd,
+        log_file: logFile,
+        fifo_file: fifoFile,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: now,
+        wrapper_pid: wrapperPid ?? null,
+        parent_pid: parentPid ?? null,
+        agent_id: agentId,
+        permissions: permissions ?? null,
+      }).then(() => maybeCompactGlobalPids()),
+    );
 
     return result;
   }
@@ -157,19 +173,34 @@ export class PidStore {
     const existing = this.store.findOne((doc) => doc.pid === pid);
     if (!existing) return;
 
+    // Write only on change. Claimed before the first await: the per-chunk
+    // caller doesn't await, so a burst of calls overlaps, and each must see
+    // the claim of the one before it.
+    const sig = JSON.stringify([status, extra?.exitReason, extra?.exitCode]);
+    if (this.lastStatusWritten.get(pid) === sig) return;
+    this.lastStatusWritten.set(pid, sig);
+
     const patch: Partial<PidRecord> = { status };
     if (extra?.exitReason !== undefined) patch.exitReason = extra.exitReason;
     if (extra?.exitCode !== undefined) patch.exitCode = extra.exitCode;
 
-    await this.store.updateById(existing._id!, patch);
+    try {
+      await this.store.updateById(existing._id!, patch);
+    } catch (error) {
+      // Not written: let the next identical call try again.
+      if (this.lastStatusWritten.get(pid) === sig) this.lastStatusWritten.delete(pid);
+      throw error;
+    }
     logger.debug(`[pidStore] Updated process ${pid} status=${status}`);
 
     // Mirror to global index. Same fire-and-forget policy.
-    updateGlobalPidStatus(pid, {
-      status,
-      exit_code: extra?.exitCode ?? null,
-      exit_reason: extra?.exitReason ?? null,
-    }).catch(() => null);
+    this.trackBackground(
+      updateGlobalPidStatus(pid, {
+        status,
+        exit_code: extra?.exitCode ?? null,
+        exit_reason: extra?.exitReason ?? null,
+      }),
+    );
   }
 
   /** Record the child CLI's latest terminal title (see ts/titleScanner.ts —
@@ -180,7 +211,7 @@ export class PidStore {
       await this.store.updateById(existing._id!, { title });
     }
     // Mirror to global index. Same fire-and-forget policy as updateStatus.
-    updateGlobalPidStatus(pid, { title }).catch(() => null);
+    this.trackBackground(updateGlobalPidStatus(pid, { title }));
   }
 
   getAllRecords(): PidRecord[] {
@@ -196,14 +227,23 @@ export class PidStore {
     return path.resolve(this.storeDir, "logs");
   }
 
-  /** Raw PTY byte log (runtime), `<cwd>/.agent-yes/<pid>.raw.log`. */
+  /** Raw PTY byte log (runtime), `<cwd>/.agent-yes/<timestamp>.raw.log`. */
   getRawLogPath(pid: number) {
-    return path.resolve(this.storeDir, `${pid}.raw.log`);
+    return `${this.getLogBase(pid)}.raw.log`;
   }
 
-  /** Rendered plain-text log (final), `<cwd>/.agent-yes/<pid>.log`. */
+  /** Rendered plain-text log (final), `<cwd>/.agent-yes/<timestamp>.log`. */
   getRenderedLogPath(pid: number) {
-    return path.resolve(this.storeDir, `${pid}.log`);
+    return `${this.getLogBase(pid)}.log`;
+  }
+
+  private getLogBase(pid: number): string {
+    let base = this.logBases.get(pid);
+    if (!base) {
+      base = createSessionLogBase(this.storeDir, pid);
+      this.logBases.set(pid, base);
+    }
+    return base;
   }
 
   getFifoPath(pid: number) {
@@ -227,7 +267,7 @@ export class PidStore {
     if (existing) {
       await this.store.updateById(existing._id!, { logFile: renderedPath });
     }
-    updateGlobalPidStatus(pid, { log_file: renderedPath }).catch(() => null);
+    this.trackBackground(updateGlobalPidStatus(pid, { log_file: renderedPath }));
   }
 
   async cleanStaleRecords(): Promise<void> {
@@ -244,7 +284,16 @@ export class PidStore {
     }
   }
 
+  private trackBackground(task: Promise<unknown>): void {
+    const pending = task.catch(() => null);
+    this.backgroundTasks.add(pending);
+    void pending.then(() => this.backgroundTasks.delete(pending));
+  }
+
   async close(): Promise<void> {
+    // Finish mirror writes and release their locks before callers remove the
+    // store directory or restore the global index home.
+    await Promise.all(this.backgroundTasks);
     try {
       await this.store.compact();
     } catch (error) {

@@ -111,7 +111,7 @@ describe("describeConnectFailure", () => {
 
   it("tells the operator what to do on the host for each phase", async () => {
     expect(await describeConnectFailure(new ConnectError("no-host", "c"), host, sandbox)).toContain(
-      "ay share status",
+      "ay share ls",
     );
     expect(
       await describeConnectFailure(new ConnectError("rejected", "c"), host, sandbox),

@@ -1,5 +1,6 @@
 import { execSync } from "child_process";
-import { existsSync } from "fs";
+import { lock } from "proper-lockfile";
+import { agentYesHome } from "./agentYesHome.ts";
 import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { homedir } from "os";
 import path from "path";
@@ -18,14 +19,22 @@ interface LockFile {
   tasks: Task[];
 }
 
-interface LockCheckResult {
-  isLocked: boolean;
-  blockingTasks: Task[];
-  lockKey: string;
+const getLockDir = agentYesHome;
+const getLockFile = () => path.join(getLockDir(), "running.lock.json");
+
+async function withQueueLock<T>(fn: () => Promise<T>) {
+  await mkdir(getLockDir(), { recursive: true });
+  const release = await lock(getLockFile(), {
+    realpath: false,
+    retries: { retries: 10, minTimeout: 30, maxTimeout: 500 },
+  });
+  try {
+    return await fn();
+  } finally {
+    await release();
+  }
 }
 
-const getLockDir = () => path.join(process.env.CLAUDE_YES_HOME || homedir(), ".claude-yes");
-const getLockFile = () => path.join(getLockDir(), "running.lock.json");
 const MAX_RETRIES = 5;
 const RETRY_DELAYS = [50, 100, 200, 400, 800]; // exponential backoff in ms
 const POLL_INTERVAL = 2000; // 2 seconds
@@ -109,29 +118,36 @@ function sleep(ms: number): Promise<void> {
 /**
  * Read lock file with retry logic and stale lock cleanup
  */
-async function readLockFile(): Promise<LockFile> {
+async function readLockFile(file = getLockFile()): Promise<LockFile> {
   try {
-    const lockDir = getLockDir();
-    const lockFilePath = getLockFile();
-    await mkdir(lockDir, { recursive: true });
-
-    if (!existsSync(lockFilePath)) {
-      return { tasks: [] };
-    }
-
-    const content = await readFile(lockFilePath, "utf8");
-    const lockFile = JSON.parse(content) as LockFile;
-
-    // Clean stale locks while reading
-    lockFile.tasks = lockFile.tasks.filter((task) => {
-      if (isProcessRunning(task.pid)) return true;
-      return false;
-    });
-
-    return lockFile;
-  } catch {
-    // If file is corrupted or doesn't exist, return empty lock file
-    return { tasks: [] };
+    const data = JSON.parse(await readFile(file, "utf8")) as {
+      tasks: Array<
+        Task & {
+          git_root?: string;
+          prompt?: string;
+          started_at?: number;
+        }
+      >;
+    };
+    return {
+      tasks: data.tasks
+        .filter((t) => isProcessRunning(t.pid))
+        .map((t) => ({
+          cwd: t.cwd,
+          pid: t.pid,
+          gitRoot: t.gitRoot ?? t.git_root,
+          task: t.task ?? t.prompt ?? "",
+          status: t.status,
+          startedAt: t.startedAt ?? t.started_at!,
+          lockedAt: t.lockedAt ?? t.startedAt ?? t.started_at!,
+        })),
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { tasks: [] };
+    // A corrupt or malformed queue must not block every future launch: treat
+    // it as empty (the next write replaces it), matching the Rust runtime.
+    if (error instanceof SyntaxError || error instanceof TypeError) return { tasks: [] };
+    throw error;
   }
 }
 
@@ -159,84 +175,61 @@ async function writeLockFile(lockFile: LockFile, retryCount = 0): Promise<void> 
   }
 }
 
-/**
- * Check if lock exists for the current working directory
- */
-async function checkLock(cwd: string, _prompt: string): Promise<LockCheckResult> {
-  const resolvedCwd = resolveRealPath(cwd);
-  const gitRoot = isGitRepo(resolvedCwd) ? getGitRoot(resolvedCwd) : null;
-  const lockKey = gitRoot || resolvedCwd;
-
-  const lockFile = await readLockFile();
-
-  // Find running tasks for this location
-  const blockingTasks = lockFile.tasks.filter((task) => {
-    if (task.pid === process.pid) return false; // Never self-block on our own prior entry
-    if (!isProcessRunning(task.pid)) return false; // Skip stale locks
-    if (task.status !== "running") return false; // Only check running tasks
-
-    if (gitRoot && task.gitRoot) {
-      // In git repo: check by git root
-      return task.gitRoot === gitRoot;
-    } else {
-      // Not in git repo: exact cwd match
-      return task.cwd === lockKey;
+// Check and claim under one metadata lock in both runtimes. Never hold the
+// lock while waiting for a running task to finish.
+async function claimTask(task: Task): Promise<Task[]> {
+  return withQueueLock(async () => {
+    const queue = await readLockFile();
+    const legacyHome = process.env.CLAUDE_YES_HOME || (!process.env.AGENT_YES_HOME && homedir());
+    const legacy = legacyHome && path.join(legacyHome, ".claude-yes", "running.lock.json");
+    const oldTasks = legacy && legacy !== getLockFile() ? (await readLockFile(legacy)).tasks : [];
+    const blockers = [...queue.tasks, ...oldTasks].filter(
+      (t) =>
+        t.pid !== task.pid &&
+        t.status === "running" &&
+        (t.gitRoot || t.cwd) === (task.gitRoot || task.cwd),
+    );
+    const status = blockers.length ? "queued" : "running";
+    const previous = queue.tasks.find((t) => t.pid === task.pid);
+    if (status === "running" || previous?.status !== "queued") {
+      queue.tasks = queue.tasks.filter((t) => t.pid !== task.pid);
+      queue.tasks.push({ ...task, status });
+      await writeLockFile(queue);
     }
+    return blockers;
   });
-
-  return {
-    isLocked: blockingTasks.length > 0,
-    blockingTasks,
-    lockKey,
-  };
-}
-
-/**
- * Add a task to the lock file
- */
-async function addTask(task: Task): Promise<void> {
-  const lockFile = await readLockFile();
-
-  // Remove any existing task with same PID (shouldn't happen, but be safe)
-  lockFile.tasks = lockFile.tasks.filter((t) => t.pid !== task.pid);
-
-  lockFile.tasks.push(task);
-  await writeLockFile(lockFile);
 }
 
 /**
  * Update task status
  */
 async function updateTaskStatus(pid: number, status: Task["status"]): Promise<void> {
-  const lockFile = await readLockFile();
-  const task = lockFile.tasks.find((t) => t.pid === pid);
-
-  if (task) {
-    task.status = status;
-    await writeLockFile(lockFile);
-  }
+  await withQueueLock(async () => {
+    const queue = await readLockFile();
+    const task = queue.tasks.find((t) => t.pid === pid);
+    if (task) {
+      task.status = status;
+      await writeLockFile(queue);
+    }
+  });
 }
 
-/**
- * Remove a task from the lock file
- */
 async function removeTask(pid: number): Promise<void> {
-  const lockFile = await readLockFile();
-  lockFile.tasks = lockFile.tasks.filter((t) => t.pid !== pid);
-  await writeLockFile(lockFile);
+  await withQueueLock(async () => {
+    const queue = await readLockFile();
+    queue.tasks = queue.tasks.filter((t) => t.pid !== pid);
+    await writeLockFile(queue);
+  });
 }
 
 /**
  * Wait for lock to be released
  */
 async function waitForUnlock(blockingTasks: Task[], currentTask: Task): Promise<void> {
-  const blockingTask = blockingTasks[0];
+  let blockingTask = blockingTasks[0];
   if (!blockingTask) return;
   console.log(`⏳ Queueing for unlock of: ${blockingTask.task}`);
   console.log(`   Press 'b' to bypass queue, 'k' to kill previous instance`);
-
-  // Add current task as 'queued'
-  await addTask({ ...currentTask, status: "queued" });
 
   // Set up keyboard input handling
   const stdin = process.stdin;
@@ -284,11 +277,9 @@ async function waitForUnlock(blockingTasks: Task[], currentTask: Task): Promise<
 
     await sleep(POLL_INTERVAL);
 
-    const lockCheck = await checkLock(currentTask.cwd, currentTask.task);
+    [blockingTask] = await claimTask(currentTask);
 
-    if (!lockCheck.isLocked) {
-      // Lock released, update status to running
-      await updateTaskStatus(currentTask.pid, "running");
+    if (!blockingTask) {
       console.log(`\n✓ Lock released, starting task...`);
       break;
     }
@@ -322,19 +313,7 @@ export async function getRunningAgentCount(): Promise<{ count: number; tasks: Ta
  * Clean stale locks from the lock file
  */
 export async function cleanStaleLocks(): Promise<void> {
-  const lockFile = await readLockFile();
-
-  const before = lockFile.tasks.length;
-  lockFile.tasks = lockFile.tasks.filter((task) => {
-    if (isProcessRunning(task.pid)) return true;
-
-    console.log(`🧹 Cleaned stale lock for PID ${task.pid}`);
-    return false;
-  });
-
-  if (lockFile.tasks.length !== before) {
-    await writeLockFile(lockFile);
-  }
+  await withQueueLock(async () => writeLockFile(await readLockFile()));
 }
 
 /**
@@ -357,13 +336,8 @@ export async function acquireLock(
     lockedAt: Date.now(),
   };
 
-  const lockCheck = await checkLock(resolvedCwd, prompt);
-
-  if (lockCheck.isLocked) {
-    await waitForUnlock(lockCheck.blockingTasks, task);
-  } else {
-    await addTask(task);
-  }
+  const blockers = await claimTask(task);
+  if (blockers.length) await waitForUnlock(blockers, task);
 }
 
 /**

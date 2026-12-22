@@ -124,7 +124,7 @@ describe("PidStore", () => {
 
       // The index points at the raw log during the run (repointed to the
       // rendered <pid>.log on clean exit via markRendered).
-      expect(rec.logFile).toContain("42.raw.log");
+      expect(path.basename(rec.logFile!)).toMatch(/^\d{8}\.\d{6}\.\d{3}Z\.raw\.log$/);
       if (isWindows) {
         expect(rec.fifoFile).toContain("agent-yes-42");
       } else {
@@ -166,6 +166,90 @@ describe("PidStore", () => {
       const rec = store.getAllRecords().find((r) => r.pid === 333);
       expect(rec?.status).toBe("idle");
       expect(rec?.exitReason).toBe("");
+    });
+
+    describe("writes only on change", () => {
+      const storeFile = () => path.join(TEST_DIR, ".agent-yes", "pid-records.jsonl");
+      const globalFile = () => path.join(GLOBAL_TEST_DIR, "pids.jsonl");
+      // The project store is awaited, but the global mirror is fire-and-forget:
+      // an earlier test's mirror write can land after beforeEach wiped the dir
+      // (seen on slow Windows CI), so count only this test's pid there.
+      let pid = 0;
+      const lines = async (file: string, onlyPid = false) =>
+        (await readFile(file, "utf-8").catch(() => "")).split("\n").filter((l) => {
+          if (!l.trim()) return false;
+          if (!onlyPid) return true;
+          try {
+            return JSON.parse(l)?.pid === pid;
+          } catch {
+            return false;
+          }
+        }).length;
+      // [project store, global index] line counts: one line per append.
+      const counts = async () => [await lines(storeFile()), await lines(globalFile(), true)];
+      // The global mirror is fire-and-forget (behind a file lock), so poll until
+      // both files reach `want`, then hold a quiet window so a stray late append
+      // would still show up in the count.
+      const expectCounts = async (want: number[]) => {
+        for (let i = 0; i < 60 && String(await counts()) !== String(want); i++)
+          await new Promise((r) => setTimeout(r, 50));
+        await new Promise((r) => setTimeout(r, 300));
+        expect(await counts()).toEqual(want);
+      };
+
+      it("appends N identical updateStatus('active') calls once, to both files", async () => {
+        pid = 4441;
+        await store.registerProcess({ pid: 4441, cli: "test", args: [], cwd: "/tmp" });
+        await expectCounts([1, 1]);
+        for (let i = 0; i < 10; i++) await store.updateStatus(4441, "active");
+        await expectCounts([2, 2]);
+      });
+
+      it("appends an overlapping burst once (the per-chunk caller doesn't await)", async () => {
+        pid = 4442;
+        await store.registerProcess({ pid: 4442, cli: "test", args: [], cwd: "/tmp" });
+        await expectCounts([1, 1]);
+        await Promise.all(Array.from({ length: 10 }, () => store.updateStatus(4442, "active")));
+        await expectCounts([2, 2]);
+      });
+
+      it("still writes every transition: active -> idle -> active", async () => {
+        pid = 4443;
+        await store.registerProcess({ pid: 4443, cli: "test", args: [], cwd: "/tmp" });
+        await expectCounts([1, 1]);
+        await store.updateStatus(4443, "active");
+        await expectCounts([2, 2]);
+        await store.updateStatus(4443, "idle");
+        await expectCounts([3, 3]);
+        await store.updateStatus(4443, "active");
+        await expectCounts([4, 4]);
+        expect(store.getAllRecords().find((r) => r.pid === 4443)?.status).toBe("active");
+      });
+
+      it("writes an exit again when it gains a reason or code", async () => {
+        pid = 4444;
+        await store.registerProcess({ pid: 4444, cli: "test", args: [], cwd: "/tmp" });
+        await expectCounts([1, 1]);
+        await store.updateStatus(4444, "exited");
+        await expectCounts([2, 2]);
+        await store.updateStatus(4444, "exited", { exitReason: "crash", exitCode: 1 });
+        await expectCounts([3, 3]);
+        const rec = store.getAllRecords().find((r) => r.pid === 4444);
+        expect(rec?.exitReason).toBe("crash");
+        expect(rec?.exitCode).toBe(1);
+      });
+
+      it("re-registering a pid forgets its last status write", async () => {
+        pid = 4445;
+        await store.registerProcess({ pid: 4445, cli: "test", args: [], cwd: "/tmp" });
+        await expectCounts([1, 1]);
+        await store.updateStatus(4445, "active");
+        await expectCounts([2, 2]);
+        await store.registerProcess({ pid: 4445, cli: "test", args: [], cwd: "/tmp" });
+        await expectCounts([3, 3]);
+        await store.updateStatus(4445, "active");
+        await expectCounts([4, 4]);
+      });
     });
   });
 
@@ -271,8 +355,10 @@ describe("PidStore", () => {
 
     it("raw/rendered/store paths resolve under the project store dir", () => {
       expect(store.getStoreDir()).toBe(path.resolve(TEST_DIR, ".agent-yes"));
-      expect(store.getRawLogPath(42)).toBe(path.resolve(TEST_DIR, ".agent-yes", "42.raw.log"));
-      expect(store.getRenderedLogPath(42)).toBe(path.resolve(TEST_DIR, ".agent-yes", "42.log"));
+      const raw = store.getRawLogPath(42);
+      expect(path.dirname(raw)).toBe(path.resolve(TEST_DIR, ".agent-yes"));
+      expect(path.basename(raw)).toMatch(/^\d{8}\.\d{6}\.\d{3}Z\.raw\.log$/);
+      expect(store.getRenderedLogPath(42)).toBe(raw.replace(/\.raw\.log$/, ".log"));
     });
   });
 

@@ -1,8 +1,16 @@
-import { chmod, mkdtemp, rm, stat } from "fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cmdRemote, MASK, maskRemoteUrl, writeRemoteAlias } from "./remotes.ts";
+import {
+  cmdRemote,
+  deleteRemoteAlias,
+  MASK,
+  maskRemoteUrl,
+  readRemotes,
+  updateRemotes,
+  writeRemoteAlias,
+} from "./remotes.ts";
 import { parseWebrtcLink } from "./webrtcLink.ts";
 
 // Synthetic secrets only — a v2 share secret shape (e1.<64 hex>) and a plain token.
@@ -21,6 +29,11 @@ describe("maskRemoteUrl", () => {
     );
     expect(maskRemoteUrl(`https://agent-yes.com/w/#room1:${SECRET}@s.example.com`)).toBe(
       `https://agent-yes.com/w/#room1:${MASK}@s.example.com`,
+    );
+  });
+  it("masks a key=value room link's join secret too", () => {
+    expect(maskRemoteUrl(`https://agent-yes.com/room/#room=room1&s=${SECRET}&j=j1.${TOKEN}`)).toBe(
+      `https://agent-yes.com/room/#room=room1&s=${MASK}&j=${MASK}`,
     );
   });
   it("masks s= and k= in a key=value fragment, keeping the other keys", () => {
@@ -131,5 +144,61 @@ describe("ay remote ls", () => {
   it("rejects an unknown flag instead of ignoring it", async () => {
     expect(await cmdRemote(["ls", "--show-secret"])).toBe(1);
     expect(out).toBe("");
+  });
+});
+
+describe("the remote store", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), "remotes-store-"));
+    vi.stubEnv("AGENT_YES_HOME", dir);
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(dir, { recursive: true, force: true });
+  });
+  it("keeps every entry when remote commands change it at the same time", async () => {
+    await writeRemoteAlias("gone", { url: "https://host-j.example", token: "tok-synthetic-j3j3" });
+    await Promise.all([
+      writeRemoteAlias("box-a", { url: "http://host-a.example:7432", token: "synthetic-a" }),
+      writeRemoteAlias("box-b", { url: "http://host-b.example:7432", token: "synthetic-b" }),
+      updateRemotes(
+        (remotes) => void remotes.set("box-c", { url: "https://host-c.example", token: "c" }),
+      ),
+      deleteRemoteAlias("gone"),
+    ]);
+    expect([...(await readRemotes()).keys()].sort()).toEqual(["box-a", "box-b", "box-c"]);
+  });
+  it("leaves no temporary file when the replacement fails", async () => {
+    await mkdir(path.join(dir, "remotes.yaml"));
+    await expect(
+      writeRemoteAlias("box", { url: "https://host-n.example", token: "tok-synthetic-n7n7" }),
+    ).rejects.toThrow();
+    expect((await readdir(dir)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+  it("recovers a lock a crashed process left behind", async () => {
+    const lock = path.join(dir, "remotes.yaml.lock");
+    await mkdir(lock);
+    const old = new Date(Date.now() - 60_000);
+    await utimes(lock, old, old);
+    await writeRemoteAlias("box", { url: "https://host-o.example", token: "tok-synthetic-o8o8" });
+    expect((await readRemotes()).has("box")).toBe(true);
+  });
+  it("replaces the file with a new owner-only one and leaves no temporary file", async () => {
+    const store = path.join(dir, "remotes.yaml");
+    await writeFile(store, "remotes: {old: {url: 'https://host-l.example', token: tok-l5l5}}\n", {
+      mode: 0o644,
+    });
+    const before = await stat(store);
+    await writeRemoteAlias("box", { url: "https://host-m.example", token: "tok-synthetic-m6m6" });
+    const after = await stat(store);
+    if (process.platform !== "win32") {
+      expect(after.mode & 0o777).toBe(0o600);
+      expect(after.ino).not.toBe(before.ino);
+    }
+    expect([...(await readRemotes()).keys()]).toEqual(["old", "box"]);
+    expect((await readdir(dir)).filter((name) => name.startsWith("remotes.yaml"))).toEqual([
+      "remotes.yaml",
+    ]);
   });
 });

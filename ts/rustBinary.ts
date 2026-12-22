@@ -7,24 +7,33 @@ import {
   accessSync,
   chmodSync,
   constants as fsConstants,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
 } from "fs";
 import { chmod, copyFile } from "fs/promises";
 import path from "path";
+import { isCommandPlace } from "./ayScript.ts";
 import { compareVersions, getInstalledPackage } from "./versionChecker.ts";
 
-// Platform/arch to binary name mapping
+// Platform/arch to binary name mapping: the name of the runner and of the
+// GitHub release archive it comes in (rust-build.yml's `artifact` of the build
+// leg whose `npm` is the key). Every platform of package.json's
+// rustify.platforms has one (ts/rustBinary.spec.ts holds the three together).
 const PLATFORM_MAP: Record<string, string> = {
   "linux-x64": "agent-yes-linux-x64-musl", // Use musl for better compatibility
   "linux-arm64": "agent-yes-linux-arm64-musl",
   "darwin-x64": "agent-yes-darwin-x64",
   "darwin-arm64": "agent-yes-darwin-arm64",
   "win32-x64": "agent-yes-win32-x64",
+  "win32-arm64": "agent-yes-win32-arm64",
 };
 
 /**
@@ -47,19 +56,205 @@ export function getBinaryName(): string {
 }
 
 /**
- * The version-scoped download cache root (`~/.cache/agent-yes/bin/`) WITHOUT
- * the version segment. Independent of `getBinDir()`'s npm-package shortcut:
- * GC only ever touches the user cache, never a packaged bin dir.
+ * npm platform packages. A release can carry this version's native binaries
+ * as `agent-yes@<version>-<platform>` packages, which the main package pulls
+ * in as optional dependencies named `agent-yes-<platform>` (rustify's packer,
+ * `rustify` in package.json). The package manager then installs the one for
+ * this machine, so nothing has to be downloaded on the first run.
+ *
+ * Its binaries sit in its `bin/` under fixed names: the runner as
+ * `agent-yes-native`, plus `ayrs` and (Windows) `ay-spawn-hidden.exe`. The
+ * runner is deliberately NOT called `agent-yes`: ayrs uses a sibling named
+ * `agent-yes` as the `ay` command (rs/src/serve/control.rs `ay_bin`), and here
+ * that command must stay the JavaScript one on PATH, as it is for a download.
+ */
+export const PLATFORM_PACKAGE = "agent-yes";
+export const NATIVE_RUNNER = "agent-yes-native";
+
+/** This machine's platform key as the platform packages name it (`darwin-arm64`). */
+export function platformKey(): string {
+  const os = process.platform === "android" ? "linux" : process.platform;
+  return `${os}-${process.arch}`;
+}
+
+let platformPackageFrom: string | null = null;
+
+/** Test-only: search for the platform package from `dir` instead of this module's own dir. */
+export function _setPlatformPackageFromForTesting(dir: string | null): void {
+  platformPackageFrom = dir;
+}
+
+/**
+ * The `bin/` dir of the platform package installed for this machine, or
+ * undefined when there is none: a release that predates the platform
+ * packages, optional dependencies left out (`--omit=optional`), a platform
+ * without a build, or a dev checkout. Only a package of exactly this version
+ * counts — a stale one elsewhere on the lookup path must never be run.
+ *
+ * Looks the package up the way Node resolves a dependency: `node_modules/`
+ * in this module's dir and in every dir above it. That covers the nested
+ * (`agent-yes/node_modules/agent-yes-<platform>`) and the hoisted layout.
+ */
+export function getPlatformPackageBinDir(): string | undefined {
+  const key = platformKey();
+  const name = `${PLATFORM_PACKAGE}-${key}`;
+  const want = `${getInstalledPackage().version}-${key}`;
+  let dir = platformPackageFrom ?? import.meta.dirname ?? import.meta.dir;
+  for (;;) {
+    if (path.basename(dir) !== "node_modules") {
+      const manifest = path.join(dir, "node_modules", name, "package.json");
+      try {
+        const pkg = JSON.parse(readFileSync(manifest, "utf8")) as { version?: string };
+        // The nearest one is the one Node would load; if it is not this
+        // version's, do not look further for one that is.
+        return pkg.version === want ? path.join(path.dirname(manifest), "bin") : undefined;
+      } catch {
+        /* not here (or unreadable) — keep walking up */
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+/**
+ * `name` (no extension) from this machine's platform package, or undefined
+ * when the package is not installed or did not ship it. On Windows this is
+ * the copy in this version's cache dir (see runFromCopy).
+ */
+export function findInPlatformPackage(name: string): string | undefined {
+  const dir = getPlatformPackageBinDir();
+  if (!dir) return undefined;
+  const file = name + (process.platform === "win32" ? ".exe" : "");
+  const p = path.join(dir, file);
+  if (!existsSync(p)) return undefined;
+  return runFromCopy() ? cachedCopy(p, file) : ensureExecutable(p);
+}
+
+/**
+ * Windows: run the platform package's binaries from a copy, never from the
+ * package itself. A running .exe keeps its file in use, and upgrading the
+ * package means removing that file. npm then leaves the old package dir behind
+ * (EPERM on cleanup). bun, when the running file has no other name (its cache
+ * was cleared, or lives on another volume), swaps the files and then spins a
+ * CPU core until every old binary has exited. An upgrade, `ay`'s own
+ * auto-update included, would hang for as long as the serve daemon or any
+ * agent runs. The copy sits in this version's cache dir under the names a
+ * download uses, so the package manager never has to replace a running image.
+ * Elsewhere a running binary does not block replacing its file, so the
+ * package's own file runs.
+ */
+let runFromCopyOverride: boolean | null = null;
+
+/** Test-only: force copy mode on or off (null = the platform default). */
+export function _setRunFromCopyForTesting(on: boolean | null): void {
+  runFromCopyOverride = on;
+}
+
+function runFromCopy(): boolean {
+  return runFromCopyOverride ?? process.platform === "win32";
+}
+
+/**
+ * `src` copied to `<this version's cache dir>/<name>`, returning the copy's
+ * path. A copy of the same size already there is reused: an earlier run's, or
+ * this version's own download, which is the same build.
+ *
+ * The copy is written to a temp file and renamed into place, so a concurrent
+ * run never sees a partial binary. Returns `src` when no copy can be made
+ * (e.g. a read-only cache), which means running from the package as before.
+ */
+export function cachedCopy(src: string, name: string): string {
+  const dir = path.join(getCacheBinRoot(), getInstalledPackage().version);
+  const dest = path.join(dir, name);
+  try {
+    const size = statSync(src).size;
+    const sameSize = () => {
+      try {
+        return statSync(dest).size === size;
+      } catch {
+        return false;
+      }
+    };
+    if (sameSize()) return ensureExecutable(dest);
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${dest}.${process.pid}.tmp`;
+    copyFileSync(src, tmp);
+    try {
+      renameSync(tmp, dest);
+    } catch {
+      // Another run got there first, or a different file sits there and is
+      // running (Windows will not replace it).
+      rmSync(tmp, { force: true });
+      if (!sameSize()) return src;
+    }
+    return ensureExecutable(dest);
+  } catch {
+    return src;
+  }
+}
+
+/**
+ * The download cache roots (`~/.cache/agent-yes/bin/`), WITHOUT the version
+ * segment. New downloads go to the first one. Any after it are older
+ * locations that are still read, so a host that already cached a version
+ * there does not fetch it again or break mid-upgrade.
+ *
+ * Windows without HOME: a service (an oxmgr or Task Scheduler daemon) has no
+ * HOME, so its root used to fall to `/tmp/.cache`, i.e. `C:\tmp\.cache`. A
+ * shell with HOME set (Git Bash, an ssh session) used `%HOME%\.cache`, so the
+ * daemon and the shell kept separate caches. Without HOME, Windows now uses
+ * the user profile (`%USERPROFILE%\.cache`, where HOME normally points) and
+ * keeps reading `\tmp\.cache`. Everything else is as before.
+ */
+export function cacheBinRoots(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const under = (cacheHome: string) => path.join(cacheHome, "agent-yes", "bin");
+  if (env.AGENT_YES_CACHE_DIR) return [path.join(env.AGENT_YES_CACHE_DIR, "bin")];
+  if (env.XDG_CACHE_HOME) return [under(env.XDG_CACHE_HOME)];
+  if (env.HOME) return [under(path.join(env.HOME, ".cache"))];
+  const legacy = under(path.join("/tmp", ".cache"));
+  if (platform === "win32") {
+    if (env.USERPROFILE) return [under(path.join(env.USERPROFILE, ".cache")), legacy];
+    if (env.LOCALAPPDATA) return [under(env.LOCALAPPDATA), legacy];
+  }
+  return [legacy];
+}
+
+let cacheBinRootsOverride: string[] | null = null;
+
+/** Test-only: use these cache roots instead of the ones the environment gives. */
+export function _setCacheBinRootsForTesting(roots: string[] | null): void {
+  cacheBinRootsOverride = roots;
+}
+
+function allCacheBinRoots(): string[] {
+  return cacheBinRootsOverride ?? cacheBinRoots();
+}
+
+/**
+ * The root new downloads go to. Independent of `getBinDir()`'s npm-package
+ * shortcut: GC only ever touches the user cache, never a packaged bin dir.
  */
 function getCacheBinRoot(): string {
-  const cacheDir =
-    process.env.AGENT_YES_CACHE_DIR ||
-    path.join(
-      process.env.XDG_CACHE_HOME || path.join(process.env.HOME || "/tmp", ".cache"),
-      "agent-yes",
-    );
+  return allCacheBinRoots()[0]!;
+}
 
-  return path.join(cacheDir, "bin");
+/**
+ * Every dir where this version's binaries may sit: getBinDir() (where
+ * downloads go) first, then this version's dir under each older cache root.
+ */
+function getBinDirs(): string[] {
+  const version = getInstalledPackage().version;
+  return [
+    getBinDir(),
+    ...allCacheBinRoots()
+      .slice(1)
+      .map((root) => path.join(root, version)),
+  ];
 }
 
 /**
@@ -96,10 +291,20 @@ export interface BinaryGcResult {
   freedBytes: number;
 }
 
-function dirSizeBytes(dir: string): number {
+/**
+ * How rustify's launcher names the commands directories it keeps in a version
+ * dir of this cache (`<version>/commands-<hash>/`, see ts/ayScript.ts). They
+ * hold the native file that a package manager's shim for `ay` starts. They
+ * are the launcher's to remove, when their install is gone: never ours.
+ */
+const COMMANDS_DIR_PREFIX = "commands-";
+
+/** The bytes under `dir`; with `ownOnly`, without the launcher's commands directories in it. */
+function dirSizeBytes(dir: string, ownOnly = false): number {
   let total = 0;
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (ownOnly && entry.name.startsWith(COMMANDS_DIR_PREFIX)) continue;
       const p = path.join(dir, entry.name);
       if (entry.isDirectory()) total += dirSizeBytes(p);
       else if (entry.isFile()) {
@@ -126,69 +331,129 @@ function dirSizeBytes(dir: string): number {
  * dirs named `x.y.z` that compare strictly less than it (never pre-release /
  * dev, never anything newer or malformed). Idempotent and best-effort: a dir
  * that cannot be removed simply survives until the next run.
+ *
+ * A version dir is emptied of everything but the launcher's commands
+ * directories (COMMANDS_DIR_PREFIX), and removed only when it is empty then.
+ * An older install can still be in use beside this one (bun's and npm's, say),
+ * and on Windows bun's shim for its `ay` points into such a directory: bun
+ * cannot repair a shim whose target was deleted under it.
  */
 export function gcOldBinaryDirs(): BinaryGcResult {
   const result: BinaryGcResult = { removed: [], freedBytes: 0 };
   const current = getInstalledPackage().version;
   if (!STRICT_SEMVER.test(current)) return result; // dev/pre-release current — do nothing
 
-  const root = getCacheBinRoot();
-  let entries: string[];
-  try {
-    entries = readdirSync(root);
-  } catch {
-    return result; // no cache dir at all — nothing to collect
-  }
-
-  for (const name of entries) {
-    if (!STRICT_SEMVER.test(name)) continue;
-    if (compareVersions(name, current) >= 0) continue;
-    const dir = path.join(root, name);
-    const size = dirSizeBytes(dir);
+  // Every root, the older ones too: nothing else would ever clean those.
+  for (const root of allCacheBinRoots()) {
+    let entries: string[];
     try {
-      rmSync(dir, { recursive: true, force: true });
-      result.removed.push(name);
-      result.freedBytes += size;
+      entries = readdirSync(root);
     } catch {
-      // locked/in-use dir — leave it for the next run
+      continue; // no cache dir there — nothing to collect
+    }
+
+    for (const name of entries) {
+      if (!STRICT_SEMVER.test(name)) continue;
+      if (compareVersions(name, current) >= 0) continue;
+      const dir = path.join(root, name);
+      const size = dirSizeBytes(dir, true);
+      try {
+        for (const entry of readdirSync(dir)) {
+          if (entry.startsWith(COMMANDS_DIR_PREFIX)) continue;
+          rmSync(path.join(dir, entry), { recursive: true, force: true });
+        }
+        result.freedBytes += size;
+      } catch {
+        // locked/in-use dir — leave it for the next run
+        continue;
+      }
+      try {
+        rmdirSync(dir);
+        result.removed.push(name);
+      } catch {
+        // not empty: a commands directory stays in it
+      }
     }
   }
   return result;
 }
 
 /**
- * Find the Rust binary, checking multiple locations
+ * Find the Rust binary, checking multiple locations. With `lookOnly`, nothing
+ * is copied or made executable: the platform package's binary is returned as
+ * it is (for `--version`, which only names it).
  */
-export function findRustBinary(verbose = false): string | undefined {
+export function findRustBinary(
+  verbose = false,
+  { lookOnly = false }: { lookOnly?: boolean } = {},
+): string | undefined {
   const binaryName = getBinaryName();
 
   const ext = process.platform === "win32" ? ".exe" : "";
+  const platformBinDir = getPlatformPackageBinDir();
+  const packaged = platformBinDir && path.join(platformBinDir, `${NATIVE_RUNNER}${ext}`);
+  // On Windows the runner runs from its copy in the cache dir, named the way a
+  // download names it (see runFromCopy).
+  const platformRunner =
+    packaged && existsSync(packaged)
+      ? runFromCopy() && !lookOnly
+        ? cachedCopy(packaged, binaryName)
+        : packaged
+      : undefined;
   const searchPaths = [
     // 1. Check relative to this script (in the repo during development)
     path.resolve(import.meta.dirname ?? import.meta.dir, `../rs/target/release/agent-yes${ext}`),
     path.resolve(import.meta.dirname ?? import.meta.dir, `../rs/target/debug/agent-yes${ext}`),
 
-    // 2. Check in npm package bin directory
-    path.join(getBinDir(), binaryName),
+    // 2. This version's npm platform package, installed with the package
+    ...(platformRunner ? [platformRunner] : []),
 
-    // 3. Check in user's cache directory
-    path.join(getBinDir(), binaryName),
+    // 3. The npm package's bin dir, or this version's download cache dir (and
+    //    the same version under an older cache root)
+    ...getBinDirs().map((d) => path.join(d, binaryName)),
   ];
 
   if (verbose) {
     console.log(`[rust] Looking for binary: ${binaryName}`);
     console.log(`[rust] Search paths:`);
+    if (!platformRunner) {
+      console.log(
+        `[rust]   - npm platform package ${PLATFORM_PACKAGE}-${platformKey()}: not installed`,
+      );
+    }
   }
 
   for (const p of searchPaths) {
+    const found = existsSync(p);
+    // A file at a command's place is the npm command `ay`, not the runner (see
+    // runnerOrNothing). None of the paths above is one.
+    const command = found && isCommandPlace(p);
     if (verbose) {
-      console.log(`[rust]   - ${p}: ${existsSync(p) ? "FOUND" : "not found"}`);
+      console.log(
+        `[rust]   - ${p}: ${command ? "skipped, it is a command's place" : found ? "FOUND" : "not found"}`,
+      );
     }
-    if (existsSync(p)) {
-      return p;
+    if (found && !command) {
+      return p === platformRunner && !lookOnly ? ensureExecutable(p) : p;
     }
   }
 
+  return undefined;
+}
+
+/**
+ * `binary` when it may be started as the agent runner, else undefined.
+ *
+ * In the packed native package the npm command `ay` is this same Rust binary,
+ * at a command's place (ts/ayScript.ts). Started there it is the command: it
+ * hands an agent start back to the JavaScript, which would start it again. So
+ * the JavaScript starts the runner only by a path that is no command's place,
+ * and treats any other as no runner at all: the start then falls to the
+ * TypeScript loop, as it does when the binary is missing.
+ */
+export function runnerOrNothing(binary: string, verbose = false): string | undefined {
+  if (!isCommandPlace(binary)) return binary;
+  if (verbose) console.error(`[rust] refusing to start a command file as the runner: ${binary}`);
   return undefined;
 }
 
@@ -209,10 +474,12 @@ export function findSpawnHiddenLauncher(): string | undefined {
     // 1. Dev build, right next to the target/release agent-yes.exe
     path.resolve(dir, "../rs/target/release/ay-spawn-hidden.exe"),
     path.resolve(dir, "../rs/target/debug/ay-spawn-hidden.exe"),
-    // 2. npm package bin / version-scoped download cache (getBinDir), where the
+    // 2. This version's npm platform package (the Windows ones carry it).
+    findInPlatformPackage("ay-spawn-hidden") ?? "",
+    // 3. npm package bin / version-scoped download cache (getBinDirs), where the
     //    win32 release zip extracts it beside agent-yes-win32-x64.exe.
-    path.join(getBinDir(), "ay-spawn-hidden.exe"),
-    // 3. cargo-installed (`bun run build:rs`) → on PATH.
+    ...getBinDirs().map((d) => path.join(d, "ay-spawn-hidden.exe")),
+    // 4. cargo-installed (`bun run build:rs`) → on PATH.
     Bun.which("ay-spawn-hidden") ?? "",
   ];
 
@@ -235,7 +502,7 @@ export function findTrayLauncher(): string | undefined {
   const searchPaths = [
     path.resolve(dir, `../rs-tray/target/release/${exe}`),
     path.resolve(dir, `../rs-tray/target/debug/${exe}`),
-    path.join(getBinDir(), exe),
+    ...getBinDirs().map((d) => path.join(d, exe)),
     Bun.which("agent-yes-tray") ?? "",
   ];
   for (const p of searchPaths) {
@@ -246,10 +513,21 @@ export function findTrayLauncher(): string | undefined {
 
 /**
  * Locate the `ayrs` binary (the Rust `serve` daemon). Same install shapes as
- * the agent runtime — a dev `rs/target` build, the downloaded release bin dir
- * (CI ships ayrs in every platform bundle since #473), or `~/.cargo/bin` on
- * PATH after `bun run build:rs`. Undefined when absent (an older release, or a
- * platform whose bundle predates it) — callers fall back to the TS server.
+ * the agent runtime — a dev `rs/target` build, this version's npm platform
+ * package, the downloaded release bin dir (CI ships ayrs in every platform
+ * bundle since #473), or `~/.cargo/bin` on PATH after `bun run build:rs`.
+ * Undefined when absent (an older release, or a platform whose bundle
+ * predates it) — callers fall back to the TS server, or fetch this version's
+ * (ensureAyrsBinary).
+ *
+ * An ayrs on PATH counts only when its `--version` is exactly this package's,
+ * or when this package is a dev checkout (see isDevCheckout). After an upgrade
+ * the new version has no cache dir yet. If the lookup then took any ayrs on
+ * PATH (an old `~/.cargo/bin` build, or one from another worktree), the daemon
+ * would run that build: one that predates AY_WEBRTC_URL hosts the wrong room,
+ * and one that never stamps `.serve-heartbeat` fails every healthcheck, so the
+ * supervisor restarts it forever. Passing it over makes ensureAyrsBinary fetch
+ * the matching release instead.
  */
 export function findAyrsBinary(): string | undefined {
   const exe = process.platform === "win32" ? "ayrs.exe" : "ayrs";
@@ -257,11 +535,94 @@ export function findAyrsBinary(): string | undefined {
   const searchPaths = [
     path.resolve(dir, `../rs/target/release/${exe}`),
     path.resolve(dir, `../rs/target/debug/${exe}`),
-    path.join(getBinDir(), exe),
-    Bun.which("ayrs") ?? "",
+    findInPlatformPackage("ayrs") ?? "",
+    ...getBinDirs().map((d) => path.join(d, exe)),
   ];
   for (const p of searchPaths) {
     if (p && existsSync(p)) return ensureExecutable(p);
+  }
+  const onPath = whichOnPath("ayrs");
+  if (onPath && existsSync(onPath)) {
+    ensureExecutable(onPath);
+    if (isDevCheckout()) return onPath;
+    const version = binaryVersion(onPath);
+    if (version === getInstalledPackage().version) {
+      skippedAyrsOnPath = undefined;
+      return onPath;
+    }
+    skippedAyrsOnPath = { path: onPath, version };
+  }
+  return undefined;
+}
+
+/** The ayrs on PATH that findAyrsBinary last passed over, with its version. */
+let skippedAyrsOnPath: { path: string; version: string | null } | undefined;
+
+let devCheckoutOverride: boolean | null = null;
+
+/** Test-only: treat this package as a dev checkout or not (null = detect). */
+export function _setDevCheckoutForTesting(on: boolean | null): void {
+  devCheckoutOverride = on;
+}
+
+/**
+ * Whether this package is a git checkout (a dev clone, or the worktree a
+ * global `ay` is `bun link`ed to) rather than an installed release. There, a
+ * local build on PATH (`bun run build:rs`) is the point, whatever version it
+ * reports.
+ */
+export function isDevCheckout(): boolean {
+  if (devCheckoutOverride !== null) return devCheckoutOverride;
+  return existsSync(path.resolve(import.meta.dirname ?? import.meta.dir, "../.git"));
+}
+
+const binaryVersions = new Map<string, string | null>();
+
+/**
+ * The version a binary reports with `--version`: the first `x.y.z[-pre]` it
+ * prints, or null when it prints none, fails or hangs. Memoized per file (path,
+ * size and mtime), so a lookup runs it at most once per build.
+ */
+export function binaryVersion(p: string): string | null {
+  let key: string;
+  try {
+    const st = statSync(p);
+    key = `${p}\0${st.size}\0${st.mtimeMs}`;
+  } catch {
+    return null;
+  }
+  const known = binaryVersions.get(key);
+  if (known !== undefined) return known;
+  let version: string | null = null;
+  try {
+    const out = execFileSync(p, ["--version"], {
+      timeout: 5000,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    version = out.match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/)?.[0] ?? null;
+  } catch {
+    /* not runnable, or no --version: unknown */
+  }
+  binaryVersions.set(key, version);
+  return version;
+}
+
+/** `name` on PATH (with PATHEXT on Windows), under bun or node. */
+function whichOnPath(name: string): string | undefined {
+  const bun = (
+    globalThis as { Bun?: { which(cmd: string, opts?: { PATH?: string }): string | null } }
+  ).Bun;
+  if (bun) return bun.which(name, { PATH: process.env.PATH ?? "" }) ?? undefined;
+  const exts =
+    process.platform === "win32" ? (process.env.PATHEXT || ".EXE;.CMD;.BAT").split(";") : [""];
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const p = path.join(dir, name + ext.toLowerCase());
+      if (existsSync(p)) return p;
+    }
   }
   return undefined;
 }
@@ -507,6 +868,39 @@ export function devBuildInfo(
 }
 
 /**
+ * What runs the agents `ay <cli>` starts, for `--version`. `launch` is what
+ * the command line itself decides (launchRuntime in ts/launchRuntime.ts): the
+ * TypeScript stream runner, the TypeScript loop (--no-rust), or the Rust
+ * runner. For the Rust runner this names the binary getRustBinary would use:
+ * a dev build is debug or release by its target dir; the platform package's
+ * and the downloaded ones are release builds; with no binary yet, the first
+ * agent run downloads this version's.
+ *
+ * A launch that cannot get a Rust runner falls back to the TypeScript loop
+ * (ts/cli.ts), and so does the answer here: on a platform no runner is built
+ * for (freebsd-x64 for one), where the lookup throws, and when it fails for
+ * any other reason. It never throws itself, since `--version` is asked on
+ * exactly the machines where something is wrong. Only looks: nothing is
+ * copied, downloaded or rebuilt. (`lookup` is the look, replaceable in tests.)
+ */
+export function agentRuntime(
+  launch: "rust" | "ts" | "stream" = "rust",
+  lookup: () => string | undefined = () => findRustBinary(false, { lookOnly: true }),
+): string {
+  if (launch === "stream") return "ts (stream)";
+  if (launch === "ts") return "ts";
+  let found: string | undefined;
+  try {
+    found = lookup();
+  } catch {
+    const key = `${process.platform}-${process.arch}`;
+    return PLATFORM_MAP[key] ? "ts (rust lookup failed)" : `ts (no rust build for ${key})`;
+  }
+  if (!found) return "rust (release, downloaded on first run)";
+  return devBuildInfo(found)?.isRelease === false ? "rust (debug)" : "rust (release)";
+}
+
+/**
  * findAyrsBinary, downloading this version's release bundle (which carries
  * ayrs) when it is missing. The bundle used to arrive only with the first
  * `ay <cli>` run, so on a fresh install `ay serve` either fell back to the
@@ -516,8 +910,13 @@ export function devBuildInfo(
 export async function ensureAyrsBinary(verbose = false): Promise<string | undefined> {
   const found = findAyrsBinary();
   if (found) return found;
+  const skipped = skippedAyrsOnPath;
   try {
-    process.stderr.write(`ay serve: fetching the Rust daemon (ayrs) for this version…\n`);
+    process.stderr.write(
+      skipped
+        ? `ay serve: not using ${skipped.path} (${skipped.version ? `version ${skipped.version}` : "unknown version"}, this is ${getInstalledPackage().version}); fetching this version's Rust daemon (ayrs)…\n`
+        : `ay serve: fetching the Rust daemon (ayrs) for this version…\n`,
+    );
     await getRustBinary({ verbose, forceDownload: !!findRustBinary() });
   } catch (err) {
     if (verbose) console.error(`[rust] ${err instanceof Error ? err.message : String(err)}`);
@@ -582,9 +981,11 @@ function autoRebuildIfOutdated(binaryPath: string, verbose: boolean): boolean {
  * On Apple Silicon an arm64 Mach-O with no (or a broken) signature is SIGKILLed
  * at exec — no stderr, just exit 137 — so a cached download damaged on disk
  * makes every `ay <cli>` die silently right after the version banner. Release
- * binaries are linker-signed (ad-hoc), so `codesign --verify` passing is the
- * cheap "will this even start" check. Off macOS, or when `codesign` itself is
- * unavailable, report valid: never block a run on the probe.
+ * binaries are signed ad hoc (arm64 by the linker, x64 by rcodesign in
+ * rust-build.yml, which checks both with .github/scripts/macho-signed.mjs), so
+ * `codesign --verify` passing is the cheap "will this even start" check. Off
+ * macOS, or when `codesign` itself is unavailable, report valid: never block a
+ * run on the probe.
  */
 export function hasValidMacSignature(binaryPath: string): boolean {
   if (process.platform !== "darwin") return true;
