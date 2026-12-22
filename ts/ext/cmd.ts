@@ -7,6 +7,7 @@ import {
   API_PREFIX,
   DEFAULT_PORT,
   PAGE_PREFIX,
+  ROOT_PREFIX,
   extHome,
   findDistDir,
   loadOrCreateToken,
@@ -115,7 +116,7 @@ function build(watch = false): number {
   const r = spawnSync("bun", ["x", "vite", "build", ...(watch ? ["--watch"] : [])], {
     cwd: dir,
     stdio: "inherit",
-    env: { ...process.env, AY_EXT_ORIGIN: publicBase() },
+    env: { ...process.env, AY_EXT_ORIGIN: publicBase(), AY_EXT_BASE: ROOT_PREFIX },
   });
   return r.status ?? 1;
 }

@@ -25,9 +25,10 @@ import { landingHtml } from "./landing.ts";
 import { ExtState } from "./state.ts";
 
 export const DEFAULT_PORT = 5262;
-export const ROOT_PREFIX = "/agent-yes";
-export const PAGE_PREFIX = "/agent-yes/ext";
-export const API_PREFIX = "/agent-yes/api/ext";
+/** Mount base. A branch deployment runs beside main under its own, e.g. AY_EXT_BASE=/agent-yes-ext. */
+export const ROOT_PREFIX = `/${(process.env.AY_EXT_BASE || "/agent-yes").replace(/^\/+|\/+$/g, "")}`;
+export const PAGE_PREFIX = `${ROOT_PREFIX}/ext`;
+export const API_PREFIX = `${ROOT_PREFIX}/api/ext`;
 
 export function extHome(): string {
   return path.join(agentYesHome(), "ext");

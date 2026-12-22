@@ -188,8 +188,8 @@ check("three channels: Page / Site / All", chTabs.join("|") === "Page0|Site0|All
 await page.waitForTimeout(3_300);
 const opened = await page.evaluate(() => (window as any).__opened.map((x: any) => x.url));
 check(
-  "no /w/ heartbeat → opens /w/ in a background tab, once",
-  opened.length === 1 && opened[0] === `${base}/agent-yes/w/`,
+  "no console heartbeat → opens the console in a background tab, once",
+  opened.length === 1 && opened[0] === `${base}/agent-yes/`,
   opened,
 );
 check("no avatars while nobody is connected", !(await sh('[data-k="avatars"]').isVisible()));

@@ -17,6 +17,7 @@ import { selectionToMd } from "./selection";
 import { css } from "./style";
 
 declare const __AY_EXT_ORIGIN__: string;
+declare const __AY_EXT_BASE__: string;
 // Defined by the dev loader (ts/ext/hub.ts devLoader) in the scope it evals us in.
 declare const AY_EXT_DEV: boolean | undefined;
 const IS_DEV = typeof AY_EXT_DEV !== "undefined" && AY_EXT_DEV === true;
@@ -67,7 +68,7 @@ const devPresent = () => document.documentElement.dataset.ayExtDev === "1";
 
 function start() {
   const ORIGIN = () => (GM_getValue<string>("origin", "") || __AY_EXT_ORIGIN__).replace(/\/$/, "");
-  const API = () => `${ORIGIN()}/agent-yes/api/ext`;
+  const API = () => `${ORIGIN()}${__AY_EXT_BASE__}/api/ext`;
   const token = () => GM_getValue<string>("token", "");
   const IS_LANDING = !!document.querySelector('meta[name="ay-ext-landing"]');
   const KIND_NAME = { url: "Page", origin: "Site", all: "All" } as const;
@@ -169,7 +170,7 @@ function start() {
     <div class="settings" hidden>
       <label>Hub <input data-k="origin" placeholder="https://host"></label>
       <div class="row"><button data-k="save">Save</button><button data-k="unpair" class="ghost">Unpair</button><button data-k="pairbtn" class="ghost">Pair</button></div>
-      <label class="chk"><input type="checkbox" data-k="keepw"> keep the /w/ console open in a background tab</label>
+      <label class="chk"><input type="checkbox" data-k="keepw"> keep the agent-yes console open in a background tab</label>
     <p class="mut">Hotkey Alt+A. Unpair forgets the token in this browser.</p>
     </div>
     <div class="unpaired" hidden>
@@ -273,7 +274,7 @@ function start() {
 
   const originKey = `evalAllowed:${location.origin}`;
   $<HTMLInputElement>("eval").checked = GM_getValue<boolean>(originKey, false);
-  $<HTMLAnchorElement>("landing").href = `${ORIGIN()}/agent-yes/ext/`;
+  $<HTMLAnchorElement>("landing").href = `${ORIGIN()}${__AY_EXT_BASE__}/ext/`;
 
   const cur = () => chans.find((c) => c.kind === active);
   const seenKey = (id: string) => `seen:${id}`;
@@ -894,12 +895,13 @@ function start() {
     }
   }
 
-  // ---------- keep /w/ open --------------------------------------------------------------
-  // The /w/ console holds the WebRTC rooms to agents; userscripts and MV3 workers
-  // can't, so one /w/ tab is kept alive. It stamps a heartbeat in the shared
-  // storage; a page that finds it stale opens /w/ in the background, under a lock
+  // ---------- keep the console open -------------------------------------------------------
+  // The web console (agent-yes.com/w/; a self-hosted `ay serve` serves it at its
+  // mount root) holds the WebRTC rooms to agents; userscripts and MV3 workers
+  // can't, so one console tab is kept alive. It stamps a heartbeat in the shared
+  // storage; a page that finds it stale opens it in the background, under a lock
   // so many tabs loading at once open only one.
-  const RELAY_PATH = "/agent-yes/w/";
+  const RELAY_PATH = `${__AY_EXT_BASE__}/`;
   const BEAT_MS = 5_000;
   const STALE_MS = 20_000;
   const keepW = () => GM_getValue<boolean>("keepW", true);
@@ -907,7 +909,9 @@ function start() {
   $<HTMLInputElement>("keepw").addEventListener("change", (e) =>
     GM_setValue("keepW", (e.target as HTMLInputElement).checked),
   );
-  const isRelay = () => location.href.startsWith(`${ORIGIN()}${RELAY_PATH}`);
+  const isRelay = () =>
+    location.origin === new URL(ORIGIN()).origin &&
+    [RELAY_PATH, `${RELAY_PATH}index.html`].includes(location.pathname);
   function ensureRelay() {
     if (!keepW() || !token() || isRelay() || document.hidden) return;
     const now = Date.now();

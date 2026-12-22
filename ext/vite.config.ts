@@ -5,20 +5,24 @@ import monkey from "vite-plugin-monkey";
 // console's settings can override it at runtime.
 const origin = (process.env.AY_EXT_ORIGIN || "http://127.0.0.1:5262").replace(/\/$/, "");
 const host = new URL(origin).hostname;
+// Mount base on that origin; a branch deployment uses its own (/agent-yes-ext)
+// and installs as a separate script with separate storage.
+const base = `/${(process.env.AY_EXT_BASE || "/agent-yes").replace(/^\/+|\/+$/g, "")}`;
+const branch = base === "/agent-yes" ? "" : base.slice(1);
 // Managers update an installed script only when @version grows, so every build
 // gets a fresh one (0.2.<UTC yyyymmddHHMM>) unless pinned.
 const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 12);
 const version = process.env.AY_EXT_VERSION || `0.2.${stamp}`;
 
 export default defineConfig({
-  define: { __AY_EXT_ORIGIN__: JSON.stringify(origin) },
+  define: { __AY_EXT_ORIGIN__: JSON.stringify(origin), __AY_EXT_BASE__: JSON.stringify(base) },
   build: { outDir: "dist", emptyOutDir: false, minify: false },
   plugins: [
     monkey({
       entry: "src/main.ts",
       userscript: {
-        name: "ay ext — agent console",
-        namespace: "https://github.com/snomiao/agent-yes",
+        name: `ay ext — agent console${branch ? ` [${branch}]` : ""}`,
+        namespace: `https://github.com/snomiao/agent-yes${branch ? `#${branch}` : ""}`,
         version,
         description:
           "Select content on any page and send it to an agent-yes agent; optionally let it eval in the tab.",
@@ -27,10 +31,10 @@ export default defineConfig({
         "run-at": "document-idle",
         // ScriptCat: dev and prod share one storage — one pairing, and prod can
         // see the dev build is active without probing the page.
-        $extra: { storageName: "agent-yes-ext" },
+        $extra: { storageName: branch ? `agent-yes-ext:${branch}` : "agent-yes-ext" },
         connect: [host, "127.0.0.1", "localhost"],
-        updateURL: `${origin}/agent-yes/ext/agent-yes.user.js`,
-        downloadURL: `${origin}/agent-yes/ext/agent-yes.user.js`,
+        updateURL: `${origin}${base}/ext/agent-yes.user.js`,
+        downloadURL: `${origin}${base}/ext/agent-yes.user.js`,
       },
       build: { fileName: "agent-yes.user.js", autoGrant: true },
     }),

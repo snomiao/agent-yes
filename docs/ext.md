@@ -17,6 +17,14 @@ Layout on the tailnet host (other services share the host, so everything is unde
 `/agent-yes/`): page + scripts at `/agent-yes/ext/`, JSON API at
 `/agent-yes/api/ext/*`. The hub binds `127.0.0.1:5262` (`AY_EXT_PORT`).
 
+`AY_EXT_BASE` moves the whole layout to another base, so a branch deployment
+runs beside main's: with `AY_EXT_BASE=/agent-yes-ext` the hub answers under
+`/agent-yes-ext/ext/` and `/agent-yes-ext/api/ext/`, and `ay ext build` bakes the
+base into the userscript, which then installs as a separate script
+(`ay ext — agent console [agent-yes-ext]`) with its own storage. The console a
+page keeps open (see below) is `<base>/`, where a self-hosted `ay serve`
+mounted at that base serves it.
+
 ## Goal
 
 A userscript ("the ext") that injects a small **ay console** into every page
@@ -192,7 +200,8 @@ background context at all — it lives in pages. The options:
 
 1. **Hub over HTTPS (current).** Works with no page open; reaches the agents
    this host's `ay` can address.
-2. **A relay page.** One long-lived tab (e.g. the `/w/` console) holds the WebRTC
+2. **A relay page.** One long-lived tab (the web console: `/w/` on agent-yes.com,
+   `<base>/` on a self-hosted `ay serve`) holds the WebRTC
    rooms; page consoles forward through it. Works with a userscript; the tab
    must stay open.
 3. **A real MV3 extension with `chrome.offscreen`.** The only fully background
