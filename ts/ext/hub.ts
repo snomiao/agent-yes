@@ -122,11 +122,13 @@ function json(body: unknown, status = 200) {
 
 /** The metadata block of the built script, re-labelled for the dev loader. */
 export function devLoader(built: string, scriptUrl: string, versionUrl: string): string {
+  const devUrl = scriptUrl.replace(/agent-yes\.user\.js$/, "dev.user.js");
   const m = built.match(/\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==/);
   if (!m) throw new Error("built userscript has no metadata block");
   const meta = m[0]
     .replace(/^(\/\/ @name\s+)(.*)$/m, "$1$2 (dev)")
-    .replace(/^\/\/ @(updateURL|downloadURL).*\n/gm, "")
+    // The loader updates itself from dev.user.js (its @version follows the build).
+    .replace(/^(\/\/ @(?:updateURL|downloadURL)\s+).*$/gm, `$1${devUrl}`)
     .replace(/^(\/\/ @namespace\s+)(.*)$/m, "$1$2/dev");
   return `${meta}
 
