@@ -573,9 +573,25 @@ describe("account webhook backend", () => {
       JSON.stringify({ auth: owner, since: 0, all: true }),
     );
     expect(overQuota.closed).toEqual({
-      code: 1013,
+      code: 4013,
       reason: "too many authenticated subscribers",
     });
+  });
+
+  it("closes a stale unauthenticated socket with a retryable code, not the token-rejected one", async () => {
+    const f = await fixture();
+    const owner = await addAccount(f, "timeout-owner");
+    const endpoint = await createEndpoint(f, owner);
+    await deliver(f, endpoint, pingPayload(), { delivery: "timeout-1" });
+    const { hub, state } = f.hubs.get(endpoint.id)!;
+    const stale = new FakeSocket({
+      endpointId: endpoint.id,
+      authed: false,
+      at: Date.now() - 60_000,
+    });
+    state.sockets.push(stale);
+    await hub.alarm();
+    expect(stale.closed).toEqual({ code: 4008, reason: "auth timeout" });
   });
 
   it("never restarts a hub sequence and never reuses a deleted endpoint id", async () => {

@@ -4,7 +4,12 @@ import path from "node:path";
 import { lock } from "proper-lockfile";
 import { agentYesHome } from "./agentYesHome.ts";
 import { JsonlStore, type JsonlDoc } from "./JsonlStore.ts";
-import { readWebhookRouteReceipt, type WebhookRouteReceiptRef } from "./webhookRouteReceipt.ts";
+import {
+  readWebhookRouteReceipt,
+  removeWebhookRouteReceipt,
+  sweepWebhookRouteReceipts,
+  type WebhookRouteReceiptRef,
+} from "./webhookRouteReceipt.ts";
 
 export interface WebhookEventValue {
   kind: string;
@@ -351,12 +356,11 @@ export class WebhookRouteStore {
     if (!batch || this.state.inFlight?.batchId !== batch.batchId) return false;
     if (!(await readWebhookRouteReceipt(this.receiptRef(batch)))) return false;
     this.state.delivered = Math.max(this.state.delivered, batch.toSeq);
-    this.state.deliveries = [
-      ...(this.state.deliveries ?? []),
-      { toSeq: batch.toSeq, at: now },
-    ].slice(-200);
+    this.state.deliveries = [...(this.state.deliveries ?? []), { toSeq: batch.toSeq, at: now }];
     delete this.state.inFlight;
     await this.saveState();
+    // State is durable; the receipt has done its job.
+    await removeWebhookRouteReceipt(this.receiptRef(batch)).catch(() => undefined);
     return true;
   }
 
@@ -381,6 +385,17 @@ export class WebhookRouteStore {
     );
     for (const row of removable) await this.jsonl.deleteById(row._id);
     if (removable.length) await this.jsonl.compact();
+    // Delivery boundaries live until their rows are pruned; drop those entirely
+    // below the oldest remaining row, then sweep receipts of finished batches.
+    const oldest = Math.min(...this.events().map((row) => row.seq));
+    const kept = (this.state.deliveries ?? []).filter((entry) => entry.toSeq >= oldest);
+    if (kept.length !== (this.state.deliveries ?? []).length) {
+      this.state.deliveries = kept;
+      await this.saveState();
+    }
+    await sweepWebhookRouteReceipts(this.routeId, this.state.inFlight?.batchId).catch(
+      () => undefined,
+    );
     return removable.length;
   }
 }

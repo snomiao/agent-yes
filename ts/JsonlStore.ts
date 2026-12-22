@@ -1,5 +1,6 @@
-import { appendFile, mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
-import { existsSync } from "fs";
+import { appendFile, mkdir, rename, unlink, writeFile } from "fs/promises";
+import { createReadStream, existsSync } from "fs";
+import { createInterface } from "readline";
 import { fsyncSync, openSync, closeSync } from "fs";
 import path from "path";
 import { lock } from "proper-lockfile";
@@ -45,40 +46,42 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
     }
 
     this.docs = new Map();
-    let raw = "";
-    try {
-      raw = await readFile(this.filePath, "utf-8");
-    } catch (err: any) {
-      if (err.code === "ENOENT") {
-        // File doesn't exist yet — empty store
-        return this.docs;
-      }
-      throw err;
-    }
+    if (!existsSync(this.filePath)) return this.docs;
 
-    const lines = raw.split("\n");
+    // Stream line by line: a spool of large records must never be materialised
+    // as one string (V8 caps string length well below a busy spool's size).
     let corruptCount = 0;
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const doc = JSON.parse(trimmed) as T & JsonlDoc;
-        if (!doc._id) continue;
-        if (doc.$$deleted) {
-          this.docs.delete(doc._id);
-        } else {
-          // Merge: last line per _id wins, fields merged
-          const existing = this.docs.get(doc._id);
-          if (existing) {
-            this.docs.set(doc._id, { ...existing, ...doc });
+    const input = createReadStream(this.filePath, { encoding: "utf8" });
+    const lines = createInterface({ input, crlfDelay: Infinity });
+    try {
+      for await (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const doc = JSON.parse(trimmed) as T & JsonlDoc;
+          if (!doc._id) continue;
+          if (doc.$$deleted) {
+            this.docs.delete(doc._id);
           } else {
-            this.docs.set(doc._id, doc);
+            // Merge: last line per _id wins, fields merged
+            const existing = this.docs.get(doc._id);
+            if (existing) {
+              this.docs.set(doc._id, { ...existing, ...doc });
+            } else {
+              this.docs.set(doc._id, doc);
+            }
           }
+        } catch {
+          corruptCount++;
+          // Skip corrupt/partial lines (crash recovery)
         }
-      } catch {
-        corruptCount++;
-        // Skip corrupt/partial lines (crash recovery)
       }
+    } catch (err: any) {
+      if (err.code === "ENOENT") return this.docs;
+      throw err;
+    } finally {
+      lines.close();
+      input.destroy();
     }
 
     if (corruptCount > 0) {

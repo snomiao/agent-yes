@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "fs/promises";
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from "fs/promises";
 import path from "path";
 import { agentYesHome } from "./agentYesHome.ts";
 
@@ -57,4 +57,29 @@ export async function readWebhookRouteReceipt(
   } catch {
     return null;
   }
+}
+
+/** Remove a committed receipt; a missing file is fine. */
+export async function removeWebhookRouteReceipt(ref: WebhookRouteReceiptRef): Promise<void> {
+  await unlink(receiptPath(ref)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+}
+
+/** Delete receipt files (and stray temp files) whose batch is not `keepBatchId`. */
+export async function sweepWebhookRouteReceipts(
+  routeId: string,
+  keepBatchId?: string,
+): Promise<number> {
+  const dir = path.dirname(receiptPath({ routeId, batchId: "x" }));
+  const names = await readdir(dir).catch(() => [] as string[]);
+  let removed = 0;
+  for (const name of names) {
+    if (keepBatchId && name === `${keepBatchId}.json`) continue;
+    await unlink(path.join(dir, name)).then(
+      () => removed++,
+      () => undefined,
+    );
+  }
+  return removed;
 }

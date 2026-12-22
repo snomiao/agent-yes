@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -186,6 +186,41 @@ describe("durable webhook route spool", () => {
     await reopened.spool("wh_endpoint", 3, { kind: "custom", action: "received", body: "c" }, 3);
     const again = await open();
     expect(again.events().map((row) => row.serverSeq)).toEqual([1, 3]);
+  });
+
+  it("loads a spool larger than any single string by streaming", async () => {
+    const store = await open();
+    const big = "x".repeat(900_000);
+    for (let i = 1; i <= 3; i++)
+      await store.spool("wh_endpoint", i, { kind: "custom", action: "received", body: big }, i);
+    const again = await open();
+    expect(again.events().map((row) => row.serverSeq)).toEqual([1, 2, 3]);
+  });
+
+  it("keeps delivery boundaries past 200 batches until their rows are pruned", async () => {
+    const store = await open();
+    for (let i = 1; i <= 205; i++) {
+      await store.spool("wh_endpoint", i, { kind: "custom", action: "received", body: "b" }, 1);
+      const { batch } = await store.prepareDelivery("test-lane");
+      await writeWebhookRouteReceipt(store.receiptRef(batch!));
+      await store.commitReceipt(batch, i);
+    }
+    // Rows 1-9 were delivered before the cutoff; later ones must not inherit a newer timestamp.
+    const day = 86_400_000;
+    expect(await store.pruneDelivered(1, day + 10)).toBe(9);
+  }, 60_000);
+
+  it("removes a committed receipt file and sweeps orphans", async () => {
+    const store = await open();
+    await store.spool("wh_endpoint", 1, { kind: "custom", action: "received", body: "b" }, 1);
+    const { batch } = await store.prepareDelivery("test-lane");
+    await writeWebhookRouteReceipt(store.receiptRef(batch!));
+    await store.commitReceipt(batch);
+    const dir = path.join(store.dir, "receipts");
+    expect(await readdir(dir)).toEqual([]);
+    await writeFile(path.join(dir, "orphan.json"), "{}");
+    await store.pruneDelivered(1);
+    expect(await readdir(dir)).toEqual([]);
   });
 
   it("keeps one route identity whether or not wake is enabled", () => {

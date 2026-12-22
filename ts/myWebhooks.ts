@@ -813,7 +813,7 @@ export async function streamOnce(
     const failFrame = (error: unknown) => {
       finish(error);
       try {
-        socket.close(1011, "stream callback failed");
+        socket.close(4011, "stream callback failed");
       } catch {}
     };
     const abort = () => {
@@ -912,7 +912,7 @@ export async function streamOnce(
       const error = new Error("webhook stream handshake timed out");
       finish(error);
       try {
-        socket.close(1013, "handshake timeout");
+        socket.close(4013, "handshake timeout");
       } catch {}
     }, 15_000);
     if (typeof openTimeout.unref === "function") openTimeout.unref();

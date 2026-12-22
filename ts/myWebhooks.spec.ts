@@ -392,7 +392,7 @@ describe("gh-live-compatible stream client", () => {
     );
 
     await expect(resultPromise).rejects.toBe(failure);
-    expect(socket.closed).toEqual({ code: 1011, reason: "stream callback failed" });
+    expect(socket.closed).toEqual({ code: 4011, reason: "stream callback failed" });
   });
 
   it("rejects and closes without committing a cursor when its callback fails", async () => {
@@ -412,7 +412,7 @@ describe("gh-live-compatible stream client", () => {
 
     await expect(resultPromise).rejects.toBe(failure);
     expect(attempted).toEqual([9]);
-    expect(socket.closed).toEqual({ code: 1011, reason: "stream callback failed" });
+    expect(socket.closed).toEqual({ code: 4011, reason: "stream callback failed" });
   });
 
   it("resets a stale cursor and reports an account-token rejection", async () => {

@@ -90,7 +90,7 @@ export class WebhookHub {
       return new Response(null, { status: 204 });
     }
     if (url.pathname === "/_close" && req.method === "POST") {
-      for (const socket of this.state.getWebSockets()) socket.close(1008, "endpoint deleted");
+      for (const socket of this.state.getWebSockets()) socket.close(4010, "endpoint deleted");
       return new Response(null, { status: 204 });
     }
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
@@ -137,7 +137,7 @@ export class WebhookHub {
     // the authenticated quota again at the transition so those sockets cannot
     // all authenticate concurrently and oversubscribe the endpoint.
     if (webhookSocketAdmission(this.env, this.state.getWebSockets()) === "authenticated") {
-      socket.close(1013, "too many authenticated subscribers");
+      socket.close(4013, "too many authenticated subscribers");
       return;
     }
     const all = hello.all === true;
@@ -164,7 +164,7 @@ export class WebhookHub {
     this.deleteExpired(now);
     for (const socket of this.state.getWebSockets()) {
       const attachment = socket.deserializeAttachment() as SocketAttachment;
-      if (!attachment.authed && now - attachment.at >= 5_000) socket.close(4001, "auth timeout");
+      if (!attachment.authed && now - attachment.at >= 5_000) socket.close(4008, "auth timeout");
     }
     await this.scheduleNextAlarm(now);
   }
