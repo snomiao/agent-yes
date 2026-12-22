@@ -623,6 +623,7 @@ jobs:
           SMOKE_ENV: |
             AGENT_YES_NO_UPDATE=1
             TERM=xterm-256color
+            AGENT_YES_ATTACH=1
           EXTRA: |
             [native] ay --version => rust (release) !> ts; agents run in
             [native] ay -v => agent-yes v
@@ -967,6 +968,7 @@ jobs:
           SMOKE_ENV: |
             AGENT_YES_NO_UPDATE=1
             TERM=xterm-256color
+            AGENT_YES_ATTACH=1
           EXTRA: |
             [native] ay --version => rust (release) !> ts; agents run in
             [native] ay -v => agent-yes v
