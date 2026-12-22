@@ -19,6 +19,7 @@ import {
   parseGitUrl,
   portlessConsoleUrl,
   runningDaemonVersion,
+  sendTargetMismatch,
   serveBanner,
   shareLinkStatus,
   vendorAssetType,
@@ -801,5 +802,21 @@ describe("daemonRegistration", () => {
       args,
       env: {},
     });
+  });
+});
+
+describe("sendTargetMismatch", () => {
+  const rec = { pid: 2222, cli: "bash" };
+
+  it("allows sends with no expectations or matching pid and cli", () => {
+    expect(sendTargetMismatch(rec, {})).toBeNull();
+    expect(sendTargetMismatch(rec, { expectedPid: 2222, expectedCli: "BASH" })).toBeNull();
+  });
+
+  it("rejects pid or cli drift between inspection and delivery", () => {
+    expect(sendTargetMismatch(rec, { expectedPid: 1111 })).toContain("expected pid 1111");
+    expect(sendTargetMismatch(rec, { expectedPid: 2222, expectedCli: "codex" })).toContain(
+      "expected cli codex",
+    );
   });
 });

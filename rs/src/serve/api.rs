@@ -1347,6 +1347,43 @@ fn write_fifo(path: &str, data: &[u8]) -> std::io::Result<()> {
     }
 }
 
+fn send_target_mismatch(rec: &PidRecord, req: &Value) -> Option<String> {
+    if let Some(v) = req.get("expectedPid").filter(|v| !v.is_null()) {
+        let Some(expected_pid) = v.as_u64().filter(|p| *p > 0) else {
+            return Some(format!(
+                "target changed: expected pid {v}, resolved pid {}",
+                rec.pid
+            ));
+        };
+        if u64::from(rec.pid) != expected_pid {
+            return Some(format!(
+                "target changed: expected pid {expected_pid}, resolved pid {}",
+                rec.pid
+            ));
+        }
+    }
+    if let Some(v) = req.get("expectedCli").filter(|v| !v.is_null()) {
+        let expected_cli = v.as_str().map(str::trim).unwrap_or("");
+        let actual_cli = rec.cli.trim();
+        if expected_cli.is_empty() || !actual_cli.eq_ignore_ascii_case(expected_cli) {
+            return Some(format!(
+                "target changed: expected cli {}, resolved cli {}",
+                if expected_cli.is_empty() {
+                    v.to_string()
+                } else {
+                    expected_cli.to_string()
+                },
+                if actual_cli.is_empty() {
+                    "unknown"
+                } else {
+                    actual_cli
+                }
+            ));
+        }
+    }
+    None
+}
+
 async fn handle_send(body: &str) -> ApiResponse {
     let Ok(req) = serde_json::from_str::<Value>(body) else {
         return text(400, "invalid JSON body");
@@ -1379,6 +1416,9 @@ async fn handle_send(body: &str) -> ApiResponse {
         Ok(r) => r,
         Err(e) => return text(404, e),
     };
+    if let Some(reason) = send_target_mismatch(&rec, &req) {
+        return text(409, reason);
+    }
     let Some(fifo) = rec.fifo_file.clone() else {
         return text(409, format!("pid {}: no fifo_file", rec.pid));
     };
@@ -2345,6 +2385,31 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(ping, b": ping\n\n");
+    }
+
+    #[test]
+    fn send_target_mismatch_rejects_pid_and_cli_drift() {
+        let rec: PidRecord = serde_json::from_value(json!({
+            "pid": 2222,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "started_at": 1_700_000_000_000u64,
+            "status": "active",
+        }))
+        .unwrap();
+        assert_eq!(send_target_mismatch(&rec, &json!({})), None);
+        assert_eq!(
+            send_target_mismatch(&rec, &json!({"expectedPid": 2222, "expectedCli": "BASH"})),
+            None
+        );
+        let pid_err = send_target_mismatch(&rec, &json!({"expectedPid": 1111})).unwrap();
+        assert!(pid_err.contains("expected pid 1111"), "{pid_err}");
+        assert!(pid_err.contains("resolved pid 2222"), "{pid_err}");
+        let cli_err =
+            send_target_mismatch(&rec, &json!({"expectedPid": 2222, "expectedCli": "codex"}))
+                .unwrap();
+        assert!(cli_err.contains("expected cli codex"), "{cli_err}");
+        assert!(cli_err.contains("resolved cli bash"), "{cli_err}");
     }
 
     #[tokio::test]

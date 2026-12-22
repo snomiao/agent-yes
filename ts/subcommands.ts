@@ -2344,16 +2344,19 @@ async function remoteSendTargetFromInventory(
   const live = rows.filter((r) => !isExitedRemoteTarget(r));
   const byPid = live.filter((r) => String(r?.pid) === keyword);
   if (byPid.length === 1) return byPid[0];
+  // A numeric PID names one process; never let a missing/exited PID match
+  // a different live agent's agent_id or prompt.
+  if (/^\d+$/.test(keyword)) {
+    if (rows.some((r) => isExitedRemoteTarget(r) && String(r?.pid) === keyword))
+      throw new Error("remote send: target agent has exited; nothing sent");
+    throw new Error(`remote send: no live agent with PID ${keyword}; nothing sent`);
+  }
   const byAgentId = live.filter(
     (r) => typeof r?.agent_id === "string" && r.agent_id.toLowerCase() === keyword.toLowerCase(),
   );
   if (byAgentId.length === 1) return byAgentId[0];
   if (rows.some((r) => isExitedRemoteTarget(r) && isExactIdentityMatch(r, keyword)))
     throw new Error("remote send: target agent has exited; nothing sent");
-  // A numeric PID names one process; never let a missing/exited PID fuzzy-match
-  // a different live agent's agent_id or prompt.
-  if (/^\d+$/.test(keyword))
-    throw new Error(`remote send: no live agent with PID ${keyword}; nothing sent`);
   if (live.length === 0)
     throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
   if (live.length > 1) throw new Error("remote send: target is missing or ambiguous; nothing sent");
@@ -2366,6 +2369,8 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
   let target: any;
   if (res.ok) {
     target = await res.json();
+    if (/^\d+$/.test(keyword) && target?.pid !== Number(keyword))
+      throw new Error(`remote send: no live agent with PID ${keyword}; nothing sent`);
     if (isExitedRemoteTarget(target)) {
       if (isExactIdentityMatch(target, keyword) || /^\d+$/.test(keyword))
         throw new Error("remote send: target agent has exited; nothing sent");
@@ -2396,14 +2401,28 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
     throw new Error("remote send: target agent has exited; nothing sent");
   if (!Number.isSafeInteger(target?.pid) || target.pid <= 0)
     throw new Error("remote send: target PID or CLI is missing; nothing sent");
-  if (typeof target.cli !== "string" || !target.cli.trim()) {
+  const reportedCli =
+    typeof target.cli === "string" && target.cli.trim() ? target.cli.trim() : undefined;
+  if (!reportedCli) {
     if (!rawKeys)
       throw new Error(
         "remote send: target CLI is missing; nothing sent (use --raw-keys only for intentional keystrokes)",
       );
     target.cli = "unknown";
+  } else {
+    target.cli = reportedCli;
   }
-  return target as { pid: number; cli: string; cwd?: string };
+  const agentId =
+    typeof target.agent_id === "string" && target.agent_id.trim()
+      ? target.agent_id.trim()
+      : undefined;
+  return {
+    pid: target.pid as number,
+    cli: target.cli as string,
+    reportedCli,
+    cwd: typeof target.cwd === "string" ? target.cwd : undefined,
+    agent_id: agentId,
+  };
 }
 
 async function runRemoteSend(
@@ -2486,7 +2505,9 @@ async function runRemoteSend(
     if (error) throw new Error(error);
   }
   const res = await remotePost(remote, "/api/send", {
-    keyword: String(target.pid),
+    keyword: target.agent_id ?? String(target.pid),
+    expectedPid: target.pid,
+    ...(target.reportedCli ? { expectedCli: target.reportedCli } : {}),
     msg: wire,
     code,
     from,

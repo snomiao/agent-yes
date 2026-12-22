@@ -88,14 +88,20 @@ it.each(["bash", "cmd", "powershell", "unknown-tui"])(
 it("an explicit raw-keys override reaches the resolved remote PID", async () => {
   expect(await send("--raw-keys")).toBe(0);
   expect(posts).toHaveLength(1);
-  expect(posts[0]).toMatchObject({ keyword: "1111", msg: "synthetic prompt", code: "enter" });
+  expect(posts[0]).toMatchObject({
+    keyword: "1111",
+    expectedPid: 1111,
+    expectedCli: "bash",
+    msg: "synthetic prompt",
+    code: "enter",
+  });
   expect(stderr).toContain("1111 bash");
 });
 
 it("known remote agents are allowed and the printed target matches the pinned PID", async () => {
   cli = "codex";
   expect(await send()).toBe(0);
-  expect(posts[0]?.keyword).toBe("1111");
+  expect(posts[0]).toMatchObject({ keyword: "1111", expectedPid: 1111, expectedCli: "codex" });
   expect(stderr).toContain("1111 codex");
 });
 
@@ -127,7 +133,8 @@ it("missing or malformed target metadata never authorizes a remote write", async
 it("raw-keys permits an unidentified CLI only after the remote PID is resolved", async () => {
   statusBody = { pid: 1111, cwd: "/repo/alpha" };
   expect(await send("--raw-keys")).toBe(0);
-  expect(posts[0]?.keyword).toBe("1111");
+  expect(posts[0]).toMatchObject({ keyword: "1111", expectedPid: 1111 });
+  expect(posts[0]?.expectedCli).toBeUndefined();
   expect(stderr).toContain("1111 unknown");
 });
 
@@ -152,7 +159,7 @@ it("legacy exact agent identities win over additional fuzzy matches", async () =
   ];
   cli = "codex";
   expect(await send()).toBe(0);
-  expect(posts[0]?.keyword).toBe("1111");
+  expect(posts[0]).toMatchObject({ keyword: "target", expectedPid: 1111, expectedCli: "codex" });
 });
 
 it("legacy fuzzy matches stay ambiguous instead of picking an arbitrary target", async () => {
@@ -221,4 +228,17 @@ it("fuzzy send still rejects multiple live matches when /api/status reports ambi
   ];
   expect(await send()).toBe(1);
   expect(posts).toEqual([]);
+});
+
+it("numeric PID status lookup returning a different PID (agent_id prefix match) is rejected", async () => {
+  statusBody = {
+    pid: 2222,
+    cli: "codex",
+    agent_id: "1111abcd",
+    cwd: "/repo/alpha",
+    state: "idle",
+  };
+  expect(await sendTo("1111")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("1111");
 });

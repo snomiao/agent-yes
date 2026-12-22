@@ -118,6 +118,36 @@ const DEFAULT_PORT = 0;
 const PORTLESS_APP_NAME = "agent-yes";
 const PORTLESS_CHILD_ENV = "AGENT_YES_PORTLESS_CHILD";
 
+/**
+ * Guard a `POST /api/send` write against TOCTOU target drift between remote
+ * pre-send inspection and delivery. Returns a conflict message when the
+ * resolved record disagrees with the caller's `expectedPid` or `expectedCli`,
+ * or null when delivery may proceed.
+ */
+export function sendTargetMismatch(
+  record: { pid: number; cli?: string | null },
+  expected: { expectedPid?: unknown; expectedCli?: unknown },
+): string | null {
+  if (expected.expectedPid !== undefined && expected.expectedPid !== null) {
+    if (
+      typeof expected.expectedPid !== "number" ||
+      !Number.isSafeInteger(expected.expectedPid) ||
+      expected.expectedPid <= 0 ||
+      record.pid !== expected.expectedPid
+    ) {
+      return `target changed: expected pid ${String(expected.expectedPid)}, resolved pid ${record.pid}`;
+    }
+  }
+  if (expected.expectedCli !== undefined && expected.expectedCli !== null) {
+    const wantCli = typeof expected.expectedCli === "string" ? expected.expectedCli.trim() : "";
+    const actualCli = typeof record.cli === "string" ? record.cli.trim() : "";
+    if (!wantCli || actualCli.toLowerCase() !== wantCli.toLowerCase()) {
+      return `target changed: expected cli ${wantCli || String(expected.expectedCli)}, resolved cli ${actualCli || "unknown"}`;
+    }
+  }
+  return null;
+}
+
 export function portlessConsoleUrl(token?: string): string {
   return portlessConsoleUrlForOrigin(
     process.env.PORTLESS_URL?.replace(/\/$/, "") || `https://${PORTLESS_APP_NAME}.localhost`,
@@ -5051,6 +5081,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     if (req.method === "POST" && p === "/api/send") {
       let body: {
         keyword: string;
+        expectedPid?: number;
+        expectedCli?: string;
         msg?: string;
         code?: string;
         from?: MailParty | null;
@@ -5088,6 +5120,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       }
       try {
         const record = await resolveOne(keyword, defaultOpts());
+        const mismatch = sendTargetMismatch(record, body);
+        if (mismatch) return new Response(mismatch, { status: 409 });
         if (!record.fifo_file)
           return new Response(`pid ${record.pid}: no fifo_file`, { status: 409 });
         if (record.mode === "stream") {
