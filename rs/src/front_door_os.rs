@@ -771,6 +771,17 @@ impl Probes for RealProbes {
         )
     }
 
+    fn cli_found(&self, cli: &str) -> bool {
+        // As the runner's pre-flight (installer::ensure_cli_installed, step 1)
+        // and binaryOnPath in ts/forkNested.ts. A config that cannot be read
+        // counts as found: the JavaScript then decides as before.
+        let binary = match crate::config::get_runtime_cli_config(cli) {
+            Ok(c) => c.binary.unwrap_or_else(|| cli.to_string()),
+            Err(_) => return true,
+        };
+        crate::installer::binary_exists(&binary)
+    }
+
     fn stdout_kind(&self) -> StdoutKind {
         self.stdout.1
     }

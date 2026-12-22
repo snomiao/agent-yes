@@ -72,6 +72,8 @@ export interface Probes {
   cwdOccupied: boolean; // false
   /** AGENT_YES_PID unset and a live registered agent is an ancestor of this process (3.8). */
   parentInferable: boolean; // false
+  /** The CLI's binary (its config's `binary`, else its name) is on PATH (S6). */
+  cliFound: boolean; // true
   /**
    * What kind of file stdout is (fstat): the banner rule SB1. A native start
    * is made only where tests/fixtures/front-door/banner.json has a cell for
@@ -135,6 +137,7 @@ export const ALL_CLEAR: Probes = Object.freeze({
   exeDirConfig: false,
   cwdOccupied: false,
   parentInferable: false,
+  cliFound: true,
   stdoutKind: "terminal",
   colourEnv: false,
 }) as Probes;
@@ -625,6 +628,8 @@ export function decide(command: "ay", args: string[], probes: Probes): Decision 
       ayPid: probes.nested ? "1" : undefined,
       attach: probes.attachEnv,
       detach: false,
+      cliArgs: args.slice(shape.cli + 1, args.includes("--") ? args.indexOf("--") : args.length),
+      cliFound: probes.cliFound,
     })
   )
     return back("nested-background");
@@ -767,6 +772,8 @@ export function oracle(command: "ay", args: string[], probes: Probes): Oracle {
       ayPid: probes.nested ? "1" : undefined,
       attach: probes.attachEnv,
       detach: Boolean(config?.detach),
+      cliArgs: config?.cliArgs,
+      cliFound: probes.cliFound,
     }),
     rustArgs: config ? buildRustArgs(argv, config.cli, clis) : null,
   };
