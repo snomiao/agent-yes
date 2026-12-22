@@ -6034,7 +6034,6 @@ async function enforceSendGuards(
     return sender;
   }
 
-
   // Self-send guard: an agent firing at its own pid is almost always a loop.
   if (sender.agent && sender.agent.pid === record.pid && !force) {
     throw new Error(
@@ -6987,7 +6986,7 @@ async function cmdSend(
   const selector = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   const self = selector === "@myself";
   const { keyword, lines } = resolveSendInput(
-    self ? selector : internal.target ?? selector,
+    self ? selector : (internal.target ?? selector),
     argv.stdin,
     argv.lines,
     self ? await resolveSender() : null,

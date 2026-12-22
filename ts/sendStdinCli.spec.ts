@@ -7,14 +7,19 @@ describe("send stdin command interface", () => {
     expect(() => assertSelfDelivery(sender, { ...sender })).not.toThrow();
     expect(() => assertSelfDelivery(null, sender)).toThrow(/session changed/);
     expect(() => assertSelfDelivery(sender, { ...sender, pid: 22 })).toThrow(/session changed/);
-    expect(() => assertSelfDelivery(sender, { ...sender, agent_id: "def456abc123" })).toThrow(/session changed/);
+    expect(() => assertSelfDelivery(sender, { ...sender, agent_id: "def456abc123" })).toThrow(
+      /session changed/,
+    );
   });
   it("streams only the explicit self shorthand by default", () => {
     const sender = { agent_id: "abc123def456" };
     const keyword = sender.agent_id;
     expect(resolveSendInput("@myself", true, undefined, sender)).toEqual({ keyword, lines: true });
     expect(resolveSendInput("@myself", true, false, sender)).toEqual({ keyword, lines: false });
-    expect(resolveSendInput("@myself", false, undefined, sender)).toEqual({ keyword, lines: false });
+    expect(resolveSendInput("@myself", false, undefined, sender)).toEqual({
+      keyword,
+      lines: false,
+    });
     for (const missing of [null, {}, { agent_id: "." }]) {
       expect(() => resolveSendInput("@myself", true, undefined, missing)).toThrow(/registered/);
     }
@@ -30,7 +35,9 @@ describe("send stdin command interface", () => {
       const help = out.mock.calls.map(([text]) => String(text)).join("");
       for (const term of ["@myself", "--stdin", "--lines", "--remark", "EOF", "producer |"])
         expect(help).toContain(term);
-    } finally { out.mockRestore(); }
+    } finally {
+      out.mockRestore();
+    }
   });
   it.each([
     [["target", "body", "--stdin"], "cannot be combined with a message"],
@@ -41,6 +48,8 @@ describe("send stdin command interface", () => {
     try {
       expect(await runSubcommand(["bun", "cli.js", "send", ...args])).toBe(1);
       expect(err.mock.calls.map(([text]) => String(text)).join("")).toContain(message);
-    } finally { err.mockRestore(); }
+    } finally {
+      err.mockRestore();
+    }
   });
 });
