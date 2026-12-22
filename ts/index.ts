@@ -1,4 +1,10 @@
-import { carryLineActed, claimLineTypingMatches } from "./heartbeatPrecedence.ts";
+import {
+  carryLineActed,
+  claimLineTypingMatches,
+  retainFullScreenRaw,
+  selectFullScreenSendsOwned,
+  serializeTicks,
+} from "./heartbeatPrecedence.ts";
 import { homedir as codexUserHome } from "node:os";
 import { CodexRestart, RestartKeys } from "./resume/codexRestart.ts";
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
@@ -61,7 +67,6 @@ import {
   hasFullScreenTypingRespond,
   anyMatchFresh,
   RawTypingGuard,
-  selectFullScreenSends,
   matchFullScreenTypingRespond,
   matchLineTypingRespond,
   matchesWorkingScreen,
@@ -1048,6 +1053,8 @@ export default async function agentYes({
   const fullScreenRawGuard = new RawTypingGuard();
   let lastHeartbeatVisible = "";
   let lastLineAutoActed = false;
+  // sendStrings of raw per-line rules active on the latest bottom rows (see heartbeatPrecedence).
+  let lastLineRawSends: ReadonlySet<string> = new Set();
   // Auto-retry backoff state (mirrors rs/src/context.rs). `streak` doubles the
   // backoff each consecutive failed retry; `startedAt` anchors the 8h give-up
   // window; `nextAt` is non-null while a retry is scheduled. `autoRetryScreen`
@@ -1060,203 +1067,212 @@ export default async function agentYes({
   // Paraphrased reason captured when the error banner was matched — folded
   // into the typed retry message so the agent knows why it is being nudged.
   let retryReason: string | null = null;
-  const heartbeatInterval = setInterval(async () => {
-    try {
-      const rendered = removeControlCharacters(xtermProxy.tail(12));
-      // EOL CLIs can have an empty heartbeat render; only real screens can
-      // clear the queued-hint suppression maintained by the stdout path.
-      const queueScreen = removeControlCharacters(xtermProxy.tail(24));
-      if (queueScreen.trim()) sendQueuedImmediately(queueScreen);
-      if (conf.needsInput?.some((rx: RegExp) => rx.test(queueScreen))) ctx.menuOnScreen.ready();
-      else ctx.menuOnScreen.unready();
+  const heartbeatInterval = setInterval(
+    serializeTicks(async () => {
+      try {
+        const rendered = removeControlCharacters(xtermProxy.tail(12));
+        // EOL CLIs can have an empty heartbeat render; only real screens can
+        // clear the queued-hint suppression maintained by the stdout path.
+        const queueScreen = removeControlCharacters(xtermProxy.tail(24));
+        if (queueScreen.trim()) sendQueuedImmediately(queueScreen);
+        if (conf.needsInput?.some((rx: RegExp) => rx.test(queueScreen))) ctx.menuOnScreen.ready();
+        else ctx.menuOnScreen.unready();
 
-      // Auto-retry backoff timer — fires the scheduled "retry" using the latest
-      // rendered screen captured by the stdout pipeline (consoleResponder). Runs
-      // every tick (independent of output) so it still fires while the agent sits
-      // idle on an error. Arming/reset lives in the stdout pipeline because this
-      // heartbeat's own xtermProxy.tail() is empty for newline (EOL) CLIs like
-      // claude. Only types "retry" when idle at a prompt (never mid-work).
-      if (retryNextAt !== null) {
-        const now = Date.now();
-        if (retryStartedAt !== null && now - retryStartedAt >= AUTO_RETRY_GIVE_UP_MS) {
-          logger.warn(`[${cli}-yes] auto-retry: giving up after 8h with no recovery`);
-          retryNextAt = null;
-          retryStartedAt = null;
-          retryStreak = 0;
-        } else if (now >= retryNextAt) {
-          const working = conf.working?.some((rx: RegExp) => rx.test(autoRetryScreen)) ?? false;
-          const readyNow = conf.ready?.some((rx: RegExp) => rx.test(autoRetryScreen)) ?? false;
-          // Also require a few quiet seconds on top of the backoff delay, so a
-          // scheduled retry doesn't collide with a line the user is actively
-          // typing into the prompt (see AUTO_RETRY_MIN_IDLE_MS).
-          const idleMs = ctx.idleWaiter.idleTimeMs();
-          if (
-            !autoResponseAllowed() ||
-            !shouldFireRetry(working, readyNow, idleMs, AUTO_RETRY_MIN_IDLE_MS) ||
-            !usageRetryAllowed(workingDir, cli, idleMs)
-          ) {
-            retryNextAt = now + 500; // busy / not at prompt / still active — re-check shortly
-          } else {
-            retryStreak += 1;
-            const nextBackoffMs = autoRetryBackoffMs(retryStreak);
-            const reason = retryReason ?? AUTO_RETRY_REASON_FALLBACK;
-            const sinceFirstSecs = retryStartedAt === null ? 0 : (now - retryStartedAt) / 1000;
-            const line = buildAutoRetryMessage(
-              retryStreak,
-              reason,
-              sinceFirstSecs,
-              nextBackoffMs / 1000,
-            );
-            logger.warn(
-              `[${cli}-yes] auto-retry: typing retry nudge (attempt ${retryStreak}, reason: ${reason})`,
-            );
-            // Write the nudge + Enter atomically (mirrors rs do_send_retry); using
-            // sendMessage would split text/Enter across the fast heartbeat ticks.
-            ctx.messageContext.shell.write(line + "\r");
-            ctx.idleWaiter.ping();
-            // Structured trace for `ay msgs` / the console (mirrors the Rust
-            // runtime's record_auto_retry_inbox) — best-effort, never blocks.
-            void recordInbox({
-              at: now,
-              origin: "wrapper",
-              from: null,
-              to: { pid: process.pid, cli, cwd: workingDir },
-              kind: "auto-retry",
-              body: `${reason} (attempt ${retryStreak}, next backoff ${formatDurationSecs(nextBackoffMs / 1000)})`,
-              wrapped: false,
-            });
-            // Self-schedule the next retry with escalated backoff. (Leaving nextAt
-            // null and re-arming from the stdout pipeline would tight-loop while the
-            // error banner stays on screen.) Reset on recovery cancels this.
-            retryNextAt = now + nextBackoffMs;
+        // Auto-retry backoff timer — fires the scheduled "retry" using the latest
+        // rendered screen captured by the stdout pipeline (consoleResponder). Runs
+        // every tick (independent of output) so it still fires while the agent sits
+        // idle on an error. Arming/reset lives in the stdout pipeline because this
+        // heartbeat's own xtermProxy.tail() is empty for newline (EOL) CLIs like
+        // claude. Only types "retry" when idle at a prompt (never mid-work).
+        if (retryNextAt !== null) {
+          const now = Date.now();
+          if (retryStartedAt !== null && now - retryStartedAt >= AUTO_RETRY_GIVE_UP_MS) {
+            logger.warn(`[${cli}-yes] auto-retry: giving up after 8h with no recovery`);
+            retryNextAt = null;
+            retryStartedAt = null;
+            retryStreak = 0;
+          } else if (now >= retryNextAt) {
+            const working = conf.working?.some((rx: RegExp) => rx.test(autoRetryScreen)) ?? false;
+            const readyNow = conf.ready?.some((rx: RegExp) => rx.test(autoRetryScreen)) ?? false;
+            // Also require a few quiet seconds on top of the backoff delay, so a
+            // scheduled retry doesn't collide with a line the user is actively
+            // typing into the prompt (see AUTO_RETRY_MIN_IDLE_MS).
+            const idleMs = ctx.idleWaiter.idleTimeMs();
+            if (
+              !autoResponseAllowed() ||
+              !shouldFireRetry(working, readyNow, idleMs, AUTO_RETRY_MIN_IDLE_MS) ||
+              !usageRetryAllowed(workingDir, cli, idleMs)
+            ) {
+              retryNextAt = now + 500; // busy / not at prompt / still active — re-check shortly
+            } else {
+              retryStreak += 1;
+              const nextBackoffMs = autoRetryBackoffMs(retryStreak);
+              const reason = retryReason ?? AUTO_RETRY_REASON_FALLBACK;
+              const sinceFirstSecs = retryStartedAt === null ? 0 : (now - retryStartedAt) / 1000;
+              const line = buildAutoRetryMessage(
+                retryStreak,
+                reason,
+                sinceFirstSecs,
+                nextBackoffMs / 1000,
+              );
+              logger.warn(
+                `[${cli}-yes] auto-retry: typing retry nudge (attempt ${retryStreak}, reason: ${reason})`,
+              );
+              // Write the nudge + Enter atomically (mirrors rs do_send_retry); using
+              // sendMessage would split text/Enter across the fast heartbeat ticks.
+              ctx.messageContext.shell.write(line + "\r");
+              ctx.idleWaiter.ping();
+              // Structured trace for `ay msgs` / the console (mirrors the Rust
+              // runtime's record_auto_retry_inbox) — best-effort, never blocks.
+              void recordInbox({
+                at: now,
+                origin: "wrapper",
+                from: null,
+                to: { pid: process.pid, cli, cwd: workingDir },
+                kind: "auto-retry",
+                body: `${reason} (attempt ${retryStreak}, next backoff ${formatDurationSecs(nextBackoffMs / 1000)})`,
+                wrapped: false,
+              });
+              // Self-schedule the next retry with escalated backoff. (Leaving nextAt
+              // null and re-arming from the stdout pipeline would tight-loop while the
+              // error banner stays on screen.) Reset on recovery cancels this.
+              retryNextAt = now + nextBackoffMs;
+            }
           }
         }
-      }
 
-      // Skip if output hasn't changed since last heartbeat
-      const checkFullScreen = hasFullScreenTypingRespond(conf.typingRespond);
-      const visible = checkFullScreen ? removeControlCharacters(xtermProxy.visibleScreen()) : "";
-      // Auto-response turning ON (Ctrl+Y, or enterExclude no longer matching) rechecks
-      // the current screen, so a prompt that appeared while it was off is answered.
-      const autoAllowedNow = autoResponseAllowed();
-      const autoTurnedOn = autoAllowedNow && !lastHeartbeatAutoAllowed;
-      lastHeartbeatAutoAllowed = autoAllowedNow;
-      const renderedChanged = autoTurnedOn || rendered !== lastHeartbeatRendered;
-      const visibleChanged = checkFullScreen && (autoTurnedOn || visible !== lastHeartbeatVisible);
-      if (!renderedChanged && !visibleChanged) return;
-      lastHeartbeatRendered = rendered;
-      lastHeartbeatVisible = visible;
+        // Skip if output hasn't changed since last heartbeat
+        const checkFullScreen = hasFullScreenTypingRespond(conf.typingRespond);
+        const visible = checkFullScreen ? removeControlCharacters(xtermProxy.visibleScreen()) : "";
+        // Auto-response turning ON (Ctrl+Y, or enterExclude no longer matching) rechecks
+        // the current screen, so a prompt that appeared while it was off is answered.
+        const autoAllowedNow = autoResponseAllowed();
+        const autoTurnedOn = autoAllowedNow && !lastHeartbeatAutoAllowed;
+        lastHeartbeatAutoAllowed = autoAllowedNow;
+        const renderedChanged = autoTurnedOn || rendered !== lastHeartbeatRendered;
+        const visibleChanged =
+          checkFullScreen && (autoTurnedOn || visible !== lastHeartbeatVisible);
+        if (!renderedChanged && !visibleChanged) return;
+        lastHeartbeatRendered = rendered;
+        lastHeartbeatVisible = visible;
 
-      // Bottom-line matchers only run when the bottom lines changed, so an upper-screen
-      // repaint never replays their responses.
-      const lines = renderedChanged ? rendered.split("\n").filter((line) => line.trim()) : [];
-      let autoActed = false;
-      const activeRawKeys = new Set<string>();
+        // Bottom-line matchers only run when the bottom lines changed, so an upper-screen
+        // repaint never replays their responses.
+        const lines = renderedChanged ? rendered.split("\n").filter((line) => line.trim()) : [];
+        let autoActed = false;
+        const activeRawKeys = new Set<string>();
+        const lineRawSends = new Set<string>();
 
-      for (const line of lines) {
-        // ready matcher: if matched, mark stdin ready
-        if (conf.ready?.some((rx: RegExp) => rx.test(line))) {
-          logger.debug(`heartbeat|ready |${line}`);
-          ctx.stdinReady.ready();
-          ctx.stdinFirstReady.ready();
-        }
+        for (const line of lines) {
+          // ready matcher: if matched, mark stdin ready
+          if (conf.ready?.some((rx: RegExp) => rx.test(line))) {
+            logger.debug(`heartbeat|ready |${line}`);
+            ctx.stdinReady.ready();
+            ctx.stdinFirstReady.ready();
+          }
 
-        // enter matchers: send Enter when any enter regex matches (takes precedence
-        // over typingRespond on the same line/frame so a prompt matching both never
-        // emits two actions).
-        if (autoResponseAllowed() && conf.enter?.some((rx: RegExp) => rx.test(line))) {
-          logger.debug(`heartbeat|sendEnter matched|${line}`);
-          autoActed = true;
-          // Publish before awaiting: heartbeat ticks (100 ms) overlap this ~400 ms wait,
-          // and an overlapping tick must already see the line action.
-          lastLineAutoActed = true;
-          await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed);
-          continue;
-        }
-
-        // Per-line typingRespond matchers (not `fullScreen`): checked per bottom line
-        // to preserve `^...$` anchoring and avoid replaying scrolled-up prompts.
-        const lineTypingAll = matchLineTypingRespond(conf.typingRespond, line);
-        for (const m of lineTypingAll)
-          if (m.raw) activeRawKeys.add(RawTypingGuard.key(m.sendString, line));
-        if (autoResponseAllowed() && lineTypingAll.length) {
-          const lineTypingMatched = claimLineTypingMatches(rawTypingGuard, lineTypingAll, line);
-          if (lineTypingMatched.length) {
+          // enter matchers: send Enter when any enter regex matches (takes precedence
+          // over typingRespond on the same line/frame so a prompt matching both never
+          // emits two actions).
+          if (autoResponseAllowed() && conf.enter?.some((rx: RegExp) => rx.test(line))) {
+            logger.debug(`heartbeat|sendEnter matched|${line}`);
             autoActed = true;
-            lastLineAutoActed = true; // before any await, see sendEnter above
+            // Publish before awaiting: heartbeat ticks (100 ms) overlap this ~400 ms wait,
+            // and an overlapping tick must already see the line action.
+            lastLineAutoActed = true;
+            await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed);
+            continue;
           }
-          await sflow(lineTypingMatched)
-            .map(
-              async (match) =>
-                await sendTypingMatch(ctx.messageContext, match, {
-                  canSend: autoResponseAllowed,
-                }),
-            )
-            .toCount();
-          continue;
-        }
 
-        // fatal matchers: set isFatal flag when matched
-        if (conf.fatal?.some((rx: RegExp) => rx.test(line))) {
-          logger.debug(`heartbeat|fatal |${line}`);
-          ctx.isFatal = true;
-          await exitAgent();
-          break;
-        }
+          // Per-line typingRespond matchers (not `fullScreen`): checked per bottom line
+          // to preserve `^...$` anchoring and avoid replaying scrolled-up prompts.
+          const lineTypingAll = matchLineTypingRespond(conf.typingRespond, line);
+          for (const m of lineTypingAll)
+            if (m.raw) {
+              activeRawKeys.add(RawTypingGuard.key(m.sendString, line));
+              lineRawSends.add(m.sendString);
+            }
+          if (autoResponseAllowed() && lineTypingAll.length) {
+            const lineTypingMatched = claimLineTypingMatches(rawTypingGuard, lineTypingAll, line);
+            if (lineTypingMatched.length) {
+              autoActed = true;
+              lastLineAutoActed = true; // before any await, see sendEnter above
+            }
+            await sflow(lineTypingMatched)
+              .map(
+                async (match) =>
+                  await sendTypingMatch(ctx.messageContext, match, {
+                    canSend: autoResponseAllowed,
+                  }),
+              )
+              .toCount();
+            continue;
+          }
 
-        // restartWithoutContinueArg matchers: set flag to restart without continue args
-        if (conf.restartWithoutContinueArg?.some((rx: RegExp) => rx.test(line))) {
-          logger.debug(`heartbeat|restart-without-continue|${line}`);
-          ctx.shouldRestartWithoutContinue = true;
-          ctx.isFatal = true;
-          await exitAgent();
-          break;
-        }
+          // fatal matchers: set isFatal flag when matched
+          if (conf.fatal?.some((rx: RegExp) => rx.test(line))) {
+            logger.debug(`heartbeat|fatal |${line}`);
+            ctx.isFatal = true;
+            await exitAgent();
+            break;
+          }
 
-        // session ID capture for codex
-        if (isCodexFamily(cli) && !localRestart?.pending && !localRestart?.resuming) {
-          const sessionId = extractSessionId(line);
-          if (sessionId) {
-            logger.debug(`heartbeat|session|captured session ID: ${sessionId}`);
-            await storeSessionForCwd(workingDir, sessionId);
+          // restartWithoutContinueArg matchers: set flag to restart without continue args
+          if (conf.restartWithoutContinueArg?.some((rx: RegExp) => rx.test(line))) {
+            logger.debug(`heartbeat|restart-without-continue|${line}`);
+            ctx.shouldRestartWithoutContinue = true;
+            ctx.isFatal = true;
+            await exitAgent();
+            break;
+          }
+
+          // session ID capture for codex
+          if (isCodexFamily(cli) && !localRestart?.pending && !localRestart?.resuming) {
+            const sessionId = extractSessionId(line);
+            if (sessionId) {
+              logger.debug(`heartbeat|session|captured session ID: ${sessionId}`);
+              await storeSessionForCwd(workingDir, sessionId);
+            }
           }
         }
+
+        if (renderedChanged) {
+          rawTypingGuard.retain(activeRawKeys);
+          lastLineRawSends = lineRawSends;
+        }
+        // An upper-screen repaint skips the line loop; keep the previous verdict so a
+        // full-screen rule does not also fire on a prompt a line action already answered.
+        autoActed = carryLineActed(renderedChanged, autoActed, lastLineAutoActed);
+        lastLineAutoActed = autoActed;
+
+        // Full-screen (`fullScreen: true`) typingRespond matchers (such as Grok's folder-trust
+        // dialog) run against the full visible screen only if no per-line action fired.
+        // Rules marked `raw: true` write raw keys without sendMessage's automatic Enter
+        // (matching Rust's send_text); other `s`-flag rules keep sendMessage semantics.
+        if (visibleChanged) {
+          const fullScreenMatched = matchFullScreenTypingRespond(conf.typingRespond, visible);
+          // Always evaluated (re-arms raw rules whose dialog disappeared), but only
+          // claimed/sent while auto-response is allowed and no per-line action fired.
+          if (!autoActed && autoResponseAllowed()) {
+            for (const match of selectFullScreenSendsOwned(
+              fullScreenRawGuard,
+              fullScreenMatched,
+              lastLineRawSends,
+            )) {
+              if (!autoResponseAllowed()) break;
+              await sendTypingMatch(ctx.messageContext, match, { canSend: autoResponseAllowed });
+            }
+          } else {
+            retainFullScreenRaw(fullScreenRawGuard, fullScreenMatched, lastLineRawSends);
+          }
+        }
+      } catch (error) {
+        // Silently ignore heartbeat errors to avoid disrupting main flow
+        logger.debug(`heartbeat|error: ${error}`);
       }
-
-      if (renderedChanged) rawTypingGuard.retain(activeRawKeys);
-      // An upper-screen repaint skips the line loop; keep the previous verdict so a
-      // full-screen rule does not also fire on a prompt a line action already answered.
-      autoActed = carryLineActed(renderedChanged, autoActed, lastLineAutoActed);
-      lastLineAutoActed = autoActed;
-
-      // Full-screen (`fullScreen: true`) typingRespond matchers (such as Grok's folder-trust
-      // dialog) run against the full visible screen only if no per-line action fired.
-      // Rules marked `raw: true` write raw keys without sendMessage's automatic Enter
-      // (matching Rust's send_text); other `s`-flag rules keep sendMessage semantics.
-      if (visibleChanged) {
-        const fullScreenMatched = matchFullScreenTypingRespond(conf.typingRespond, visible);
-        // Always evaluated (re-arms raw rules whose dialog disappeared), but only
-        // claimed/sent while auto-response is allowed and no per-line action fired.
-        if (!autoActed && autoResponseAllowed()) {
-          for (const match of selectFullScreenSends(fullScreenRawGuard, fullScreenMatched)) {
-            if (!autoResponseAllowed()) break;
-            await sendTypingMatch(ctx.messageContext, match, { canSend: autoResponseAllowed });
-          }
-        } else {
-          fullScreenRawGuard.retain(
-            new Set(
-              fullScreenMatched
-                .filter((m) => m.raw)
-                .map((m) => RawTypingGuard.key(m.sendString, "")),
-            ),
-          );
-        }
-      }
-    } catch (error) {
-      // Silently ignore heartbeat errors to avoid disrupting main flow
-      logger.debug(`heartbeat|error: ${error}`);
-    }
-  }, 100); // Run every 100ms — cheap when unchanged (see the rendered === lastHeartbeatRendered
+    }),
+    100,
+  ); // Run every 100ms — cheap when unchanged (see the rendered === lastHeartbeatRendered
   // guard above): most ticks bail after one xtermProxy.tail(12) + string compare. A short
   // interval matters for two things this heartbeat drives: no-EOL ready/fatal detection
   // (CSI-redrawn output never fires the newline-driven consoleResponder path) and auto-retry
