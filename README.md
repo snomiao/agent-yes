@@ -284,7 +284,9 @@ ay ls                                  # list all running agents
 ay ls codex                            # filter (matches pid, cwd, cli, or prompt)
 ay ls --hosts                          # list machines instead: local, remotes, room members
 ay ls --versions                       # add WRAP (agent-yes build each wrapper runs) and VER (the CLI's own version)
-ay tail <keyword>                      # render last 96 lines via @xterm/headless
+ay tail <keyword> [--latest]           # newest live match with --latest
+ay tail --all [keyword]                # labeled snapshots of all matching live agents
+ay read --all <pid>                    # include exited agents when reading history
 ay cat <keyword>                       # full rendered log
 ay read <keyword>                      # same, with pagination (--last/--range/…)
                                        #   ay read <keyword> paginates the rendered log

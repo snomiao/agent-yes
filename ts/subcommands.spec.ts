@@ -871,6 +871,48 @@ describe("subcommands.runSubcommand routing", () => {
     expect(code).toBeNull();
   });
 
+  it("filters stale PIDs before attach and tail selection and tails every live match", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const errors = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
+      if (pid === 1113) throw new Error("gone");
+      return true;
+    });
+    try {
+      for (const pid of [1111, 1112, 1113]) {
+        const log_file = path.join(testHome, String(pid));
+        await writeFile(log_file, "sample-" + pid + "\r\n");
+        await appendGlobalPid({
+          pid,
+          cli: "demo",
+          cwd: testHome,
+          prompt: null,
+          log_file,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: pid,
+        });
+      }
+      const run = (...args: string[]) => runSubcommand(["bun", "cli.js", ...args]);
+      expect(await run("attach", "demo", "--latest")).toBe(1);
+      expect(errors.mock.calls.flat().join("")).toContain("pid 1112: no fifo_file");
+      expect(await run("tail", "demo", "--latest")).toBe(0);
+      expect(output.mock.calls.flat().join("").trim()).toBe("sample-1112");
+      output.mockClear();
+      expect(await run("tail", "--all")).toBe(0);
+      const text = output.mock.calls.flat().join("");
+      expect(text).toMatch(/pid 1112.*sample-1112.*pid 1111.*sample-1111/s);
+      expect(text).not.toContain("1113");
+    } finally {
+      kill.mockRestore();
+      output.mockRestore();
+      errors.mockRestore();
+    }
+  });
+
   // `ay attach . opencode` took `.` alone, which matched every agent in the dir.
   it("attach ANDs all of its positional tokens into one keyword", async () => {
     const { runSubcommand } = await loadModule();
@@ -892,7 +934,7 @@ describe("subcommands.runSubcommand routing", () => {
       const agents = [
         [3101, "claude"],
         [3102, "codex"],
-        [3103, "opencode"],
+        [process.pid, "opencode"],
       ] as const;
       for (const [pid, cli] of agents)
         await appendGlobalPid({ ...base, pid, cli, started_at: Date.now() - pid });
@@ -902,7 +944,7 @@ describe("subcommands.runSubcommand routing", () => {
       };
       // Resolves to the opencode agent alone; this fixture gives it no input channel.
       expect(await runSubcommand(["bun", "cli.js", "attach", ".", "opencode"])).toBe(1);
-      expect(stderr.join("")).toContain("ay attach: pid 3103: no fifo_file recorded");
+      expect(stderr.join("")).toContain(`ay attach: pid ${process.pid}: no fifo_file recorded`);
       stderr.length = 0;
       expect(await runSubcommand(["bun", "cli.js", "attach", ".", "nothing"])).toBe(1);
       expect(stderr.join("")).toContain('no agent matched ". nothing"');
