@@ -911,6 +911,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             && exit_code == 0
             && !agent_ctx.is_user_abort
             && !agent_ctx.is_fatal
+            && !is_noninteractive_codex_invocation(&args.cli, &args.cli_args)
             && agent_ctx.completed_codex_startup_update();
         is_initial_launch = false;
 
@@ -1331,4 +1332,25 @@ mod cwd_passthrough_tests {
                 .is_none()
         );
     }
+}
+
+/// Codex subcommands that never show the interactive startup updater.
+fn is_noninteractive_codex_invocation(cli: &str, cli_args: &[String]) -> bool {
+    const NONINTERACTIVE: &[&str] = &[
+        "exec",
+        "e",
+        "review",
+        "apply",
+        "mcp",
+        "login",
+        "logout",
+        "completion",
+        "cloud",
+        "sandbox",
+    ];
+    cli == "codex"
+        && cli_args
+            .iter()
+            .find(|a| !a.starts_with('-'))
+            .is_some_and(|a| NONINTERACTIVE.contains(&a.as_str()))
 }

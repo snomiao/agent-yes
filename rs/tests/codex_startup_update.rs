@@ -23,6 +23,10 @@ if [ "$AY_TEST_UPDATE" = normal ]; then
   printf 'Normal exit\n'
   exit 0
 fi
+if [ "$AY_TEST_UPDATE" = plain_text ]; then
+  printf 'Update available\n1. Update now\n2. Skip\nUpdating Codex via `test package manager`...\n\360\237\216\211 Update ran successfully! Please restart Codex.\n'
+  exit 0
+fi
 if [ "$AY_TEST_UPDATE" = single_write ]; then
   printf '\033[?1049h\033[1mUpdate available\033[0m\r\n1. Update now\r\n2. Skip\r\n\033[?1049l\r\nUpdating Codex via `test package manager`...\r\n\360\237\216\211 Update ran successfully! Please restart Codex.\r\n'
   exit 0
@@ -177,6 +181,8 @@ fn retries_only_once_and_only_for_a_successful_startup_update() {
         ("explicit", 0, false),
         ("already_started", 0, false),
         ("already_started_verbose", 0, false),
+        ("plain_text", 0, false),
+        ("plain_text_exec", 0, false),
         ("single_write", 0, true),
         ("repeat", 0, true),
     ] {
@@ -184,6 +190,8 @@ fn retries_only_once_and_only_for_a_successful_startup_update() {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent-yes"));
         let codex_arg = if scenario == "explicit" {
             "update"
+        } else if scenario == "plain_text_exec" {
+            "exec"
         } else {
             "resume"
         };
@@ -192,7 +200,14 @@ fn retries_only_once_and_only_for_a_successful_startup_update() {
             .env("HOME", home.path())
             .env("PATH", fixture(home.path()))
             .env("TERM", "xterm-256color")
-            .env("AY_TEST_UPDATE", scenario)
+            .env(
+                "AY_TEST_UPDATE",
+                if scenario == "plain_text_exec" {
+                    "plain_text"
+                } else {
+                    scenario
+                },
+            )
             .current_dir(home.path())
             .args(["--auto=no", "--robust=false", "codex", codex_arg])
             .output()

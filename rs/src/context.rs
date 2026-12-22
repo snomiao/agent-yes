@@ -1828,7 +1828,10 @@ impl AgentContext {
     }
 
     fn detect_codex_startup_update(&self) -> bool {
-        if self.codex_session_ui_seen
+        // Only the interactive TUI (alternate screen) offers the startup
+        // updater; plain-text output can merely mention one.
+        if !self.used_alt_screen
+            || self.codex_session_ui_seen
             || !self.codex_update_started
             || self.codex_session_found
             || self.codex_session_summary_seen
