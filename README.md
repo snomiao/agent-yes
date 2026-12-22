@@ -407,6 +407,7 @@ running on the machine — both TS- and Rust-spawned ones:
 
 ```bash
 ay ls                                  # list all running agents
+ay ls .                                # only local agents in this exact directory (also ./)
 ay ls codex                            # filter (matches pid, cwd, cli, or prompt)
 ay ls --hosts                          # list machines instead: local, remotes, room members
 ay ls --idle-over 7d                   # only agents with no activity for 7 days (stop candidates)
