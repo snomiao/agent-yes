@@ -5727,7 +5727,7 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       expect((await readComposerState(record)).kind).toBe("draft");
       let n = 0;
       const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
-        if (++n === 2) await writeFile(log_file, tallDraft("draft head v1 edited"));
+        if (++n === 2) appendFileSync(log_file, tallDraft("draft head v2"));
       });
       expect(sent).toBe(false);
       expect(await readFile(fifo_file, "utf-8")).toBe("");
@@ -5753,7 +5753,7 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       expect((await readComposerState(record)).kind).toBe("draft");
       let n = 0;
       const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
-        if (++n === 2) await writeFile(log_file, codexDraft("first line v1 edited"));
+        if (++n === 2) appendFileSync(log_file, codexDraft("first line v2"));
       });
       expect(sent).toBe(false);
       expect(await readFile(fifo_file, "utf-8")).toBe("");
