@@ -5566,9 +5566,11 @@ function dropComposerTerm(logPath: string) {
   composerTerms.delete(logPath);
 }
 
-/** Wording that marks a numbered list as a permission/choice menu, not a typed draft. */
-const MENU_EVIDENCE_RE =
-  /^\s*(?:[❯›>]\s*)?\d+\.\s+(?:yes|no|allow|deny|always|approve|reject|cancel|don't|do not)\b|esc to cancel|do you want to|\bpermission\b/iu;
+const SEPARATOR_ROW_RE = /^\s*[─━]{3,}/u;
+/** Chrome only Claude's own composer draws under its input box (never under a modal). */
+const COMPOSER_FOOTER_RE = /\? for shortcuts|shift\+tab|bypass permissions|accept edits|plan mode/iu;
+/** Chrome of a selection / permission dialog. */
+const DIALOG_FOOTER_RE = /esc to cancel|enter to select|tab to amend|to navigate/iu;
 
 /** Row sets from a sparse viewport that positively shows a live dialog. */
 const liveDialogRows = new WeakSet<object>();
@@ -5670,16 +5672,21 @@ async function renderComposerRows(
       // Checked even when the viewport has no valid box: a menu's own `❯ 1. Allow`
       // row under an empty composer makes composerBoxed reject the box, and the
       // dialog must still be seen.
-      // A boxed `❯ 1. Allow` / `  2. Deny` list is a menu even though slicing past
-      // its cursor row (above) leaves nothing for the pattern to match: a cursor
-      // on option 1 followed by an option 2 is never an ordinary draft.
+      // Structural, wording-free rule, confined to the box and the rows below it
+      // (history above the box never counts): a cursor on option 1 followed by an
+      // option 2 is a choice menu and fails closed, unless Claude's composer footer
+      // sits under the box and no dialog footer does (a real two-item typed draft).
+      const boxBottom = texts.findIndex((t, i) => i > promptIdx && SEPARATOR_ROW_RE.test(t));
+      const afterBox = promptIdx >= 0 && boxBottom >= 0 ? texts.slice(boxBottom + 1) : [];
+      const inBoxAndBelow = promptIdx >= 0 ? texts.slice(promptIdx + 1) : [];
       const numberedMenu =
         promptIdx >= 0 &&
         /^\s*[❯›>]\s*1\.\s+\S/u.test(texts[promptIdx]!) &&
-        texts.slice(promptIdx + 1).some((t) => /^\s*2\.\s+\S/u.test(t)) &&
-        // ...and only with menu-specific evidence: an ordinary two-item numbered
-        // draft ("1. Review…" / "2. Run the tests") is still a draft.
-        texts.some((t) => MENU_EVIDENCE_RE.test(t));
+        inBoxAndBelow.some((t) => /^\s*2\.\s+\S/u.test(t)) &&
+        !(
+          afterBox.some((t) => COMPOSER_FOOTER_RE.test(t)) &&
+          !inBoxAndBelow.some((t) => DIALOG_FOOTER_RE.test(t))
+        );
       const dialog =
         numberedMenu ||
         (cfg?.needsInput?.length
