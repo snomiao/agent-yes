@@ -4496,13 +4496,7 @@ mod tests {
                 &sv(&["--continue"]),
                 true,
             ),
-            sv(&[
-                "--prompt",
-                "run the task",
-                "--stream",
-                "claude",
-                "--verbose"
-            ])
+            sv(&["--prompt=run the task", "--stream", "claude", "--verbose"])
         );
 
         // Implicit stream-json and recorded stream launches keep native args after `--`
