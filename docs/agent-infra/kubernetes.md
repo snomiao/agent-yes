@@ -149,18 +149,21 @@ spec:
       initContainers:
         - name: provision
           image: docker.io/snomiao/agent-yes:latest
-          command: ["codehost", "provision"] # cold-start args: owner/repo@branch
+          # Illustrative wrapper: calls `provision(spec, { wsRoot: "/ws" })` so the
+          # checkout lands on the shared volume (not the image's /home/agent), then
+          # writes the resolved checkout path to /ws/.checkout-path.
+          command: ["codehost", "provision", "--ws-root", "/ws"] # args: owner/repo@branch
           volumeMounts: [{ name: ws, mountPath: /ws }]
       containers:
         - name: agent
           image: docker.io/snomiao/agent-yes:latest
           securityContext: { runAsUser: 1000, runAsNonRoot: true }
           # Override the image's default CMD (`ay serve --webrtc`) so this container
-          # runs the coding CLI, not a second control server; `claude` / the prompt come from the spawn request.
-          # The hub sets `workingDir` to the provisioned checkout, e.g.
-          # /ws/<owner>/<repo>/tree/<branch> (the destination the init step reports).
-          workingDir: /ws/<owner>/<repo>/tree/<branch>
-          command: ["ay"]
+          # runs the coding CLI, not a second control server. The checkout path can
+          # be unknown until provisioning finishes (no explicit branch), and a Pod's
+          # `workingDir` is fixed at creation, so the entrypoint reads the path the
+          # init step wrote and changes into it before launching `ay`.
+          command: ["sh", "-c", 'cd "$(cat /ws/.checkout-path)" && exec ay "$@"', "--"]
           args: ["claude", "--", "<prompt from spawn request>"]
           env:
             - { name: AGENT_YES_HOME, value: /agent-yes-home }
