@@ -2852,17 +2852,38 @@ fn labelled_codex_session_id(output: &str) -> Option<String> {
 /// Whether the startup picker in the raw output was drawn with terminal escapes
 /// (an escape byte just before, or between, "Update available" and "Update now").
 fn picker_drawn_with_escapes(raw: &str) -> bool {
-    let Some(start) = raw.find("Update available") else {
-        return false;
-    };
-    let end = raw[start..]
-        .find("Update now")
-        .map_or(raw.len(), |i| start + i + "Update now".len());
-    let mut from = start.saturating_sub(8);
-    while !raw.is_char_boundary(from) {
-        from -= 1;
+    // Styling can sit between the words (`Update \x1b[1mavailable`), so match the
+    // heading across spaces and CSI sequences instead of as one contiguous string.
+    let mut search = 0;
+    while let Some(i) = raw[search..].find("Update") {
+        let start = search + i;
+        search = start + "Update".len();
+        let mut rest = &raw[search..];
+        loop {
+            if let Some(t) = rest.strip_prefix(' ') {
+                rest = t;
+            } else if let Some(t) = rest.strip_prefix("\x1b[") {
+                let n = t
+                    .find(|c: char| ('\u{40}'..='\u{7e}').contains(&c))
+                    .map_or(t.len(), |k| k + 1);
+                rest = &t[n..];
+            } else {
+                break;
+            }
+        }
+        if !rest.starts_with("available") {
+            continue;
+        }
+        let end = rest.find("Update now").map_or(raw.len(), |k| {
+            raw.len() - rest.len() + k + "Update now".len()
+        });
+        let mut from = start.saturating_sub(8);
+        while !raw.is_char_boundary(from) {
+            from -= 1;
+        }
+        return raw[from..end].contains('\x1b');
     }
-    raw[from..end].contains('\x1b')
+    false
 }
 
 fn has_codex_session_summary(plain: &str) -> bool {
@@ -3787,6 +3808,19 @@ mod tests {
             STORED_REQUEST.lock().unwrap().as_slice(),
             ["123e4567-e89b-42d3-a456-426614174333"]
         );
+    }
+
+    #[test]
+    fn picker_escapes_are_detected_between_the_heading_words() {
+        assert!(picker_drawn_with_escapes(
+            "Update \x1b[1mavailable\x1b[0m\r\n1. Update now\r\n"
+        ));
+        assert!(picker_drawn_with_escapes(
+            "\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n"
+        ));
+        assert!(!picker_drawn_with_escapes(
+            "Update available\r\n1. Update now\r\n"
+        ));
     }
 
     #[tokio::test]
