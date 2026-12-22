@@ -75,6 +75,21 @@ async function managementRequest(req: Request, env: WebhooksEnv, url: URL): Prom
 
   const endpointId = parts[0] ?? "";
   if (!ID_RE.test(endpointId)) return jsonResponse({ error: "webhook not found" }, 404);
+  // DELETE stays retryable on an owned tombstone: if closing the hub failed the first
+  // time, the caller must be able to repeat it.
+  if (req.method === "DELETE" && !parts[1]) {
+    const any = await dbFirst<WebhookEndpointRow>(
+      env.AUTH_DB,
+      `SELECT id, user_id, kind, name, repo, filters, secret_salt,
+              previous_secret_salt, previous_secret_valid_until,
+              created_at, updated_at, deleted_at
+         FROM webhook_endpoint WHERE id = ? AND user_id = ?`,
+      endpointId,
+      account.id,
+    );
+    if (!any) return jsonResponse({ error: "webhook not found" }, 404);
+    return deleteEndpoint(env, any);
+  }
   const endpoint = await ownedEndpoint(env.AUTH_DB, endpointId, account.id);
   if (!endpoint) return jsonResponse({ error: "webhook not found" }, 404);
   const action = parts[1];
@@ -321,14 +336,23 @@ async function rotateEndpoint(env: WebhooksEnv, endpoint: WebhookEndpointRow): P
 
 async function deleteEndpoint(env: WebhooksEnv, endpoint: WebhookEndpointRow): Promise<Response> {
   const now = Date.now();
-  await env
-    .AUTH_DB!.prepare("UPDATE webhook_endpoint SET deleted_at = ?, updated_at = ? WHERE id = ?")
-    .bind(now, now, endpoint.id)
-    .all();
-  await endpointStub(env, endpoint.id).fetch("https://webhook.internal/_close", {
-    method: "POST",
-    headers: internalHeaders(endpoint.id),
-  });
+  // Already a tombstone: keep its original deleted_at and only retry the hub close.
+  if (endpoint.deleted_at == null)
+    await env
+      .AUTH_DB!.prepare("UPDATE webhook_endpoint SET deleted_at = ?, updated_at = ? WHERE id = ?")
+      .bind(now, now, endpoint.id)
+      .all();
+  const closed = await endpointStub(env, endpoint.id)
+    .fetch("https://webhook.internal/_close", {
+      method: "POST",
+      headers: internalHeaders(endpoint.id),
+    })
+    .catch(() => null);
+  if (!closed?.ok)
+    return jsonResponse(
+      { error: "endpoint deleted but live streams could not be closed; retry the delete" },
+      502,
+    );
   // The row and DO are deliberately retained: ids are never reused and seq never restarts.
   return new Response(null, { status: 204 });
 }

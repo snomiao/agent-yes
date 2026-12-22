@@ -775,6 +775,51 @@ describe("account webhook backend", () => {
       expect((await deliver(f, endpoint, body, { delivery: `valid-${i}` })).status).toBe(202);
   });
 
+  it("keeps DELETE retryable when closing the hub failed, and reports the failure", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "delete-retry");
+    const endpoint = await createEndpoint(f, token);
+    await deliver(f, endpoint, pingPayload(), { delivery: "del-1" });
+    const realGet = f.env.WEBHOOK_HUB.get.bind(f.env.WEBHOOK_HUB);
+    let failClose = true;
+    (f.env as any).WEBHOOK_HUB = {
+      idFromName: (id: string) => id,
+      get: (id: string) => ({
+        fetch: (input: RequestInfo | URL, init?: RequestInit) =>
+          failClose && String(input).endsWith("/_close")
+            ? Promise.reject(new Error("hub unavailable"))
+            : (realGet(id as never) as any).fetch(input, init),
+      }),
+    };
+    expect((await apiRequest(f, token, `/${endpoint.id}`, "DELETE")).status).toBe(502);
+    const stamp = f.db
+      .query("SELECT deleted_at FROM webhook_endpoint WHERE id = ?")
+      .get(endpoint.id);
+    expect(stamp).toMatchObject({ deleted_at: expect.any(Number) });
+    // The tombstone is still owned, so the retry reaches the hub and succeeds.
+    failClose = false;
+    expect((await apiRequest(f, token, `/${endpoint.id}`, "DELETE")).status).toBe(204);
+    expect(
+      f.db.query("SELECT deleted_at FROM webhook_endpoint WHERE id = ?").get(endpoint.id),
+    ).toEqual(stamp);
+    // Another account still sees nothing.
+    const other = await addAccount(f, "delete-other");
+    expect((await apiRequest(f, other, `/${endpoint.id}`, "DELETE")).status).toBe(404);
+  });
+
+  it("tolerates a custom body whose action has no usable toString", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "action-shape");
+    const endpoint = await createEndpoint(f, token, "custom");
+    const res = await deliver(f, endpoint, '{"action":{"toString":null}}', { delivery: "act-1" });
+    expect(res.status).toBe(202);
+    const row = f.hubs
+      .get(endpoint.id)!
+      .db.query("SELECT body FROM events WHERE delivery = 'act-1'")
+      .get() as { body: string };
+    expect(JSON.parse(row.body).action).toBe("received");
+  });
+
   it("never restarts a hub sequence and never reuses a deleted endpoint id", async () => {
     const f = await fixture();
     const token = await addAccount(f, "sequence");

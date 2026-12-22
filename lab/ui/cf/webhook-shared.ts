@@ -186,7 +186,9 @@ export function customEvent(
   }
   const object = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
   const headerAction = headers.get("x-agent-yes-event");
-  const action = String(headerAction || object.action || "received")
+  const action = String(
+    headerAction || (typeof object.action === "string" ? object.action : "") || "received",
+  )
     .trim()
     .slice(0, 100);
   return {

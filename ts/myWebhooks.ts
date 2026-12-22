@@ -1010,6 +1010,16 @@ export async function streamOnce(
     socket.addEventListener("message", (message) => {
       if (settled) return;
       alive = true;
+      // Disarm the handshake deadline the moment hello arrives, ahead of the frame
+      // queue: slow replay callbacks or stdout backpressure must not trip it later.
+      if (typeof message.data === "string" && message.data.includes('"hello"')) {
+        try {
+          if ((JSON.parse(message.data) as { type?: unknown }).type === "hello" && openTimeout)
+            clearTimeout(openTimeout);
+        } catch {
+          /* not JSON: handled by the frame queue */
+        }
+      }
       frames = frames.then(async () => {
         if (typeof message.data !== "string") return;
         if (message.data === "pong") return;

@@ -635,6 +635,32 @@ describe("stream liveness and deletion while offline", () => {
     expect(socket.closed?.code).toBe(4013);
   });
 
+  it("does not trip the handshake timeout while a slow event callback runs after hello", async () => {
+    const socket = new FakeWebSocket();
+    let finishSlow = () => {};
+    const options = streamOptions(socket, {
+      deps: deps({
+        webSocket: () => socket as unknown as WebSocket,
+        handshakeMs: 30,
+        heartbeatMs: 5_000,
+      }),
+      onEvent: () => new Promise<void>((resolve) => (finishSlow = resolve)),
+    });
+    const pending = streamOnce(options);
+    socket.open();
+    // The server replays events first and says hello last: hello queues behind the slow callback.
+    socket.message(
+      JSON.stringify({ type: "event", seq: 1, event: { kind: "custom", action: "x" } }),
+    );
+    socket.message(JSON.stringify({ type: "hello", last: 1, first: 1, more: false }));
+    // Well past the handshake deadline, the slow consumer is still working.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(socket.closed).toBeNull();
+    finishSlow();
+    socket.close(1000, "done");
+    await expect(pending).resolves.toMatchObject({ reconnect: true });
+  });
+
   it("closes and reconnects when a ping gets no pong", async () => {
     const socket = new FakeWebSocket();
     const options = streamOptions(socket, {
