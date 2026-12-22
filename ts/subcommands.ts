@@ -6708,8 +6708,9 @@ export async function cmdSendDrain(
     // Track the log state at the last renderer reset so an unchanged large log
     // is not dropped and replayed from scratch on every idle interval.
     let lastResetLog: { path: string; size: number; mtimeMs: number } | null = null;
-    // Never drop a cached renderer that currently sees an active draft: an
-    // append-only partial redraw could lose observed draft continuation rows.
+    // Never drop a cached renderer that currently sees an active draft (or a
+    // tall draft reading as "hidden"): an append-only partial redraw could lose
+    // observed draft continuation rows.
     let lastComposerKind: ComposerState["kind"] | null = null;
     // sender + body hash → when this drainer delivered it: a second parked copy
     // of the same message from the same agent within the window is dropped.
@@ -6766,7 +6767,12 @@ export async function cmdSendDrain(
       }
       const record = (await readGlobalPids()).find((r) => r.pid === pid);
       if (performance.now() >= resetDeadline) {
-        if (record?.log_file && lastComposerKind !== "draft" && !(await isUserTyping(pid))) {
+        if (
+          record?.log_file &&
+          lastComposerKind !== "draft" &&
+          lastComposerKind !== "hidden" &&
+          !(await isUserTyping(pid))
+        ) {
           const st = await stat(record.log_file).catch(() => null);
           const changed =
             !lastResetLog ||

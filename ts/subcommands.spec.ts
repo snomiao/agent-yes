@@ -5391,7 +5391,7 @@ describe("send-drain recovery", () => {
   it.skipIf(process.platform === "win32")(
     "recovers a stale cached renderer after the reset deadline and delivers with no second send",
     async () => {
-      const { cmdSendDrain } = await loadModule();
+      const { cmdSendDrain, readComposerState } = await loadModule();
       const { enqueuePending, listPending } = await import("./composerGuard.ts");
       const { appendGlobalPid } = await import("./globalPidIndex.ts");
       const pid = process.pid;
@@ -5405,18 +5405,29 @@ describe("send-drain recovery", () => {
       const fixedBytes = 128;
       // Start with a partial redraw showing only the background-agent footer.
       await writeFile(log, padTo("  ← 2 agents · ↓ to manage", fixedBytes));
-      await appendGlobalPid({
+      const record = {
         pid,
         cli: "claude",
         prompt: "",
         cwd: testHome,
         log_file: log,
         fifo_file: fifo,
-        status: "active",
+        status: "active" as const,
         exit_code: null,
         exit_reason: null,
         started_at: Date.now(),
-      });
+      };
+      await appendGlobalPid(record);
+      // Deterministically populate the incremental composer cache at fixedBytes,
+      // then overwrite the log in place at the exact same byte length so the
+      // cached renderer stays stale until the reset deadline drops it.
+      expect((await readComposerState(record)).kind).toBe("unknown");
+      await writeFile(
+        log,
+        padTo("\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage", fixedBytes),
+      );
+      expect((await readComposerState(record)).kind).toBe("unknown");
+
       await enqueuePending({
         pid,
         queuedAt: Date.now(),
@@ -5431,22 +5442,11 @@ describe("send-drain recovery", () => {
       const drain = cmdSendDrain([String(pid)], {
         pollBaseMs: 20,
         pollCapMs: 40,
-        rendererResetMs: 160,
+        rendererResetMs: 80,
         onRendererReset: () => {
           resets++;
         },
       });
-
-      // Let the first poll populate the incremental composer cache, then rewrite
-      // the log in place at the exact same byte length so the cached renderer
-      // stays stale until the reset deadline drops it.
-      await new Promise((r) => setTimeout(r, 90));
-      await writeFile(
-        log,
-        padTo("\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage", fixedBytes),
-      );
-      expect(resets).toBe(0);
-      expect(await readFile(fifo, "utf-8")).toBe("");
 
       // Crossing the reset deadline drops the stale cache, replays the log
       // fresh, and delivers with no second send or manual restart.
@@ -5495,20 +5495,24 @@ describe("send-drain recovery", () => {
       const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
       let settled = false;
       let resets = 0;
+      let resolveFirstReset!: () => void;
+      const firstReset = new Promise<void>((r) => (resolveFirstReset = r));
       const drain = cmdSendDrain([String(pid)], {
         pollBaseMs: 20,
         pollCapMs: 40,
         rendererResetMs: 50,
         onRendererReset: () => {
           resets++;
+          if (resets === 1) resolveFirstReset();
         },
       }).finally(() => {
         settled = true;
       });
 
-      // Wait across multiple reset intervals while the log is unchanged: the
-      // drainer must stay alive and reset the unchanged log at most once.
-      await new Promise((r) => setTimeout(r, 260));
+      // Wait for the first reset, then across several more reset intervals
+      // while the log is unchanged: the drainer must stay alive and reset at most once.
+      await firstReset;
+      await new Promise((r) => setTimeout(r, 180));
       expect(settled).toBe(false);
       expect(resets).toBe(1);
       expect((await readFile(lock, "utf-8")).trim()).toBe(String(pid));
@@ -5703,7 +5707,7 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     });
 
     it("leaves a tall draft alone when an upper line above the last 8 rows changes", async () => {
-      const { submitStableDraft } = await loadModule();
+      const { readComposerState, submitStableDraft } = await loadModule();
       const id = 2000 + logs++;
       const log_file = path.join(testHome, `${id}.raw.log`);
       const fifo_file = path.join(testHome, `${id}.fifo`);
@@ -5713,16 +5717,17 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
           "\x1b[2J\x1b[H",
           rule,
           `❯ ${firstLine}`,
-          ...Array.from({ length: 10 }, (_, i) => `  line ${i + 1}`),
+          ...Array.from({ length: 8 }, (_, i) => `  line ${i + 1}`),
           rule,
           `${GRAY}  ? for shortcuts\x1b[0m`,
         ].join("\r\n");
       await writeFile(log_file, tallDraft("draft head v1"));
       await writeFile(fifo_file, "");
       const record = { pid: id, cli: "claude", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
       let n = 0;
       const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
-        if (++n === 2) await writeFile(log_file, tallDraft("draft head v2"));
+        if (++n === 2) await writeFile(log_file, tallDraft("draft head v1 edited"));
       });
       expect(sent).toBe(false);
       expect(await readFile(fifo_file, "utf-8")).toBe("");
