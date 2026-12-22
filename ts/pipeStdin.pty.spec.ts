@@ -327,7 +327,11 @@ setTimeout(() => process.exit(2), Number(process.env.EXIT_AFTER_MS ?? 20000));
       name: "grok",
       args: ["grok", "check"],
       fake: echoingFake("  │ ❯ "),
-      producer: async (write, end) => {
+      producer: async (write, end, waitFor) => {
+        // grok composes its prompt into argv, so a pipe that finishes during startup is
+        // folded into that prompt. Send the lines once the agent is up: they then arrive as
+        // streamed messages, the typed-not-pasted path this test is about.
+        await waitFor((log) => log.includes("ARGV"));
         write("ok line\n/exit\n!rm -rf x\n");
         end();
       },
