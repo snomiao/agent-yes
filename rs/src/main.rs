@@ -911,7 +911,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             && exit_code == 0
             && !agent_ctx.is_user_abort
             && !agent_ctx.is_fatal
-            && !is_noninteractive_codex_invocation(&args.cli, &args.cli_args)
+            && !is_noninteractive_codex_invocation(&args.cli, &args.raw_cli_args)
             && agent_ctx.completed_codex_startup_update();
         is_initial_launch = false;
 
@@ -1348,9 +1348,28 @@ fn is_noninteractive_codex_invocation(cli: &str, cli_args: &[String]) -> bool {
         "cloud",
         "sandbox",
     ];
-    cli == "codex"
-        && cli_args
-            .iter()
-            .find(|a| !a.starts_with('-'))
-            .is_some_and(|a| NONINTERACTIVE.contains(&a.as_str()))
+    if cli != "codex" {
+        return false;
+    }
+    // `cli_args` is the user's raw argument list (before prompt extraction, which moves
+    // a bare `exec` into the prompt). Skip option values like `--model exec` the same
+    // way prompt extraction does, and stop at a `--` separator (what follows is prompt).
+    let mut skip_next = false;
+    for (i, arg) in cli_args.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--" {
+            return false;
+        }
+        if arg.starts_with('-') {
+            if !arg.contains('=') && cli_args.get(i + 1).is_some_and(|n| !n.starts_with('-')) {
+                skip_next = true;
+            }
+            continue;
+        }
+        return NONINTERACTIVE.contains(&arg.as_str());
+    }
+    false
 }

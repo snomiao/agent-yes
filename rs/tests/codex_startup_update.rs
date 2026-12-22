@@ -183,6 +183,7 @@ fn retries_only_once_and_only_for_a_successful_startup_update() {
         ("already_started_verbose", 0, false),
         ("plain_text", 0, false),
         ("plain_text_exec", 0, false),
+        ("single_write_exec", 0, false),
         ("single_write", 0, true),
         ("repeat", 0, true),
     ] {
@@ -190,7 +191,7 @@ fn retries_only_once_and_only_for_a_successful_startup_update() {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent-yes"));
         let codex_arg = if scenario == "explicit" {
             "update"
-        } else if scenario == "plain_text_exec" {
+        } else if scenario == "plain_text_exec" || scenario == "single_write_exec" {
             "exec"
         } else {
             "resume"
@@ -204,6 +205,8 @@ fn retries_only_once_and_only_for_a_successful_startup_update() {
                 "AY_TEST_UPDATE",
                 if scenario == "plain_text_exec" {
                     "plain_text"
+                } else if scenario == "single_write_exec" {
+                    "single_write"
                 } else {
                     scenario
                 },
