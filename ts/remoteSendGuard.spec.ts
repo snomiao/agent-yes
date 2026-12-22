@@ -233,6 +233,21 @@ it("fuzzy send falls back to live inventory when /api/status returns an exited p
   expect(stderr).toContain("2222 codex");
 });
 
+it("a short id of an exited agent never falls back to a live row that merely mentions it", async () => {
+  statusBody = {
+    pid: 1111,
+    agent_id: "abcdef123456",
+    cli: "codex",
+    cwd: "/repo/target",
+    state: "stopped",
+  };
+  rows = [{ pid: 2222, cli: "codex", cwd: "/repo/abcdef", prompt: "see abcdef", status: "active" }];
+  expect(await sendTo("abcdef")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(lsUrls).toEqual([]);
+  expect(stderr).toContain("target agent has exited");
+});
+
 it("fuzzy send still rejects multiple live matches when /api/status reports ambiguity", async () => {
   statusCode = 404;
   statusBody = 'multiple agents match "target"';

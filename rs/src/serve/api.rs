@@ -662,6 +662,7 @@ fn status_json(r: &PidRecord) -> Value {
         .unwrap_or(Value::Null);
     json!({
         "pid": r.pid,
+        "agent_id": r.agent_id,
         "cli": r.cli,
         "cwd": r.cwd,
         "workdir": r.cwd,
@@ -1439,18 +1440,23 @@ fn send_target_mismatch(rec: &PidRecord, req: &Value) -> Option<String> {
     None
 }
 
-/// Guarded delivery (any `expected*` field set) must not type into a record that
-/// has exited or whose process is gone: `resolve_one` falls back to a dead record
-/// when nothing live matches, and the identity guard alone would still pass it.
-fn send_target_gone(rec: &PidRecord, req: &Value) -> Option<String> {
-    let guarded = [
+/// Is any `expected*` identity-guard field set on this send request?
+fn is_guarded_send(req: &Value) -> bool {
+    [
         "expectedPid",
         "expectedCli",
         "expectedAgentId",
         "expectedStartedAt",
     ]
     .iter()
-    .any(|k| req.get(*k).is_some_and(|v| !v.is_null()));
+    .any(|k| req.get(*k).is_some_and(|v| !v.is_null()))
+}
+
+/// Guarded delivery (any `expected*` field set) must not type into a record that
+/// has exited or whose process is gone: `resolve_one` falls back to a dead record
+/// when nothing live matches, and the identity guard alone would still pass it.
+fn send_target_gone(rec: &PidRecord, req: &Value) -> Option<String> {
+    let guarded = is_guarded_send(req);
     if guarded && (rec.status == "exited" || !is_process_alive(rec.pid)) {
         return Some(format!("pid {}: target agent has exited", rec.pid));
     }
@@ -1465,14 +1471,7 @@ fn recheck_guarded_target(
     req: &Value,
     fresh: Result<PidRecord, String>,
 ) -> Option<String> {
-    let guarded = [
-        "expectedPid",
-        "expectedCli",
-        "expectedAgentId",
-        "expectedStartedAt",
-    ]
-    .iter()
-    .any(|k| req.get(*k).is_some_and(|v| !v.is_null()));
+    let guarded = is_guarded_send(req);
     if !guarded {
         return None;
     }
@@ -1596,8 +1595,10 @@ async fn handle_send(body: &str) -> ApiResponse {
         match write(msg.as_bytes()) {
             Ok(()) => {
                 tokio::time::sleep(Duration::from_millis(200)).await;
-                if let Some(reason) = recheck_guarded_target(&rec, &req, resolve_one(kw)) {
-                    return text(409, reason);
+                if is_guarded_send(&req) {
+                    if let Some(reason) = recheck_guarded_target(&rec, &req, resolve_one(kw)) {
+                        return text(409, reason);
+                    }
                 }
                 write(trailing.as_bytes())
             }
@@ -2428,9 +2429,11 @@ mod tests {
             "pid": 4_000_000_002u32, "cli": "claude", "cwd": "/repo/alpha",
             "prompt": null, "log_file": log.to_str().unwrap(), "status": "exited",
             "exit_code": 0, "exit_reason": "done", "started_at": 1_000,
+            "agent_id": "abcdef123456",
         }))
         .unwrap();
         let v = status_json(&rec);
+        assert_eq!(v["agent_id"], "abcdef123456");
         // exited maps to the local `ay status` vocabulary
         assert_eq!(v["state"], "stopped");
         assert_eq!(v["cwd"], "/repo/alpha");
@@ -2438,6 +2441,7 @@ mod tests {
         assert!(v["log_mtime_ms"].is_null());
         for k in [
             "pid",
+            "agent_id",
             "cli",
             "workdir",
             "workdir_source",
@@ -2547,6 +2551,14 @@ mod tests {
         assert!(recheck_guarded_target(&rec, &guard, Ok(other))
             .unwrap()
             .contains("now resolves to pid"));
+    }
+
+    #[test]
+    fn unguarded_sends_skip_the_pre_enter_recheck() {
+        assert!(!is_guarded_send(&json!({"keyword": "x", "msg": "hi"})));
+        assert!(!is_guarded_send(&json!({"expectedPid": null})));
+        assert!(is_guarded_send(&json!({"expectedCli": "bash"})));
+        assert!(is_guarded_send(&json!({"expectedStartedAt": 5})));
     }
 
     #[test]

@@ -2486,7 +2486,13 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
       if (
         isExactIdentityMatch(target, keyword) ||
         isNumericPidSelector(keyword) ||
-        isAgentIdShaped(keyword)
+        isAgentIdShaped(keyword) ||
+        // A short hex id prefix that the host resolved to this exited record
+        // names it: never re-resolve it against live rows that merely mention
+        // the string in a prompt or cwd.
+        (/^[0-9a-f]+$/i.test(keyword) &&
+          typeof target?.agent_id === "string" &&
+          target.agent_id.toLowerCase().startsWith(keyword.toLowerCase()))
       )
         throw new Error("remote send: target agent has exited; nothing sent");
       target = await remoteSendTargetFromInventory(
@@ -2503,7 +2509,7 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
         ))
     ) {
       // `/api/status/:keyword` picks the newest match on fuzzy keywords (e.g.
-      // Rust `resolve_one`) and omits `agent_id` on current TS/Rust hosts.
+      // Rust `resolve_one`); older hosts omit `agent_id` from its payload.
       // Verify uniqueness and exact agent-id binding via live-only `/api/ls`,
       // and fail closed if the target changed between the two inspection calls.
       const verified = await remoteSendTargetFromInventory(remote, keyword);
@@ -9627,6 +9633,8 @@ async function cmdNote(rest: string[]): Promise<number> {
 
 export interface StatusSnapshot {
   pid: number;
+  /** Stable agent identity; lets a remote sender bind an exited target by id. */
+  agent_id: string | null;
   cli: string;
   cwd: string;
   /** Effective work dir (see ts/workDir.ts); equals `cwd` when source is spawn. */
@@ -9715,6 +9723,7 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   const note = notes.get(record.pid) ?? null;
   return {
     pid: record.pid,
+    agent_id: record.agent_id ?? null,
     cli: record.cli,
     cwd: record.cwd,
     workdir: record.workdir ?? record.cwd,
