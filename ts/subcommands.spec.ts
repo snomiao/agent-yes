@@ -5863,8 +5863,36 @@ describe("subcommands.cmdReply", () => {
       expect(await runSubcommand(["bun", "cli.js", "reply", "deadbeef", "--no-wait", "done"])).toBe(
         1,
       );
-      expect(stderr.join("")).toMatch(/does not match any configured remote/);
+      expect(stderr.join("")).toMatch(/does not match any configured remote alias/);
       expect(stderr.join("")).not.toMatch(/answering message deadbeef/);
+
+      // A legacy local PID reply must require exact PID match and never fall
+      // through to another live agent whose agent_id starts with those digits.
+      await appendGlobalPid({
+        pid: 888888,
+        cli: "claude",
+        prompt: null,
+        cwd,
+        log_file: null,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+        agent_id: "777777abcdef",
+      });
+      await recordInbox({
+        at: Date.now(),
+        nonce: "cafe1234",
+        from: { pid: 777777, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+        to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+        body: "legacy pid ping",
+        wrapped: true,
+      });
+      stderr.length = 0;
+      await expect(
+        runSubcommand(["bun", "cli.js", "reply", "cafe1234", "--no-wait", "done"]),
+      ).resolves.toBe(1);
+      expect(stderr.join("")).toMatch(/no live agent has exact pid 777777/);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

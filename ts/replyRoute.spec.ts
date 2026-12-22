@@ -64,7 +64,7 @@ describe("replyTargetFromEnvelope", () => {
     expect(replyTargetFromEnvelope(remoteBody("rm -rf /"), "3f9a1c2e").ok).toBe(false);
     expect(replyTargetFromEnvelope("plain text", "3f9a1c2e").ok).toBe(false);
   });
-  it("refuses local targets or CLI flags in a remote envelope reply attribute", () => {
+  it("refuses local targets, CLI flags, inline URLs, or direct token@host specs in a remote envelope", () => {
     for (const bad of [
       "1111",
       "pe000000bbbb",
@@ -74,25 +74,39 @@ describe("replyTargetFromEnvelope", () => {
       "-bad:target",
       "fleet:",
       ":1111",
+      "s3cr3t@10.0.0.5:7432:pe000000bbbb",
+      "http://tok@10.0.0.5:7432",
+      "https://host.example/ay/#k=topsecret",
+      "webrtc://room1:s3cr3t",
     ]) {
       const r = replyTargetFromEnvelope(remoteBody(`ay send ${bad} "..."`), "3f9a1c2e");
       expect(r.ok).toBe(false);
-      if (!r.ok) expect(r.error).toMatch(/not a valid remote target/);
+      if (!r.ok) {
+        expect(r.error).toMatch(/not a configured remote alias target/);
+        expect(r.error).not.toContain("s3cr3t");
+        expect(r.error).not.toContain("topsecret");
+      }
     }
   });
 });
 
 describe("resolveReplyRoute", () => {
-  it("answers a same-host sender by its stable agent id", () => {
+  it("answers a same-host sender by its exact stable agent id", () => {
     expect(resolveReplyRoute([rec({})], ME, "3f9a1c2e")).toEqual({
       ok: true,
       target: "pe000000bbbb",
       remote: false,
+      local: { kind: "agent_id", value: "pe000000bbbb" },
     });
   });
-  it("falls back to the pid for a legacy sender with no agent id", () => {
+  it("falls back to an exact pid for a legacy sender with no agent id", () => {
     const r = resolveReplyRoute([rec({ from: { ...peer, agent_id: null } })], ME, "3f9a1c2e");
-    expect(r).toEqual({ ok: true, target: "1111", remote: false });
+    expect(r).toEqual({
+      ok: true,
+      target: "1111",
+      remote: false,
+      local: { kind: "pid", value: 1111 },
+    });
   });
   it("finds the message by the envelope tag when no nonce was stored (wire delivery)", () => {
     const r = resolveReplyRoute(
@@ -126,6 +140,7 @@ describe("resolveReplyRoute", () => {
       ok: true,
       target: "pe000000bbbb",
       remote: false,
+      local: { kind: "agent_id", value: "pe000000bbbb" },
     });
   });
   it("treats the stored nonce as authoritative over a quoted envelope in the body", () => {
@@ -139,6 +154,7 @@ describe("resolveReplyRoute", () => {
       ok: true,
       target: "fw000000ffff",
       remote: false,
+      local: { kind: "agent_id", value: "fw000000ffff" },
     });
   });
   it("restricts body envelope parsing to wire records without a stored nonce", () => {
@@ -177,8 +193,16 @@ describe("resolveReplyRoute", () => {
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toMatch(/different senders/);
   });
-  it("refuses a remote wire message whose reply attribute targets a local PID, agent_id, or CLI flag", () => {
-    for (const bad of ["1111", "pe000000bbbb", "--force", "-i"]) {
+  it("refuses a remote wire message whose reply attribute targets a local PID, agent_id, CLI flag, or inline URL", () => {
+    for (const bad of [
+      "1111",
+      "pe000000bbbb",
+      "--force",
+      "-i",
+      "s3cr3t@10.0.0.5:7432:pe000000bbbb",
+      "https://host.example/ay/#k=topsecret",
+      "webrtc://room1:s3cr3t",
+    ]) {
       const r = resolveReplyRoute(
         [
           rec({
@@ -191,7 +215,11 @@ describe("resolveReplyRoute", () => {
         "3f9a1c2e",
       );
       expect(r.ok).toBe(false);
-      if (!r.ok) expect(r.error).toMatch(/not a valid remote target/);
+      if (!r.ok) {
+        expect(r.error).toMatch(/not a configured remote alias target/);
+        expect(r.error).not.toContain("s3cr3t");
+        expect(r.error).not.toContain("topsecret");
+      }
     }
   });
   it("rejects a remote reply target whose trailing keyword disagrees with rec.from", () => {
@@ -246,7 +274,7 @@ describe("resolveReplyRoute", () => {
     expect(redactReplyTarget("webrtc://room1:s3cr3t")).toBe("webrtc://room1:***");
     expect(redactReplyTarget("fleet:pe000000bbbb")).toBe("fleet:pe000000bbbb");
 
-    const mismatch = resolveReplyRoute(
+    const rejectedDirect = resolveReplyRoute(
       [
         rec({
           nonce: undefined,
@@ -258,10 +286,10 @@ describe("resolveReplyRoute", () => {
       ME,
       "3f9a1c2e",
     );
-    expect(mismatch.ok).toBe(false);
-    if (!mismatch.ok) {
-      expect(mismatch.error).not.toContain("s3cr3t");
-      expect(mismatch.error).toContain("***@10.0.0.5:7432:other999");
+    expect(rejectedDirect.ok).toBe(false);
+    if (!rejectedDirect.ok) {
+      expect(rejectedDirect.error).not.toContain("s3cr3t");
+      expect(rejectedDirect.error).toContain("***@10.0.0.5:7432:other999");
     }
 
     const collision = resolveReplyRoute(
@@ -280,7 +308,7 @@ describe("resolveReplyRoute", () => {
     expect(collision.ok).toBe(false);
     if (!collision.ok) {
       expect(collision.error).not.toContain("topsecret");
-      expect(collision.error).toContain("https://host.example/ay/#***");
+      expect(collision.error).toMatch(/different senders/);
     }
   });
   it("refuses a message with no agent sender", () => {

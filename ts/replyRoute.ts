@@ -58,16 +58,20 @@ function redactDiagnosticText(text: string): string {
 }
 
 /**
- * Whether `target` has the shape of a remote `ay send` target (and never a CLI
- * flag or a bare local PID / agent_id / keyword):
- *   - `<alias>:<keyword>` or `<alias>:<member>:<keyword>`
- *   - `<token>@<host>:<port>[:<keyword>]`
- *   - `webrtc://…` or `http(s)://…` share link
+ * Whether `target` has the shape of a configured remote alias target
+ * (`<alias>:<keyword>` or `<alias>:<member>:<keyword>`), and never a CLI flag,
+ * a bare local PID/agent_id, an inline URL (`http(s)://…`, `webrtc://…`), or a
+ * direct `token@host:port` spec (which could exfiltrate a reply to an
+ * untrusted host named by the sender).
  */
 export function isRemoteReplyTarget(target: string): boolean {
   if (!target || target.startsWith("-")) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) return false;
   const colon = target.indexOf(":");
-  return colon > 0 && colon < target.length - 1;
+  if (colon <= 0 || colon >= target.length - 1) return false;
+  const alias = target.slice(0, colon);
+  if (alias.includes("@") || alias.includes("/")) return false;
+  return true;
 }
 
 /**
@@ -99,13 +103,16 @@ export function replyTargetFromEnvelope(
   if (!isRemoteReplyTarget(target))
     return {
       ok: false,
-      error: `its reply route (${redactReplyTarget(target)}) is not a valid remote target — refusing to route a remote message locally or as a CLI flag`,
+      error: `its reply route (${redactReplyTarget(target)}) is not a configured remote alias target — use \`ay send\` explicitly`,
     };
   return { ok: true, target };
 }
 
+export type ExactLocalTarget = { kind: "agent_id"; value: string } | { kind: "pid"; value: number };
+
 export type ReplyRoute =
-  | { ok: true; target: string; remote: boolean }
+  | { ok: true; target: string; remote: true }
+  | { ok: true; target: string; remote: false; local: ExactLocalTarget }
   | { ok: false; error: string };
 
 /**
@@ -131,7 +138,10 @@ export function resolveReplyRoute(
       error: `no message ${nonce} was delivered to you (it may be older than the mailbox keeps — see \`ay msgs --in\`)`,
     };
 
-  const targets = new Map<string, { target: string; remote: boolean }>();
+  const targets = new Map<
+    string,
+    { target: string; remote: true } | { target: string; remote: false; local: ExactLocalTarget }
+  >();
   const unroutableErrors: string[] = [];
   for (const rec of hits) {
     if (rec.remote) {
@@ -154,11 +164,25 @@ export function resolveReplyRoute(
       continue;
     }
     const from = rec.from;
-    const target = from?.agent_id || (from?.pid ? String(from.pid) : "");
-    if (target && !target.startsWith("-"))
-      targets.set(`local:${target}`, { target, remote: false });
-    else if (target) unroutableErrors.push(`invalid local sender target (${target})`);
-    else unroutableErrors.push("it has no agent sender (a human shell or the console wrote it)");
+    if (from?.agent_id) {
+      if (from.agent_id.startsWith("-")) {
+        unroutableErrors.push(`invalid local sender target (${from.agent_id})`);
+      } else {
+        targets.set(`local:agent_id:${from.agent_id}`, {
+          target: from.agent_id,
+          remote: false,
+          local: { kind: "agent_id", value: from.agent_id },
+        });
+      }
+    } else if (from?.pid && Number.isInteger(from.pid) && from.pid > 0) {
+      targets.set(`local:pid:${from.pid}`, {
+        target: String(from.pid),
+        remote: false,
+        local: { kind: "pid", value: from.pid },
+      });
+    } else {
+      unroutableErrors.push("it has no agent sender (a human shell or the console wrote it)");
+    }
   }
   if (targets.size === 0)
     return { ok: false, error: `cannot reply to ${nonce}: ${unroutableErrors.at(-1)}` };
