@@ -10,6 +10,25 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+
+// Test hook: lets a test mutate auth state between two reads of auth.json.
+const authReadHook = vi.hoisted(() => ({ onRead: null as null | (() => void) }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    readFileSync: ((...args: Parameters<typeof actual.readFileSync>) => {
+      const hook = authReadHook.onRead;
+      if (hook && String(args[0]).endsWith("auth.json")) {
+        authReadHook.onRead = null;
+        const result = actual.readFileSync(...args);
+        hook();
+        return result;
+      }
+      return actual.readFileSync(...args);
+    }) as typeof actual.readFileSync,
+  };
+});
 import {
   OFFICIAL_AUTH_URL,
   authFilePath,
@@ -177,6 +196,49 @@ describe("authCli", () => {
         { probe, prompt: async () => answers.shift() ?? "", stdout: () => {}, isTTY: true },
       ),
     ).toBe("https://fleet.internal:8443");
+  });
+
+  it("rejects non-integer interactive menu selections", async () => {
+    const probe = async () => false;
+    for (const answer of ["1.5", "2abc", "-1", "1e1"]) {
+      await expect(
+        resolveLoginTarget(
+          {},
+          { probe, prompt: async () => answer, stdout: () => {}, isTTY: true },
+        ),
+      ).rejects.toThrow(/Invalid selection/);
+    }
+  });
+
+  it("refuses an implicit --token target that changed concurrently, without overwriting", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      writeAuthState(
+        { url: "https://fleet.example.com", updatedAt: new Date().toISOString() },
+        home,
+      );
+      // After login reads the saved target, another process switches to a different URL.
+      authReadHook.onRead = () => {
+        writeAuthState(
+          { url: "https://other.example.com", updatedAt: new Date().toISOString() },
+          home,
+        );
+      };
+      const errLines: string[] = [];
+      expect(
+        await cmdAuth(["login", "--token", "tok-racy"], {
+          home,
+          stdout: () => {},
+          stderr: (l) => errLines.push(l),
+        }),
+      ).toBe(1);
+      expect(errLines.join("\n")).toContain("--url");
+      expect(readAuthState(home)?.url).toBe("https://other.example.com");
+      expect(readAuthState(home)?.token).toBeUndefined();
+    } finally {
+      authReadHook.onRead = null;
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("persists local token state (marked unverified) and clears on logout", async () => {

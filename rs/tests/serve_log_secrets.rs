@@ -95,7 +95,19 @@ fn serve_starts_a_tls_handshake_with_the_default_crypto_provider() {
 
     // IPv6 loopback uses wss in the share client, whereas localhost and
     // 127.* deliberately use plain ws. The fixture only reads the TLS record.
-    let listener = TcpListener::bind("[::1]:0").unwrap();
+    let listener = match TcpListener::bind("[::1]:0") {
+        Ok(l) => l,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            eprintln!("skipping: IPv6 loopback unavailable: {e}");
+            return;
+        }
+        Err(e) => panic!("bind [::1]:0 failed: {e}"),
+    };
     listener.set_nonblocking(true).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let secret = format!("e1.{}", "5e".repeat(32));

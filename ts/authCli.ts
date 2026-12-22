@@ -504,6 +504,9 @@ export async function resolveLoginTarget(
     });
 
   const answer = (await ask(`Select [1-${choices.length}] (default 1): `)).trim();
+  if (answer !== "" && !/^\d+$/.test(answer)) {
+    throw new Error(`Invalid selection: ${answer}`);
+  }
   const index = answer === "" ? 0 : Number.parseInt(answer, 10) - 1;
   if (!Number.isInteger(index) || index < 0 || index >= choices.length) {
     throw new Error(`Invalid selection: ${answer}`);
@@ -672,6 +675,11 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
           if (!hasExplicitTarget && latest?.token) {
             throw new Error(
               `Existing credentials are saved for ${latest.url}. Pass --url <URL>, --official, or --local with --token to confirm the target deployment.`,
+            );
+          }
+          if (!hasExplicitTarget && latest?.url !== baseUrl) {
+            throw new Error(
+              "The saved deployment changed while logging in. Pass --url <URL>, --official, or --local with --token to confirm the target deployment.",
             );
           }
           const state: AuthState = {
