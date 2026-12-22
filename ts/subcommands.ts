@@ -9031,7 +9031,7 @@ export function launchFlagsFromArgv(
   argv: string[],
   cli: string,
   prompt?: string,
-): { wrapper: string[]; passthrough: string[] } {
+): { wrapper: string[]; native: string[]; passthrough: string[] } {
   let i = 1;
   let script = argv[0] ?? "";
   // `bun /path/agent-yes …` / `node /path/cli.js …`: skip the script too.
@@ -9041,6 +9041,7 @@ export function launchFlagsFromArgv(
   }
   const rest = argv.slice(i);
   const wrapper: string[] = [];
+  const native: string[] = [];
   const passthrough: string[] = [];
   let cliSelected = isCliBoundScript(script);
   let afterPositionalCli = false;
@@ -9109,9 +9110,11 @@ export function launchFlagsFromArgv(
       }
 
       // After the positional CLI name (e.g. `ay codex -p profile-a`), flags
-      // belong to the wrapped CLI — keep them in `passthrough` so the wrapper
-      // never re-parses them (e.g. `-p` as `--prompt`) on relaunch.
-      const target = afterPositionalCli ? passthrough : wrapper;
+      // belong to the wrapped CLI — keep them in `native` so the wrapper never
+      // re-parses them (e.g. `-p` as `--prompt`) on relaunch. They replay after
+      // the positional CLI name, NOT after `--` (the launch parsers treat
+      // everything after `--` as prompt text).
+      const target = afterPositionalCli ? native : wrapper;
       target.push(a);
       if (!hasEq && k + 1 < rest.length && !rest[k + 1]!.startsWith("-")) {
         target.push(rest[++k]!);
@@ -9127,7 +9130,7 @@ export function launchFlagsFromArgv(
       afterPositionalCli = true;
     }
   }
-  return { wrapper, passthrough };
+  return { wrapper, native, passthrough };
 }
 
 /**
@@ -9189,27 +9192,37 @@ export function buildRestartArgv(
 ): string[] {
   const launch = liveArgv
     ? launchFlagsFromArgv(liveArgv, cli, prompt)
-    : { wrapper: [], passthrough: [] };
+    : { wrapper: [], native: [], passthrough: [] };
   const wrapper = withoutResumeFlags(launch.wrapper, resumeArgs, restoreArgs);
+  const native = withoutResumeFlags(launch.native, resumeArgs, restoreArgs);
   const passthrough = withoutResumeFlags(launch.passthrough, resumeArgs, restoreArgs);
   // Only treat `resumeArgs` as a replayed prompt when explicitly `--fresh`
   // (never guess from `!startsWith("-")`, because CLIs like Codex resume with
   // positional subcommands such as `["resume", "--last"]`).
   const isFreshPrompt = opts.fresh === true && resumeArgs.length > 0;
+  const tail = passthrough.length ? ["--", ...passthrough] : [];
   if (isFreshPrompt) {
-    if (passthrough.length > 0) {
-      return ["--cli=" + cli, "--prompt", resumeArgs.join(" "), ...wrapper, "--", ...passthrough];
+    if (native.length > 0 || passthrough.length > 0) {
+      const head = ["--prompt", resumeArgs.join(" "), ...wrapper];
+      // Native flags need the positional CLI name to reach the wrapped CLI.
+      return native.length > 0
+        ? [...head, cli, ...native, ...tail]
+        : ["--cli=" + cli, ...head, ...tail];
     }
     if (resumeArgs[0]!.startsWith("-")) {
       return ["--cli=" + cli, ...wrapper, "--", ...resumeArgs];
     }
   }
-  return [
-    "--cli=" + cli,
-    ...wrapper,
-    ...resumeArgs,
-    ...(passthrough.length ? ["--", ...passthrough] : []),
-  ];
+  // Native flags replay after the positional CLI name (flags after `--` are
+  // prompt text to the launch parsers). A positional resume subcommand (e.g.
+  // Codex `resume --last`) already selects the native side, so they follow it.
+  if (native.length > 0 && resumeArgs.length > 0 && !resumeArgs[0]!.startsWith("-")) {
+    return ["--cli=" + cli, ...wrapper, ...resumeArgs, ...native, ...tail];
+  }
+  if (native.length > 0) {
+    return [...wrapper, ...resumeArgs, cli, ...native, ...tail];
+  }
+  return ["--cli=" + cli, ...wrapper, ...resumeArgs, ...tail];
 }
 
 /**

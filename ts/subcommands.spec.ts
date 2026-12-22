@@ -4176,7 +4176,7 @@ describe("subcommands.launchFlagsFromArgv", () => {
         "agy",
         "do the thing",
       ),
-    ).toEqual({ wrapper: ["--model", "m-low"], passthrough: [] });
+    ).toEqual({ wrapper: ["--model", "m-low"], native: [], passthrough: [] });
   });
   it("keeps args after -- and skips the bun script", async () => {
     const { launchFlagsFromArgv } = await loadModule();
@@ -4194,40 +4194,42 @@ describe("subcommands.launchFlagsFromArgv", () => {
         ],
         "agy",
       ),
-    ).toEqual({ wrapper: [], passthrough: ["--model", "m-high", "--effort", "high"] });
+    ).toEqual({ wrapper: [], native: [], passthrough: ["--model", "m-high", "--effort", "high"] });
   });
   it("drops a positional cli name and keeps flags before vs after it on the right side of the boundary", async () => {
     const { launchFlagsFromArgv } = await loadModule();
     expect(launchFlagsFromArgv(["/x/ay", "-y", "claude"], "claude")).toEqual({
       wrapper: ["-y"],
+      native: [],
       passthrough: [],
     });
     expect(launchFlagsFromArgv(["/x/ay", "claude", "-y"], "claude")).toEqual({
       wrapper: [],
-      passthrough: ["-y"],
+      native: ["-y"],
+      passthrough: [],
     });
   });
   it("strips explicit --prompt, -p, --prompt= and -p= with their values", async () => {
     const { launchFlagsFromArgv } = await loadModule();
     expect(
       launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "--prompt", "hello"], "claude", "hello"),
-    ).toEqual({ wrapper: [], passthrough: [] });
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
     expect(
       launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "-p", "hello"], "claude", "hello"),
-    ).toEqual({ wrapper: [], passthrough: [] });
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
     expect(
       launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "--prompt=hello"], "claude", "hello"),
-    ).toEqual({ wrapper: [], passthrough: [] });
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
     expect(
       launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "-p=hello"], "claude", "hello"),
-    ).toEqual({ wrapper: [], passthrough: [] });
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
     expect(
       launchFlagsFromArgv(
         ["/x/agent-yes", "--cli=claude", "--prompt", "-leading-dash", "--model", "m"],
         "claude",
         "-leading-dash",
       ),
-    ).toEqual({ wrapper: ["--model", "m"], passthrough: [] });
+    ).toEqual({ wrapper: ["--model", "m"], native: [], passthrough: [] });
   });
   it("strips multiword positional prompts before and after -- while keeping boolean flags", async () => {
     const { launchFlagsFromArgv } = await loadModule();
@@ -4237,28 +4239,28 @@ describe("subcommands.launchFlagsFromArgv", () => {
         "claude",
         "hello world",
       ),
-    ).toEqual({ wrapper: [], passthrough: [] });
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
     expect(
       launchFlagsFromArgv(
         ["/x/agent-yes", "--cli=claude", "-y", "--verbose", "hello", "world"],
         "claude",
         "hello world",
       ),
-    ).toEqual({ wrapper: ["-y", "--verbose"], passthrough: [] });
+    ).toEqual({ wrapper: ["-y", "--verbose"], native: [], passthrough: [] });
     expect(
       launchFlagsFromArgv(
         ["/x/agent-yes", "--cli=claude", "--", "hello", "world"],
         "claude",
         "hello world",
       ),
-    ).toEqual({ wrapper: [], passthrough: [] });
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
     expect(
       launchFlagsFromArgv(
         ["/x/agent-yes", "--cli=claude", "--", "--model", "m-high", "hello", "world"],
         "claude",
         "hello world",
       ),
-    ).toEqual({ wrapper: [], passthrough: ["--model", "m-high"] });
+    ).toEqual({ wrapper: [], native: [], passthrough: ["--model", "m-high"] });
   });
   it("preserves genuine flag values even when they equal the prompt", async () => {
     const { launchFlagsFromArgv } = await loadModule();
@@ -4268,28 +4270,28 @@ describe("subcommands.launchFlagsFromArgv", () => {
         "claude",
         "hello",
       ),
-    ).toEqual({ wrapper: ["--model", "hello"], passthrough: [] });
+    ).toEqual({ wrapper: ["--model", "hello"], native: [], passthrough: [] });
     expect(
       launchFlagsFromArgv(
         ["/x/agent-yes", "--cli=claude", "--model", "hello", "hello"],
         "claude",
         "hello",
       ),
-    ).toEqual({ wrapper: ["--model", "hello"], passthrough: [] });
+    ).toEqual({ wrapper: ["--model", "hello"], native: [], passthrough: [] });
     expect(
       launchFlagsFromArgv(
         ["/x/agent-yes", "--cli=claude", "--idle-action", "hello", "hello"],
         "claude",
         "hello",
       ),
-    ).toEqual({ wrapper: ["--idle-action", "hello"], passthrough: [] });
+    ).toEqual({ wrapper: ["--idle-action", "hello"], native: [], passthrough: [] });
     expect(
       launchFlagsFromArgv(
         ["/x/agent-yes", "--cli=claude", "--", "--model", "hello", "hello"],
         "claude",
         "hello",
       ),
-    ).toEqual({ wrapper: [], passthrough: ["--model", "hello"] });
+    ).toEqual({ wrapper: [], native: [], passthrough: ["--model", "hello"] });
     // After a positional CLI name, `-p` belongs to the wrapped CLI (e.g. codex --profile)
     // and MUST stay in passthrough so relaunch never parses it as wrapper `--prompt`.
     expect(
@@ -4298,22 +4300,24 @@ describe("subcommands.launchFlagsFromArgv", () => {
         "codex",
         "hello world",
       ),
-    ).toEqual({ wrapper: [], passthrough: ["-p", "profile-a"] });
+    ).toEqual({ wrapper: [], native: ["-p", "profile-a"], passthrough: [] });
     expect(
       launchFlagsFromArgv(
         ["/x/ay", "-y", "codex", "-p", "profile-a", "hello", "world"],
         "codex",
         "hello world",
       ),
-    ).toEqual({ wrapper: ["-y"], passthrough: ["-p", "profile-a"] });
+    ).toEqual({ wrapper: ["-y"], native: ["-p", "profile-a"], passthrough: [] });
     // Wrapper `-c` alias is stripped before the positional CLI, while native `-c` after it stays in passthrough.
     expect(launchFlagsFromArgv(["/x/ay", "-c", "claude"], "claude")).toEqual({
       wrapper: [],
+      native: [],
       passthrough: [],
     });
     expect(launchFlagsFromArgv(["/x/ay", "codex", "-c", "model=x"], "codex")).toEqual({
       wrapper: [],
-      passthrough: ["-c", "model=x"],
+      native: ["-c", "model=x"],
+      passthrough: [],
     });
   });
 });
@@ -4490,7 +4494,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["resume", "--last"],
         ["resume", "--last"],
       ),
-    ).toEqual(["--cli=codex", "resume", "--last", "--", "-p", "profile-a"]);
+    ).toEqual(["--cli=codex", "resume", "--last", "-p", "profile-a"]);
     expect(
       buildRestartArgv(
         "codex",
@@ -4499,7 +4503,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["resume", "--last"],
         ["resume", "--last"],
       ),
-    ).toEqual(["--cli=codex", "-y", "resume", "--last", "--", "-p", "profile-a"]);
+    ).toEqual(["--cli=codex", "-y", "resume", "--last", "-p", "profile-a"]);
     expect(
       buildRestartArgv(
         "codex",
@@ -4509,7 +4513,48 @@ describe("subcommands.buildRestartArgv", () => {
         ["resume", "--last"],
         { fresh: true },
       ),
-    ).toEqual(["--cli=codex", "--prompt", "hello world", "-y", "--", "-p", "profile-a"]);
+    ).toEqual(["--prompt", "hello world", "-y", "codex", "-p", "profile-a"]);
+  });
+});
+
+describe("subcommands.buildRestartArgv through the launch parser", () => {
+  it("round-trips native flags and Codex resume --last via parseCliArgs", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const { parseCliArgs } = await import("./parseCliArgs.ts");
+    const parse = (a: string[]) =>
+      parseCliArgs(["bun", "agent-yes", ...a], undefined, { quiet: true });
+    const claude = parse(
+      buildRestartArgv("claude", ["/x/ay", "claude", "--model", "m-1"], undefined, ["--continue"]),
+    );
+    expect(claude.cli).toBe("claude");
+    expect(claude.resume).toBe(true);
+    expect(claude.cliArgs).toEqual(["--model", "m-1"]);
+    expect(claude.prompt).toBeUndefined();
+    const fresh = parse(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "-y", "claude", "--model", "m-1", "hi"],
+        "hi",
+        ["hi"],
+        ["--continue"],
+        { fresh: true },
+      ),
+    );
+    expect(fresh.cliArgs).toEqual(["--model", "m-1"]);
+    expect(fresh.prompt).toBe("hi");
+    expect(fresh.resume).toBe(false);
+    const codex = parse(
+      buildRestartArgv(
+        "codex",
+        ["/x/ay", "codex", "-p", "profile-a", "hello"],
+        "hello",
+        ["resume", "--last"],
+        ["resume", "--last"],
+      ),
+    );
+    expect(codex.cli).toBe("codex");
+    expect(codex.cliArgs).toEqual(expect.arrayContaining(["-p", "profile-a"]));
+    expect(codex.prompt).toBeUndefined();
   });
 });
 
