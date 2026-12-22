@@ -6011,8 +6011,8 @@ export function assertSelfDelivery(
   target: Pick<GlobalPidRecord, "pid" | "agent_id">,
   via?: SenderVia,
 ) {
-  if (via === "env-uncorroborated")
-    throw new Error("ay send: @myself refused for uncorroborated AGENT_YES_PID sender");
+  if (via !== undefined && via !== "env" && via !== "ancestry")
+    throw new Error("ay send: @myself requires a corroborated agent-yes session");
   if (!sender?.agent_id || sender.agent_id !== target.agent_id || sender.pid !== target.pid)
     throw new Error("ay send: @myself session changed; refusing delivery");
 }
@@ -6989,8 +6989,8 @@ async function cmdSend(
   const selector = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   const self = selector === "@myself";
   const selfSender = self ? await resolveSenderVia() : null;
-  if (selfSender?.via === "env-uncorroborated")
-    throw new Error("ay send: @myself refused for uncorroborated AGENT_YES_PID sender");
+  if (selfSender?.agent && selfSender.via !== "env" && selfSender.via !== "ancestry")
+    throw new Error("ay send: @myself requires a corroborated agent-yes session");
   const { keyword, lines } = resolveSendInput(
     self ? selector : (internal.target ?? selector),
     argv.stdin,
@@ -7203,7 +7203,7 @@ async function cmdSend(
     return 0;
   }
 
-  if (!isSlashCommand(body) && !isExitRequest(body)) {
+  if (remark !== undefined || (!isSlashCommand(body) && !isExitRequest(body))) {
     const { waitForUsagePace } = await import("./usagePace.ts");
     await waitForUsagePace(record.cwd, record.cli, () => pidAlive(record.pid));
   }

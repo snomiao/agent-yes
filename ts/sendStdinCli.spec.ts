@@ -97,28 +97,33 @@ describe("send stdin command interface", () => {
   it("only explicitly addresses the same registered wrapper across batches", () => {
     const sender = { pid: 21, agent_id: "abc123def456" };
     expect(() => assertSelfDelivery(sender, { ...sender })).not.toThrow();
+    expect(() => assertSelfDelivery(sender, { ...sender }, "env")).not.toThrow();
+    expect(() => assertSelfDelivery(sender, { ...sender }, "ancestry")).not.toThrow();
     expect(() => assertSelfDelivery(null, sender)).toThrow(/session changed/);
     expect(() => assertSelfDelivery(sender, { ...sender, pid: 22 })).toThrow(/session changed/);
     expect(() => assertSelfDelivery(sender, { ...sender, agent_id: "def456abc123" })).toThrow(
       /session changed/,
     );
-    expect(() => assertSelfDelivery(sender, { ...sender }, "env-uncorroborated")).toThrow(
-      /uncorroborated/,
-    );
+    for (const via of ["env-uncorroborated", "env-unverified", "observed"] as const) {
+      expect(() => assertSelfDelivery(sender, { ...sender }, via)).toThrow(/corroborated/);
+    }
   });
-  it("refuses @myself for an env-uncorroborated AGENT_YES_PID sender", async () => {
-    await withSelfSession(
-      async ({ runSubcommand: run }) => {
-        const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-        try {
-          expect(await run(["bun", "cli.js", "send", "@myself", "hello"])).toBe(1);
-          expect(err.mock.calls.map(([text]) => String(text)).join("")).toContain("uncorroborated");
-        } finally {
-          err.mockRestore();
-        }
-      },
+  it.each([
+    [
+      "env-uncorroborated",
       { cwd: path.join(tmpdir(), "unrelated-agent-tree-never-matches"), wrapperPid: 999999 },
-    );
+    ],
+    ["env-unverified", { cwd: process.cwd(), wrapperPid: 999999 }],
+  ])("refuses @myself for %s AGENT_YES_PID sender", async (_label, opts) => {
+    await withSelfSession(async ({ runSubcommand: run }) => {
+      const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        expect(await run(["bun", "cli.js", "send", "@myself", "hello"])).toBe(1);
+        expect(err.mock.calls.map(([text]) => String(text)).join("")).toContain("corroborated");
+      } finally {
+        err.mockRestore();
+      }
+    }, opts);
   });
   it("streams only the explicit self shorthand by default", () => {
     const sender = { agent_id: "abc123def456" };
@@ -161,7 +166,7 @@ describe("send stdin command interface", () => {
       err.mockRestore();
     }
   });
-  it.each([[["@myself", "-", "--raw"]], [["@myself", "-", "--lines", "--raw"]]])(
+  it.skipIf(!itUnix).each([[["@myself", "-", "--raw"]], [["@myself", "-", "--lines", "--raw"]]])(
     "enforces the untrusted XML envelope for positional self stdin: %j",
     async (args) => {
       await withSelfSession(async ({ runSubcommand: run }) => {
