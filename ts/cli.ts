@@ -282,18 +282,27 @@ if (config.useRust) {
     process.env.AGENT_YES_USAGE_RUNTIME = process.execPath;
     if (process.argv[1]) process.env.AGENT_YES_USAGE_ENTRY = resolve(process.argv[1]);
     const { SUPPORTED_CLIS } = await import("./SUPPORTED_CLIS.ts");
-    // For stream launches, build canonical Rust args with `--` before native CLI
-    // flags so flags like `-p` or `--verbose` are never consumed by clap.
-    const rustArgs = streamLaunch
-      ? [
-          `--cli=${config.cli}`,
-          ...(config.skipPermissions ? ["-y"] : []),
-          ...(config.resume ? ["-c"] : []),
-          "--",
-          ...streamLaunch.args,
-          ...(streamLaunch.prompt ? ["--", streamLaunch.prompt] : []),
-        ]
-      : buildRustArgs(process.argv, config.cli, SUPPORTED_CLIS);
+    // For unseparated native stream invocations (`ay claude -p --output-format stream-json ...`),
+    // insert `--` before native CLI flags so flags like `-p` or `--verbose` are not consumed by
+    // clap. Preserve exact `buildRustArgs` output for `--stream` and already-separated `--` forms
+    // so front-door native dispatch and JS fallback stay byte-identical.
+    const argvTail = process.argv.slice(2);
+    const sepIdx = argvTail.indexOf("--");
+    const preSep = sepIdx === -1 ? argvTail : argvTail.slice(0, sepIdx);
+    const needsStreamSep =
+      Boolean(streamLaunch) &&
+      preSep.some((a) => a === "--output-format" || a.startsWith("--output-format="));
+    const rustArgs =
+      streamLaunch && needsStreamSep
+        ? [
+            `--cli=${config.cli}`,
+            ...(config.skipPermissions ? ["-y"] : []),
+            ...(config.resume ? ["-c"] : []),
+            "--",
+            ...streamLaunch.args,
+            ...(streamLaunch.prompt ? ["--", streamLaunch.prompt] : []),
+          ]
+        : buildRustArgs(process.argv, config.cli, SUPPORTED_CLIS);
 
     if (config.verbose) {
       console.log(`[rust] Using binary: ${rustBinary}`);
