@@ -6811,7 +6811,9 @@ export async function cmdSendDrain(
           if (composer.kind !== "empty") return;
           if (msg.interrupt) {
             await interruptSendTarget(record, msg.fifoPath);
-            if ((await readComposerState(record)).kind !== "empty") return;
+            const after = await readComposerState(record);
+            lastComposerKind = after.kind;
+            if (after.kind !== "empty") return;
           }
           if (!(await claimPending(pid, name))) return;
           result = await deliverBody(
