@@ -144,12 +144,12 @@ spec:
       # post-claim (e.g. via claim-time RPC or controller exec into the warm pod).
       initContainers:
         - name: provision
-          image: ghcr.io/snomiao/agent-yes:latest
+          image: docker.io/snomiao/agent-yes:latest
           command: ["codehost", "provision"] # cold-start args: owner/repo@branch
           volumeMounts: [{ name: ws, mountPath: /ws }]
       containers:
         - name: agent
-          image: ghcr.io/snomiao/agent-yes:latest
+          image: docker.io/snomiao/agent-yes:latest
           securityContext: { runAsUser: 1000, runAsNonRoot: true }
           env:
             - { name: AGENT_YES_HOME, value: /agent-yes-home }
@@ -159,15 +159,19 @@ spec:
             - { name: ws, mountPath: /ws }
             - { name: home, mountPath: /agent-yes-home }
         - name: ay-serve
-          image: ghcr.io/snomiao/agent-yes:latest
+          image: docker.io/snomiao/agent-yes:latest
           securityContext: { runAsUser: 1001, runAsNonRoot: true } # reads token via pod fsGroup (gid 2000)
           # `ay serve` defaults to 127.0.0.1 and picks a dynamic port when Portless is
           # absent: pin `--host 0.0.0.0 --port 7777` (matching the Service targetPort,
           # gated by NetworkPolicy to hub ingress only) for Service DNS reachability,
           # or omit the listener and use an outbound tunnel to the hub (see Security
           # rule 4 and open question 1).
+          # The image ENTRYPOINT is tini and `ay serve --webrtc` is only its default CMD,
+          # so `args` must repeat the executable: `ay serve ...`. `--token-file` does not
+          # exist yet (open question 1); this manifest depends on that flag landing.
           args:
             [
+              "ay",
               "serve",
               "--no-rust",
               "--host",
@@ -302,7 +306,9 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
 1. **Token from a file.** TS `ay serve` has `--token TOKEN`, but a token on argv is
    visible in `ps` inside the container. Rust serve always uses `.serve-token`. Both
    need a `--token-file` (or `AGENT_YES_SERVE_TOKEN_FILE`) that reads but never
-   writes. Until then the sidecar has to run `--no-rust`.
+   writes. Neither implements it today, and `--no-rust` alone does not help: TS serve
+   only takes `--token` (visible in `ps`) or its own `.serve-token`. Until the flag
+   lands, the sidecar manifest above is a target design, not a working config.
 2. **One pod per agent, or per workspace?** Several agents in one pod share the
    workspace and the FIFO setup for free. Separate pods give each agent its own
    limits. Suggested default: one pod per spawned _workspace_; sub-agents a pod agent
