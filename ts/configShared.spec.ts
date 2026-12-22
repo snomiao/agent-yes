@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  anyMatchFresh,
   compileRegexSource,
   findSharedCliDefaultsPath,
   hasFullScreenTypingRespond,
@@ -374,5 +375,13 @@ describe("configShared", () => {
     const working = [/busy/g];
     expect(matchesWorkingScreen(working, "busy")).toBe(true);
     expect(matchesWorkingScreen(working, "busy")).toBe(true);
+  });
+
+  it("evaluates a /g enterExclude regex identically on consecutive calls", () => {
+    const enterExclude = [/Do not enter/g];
+    expect(anyMatchFresh(enterExclude, "Do not enter")).toBe(true);
+    expect(anyMatchFresh(enterExclude, "Do not enter")).toBe(true);
+    expect(anyMatchFresh(enterExclude, "Do not enter")).toBe(true);
+    expect(anyMatchFresh(undefined, "x")).toBe(false);
   });
 });

@@ -202,8 +202,13 @@ export function hasFullScreenTypingRespond(typingRespond?: Record<string, RegExp
  * a single rendered bottom line. Preserves `^...$` line-anchored patterns and avoids
  * replaying scrolled-up prompts higher on the screen. `raw` follows the matching rule.
  */
+/** Whether any regex matches `input`, safe for stateful regexes. */
+export function anyMatchFresh(rxs: RegExp[] | undefined, input: string): boolean {
+  return Boolean(rxs?.some((rx) => testFresh(rx, input)));
+}
+
 /** `test` that is safe for stateful (`g` / `y`) regexes: always starts from index 0. */
-function testFresh(rx: RegExp, input: string): boolean {
+export function testFresh(rx: RegExp, input: string): boolean {
   rx.lastIndex = 0;
   const hit = rx.test(input);
   rx.lastIndex = 0;

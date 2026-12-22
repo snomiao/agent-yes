@@ -58,6 +58,7 @@ import { derivePermissions } from "./agentPermissions.ts";
 import { usageRetryAllowed } from "./usagePace.ts";
 import {
   hasFullScreenTypingRespond,
+  anyMatchFresh,
   matchFullScreenTypingRespond,
   matchLineTypingRespond,
   matchesWorkingScreen,
@@ -1018,7 +1019,7 @@ export default async function agentYes({
   const isStillWorkingQ = () => matchesWorkingScreen(conf.working, xtermProxy.tail(24));
 
   const autoResponseAllowed = () =>
-    ctx.autoYesEnabled && !conf.enterExclude?.some((rx) => rx.test(xtermProxy.visibleScreen()));
+    ctx.autoYesEnabled && !anyMatchFresh(conf.enterExclude, xtermProxy.visibleScreen());
 
   // Heartbeat for auto-response on rendered terminal output
   // This catches patterns that appear via CSI positioning instead of newlines
