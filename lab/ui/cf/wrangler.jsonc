@@ -107,6 +107,16 @@
     { "pattern": "*.agent-yes.com/*", "zone_name": "agent-yes.com" },
   ],
   "observability": { "enabled": true },
+  // Hosted TURN (turn.ts): per-account credential issuance cap. Relay bandwidth
+  // is metered separately. Rate-limit namespaces need no account-side setup;
+  // the feature stays dormant until its Worker secrets are set (docs/hosted-turn.md).
+  "ratelimits": [
+    {
+      "name": "TURN_RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 6, "period": 60 },
+    },
+  ],
   // The PR workflow replaces the two sentinel values in an ephemeral copy
   // after resolving this account's workers.dev subdomain and staging D1 id.
   // Bindings and vars are non-inheritable, so list every one explicitly. There
@@ -134,6 +144,14 @@
           "database_name": "agent-yes-accounts-staging",
           "database_id": "00000000-0000-0000-0000-000000000000",
           "migrations_dir": "migrations",
+        },
+      ],
+      // Separate namespace id so staging traffic never shares prod's counters.
+      "ratelimits": [
+        {
+          "name": "TURN_RATE_LIMITER",
+          "namespace_id": "1002",
+          "simple": { "limit": 6, "period": 60 },
         },
       ],
       "durable_objects": {

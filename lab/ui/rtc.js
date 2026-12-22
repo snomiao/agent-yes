@@ -25,9 +25,11 @@ import {
   parseSecret,
   randomHex,
 } from "./e2e.js";
+import { hostedIceServersWithin } from "./turn.js";
 
 const SIG_DEFAULT = "s.agent-yes.com"; // signaling host (override in the hash with @host)
 const SUB = "ay-signal-1";
+const HOSTED_ICE_WAIT_MS = 1500; // max wait for hosted TURN creds at offer time
 export { SIG_DEFAULT };
 
 // The agent-yes release this page was built from (index.html's AY_VERSION), or
@@ -219,12 +221,17 @@ export class RTCClient {
     if (!v2 && !ALLOW_LEGACY_PLAINTEXT)
       throw new Error("this link uses the old unencrypted protocol — ask the host to upgrade");
     const authToken = v2 ? await deriveAuthToken(s, this.room, this.host) : this.token;
+    // Start in parallel with signaling; fall back to the host's ICE list if
+    // signed out, unconfigured, or the hosted service is slow/unavailable. The
+    // wait is capped so hosted TURN can never delay an anonymous connection.
+    const hostedIce = hostedIceServersWithin(HOSTED_ICE_WAIT_MS);
     return new Promise((resolve, reject) => {
       // A local signaling server (wrangler dev) speaks plain ws, like ayrs's.
       const scheme = /^(localhost|127\.)/.test(this.host) ? "ws" : "wss";
       const ws = new WebSocket(`${scheme}://${this.host}/${this.room}`, [SUB]);
       this.ws = ws; // kept so close() can drop the signaling registration too
       mark("connect.start");
+      let preparingOffer = false;
       let pc,
         settled = false;
       const fail = (e) => {
@@ -285,17 +292,22 @@ export class RTCClient {
           // iceServers (incl. short-lived TURN creds for relaying behind NAT).
         } else if (m.type === "offer") {
           // Another member's offer (an older server fans out), or a repeat.
-          if (!ours(m) || pc) return;
+          if (!ours(m) || pc || preparingOffer) return;
+          preparingOffer = true;
           this.member = this.member || fromOf(m);
           mark("signal.offer", {
             iceServers: Array.isArray(m.iceServers) ? m.iceServers.length : 0,
           });
           if (!pc) {
+            const relayServers = await hostedIce;
+            if (settled || ws.readyState !== WebSocket.OPEN) return;
             pc = new RTCPeerConnection({
-              iceServers:
-                m.iceServers && m.iceServers.length
+              iceServers: [
+                ...relayServers,
+                ...(m.iceServers && m.iceServers.length
                   ? m.iceServers
-                  : [{ urls: "stun:stun.l.google.com:19302" }],
+                  : [{ urls: "stun:stun.l.google.com:19302" }]),
+              ],
             });
             this.pc = pc;
             pc.onicecandidate = (e) => {

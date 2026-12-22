@@ -80,6 +80,7 @@
     "lab/ui/qrcode.js",
     "lab/ui/room-client.js",
     "lab/ui/rtc.js",
+    "lab/ui/turn.js",
     "lab/ui/sw.js",
     "lab/ui/vendor/*.min.css",
     "lab/ui/vendor/*.min.js",

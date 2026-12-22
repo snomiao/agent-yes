@@ -1267,7 +1267,8 @@
         background: #0008;
       }
       #device-sync[hidden],
-      .viewmenupanel[hidden] {
+      .viewmenupanel[hidden],
+      .viewmenuitem[hidden] {
         display: none;
       }
       .viewmenuitem {
@@ -2342,6 +2343,15 @@
                   ⚙ Settings ▾
                 </button>
                 <div class="viewmenupanel" id="viewmenupanel" hidden>
+                  <a
+                    id="turnsignin"
+                    class="viewmenuitem"
+                    hidden
+                    href="https://agent-yes.com/api/turn/login"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >Sign in with GitHub for TURN relay</a
+                  >
                   <button
                     id="foldbtn"
                     class="viewmenuitem"
@@ -2721,6 +2731,14 @@
       // e2e.js internally). The console only needs the client class.
       import { RTCClient, sendRtcInput } from "./rtc.js";
       import { mountStreamView } from "./stream-view.js";
+      import { hostedTurnStatus } from "./turn.js";
+
+      // Hosted TURN is opt-in server-side: offer GitHub sign-in only once the
+      // Worker reports it configured, and only to signed-out browsers.
+      hostedTurnStatus().then(({ configured, signedIn }) => {
+        const item = document.getElementById("turnsignin");
+        if (item) item.hidden = !configured || signedIn;
+      });
 
       let entries = [];
       let sel = null; // selected agent's composite key (room#pid)
