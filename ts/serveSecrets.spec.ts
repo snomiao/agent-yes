@@ -13,7 +13,28 @@ vi.mock("os", async () => ({
   ...(await vi.importActual("os")),
   homedir: () => home.value,
 }));
-const fakeAyrs = vi.hoisted(() => ({ path: undefined as string | undefined }));
+const fakeAyrs = vi.hoisted(() => ({
+  path: undefined as string | undefined,
+  // What the fake binary prints for its args. A shell script would not run on Windows,
+  // so `execFile` is mocked (below) instead of writing one.
+  exec: undefined as undefined | ((args: string[]) => string),
+}));
+vi.mock("node:child_process", async () => {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  return {
+    ...actual,
+    execFile: ((file: string, ...rest: any[]) => {
+      if (file === fakeAyrs.path && fakeAyrs.exec) {
+        const cb = rest.at(-1) as (e: Error | null, out: string, err: string) => void;
+        const args = Array.isArray(rest[0]) ? (rest[0] as string[]) : [];
+        const out = fakeAyrs.exec(args);
+        queueMicrotask(() => cb(null, out, ""));
+        return {} as any;
+      }
+      return (actual.execFile as any)(file, ...rest);
+    }) as typeof actual.execFile,
+  };
+});
 vi.mock("./rustBinary.ts", async () => ({
   ...(await vi.importActual("./rustBinary.ts")),
   findAyrsBinary: () => fakeAyrs.path,
@@ -240,19 +261,16 @@ describe("ay serve status --json --show with a native service room", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     fakeAyrs.path = undefined;
+    fakeAyrs.exec = undefined;
     if (savedHome === undefined) delete process.env.AGENT_YES_HOME;
     else process.env.AGENT_YES_HOME = savedHome;
     await rm(dir, { recursive: true, force: true });
   });
 
   it("keeps the full JSON schema and carries the exact link ayrs reveals", async () => {
-    const fake = path.join(dir, "fake-ayrs");
-    await writeFile(
-      fake,
-      `#!/bin/sh\n[ "$*" = "serve status --show --link-only" ] && echo '${viewLink}'\n`,
-      { mode: 0o755 },
-    );
-    fakeAyrs.path = fake;
+    fakeAyrs.path = path.join(dir, "fake-ayrs");
+    fakeAyrs.exec = (args) =>
+      args.join(" ") === "serve status --show --link-only" ? `${viewLink}\n` : "";
     const { cmdServe } = await import("./serve.ts");
     expect(await cmdServe(["status", "--json", "--show"])).toBe(0);
     const j = JSON.parse(writes.join(""));
@@ -264,13 +282,13 @@ describe("ay serve status --json --show with a native service room", () => {
   });
 
   it("reports a native service as installed webrtc with its running state next to the link", async () => {
-    const fake = path.join(dir, "fake-ayrs");
-    await writeFile(
-      fake,
-      `#!/bin/sh\nif [ "$*" = "serve status --show --link-only" ]; then echo '${viewLink}'; elif [ "$*" = "serve status" ]; then echo 'state = running'; fi\n`,
-      { mode: 0o755 },
-    );
-    fakeAyrs.path = fake;
+    fakeAyrs.path = path.join(dir, "fake-ayrs");
+    fakeAyrs.exec = (args) => {
+      const a = args.join(" ");
+      if (a === "serve status --show --link-only") return `${viewLink}\n`;
+      if (a === "serve status") return "state = running\n";
+      return "";
+    };
     const { cmdServe, parseNativeRunning } = await import("./serve.ts");
     expect(await cmdServe(["status", "--json", "--show"])).toBe(0);
     const j = JSON.parse(writes.join(""));
