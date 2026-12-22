@@ -82,3 +82,55 @@ export const isTerminalQueryOnly = (s: string): boolean =>
   /^(?:\x1b\[(?:\??\d*n|[>=]?0?c|>0?q|\?u|\??\d+\$p)|\x1b\](?:1\d|4;\d+);\?(?:\x07|\x1b\\))+$/.test(
     s,
   );
+
+const CSI_REPLY = String.raw`\x1b\[(?:\??\d+(?:;\d+)*R|\?[\d;]*c|>[\d;]*c|\d*n)`;
+const OSC_REPLY = String.raw`\x1b\](?:10|11|12|4;\d+);rgb:[0-9a-fA-F]{1,4}(?:\/[0-9a-fA-F]{1,4})*(?:\x1b\\|\x07)`;
+const REPLY_CHATTER_RE = new RegExp(`^(?:${CSI_REPLY}|${OSC_REPLY})+$`);
+
+/**
+ * Is this chunk nothing but terminal auto-replies of EITHER family (CSI reports and
+ * OSC colour replies), in any order and mix? A terminal answers a burst of queries in
+ * one chunk, so `ESC[12;40R` + `ESC]11;rgb:…BEL` can arrive together. Mirrors Rust
+ * `is_terminal_reply`.
+ */
+export const isTerminalReplyChatter = (s: string): boolean => REPLY_CHATTER_RE.test(s);
+
+/** Most bytes of an unfinished reply held back between two stdin reads. */
+export const MAX_PENDING_REPLY = 128;
+
+// An unfinished CSI (`ESC[` + params) or OSC (`ESC]` … without BEL / ST) at the very end.
+// oxlint-disable-next-line no-control-regex -- matching ESC is the point
+const INCOMPLETE_REPLY_TAIL_RE = /(?:\x1b\[[\d;?>]*|\x1b\](?:(?!\x07|\x1b\\)[^])*)$/;
+
+/**
+ * Classifies consecutive stdin reads as human typing or terminal chatter, carrying a
+ * small bounded prefix when a read ends in the middle of a reply (`ESC[12;` then
+ * `40R`). A bare ESC is never held: it is the Escape key.
+ */
+export class StdinReplyTracker {
+  private pending = "";
+  /** True when this chunk contains something a person typed. */
+  isHuman(chunk: string): boolean {
+    const text = this.pending + chunk;
+    this.pending = "";
+    if (isTerminalReplyChatter(text)) return false;
+    const m = INCOMPLETE_REPLY_TAIL_RE.exec(text);
+    if (m && m[0].length <= MAX_PENDING_REPLY) {
+      const head = text.slice(0, m.index);
+      if (head === "" || isTerminalReplyChatter(head)) {
+        this.pending = m[0];
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+/**
+ * Does a daemon write count as meaningful input (stamps `.input` / last_stdin_at)?
+ * Not when it is purely terminal auto-replies: cursor/DA/DSR reports, or OSC colour
+ * replies (`ESC]11;rgb:…BEL`), which an xterm answers without any person typing.
+ * The write itself is never discarded here; this only decides the activity stamp.
+ */
+export const isMeaningfulSendInput = (s: string): boolean =>
+  !isTerminalReply(s) && !isUnpromptedTerminalReply(s) && !isTerminalReplyChatter(s);

@@ -138,6 +138,13 @@ fn last_stdin_at(pid: u32) -> Option<i64> {
     std::fs::read_to_string(p).ok()?.trim().parse().ok()
 }
 
+/// Last AUTOMATED delivered input (`activity/<pid>.input`) — idle-clock only;
+/// never feeds the typing badge.
+fn last_input_at(pid: u32) -> Option<i64> {
+    let p = global_dir().join("activity").join(format!("{pid}.input"));
+    std::fs::read_to_string(p).ok()?.trim().parse().ok()
+}
+
 // ---- log-derived metadata (title / status_text), same logic as ts/serve.ts ----
 
 // Every cache below is keyed by log path and holds one (size, mtime) version
@@ -626,11 +633,24 @@ fn with_meta(r: &PidRecord) -> Value {
         },
     );
     // TS falls back to started_at when there's no log yet (freshly spawned).
-    o.insert(
-        "last_active_at".into(),
-        json!(last_active.unwrap_or(r.started_at)),
+    // Include terminal keystroke / stdin activity so remote `/api/ls` rows
+    // agree with local `ay ls`'s IDLE clock.
+    let stdin_at = last_stdin_at(r.pid);
+    let effective_last_active = crate::cli_read::pick_last_active(
+        r.started_at,
+        &[last_active, stdin_at, last_input_at(r.pid)],
     );
-    o.insert("last_stdin_at".into(), json!(last_stdin_at(r.pid)));
+    o.insert("last_active_at".into(), json!(effective_last_active));
+    // Output-only mtime, so status snapshots' `log_mtime_ms` is not bumped by stdin.
+    o.insert("last_output_at".into(), json!(last_active));
+    // Server clock at observation, so clients with a skewed clock can measure
+    // idle time against this host's own time.
+    o.insert("observed_at".into(), json!(crate::cli_read::now_ms()));
+    // Newest delivered input of either kind (human `.stdin`, automated `.input`), so the
+    // console's most-recently-fed sort and input flash see automated sends too.
+    // `is_user_typing` stays `.stdin`-only.
+    let newest_input_at = [stdin_at, last_input_at(r.pid)].into_iter().flatten().max();
+    o.insert("last_stdin_at".into(), json!(newest_input_at));
     // Per-agent resource window (CPU-seconds/RSS/procs) from the background
     // sampler. Null until the sampler's first pass lands; the console degrades
     // to a transparent backdrop.
@@ -931,6 +951,19 @@ fn sse_frame(payload: &Value) -> Vec<u8> {
     format!("data: {}\n\n", payload).into_bytes()
 }
 
+/// Change-detection key for `/api/ls/subscribe`: the row minus `observed_at`, which is
+/// restamped on every poll. The emitted payload keeps `observed_at`.
+fn ls_row_change_key(row: &Value) -> String {
+    match row {
+        Value::Object(o) => {
+            let mut o = o.clone();
+            o.remove("observed_at");
+            Value::Object(o).to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
 fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     tokio::spawn(async move {
@@ -947,7 +980,7 @@ fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receive
             for e in &entries {
                 let pid = e.get("pid").and_then(|p| p.as_i64()).unwrap_or(0);
                 seen.insert(pid);
-                let ser = e.to_string();
+                let ser = ls_row_change_key(e);
                 if known.get(&pid) != Some(&ser) {
                     known.insert(pid, ser);
                     upsert.push(e.clone());
@@ -1344,6 +1377,133 @@ fn control_code(name: &str) -> &'static str {
     }
 }
 
+/// Is `s` PURELY terminal auto-reply chatter — one or more Cursor Position
+/// Reports (`ESC[r;cR`, incl. the `?`-prefixed DECXCPR form), Device
+/// Attributes (`ESC[?..c` / `ESC[>..c`) or Device Status Reports (`ESC[<n>n`)?
+/// Mirrors `isTerminalReply` in `ts/terminalReply.ts`: such writes are protocol
+/// noise, not input, so they must not advance the input activity marker.
+pub fn is_terminal_reply(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() {
+        // OSC colour / palette replies (`ESC]10|11|12;rgb:..` / `ESC]4;N;rgb:..`),
+        // ended by BEL or ST: mirrors `isUnpromptedTerminalReply` in ts/terminalReply.ts.
+        if b[i] == 0x1b && b.get(i + 1) == Some(&b']') {
+            match osc_color_reply_len(&b[i..]) {
+                Some(n) => {
+                    i += n;
+                    continue;
+                }
+                None => return false,
+            }
+        }
+        if !(b[i] == 0x1b && b.get(i + 1) == Some(&b'[')) {
+            return false;
+        }
+        i += 2;
+        let start = i;
+        match b.get(i) {
+            Some(b'?') => {
+                // `?<digits;...>R` (DECXCPR) or `?<digits;...>c` (DA)
+                i += 1;
+                let s0 = i;
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b';') {
+                    i += 1;
+                }
+                match b.get(i) {
+                    Some(b'c') => {}
+                    Some(b'R') if i > s0 && b[s0].is_ascii_digit() => {}
+                    _ => return false,
+                }
+            }
+            Some(b'>') => {
+                i += 1;
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b';') {
+                    i += 1;
+                }
+                if b.get(i) != Some(&b'c') {
+                    return false;
+                }
+            }
+            _ => {
+                // `<digits;...>R` (CPR) or `<digits?>n` (DSR)
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b';') {
+                    i += 1;
+                }
+                let params = &b[start..i];
+                match b.get(i) {
+                    Some(b'n') if params.iter().all(|c| c.is_ascii_digit()) => {}
+                    Some(b'R')
+                        if !params.is_empty()
+                            && params[0].is_ascii_digit()
+                            && !params.ends_with(b";") =>
+                    {
+                        if params.contains(&b';')
+                            && params.split(|c| *c == b';').any(|p| p.is_empty())
+                        {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Length of a leading `ESC ] (10|11|12 | 4;<n>) ; rgb:<h>[/<h>..] (BEL | ESC \\)` reply.
+fn osc_color_reply_len(b: &[u8]) -> Option<usize> {
+    let mut i = 2; // past ESC ]
+    let digits = |i: &mut usize| {
+        let s = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        &b[s..*i]
+    };
+    match digits(&mut i) {
+        b"10" | b"11" | b"12" => {}
+        b"4" => {
+            if b.get(i) != Some(&b';') {
+                return None;
+            }
+            i += 1;
+            if digits(&mut i).is_empty() {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    if !b[i..].starts_with(b";rgb:") {
+        return None;
+    }
+    i += 5;
+    loop {
+        let s = i;
+        while i < b.len() && b[i].is_ascii_hexdigit() {
+            i += 1;
+        }
+        if !(1..=4).contains(&(i - s)) {
+            return None;
+        }
+        if b.get(i) == Some(&b'/') {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    match b.get(i) {
+        Some(0x07) => Some(i + 1),
+        Some(0x1b) if b.get(i + 1) == Some(&b'\\') => Some(i + 2),
+        _ => None,
+    }
+}
+
 fn write_fifo(path: &str, data: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -1562,7 +1722,7 @@ async fn handle_send(body: &str) -> ApiResponse {
         };
         return match write_fifo(&fifo, payload.as_bytes()) {
             Ok(()) => {
-                crate::fifo::touch_stdin_activity(rec.pid);
+                crate::fifo::touch_input_activity(rec.pid);
                 json_res(
                     200,
                     &json!({
@@ -1609,7 +1769,11 @@ async fn handle_send(body: &str) -> ApiResponse {
     };
     match result {
         Ok(()) => {
-            crate::fifo::touch_stdin_activity(rec.pid);
+            // Terminal auto-replies forwarded by a viewer are protocol noise, not
+            // input: only meaningful writes advance the idle clock's marker.
+            if !is_terminal_reply(&msg) {
+                crate::fifo::touch_input_activity(rec.pid);
+            }
             json_res(
                 200,
                 &json!({
@@ -2683,5 +2847,151 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(String::from_utf8_lossy(&incremental).contains("incremental"));
+    }
+
+    #[test]
+    fn terminal_auto_replies_are_not_meaningful_input() {
+        for reply in [
+            "\x1b[12;40R",
+            "\x1b[?12;40R",
+            "\x1b[?62;1c",
+            "\x1b[>0;276;0c",
+            "\x1b[0n",
+            "\x1b[12;40R\x1b[?62;1c",
+            "\x1b]11;rgb:ffff/ffff/ffff\x07",
+            "\x1b]10;rgb:0/0/0\x1b\\",
+            "\x1b]12;rgb:ff/00/aa\x07",
+            "\x1b]4;1;rgb:cc00/0000/0000\x07",
+            "\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[12;40R",
+        ] {
+            assert!(is_terminal_reply(reply), "{reply:?} is an auto-reply");
+        }
+        for typed in [
+            "",
+            "hello",
+            "\x1b[A",
+            "ls\r",
+            "\x1b[12;40Rx",
+            "x\x1b[0n",
+            "\x1b[;R",
+            "\x1b]11;rgb:ffff/ffff/ffff",
+            "\x1b]11;?\x07",
+            "\x1b]11;rgb:fffff/0/0\x07",
+            "\x1b]0;title\x07",
+            "\x1b]11;rgb:ffff/ffff/ffff\x07x",
+        ] {
+            assert!(!is_terminal_reply(typed), "{typed:?} is real input");
+        }
+    }
+
+    #[test]
+    fn with_meta_includes_stdin_activity_in_last_active_at() {
+        let _env_guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("AGENT_YES_HOME");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+
+        let pid = std::process::id();
+        let started_at = 1_700_000_000_000i64;
+        let stdin_at = started_at + 3_600_000;
+        std::fs::create_dir_all(dir.path().join("activity")).unwrap();
+        std::fs::write(
+            dir.path().join("activity").join(format!("{pid}.stdin")),
+            stdin_at.to_string(),
+        )
+        .unwrap();
+
+        let rec = PidRecord {
+            mode: None,
+            pid,
+            cli: "claude".to_string(),
+            prompt: None,
+            cwd: dir.path().to_string_lossy().into_owned(),
+            log_file: None,
+            fifo_file: None,
+            status: "active".to_string(),
+            unresponsive: false,
+            exit_code: None,
+            exit_reason: None,
+            started_at,
+            wrapper_pid: Some(pid),
+            parent_pid: None,
+            agent_id: None,
+            title: None,
+            permissions: None,
+            quota_wait: None,
+        };
+        let meta = with_meta(&rec);
+        assert_eq!(meta["last_stdin_at"], stdin_at);
+        assert_eq!(meta["last_active_at"], stdin_at);
+        // Server clock for skew-safe remote idle math.
+        assert!(meta["observed_at"].as_i64().unwrap_or(0) > 1_700_000_000_000);
+
+        match prev {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
+    }
+
+    #[test]
+    fn with_meta_last_stdin_at_reflects_automated_input_without_typing() {
+        let _env_guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("AGENT_YES_HOME");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+
+        let pid = std::process::id();
+        let input_at = now_ms();
+        std::fs::create_dir_all(dir.path().join("activity")).unwrap();
+        std::fs::write(
+            dir.path().join("activity").join(format!("{pid}.input")),
+            input_at.to_string(),
+        )
+        .unwrap();
+
+        let rec = PidRecord {
+            mode: None,
+            pid,
+            cli: "claude".to_string(),
+            prompt: None,
+            cwd: dir.path().to_string_lossy().into_owned(),
+            log_file: None,
+            fifo_file: None,
+            status: "active".to_string(),
+            unresponsive: false,
+            exit_code: None,
+            exit_reason: None,
+            started_at: input_at - 3_600_000,
+            wrapper_pid: Some(pid),
+            parent_pid: None,
+            agent_id: None,
+            title: None,
+            permissions: None,
+            quota_wait: None,
+        };
+        let meta = with_meta(&rec);
+        assert_eq!(meta["last_stdin_at"], input_at);
+        assert_ne!(meta["is_user_typing"], json!(true));
+        assert!(!is_user_typing(pid));
+
+        match prev {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
+    }
+
+    #[test]
+    fn ls_subscribe_change_key_ignores_observed_at() {
+        let a = json!({"pid": 1, "status": "idle", "observed_at": 1000});
+        let b = json!({"pid": 1, "status": "idle", "observed_at": 2000});
+        assert_eq!(ls_row_change_key(&a), ls_row_change_key(&b));
+        let c = json!({"pid": 1, "status": "active", "observed_at": 2000});
+        assert_ne!(ls_row_change_key(&a), ls_row_change_key(&c));
+        // The row itself is untouched, so the emitted payload still has it.
+        assert_eq!(b["observed_at"], 2000);
     }
 }
