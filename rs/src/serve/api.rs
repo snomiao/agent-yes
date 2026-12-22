@@ -646,7 +646,11 @@ fn with_meta(r: &PidRecord) -> Value {
     // Server clock at observation, so clients with a skewed clock can measure
     // idle time against this host's own time.
     o.insert("observed_at".into(), json!(crate::cli_read::now_ms()));
-    o.insert("last_stdin_at".into(), json!(stdin_at));
+    // Newest delivered input of either kind (human `.stdin`, automated `.input`), so the
+    // console's most-recently-fed sort and input flash see automated sends too.
+    // `is_user_typing` stays `.stdin`-only.
+    let newest_input_at = [stdin_at, last_input_at(r.pid)].into_iter().flatten().max();
+    o.insert("last_stdin_at".into(), json!(newest_input_at));
     // Per-agent resource window (CPU-seconds/RSS/procs) from the background
     // sampler. Null until the sampler's first pass lands; the console degrades
     // to a transparent backdrop.
@@ -2527,6 +2531,55 @@ mod tests {
         assert_eq!(meta["last_active_at"], stdin_at);
         // Server clock for skew-safe remote idle math.
         assert!(meta["observed_at"].as_i64().unwrap_or(0) > 1_700_000_000_000);
+
+        match prev {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
+    }
+
+    #[test]
+    fn with_meta_last_stdin_at_reflects_automated_input_without_typing() {
+        let _env_guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("AGENT_YES_HOME");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+
+        let pid = std::process::id();
+        let input_at = now_ms();
+        std::fs::create_dir_all(dir.path().join("activity")).unwrap();
+        std::fs::write(
+            dir.path().join("activity").join(format!("{pid}.input")),
+            input_at.to_string(),
+        )
+        .unwrap();
+
+        let rec = PidRecord {
+            mode: None,
+            pid,
+            cli: "claude".to_string(),
+            prompt: None,
+            cwd: dir.path().to_string_lossy().into_owned(),
+            log_file: None,
+            fifo_file: None,
+            status: "active".to_string(),
+            unresponsive: false,
+            exit_code: None,
+            exit_reason: None,
+            started_at: input_at - 3_600_000,
+            wrapper_pid: Some(pid),
+            parent_pid: None,
+            agent_id: None,
+            title: None,
+            permissions: None,
+            quota_wait: None,
+        };
+        let meta = with_meta(&rec);
+        assert_eq!(meta["last_stdin_at"], input_at);
+        assert_ne!(meta["is_user_typing"], json!(true));
+        assert!(!is_user_typing(pid));
 
         match prev {
             Some(v) => std::env::set_var("AGENT_YES_HOME", v),
