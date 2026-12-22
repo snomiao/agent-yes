@@ -4381,6 +4381,17 @@ describe("subcommands.isAgentStuck / stuck state", () => {
     },
   );
 
+  it("snapshotStatus: includes the agent_id so remote senders can bind an exited target", async () => {
+    const mod = await loadModule();
+    const snap = await mod.snapshotStatus(
+      rec({ agent_id: "abcdef123456", status: "exited", log_file: null }),
+    );
+    expect(snap.agent_id).toBe("abcdef123456");
+    expect((await mod.snapshotStatus(rec({ agent_id: undefined, log_file: null }))).agent_id).toBe(
+      null,
+    );
+  });
+
   it.skipIf(!itUnix)(
     "snapshotStatus: reports 'stuck' for a long-silent busy agent (not 'idle')",
     async () => {
