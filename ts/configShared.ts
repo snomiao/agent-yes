@@ -197,6 +197,14 @@ export function hasFullScreenTypingRespond(typingRespond?: Record<string, RegExp
   );
 }
 
+/** Does any per-line (non-`fullScreen`) `typingRespond` rule write raw keys (`raw: true`)? */
+export function hasRawLineTypingRespond(typingRespond?: Record<string, RegExp[]>): boolean {
+  if (!typingRespond) return false;
+  return Object.values(typingRespond).some((patterns) =>
+    patterns.some((rx) => rawTypingPatterns.has(rx) && !fullScreenTypingPatterns.has(rx)),
+  );
+}
+
 /**
  * Match per-line `typingRespond` rules (every pattern not marked `fullScreen`) against
  * a single rendered bottom line. Preserves `^...$` line-anchored patterns and avoids

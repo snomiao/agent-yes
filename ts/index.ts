@@ -2,6 +2,7 @@ import {
   answeredLineRawSends,
   carryLineActed,
   currentFullScreenOwned,
+  dropStaleRaw,
   claimLineTypingMatches,
   retainFullScreenRaw,
   updateFullScreenOwned,
@@ -68,6 +69,7 @@ import { derivePermissions } from "./agentPermissions.ts";
 import { usageRetryAllowed } from "./usagePace.ts";
 import {
   hasFullScreenTypingRespond,
+  hasRawLineTypingRespond,
   anyMatchFresh,
   RawTypingGuard,
   matchFullScreenTypingRespond,
@@ -1083,15 +1085,20 @@ export default async function agentYes({
     const rendered = removeControlCharacters(xtermProxy.tail(12));
     // Skip if output hasn't changed since last heartbeat
     const checkFullScreen = hasFullScreenTypingRespond(conf.typingRespond);
-    const visible = checkFullScreen ? removeControlCharacters(xtermProxy.visibleScreen()) : "";
+    // Raw per-line rules are matched against every visible row, not just the bottom 12
+    // (a short raw prompt near the top of a tall terminal must still be answered).
+    const checkRawLine = hasRawLineTypingRespond(conf.typingRespond);
+    const needsVisible = checkFullScreen || checkRawLine;
+    const visible = needsVisible ? removeControlCharacters(xtermProxy.visibleScreen()) : "";
     // Auto-response turning ON (Ctrl+Y, or enterExclude no longer matching) rechecks
     // the current screen, so a prompt that appeared while it was off is answered.
     const autoAllowedNow = autoResponseAllowed();
     const autoTurnedOn = autoAllowedNow && !lastHeartbeatAutoAllowed;
     lastHeartbeatAutoAllowed = autoAllowedNow;
     const renderedChanged = autoTurnedOn || rendered !== lastHeartbeatRendered;
-    const visibleChanged = checkFullScreen && (autoTurnedOn || visible !== lastHeartbeatVisible);
-    if (!renderedChanged && !visibleChanged) return;
+    const visibleAnyChanged = needsVisible && (autoTurnedOn || visible !== lastHeartbeatVisible);
+    const visibleChanged = checkFullScreen && visibleAnyChanged;
+    if (!renderedChanged && !visibleAnyChanged) return;
     lastHeartbeatRendered = rendered;
     lastHeartbeatVisible = visible;
 
@@ -1099,6 +1106,8 @@ export default async function agentYes({
     // repaint never replays their responses.
     const lines = renderedChanged ? rendered.split("\n").filter((line) => line.trim()) : [];
     let autoActed = false;
+    // Set once an awaited line action has run: later matches come from an older snapshot.
+    let snapshotStale = false;
     const activeRawKeys = new Set<string>();
     const lineRawSends = new Set<string>();
     // Full-screen ownership that still holds on the CURRENT screen (a dialog that just
@@ -1128,12 +1137,16 @@ export default async function agentYes({
         // and an overlapping tick must already see the line action.
         lastLineAutoActed = true;
         await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed);
+        snapshotStale = true; // the screen may have changed while Enter waited
         continue;
       }
 
       // Per-line typingRespond matchers (not `fullScreen`): checked per bottom line
       // to preserve `^...$` anchoring and avoid replaying scrolled-up prompts.
-      const lineTypingAll = matchLineTypingRespond(conf.typingRespond, line);
+      // With raw line rules present, `raw` matches are handled for all visible rows below.
+      const lineTypingAll = matchLineTypingRespond(conf.typingRespond, line).filter(
+        (m) => !(checkRawLine && m.raw),
+      );
       for (const m of lineTypingAll)
         if (m.raw) activeRawKeys.add(RawTypingGuard.key(m.sendString, line));
       if (autoResponseAllowed() && lineTypingAll.length) {
@@ -1156,6 +1169,7 @@ export default async function agentYes({
               }),
           )
           .toCount();
+        if (lineTypingMatched.some((m) => !m.raw)) snapshotStale = true;
         continue;
       }
 
@@ -1186,7 +1200,29 @@ export default async function agentYes({
       }
     }
 
-    if (renderedChanged) {
+    if (checkRawLine && (renderedChanged || visibleAnyChanged)) {
+      for (const row of visible.split("\n").filter((r) => r.trim())) {
+        if (conf.enter?.some((rx: RegExp) => rx.test(row))) continue; // enter wins on its row
+        const rawAll = matchLineTypingRespond(conf.typingRespond, row).filter((m) => m.raw);
+        for (const m of rawAll) activeRawKeys.add(RawTypingGuard.key(m.sendString, row));
+        if (!rawAll.length || !autoResponseAllowed()) continue;
+        const { send, skippedRaw } = dropStaleRaw(rawAll, snapshotStale);
+        if (skippedRaw) {
+          lastHeartbeatRendered = ""; // re-read the real screen next tick instead of this snapshot
+          lastHeartbeatVisible = "";
+          continue;
+        }
+        for (const k of answeredLineRawSends(send, true, ownedNow)) lineRawSends.add(k);
+        const toSend = claimLineTypingMatches(rawTypingGuard, send, row, ownedNow);
+        if (toSend.length) {
+          autoActed = true;
+          lastLineAutoActed = true; // before any await
+          for (const match of toSend)
+            await sendTypingMatch(ctx.messageContext, match, { canSend: autoResponseAllowed });
+        }
+      }
+    }
+    if (renderedChanged || (checkRawLine && visibleAnyChanged)) {
       rawTypingGuard.retain(activeRawKeys);
       lastLineRawSends = lineRawSends;
     }

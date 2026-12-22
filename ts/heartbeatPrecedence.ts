@@ -132,3 +132,18 @@ export function answeredLineRawSends(
     .filter((m) => m.raw && !ownedByFullScreen.has(m.sendString))
     .map((m) => m.sendString);
 }
+
+/**
+ * Split per-line matches for a snapshot that an earlier awaited line action (`sendEnter`,
+ * a non-raw send) may have outdated. A raw key would be injected into whatever replaced
+ * the prompt, so stale raw matches are dropped (`skippedRaw` asks for a fresh evaluation
+ * on the next tick); non-raw matches keep their existing behaviour.
+ */
+export function dropStaleRaw(
+  matches: TypingMatch[],
+  snapshotStale: boolean,
+): { send: TypingMatch[]; skippedRaw: boolean } {
+  if (!snapshotStale) return { send: matches, skippedRaw: false };
+  const send = matches.filter((m) => !m.raw);
+  return { send, skippedRaw: send.length !== matches.length };
+}

@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { RawTypingGuard } from "./configShared.ts";
+import {
+  hasRawLineTypingRespond,
+  matchLineTypingRespond,
+  normalizeCliConfig,
+  RawTypingGuard,
+} from "./configShared.ts";
 import {
   answeredLineRawSends,
   carryLineActed,
   currentFullScreenOwned,
   claimLineTypingMatches,
+  dropStaleRaw,
   retainFullScreenRaw,
   selectFullScreenSendsOwned,
   serializeTicks,
@@ -216,5 +222,43 @@ describe("currentFullScreenOwned", () => {
     // Dialog gone, replaced by a different bottom-line prompt with the same response.
     const gone = currentFullScreenOwned(owned, []);
     expect(claimLineTypingMatches(line, rule, "Run it? (y/n)", gone)).toEqual(rule);
+  });
+});
+
+describe("raw per-line rules over all visible rows", () => {
+  const cfg = normalizeCliConfig({
+    typingRespond: { k: [{ pattern: "^Press any key$", raw: true }] },
+  });
+  it("matches a short raw prompt on row 2 of a 24-row screen, which tail(12) misses", () => {
+    expect(hasRawLineTypingRespond(cfg.typingRespond)).toBe(true);
+    const rows = Array.from({ length: 24 }, (_, i) => (i === 1 ? "Press any key" : ""));
+    const rawHits = (rs: string[]) =>
+      rs.filter((r) => r.trim()).flatMap((r) => matchLineTypingRespond(cfg.typingRespond, r));
+    expect(rawHits(rows.slice(-12))).toEqual([]); // the old bottom-12 view
+    expect(rawHits(rows)).toEqual([{ sendString: "k", raw: true }]);
+    // Duplicate suppression still holds across repeated evaluations of the same row.
+    const guard = new RawTypingGuard();
+    const hit = rawHits(rows);
+    expect(claimLineTypingMatches(guard, hit, "Press any key")).toEqual(hit);
+    expect(claimLineTypingMatches(guard, hit, "Press any key")).toEqual([]);
+  });
+  it("a plain per-line rule does not enable the visible-row pass", () => {
+    const plain = normalizeCliConfig({ typingRespond: { y: [{ pattern: "Continue?" }] } });
+    expect(hasRawLineTypingRespond(plain.typingRespond)).toBe(false);
+  });
+});
+
+describe("dropStaleRaw", () => {
+  it("never sends a raw match from a snapshot an awaited Enter may have replaced", () => {
+    const matches = [
+      { sendString: "k", raw: true },
+      { sendString: "n", raw: false },
+    ];
+    expect(dropStaleRaw(matches, false)).toEqual({ send: matches, skippedRaw: false });
+    expect(dropStaleRaw(matches, true)).toEqual({
+      send: [{ sendString: "n", raw: false }],
+      skippedRaw: true,
+    });
+    expect(dropStaleRaw([{ sendString: "n", raw: false }], true).skippedRaw).toBe(false);
   });
 });
