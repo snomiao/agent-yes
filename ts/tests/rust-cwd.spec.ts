@@ -48,6 +48,8 @@ describe.skipIf(!hasRustBinary)("Rust binary working directory", () => {
         ...process.env,
         // Use local Rust binary if available to speed up test
         AGENT_YES_CACHE_DIR: join(TEST_DIR, ".cache"),
+        // Piped stdout forks by default; stay in the foreground to read the logs.
+        AGENT_YES_ATTACH: "1",
       },
     });
 

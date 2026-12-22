@@ -301,8 +301,6 @@ pub trait Probes {
     fn debug_env(&self) -> bool;
     fn tray_env(&self) -> bool;
     fn dyld_env(&self) -> bool;
-    /// AGENT_YES_PID is set and not empty.
-    fn nested(&self) -> bool;
     fn attach_env(&self) -> bool;
     fn stdout_tty(&self) -> bool;
     fn spawn_gate(&self) -> SpawnGate;
@@ -1001,8 +999,9 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     if probes.env_files() != EnvFiles::None {
         return Back(Reason::EnvFiles);
     }
-    // shouldForkNested (ts/forkNested.ts) with detach false.
-    if !probes.attach_env() && !probes.stdout_tty() && probes.nested() {
+    // shouldForkNested (ts/forkNested.ts) with detach false: any start whose
+    // stdout is not a terminal is detached by the JavaScript, nested or not.
+    if !probes.attach_env() && !probes.stdout_tty() {
         return Back(Reason::NestedBackground);
     }
     match probes.spawn_gate() {
@@ -1800,9 +1799,6 @@ mod tests {
         }
         fn dyld_env(&self) -> bool {
             self.b("dyldEnv")
-        }
-        fn nested(&self) -> bool {
-            self.b("nested")
         }
         fn attach_env(&self) -> bool {
             self.b("attachEnv")
