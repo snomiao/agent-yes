@@ -28,6 +28,20 @@ describe("isNonce", () => {
   });
 });
 
+describe("resolveReplyRoute retired deliveries", () => {
+  it("never routes a retired record, nor its queued placeholder", () => {
+    const placeholder = rec({ at: 1, submission: "queued" });
+    const retired = rec({ at: 2, submission: "retired" });
+    for (const inbox of [[retired], [placeholder, retired], [retired, placeholder]]) {
+      expect(resolveReplyRoute(inbox, ME, "3f9a1c2e")).toMatchObject({ ok: false, missing: true });
+    }
+    // A genuinely delivered (even unconfirmed) record of the same nonce still routes.
+    expect(
+      resolveReplyRoute([placeholder, rec({ at: 2, submission: "not-submitted" })], ME, "3f9a1c2e"),
+    ).toMatchObject({ ok: true });
+  });
+});
+
 describe("resolveReplyRoute", () => {
   it("answers a same-host sender by its exact stable agent id", () => {
     expect(resolveReplyRoute([rec({})], ME, "3f9a1c2e")).toEqual({

@@ -6796,7 +6796,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           at: Date.now(),
           ...(msg.record as Omit<MessageRecord, "at">),
           confirmed: false,
-          submission: "not-submitted",
+          submission: "retired",
         } as MessageRecord);
         if (gone) return 1;
         continue;
@@ -6815,25 +6815,22 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
       const record = (await readGlobalPids()).find((r) => r.pid === pid);
       // A reply parked for one exact session must not be typed into whatever now
       // holds the pid (recycled, or restarted under a new identity).
-      if (record && msg.expected) {
-        const { agentId, startedAt } = msg.expected;
-        const changed =
-          (agentId && record.agent_id !== agentId) ||
-          (startedAt && record.started_at !== startedAt);
-        if (changed) {
-          await retirePending(
-            pid,
-            name,
-            "the pid now belongs to a different session than the message was addressed to",
-          );
-          await recordMessage({
-            at: Date.now(),
-            ...(msg.record as Omit<MessageRecord, "at">),
-            confirmed: false,
-            submission: "not-submitted",
-          } as MessageRecord);
-          continue;
-        }
+      const retireChanged = async () => {
+        await retirePending(
+          pid,
+          name,
+          "the pid now belongs to a different session than the message was addressed to",
+        );
+        await recordMessage({
+          at: Date.now(),
+          ...(msg.record as Omit<MessageRecord, "at">),
+          confirmed: false,
+          submission: "retired",
+        } as MessageRecord);
+      };
+      if (record && sessionChanged(record, msg.expected)) {
+        await retireChanged();
+        continue;
       }
       if (record && !isSlashCommand(msgBody) && !isExitRequest(msgBody)) {
         const { waitForUsagePace } = await import("./usagePace.ts");
@@ -6843,8 +6840,16 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
       // A draft nobody touches (unchanged at 1/2/4/8 s) is submitted for its
       // owner here too, so a message parked behind it is not stuck forever.
       if (record && !msg.interrupt && !(await isUserTyping(pid))) await submitStableDraft(record);
+      let retiredUnderLock = false;
       if (record && !(await isUserTyping(pid))) {
         await withIpcLock(pid, async () => {
+          // Re-read the live registration under the lock: the pid may have changed
+          // session while this waited, and nothing may touch the composer then.
+          const live = (await readGlobalPids()).find((r) => r.pid === pid);
+          if (live && sessionChanged(live, msg.expected)) {
+            retiredUnderLock = true;
+            return;
+          }
           // Re-check under the lock, right before the write.
           if (await isUserTyping(pid)) return;
           if (record.cli === "agy") await ensureAgyComposerFocus(record, msg.fifoPath);
@@ -6867,6 +6872,10 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           );
         });
       }
+      if (retiredUnderLock as boolean) {
+        await retireChanged();
+        continue;
+      }
       if (result) {
         const d = result as Awaited<ReturnType<typeof deliverBody>>;
         if (dupKey) delivered.set(dupKey, Date.now());
@@ -6888,6 +6897,18 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
   } finally {
     if ((await liveDrainer(pid)) === process.pid) await rm(lockFile, { force: true });
   }
+}
+
+/** Does the live registration differ from the exact session a parked message was addressed to? */
+export function sessionChanged(
+  record: { agent_id?: string | null; started_at?: number },
+  expected: { agentId?: string | null; startedAt?: number | null } | undefined,
+): boolean {
+  if (!expected) return false;
+  return Boolean(
+    (expected.agentId && record.agent_id !== expected.agentId) ||
+      (expected.startedAt && record.started_at !== expected.startedAt),
+  );
 }
 
 /**

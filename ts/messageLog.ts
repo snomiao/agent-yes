@@ -110,8 +110,12 @@ export interface MessageRecord {
   code?: string;
   /** Whether `ay send` confirmed the CLI acted on it. */
   confirmed?: boolean;
-  /** Destination submission evidence; queued is accepted but not yet submitted. */
-  submission?: "submitted" | "queued" | "not-submitted" | "unchecked";
+  /**
+   * Destination submission evidence; queued is accepted but not yet submitted.
+   * `retired`: the parked message was dropped without ever being written to the
+   * target (it exited, expired, or the pid changed session), so it is never routable.
+   */
+  submission?: "submitted" | "queued" | "not-submitted" | "unchecked" | "retired";
   /** Whether the body was wrapped in an `[ay-msg …]` attribution block. */
   wrapped: boolean;
   /** The remote url/alias when this message crossed the wire (`ay send <remote>:<kw>`);

@@ -5821,6 +5821,67 @@ describe("subcommands.cmdReply", () => {
     },
   );
 
+  it("sessionChanged compares the exact addressed session, ignoring an absent expectation", async () => {
+    const { sessionChanged } = await loadModule();
+    const live = { agent_id: "ee0000000001", started_at: 1000 };
+    expect(sessionChanged(live, undefined)).toBe(false);
+    expect(sessionChanged(live, { agentId: "ee0000000001", startedAt: 1000 })).toBe(false);
+    expect(sessionChanged(live, { agentId: "ee0000000002" })).toBe(true);
+    expect(sessionChanged(live, { startedAt: 999 })).toBe(true);
+    expect(sessionChanged({ ...live, agent_id: null }, { agentId: "ee0000000001" })).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "retires a parked reply, writing nothing, when the pid changes session while the drainer waits for the IPC lock",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { withIpcLock } = await import("./ipcLock.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "swap.input");
+      const log = path.join(testHome, "swap.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      const startedAt = Date.now() - 60_000;
+      const base = {
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: startedAt,
+      };
+      await appendGlobalPid({ ...base, agent_id: "ee0000000001" });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "reply for the first session",
+        trailing: "",
+        identity: "reply for the first session",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "reply" },
+        expected: { agentId: "ee0000000001", startedAt },
+      });
+      const drain = (async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return runSubcommand(["bun", "cli.js", "send-drain", String(pid)]);
+      })();
+      // The session changes hands while the drainer is blocked on the input lock.
+      await withIpcLock(pid, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        await appendGlobalPid({ ...base, agent_id: "ee0000000002" });
+      });
+      expect(await drain).toBe(0);
+      expect(await listPending(pid)).toEqual([]);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+    },
+  );
+
   it("is a manager subcommand (so `cy reply to the email` still reaches the agent)", async () => {
     const mod = await loadModule();
     expect(mod.isSubcommand("reply", true)).toBe(true);

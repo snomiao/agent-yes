@@ -102,6 +102,8 @@ export function resolveReplyRoute(
     return !superseded;
   });
   const hits = candidates.filter((rec) => {
+    // A retired message was dropped unwritten: it was never delivered, so it is never routable.
+    if (rec.submission === "retired") return false;
     if (!partyMatches(rec.to, me.agent_id, me.pid)) return false;
     // PID-only recipient match (no agent_id on either side): a record older than
     // this process predates it, so it belongs to an earlier holder of the PID.
