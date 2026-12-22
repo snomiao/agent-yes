@@ -324,6 +324,17 @@ describe("front door: the state rules, by hand", () => {
     expect(outcomeOf(d)).toBe(expected);
   });
 
+  it("routes `ay serve status --show` to Rust, but `--json` (with or without `--show`) to the TypeScript status", () => {
+    expect(outcomeOf(decide("ay", ["serve", "status", "--show"], ALL_CLEAR))).toBe("native");
+    expect(outcomeOf(decide("ay", ["serve", "status", "--json"], ALL_CLEAR))).toBe("subcommand");
+    expect(outcomeOf(decide("ay", ["serve", "status", "--show", "--json"], ALL_CLEAR))).toBe(
+      "subcommand",
+    );
+    expect(outcomeOf(decide("ay", ["serve", "status", "--json", "--show"], ALL_CLEAR))).toBe(
+      "subcommand",
+    );
+  });
+
   it("answers the version line with the probed version, label and build", () => {
     expect(
       decide("ay", ["-y", "claude", "--version"], {

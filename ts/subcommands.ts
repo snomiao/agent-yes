@@ -783,6 +783,7 @@ const SUBCOMMANDS = new Set([
 const MANAGER_SUBCOMMANDS = new Set([
   "feedback",
   // manage this host
+  "auth",
   "box",
   "fleet",
   "setup",
@@ -1166,6 +1167,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await (await import("./cmdPs.ts")).cmdPs(rest);
       case "usage":
         return await (await import("./usageCli.ts")).cmdUsage(rest);
+      case "auth":
+        return await (await import("./authCli.ts")).cmdAuth(rest);
       case "status":
         return await cmdStatus(rest);
       case "whoami":

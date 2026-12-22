@@ -76,6 +76,7 @@ pub const SUBCOMMANDS: &[&str] = &[
 pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     "feedback",
     // manage this host
+    "auth",
     "box",
     "fleet",
     "setup",
@@ -679,9 +680,9 @@ mod tests {
         for other in ["claude", "codex", "-p", "--cli=claude", "restartx", "hello"] {
             assert!(!is_subcommand(other, true), "{other} is not a subcommand");
         }
-        // `setup` and account-scoped `my` are manager-only: subcommands for
-        // `ay`/`agent-yes`, not prompt words captured by a cli-bound alias.
-        for sub in ["setup", "my"] {
+        // `setup`, `auth` and account-scoped `my` are manager-only: subcommands for
+        // `ay`/`agent-yes`, not prompt words captured by a cli-bound alias like `cy`.
+        for sub in ["setup", "auth", "my"] {
             assert!(is_subcommand(sub, true));
             assert!(!is_subcommand(sub, false));
         }

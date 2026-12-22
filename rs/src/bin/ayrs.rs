@@ -1,10 +1,9 @@
-//! `ayrs` — thin transitional wrapper around [`agent_yes::serve::cli`].
+//! `ayrs` — standalone pure-Rust ay-serve daemon.
 //!
-//! `agent-yes` (`ay serve ...`) now embeds the exact same Rust serve entry
-//! point natively. This standalone binary is kept as a transitional alias so
-//! existing `ayrs serve ...` invocations and installed service units continue
+//! Thin shim over `agent_yes::serve::cli::run_ayrs_main` so `ayrs` continues
 //! to work unchanged.
 
 fn main() -> anyhow::Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     agent_yes::serve::cli::run_ayrs_main()
 }
