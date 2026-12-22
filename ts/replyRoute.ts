@@ -30,7 +30,20 @@ function bodyHasNonce(body: string, nonce: string): boolean {
   return new RegExp(`^\\s*<ay-(?:remote-)?msg-${nonce}[\\s>]`, "i").test(body);
 }
 
-export type ExactLocalTarget = { kind: "agent_id"; value: string } | { kind: "pid"; value: number };
+/**
+ * A legacy `pid` target carries `sentAt` (the message timestamp): a live process
+ * with that PID that started AFTER `sentAt` is a recycled PID, not the sender.
+ */
+export type ExactLocalTarget =
+  | { kind: "agent_id"; value: string }
+  | { kind: "pid"; value: number; sentAt: number };
+
+/** The replying agent's own identity; `started_at` bounds legacy PID-matched inbox records. */
+export type ReplySelf = {
+  agent_id?: string | null;
+  pid?: number | null;
+  started_at?: number | null;
+};
 
 export type ReplyRoute =
   | { ok: true; target: string; remote: false; local: ExactLocalTarget }
@@ -51,11 +64,15 @@ function isWireRecord(rec: MessageRecord): boolean {
  */
 export function resolveReplyRoute(
   inbox: MessageRecord[],
-  me: { agent_id?: string | null; pid?: number | null },
+  me: ReplySelf,
   nonce: string,
 ): ReplyRoute {
   const hits = inbox.filter((rec) => {
     if (!partyMatches(rec.to, me.agent_id, me.pid)) return false;
+    // PID-only recipient match (no agent_id on either side): a record older than
+    // this process predates it, so it belongs to an earlier holder of the PID.
+    const byPidOnly = !(me.agent_id && rec.to?.agent_id);
+    if (byPidOnly && typeof me.started_at === "number" && rec.at < me.started_at) return false;
     if (rec.nonce) return rec.nonce.toLowerCase() === nonce.toLowerCase();
     return isWireRecord(rec) && bodyHasNonce(rec.body, nonce);
   });
@@ -86,10 +103,13 @@ export function resolveReplyRoute(
         });
       }
     } else if (from?.pid && Number.isInteger(from.pid) && from.pid > 0) {
-      targets.set(`local:pid:${from.pid}`, {
+      const key = `local:pid:${from.pid}`;
+      const prev = targets.get(key);
+      const prevSentAt = prev?.local.kind === "pid" ? prev.local.sentAt : Infinity;
+      targets.set(key, {
         target: String(from.pid),
         remote: false,
-        local: { kind: "pid", value: from.pid },
+        local: { kind: "pid", value: from.pid, sentAt: Math.min(prevSentAt, rec.at) },
       });
     } else {
       unroutableErrors.push("it has no agent sender (a human shell or the console wrote it)");

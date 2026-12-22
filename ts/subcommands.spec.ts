@@ -5893,6 +5893,35 @@ describe("subcommands.cmdReply", () => {
         runSubcommand(["bun", "cli.js", "reply", "cafe1234", "--no-wait", "done"]),
       ).resolves.toBe(1);
       expect(stderr.join("")).toMatch(/no live agent has exact pid 777777/);
+
+      // A legacy PID reply must be refused when the current live process holding
+      // that PID started AFTER the message was recorded (recycled sender PID).
+      const recycledSentAt = Date.now() - 60_000;
+      await appendGlobalPid({
+        pid: process.ppid,
+        cli: "claude",
+        prompt: null,
+        cwd,
+        log_file: null,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: recycledSentAt + 30_000,
+        agent_id: "re9999990000",
+      });
+      await recordInbox({
+        at: recycledSentAt,
+        nonce: "babe5678",
+        from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+        to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+        body: "from earlier pid holder",
+        wrapped: true,
+      });
+      stderr.length = 0;
+      await expect(
+        runSubcommand(["bun", "cli.js", "reply", "babe5678", "--no-wait", "done"]),
+      ).resolves.toBe(1);
+      expect(stderr.join("")).toMatch(/restarted\/recycled after the message was sent/);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

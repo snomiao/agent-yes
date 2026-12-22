@@ -38,13 +38,33 @@ describe("resolveReplyRoute", () => {
     });
   });
 
-  it("falls back to an exact pid for a legacy sender with no agent id", () => {
-    const r = resolveReplyRoute([rec({ from: { ...peer, agent_id: null } })], ME, "3f9a1c2e");
+  it("falls back to an exact pid with sentAt for a legacy sender with no agent id", () => {
+    const r = resolveReplyRoute(
+      [rec({ at: 500, from: { ...peer, agent_id: null } })],
+      ME,
+      "3f9a1c2e",
+    );
     expect(r).toEqual({
       ok: true,
       target: "1111",
       remote: false,
-      local: { kind: "pid", value: 1111 },
+      local: { kind: "pid", value: 1111, sentAt: 500 },
+    });
+    // Multiple legacy records from the same PID keep the earliest sentAt so any
+    // process started after that message is treated as a recycled PID.
+    const multi = resolveReplyRoute(
+      [
+        rec({ at: 900, from: { ...peer, agent_id: null } }),
+        rec({ at: 400, from: { ...peer, agent_id: null } }),
+      ],
+      ME,
+      "3f9a1c2e",
+    );
+    expect(multi).toEqual({
+      ok: true,
+      target: "1111",
+      remote: false,
+      local: { kind: "pid", value: 1111, sentAt: 400 },
     });
   });
 
@@ -76,9 +96,24 @@ describe("resolveReplyRoute", () => {
     if (!r.ok) expect(r.error).toMatch(/no message 3f9a1c2e/);
   });
 
-  it("falls back to PID matching for legacy inbox records lacking recipient agent_id", () => {
+  it("falls back to PID matching for legacy inbox records lacking recipient agent_id, excluding entries older than started_at", () => {
     const legacyTo = { pid: ME.pid, cli: "codex", cwd: "/repo/beta" };
-    expect(resolveReplyRoute([rec({ to: legacyTo })], ME, "3f9a1c2e")).toEqual({
+    const meWithStart = { ...ME, started_at: 1000 };
+    // Older than current process's started_at → belongs to a previous PID holder.
+    const stale = resolveReplyRoute([rec({ at: 500, to: legacyTo })], meWithStart, "3f9a1c2e");
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.error).toMatch(/no message 3f9a1c2e/);
+
+    // At or after current process's started_at → allowed.
+    expect(resolveReplyRoute([rec({ at: 1000, to: legacyTo })], meWithStart, "3f9a1c2e")).toEqual({
+      ok: true,
+      target: "pe000000bbbb",
+      remote: false,
+      local: { kind: "agent_id", value: "pe000000bbbb" },
+    });
+
+    // Stable agent_id matches still survive restarts even when rec.at < started_at.
+    expect(resolveReplyRoute([rec({ at: 500, to: mine })], meWithStart, "3f9a1c2e")).toEqual({
       ok: true,
       target: "pe000000bbbb",
       remote: false,

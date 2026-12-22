@@ -7050,10 +7050,23 @@ async function cmdSend(
   const record = internal.exactLocalTarget
     ? await (async () => {
         const target = internal.exactLocalTarget!;
-        const matches = (await listRecords(undefined, opts)).filter((r) =>
-          target.kind === "agent_id" ? r.agent_id === target.value : r.pid === target.value,
+        const candidates = await listRecords(undefined, opts);
+        const matches = candidates.filter((r) =>
+          target.kind === "agent_id"
+            ? r.agent_id === target.value
+            : r.pid === target.value && r.started_at <= target.sentAt,
         );
         if (matches.length === 0) {
+          if (target.kind === "pid") {
+            const recycled = candidates.find(
+              (r) => r.pid === target.value && r.started_at > target.sentAt,
+            );
+            if (recycled) {
+              throw new Error(
+                `pid ${target.value} was restarted/recycled after the message was sent — refusing to reply to a different session`,
+              );
+            }
+          }
           throw new Error(
             target.kind === "agent_id"
               ? `no live agent has exact id "${target.value}"`
