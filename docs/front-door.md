@@ -418,7 +418,7 @@ comparison of 10.6 runs with `NODE_ENV=production` and with `NODE_ENV=test`, and
 differs from the run without it, the exception goes.
 
 **T9, config keys that hold patterns**: `ready fatal working enter enterExclude typingRespond
-restartWithoutContinueArg updateAvailable autoRetry needsInput resumeCommand`
+restartWithoutContinueArg updateAvailable autoRetry needsInput scrolledUp resumeCommand`
 (`AY:ts/configShared.ts:78-109`: the JavaScript compiles each with `new RegExp`, which can throw).
 
 ### 3.5 The rules, in evaluation order

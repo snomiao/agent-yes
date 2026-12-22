@@ -4,7 +4,7 @@ import path from "path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enqueuePending, listPending, readPending } from "./composerGuard.ts";
-import { SEND_EXIT_QUEUED, streamSendBatches } from "./subcommands.ts";
+import { SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, streamSendBatches } from "./subcommands.ts";
 
 const timing = { debounceMs: 5, maxWaitMs: 20 };
 // One line per batch, so batching is deterministic however the input is paced.
@@ -96,6 +96,21 @@ describe("ay send --lines streaming", () => {
     const msg = err.mock.calls.map((call: unknown[]) => String(call[0])).join("");
     expect(msg).toContain("stdin streaming stopped: a batch failed (exit 3)");
     expect(msg).toContain("1 earlier batch(es) were queued");
+  });
+
+  it("keeps streaming when a target is blocked at a prompt (exit 6)", async () => {
+    const sent: string[] = [];
+    const code = await streamSendBatches(
+      paced(["one\n", "two\n", "three\n"]),
+      async (body) => {
+        sent.push(body);
+        return SEND_EXIT_NEEDS_INPUT;
+      },
+      oneLine,
+      timing,
+    );
+    expect(sent).toEqual(["one\n", "two\n", "three\n"]);
+    expect(code).toBe(SEND_EXIT_NEEDS_INPUT);
   });
 
   it("delivers identical consecutive batches instead of dropping them", async () => {

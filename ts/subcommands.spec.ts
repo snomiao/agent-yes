@@ -2704,12 +2704,19 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
     }
   }
 
-  async function send(fifo: string, log: string, body: string, extraArgs: string[] = []) {
+  async function send(
+    fifo: string,
+    log: string,
+    body: string,
+    extraArgs: string[] = [],
+    cli = "claude",
+    force = true,
+  ) {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     await appendGlobalPid({
       pid: process.pid,
-      cli: "claude",
+      cli,
       prompt: null,
       cwd: process.cwd(),
       log_file: log,
@@ -2734,7 +2741,7 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
         "send",
         String(process.pid),
         body,
-        "--force",
+        ...(force ? ["--force"] : []),
         ...extraArgs,
       ]);
       return { code, stdout: stdout.join("") };
@@ -2868,6 +2875,119 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(!itUnix)("parks a send at a permission prompt and returns exit 6", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-blocked-send-"));
+    const log = path.join(dir, "session.log");
+    try {
+      // Give the fixture an existing drainer so it keeps the pending record
+      // available for inspection and never launches a background process.
+      const pendingDir = path.join(process.env.AGENT_YES_HOME!, "pending");
+      await mkdir(pendingDir, { recursive: true });
+      await writeFile(path.join(pendingDir, process.pid + ".drainer"), String(process.pid));
+      await writeFile(log, "May I proceed?\r\n❯ 1. Allow\r\n  2. Cancel\r\n");
+      await withDrainedFifo(
+        async (fifo) => {
+          const { code, stdout } = await send(fifo, log, "queued example");
+          expect(code).toBe(6);
+          expect(stdout).toContain("QUEUED");
+          const { listPending, readPending } = await import("./composerGuard.ts");
+          const [queued] = await listPending(process.pid);
+          expect((await readPending(process.pid, queued!))?.record.body).toBe("queued example");
+        },
+        () => {},
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!itUnix)(
+    "keeps a live numbered Codex menu with footer chrome blocked (exit 6), not a draft (exit 4)",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-blocked-send-"));
+      const log = path.join(dir, "session.log");
+      try {
+        const pendingDir = path.join(process.env.AGENT_YES_HOME!, "pending");
+        await mkdir(pendingDir, { recursive: true });
+        await writeFile(path.join(pendingDir, process.pid + ".drainer"), String(process.pid));
+        await writeFile(
+          log,
+          "\x1b[2J" +
+            [
+              "  Would you like to run this command?",
+              "\u203a 1. Allow",
+              "  2. Cancel",
+              "",
+              "  gpt-5 default \u00b7 /repo/alpha",
+            ]
+              .map((t, i) => `\x1b[${40 + i};1H${t}`)
+              .join(""),
+        );
+        await withDrainedFifo(
+          async (fifo) => {
+            const { code, stdout } = await send(fifo, log, "queued example", [], "codex");
+            expect(code).toBe(6);
+            expect(stdout).toContain("QUEUED");
+          },
+          () => {},
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!itUnix)(
+    "a typing-backoff-parked send queued behind a prompt-parked message inherits parkedAtPrompt",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-inherit-send-"));
+      const log = path.join(dir, "session.log");
+      let typing: ReturnType<typeof setInterval> | undefined;
+      try {
+        const home = process.env.AGENT_YES_HOME!;
+        const pendingDir = path.join(home, "pending");
+        await mkdir(pendingDir, { recursive: true });
+        // An existing drainer keeps the records for inspection (no background process).
+        await writeFile(path.join(pendingDir, process.pid + ".drainer"), String(process.pid));
+        await writeFile(log, "all done\r\n❯ \r\n");
+        const { enqueuePending, listPending, readPending } = await import("./composerGuard.ts");
+        await enqueuePending({
+          queuedAt: Date.now() - 1000,
+          pid: process.pid,
+          fifoPath: "/x/fifo",
+          fullBody: "first",
+          trailing: "\r",
+          identity: "first",
+          record: {},
+          parkedAtPrompt: true,
+        });
+        // The user keeps typing for longer than the send's typing backoff, so the new
+        // send is parked by the typing guard (parkReason already set) behind it.
+        const { stdinActivityPath } = await loadModule();
+        await mkdir(path.dirname(stdinActivityPath(process.pid)), { recursive: true });
+        const touch = () => writeFile(stdinActivityPath(process.pid), String(Date.now()));
+        await touch();
+        typing = setInterval(() => void touch(), 400);
+        await withDrainedFifo(
+          async (fifo) => {
+            const { code } = await send(fifo, log, "second", [], "claude", false);
+            expect(code).toBe(4);
+            const names = await listPending(process.pid);
+            const second = (await Promise.all(names.map((n) => readPending(process.pid, n)))).find(
+              (m) => m?.fullBody.includes("second"),
+            );
+            expect(second?.parkedAtPrompt).toBe(true);
+          },
+          () => {},
+        );
+      } finally {
+        if (typing) clearInterval(typing);
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 
   it.skipIf(!itUnix)("reports QUEUED with its distinct exit 4", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "ay-queue-e2e-"));
@@ -5743,6 +5863,14 @@ describe("drainerLauncher", () => {
     expect(drainerLauncher("/usr/local/bin/bun", undefined, null)).toBeNull();
   });
 
+  it("re-runs the CLI script when a Node sender starts a drainer", async () => {
+    const { drainerLauncher } = await loadModule();
+    expect(drainerLauncher("/usr/bin/node", "/repo/dist/cli.js", undefined)).toEqual([
+      "/usr/bin/node",
+      "/repo/dist/cli.js",
+    ]);
+  });
+
   it("re-runs a compiled single-file binary as itself", async () => {
     const { drainerLauncher } = await loadModule();
     expect(drainerLauncher("/opt/ay/ay", "/$bunfs/root/cli", "/usr/local/bin/ay")).toEqual([
@@ -6704,6 +6832,266 @@ describe("inspectSubmission: shells without a composer", () => {
     expect(inspectSubmission(["alice@box:~/repo$ "], "echo PIPE_OK_1").submission).toBe(
       "not-submitted",
     );
+  });
+});
+
+describe("ay send: a target blocked at a prompt", () => {
+  it("names the prompt as the park reason, with its question", async () => {
+    const { promptParkReason } = await loadModule();
+    expect(promptParkReason({ state: "needs_input", question: "Do you want to proceed?" })).toBe(
+      "it is waiting at a prompt (needs_input): Do you want to proceed?",
+    );
+    expect(promptParkReason({ state: "needs_input", question: null })).toBe(
+      "it is waiting at a prompt (needs_input)",
+    );
+  });
+
+  it("is not a reason for any other state", async () => {
+    const { promptParkReason } = await loadModule();
+    for (const state of ["active", "idle", "stuck", "stopped", "unreachable"])
+      expect(promptParkReason({ state, question: "x?" })).toBeNull();
+    expect(promptParkReason(null)).toBeNull();
+  });
+
+  it("exits 6 (distinct from 4) and tells the sender how to unblock it", async () => {
+    const { SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, blockedPromptHint } = await loadModule();
+    expect(SEND_EXIT_NEEDS_INPUT).toBe(6);
+    expect(SEND_EXIT_NEEDS_INPUT).not.toBe(SEND_EXIT_QUEUED);
+    const hint = blockedPromptHint(1111);
+    expect(hint).toMatch(/blocked at a prompt/);
+    expect(hint).toMatch(/ay select 1111 <N>/);
+    expect(hint).toMatch(/delivered once it clears/);
+  });
+
+  it("recommends ay select only for numbered menus", async () => {
+    const { blockedPromptHint } = await loadModule();
+    const unnumbered = blockedPromptHint(1111, false);
+    expect(unnumbered).not.toMatch(/ay select/);
+    expect(unnumbered).toMatch(/ay key 1111 enter/);
+    expect(unnumbered).toMatch(/ay attach 1111/);
+    expect(blockedPromptHint(1111, true)).toMatch(/ay select 1111 <N>/);
+  });
+
+  it("treats a fresh empty composer below a historical numbered line as not blocked", async () => {
+    const { readComposerState } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-composer-"));
+    const file = path.join(dir, "1111.raw.log");
+    await writeFile(
+      file,
+      "\x1b[2J" +
+        [
+          "\u203a 1. old prompt",
+          "  answer to the old prompt",
+          "",
+          "\u203a ",
+          "",
+          "  gpt-5 default \u00b7 /repo/alpha",
+        ]
+          .map((t, i) => `\x1b[${40 + i};1H${t}`)
+          .join(""),
+    );
+    const state = await readComposerState({ pid: 1111, cli: "codex", log_file: file } as never);
+    expect(state, JSON.stringify(state)).toMatchObject({ kind: "empty" });
+  });
+
+  it("reads a typed draft below a historical numbered line as a draft, not a blocked prompt", async () => {
+    const { readComposerState } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-composer-"));
+    const file = path.join(dir, "1111.raw.log");
+    await writeFile(
+      file,
+      "\x1b[2J" +
+        [
+          "\u203a 1. old prompt",
+          "  answer to the old prompt",
+          "",
+          "\u203a half typed",
+          "",
+          "  gpt-5 default \u00b7 /repo/alpha",
+        ]
+          .map((t, i) => `\x1b[${40 + i};1H${t}`)
+          .join(""),
+    );
+    const state = await readComposerState({ pid: 1111, cli: "codex", log_file: file } as never);
+    expect(state.kind).toBe("draft");
+  });
+
+  async function menuRecord(cli: string, rows: string[]) {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-composer-"));
+    const file = path.join(dir, "1111.raw.log");
+    await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+    return { pid: 1111, cli, log_file: file } as never;
+  }
+
+  it("treats unnumbered needsInput cursors as the menu, not a composer", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    for (const rows of [
+      ["Do you trust the files in this folder?", "\u276f Yes, I trust this folder", "  No, exit"],
+      ["Choose the text style", "\u276f \u2714 Dark mode", "  Light mode"],
+    ]) {
+      expect(await composerIsMenuCursor(await menuRecord("claude", rows))).toBe(true);
+    }
+  });
+
+  it("does not read a lone boxed `❯ 1. ...` draft as a menu cursor, but keeps a real menu", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const rule = "\u2500".repeat(40);
+    const draft = await menuRecord("claude", [
+      "  done with the last step",
+      rule,
+      "\u276f 1. Review the changes",
+      rule,
+      "  ? for shortcuts",
+    ]);
+    expect(await composerIsMenuCursor(draft)).toBe(false);
+    const menu = await menuRecord("claude", [
+      "Do you want to proceed?",
+      "\u276f 1. Allow",
+      "  2. Deny",
+      "  Esc to cancel",
+    ]);
+    expect(await composerIsMenuCursor(menu)).toBe(true);
+  });
+
+  it("never reads an inverse-highlighted numbered menu cursor as a free composer", async () => {
+    const { composerIsMenuCursor, readComposerState } = await loadModule();
+    const record = await menuRecord("claude", [
+      "Do you want to proceed?",
+      "\x1b[7m\u276f 1. Yes\x1b[0m",
+      "  2. No",
+      "  Esc to cancel",
+    ]);
+    // Whatever kind the composer reader assigns, the drainer must see a live menu.
+    expect(await composerIsMenuCursor(record)).toBe(true);
+    expect(["empty", "unknown", "hidden", "draft"]).toContain(
+      (await readComposerState(record)).kind,
+    );
+  });
+
+  it("never presses Enter on a live numbered menu that reads as a draft", async () => {
+    const { submitStableDraft, readComposerState, composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-menu-draft-"));
+    const n = 4321;
+    const fifo_file = path.join(dir, `${n}.fifo`);
+    await writeFile(fifo_file, "");
+    const base = await menuRecord("codex", [
+      "Do you want to proceed?",
+      "\u276f 1. Yes",
+      "  2. No",
+      "",
+      "  ? for shortcuts",
+    ]);
+    const record = { ...(base as object), pid: n, fifo_file } as never;
+    expect(await composerIsMenuCursor(record)).toBe(true);
+    expect((await readComposerState(record)).kind).toBe("draft");
+    const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {});
+    expect(sent).toBe(false);
+    expect(await readFile(fifo_file, "utf-8")).toBe("");
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("parks an initial send at an OpenCode permission dialog instead of pasting into it", async () => {
+    const { enterDialogShown } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-opencode-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Access external directory /repo/alpha\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      await writeFile(ready, "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents\r\n");
+      expect(await enterDialogShown(dialog, "opencode")).toBe(true);
+      expect(await enterDialogShown(ready, "opencode")).toBe(false);
+      expect(await enterDialogShown(undefined, "opencode")).toBe(false);
+
+      // End to end: `ay send` exits 6 (blocked at a prompt) and writes nothing.
+      const { spawnSync } = await import("child_process");
+      const fs = await import("fs");
+      const fifo = path.join(dir, "stdin.fifo");
+      if (process.platform === "win32" || spawnSync("mkfifo", [fifo]).status !== 0) return;
+      const readFd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+      try {
+        const { appendGlobalPid } = await import("./globalPidIndex.ts");
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "opencode",
+          prompt: "dialog-test",
+          cwd: process.cwd(),
+          log_file: dialog,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+        });
+        const mod = await loadModule();
+        const orig = process.stderr.write.bind(process.stderr);
+        (process.stderr as any).write = () => true;
+        let code: number | null;
+        try {
+          code = await mod.runSubcommand(["bun", "cli.js", "send", String(process.pid), "hello"]);
+        } finally {
+          process.stderr.write = orig;
+        }
+        expect(code).toBe(mod.SEND_EXIT_NEEDS_INPUT);
+        const buf = Buffer.alloc(64);
+        let got = 0;
+        try {
+          got = fs.readSync(readFd, buf, 0, 64, null);
+        } catch {}
+        expect(got).toBe(0);
+      } finally {
+        fs.closeSync(readFd);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("drains an OpenCode message once its confirm dialog gives way to the ready screen", async () => {
+    const { promptStillShown } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-opencode-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H  Confirm   Cancel                      \u21c6 select  enter confirm\r\n",
+      );
+      await writeFile(
+        ready,
+        "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents  ctrl+p commands\r\n",
+      );
+      expect(await promptStillShown(dialog, "opencode")).toBe(true);
+      expect(await promptStillShown(ready, "opencode")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps stdin streaming running when batches are parked at a prompt (exit 6)", async () => {
+    const { SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, streamSendBatches } = await loadModule();
+    const sent: string[] = [];
+    const results = [SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, 0];
+    async function* chunks() {
+      yield "first\n";
+      await new Promise((r) => setTimeout(r, 20));
+      yield "second\n";
+      await new Promise((r) => setTimeout(r, 20));
+      yield "third\n";
+    }
+    const code = await streamSendBatches(
+      chunks(),
+      async (body) => {
+        sent.push(body);
+        return results.shift() ?? 0;
+      },
+      (body) => body.split("\n").length <= 2,
+      { debounceMs: 5, maxWaitMs: 15 },
+    );
+    expect(sent).toEqual(["first\n", "second\n", "third\n"]);
+    expect(code).toBe(SEND_EXIT_NEEDS_INPUT);
   });
 });
 
@@ -8055,6 +8443,525 @@ describe("ay attach replay formatting", () => {
     expect(formatAttachReplayOutput("line1\nline2", false)).toBe("line1\nline2\n");
     expect(formatAttachReplayOutput("line1\n", false)).toBe("line1\n");
     expect(formatAttachReplayOutput("", false)).toBe("");
+  });
+});
+
+describe("drainMayDeliver", () => {
+  it("releases a prompt-parked message on an unsupported-composer CLI once the prompt clears", async () => {
+    const { drainMayDeliver } = await import("./composerGuard.ts");
+    // Still at the blocking prompt: keep waiting.
+    expect(drainMayDeliver("unknown", true, true)).toBe(false);
+    // Prompt cleared, composer unrecognized: deliver instead of stranding forever.
+    expect(drainMayDeliver("unknown", true, false)).toBe(true);
+    // Not parked at a prompt: an unreadable composer still waits.
+    expect(drainMayDeliver("unknown", undefined, false)).toBe(false);
+    expect(drainMayDeliver("draft", true, false)).toBe(false);
+    expect(drainMayDeliver("hidden", true, false)).toBe(false);
+    expect(drainMayDeliver("empty", undefined, false)).toBe(true);
+  });
+});
+
+describe("prompt-parked drain safety", () => {
+  it("keeps a prompt-parked message queued when the log is unreadable", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    expect(await promptStillShown("/nonexistent/alpha/session.log", "claude")).toBe(true);
+    expect(await promptStillShown(undefined, "claude")).toBe(true);
+  });
+
+  it("marks earlier queued heads as prompt-parked so they wait for the prompt too", async () => {
+    const { enqueuePending, markPendingParkedAtPrompt, listPending, readPending, pendingDir } =
+      await import("./composerGuard.ts");
+    const { rm } = await import("node:fs/promises");
+    const { drainReleaseOk } = await loadModule();
+    const pid = 987655;
+    const base = {
+      pid,
+      fifoPath: "/x/fifo",
+      fullBody: "b",
+      trailing: "\r",
+      identity: "b",
+      record: {},
+    };
+    try {
+      // An earlier head parked behind someone's draft; a later send parked at a prompt.
+      await enqueuePending({ ...base, queuedAt: 1_000 });
+      await enqueuePending({ ...base, queuedAt: 2_000, parkedAtPrompt: true });
+      await markPendingParkedAtPrompt(pid);
+      const names = await listPending(pid);
+      expect(names).toHaveLength(2);
+      for (const name of names) expect((await readPending(pid, name))?.parkedAtPrompt).toBe(true);
+      // Idempotent, and the rewrite leaves no stray files behind.
+      await markPendingParkedAtPrompt(pid);
+      expect(await listPending(pid)).toEqual(names);
+
+      // The flagged head no longer drains into a still-open prompt on a composerless CLI.
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-head-prompt-"));
+      const log = path.join(dir, "dialog.log");
+      await writeFile(
+        log,
+        "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      const opencode = { pid, cli: "opencode", log_file: log } as never;
+      expect(await drainReleaseOk(opencode, "empty", undefined)).toBe(true); // before: delivered into it
+      expect(await drainReleaseOk(opencode, "empty", true)).toBe(false); // after marking: waits
+      await rm(dir, { recursive: true, force: true });
+    } finally {
+      await rm(pendingDir(pid), { recursive: true, force: true });
+    }
+  });
+
+  it("blockingDialogOpen sees an auto-answered confirmation dialog, not only needs_input prompts", async () => {
+    const { blockingDialogOpen } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-blocking-dialog-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      await writeFile(ready, "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents\r\n");
+      // OpenCode's permission dialog is an `enter` pattern, not a needsInput one.
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: dialog } as never)).toBe(
+        true,
+      );
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: ready } as never)).toBe(
+        false,
+      );
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: null } as never)).toBe(
+        false,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never submits a stable draft next to an open confirmation dialog", async () => {
+    const { submitStableDraft } = await loadModule();
+    const { readFile } = await import("node:fs/promises");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-stable-dialog-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const make = async (name: string, rows: string[]) => {
+        const log = path.join(dir, `${name}.raw.log`);
+        const fifo = path.join(dir, `${name}.fifo`);
+        await writeFile(log, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        await writeFile(fifo, "");
+        return {
+          record: { pid: 4343, cli: "claude", log_file: log, fifo_file: fifo } as never,
+          fifo,
+        };
+      };
+      // Control: a plain stable draft is submitted (Enter written). Writing the Enter needs
+      // a real FIFO, which Windows cannot fake with a regular file, so only the refusal
+      // below (which never writes) runs there.
+      if (process.platform !== "win32") {
+        const plain = await make("plain", [
+          "  done",
+          rule,
+          "\u276f half typed",
+          rule,
+          "  ? for shortcuts",
+        ]);
+        await submitStableDraft(plain.record, [1], async () => {});
+        expect(await readFile(plain.fifo, "utf-8")).toContain("\r");
+      }
+      // The same draft with Claude's confirmation dialog (an `enter` pattern) on screen is not.
+      const dialog = await make("dialog", [
+        " > 1. Yes, I trust this folder",
+        rule,
+        "\u276f half typed",
+        rule,
+        "  ? for shortcuts",
+      ]);
+      expect(await submitStableDraft(dialog.record, [1], async () => {})).toBe(false);
+      expect(await readFile(dialog.fifo, "utf-8")).toBe("");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lets a send queued behind a prompt-parked message inherit the flag", async () => {
+    const { enqueuePending, pendingParkedAtPrompt } = await import("./composerGuard.ts");
+    const pid = 987654;
+    const base = {
+      pid,
+      fifoPath: "/x/fifo",
+      fullBody: "b",
+      trailing: "\r",
+      identity: "b",
+      record: {},
+    };
+    expect(await pendingParkedAtPrompt(pid)).toBe(false);
+    await enqueuePending({ ...base, queuedAt: Date.now() });
+    expect(await pendingParkedAtPrompt(pid)).toBe(false);
+    await enqueuePending({ ...base, queuedAt: Date.now(), parkedAtPrompt: true });
+    expect(await pendingParkedAtPrompt(pid)).toBe(true);
+    const { rm } = await import("node:fs/promises");
+    const { pendingDir } = await import("./composerGuard.ts");
+    await rm(pendingDir(pid), { recursive: true, force: true });
+  });
+
+  it("does not release a prompt-parked message into an unrecognized or auto-answered dialog", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      await writeFile(
+        dialog,
+        "△ Permission required\r\n  Access external directory /repo/alpha\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      // OpenCode: dialog is under `enter`, and `ready: []` gives no positive evidence.
+      expect(await promptStillShown(dialog, "opencode")).toBe(true);
+      // Claude: a nonblank screen with no ready marker (unrecognized dialog) is not ready.
+      const unknown = path.join(dir, "unknown.log");
+      await writeFile(unknown, "Some unrecognized dialog\r\n  [A] accept  [B] decline\r\n");
+      expect(await promptStillShown(unknown, "claude")).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not drain a partially redrawn Claude screen, but drains OpenCode's ready screen", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const { hasSupportedComposer } = await import("./composerGuard.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
+    try {
+      const partial = path.join(dir, "partial.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(partial, "\x1b[2J\x1b[H" + "\u2500".repeat(40) + "\r\n");
+      await writeFile(
+        ready,
+        "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents  ctrl+p commands\r\n",
+      );
+      expect(hasSupportedComposer("claude")).toBe(true);
+      expect(hasSupportedComposer("opencode")).toBe(false);
+      expect(await promptStillShown(partial, "claude")).toBe(true);
+      expect(await promptStillShown(ready, "opencode")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a cursor on a LATER numbered option (`› 2. Cancel`) as a live menu", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-menu-later-"));
+    try {
+      const rows = [
+        "Allow this command?",
+        "  1. Allow",
+        "\u203a 2. Cancel",
+        "  gpt-5 default \u00b7 /repo/alpha",
+      ];
+      const file = path.join(dir, "1111.raw.log");
+      await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+      for (const cli of ["claude", "codex"])
+        expect(await composerIsMenuCursor({ pid: 1111, cli, log_file: file } as never)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("releases a prompt-parked Cursor send once its trust dialog gives way to `/ commands`", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const { hasSupportedComposer } = await import("./composerGuard.ts");
+    for (const cli of ["cursor", "opencode", "grok"]) expect(hasSupportedComposer(cli)).toBe(false);
+    for (const cli of ["claude", "codex", "gemini", "agy"])
+      expect(hasSupportedComposer(cli)).toBe(true);
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-cursor-drain-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H  Workspace Trust Required\r\n\r\n  \u25b6 [a] Trust this workspace\r\n  [q] Quit\r\n",
+      );
+      await writeFile(ready, "\x1b[2J\x1b[H  Cursor Agent\r\n\r\n  / commands\r\n");
+      expect(await promptStillShown(dialog, "cursor")).toBe(true);
+      expect(await promptStillShown(ready, "cursor")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never parks a send at an auto-answered dialog for a CLI with no release path (Amp)", async () => {
+    const { enterDialogShown } = await import("./subcommands.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-amp-dialog-"));
+    try {
+      const log = path.join(dir, "amp.log");
+      await writeFile(log, "\x1b[2J\x1b[H  \u2713 Approve running `ls`?\r\n");
+      // Amp has no supported composer, no ready pattern and no drain marker.
+      expect(await enterDialogShown(log, "amp")).toBe(false);
+      // OpenCode has a drain marker, so its dialog still parks.
+      const oc = path.join(dir, "oc.log");
+      await writeFile(
+        oc,
+        "\x1b[2J\x1b[H  \u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      expect(await enterDialogShown(oc, "opencode")).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a ruleless Codex numbered draft under its footer as a draft, but a menu with dialog chrome as a menu", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-codex-draft-"));
+    try {
+      const write = async (name: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli: "codex", log_file: file } as never;
+      };
+      const draft = await write("draft.log", [
+        "  done with the last step",
+        "",
+        "\u203a 1. First",
+        "  2. Second",
+        "",
+        "  ? for shortcuts                                   100% context left",
+      ]);
+      expect(await composerIsMenuCursor(draft)).toBe(false);
+      const menu = await write("menu.log", [
+        "  Would you like to run this command?",
+        "\u203a 1. First",
+        "  2. Second",
+        "",
+        "  Esc to cancel",
+      ]);
+      expect(await composerIsMenuCursor(menu)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "keeps the recovered-log expected path through the menu-cursor, dialog and prompt checks",
+    async () => {
+      const { composerIsMenuCursor, enterDialogShown, promptStillShown } = await loadModule();
+      const { withLiveLogPath, liveLogExpectedPath } = await import("./liveLogPath.ts");
+      const { openSync, closeSync, unlinkSync } = await import("node:fs");
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-recovered-log-"));
+      const rule = "\u2500".repeat(40);
+      const opened: number[] = [];
+      // A log whose file was unlinked while its writer keeps the descriptor open: only
+      // `/proc/<pid>/fd/<n>` still reaches it, and only with the original path as proof.
+      const recover = async (name: string, text: string, cli: string) => {
+        const file = path.join(dir, name);
+        await writeFile(file, text);
+        opened.push(openSync(file, "r"));
+        unlinkSync(file);
+        const found = await withLiveLogPath({ pid: process.pid, cli, log_file: file } as never);
+        expect(liveLogExpectedPath(found)).toBe(file);
+        return found as { log_file: string; cli: string; pid: number };
+      };
+      try {
+        const menuRows = [
+          "Do you want to proceed?",
+          rule,
+          "\u276f 1. First item",
+          "  2. Second item",
+          rule,
+          "  Esc to cancel",
+        ];
+        const menu = await recover(
+          "menu.log",
+          "\x1b[2J" + menuRows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""),
+          "claude",
+        );
+        expect(await composerIsMenuCursor(menu as never)).toBe(true);
+
+        const dialog = await recover(
+          "dialog.log",
+          "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+          "opencode",
+        );
+        const expected = liveLogExpectedPath(dialog);
+        expect(await enterDialogShown(dialog.log_file, "opencode", expected)).toBe(true);
+        expect(await promptStillShown(dialog.log_file, "opencode", expected)).toBe(true);
+
+        const ready = await recover(
+          "ready.log",
+          "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents ctrl+p commands\r\n",
+          "opencode",
+        );
+        // A positive ready marker releases through the recovered path; without the expected
+        // path the log is unreadable, which keeps the prompt "shown".
+        expect(await promptStillShown(ready.log_file, "opencode", liveLogExpectedPath(ready))).toBe(
+          false,
+        );
+        expect(await promptStillShown(ready.log_file, "opencode")).toBe(true);
+      } finally {
+        for (const fd of opened) closeSync(fd);
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("matches a line-anchored ready pattern without /m on any row, not just the first", async () => {
+    const { promptStillShown } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-anchored-rows-"));
+    try {
+      // Copilot's ready marker `^ +> ` has no /m flag: on a joined screen it only matched row 0.
+      const filler = Array.from({ length: 5 }, (_, i) => `output row ${i}`);
+      const ready = path.join(dir, "ready.log");
+      await writeFile(ready, "\x1b[2J\x1b[H" + [...filler, "  > Ask anything"].join("\r\n"));
+      expect(await promptStillShown(ready, "copilot")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a boxed multi-line numbered draft under composer footer chrome as a draft", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-boxed-draft-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const write = async (name: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli: "claude", log_file: file } as never;
+      };
+      const draft = await write("draft.log", [
+        "  done with the last step",
+        rule,
+        "\u276f 1. First item",
+        "  2. Second item",
+        rule,
+        "  ? for shortcuts",
+      ]);
+      expect(await composerIsMenuCursor(draft)).toBe(false);
+      // The same box under a DIALOG footer is a live menu.
+      const menu = await write("menu.log", [
+        "Do you want to proceed?",
+        rule,
+        "\u276f 1. First item",
+        "  2. Second item",
+        rule,
+        "  Esc to cancel",
+      ]);
+      expect(await composerIsMenuCursor(menu)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never releases a prompt-parked OpenCode send into an open dialog behind a stray `›` + separator", async () => {
+    const { drainReleaseOk } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-opencode-stray-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const write = async (name: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli: "opencode", log_file: file } as never;
+      };
+      const open = await write("open.log", [
+        "\u203a an earlier prompt",
+        rule,
+        "  \u25b3 Permission required",
+        "  Allow once  Allow always  Reject",
+      ]);
+      // A stray `›` + separator can read as an empty composer (the reader's kind for this
+      // exact screen varies); the open dialog must hold a prompt-parked message whichever
+      // reading it gets.
+      expect(await drainReleaseOk(open, "empty", true)).toBe(false);
+      expect(await drainReleaseOk(open, "unknown", true)).toBe(false);
+      // Dialog answered and the footer is back: it drains (empty or unknown reading).
+      const ready = await write("ready.log", [
+        "\u203a an earlier prompt",
+        rule,
+        "  tab agents  ctrl+p commands",
+      ]);
+      expect(await drainReleaseOk(ready, "empty", true)).toBe(true);
+      expect(await drainReleaseOk(ready, "unknown", true)).toBe(true);
+      // Not prompt-parked, or a CLI with a supported composer: the reading alone decides.
+      expect(await drainReleaseOk(open, "empty", false)).toBe(true);
+      expect(
+        await drainReleaseOk({ ...(open as object), cli: "claude" } as never, "empty", true),
+      ).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("parks an INITIAL OpenCode send at an open dialog even when a stray `›` + separator reads as a composer", async () => {
+    const { initialPromptPark } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-initial-park-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const write = async (name: string, cli: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli, log_file: file } as never;
+      };
+      const dialog = [
+        "\u203a ",
+        rule,
+        "  \u25b3 Permission required",
+        "  Allow once  Allow always  Reject",
+      ];
+      const open = await write("open.log", "opencode", dialog);
+      // Whatever the composer reader makes of the stray prompt row, the dialog parks it.
+      expect(await initialPromptPark(open, null)).toMatch(/confirmation dialog/);
+      // A snapshot-detected prompt is not discarded by a false empty/draft reading either.
+      expect(await initialPromptPark(open, "it is at a prompt")).toBe("it is at a prompt");
+      // Dialog gone, footer back: nothing to park at.
+      const ready = await write("ready.log", "opencode", [
+        "\u203a ",
+        rule,
+        "  tab agents  ctrl+p commands",
+      ]);
+      expect(await initialPromptPark(ready, null)).toBeNull();
+      // A CLI with a supported composer still lets a live empty composer clear a stale prompt.
+      const idle = await write("idle.log", "claude", [
+        "  done",
+        rule,
+        "\u276f ",
+        rule,
+        "  ? for shortcuts",
+      ]);
+      expect(await initialPromptPark(idle, "stale `\u203a 1.` line")).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps waiting on a cleared screen, and releases only on a visible prompt-free screen", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
+    try {
+      const prompt = path.join(dir, "prompt.log");
+      const cleared = path.join(dir, "cleared.log");
+      const clean = path.join(dir, "clean.log");
+      await writeFile(prompt, "May I proceed?\r\n❯ 1. Allow\r\n  2. Cancel\r\n");
+      await writeFile(cleared, "earlier text\x1b[2J\x1b[H");
+      await writeFile(clean, "all done\r\n? for shortcuts\r\n");
+      // Interrupt did not dismiss the prompt: still shown.
+      expect(await promptStillShown(prompt, "claude")).toBe(true);
+      // Blank screen during a fullscreen redraw: no positive evidence, keep waiting.
+      expect(await promptStillShown(cleared, "claude")).toBe(true);
+      // Prompt dismissed and the screen has content: a CLI without a composer
+      // reader releases on its ready marker...
+      const ocReady = path.join(dir, "oc-ready.log");
+      await writeFile(
+        ocReady,
+        "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents  ctrl+p commands\r\n",
+      );
+      expect(await promptStillShown(ocReady, "opencode")).toBe(false);
+      // ...but one with a supported composer needs a positive empty composer.
+      expect(await promptStillShown(clean, "claude")).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("opencode drain readiness stays out of `ready`", () => {
+  it("keeps ready empty so stdin is enabled at startup", async () => {
+    const { loadSharedCliDefaults } = await import("./configShared.ts");
+    const clis = await loadSharedCliDefaults(import.meta.url);
+    expect(clis.opencode?.ready ?? []).toEqual([]);
   });
 });
 
