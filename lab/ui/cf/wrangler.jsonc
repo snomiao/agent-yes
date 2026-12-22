@@ -8,6 +8,8 @@
   "compatibility_date": "2025-05-01",
   "compatibility_flags": ["nodejs_compat"],
   "vars": { "BETTER_AUTH_URL": "https://agent-yes.com" },
+  // Set SLACK_FEEDBACK_BOT_TOKEN and SLACK_FEEDBACK_CHANNEL with wrangler secret put.
+  // Anonymous feedback uses the rate limit table from migration 0002 when available.
   // OAuth credentials and BETTER_AUTH_SECRET are Worker secrets, never vars
   // or committed files. Apply the checked-in migration before first use.
   //

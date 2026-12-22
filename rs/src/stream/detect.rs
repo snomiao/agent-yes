@@ -74,6 +74,7 @@ pub fn with_stream_flags(cli: &str, args: &[String]) -> Vec<String> {
                     "--output-format",
                     "stream-json",
                     "--verbose",
+                    "--include-partial-messages",
                     "--replay-user-messages",
                     "--permission-prompt-tool",
                     "stdio",
@@ -112,9 +113,14 @@ pub fn with_stream_flags(cli: &str, args: &[String]) -> Vec<String> {
         }
         "cursor" => {
             out.extend(
-                ["-p", "--output-format", "stream-json"]
-                    .into_iter()
-                    .map(String::from),
+                [
+                    "-p",
+                    "--output-format",
+                    "stream-json",
+                    "--stream-partial-output",
+                ]
+                .into_iter()
+                .map(String::from),
             );
         }
         "pi" => {
