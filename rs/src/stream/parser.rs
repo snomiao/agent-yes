@@ -49,6 +49,9 @@ pub struct NdjsonParser {
     /// User message texts already emitted in the current turn so Claude Code's
     /// coalesced queued-message replay (`"msg1\nmsg2"`) only renders the new suffix.
     emitted_user_texts_in_turn: Vec<String>,
+    /// True once Claude's synthetic `[Request interrupted by user…]` message was seen
+    /// in the current turn, so the turn's `is_error` result is known to be the interrupt.
+    claude_interrupted: bool,
     receipts: HashSet<String>,
     pending_requests: HashMap<String, Value>,
     cumulative_cost: Option<f64>,
@@ -90,6 +93,7 @@ impl NdjsonParser {
             streamed_text_this_msg: false,
             last_session: None,
             emitted_user_texts_in_turn: Vec::new(),
+            claude_interrupted: false,
             receipts: HashSet::new(),
             pending_requests: HashMap::new(),
             cumulative_cost: None,
@@ -134,6 +138,7 @@ impl NdjsonParser {
             streamed_text_this_msg: false,
             last_session: None,
             emitted_user_texts_in_turn: Vec::new(),
+            claude_interrupted: false,
             receipts: HashSet::new(),
             pending_requests: HashMap::new(),
             cumulative_cost: None,
@@ -322,6 +327,39 @@ impl NdjsonParser {
             return (msg_id, String::new());
         }
         Self::encode_user_message(self.protocol, text, Some(&msg_id))
+    }
+
+    /// Encode a user message plus the events to show locally for it.
+    ///
+    /// `agy` / `agy acp` never echo user text back over stdout, so the message is
+    /// emitted here, opening its turn first so `── turn N ──` precedes `you › …`.
+    /// A message queued behind the ACP handshake (empty wire) is echoed when the
+    /// handshake flushes it instead.
+    pub fn encode_user_msg_with_echo(
+        &mut self,
+        text: &str,
+        id: Option<&str>,
+    ) -> (Vec<AyEvent>, String) {
+        let (msg_id, wire) = self.encode_user_msg(text, id);
+        let mut events = Vec::new();
+        if !wire.is_empty() && matches!(self.protocol, StreamProtocol::Agy | StreamProtocol::AgyAcp)
+        {
+            // A Wasm adapter numbers its own turns.
+            if self.wasm_adapter.is_none() {
+                self.ensure_turn_started(&mut events);
+            }
+            events.push(AyEvent::User {
+                id: msg_id,
+                text: text.to_string(),
+            });
+        }
+        (events, wire)
+    }
+
+    /// True for a JSON-RPC error response before any turn ran: the handshake or the
+    /// first prompt was rejected, so no turn will follow.
+    fn rpc_setup_failed(&self, obj: &serde_json::Map<String, Value>) -> bool {
+        self.turn == 0 && obj.contains_key("id") && !obj.contains_key("method")
     }
 
     fn build_codex_turn_start(
@@ -878,6 +916,9 @@ impl NdjsonParser {
             "user" => {
                 let content = obj.get("message").and_then(|m| m.get("content"));
                 let text = extract_text_content(content);
+                if text.starts_with(CLAUDE_INTERRUPT_MARKER) {
+                    self.claude_interrupted = true;
+                }
                 if !text.is_empty() {
                     if let Some(uuid) = obj.get("uuid").and_then(Value::as_str) {
                         if self.receipts.insert(uuid.to_string()) {
@@ -1074,6 +1115,7 @@ impl NdjsonParser {
                 self.active = false;
                 self.streamed_text_this_msg = false;
                 self.emitted_user_texts_in_turn.clear();
+                let interrupted = std::mem::take(&mut self.claude_interrupted);
                 if obj
                     .get("is_error")
                     .and_then(Value::as_bool)
@@ -1092,10 +1134,17 @@ impl NdjsonParser {
                         .or_else(|| obj.get("result").and_then(Value::as_str).map(String::from))
                         .or_else(|| obj.get("subtype").and_then(Value::as_str).map(String::from))
                         .unwrap_or_else(|| "Claude error".into());
-                    events.push(AyEvent::Error {
-                        message,
-                        fatal: false,
-                    });
+                    if is_claude_interrupt_result(obj, interrupted) {
+                        events.push(AyEvent::Meta {
+                            kind: "interrupt".into(),
+                            summary: message,
+                        });
+                    } else {
+                        events.push(AyEvent::Error {
+                            message,
+                            fatal: false,
+                        });
+                    }
                 }
             }
             _ => {}
@@ -1311,7 +1360,7 @@ impl NdjsonParser {
                 .unwrap_or_else(|| err.to_string());
             events.push(AyEvent::Error {
                 message: msg,
-                fatal: false,
+                fatal: self.rpc_setup_failed(obj),
             });
             return events;
         }
@@ -2297,8 +2346,22 @@ impl NdjsonParser {
                 .unwrap_or_else(|| err.to_string());
             events.push(AyEvent::Error {
                 message: msg,
-                fatal: false,
+                fatal: self.rpc_setup_failed(obj),
             });
+            // A rejected `session/prompt` gets no other response, so it ends its turn here.
+            let id = obj.get("id").and_then(Value::as_u64);
+            if id.is_some() && id == self.acp_active_prompt_id {
+                self.acp_active_prompt_id = None;
+                if self.active {
+                    events.push(AyEvent::TurnEnd {
+                        turn: self.turn,
+                        cost_usd: None,
+                        usage: None,
+                        stop_reason: Some("failed".into()),
+                    });
+                    self.active = false;
+                }
+            }
             return events;
         }
 
@@ -2774,6 +2837,30 @@ fn fingerprint_dialect(kind: &str, obj: &serde_json::Map<String, Value>) -> Opti
     }
 }
 
+/// Prefix of the synthetic user message Claude Code emits when a turn is interrupted
+/// (`[Request interrupted by user]`, `[Request interrupted by user for tool use]`).
+const CLAUDE_INTERRUPT_MARKER: &str = "[Request interrupted by user";
+
+/// True when an `is_error` Claude result only reports a user interrupt. The turn must
+/// be known to be interrupted (`terminal_reason: "aborted_*"`, or the interrupt marker
+/// was seen) and carry nothing but `[ede_diagnostic]` lines: Claude emits the same
+/// diagnostic for genuine failures, and those must stay errors.
+fn is_claude_interrupt_result(obj: &serde_json::Map<String, Value>, marker_seen: bool) -> bool {
+    let aborted = obj
+        .get("terminal_reason")
+        .and_then(Value::as_str)
+        .is_some_and(|r| r.starts_with("aborted_"));
+    let only_diagnostics = obj
+        .get("errors")
+        .and_then(Value::as_array)
+        .is_none_or(|errs| {
+            errs.iter()
+                .filter_map(Value::as_str)
+                .all(|e| e.starts_with("[ede_diagnostic]"))
+        });
+    (aborted || marker_seen) && only_diagnostics
+}
+
 fn extract_text_content(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
@@ -3185,5 +3272,174 @@ mod tests {
             } if r == "cancelled"
         )));
         assert!(!p.is_active());
+    }
+
+    const INTERRUPT_DIAGNOSTIC: &str =
+        "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null";
+
+    fn claude_error_result(terminal_reason: Option<&str>, errors: &[&str]) -> String {
+        let mut v = json!({
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": true,
+            "stop_reason": null,
+            "total_cost_usd": 0,
+            "errors": errors,
+        });
+        if let Some(r) = terminal_reason {
+            v["terminal_reason"] = json!(r);
+        }
+        v.to_string()
+    }
+
+    #[test]
+    fn claude_interrupt_diagnostic_is_meta_not_error() {
+        let expected = AyEvent::Meta {
+            kind: "interrupt".into(),
+            summary: INTERRUPT_DIAGNOSTIC.into(),
+        };
+
+        // Current Claude Code flags the interrupt with `terminal_reason`.
+        let mut p = NdjsonParser::new(StreamProtocol::Claude);
+        let evs = p.parse_line(&claude_error_result(
+            Some("aborted_streaming"),
+            &[INTERRUPT_DIAGNOSTIC],
+        ));
+        assert!(evs
+            .iter()
+            .any(|e| matches!(e, AyEvent::TurnEnd { turn: 1, .. })));
+        assert_eq!(evs.last(), Some(&expected));
+        assert!(!evs.iter().any(|e| matches!(e, AyEvent::Error { .. })));
+        // An interrupted session is ready for input, not stuck.
+        let snap = crate::stream::state::snapshot_from_events(&evs);
+        assert_eq!(snap.state, "idle");
+
+        // Without `terminal_reason`, the synthetic interrupt message identifies it.
+        let mut p = NdjsonParser::new(StreamProtocol::Claude);
+        let _ = p.parse_line(
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+        );
+        let evs = p.parse_line(&claude_error_result(None, &[INTERRUPT_DIAGNOSTIC]));
+        assert_eq!(evs.last(), Some(&expected));
+
+        // The interrupt only covers its own turn.
+        let evs = p.parse_line(&claude_error_result(None, &[INTERRUPT_DIAGNOSTIC]));
+        assert!(matches!(evs.last(), Some(AyEvent::Error { .. })));
+    }
+
+    #[test]
+    fn claude_genuine_failures_stay_errors() {
+        for (reason, errors) in [
+            // Same diagnostic, but nothing says the user interrupted.
+            (None, vec![INTERRUPT_DIAGNOSTIC]),
+            (Some("completed"), vec![INTERRUPT_DIAGNOSTIC]),
+            // Interrupted, but a real error came with it.
+            (
+                Some("aborted_streaming"),
+                vec![INTERRUPT_DIAGNOSTIC, "API Error: 500"],
+            ),
+        ] {
+            let mut p = NdjsonParser::new(StreamProtocol::Claude);
+            let evs = p.parse_line(&claude_error_result(reason, &errors));
+            assert!(
+                matches!(evs.last(), Some(AyEvent::Error { message, .. }) if *message == errors.join("\n")),
+                "{reason:?} {errors:?} -> {evs:?}"
+            );
+        }
+    }
+
+    /// An `agy acp` parser past its handshake with one prompt (rpc id 10) in flight.
+    fn acp_parser_mid_turn() -> NdjsonParser {
+        let mut p = NdjsonParser::new(StreamProtocol::AgyAcp);
+        let _ = p.start_agy_acp("/repo/alpha".into(), None, None, Some("first".into()));
+        let _ = p.parse_line(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#);
+        let _ = p.parse_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#);
+        let _ = p.take_outbound_messages();
+        assert!(p.is_active());
+        p
+    }
+
+    #[test]
+    fn agy_echo_opens_turn_before_user_message() {
+        // agy acp: steered message flushed after the cancelled turn ends.
+        let mut p = acp_parser_mid_turn();
+        let _ = p.parse_line(r#"{"jsonrpc":"2.0","id":10,"result":{"stopReason":"cancelled"}}"#);
+        let (evs, wire) = p.encode_user_msg_with_echo("second", Some("u2"));
+        assert!(wire.contains("\"method\":\"session/prompt\""));
+        assert!(matches!(
+            &evs[..],
+            [AyEvent::TurnStart { turn: 2, .. }, AyEvent::User { id, text }] if id == "u2" && text == "second"
+        ));
+        // The reply joins the turn already opened.
+        let reply = p.parse_line(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}"#,
+        );
+        assert!(matches!(&reply[..], [AyEvent::Text { .. }]));
+        // Mid-turn, the echo stays in the running turn.
+        let (evs, _) = p.encode_user_msg_with_echo("third", None);
+        assert!(matches!(&evs[..], [AyEvent::User { .. }]));
+
+        // agy stream-json: same order, and its `user_input` step opens no second turn.
+        let mut p = NdjsonParser::new(StreamProtocol::Agy);
+        let (evs, _) = p.encode_user_msg_with_echo("hello", None);
+        assert!(matches!(
+            &evs[..],
+            [AyEvent::TurnStart { turn: 1, .. }, AyEvent::User { .. }]
+        ));
+        let step = p.parse_line(
+            r#"{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}"#,
+        );
+        assert!(step.is_empty());
+
+        // Claude replays user messages itself, so nothing is echoed locally.
+        let mut p = NdjsonParser::new(StreamProtocol::Claude);
+        let (evs, wire) = p.encode_user_msg_with_echo("hello", None);
+        assert!(evs.is_empty() && !wire.is_empty());
+    }
+
+    #[test]
+    fn agy_acp_message_queued_behind_handshake_is_echoed_once() {
+        let mut p = NdjsonParser::new(StreamProtocol::AgyAcp);
+        let _ = p.start_agy_acp("/repo/alpha".into(), None, None, None);
+        let (evs, wire) = p.encode_user_msg_with_echo("early", Some("u1"));
+        assert!(evs.is_empty() && wire.is_empty());
+        let _ = p.parse_line(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+        let evs = p.parse_line(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#);
+        assert!(matches!(
+            &evs[..],
+            [AyEvent::Session { .. }, AyEvent::TurnStart { turn: 1, .. }, AyEvent::User { id, .. }] if id == "u1"
+        ));
+    }
+
+    #[test]
+    fn agy_acp_rejected_prompt_ends_its_turn() {
+        let mut p = acp_parser_mid_turn();
+        // An unrelated failed request leaves the turn running.
+        let evs = p.parse_line(r#"{"jsonrpc":"2.0","id":99,"error":{"message":"bad model"}}"#);
+        assert!(matches!(&evs[..], [AyEvent::Error { .. }]));
+        assert!(p.is_active());
+
+        let evs = p.parse_line(r#"{"jsonrpc":"2.0","id":10,"error":{"message":"quota"}}"#);
+        assert!(matches!(
+            &evs[..],
+            [AyEvent::Error { message, .. }, AyEvent::TurnEnd { turn: 1, .. }] if message == "quota"
+        ));
+        assert!(!p.is_active());
+    }
+
+    #[test]
+    fn rpc_error_before_first_turn_is_fatal() {
+        let err = r#"{"jsonrpc":"2.0","id":2,"error":{"message":"not signed in"}}"#;
+        for protocol in [StreamProtocol::AgyAcp, StreamProtocol::CodexAppServer] {
+            let mut p = NdjsonParser::new(protocol);
+            let evs = p.parse_line(err);
+            assert!(
+                matches!(&evs[..], [AyEvent::Error { fatal: true, .. }]),
+                "{protocol:?} -> {evs:?}"
+            );
+        }
+        // Once a turn is running, a failed request does not end the session.
+        let evs = acp_parser_mid_turn().parse_line(err);
+        assert!(matches!(&evs[..], [AyEvent::Error { fatal: false, .. }]));
     }
 }
