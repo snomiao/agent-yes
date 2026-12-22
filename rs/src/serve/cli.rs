@@ -541,7 +541,7 @@ pub fn run_serve_with_runtime(args: ServeArgs, ui_dir_hint: Option<&Path>) -> an
                 if webrtc.as_deref().is_some_and(|w| !w.is_empty()) {
                     anyhow::bail!("join-secret --new mints a new room; drop --webrtc <link>");
                 }
-                print!("{}", serve::share::format_new_fleet_token(&args.sighost));
+                print!("{}", serve::share::format_new_fleet_token(&args.sighost)?);
                 Ok(())
             }
             ServeAction::JoinSecret { new: false } => {
