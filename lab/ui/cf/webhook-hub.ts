@@ -51,11 +51,20 @@ export function webhookSocketAdmission(
 
 export type ReplayResult = {
   events: Array<{ seq: number; event: WebhookEvent }>;
-  hello: { type: "hello"; last: number; first: number; more: boolean };
+  /**
+   * `next` is present only when `more` is true: the highest seq this page fully
+   * scanned (visible or not). Clients resume from it, so a sparse filter that
+   * matched nothing still makes forward progress.
+   */
+  hello: { type: "hello"; last: number; first: number; more: boolean; next?: number };
 };
 
 /** Cumulative payload budget for one replay page (isolate memory is 128 MiB). */
 const REPLAY_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Bound on rows / bytes examined (not just returned) by one synchronous replay page. */
+const REPLAY_SCAN_MAX_ROWS = 5_000;
+const REPLAY_SCAN_MAX_BYTES = REPLAY_MAX_BYTES * 2;
 
 const text = (value: unknown, max = 200) => (typeof value === "string" ? value.slice(0, max) : "");
 
@@ -74,6 +83,16 @@ export class WebhookHub {
          delivery TEXT NOT NULL UNIQUE,
          at INTEGER NOT NULL,
          body TEXT NOT NULL
+       )`,
+    );
+    // Endpoint usage that reached the event log but not yet D1 (retried on the
+    // next write or alarm, so a D1 hiccup never fails an already stored event).
+    this.state.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS pending_usage (
+         endpoint_id TEXT NOT NULL,
+         day TEXT NOT NULL,
+         events INTEGER NOT NULL,
+         PRIMARY KEY (endpoint_id, day)
        )`,
     );
   }
@@ -176,6 +195,7 @@ export class WebhookHub {
       const attachment = socket.deserializeAttachment() as SocketAttachment;
       if (!attachment.authed && now - attachment.at >= 5_000) socket.close(4008, "auth timeout");
     }
+    await this.flushPendingUsage();
     await this.scheduleNextAlarm(now);
   }
 
@@ -190,13 +210,32 @@ export class WebhookHub {
     const events: ReplayResult["events"] = [];
     let more = false;
     let bytes = 0;
+    let scannedRows = 0;
+    let scannedBytes = 0;
+    let scannedTo = since;
     for (const row of this.state.storage.sql.exec<StoredEvent>(
       "SELECT seq, delivery, at, body FROM events WHERE seq > ? AND at >= ? ORDER BY seq",
       since,
       cutoff,
     )) {
+      // Bound the work too: a sparse filter must not scan an unbounded backlog
+      // in one synchronous turn. Always examine at least one row so every page
+      // advances `next` past `since`.
+      if (
+        scannedRows > 0 &&
+        (scannedRows >= REPLAY_SCAN_MAX_ROWS ||
+          scannedBytes + row.body.length > REPLAY_SCAN_MAX_BYTES)
+      ) {
+        more = true;
+        break;
+      }
+      scannedRows++;
+      scannedBytes += row.body.length;
       const event = JSON.parse(row.body) as WebhookEvent;
-      if (!streamEventVisible(all, filter, event)) continue;
+      if (!streamEventVisible(all, filter, event)) {
+        scannedTo = row.seq;
+        continue;
+      }
       // Bound a page by payload bytes as well as count: custom events may carry
       // 1 MiB each, which would otherwise exhaust isolate memory.
       if (
@@ -208,10 +247,17 @@ export class WebhookHub {
       }
       bytes += row.body.length;
       events.push({ seq: row.seq, event });
+      scannedTo = row.seq;
     }
     return {
       events,
-      hello: { type: "hello", last: this.last(), first: this.first(), more },
+      hello: {
+        type: "hello",
+        last: this.last(),
+        first: this.first(),
+        more,
+        ...(more ? { next: scannedTo } : {}),
+      },
     };
   }
 
@@ -343,18 +389,57 @@ export class WebhookHub {
         }
       }
     }
-    await Promise.all([
-      this.env.AUTH_DB.prepare(
-        `INSERT INTO webhook_endpoint_daily_usage (endpoint_id, day, events)
-         VALUES (?, ?, 1)
-         ON CONFLICT(endpoint_id, day) DO UPDATE SET events = events + 1`,
-      )
-        .bind(endpointId, day)
-        .all(),
-      this.scheduleNextAlarm(),
-    ]);
+    // The event is stored and broadcast; per-endpoint accounting is best effort.
+    // Record it durably first, then flush: a D1 failure leaves the delta pending
+    // for the next write or alarm instead of failing (and duplicating) the delivery.
+    this.state.storage.sql.exec(
+      `INSERT INTO pending_usage (endpoint_id, day, events) VALUES (?, ?, 1)
+       ON CONFLICT(endpoint_id, day) DO UPDATE SET events = events + 1`,
+      endpointId,
+      day,
+    );
+    await Promise.all([this.flushPendingUsage(), this.scheduleNextAlarm().catch(() => undefined)]);
     return jsonResponse({ stored: true, seq: inserted.seq }, 202);
   }
+
+  /** Push pending endpoint usage deltas to D1; failures keep them for the next attempt. */
+  private async flushPendingUsage(): Promise<void> {
+    if (!this.env.AUTH_DB || this.flushing) return;
+    this.flushing = true;
+    try {
+      const rows = this.state.storage.sql
+        .exec<{ endpoint_id: string; day: string; events: number }>(
+          "SELECT endpoint_id, day, events FROM pending_usage",
+        )
+        .toArray();
+      for (const row of rows) {
+        try {
+          await this.env.AUTH_DB.prepare(
+            `INSERT INTO webhook_endpoint_daily_usage (endpoint_id, day, events)
+             VALUES (?, ?, ?)
+             ON CONFLICT(endpoint_id, day) DO UPDATE SET events = events + excluded.events`,
+          )
+            .bind(row.endpoint_id, row.day, row.events)
+            .all();
+        } catch (error) {
+          console.error("webhook endpoint usage write failed; will retry", error);
+          return;
+        }
+        // Subtract only what was flushed: new deliveries may have added more meanwhile.
+        this.state.storage.sql.exec(
+          "UPDATE pending_usage SET events = events - ? WHERE endpoint_id = ? AND day = ?",
+          row.events,
+          row.endpoint_id,
+          row.day,
+        );
+        this.state.storage.sql.exec("DELETE FROM pending_usage WHERE events <= 0");
+      }
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  private flushing = false;
 
   private eventsRequest(endpointId: string, url: URL): Response {
     if (!endpointId) return jsonResponse({ error: "not found" }, 404);
@@ -426,6 +511,10 @@ export class WebhookHub {
       const expiry = oldest + webhookQuotas(this.env).retentionDays * 86_400_000;
       next = next === undefined ? expiry : Math.min(next, expiry);
     }
+    const pendingUsage = this.state.storage.sql
+      .exec<{ n: number }>("SELECT COUNT(*) AS n FROM pending_usage")
+      .one().n;
+    if (pendingUsage > 0) next = next === undefined ? now + 60_000 : Math.min(next, now + 60_000);
     if (next !== undefined) await this.state.storage.setAlarm(Math.max(now + 1, next));
   }
 }

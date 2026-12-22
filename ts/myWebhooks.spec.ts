@@ -1,6 +1,9 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  canonicalRouteTarget,
   cmdMy,
+  routeTargetMatches,
   settleSend,
   trackDelivery,
   superviseStream,
@@ -353,6 +356,43 @@ describe("gh-live-compatible stream client", () => {
     expect(socket.closed).toEqual({ code: 1000, reason: "continue replay" });
   });
 
+  it("advances the cursor to hello.next when a sparse page matched nothing (finding 3)", async () => {
+    const socket = new FakeWebSocket();
+    const cursors: number[] = [];
+    const resultPromise = streamOnce(
+      streamOptions(socket, {
+        since: 0,
+        onCursor: async (seq) => {
+          cursors.push(seq);
+        },
+      }),
+    );
+    socket.open();
+    socket.message(
+      JSON.stringify({ type: "hello", last: 90_000, first: 1, more: true, next: 5_000 }),
+    );
+    await expect(resultPromise).resolves.toEqual({ since: 5_000, reconnect: true });
+    expect(cursors).toEqual([5_000]);
+    expect(socket.closed).toEqual({ code: 1000, reason: "continue replay" });
+  });
+
+  it("ignores a hello.next that is behind the cursor or beyond hello.last", async () => {
+    const socket = new FakeWebSocket();
+    const cursors: number[] = [];
+    const resultPromise = streamOnce(
+      streamOptions(socket, {
+        since: 10,
+        onCursor: async (seq) => {
+          cursors.push(seq);
+        },
+      }),
+    );
+    socket.open();
+    socket.message(JSON.stringify({ type: "hello", last: 20, first: 1, more: true, next: 99 }));
+    await expect(resultPromise).resolves.toEqual({ since: 10, reconnect: true });
+    expect(cursors).toEqual([]);
+  });
+
   it("uses hello.first for gap detection and advances across filtered replay", async () => {
     const socket = new FakeWebSocket();
     const gaps: Array<[number, number]> = [];
@@ -657,5 +697,187 @@ describe("stream liveness and deletion while offline", () => {
     });
     await run;
     expect(sockets).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("route targets, identity and drain", () => {
+  let root: string;
+  let saved: string | undefined;
+  beforeEach(async () => {
+    const { mkdtemp } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    root = await mkdtemp(path.join(tmpdir(), "ay-route-"));
+    saved = process.env.AGENT_YES_HOME;
+    process.env.AGENT_YES_HOME = root;
+  });
+  afterEach(async () => {
+    const { rm } = await import("node:fs/promises");
+    if (saved === undefined) delete process.env.AGENT_YES_HOME;
+    else process.env.AGENT_YES_HOME = saved;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const sleepShort = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const record = (over: Record<string, unknown>) => ({
+    pid: 1111,
+    agent_id: "aaaaaaaaaaaa",
+    cwd: "/repo/target",
+    status: "running",
+    started_at: 1,
+    prompt: null,
+    ...over,
+  });
+
+  /** Run `route` against one endpoint whose stream replays `frames` and then reports it deleted. */
+  function runRoute(args: string[], d: Partial<MyWebhooksDeps>, frames: unknown[] = []) {
+    const fetchImpl = (async () =>
+      Response.json({ endpoints: [endpoint], usage: {} })) as unknown as typeof fetch;
+    return cmdMy(
+      ["webhooks", "route", "custom", ...args],
+      deps({
+        fetch: fetchImpl,
+        sleep: sleepShort,
+        webSocket: () => {
+          const socket = new FakeWebSocket();
+          setTimeout(() => {
+            socket.open();
+            for (const frame of frames) socket.message(JSON.stringify(frame));
+            socket.close(4010, "endpoint deleted");
+          }, 0);
+          return socket as unknown as WebSocket;
+        },
+        ...d,
+      }),
+    );
+  }
+  const eventFrame = { type: "event", seq: 1, event: { kind: "custom", action: "deploy" } };
+
+  it("routeTargetMatches uses exact cwd for paths and identity for lanes (finding 1)", () => {
+    const target = record({});
+    const mention = record({
+      agent_id: "bbbbbbbbbbbb",
+      cwd: "/repo/other",
+      prompt: "see /repo/target",
+    });
+    expect(routeTargetMatches(target, "/repo/target")).toBe(true);
+    expect(routeTargetMatches(mention, "/repo/target")).toBe(false);
+    expect(routeTargetMatches(record({ cwd: "/repo/target-2" }), "/repo/target")).toBe(false);
+    expect(routeTargetMatches(record({ cwd: "/x/lane-a" }), "lane-a")).toBe(true);
+    expect(routeTargetMatches(record({ cwd: "/x/other", prompt: "lane-a" }), "lane-a")).toBe(false);
+    expect(routeTargetMatches(record({ agent_id: "abc123def456" }), "abc123")).toBe(true);
+    expect(routeTargetMatches(record({ pid: 4242 }), "4242")).toBe(true);
+  });
+
+  it("delivers to the agent whose cwd equals the target, not one whose prompt mentions it (finding 1)", async () => {
+    captureStdout();
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const sent: string[][] = [];
+    const { writeWebhookRouteReceipt, parseWebhookRouteReceipt } =
+      await import("./webhookRouteReceipt.ts");
+    // A loose matcher: it returns the newer prompt-mention agent first, like the generic keyword search.
+    const records = [
+      record({
+        pid: 2222,
+        agent_id: "bbbbbbbbbbbb",
+        cwd: "/repo/other",
+        prompt: "see /repo/target",
+        started_at: 2,
+      }),
+      record({}),
+    ];
+    await runRoute(
+      ["--to", "/repo/target"],
+      {
+        listRecords: async () => records,
+        send: async (args) => {
+          sent.push(args);
+          await writeWebhookRouteReceipt(
+            parseWebhookRouteReceipt(args[args.indexOf("--route-receipt") + 1]!),
+          );
+          return 0;
+        },
+      },
+      [eventFrame],
+    );
+    expect(sent.map((args) => args[0])).toEqual(["aaaaaaaaaaaa"]);
+  });
+
+  it("does not wake an unrelated exited agent that only mentions the target (finding 1)", async () => {
+    captureStdout();
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const restarts: string[][] = [];
+    const exited = record({
+      pid: 3333,
+      agent_id: "cccccccccccc",
+      cwd: "/repo/other",
+      prompt: "/repo/target",
+      status: "exited",
+    });
+    const done = runRoute(
+      ["--to", "/repo/target", "--wake"],
+      {
+        listRecords: async () => [exited],
+        restart: async (args) => {
+          restarts.push(args);
+          return 0;
+        },
+      },
+      [eventFrame],
+    );
+    // The route keeps retrying the offline target; stop it after a short while.
+    setTimeout(() => process.emit("SIGINT"), 150);
+    await done;
+    expect(restarts).toEqual([]);
+  });
+
+  it("canonicalizes path targets so --to . differs per directory (finding 2)", async () => {
+    expect(canonicalRouteTarget(".", "/repo/alpha")).toBe("/repo/alpha");
+    expect(canonicalRouteTarget("./sub", "/repo/alpha")).toBe("/repo/alpha/sub");
+    expect(canonicalRouteTarget("..", "/repo/alpha")).toBe("/repo");
+    expect(canonicalRouteTarget("lane-a", "/repo/alpha")).toBe("lane-a");
+    const { homedir } = await import("node:os");
+    expect(canonicalRouteTarget("~/x", "/repo/alpha")).toBe(path.join(homedir(), "x"));
+
+    const ids: string[] = [];
+    for (const cwd of ["/repo/alpha", "/repo/beta"]) {
+      vi.spyOn(process, "cwd").mockReturnValue(cwd);
+      const stdout = captureStdout();
+      await runRoute(["--to", "."], {});
+      ids.push(/route (route_[0-9a-f]+):/u.exec(stdout.text())![1]!);
+      vi.restoreAllMocks();
+    }
+    expect(new Set(ids).size).toBe(2);
+    const { readFile } = await import("node:fs/promises");
+    const meta = JSON.parse(
+      await readFile(path.join(root, "webhooks", ids[0]!, "route.json"), "utf8"),
+    );
+    expect(meta.target).toBe("/repo/alpha");
+  });
+
+  it("keeps delivering spooled events after the last endpoint is deleted (finding 4)", async () => {
+    captureStdout();
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const { writeWebhookRouteReceipt, parseWebhookRouteReceipt } =
+      await import("./webhookRouteReceipt.ts");
+    let lookups = 0;
+    const sent: string[][] = [];
+    await runRoute(
+      ["--to", "/repo/target"],
+      {
+        // Offline for the first lookups: the single delivery attempt right after
+        // spooling fails, and only the post-stream drain loop can finish the job.
+        listRecords: async () => (++lookups < 3 ? [] : [record({})]),
+        send: async (args) => {
+          sent.push(args);
+          await writeWebhookRouteReceipt(
+            parseWebhookRouteReceipt(args[args.indexOf("--route-receipt") + 1]!),
+          );
+          return 0;
+        },
+      },
+      [eventFrame],
+    );
+    expect(sent.length).toBe(1);
+    expect(lookups).toBeGreaterThanOrEqual(3);
   });
 });

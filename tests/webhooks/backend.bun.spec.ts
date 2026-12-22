@@ -425,6 +425,75 @@ describe("account webhook backend", () => {
     );
   });
 
+  it("bounds replay scan work and reports hello.next for sparse filters", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "sparse");
+    const endpoint = await createEndpoint(f, token);
+    await deliver(f, endpoint, pingPayload("synthetic/a", "skip-me"), { delivery: "s1" });
+    await deliver(f, endpoint, pingPayload("synthetic/b", "skip-me"), { delivery: "s2" });
+    await deliver(f, endpoint, pingPayload("synthetic/c", "keep"), { delivery: "s3" });
+    const hub = f.hubs.get(endpoint.id)!.hub;
+    // Shrink the scan budget through a hub whose SQL view is tiny: scan limit is 5000 rows,
+    // so insert enough non-matching rows to cross it directly in the DO table.
+    const hubDb = f.hubs.get(endpoint.id)!.db;
+    const body = JSON.stringify({
+      kind: "ping",
+      action: "ping",
+      repo: "synthetic/x",
+      private: true,
+      sender: "skip-me",
+    });
+    hubDb.exec("BEGIN");
+    const insert = hubDb.prepare("INSERT INTO events (delivery, at, body) VALUES (?, ?, ?)");
+    for (let i = 0; i < 5_100; i++) insert.run(`bulk-${i}`, Date.now(), body);
+    hubDb.exec("COMMIT");
+    const filter = { repos: ["does/not-match"] };
+    const page = hub.replay(0, true, filter);
+    expect(page.events).toEqual([]);
+    expect(page.hello.more).toBe(true);
+    expect(page.hello.next).toBe(5_000);
+    const rest = hub.replay(page.hello.next!, true, filter);
+    expect(rest.events).toEqual([]);
+    expect(rest.hello.more).toBe(false);
+    expect(rest.hello.next).toBeUndefined();
+  });
+
+  it("returns 202 and keeps the stored event when post-insert endpoint usage fails", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "usage-fail");
+    const endpoint = await createEndpoint(f, token);
+    const authDb = f.env.AUTH_DB as any;
+    const originalPrepare = authDb.prepare.bind(authDb);
+    let failing = true;
+    authDb.prepare = (query: string) => {
+      if (failing && query.includes("webhook_endpoint_daily_usage"))
+        return {
+          bind: () => ({ all: async () => Promise.reject(new Error("synthetic D1 outage")) }),
+        };
+      return originalPrepare(query);
+    };
+    const first = await deliver(f, endpoint, pingPayload(), { delivery: "usage-fail-1" });
+    expect(first.status).toBe(202);
+    expect(await first.json()).toEqual({ stored: true, seq: 1 });
+    // A sender retry is a duplicate, never a second stored event.
+    const retry = await deliver(f, endpoint, pingPayload(), { delivery: "usage-fail-1" });
+    expect(retry.status).toBe(202);
+    expect(await retry.json()).toEqual({ duplicate: true, seq: 1 });
+    expect(f.hubs.get(endpoint.id)!.db.query("SELECT COUNT(*) AS count FROM events").get()).toEqual(
+      { count: 1 },
+    );
+    // The next write reconciles the pending delta.
+    failing = false;
+    await deliver(f, endpoint, pingPayload(), { delivery: "usage-fail-2" });
+    expect(
+      f.db
+        .query(
+          "SELECT SUM(events) AS events FROM webhook_endpoint_daily_usage WHERE endpoint_id = ?",
+        )
+        .get(endpoint.id),
+    ).toEqual({ events: 2 });
+  });
+
   it("replays from since with first/more, filters senders, and gates custom on all:true", async () => {
     const f = await fixture({ WEBHOOK_REPLAY_LIMIT: "1" });
     const token = await addAccount(f, "replay");
@@ -435,7 +504,7 @@ describe("account webhook backend", () => {
     const hub = f.hubs.get(endpoint.id)!.hub;
     const page = hub.replay(0, true, { notSenders: ["skip-me"] });
     expect(page.events.map((row) => row.seq)).toEqual([1]);
-    expect(page.hello).toEqual({ type: "hello", last: 3, first: 1, more: true });
+    expect(page.hello).toEqual({ type: "hello", last: 3, first: 1, more: true, next: 2 });
     const rest = hub.replay(1, true, { notSenders: ["skip-me"] });
     expect(rest.events.map((row) => row.seq)).toEqual([3]);
     expect(rest.hello.more).toBe(false);

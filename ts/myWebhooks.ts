@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import yargs from "yargs";
@@ -563,8 +565,11 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
     .option("wake", { type: "boolean", default: false });
   const argv = await y.parseAsync();
   const selector = requiredPosition(argv._[0], "webhook id or kind");
-  const target = argv.to.trim();
-  if (!target) throw new Error("ay my webhooks route: --to cannot be empty");
+  const rawTarget = argv.to.trim();
+  if (!rawTarget) throw new Error("ay my webhooks route: --to cannot be empty");
+  // Path selectors are resolved up front so the durable route identity (and the
+  // persisted target) never depends on the directory the command was run from.
+  const target = canonicalRouteTarget(rawTarget);
   const client = api(deps);
   const { endpoints, accountId } = await resolveEndpoints(client, selector);
   const config: WebhookRouteConfig = {
@@ -691,6 +696,17 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
   kick();
   try {
     await Promise.all(tasks);
+    // Every stream ended on its own (e.g. the last endpoint was deleted): keep
+    // delivering what is already spooled until it is settled or the user stops us.
+    const wait = deps.sleep ?? ((ms: number) => sleep(ms));
+    while (!abort.signal.aborted) {
+      await Promise.allSettled(active);
+      if (!store.pending().length && !store.inFlight()) break;
+      kick();
+      await Promise.allSettled(active);
+      if (!store.pending().length && !store.inFlight()) break;
+      await wait(250);
+    }
   } finally {
     clearInterval(timer);
     abort.abort();
@@ -742,6 +758,55 @@ async function routeShowEvent(rest: string[]): Promise<number> {
   return 0;
 }
 
+const isPathTarget = (target: string) =>
+  target === "~" ||
+  target.startsWith("~/") ||
+  /^\.\.?(?:[\\/]|$)/u.test(target) ||
+  path.isAbsolute(target) ||
+  /^[A-Za-z]:[\\/]/u.test(target);
+
+/**
+ * Resolve a path-like `--to` (`.`, `..`, `./x`, `~/x`, absolute, or an existing
+ * directory path containing a separator) to an absolute path. Lane names and
+ * agent ids pass through unchanged.
+ */
+export function canonicalRouteTarget(target: string, cwd = process.cwd()): string {
+  const value = target.trim();
+  if (value === "~" || value.startsWith("~/")) return path.resolve(os.homedir(), value.slice(2));
+  if (isPathTarget(value)) return path.resolve(cwd, value);
+  if (/[\\/]/u.test(value)) {
+    try {
+      const resolved = path.resolve(cwd, value);
+      if (statSync(resolved).isDirectory()) return resolved;
+    } catch {}
+  }
+  return value;
+}
+
+/**
+ * Strict identity match for a route target. The generic keyword matcher also
+ * hits prompt text and partial paths, which could pick an unrelated agent that
+ * merely mentions the target.
+ */
+export function routeTargetMatches(
+  record: AgentRecord & { workdir?: string | null },
+  target: string,
+): boolean {
+  if (isPathTarget(target)) {
+    const want = path.resolve(target);
+    return (
+      path.resolve(record.cwd) === want ||
+      (!!record.workdir && path.resolve(record.workdir) === want)
+    );
+  }
+  const key = target.toLowerCase();
+  if (/^\d+$/u.test(target) && record.pid === Number(target)) return true;
+  if (record.agent_id && record.agent_id.toLowerCase().startsWith(key)) return true;
+  // Lane / worktree / branch-style name: the exact final path segment of the agent's directory.
+  const lane = (dir?: string | null) => (dir ? path.basename(dir).toLowerCase() : "");
+  return lane(record.cwd) === key || lane(record.workdir) === key;
+}
+
 async function ensureRouteTarget(
   target: string,
   wake: boolean,
@@ -755,13 +820,15 @@ async function ensureRouteTarget(
     latest: true,
     json: false,
   };
-  let active = await deps.listRecords(target, options);
+  const find = async (opts: CommonOpts) =>
+    (await deps.listRecords(target, opts)).filter((record) => routeTargetMatches(record, target));
+  let active = await find(options);
   if (active.length) return active[0]!;
   if (!wake)
     throw new Error(
       `route target "${target}" is offline; event remains in the local spool (rerun with --wake to resume it)`,
     );
-  const prior = await deps.listRecords(target, { ...options, all: true, active: false });
+  const prior = await find({ ...options, all: true, active: false });
   if (!prior.length)
     throw new Error(
       `route target "${target}" has no registered session to wake; event remains in the local spool`,
@@ -774,7 +841,7 @@ async function ensureRouteTarget(
   const deadline = Date.now() + 60_000;
   while (!signal.aborted && Date.now() < deadline) {
     await wait(500);
-    active = await deps.listRecords(target, options);
+    active = await find(options);
     if (active.length) return active[0]!;
   }
   throw new Error(`timed out waking route target "${target}"; event remains in the local spool`);
@@ -945,6 +1012,14 @@ export async function streamOnce(
           cursor = nextCursor;
         }
         if (more) {
+          // The server reports how far this page scanned (visible or not): a
+          // sparse filter may have matched nothing, and without this the next
+          // connection would rescan the same rows forever.
+          const next = Number(frame.next);
+          if (Number.isSafeInteger(next) && next > cursor && next <= last) {
+            await options.onCursor(next);
+            cursor = next;
+          }
           replayPending = true;
           socket.close(1000, "continue replay");
         }
