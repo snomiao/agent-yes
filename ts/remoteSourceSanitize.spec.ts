@@ -21,6 +21,15 @@ beforeEach(async () => {
         posts.push(JSON.parse(String(init.body)));
         return Response.json({ pid: 1111, cli: "claude", cwd: "/repo/target" });
       }
+      // The target is verified before anything is posted (#620): version capability,
+      // the resolved status, and the live inventory must all agree on one agent.
+      const url = new URL(_input);
+      const agent = { pid: 1111, cli: "claude", cwd: "/repo/target", status: "idle" };
+      if (url.pathname === "/api/version")
+        return Response.json({ version: "1.338.0", sendTargetGuard: true });
+      if (url.pathname.startsWith("/api/status/"))
+        return Response.json({ ...agent, state: "idle" });
+      if (url.pathname === "/api/ls") return Response.json([agent]);
       return new Response("not found", { status: 404 });
     }),
   );

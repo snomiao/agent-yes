@@ -13,7 +13,12 @@ const URL = "https://agent-yes.com/w/#room:tok";
 
 // A fake child whose .on()/.unref() are inert — enough for openInBrowser's
 // fire-and-forget launch.
-const fakeChild = () => ({ on: vi.fn(), unref: vi.fn() });
+const fakeChild = (event: "spawn" | "error" = "spawn") => ({
+  once: vi.fn((name: string, cb: () => void) => {
+    if (name === event) queueMicrotask(cb);
+  }),
+  unref: vi.fn(),
+});
 // A fake readline that answers `reply` to the next question() call.
 const fakeRl = (reply: string) => ({
   question: (_q: string, cb: (a: string) => void) => cb(reply),
@@ -65,17 +70,24 @@ describe("resolveOpener", () => {
 });
 
 describe("openInBrowser", () => {
-  it("spawns the platform opener detached and returns true when one exists", () => {
-    spawn.mockReturnValue(fakeChild());
-    expect(openInBrowser(URL)).toBe(true);
+  it("spawns the platform opener detached and resolves true once it has spawned", async () => {
+    const child = fakeChild("spawn");
+    spawn.mockReturnValue(child);
+    expect(await openInBrowser(URL)).toBe(true);
+    expect(child.unref).toHaveBeenCalled();
     expect(spawn).toHaveBeenCalledOnce();
   });
 
-  it("returns false (and never spawns) when spawn throws", () => {
+  it("resolves false when the opener emits an error (missing binary)", async () => {
+    spawn.mockReturnValue(fakeChild("error"));
+    expect(await openInBrowser(URL)).toBe(false);
+  });
+
+  it("returns false (and never spawns) when spawn throws", async () => {
     spawn.mockImplementation(() => {
       throw new Error("ENOENT");
     });
-    expect(openInBrowser(URL)).toBe(false);
+    expect(await openInBrowser(URL)).toBe(false);
   });
 });
 

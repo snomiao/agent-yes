@@ -1379,7 +1379,7 @@ pub fn spawn_tty_reader(
     tty: TtyHandle,
     tx: tokio::sync::mpsc::Sender<Vec<u8>>,
     stop: Arc<AtomicBool>,
-    mut on_input: impl FnMut() + Send + 'static,
+    mut on_input: impl FnMut(&[u8]) + Send + 'static,
 ) -> std::thread::JoinHandle<()> {
     use std::os::fd::AsRawFd;
     std::thread::spawn(move || {
@@ -1406,7 +1406,7 @@ pub fn spawn_tty_reader(
             if n <= 0 {
                 break;
             }
-            on_input();
+            on_input(&buf[..n as usize]);
             if tx.blocking_send(buf[..n as usize].to_vec()).is_err() {
                 break;
             }

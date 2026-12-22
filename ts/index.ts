@@ -44,6 +44,7 @@ import { createFifoStream } from "./beta/fifo.ts";
 import { withIpcLock } from "./ipcLock.ts";
 import { listPending } from "./composerGuard.ts";
 import { PidStore } from "./pidStore.ts";
+import { StdinReplyTracker } from "./terminalReply.ts";
 import { TitlePublisher, TitleScanner } from "./titleScanner.ts";
 import {
   sendEnter,
@@ -1526,6 +1527,24 @@ export default async function agentYes({
     stdinPlan.mode === "legacy" ? process.stdin : controllingTty?.stream;
   // When the local keyboard last produced real input (see the data handler below).
   let lastLocalKeystrokeAt = 0;
+  // Stamp activity/<pid>.stdin on real terminal keystrokes (throttled), so
+  // `ay ls` IDLE / --idle-over see typing like they do for Rust-run agents.
+  let lastStdinStampAt = 0;
+  const replyTracker = new StdinReplyTracker();
+  const stampStdinActivity = (chunk: Buffer) => {
+    // A real keyboard: our own TTY stdin, or the controlling terminal when stdin is a pipe.
+    if (!(stdinPlan.mode === "legacy" ? process.stdin.isTTY : controllingTty)) return;
+    // Terminal auto-replies (cursor-position / attribute reports) are not typing.
+    const text = chunk.toString("latin1");
+    if (!replyTracker.isHuman(text)) return;
+    const now = Date.now();
+    if (now - lastStdinStampAt < 1000) return;
+    lastStdinStampAt = now;
+    const dir = path.resolve(agentYesHome(), "activity");
+    mkdir(dir, { recursive: true })
+      .then(() => writeFile(path.join(dir, `${shell.pid}.stdin`), String(now)))
+      .catch(() => {});
+  };
   const stdinStream = new ReadableStream<Buffer>(
     {
       start(controller) {
@@ -1539,6 +1558,7 @@ export default async function agentYes({
 
         // Handle data events
         const dataHandler = (chunk: Buffer) => {
+          stampStdinActivity(chunk);
           // Real keystrokes (not a terminal answering a query) hold the pipe pump back.
           const raw = chunk.toString("latin1");
           if (!isTerminalReply(raw) && !isUnpromptedTerminalReply(raw))
