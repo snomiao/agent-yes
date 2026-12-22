@@ -269,6 +269,11 @@ pub struct AgentContext {
     pub is_fatal: bool,
     pub is_user_abort: bool,
     pub should_restart_without_continue: bool,
+    codex_update_prompt_seen: bool,
+    codex_update_started: bool,
+    codex_update_completed: bool,
+    codex_session_ui_seen: bool,
+    codex_session_summary_seen: bool,
 
     // State managers
     pub stdin_ready: ReadyManager,
@@ -351,6 +356,13 @@ pub struct AgentContext {
 
     // Stop scanning for codex session ID after first one is found
     codex_session_found: bool,
+    /// Last bytes of the previous PTY chunk, so a session label split across reads still matches.
+    codex_label_overlap: String,
+    /// Persists a captured Codex session id (swapped out in tests).
+    codex_session_store: fn(&str, &str),
+    /// False for noninteractive Codex invocations (`codex exec`, `review`, ...), which
+    /// never show the startup updater: skip all startup-update scanning for them.
+    pub codex_startup_update_eligible: bool,
     pub codex_restart: Option<crate::codex_restart::Restart>,
     pub codex_scope: Option<(std::path::PathBuf, std::path::PathBuf)>,
     pub resumed: Option<crate::codex_restart::Restart>,
@@ -360,6 +372,9 @@ pub struct AgentContext {
     // dump_scrollback() reconstructs only the normal buffer, so when this is
     // set the raw log must NOT be replaced by the rendered log on exit.
     used_alt_screen: bool,
+    /// The Codex startup picker was drawn with terminal escapes (inline, no alternate
+    /// screen, e.g. `--no-alt-screen`): evidence of an interactive TUI, unlike a plain echoed transcript.
+    codex_update_ui_styled: bool,
 
     // When false, stdout is not a TTY (or --no-tty was passed): suppress raw
     // PTY passthrough and emit plain rendered text on exit instead.
@@ -471,6 +486,11 @@ impl AgentContext {
             is_fatal: false,
             is_user_abort: false,
             should_restart_without_continue: false,
+            codex_update_prompt_seen: false,
+            codex_update_started: false,
+            codex_update_completed: false,
+            codex_session_ui_seen: false,
+            codex_session_summary_seen: false,
             stdin_ready: ReadyManager::new(),
             stdin_first_ready: ReadyManager::new(),
             menu_on_screen: false,
@@ -506,6 +526,9 @@ impl AgentContext {
             cwd,
             stdin_line_buffer: String::new(),
             codex_session_found: false,
+            codex_label_overlap: String::new(),
+            codex_session_store: codex_sessions::store_session,
+            codex_startup_update_eligible: true,
             codex_restart: None,
             codex_scope: None,
             resumed: None,
@@ -516,6 +539,7 @@ impl AgentContext {
             last_checked_screen_hash: None,
             last_output_check_at: None,
             used_alt_screen: false,
+            codex_update_ui_styled: false,
             pid,
             title_scanner: crate::title_scanner::TitleScanner::new(),
             latest_title: None,
@@ -794,8 +818,7 @@ impl AgentContext {
             .await
     }
 
-    /// Run with an optional FIFO whose bytes are forwarded into the same
-    /// stdin channel as user input, giving `cy send` a path into the agent.
+    /// Run with optional FIFO input and a terminal reader shared across launches.
     pub async fn run_with_fifo(
         &mut self,
         pty: &mut PtyContext,
@@ -1355,7 +1378,6 @@ impl AgentContext {
                             }
                         }
                     } else { data };
-
                     // Check for Ctrl+C
                     if data.contains(&0x03) {
                         // Only abort if stdin not ready (still loading)
@@ -1472,6 +1494,21 @@ impl AgentContext {
                     // Check if process has exited
                     if let Ok(Some(status)) = pty.try_wait() {
                         let code = status.exit_code() as i32;
+                        if status.success()
+                            && crate::cli::is_codex_family(&self.cli)
+                            && self.codex_restart.is_none()
+                        {
+                            // The process can exit before the PTY reader publishes
+                            // its final bytes. Drain to EOF or a short deadline if
+                            // another process inherited the slave.
+                            let _ = tokio::time::timeout(Duration::from_millis(100), async {
+                                while let Some(output) = pty.recv_output().await {
+                                    self.record_output(&output, &stdout_tx).await;
+                                }
+                            })
+                            .await;
+                            self.codex_update_completed = self.detect_codex_startup_update();
+                        }
                         if self.is_user_abort {
                             exit_code = 130;
                         } else {
@@ -1635,13 +1672,9 @@ impl AgentContext {
         Ok(exit_code)
     }
 
-    /// Handle PTY output
-    async fn handle_output(
-        &mut self,
-        output: &str,
-        msg_ctx: &mut MessageContext,
-        stdout_tx: &mpsc::Sender<String>,
-    ) -> Result<()> {
+    /// Record PTY output even after exit, when it is too late to reply to queries.
+    /// Returns `false` if the chunk was consumed by the NDJSON sniffer/bridge.
+    async fn record_output(&mut self, output: &str, stdout_tx: &mpsc::Sender<String>) -> bool {
         // Liveness: any PTY byte (even pure ANSI/cursor) proves the agent is
         // alive, so stamp the output time first. This is drain time, not arrival
         // time — output queued just before a stdin poke gets stamped as "after"
@@ -1655,7 +1688,7 @@ impl AgentContext {
         // Zero overhead once locked into Passthrough (first non-whitespace byte != '{').
         let output_owned: String;
         let output: &str = match self.ndjson_sniffer.push(output) {
-            crate::stream::detect::SniffDecision::Pending => return Ok(()),
+            crate::stream::detect::SniffDecision::Pending => return false,
             crate::stream::detect::SniffDecision::Ndjson(chunk) => {
                 let first_time = self.ndjson_bridge.is_none();
                 let bridge = self.ndjson_bridge.get_or_insert_with(|| {
@@ -1681,7 +1714,7 @@ impl AgentContext {
                     }
                 }
                 self.idle_waiter.ping();
-                return Ok(());
+                return false;
             }
             crate::stream::detect::SniffDecision::Passthrough(chunk) => {
                 output_owned = chunk;
@@ -1759,6 +1792,140 @@ impl AgentContext {
         // normal screen on exit.
         self.non_tty_renderer.observe(&self.vterm);
 
+        if crate::cli::is_codex_family(&self.cli)
+            && self.codex_startup_update_eligible
+            && !self.codex_session_ui_seen
+        {
+            let screen = self.vterm.contents();
+            // The startup picker runs before Codex starts a thread. An update
+            // requested from an already-running thread must not replay argv.
+            self.codex_session_ui_seen = screen.contains("⏎ send")
+                || screen.contains("? for shortcuts")
+                || screen.contains("esc to interrupt");
+            if !self.codex_session_ui_seen && !self.codex_update_prompt_seen {
+                let picker_on_screen =
+                    screen.contains("Update available") && screen.contains("Update now");
+                // The picker and alternate-screen teardown can arrive in the same
+                // PTY read, clearing vterm before we inspect it.
+                let picker_in_buffer = !picker_on_screen
+                    && (output.contains("\x1b[?1049l")
+                        || output.contains("\x1b[?1047l")
+                        || output.contains("\x1b[?47l")
+                        || self.output_buffer.contains("Update now"))
+                    && {
+                        let plain = strip_ansi_escapes::strip_str(&self.output_buffer);
+                        if plain.contains("⏎ send")
+                            || plain.contains("? for shortcuts")
+                            || plain.contains("esc to interrupt")
+                        {
+                            self.codex_session_ui_seen = true;
+                            false
+                        } else {
+                            plain.contains("Update available") && plain.contains("Update now")
+                        }
+                    };
+                self.codex_update_prompt_seen = picker_on_screen || picker_in_buffer;
+                if self.codex_update_prompt_seen && !self.codex_update_ui_styled {
+                    self.codex_update_ui_styled = picker_drawn_with_escapes(&self.output_buffer);
+                }
+            }
+            if !self.codex_session_ui_seen {
+                self.codex_update_started |= self.codex_update_prompt_seen
+                    && self.output_buffer.contains("Updating Codex via `");
+            }
+        }
+
+        // Extract and store the codex session ID (once per session). Lives in the
+        // shared path so the post-exit drain captures an ID in the final chunk too.
+        if crate::cli::is_codex_family(&self.cli)
+            && self.codex_restart.is_none()
+            && self.resumed.is_none()
+            && !self.codex_session_found
+        {
+            // While the startup updater may be running (picker seen, no session UI yet),
+            // package-manager text can carry UUIDs (request ids, temp paths): accept only
+            // Codex's own labelled lines, so a skipped update still captures the session.
+            let updater_phase = self.codex_update_prompt_seen && !self.codex_session_ui_seen;
+            // A noninteractive run (`codex exec`, `review`, ...) prints arbitrary text, UUIDs
+            // included: only Codex's own labelled lines may name its session there too.
+            let labelled_only = updater_phase || !self.codex_startup_update_eligible;
+            let found = if labelled_only {
+                // Scan the previous chunk's small overlap plus this whole chunk: the
+                // label and its UUID can arrive in separate PTY reads, and a large
+                // chunk must not push an early `session id:` out of a fixed tail.
+                let window = format!("{}{}", self.codex_label_overlap, output);
+                let hit = labelled_codex_session_id(&window);
+                let mut from = window.len().saturating_sub(128);
+                while !window.is_char_boundary(from) {
+                    from += 1;
+                }
+                self.codex_label_overlap = window[from..].to_string();
+                hit
+            } else {
+                codex_sessions::extract_session_id(output)
+            };
+            if let Some(session_id) = found {
+                (self.codex_session_store)(&self.cwd, &session_id);
+                self.codex_session_found = true;
+                debug!("Stored codex session ID: {}", session_id);
+            }
+        }
+
+        // Keep raw output buffer size reasonable
+        if self.output_buffer.len() > 100000 {
+            if crate::cli::is_codex_family(&self.cli)
+                && self.codex_startup_update_eligible
+                && !self.codex_session_summary_seen
+            {
+                let plain = strip_ansi_escapes::strip_str(&self.output_buffer);
+                self.codex_session_summary_seen = has_codex_session_summary(&plain);
+            }
+            debug!(
+                "Output buffer truncated (was {} bytes)",
+                self.output_buffer.len()
+            );
+            let split_at = find_char_boundary(&self.output_buffer, 50000);
+            self.output_buffer = self.output_buffer.split_off(split_at);
+        }
+        true
+    }
+
+    pub fn completed_codex_startup_update(&self) -> bool {
+        self.codex_update_completed
+    }
+
+    fn detect_codex_startup_update(&self) -> bool {
+        // Only the interactive TUI (alternate screen, or an inline picker drawn with
+        // terminal escapes) offers the startup updater; plain-text output can merely mention one.
+        if !self.codex_startup_update_eligible
+            || !(self.used_alt_screen || self.codex_update_ui_styled)
+            || self.codex_session_ui_seen
+            || !self.codex_update_started
+            || self.codex_session_found
+            || self.codex_session_summary_seen
+        {
+            return false;
+        }
+        let output = strip_ansi_escapes::strip_str(&self.output_buffer);
+        // A thread that was already open reports its exit summary before
+        // running the updater, including when it cannot be resumed.
+        !has_codex_session_summary(&output)
+            && output.trim_end().lines().last().is_some_and(|line| {
+                line.trim() == "🎉 Update ran successfully! Please restart Codex."
+            })
+    }
+
+    /// Handle live PTY output and respond to the agent.
+    async fn handle_output(
+        &mut self,
+        output: &str,
+        msg_ctx: &mut MessageContext,
+        stdout_tx: &mpsc::Sender<String>,
+    ) -> Result<()> {
+        if !self.record_output(output, stdout_tx).await {
+            return Ok(());
+        }
+
         // Write back any terminal query responses (DSR, DA) to child process.
         // Lock once and batch all responses to keep them atomic w.r.t. other writers.
         let responses = self.vterm.take_responses();
@@ -1771,29 +1938,6 @@ impl AgentContext {
                 w.write_all(&response)?;
             }
             w.flush()?;
-        }
-
-        // Extract and store codex session ID (once per session)
-        if crate::cli::is_codex_family(&self.cli)
-            && self.codex_restart.is_none()
-            && self.resumed.is_none()
-            && !self.codex_session_found
-        {
-            if let Some(session_id) = codex_sessions::extract_session_id(output) {
-                codex_sessions::store_session(&self.cwd, &session_id);
-                self.codex_session_found = true;
-                debug!("Stored codex session ID: {}", session_id);
-            }
-        }
-
-        // Keep raw output buffer size reasonable
-        if self.output_buffer.len() > 100000 {
-            debug!(
-                "Output buffer truncated (was {} bytes)",
-                self.output_buffer.len()
-            );
-            let split_at = find_char_boundary(&self.output_buffer, 50000);
-            self.output_buffer = self.output_buffer.split_off(split_at);
         }
 
         // Mark stdout received
@@ -2788,6 +2932,79 @@ fn hash_str(s: &str) -> u64 {
     hasher.finish()
 }
 
+/// Whether ANSI-stripped Codex output contains an existing-session exit summary.
+/// A session id on one of Codex's own lines (`codex resume <uuid>`, `Session ID: <uuid>`).
+fn labelled_codex_session_id(output: &str) -> Option<String> {
+    strip_ansi_escapes::strip_str(output)
+        .lines()
+        .find_map(|line| {
+            let lower = line.to_ascii_lowercase();
+            // Only the text AFTER the label can name the session: an unrelated UUID
+            // earlier on the line (`<request-id>\rcodex resume <session-id>`) must not win.
+            let after = ["codex resume ", "session id:"]
+                .iter()
+                .filter_map(|label| lower.find(label).map(|i| i + label.len()))
+                .min()?;
+            // The id must follow the label directly (after optional separators), so a
+            // later unrelated UUID on the same line (`codex resume --last failed;
+            // request-id: <uuid>`) is never mistaken for the session.
+            let rest = line[after..].trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, ':' | '"' | '\'' | '`')
+            });
+            codex_sessions::extract_session_id(rest.get(..36)?)
+        })
+}
+
+/// Whether the startup picker in the raw output was drawn with terminal escapes
+/// (an escape byte just before, or between, "Update available" and "Update now").
+fn picker_drawn_with_escapes(raw: &str) -> bool {
+    // Styling can sit between the words (`Update \x1b[1mavailable`), so match the
+    // heading across spaces and CSI sequences instead of as one contiguous string.
+    let mut search = 0;
+    while let Some(i) = raw[search..].find("Update") {
+        let start = search + i;
+        search = start + "Update".len();
+        let mut rest = &raw[search..];
+        loop {
+            if let Some(t) = rest.strip_prefix(' ') {
+                rest = t;
+            } else if let Some(t) = rest.strip_prefix("\x1b[") {
+                let n = t
+                    .find(|c: char| ('\u{40}'..='\u{7e}').contains(&c))
+                    .map_or(t.len(), |k| k + 1);
+                rest = &t[n..];
+            } else {
+                break;
+            }
+        }
+        if !rest.starts_with("available") {
+            continue;
+        }
+        let end = rest.find("Update now").map_or(raw.len(), |k| {
+            raw.len() - rest.len() + k + "Update now".len()
+        });
+        let mut from = start.saturating_sub(8);
+        while !raw.is_char_boundary(from) {
+            from -= 1;
+        }
+        return raw[from..end].contains('\x1b');
+    }
+    false
+}
+
+fn has_codex_session_summary(plain: &str) -> bool {
+    plain.lines().map(str::trim).any(|line| {
+        [
+            "To continue this session",
+            "To reconnect, run:",
+            "Session ID:",
+            "Token usage:",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+    })
+}
+
 /// Find the nearest char boundary at or after `at`, so split_off won't panic on multi-byte UTF-8.
 fn find_char_boundary(s: &str, at: usize) -> usize {
     if at >= s.len() {
@@ -3640,5 +3857,256 @@ mod tests {
         assert!(!tail.is_empty());
         // split_at should be on a char boundary (multiple of 3 for 门)
         assert_eq!(split_at % 3, 0);
+    }
+
+    use std::sync::Mutex;
+    static STORED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    fn record_store(_cwd: &str, id: &str) {
+        STORED.lock().unwrap().push(id.to_string());
+    }
+
+    const UPDATE_TRANSCRIPT: &str = "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n\x1b[?1049l\r\nUpdating Codex via `test package manager`...\r\n\u{1f389} Update ran successfully! Please restart Codex.\r\n";
+
+    #[tokio::test]
+    async fn post_exit_drain_captures_the_codex_session_id() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store;
+        // The same call the exit drain makes: record_output, not handle_output.
+        h.ctx
+            .record_output("resume 123e4567-e89b-42d3-a456-426614174000\r\n", &h.tx)
+            .await;
+        assert!(h.ctx.codex_session_found);
+        assert_eq!(
+            STORED.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174000"]
+        );
+    }
+
+    #[tokio::test]
+    async fn noninteractive_codex_skips_startup_update_detection() {
+        let mut interactive = Harness::with_cli("codex");
+        interactive
+            .ctx
+            .record_output(UPDATE_TRANSCRIPT, &interactive.tx)
+            .await;
+        assert!(interactive.ctx.detect_codex_startup_update());
+
+        let mut exec = Harness::with_cli("codex");
+        exec.ctx.codex_startup_update_eligible = false;
+        exec.ctx.record_output(UPDATE_TRANSCRIPT, &exec.tx).await;
+        assert!(!exec.ctx.detect_codex_startup_update());
+        assert!(!exec.ctx.codex_update_prompt_seen && !exec.ctx.codex_update_started);
+    }
+
+    #[tokio::test]
+    async fn explicit_codex_update_never_restarts() {
+        // Eligibility exactly as main.rs derives it for `codex update`.
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_startup_update_eligible =
+            !crate::is_noninteractive_codex_invocation("codex", &["update".to_string()]);
+        assert!(!h.ctx.codex_startup_update_eligible);
+        h.ctx.record_output(UPDATE_TRANSCRIPT, &h.tx).await;
+        assert!(!h.ctx.detect_codex_startup_update());
+        assert!(!h.ctx.completed_codex_startup_update());
+    }
+
+    #[test]
+    fn labelled_session_id_must_directly_follow_the_label() {
+        assert_eq!(
+            labelled_codex_session_id(
+                "codex resume --last failed; request-id: 12345678-1234-4123-8123-123456789abc"
+            ),
+            None
+        );
+        for line in [
+            "codex resume 12345678-1234-4123-8123-123456789abc",
+            "Session ID: 12345678-1234-4123-8123-123456789abc",
+            "session id: \"12345678-1234-4123-8123-123456789abc\"",
+        ] {
+            assert_eq!(
+                labelled_codex_session_id(line).as_deref(),
+                Some("12345678-1234-4123-8123-123456789abc"),
+                "{line}"
+            );
+        }
+    }
+
+    static STORED_UPDATER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    fn record_store_updater(_cwd: &str, id: &str) {
+        STORED_UPDATER.lock().unwrap().push(id.to_string());
+    }
+
+    #[tokio::test]
+    async fn updater_uuids_are_not_codex_sessions() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store_updater;
+        let transcript = "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n\x1b[?1049l\r\nUpdating Codex via `test package manager`...\r\nrequest-id: 12345678-1234-4123-8123-123456789abc\r\n\u{1f389} Update ran successfully! Please restart Codex.\r\n";
+        h.ctx.record_output(transcript, &h.tx).await;
+        assert!(!h.ctx.codex_session_found);
+        assert!(STORED_UPDATER.lock().unwrap().is_empty());
+        // The startup-update restart still triggers.
+        assert!(h.ctx.detect_codex_startup_update());
+    }
+
+    // One capture sink per test: tests run in parallel, so none may share state.
+    macro_rules! store_probe {
+        ($stored:ident, $record:ident) => {
+            static $stored: Mutex<Vec<String>> = Mutex::new(Vec::new());
+            fn $record(_cwd: &str, id: &str) {
+                $stored.lock().unwrap().push(id.to_string());
+            }
+        };
+    }
+    store_probe!(STORED_RESUME, record_store_resume);
+    store_probe!(STORED_SPLIT, record_store_split);
+    store_probe!(STORED_LARGE, record_store_large);
+    store_probe!(STORED_REQUEST, record_store_request);
+    store_probe!(STORED_EXEC, record_store_exec);
+
+    #[tokio::test]
+    async fn a_request_uuid_before_the_label_is_not_the_session() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store_request;
+        h.ctx
+            .record_output(
+                "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n",
+                &h.tx,
+            )
+            .await;
+        h.ctx
+            .record_output(
+                "\x1b[?1049l\r\n12345678-1234-4123-8123-123456789abc\rcodex resume 123e4567-e89b-42d3-a456-426614174333\r\n",
+                &h.tx,
+            )
+            .await;
+        assert_eq!(
+            STORED_REQUEST.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174333"]
+        );
+    }
+
+    #[test]
+    fn picker_escapes_are_detected_between_the_heading_words() {
+        assert!(picker_drawn_with_escapes(
+            "Update \x1b[1mavailable\x1b[0m\r\n1. Update now\r\n"
+        ));
+        assert!(picker_drawn_with_escapes(
+            "\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n"
+        ));
+        assert!(!picker_drawn_with_escapes(
+            "Update available\r\n1. Update now\r\n"
+        ));
+    }
+
+    #[tokio::test]
+    async fn inline_startup_update_picker_triggers_restart() {
+        let mut h = Harness::with_cli("codex");
+        // `--no-alt-screen`: styled picker, no \x1b[?1049h.
+        let transcript = "\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n\x1b[2K\r\nUpdating Codex via `test package manager`...\r\n\u{1f389} Update ran successfully! Please restart Codex.\r\n";
+        h.ctx.record_output(transcript, &h.tx).await;
+        assert!(!h.ctx.used_alt_screen);
+        assert!(h.ctx.detect_codex_startup_update());
+        // A plain echoed transcript (no escapes) is still rejected.
+        let mut plain = Harness::with_cli("codex");
+        plain
+            .ctx
+            .record_output(&strip_ansi_escapes::strip_str(transcript), &plain.tx)
+            .await;
+        assert!(!plain.ctx.detect_codex_startup_update());
+    }
+
+    #[tokio::test]
+    async fn skipped_update_still_captures_the_resume_session() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store_resume;
+        h.ctx
+            .record_output(
+                "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n",
+                &h.tx,
+            )
+            .await;
+        assert!(h.ctx.codex_update_prompt_seen);
+        // User skips; Codex exits with its resume hint before any session-UI string.
+        h.ctx
+            .record_output(
+                "\x1b[?1049l\r\nTo continue this session, run codex resume 123e4567-e89b-42d3-a456-426614174111\r\n",
+                &h.tx,
+            )
+            .await;
+        assert_eq!(
+            STORED_RESUME.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174111"]
+        );
+    }
+    #[tokio::test]
+    async fn skipped_update_still_captures_the_resume_session_across_split_reads() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store_split;
+        h.ctx
+            .record_output(
+                "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n",
+                &h.tx,
+            )
+            .await;
+        assert!(h.ctx.codex_update_prompt_seen);
+        // The hint is split between two PTY reads: label first, UUID second.
+        h.ctx
+            .record_output(
+                "\x1b[?1049l\r\nTo continue this session, run codex resume ",
+                &h.tx,
+            )
+            .await;
+        assert!(STORED_SPLIT.lock().unwrap().is_empty());
+        h.ctx
+            .record_output("123e4567-e89b-42d3-a456-426614174222\r\n", &h.tx)
+            .await;
+        assert_eq!(
+            STORED_SPLIT.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174222"]
+        );
+    }
+
+    #[tokio::test]
+    async fn noninteractive_runs_only_persist_labelled_session_ids() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_startup_update_eligible = false;
+        h.ctx.codex_session_store = record_store_exec;
+        // The final (post-exit drained) plain text carries an unrelated bare UUID.
+        h.ctx
+            .record_output("result: 12345678-1234-4123-8123-123456789abc\r\n", &h.tx)
+            .await;
+        assert!(!h.ctx.codex_session_found);
+        assert!(STORED_EXEC.lock().unwrap().is_empty());
+        // Codex's own resume hint still counts.
+        h.ctx
+            .record_output(
+                "codex resume 123e4567-e89b-42d3-a456-426614174444\r\n",
+                &h.tx,
+            )
+            .await;
+        assert_eq!(
+            STORED_EXEC.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174444"]
+        );
+    }
+    #[tokio::test]
+    async fn labelled_session_id_at_the_start_of_a_large_chunk_is_captured() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store_large;
+        h.ctx
+            .record_output(
+                "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n",
+                &h.tx,
+            )
+            .await;
+        let chunk = format!(
+            "\x1b[?1049l\r\nsession id: 123e4567-e89b-42d3-a456-426614174333\r\n{}",
+            "x".repeat(2000)
+        );
+        h.ctx.record_output(&chunk, &h.tx).await;
+        assert_eq!(
+            STORED_LARGE.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174333"]
+        );
     }
 }

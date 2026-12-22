@@ -7067,18 +7067,15 @@ describe("prompt-parked drain safety", () => {
     }
   });
 
-  it("matches Grok's line-anchored ready/enter patterns on any row, not just the first", async () => {
-    const { enterDialogShown, promptStillShown } = await loadModule();
-    const dir = await mkdtemp(path.join(tmpdir(), "ay-grok-rows-"));
+  it("matches a line-anchored ready pattern without /m on any row, not just the first", async () => {
+    const { promptStillShown } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-anchored-rows-"));
     try {
-      const filler = Array.from({ length: 5 }, (_, i) => `  output row ${i}`);
-      const dialog = path.join(dir, "dialog.log");
+      // Copilot's ready marker `^ +> ` has no /m flag: on a joined screen it only matched row 0.
+      const filler = Array.from({ length: 5 }, (_, i) => `output row ${i}`);
       const ready = path.join(dir, "ready.log");
-      await writeFile(dialog, "\x1b[2J\x1b[H" + [...filler, "   1. Yes", "   2. No"].join("\r\n"));
-      await writeFile(ready, "\x1b[2J\x1b[H" + [...filler, "  │ ❯ Ask anything"].join("\r\n"));
-      expect(await enterDialogShown(dialog, "grok")).toBe(true);
-      // The ready marker on row 5+ releases a parked message.
-      expect(await promptStillShown(ready, "grok")).toBe(false);
+      await writeFile(ready, "\x1b[2J\x1b[H" + [...filler, "  > Ask anything"].join("\r\n"));
+      expect(await promptStillShown(ready, "copilot")).toBe(false);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -581,18 +581,21 @@ mod tests {
 
     #[test]
     fn prompt_patterns_match_at_the_start_of_any_rendered_row() {
-        let grok = get_cli_config("grok").unwrap();
-        assert!(grok
-            .enter
-            .iter()
-            .any(|p| p.is_match("Header\n   1. Yes\n   2. No")));
-        assert!(grok.ready.iter().any(|p| p.is_match("Header\n  │ ❯ ")));
-        assert!(!grok.enter.iter().any(|p| p.is_match("prefix   1. Yes")));
+        // Plain-string patterns anchored with `^` match at the start of ANY
+        // rendered row (the screen is matched as one multi-line string), but
+        // never mid-row. Checked on one `ready` and one `enter` pattern.
+        let copilot = get_cli_config("copilot").unwrap();
+        assert!(copilot.ready.iter().any(|p| p.is_match("Header\n  > ")));
+        assert!(!copilot.ready.iter().any(|p| p.is_match("prefix  > ")));
         let amp = get_cli_config("amp").unwrap();
         assert!(amp
             .enter
             .iter()
             .any(|p| p.is_match("Header\n ▸ Approve  Deny")));
+        assert!(!amp
+            .enter
+            .iter()
+            .any(|p| p.is_match("prefix ▸ Approve  Deny")));
     }
 
     #[test]
@@ -600,11 +603,102 @@ mod tests {
         let config = get_cli_config("grok").unwrap();
         assert_eq!(config.prompt_arg, "last-arg");
         assert!(config.binary.is_none());
-        assert!(config.install.npm.is_some());
-        assert!(!config.ready.is_empty());
-        assert!(!config.enter.is_empty());
+        // xAI's official CLI (@xai-official/grok): approvals are skipped via
+        // --always-approve, and -c continues the cwd's last session.
+        assert!(config
+            .install
+            .npm
+            .as_deref()
+            .unwrap()
+            .contains("@xai-official/grok"));
+        assert_eq!(config.yes_args, vec!["--always-approve".to_string()]);
+        assert_eq!(config.restore_args, vec!["-c".to_string()]);
+        // Footers captured live on grok 1.0.92-1.0.100.
+        let idle = [
+            "  \u{2502} \u{276f}  \u{2502}\n  Shift+Tab:mode  \u{2502}  Ctrl+x:shortcuts\n",
+            "  Enter:send  \u{2502}  Alt+Enter:newline  \u{2502}  Shift+Tab:mode  \u{2502}  Ctrl+x:shortcuts\n",
+            "  Output mentioned [stop], Ctrl+c:cancel, and Ctrl+;:queue in prose.\n  Shift+Tab:mode  \u{2502}  Ctrl+x:shortcuts\n",
+        ];
+        let busy = [
+            "  Shift+Tab:mode  \u{2502}  Ctrl+c:cancel  \u{2502}  Ctrl+x:shortcuts\n",
+            "  Shift+Tab:mode  \u{2502}  Ctrl+;:queue  \u{2502}  Ctrl+x:shortcuts\n",
+            "  Enter:queue  \u{2502}  Alt+Enter:newline  \u{2502}  Shift+Tab:mode  \u{2502}  Ctrl+c:cancel\n",
+            "  \u{2834} Waiting for response\u{2026} 0.1s        12s \u{21e3}18.4k [stop]\n",
+        ];
+        for screen in idle {
+            assert!(
+                config.ready.iter().any(|p| p.is_match(screen)),
+                "idle: {screen}"
+            );
+            assert!(
+                !config.working.iter().any(|p| p.is_match(screen)),
+                "idle: {screen}"
+            );
+        }
+        for screen in busy {
+            assert!(
+                !config.ready.iter().any(|p| p.is_match(screen)),
+                "busy: {screen}"
+            );
+            assert!(
+                config.working.iter().any(|p| p.is_match(screen)),
+                "busy: {screen}"
+            );
+        }
+        // The trust dialog is answered with `y` + Backspace, so a resent key
+        // that lands in the prompt box after the dialog closed erases itself.
+        let trust_patterns = &config.typing_respond["y\u{7f}"];
+        let triggers_trust = |screen: &str| {
+            !config.enter_exclude.iter().any(|p| p.is_match(screen))
+                && trust_patterns.iter().any(|p| p.is_match(screen))
+        };
+        let full_dialog = concat!(
+            "          Do you trust the contents of this directory?\n",
+            "                      /tmp/sample-project\n",
+            "\n",
+            "  Grok Build may run or modify contents in this directory,\n",
+            "                     posing security risks.\n",
+            "\n",
+            "             Yes, proceed                 y\n",
+            "             No, quit                     n\n",
+        );
+        let minimal_dialog = concat!(
+            "Do you trust the contents of this directory?\n",
+            "/tmp/sample-project\n",
+            "\n",
+            "Grok Build may run or modify contents in this directory,\n",
+            "posing security risks.\n",
+            "\n",
+            "y  Yes, proceed\n",
+            "n  No, quit\n",
+        );
+        assert!(
+            triggers_trust(full_dialog),
+            "full trust dialog should match"
+        );
+        assert!(
+            triggers_trust(minimal_dialog),
+            "minimal trust dialog should match"
+        );
+        // Negative controls: ordinary prose, isolated question, quoted dialog
+        // text, and a stale dialog left above an active session prompt/footer.
+        let negative_screens = [
+            "Do you trust the contents of this directory?",
+            "The documentation says \"Do you trust the contents of this directory?\" is shown on first launch.\nShift+Tab:mode │ Ctrl+x:shortcuts\n",
+            "The documentation says \"Do you trust the contents of this directory?\" is shown on first launch.\n",
+            "> Do you trust the contents of this directory?\n> /tmp/sample-project\n> Yes, proceed                 y\n> No, quit                     n\n",
+            "\"Do you trust the contents of this directory?\"\n\"Yes, proceed  y\"\n\"No, quit  n\"\n",
+            &format!("{full_dialog}\n  \u{2502} \u{276f}  \u{2502}\n  Shift+Tab:mode  \u{2502}  Ctrl+x:shortcuts\n"),
+            &format!("{full_dialog}\n  Shift+Tab:mode  \u{2502}  Ctrl+c:cancel  \u{2502}  Ctrl+x:shortcuts\n"),
+        ];
+        for screen in negative_screens {
+            assert!(
+                !triggers_trust(screen),
+                "must not trigger trust auto-response on: {screen}"
+            );
+        }
+        assert!(!config.typing_respond.contains_key("y"));
         assert!(config.fatal.is_empty());
-        assert!(config.restore_args.is_empty());
         assert!(!config.no_eol);
     }
 
