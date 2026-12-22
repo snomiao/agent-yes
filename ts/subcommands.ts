@@ -173,6 +173,7 @@ import {
   bodyHash,
   classifyComposer,
   BOXED_COMPOSER_CLIS,
+  composerFingerprintRows,
   composerBoxed,
   composerPromptRow,
   hasAgyFocusedSubagentRow,
@@ -2369,18 +2370,512 @@ async function remoteEnvelopeRoute(remote: ResolvedRemote) {
   return { senderHost: localHost(), room: await hostedRoomMember(remote.room) };
 }
 
+function isExitedRemoteTarget(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false;
+  const { state, status } = target as { state?: unknown; status?: unknown };
+  const normalizedState = typeof state === "string" ? state.toLowerCase() : "";
+  const normalizedStatus = typeof status === "string" ? status.toLowerCase() : "";
+  return (
+    normalizedState === "stopped" ||
+    normalizedState === "exited" ||
+    normalizedStatus === "stopped" ||
+    normalizedStatus === "exited"
+  );
+}
+
+function isExactIdentityMatch(target: unknown, keyword: string): boolean {
+  if (!target || typeof target !== "object") return false;
+  const { pid, agent_id } = target as { pid?: unknown; agent_id?: unknown };
+  if (String(pid) === keyword) return true;
+  return typeof agent_id === "string" && agent_id.toLowerCase() === keyword.toLowerCase();
+}
+
+function isNumericPidSelector(keyword: string): boolean {
+  return /^\d+$/.test(keyword) && !isAgentIdShaped(keyword);
+}
+
+/** A hex token that may name an agent by id prefix (any length); the standalone and compound selectors share it. */
+function isHexIdPrefixSelector(token: string): boolean {
+  return /^[0-9a-f]+$/i.test(token);
+}
+
+function matchesAgentIdSelector(agentId: unknown, keyword: string): boolean {
+  if (typeof agentId !== "string" || !agentId.trim()) return false;
+  const id = agentId.trim().toLowerCase();
+  const kw = keyword.toLowerCase();
+  return id === kw || (isAgentIdShaped(keyword) && id.startsWith(kw));
+}
+
+function matchesRemoteInventoryToken(record: GlobalPidRecord, token: string): boolean {
+  if (!token || token === "." || token === "./") return false;
+  if (isNumericPidSelector(token)) return record.pid === Number(token);
+  if (isAgentIdShaped(token)) return matchesAgentIdSelector(record.agent_id, token);
+  // Mirror Rust `matches_keyword`'s CLI substring match so ambiguity checks
+  // don't drop a live agent whose CLI contains a non-identity token.
+  return matchKeyword(record, token) || record.cli.toLowerCase().includes(token.toLowerCase());
+}
+
+/**
+ * The TS host's own selector semantics (`matchKeyword`: exact CLI name, cwd/prompt
+ * substring, ids), as opposed to the broader CLI-substring matching used to detect
+ * ambiguity. After a host answered 404 for a selector, only this may AUTHORIZE a send.
+ */
+function matchesHostKeyword(row: unknown, keyword: string): boolean {
+  if (!row || typeof row !== "object") return false;
+  const r = row as Record<string, unknown>;
+  const record = {
+    pid: typeof r.pid === "number" && Number.isSafeInteger(r.pid) ? r.pid : 0,
+    cli: typeof r.cli === "string" ? r.cli : "",
+    cwd: typeof r.cwd === "string" ? r.cwd : "",
+    workdir: typeof r.workdir === "string" ? r.workdir : undefined,
+    prompt: typeof r.prompt === "string" ? r.prompt : undefined,
+    agent_id: typeof r.agent_id === "string" ? r.agent_id : undefined,
+  } as GlobalPidRecord;
+  return matchKeyword(record, keyword);
+}
+
+/**
+ * The Rust host's `matches_keyword`: the WHOLE phrase (no token splitting) against the
+ * spawn cwd (never `workdir`), CLI substring, prompt, or an agent-id prefix; numeric and
+ * id-shaped selectors are identity-only. The host that answered 404 may be Rust, so a
+ * row it would not have matched must not authorize a send.
+ */
+function matchesRustHostKeyword(row: unknown, keyword: string): boolean {
+  if (!row || typeof row !== "object") return false;
+  if (keyword === "") return true;
+  const r = row as Record<string, unknown>;
+  const kw = keyword.toLowerCase();
+  const agentId = typeof r.agent_id === "string" ? r.agent_id.toLowerCase() : "";
+  if (/^\d+$/.test(keyword)) return String(r.pid) === keyword || agentId.startsWith(kw);
+  if (keyword.length >= 12 && keyword.length <= 32 && /^[0-9a-f]+$/i.test(keyword))
+    return agentId.startsWith(kw);
+  if (agentId.startsWith(kw)) return true;
+  const has = (v: unknown) => typeof v === "string" && v.toLowerCase().includes(kw);
+  return has(r.cwd) || has(r.cli) || has(r.prompt);
+}
+
+function matchesRemoteInventoryKeyword(row: unknown, keyword: string): boolean {
+  if (!row || typeof row !== "object") return false;
+  const r = row as Record<string, unknown>;
+  const phrase = keyword.trim();
+  if (!phrase) return false;
+  const tokens = phrase.split(/\s+/);
+  // Never let `.` or `./` match against the LOCAL machine's process.cwd().
+  if (tokens.some((t) => t === "." || t === "./")) return false;
+  const pid = typeof r.pid === "number" && Number.isSafeInteger(r.pid) ? r.pid : 0;
+  const record = {
+    pid,
+    cli: typeof r.cli === "string" ? r.cli : "",
+    cwd: typeof r.cwd === "string" ? r.cwd : "",
+    workdir: typeof r.workdir === "string" ? r.workdir : undefined,
+    prompt: typeof r.prompt === "string" ? r.prompt : undefined,
+    agent_id: typeof r.agent_id === "string" ? r.agent_id : undefined,
+  } as GlobalPidRecord;
+  if (tokens.length === 1) return matchesRemoteInventoryToken(record, tokens[0]!);
+  if (tokens.some((t) => isNumericPidSelector(t) || isAgentIdShaped(t)))
+    return tokens.every((t) => matchesRemoteInventoryToken(record, t));
+  return (
+    matchKeyword(record, phrase) ||
+    record.cli.toLowerCase().includes(phrase.toLowerCase()) ||
+    tokens.every((t) => matchesRemoteInventoryToken(record, t))
+  );
+}
+
+/** Every pid / hex-id token of `selector` must name `target` itself (numeric = pid, hex = agent_id exact or prefix). */
+function scopedTargetOwnsIdentityTokens(target: any, selector: string): boolean {
+  const agentId = typeof target?.agent_id === "string" ? target.agent_id.trim().toLowerCase() : "";
+  for (const token of selector.trim().split(/\s+/)) {
+    if (isNumericPidSelector(token)) {
+      if (target?.pid !== Number(token)) return false;
+    } else if (isHexIdPrefixSelector(token)) {
+      if (!agentId || !agentId.startsWith(token.toLowerCase())) return false;
+    }
+  }
+  return true;
+}
+
+function sameInspectedRemoteTarget(statusTarget: any, inventoryTarget: any): boolean {
+  if (
+    Number.isSafeInteger(statusTarget?.pid) &&
+    statusTarget.pid > 0 &&
+    inventoryTarget?.pid !== statusTarget.pid
+  )
+    return false;
+  const statusAgentId =
+    typeof statusTarget?.agent_id === "string" ? statusTarget.agent_id.trim() : "";
+  const invAgentId =
+    typeof inventoryTarget?.agent_id === "string" ? inventoryTarget.agent_id.trim() : "";
+  if (statusAgentId && invAgentId && statusAgentId.toLowerCase() !== invAgentId.toLowerCase())
+    return false;
+  const statusCli = typeof statusTarget?.cli === "string" ? statusTarget.cli.trim() : "";
+  const invCli = typeof inventoryTarget?.cli === "string" ? inventoryTarget.cli.trim() : "";
+  if (statusCli && invCli && statusCli.toLowerCase() !== invCli.toLowerCase()) return false;
+  const statusStartedAt =
+    typeof statusTarget?.started_at === "number" &&
+    Number.isSafeInteger(statusTarget.started_at) &&
+    statusTarget.started_at > 0
+      ? statusTarget.started_at
+      : null;
+  const invStartedAt =
+    typeof inventoryTarget?.started_at === "number" &&
+    Number.isSafeInteger(inventoryTarget.started_at) &&
+    inventoryTarget.started_at > 0
+      ? inventoryTarget.started_at
+      : null;
+  if (statusStartedAt !== null && invStartedAt !== null && statusStartedAt !== invStartedAt)
+    return false;
+  return true;
+}
+
+/** `/api/ls` answered 403: the token is scoped to one agent and cannot list the fleet. */
+class ScopedInventoryDenied extends Error {
+  constructor() {
+    super("remote send: could not inspect target inventory; nothing sent");
+  }
+}
+
+async function remoteSendTargetFromInventory(
+  remote: ResolvedRemote,
+  keyword: string,
+  emptyError?: string,
+  includeExited = false,
+  /** The host already answered 404 for this selector: authorize only by its own semantics. */
+  strictAuthorize = false,
+) {
+  // Query live-only inventory (omit `all=1`) and still filter out exited/stopped
+  // rows client-side in case an older or custom host includes exited records.
+  // `includeExited` asks for exited rows too, so a short hex selector that names an
+  // exited agent is rejected instead of fuzzy-matching an unrelated live agent.
+  // The inventory is fetched unfiltered and matched client-side: the host's
+  // `keyword` filter is stricter than the client's token matching (it matches CLI
+  // names exactly where the client accepts substrings, and a multi-token selector
+  // as one phrase), so it would hide candidates and with them any ambiguity.
+  // Any hex id-like token ("abcdef codex") may name an exited agent by id prefix:
+  // ask for exited rows too, so it is refused rather than fuzzy-matched to a live
+  // agent that merely mentions it.
+  const hexTokens = keyword
+    .trim()
+    .split(/\s+/)
+    .filter((t) => isHexIdPrefixSelector(t) && !isNumericPidSelector(t));
+  includeExited ||= hexTokens.length > 0;
+  const params = new URLSearchParams();
+  if (includeExited) params.set("all", "1");
+  const inventory = await remoteGet(remote, `/api/ls?${params}`);
+  if (inventory.status === 403) throw new ScopedInventoryDenied();
+  if (!inventory.ok)
+    throw new Error("remote send: could not inspect target inventory; nothing sent");
+  const rows = await inventory.json();
+  if (!Array.isArray(rows)) throw new Error("remote send: invalid target inventory; nothing sent");
+  const live = rows.filter((r) => !isExitedRemoteTarget(r));
+  const byPid = live.filter((r) => String(r?.pid) === keyword);
+  if (byPid.length === 1) return byPid[0];
+  // A numeric PID names one process; never let a missing/exited PID match
+  // a different live agent's agent_id or prompt.
+  if (isNumericPidSelector(keyword)) {
+    if (rows.some((r) => isExitedRemoteTarget(r) && String(r?.pid) === keyword))
+      throw new Error("remote send: target agent has exited; nothing sent");
+    throw new Error(`remote send: no live agent with PID ${keyword}; nothing sent`);
+  }
+  // A unique exact agent_id beats prefix matches (abcdef123456 over abcdef1234567890).
+  const exactId = live.filter(
+    (r) =>
+      typeof r?.agent_id === "string" && r.agent_id.trim().toLowerCase() === keyword.toLowerCase(),
+  );
+  if (exactId.length === 1) return exactId[0];
+  // Two live processes sharing one injected agent_id: never pick one of them.
+  if (exactId.length > 1)
+    throw new Error("remote send: target is missing or ambiguous; nothing sent");
+  // An exited agent with exactly this id wins over live agents whose ids merely
+  // start with it: the selector names the exited one, never redirect it.
+  if (
+    rows.some(
+      (r) =>
+        isExitedRemoteTarget(r) &&
+        typeof r?.agent_id === "string" &&
+        r.agent_id.trim().toLowerCase() === keyword.toLowerCase(),
+    )
+  )
+    throw new Error("remote send: target agent has exited; nothing sent");
+  const byAgentId = live.filter((r) => matchesAgentIdSelector(r?.agent_id, keyword));
+  if (byAgentId.length === 1) return byAgentId[0];
+  if (
+    rows.some(
+      (r) =>
+        isExitedRemoteTarget(r) &&
+        (isExactIdentityMatch(r, keyword) ||
+          matchesAgentIdSelector(r?.agent_id, keyword) ||
+          // Short hex selectors (`abcdef`) name an exited agent by id prefix too.
+          (includeExited &&
+            typeof r?.agent_id === "string" &&
+            r.agent_id.toLowerCase().startsWith(keyword.toLowerCase()))),
+    )
+  )
+    throw new Error("remote send: target agent has exited; nothing sent");
+  for (const tok of hexTokens) {
+    const lower = tok.toLowerCase();
+    const idHas = (r: any) =>
+      typeof r?.agent_id === "string" && r.agent_id.toLowerCase().startsWith(lower);
+    if (!live.some(idHas) && rows.some((r) => isExitedRemoteTarget(r) && idHas(r)))
+      throw new Error("remote send: target agent has exited; nothing sent");
+    // An exited agent with EXACTLY this id outranks a live agent whose longer id
+    // merely starts with it (`abcdef123456` vs `abcdef1234567890`).
+    const exactHas = (r: any) =>
+      typeof r?.agent_id === "string" && r.agent_id.trim().toLowerCase() === lower;
+    if (!live.some(exactHas) && rows.some((r) => isExitedRemoteTarget(r) && exactHas(r)))
+      throw new Error("remote send: target agent has exited; nothing sent");
+  }
+  if (isAgentIdShaped(keyword))
+    throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
+  // A hex token that is an agent id prefix of ANY row (live or exited) names that
+  // agent: bind it strictly to `agent_id` and apply the other tokens on top, never
+  // matching it fuzzily against another agent's prompt/cwd.
+  const allTokens = keyword.trim().split(/\s+/);
+  const idTokens = hexTokens.filter((tok) =>
+    rows.some(
+      (r) =>
+        typeof r?.agent_id === "string" && r.agent_id.toLowerCase().startsWith(tok.toLowerCase()),
+    ),
+  );
+  if (idTokens.length > 0 && allTokens.length > 1) {
+    const others = allTokens.filter((t) => !idTokens.includes(t));
+    // A live agent with EXACTLY this id binds the token on its own: never fall
+    // through to a longer id that merely starts with it when the exact agent
+    // fails the remaining tokens.
+    const idBinds = (r: any, tok: string) => {
+      const id = typeof r?.agent_id === "string" ? r.agent_id.trim().toLowerCase() : "";
+      const lower = tok.toLowerCase();
+      const exactLive = live.some(
+        (x) => typeof x?.agent_id === "string" && x.agent_id.trim().toLowerCase() === lower,
+      );
+      return exactLive ? id === lower : id.startsWith(lower);
+    };
+    const bound = live.filter(
+      (r) =>
+        idTokens.every((tok) => idBinds(r, tok)) &&
+        (others.length === 0 ||
+          (matchesRemoteInventoryKeyword(r, others.join(" ")) &&
+            // After a host 404 the other tokens authorize by the host's own rules too.
+            (!strictAuthorize || matchesHostKeyword(r, others.join(" "))))),
+    );
+    if (bound.length !== 1)
+      throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
+    return bound[0];
+  }
+  // Filter client-side too so a legacy host whose `/api/ls` ignores `?keyword=`
+  // cannot cause an unrelated lone live agent to be pinned and written to.
+  const matched = live.filter((r) => matchesRemoteInventoryKeyword(r, keyword));
+  if (matched.length === 0)
+    throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
+  if (matched.length > 1)
+    throw new Error("remote send: target is missing or ambiguous; nothing sent");
+  // Broad matching above only detects ambiguity; after a host 404 it must not widen
+  // what the host itself would resolve (`claud` is not the CLI `claude` on a TS host).
+  // The host may be Rust, whose selector is narrower (no `workdir`, no token splitting):
+  // a row only the client's broader matching finds was explicitly rejected by the host.
+  if (
+    strictAuthorize &&
+    !(matchesHostKeyword(matched[0], keyword) && matchesRustHostKeyword(matched[0], keyword))
+  )
+    throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
+  return matched[0];
+}
+
+/** Inspect before writing; pin a fuzzy match to the inspected remote PID. */
+async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys: boolean) {
+  const res = await remoteGet(remote, `/api/status/${encodeURIComponent(keyword)}`);
+  let target: any;
+  if (res.ok) {
+    target = await res.json();
+    if (isAgentIdShaped(keyword)) {
+      if (
+        typeof target?.agent_id === "string" &&
+        target.agent_id.trim() &&
+        target?.pid !== Number(keyword) &&
+        !matchesAgentIdSelector(target.agent_id, keyword)
+      )
+        throw new Error("remote send: target is missing or ambiguous; nothing sent");
+    } else if (isNumericPidSelector(keyword) && target?.pid !== Number(keyword)) {
+      throw new Error(`remote send: no live agent with PID ${keyword}; nothing sent`);
+    }
+    if (isExitedRemoteTarget(target)) {
+      if (
+        isExactIdentityMatch(target, keyword) ||
+        isNumericPidSelector(keyword) ||
+        isAgentIdShaped(keyword) ||
+        // A short hex id prefix that the host resolved to this exited record
+        // names it: never re-resolve it against live rows that merely mention
+        // the string in a prompt or cwd.
+        (isHexIdPrefixSelector(keyword) &&
+          typeof target?.agent_id === "string" &&
+          target.agent_id.toLowerCase().startsWith(keyword.toLowerCase()))
+      )
+        throw new Error("remote send: target agent has exited; nothing sent");
+      target = await remoteSendTargetFromInventory(
+        remote,
+        keyword,
+        "remote send: target agent has exited; nothing sent",
+        // As on the live-status path: a short hex selector may name an exited agent by
+        // id prefix, which must not hide behind a newer exited prompt mention.
+        isHexIdPrefixSelector(keyword),
+        // The host resolved this selector (to the exited agent): a live replacement must
+        // satisfy the host's own matching, not a broader CLI substring (`code` -> `codex`).
+        true,
+      );
+    } else if (!isNumericPidSelector(keyword)) {
+      // `/api/status/:keyword` picks the newest match (e.g. Rust `resolve_one`), even
+      // when two live processes share one exact `agent_id`; older hosts omit
+      // `agent_id` from its payload. Always verify uniqueness and exact agent-id
+      // binding via live-only `/api/ls`,
+      // and fail closed if the target changed between the two inspection calls.
+      // A short hex selector may also name an exited agent whose id it prefixes,
+      // even though the host answered 200 with a live fuzzy (prompt/cwd) match:
+      // include exited rows so that case is refused instead of redirected.
+      let verified: any;
+      try {
+        verified = await remoteSendTargetFromInventory(
+          remote,
+          keyword,
+          undefined,
+          isHexIdPrefixSelector(keyword),
+        );
+      } catch (e) {
+        // A scoped (interactive terminal) token cannot list the fleet, but it can only
+        // ever address its one bound agent, which the status call just identified: trust
+        // that single answer (the guarded /api/send still pins pid/agent/start).
+        // Only when the host declared single-agent scope in its status answer: an
+        // arbitrary proxy 403 on /api/ls proves nothing, so that fails closed.
+        if (!(e instanceof ScopedInventoryDenied) || target?.scoped !== true) throw e;
+        // The host resolved the selector fuzzily (a prompt/cwd mention can resolve
+        // `1111 claude` or an exited hex id to this agent): every identity token must
+        // belong to the bound agent itself, else fail closed.
+        if (!scopedTargetOwnsIdentityTokens(target, keyword)) throw e;
+        verified = target;
+      }
+      if (!sameInspectedRemoteTarget(target, verified))
+        throw new Error("remote send: target changed between inspection requests; nothing sent");
+      target = {
+        ...target,
+        ...verified,
+        cli: typeof verified.cli === "string" && verified.cli.trim() ? verified.cli : target.cli,
+        agent_id:
+          typeof verified.agent_id === "string" && verified.agent_id.trim()
+            ? verified.agent_id
+            : target.agent_id,
+        started_at:
+          typeof verified.started_at === "number" &&
+          Number.isSafeInteger(verified.started_at) &&
+          verified.started_at > 0
+            ? verified.started_at
+            : target.started_at,
+      };
+    }
+  } else {
+    const detail = (await res.text()).trim();
+    if (res.status !== 404)
+      throw new Error(
+        `remote send: could not inspect target (HTTP ${res.status}: ${detail}); nothing sent`,
+      );
+    // Fall back to live-only `/api/ls` both for legacy hosts without
+    // `/api/status/` and when `/api/status/` (which resolves with `all: true`)
+    // failed with a 404 such as a multiple-match collision with an exited agent.
+    // A short hex selector may name an exited agent whose evidence `/api/status`
+    // would have supplied: also read exited inventory so it cannot fall through to
+    // fuzzy prompt/cwd matching (and refuse if that inventory cannot be read).
+    target = await remoteSendTargetFromInventory(
+      remote,
+      keyword,
+      isMissingRoute(res.status, detail)
+        ? undefined
+        : `remote send: could not inspect target (HTTP ${res.status}: ${detail}); nothing sent`,
+      isHexIdPrefixSelector(keyword) && !isNumericPidSelector(keyword),
+      !isMissingRoute(res.status, detail),
+    );
+  }
+  if (isExitedRemoteTarget(target))
+    throw new Error("remote send: target agent has exited; nothing sent");
+  if (!Number.isSafeInteger(target?.pid) || target.pid <= 0)
+    throw new Error("remote send: target PID or CLI is missing; nothing sent");
+  const reportedCli =
+    typeof target.cli === "string" && target.cli.trim() ? target.cli.trim() : undefined;
+  if (!reportedCli) {
+    if (!rawKeys)
+      throw new Error(
+        "remote send: target CLI is missing; nothing sent (use --raw-keys only for intentional keystrokes)",
+      );
+    target.cli = "unknown";
+  } else {
+    target.cli = reportedCli;
+  }
+  const agentId =
+    typeof target.agent_id === "string" && target.agent_id.trim()
+      ? target.agent_id.trim()
+      : undefined;
+  const startedAt =
+    typeof target.started_at === "number" &&
+    Number.isSafeInteger(target.started_at) &&
+    target.started_at > 0
+      ? target.started_at
+      : undefined;
+  return {
+    pid: target.pid as number,
+    cli: target.cli as string,
+    reportedCli,
+    agentId,
+    startedAt,
+    cwd: typeof target.cwd === "string" ? target.cwd : undefined,
+  };
+}
+
+async function assertRemoteSendTargetGuard(remote: ResolvedRemote): Promise<void> {
+  const res = await remoteGet(remote, "/api/version");
+  if (res.ok) {
+    let data: unknown;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    if (
+      data &&
+      typeof data === "object" &&
+      (data as { sendTargetGuard?: unknown }).sendTargetGuard === true
+    )
+      return;
+  }
+  throw new Error(
+    "remote send: remote server does not support identity-guarded /api/send — " +
+      "upgrade the remote ay serve, or pass --raw-keys to send unguarded",
+  );
+}
+
 async function runRemoteSend(
   remote: ResolvedRemote,
   msg: string,
   code: string,
   raw = false,
   fleetDelivery = false,
+  rawKeys = false,
   remark?: string,
 ): Promise<number> {
   const keyword = remote.keyword ?? "";
   if (!keyword) {
     process.stderr.write("remote send requires a keyword (e.g. token@host:port:keyword)\n");
     return 1;
+  }
+  const target = await remoteSendTarget(remote, keyword, rawKeys);
+  process.stderr.write(
+    `ay send → remote pid ${target.pid} ${target.cli} @ ${shortenPath(target.cwd ?? "")}\n`,
+  );
+  if (!rawKeys) {
+    const known = await cliDefaults();
+    // A remote classification must be verifiable. Keep the local empty-map
+    // compatibility fallback out of this cross-host prompt-sending path.
+    if (Object.keys(known).length === 0 || !isAgentSendTarget(target.cli, known))
+      throw new Error(
+        `ay send: refusing — remote pid ${target.pid} runs ${target.cli}, which is not a verified AI agent; ` +
+          "the message would be typed as raw keystrokes. Pass --raw-keys if intentional.",
+      );
+    await assertRemoteSendTargetGuard(remote);
   }
   // Attribute the send so the remote can record its recipient's inbox with a real
   // sender (not an anonymous cross-wire write). Human shell → no `from`.
@@ -2434,7 +2929,11 @@ async function runRemoteSend(
     if (error) throw new Error(error);
   }
   const res = await remotePost(remote, "/api/send", {
-    keyword,
+    keyword: String(target.pid),
+    expectedPid: target.pid,
+    ...(target.reportedCli ? { expectedCli: target.reportedCli } : {}),
+    ...(target.agentId ? { expectedAgentId: target.agentId } : {}),
+    ...(target.startedAt !== undefined ? { expectedStartedAt: target.startedAt } : {}),
     msg: wire,
     code,
     from,
@@ -5737,6 +6236,16 @@ function dropComposerTerm(logPath: string) {
   composerTerms.delete(logPath);
 }
 
+const SEPARATOR_ROW_RE = /^\s*[─━]{3,}/u;
+/** Chrome only Claude's own composer draws under its input box (never under a modal). */
+const COMPOSER_FOOTER_RE =
+  /\? for shortcuts|shift\+tab|bypass permissions|accept edits|plan mode/iu;
+/** Chrome of a selection / permission dialog. */
+const DIALOG_FOOTER_RE = /esc to cancel|enter to select|tab to amend|to navigate/iu;
+
+/** Row sets from a sparse viewport that positively shows a live dialog. */
+const liveDialogRows = new WeakSet<object>();
+
 /**
  * The bottom 40 rows of a log as the composer check sees them: rendered from
  * the 32 KB tail and, for Claude and agy, from further back until its composer box is
@@ -5754,6 +6263,12 @@ async function renderComposerRows(
   const procFd = isProcFdPath(logPath);
   const geom = (await readAgentPtysize(record)) ?? undefined;
   const ruled = BOXED_COMPOSER_CLIS.has(record.cli);
+  const hasBox = (rows: ReturnType<typeof rowsFromXterm>) =>
+    composerBoxed(
+      rows.map((row) => row.text),
+      record.cli,
+      ruled,
+    );
   const fh = await openVerifiedLiveLog(logPath, expected);
   if (!fh) {
     dropComposerTerm(logPath);
@@ -5773,6 +6288,7 @@ async function renderComposerRows(
       ct = undefined;
     }
     let rows: ReturnType<typeof rowsFromXterm> | undefined;
+    let term: ComposerTerm["term"] | undefined;
     let next = 0;
     if (ct) {
       if (size > ct.offset) {
@@ -5780,31 +6296,25 @@ async function renderComposerRows(
         await new Promise<void>((resolve) => ct!.term.write(delta, resolve));
         ct.offset += delta.length;
       }
+      term = ct.term;
       rows = rowsFromXterm(ct.term as never, 40, fromContent);
       next = ct.whole ? windows.length : ct.window + 1;
-      if (
-        composerBoxed(
-          rows.map((r) => r.text),
-          record.cli,
-          ruled,
-        )
-      )
-        next = windows.length;
+      if (hasBox(rows)) next = windows.length;
     }
     for (let w = next; w < windows.length; w++) {
       const from = Math.max(0, size - windows[w]!);
       const buf = await readHandleRange(fh, from, size);
       const Terminal = await loadXtermTerminal();
-      const term = new Terminal({
+      const fresh = new Terminal({
         cols: geom?.cols && geom.cols > 0 ? geom.cols : 200,
         rows: geom?.rows && geom.rows > 0 ? geom.rows : 50,
         scrollback: 1000,
         allowProposedApi: true,
       });
-      await new Promise<void>((resolve) => term.write(buf, resolve));
+      await new Promise<void>((resolve) => fresh.write(buf, resolve));
       dropComposerTerm(logPath);
       composerTerms.set(logPath, {
-        term,
+        term: fresh,
         key,
         window: w,
         offset: from + buf.length,
@@ -5812,16 +6322,91 @@ async function renderComposerRows(
       });
       if (composerTerms.size > COMPOSER_TERMS_MAX)
         dropComposerTerm(composerTerms.keys().next().value!); // oldest first
-      rows = rowsFromXterm(term as never, 40, fromContent);
-      if (
-        from === 0 ||
-        composerBoxed(
-          rows.map((r) => r.text),
-          record.cli,
-          ruled,
-        )
-      )
-        break;
+      term = fresh;
+      rows = rowsFromXterm(fresh as never, 40, fromContent);
+      if (from === 0 || hasBox(rows)) break;
+    }
+    if (
+      !fromContent &&
+      ruled &&
+      term &&
+      rows &&
+      !hasBox(rows) &&
+      composerTerms.get(logPath)?.whole
+    ) {
+      // An otherwise blank viewport can put the real box above the usual tail.
+      // Only fall back after a complete replay (from byte 0) lacked a box in
+      // the tail, so a real bottom composer from earlier in the log still wins,
+      // and reject a viewport that shows a live permission/menu dialog below
+      // the box (ignoring stale working lines above it).
+      const viewport = rowsFromXterm(term as never, 40, "viewport");
+      const boxed = hasBox(viewport);
+      const cfg = (await cliDefaults())[record.cli];
+      // Only the prompt row and the rows below it can hold a live dialog (a boxed
+      // menu's cursor row `❯ 1. Yes` IS the prompt row); stale menu text above a
+      // valid empty box (e.g. `❯ 1. Review`) must not discard the composer.
+      const texts = viewport.map((r) => r.text);
+      const promptIdx = composerPromptRow(texts, record.cli);
+      // In a valid box the prompt row is the composer's own: a draft that reads
+      // `1. Review the changes` matches the numbered-menu pattern without being
+      // one, so only the rows under it can show a dialog. Without a valid box
+      // the prompt row may itself be the menu's cursor row.
+      const below = promptIdx >= 0 ? texts.slice(boxed ? promptIdx + 1 : promptIdx) : texts;
+      // Checked even when the viewport has no valid box: a menu's own `❯ 1. Allow`
+      // row under an empty composer makes composerBoxed reject the box, and the
+      // dialog must still be seen.
+      // Structural, wording-free rule, confined to the box and the rows below it
+      // (history above the box never counts): a cursor on option 1 followed by an
+      // option 2 is a choice menu and fails closed, unless Claude's composer footer
+      // sits under the box and no dialog footer does (a real two-item typed draft).
+      const boxBottom = texts.findIndex((t, i) => i > promptIdx && SEPARATOR_ROW_RE.test(t));
+      const afterBox = promptIdx >= 0 && boxBottom >= 0 ? texts.slice(boxBottom + 1) : [];
+      const inBoxAndBelow = promptIdx >= 0 ? texts.slice(promptIdx + 1) : [];
+      const numberedMenu =
+        promptIdx >= 0 &&
+        /^\s*[❯›>]\s*1\.\s+\S/u.test(texts[promptIdx]!) &&
+        inBoxAndBelow.some((t) => /^\s*2\.\s+\S/u.test(t)) &&
+        !(
+          afterBox.some((t) => COMPOSER_FOOTER_RE.test(t)) &&
+          !inBoxAndBelow.some((t) => DIALOG_FOOTER_RE.test(t))
+        );
+      // Explicit dialog chrome under the box is positive evidence by itself, numbered
+      // or not (`❯ Continue` / `  Exit` + `Enter to select`): such a dialog is never
+      // submitted into. A composer footer under the box means the chrome is not one.
+      // Chrome INSIDE the box (`❯ Continue` / `  Exit` / `  Enter to select` under one
+      // rule pair) counts as much as chrome under the closing rule.
+      const insideBox =
+        promptIdx >= 0 && boxBottom >= 0 ? texts.slice(promptIdx + 1, boxBottom) : [];
+      const footerDialog = [...insideBox, ...afterBox].some((t) => DIALOG_FOOTER_RE.test(t));
+      // The cursor row of a valid box is skipped above, yet a SPECIFIC configured
+      // dialog pattern on it (`❯ Yes, I trust this folder`) is still a live dialog.
+      // Only the generic numbered-cursor pattern is exempt (an ordinary `1. ...` draft).
+      const cursorRowDialog =
+        boxed &&
+        promptIdx >= 0 &&
+        !!cfg?.needsInput?.length &&
+        !!classifyNeedsInput([texts[promptIdx]!], {
+          needsInput: cfg.needsInput.filter((rx: RegExp) => {
+            rx.lastIndex = 0;
+            const generic = rx.test("❯ 1. Review the changes");
+            rx.lastIndex = 0;
+            return !generic;
+          }),
+          working: [],
+        });
+      const dialog =
+        numberedMenu ||
+        footerDialog ||
+        cursorRowDialog ||
+        (cfg?.needsInput?.length
+          ? classifyNeedsInput(below, { needsInput: cfg.needsInput, working: [] })
+          : null);
+      if (boxed || dialog) {
+        // A live dialog stays visible (never the blank tail): readComposerState
+        // reads it as hidden, so a send parks instead of typing into the dialog.
+        rows = viewport;
+        if (dialog) liveDialogRows.add(rows);
+      }
     }
     return rows ?? [];
   } catch (e) {
@@ -5852,6 +6437,13 @@ export async function readComposerState(
       liveLogExpectedPath(record),
     );
     if (!rows) return { kind: "unknown", reason: "log unreadable or empty" };
+    if (liveDialogRows.has(rows))
+      return {
+        kind: "hidden",
+        reason: "a permission or selection dialog is open on screen",
+        // Non-submittable: Enter would answer the dialog, never submit a draft.
+        picker: true,
+      };
     const state = classifyComposer(rows, record.cli);
     const own =
       state.kind === "draft"
@@ -5888,7 +6480,7 @@ export async function readComposerState(
 /** Waits between re-reads of a draft before it counts as abandoned (~15 s in all). */
 export const DRAFT_STABLE_WAITS_MS = [1000, 2000, 4000, 8000];
 
-/** The bottom of the screen as plain text, to tell "unchanged" from "changed". */
+/** The active composer rows as plain text, to tell "unchanged" from "changed". */
 async function composerFingerprint(record: GlobalPidRecord): Promise<string | null> {
   if (!record.log_file) return null;
   try {
@@ -5899,10 +6491,10 @@ async function composerFingerprint(record: GlobalPidRecord): Promise<string | nu
       liveLogExpectedPath(record),
     );
     return rows
-      ? rows
-          .slice(-8)
-          .map((r) => r.text)
-          .join("\n")
+      ? composerFingerprintRows(
+          rows.map((r) => r.text),
+          record.cli,
+        ).join("\n")
       : null;
   } catch {
     return null;
@@ -6873,8 +7465,11 @@ async function interruptPermissionPrompt(record: GlobalPidRecord): Promise<boole
 
 // Drainer pacing: poll the parked target with a φ backoff from 500 ms up to 5 s,
 // reset after every delivery. Worst case a message waits PENDING_MAX_AGE_MS.
+// Periodically drop the cached composer renderer while waiting without progress
+// so a stale incremental xterm state recovers without exiting the drainer.
 const DRAIN_POLL_BASE_MS = 500;
 const DRAIN_POLL_CAP_MS = 5000;
+const DRAIN_RENDERER_RESET_MS = 2 * 60_000;
 
 function drainerLockPath(pid: number): string {
   return path.join(agentYesHome(), "pending", `${pid}.drainer`);
@@ -6914,6 +7509,10 @@ export function drainerLauncher(
 }
 
 /** Start the per-target drainer unless one is already running. */
+export function drainerStartFailedNote(pid: number): string {
+  return `ay send: the drainer did not start; run: ay send-drain ${pid}\n`;
+}
+
 async function ensureSendDrainer(pid: number): Promise<number | null> {
   const existing = await liveDrainer(pid);
   if (existing) return existing;
@@ -6945,9 +7544,20 @@ function pidAlive(pid: number): boolean {
  * exits, or every message expired. One drainer per target (a pid file under
  * pending/); a second one exits at once. Normally started by `ay send` itself.
  */
-async function cmdSendDrain(rest: string[]): Promise<number> {
+export async function cmdSendDrain(
+  rest: string[],
+  opts?: {
+    pollBaseMs?: number;
+    pollCapMs?: number;
+    rendererResetMs?: number;
+    onRendererReset?: (logPath: string) => void;
+  },
+): Promise<number> {
   const pid = Number(rest[0]);
   if (!Number.isInteger(pid) || pid <= 0) throw new Error("usage: ay send-drain <pid>");
+  const pollBaseMs = opts?.pollBaseMs ?? DRAIN_POLL_BASE_MS;
+  const pollCapMs = opts?.pollCapMs ?? DRAIN_POLL_CAP_MS;
+  const rendererResetMs = opts?.rendererResetMs ?? DRAIN_RENDERER_RESET_MS;
   const lockFile = drainerLockPath(pid);
   await mkdir(path.dirname(lockFile), { recursive: true });
   const other = await liveDrainer(pid);
@@ -6960,6 +7570,10 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
   if ((await liveDrainer(pid)) !== process.pid) return 0;
   try {
     let attempt = 0;
+    let resetDeadline = performance.now() + rendererResetMs;
+    // Track the log state at the last renderer reset so an unchanged large log
+    // is not dropped and replayed from scratch on every idle interval.
+    let lastResetLog: { path: string; size: number; mtimeMs: number } | null = null;
     // sender + body hash → when this drainer delivered it: a second parked copy
     // of the same message from the same agent within the window is dropped.
     const delivered = new Map<string, number>();
@@ -7015,6 +7629,31 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
       }
       const found = (await readGlobalPids()).find((r) => r.pid === pid);
       const record = found && (found.mode === "stream" ? found : await withLiveLogPath(found));
+      if (performance.now() >= resetDeadline) {
+        if (record?.log_file && !(await isUserTyping(pid))) {
+          const st = await stat(record.log_file).catch(() => null);
+          const changed =
+            !lastResetLog ||
+            lastResetLog.path !== record.log_file ||
+            !st ||
+            lastResetLog.size !== st.size ||
+            lastResetLog.mtimeMs !== st.mtimeMs;
+          if (changed) {
+            // Feed any newly appended bytes into the cached renderer before
+            // deciding to drop it, so an active draft (or live empty prompt)
+            // that arrived since the previous poll is never discarded.
+            const current = await readComposerState(record);
+            if (current.kind === "unknown") {
+              dropComposerTerm(record.log_file);
+              opts?.onRendererReset?.(record.log_file);
+              lastResetLog = st
+                ? { path: record.log_file, size: st.size, mtimeMs: st.mtimeMs }
+                : null;
+            }
+          }
+        }
+        resetDeadline = performance.now() + rendererResetMs;
+      }
       if (record && !isSlashCommand(msgBody) && !isExitRequest(msgBody)) {
         const { waitForUsagePace } = await import("./usagePace.ts");
         await waitForUsagePace(record.cwd, record.cli, () => pidAlive(pid));
@@ -7059,11 +7698,13 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           submission: d.submission,
         } as MessageRecord);
         attempt = 0;
+        resetDeadline = performance.now() + rendererResetMs;
+        lastResetLog = null;
         continue;
       }
       attempt++;
       await new Promise((r) =>
-        setTimeout(r, Math.min(DRAIN_POLL_CAP_MS, DRAIN_POLL_BASE_MS * 1.618 ** (attempt - 1))),
+        setTimeout(r, Math.min(pollCapMs, pollBaseMs * 1.618 ** (attempt - 1))),
       );
     }
   } finally {
@@ -7334,6 +7975,7 @@ async function cmdSend(
         codeName,
         Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1",
         false,
+        Boolean(argv["raw-keys"]),
         remark,
       );
   }
@@ -7802,6 +8444,10 @@ async function cmdSend(
         `you sent this exact message to pid ${record.pid} ${ago}s ago and it was ${dup.outcome}`,
       ) + "\n",
     );
+    if (dup.outcome === "queued" && (await listPending(record.pid)).length) {
+      const dupDrainer = await ensureSendDrainer(record.pid);
+      if (!dupDrainer) process.stderr.write(drainerStartFailedNote(record.pid));
+    }
     return dup.outcome === "queued"
       ? SEND_EXIT_QUEUED
       : dup.outcome === "unconfirmed"
@@ -7815,9 +8461,7 @@ async function cmdSend(
     );
     process.stderr.write(
       queuedReceipt("parked", parkReason!) +
-        (drainer
-          ? ` (drainer pid ${drainer})\n`
-          : `\nay send: the drainer did not start; run: ay send-drain ${record.pid}\n`),
+        (drainer ? ` (drainer pid ${drainer})\n` : `\n${drainerStartFailedNote(record.pid)}`),
     );
     if (body)
       await recordMessage({
@@ -9602,6 +10246,8 @@ async function cmdNote(rest: string[]): Promise<number> {
 
 export interface StatusSnapshot {
   pid: number;
+  /** Stable agent identity; lets a remote sender bind an exited target by id. */
+  agent_id: string | null;
   cli: string;
   cwd: string;
   /** Effective work dir (see ts/workDir.ts); equals `cwd` when source is spawn. */
@@ -9690,6 +10336,7 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   const note = notes.get(record.pid) ?? null;
   return {
     pid: record.pid,
+    agent_id: record.agent_id ?? null,
     cli: record.cli,
     cwd: record.cwd,
     workdir: record.workdir ?? record.cwd,
