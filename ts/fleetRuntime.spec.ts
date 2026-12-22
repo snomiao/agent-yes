@@ -236,6 +236,8 @@ it("delivers local sends through ay send and classifies its exit", async () => {
   expect(await transport.send(record(), "Check.")).toBe("queued");
   launcher.failure = () => ({ code: 6 });
   expect(await transport.send(record(), "Check.")).toBe("queued");
+  launcher.failure = () => ({ code: 5 });
+  expect(await transport.send(record(), "Check.")).toBe("unconfirmed");
   launcher.failure = () => ({
     code: 1,
     stderr: "warning: couldn't confirm the CLI acted on this message\nexample screen",
