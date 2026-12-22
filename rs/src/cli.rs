@@ -86,6 +86,7 @@ pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     "schedules",
     "sched",
     "cron",
+    "my",
     // prompt-word verbs
     "read",
     "reply",
@@ -800,12 +801,12 @@ mod tests {
         for other in ["claude", "codex", "-p", "--cli=claude", "restartx", "hello"] {
             assert!(!is_subcommand(other, true), "{other} is not a subcommand");
         }
-        // `setup` and `auth` are manager-only: subcommands for `ay`/`agent-yes`,
-        // not for a cli-bound alias like `cy` (there they're prompt words).
-        assert!(is_subcommand("setup", true));
-        assert!(!is_subcommand("setup", false));
-        assert!(is_subcommand("auth", true));
-        assert!(!is_subcommand("auth", false));
+        // `setup`, `auth` and account-scoped `my` are manager-only: subcommands for
+        // `ay`/`agent-yes`, not prompt words captured by a cli-bound alias like `cy`.
+        for sub in ["setup", "auth", "my"] {
+            assert!(is_subcommand(sub, true));
+            assert!(!is_subcommand(sub, false));
+        }
         // Same for the prompt-word verbs: `ay read <keyword>` pages a log and
         // `ay connect <url>` saves a remote, while `cy read foo.rs` / `cy connect
         // the frontend to the API` are prompt text and must not be swallowed.
@@ -839,11 +840,13 @@ mod tests {
         assert!(should_delegate("restart", "agent-yes"));
         assert!(should_delegate("ls", "ay"));
         assert!(should_delegate("setup", "agent-yes"));
+        assert!(should_delegate("my", "ay"));
         // Cli-bound alias: management subcommands still delegate, but `setup`
         // does not (it's a prompt word for that alias).
         assert!(should_delegate("restart", "claude-yes"));
         assert!(should_delegate("send", "cy"));
         assert!(!should_delegate("setup", "claude-yes"));
+        assert!(!should_delegate("my", "cy"));
         // Prompts / cli names / flags never delegate.
         assert!(!should_delegate("claude", "agent-yes"));
         assert!(!should_delegate("-p", "agent-yes"));

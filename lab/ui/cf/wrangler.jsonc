@@ -7,7 +7,17 @@
   "main": "worker.ts",
   "compatibility_date": "2025-05-01",
   "compatibility_flags": ["nodejs_compat"],
-  "vars": { "BETTER_AUTH_URL": "https://agent-yes.com" },
+  "vars": {
+    "BETTER_AUTH_URL": "https://agent-yes.com",
+    // Free experimental plan. These are abuse limits, not billing entitlements.
+    "WEBHOOK_MAX_ENDPOINTS": "5",
+    "WEBHOOK_MAX_EVENTS_PER_DAY": "1000",
+    "WEBHOOK_RETENTION_DAYS": "7",
+    "WEBHOOK_REPLAY_LIMIT": "500",
+    "WEBHOOK_MAX_SOCKETS_PER_ENDPOINT": "10",
+    "WEBHOOK_MAX_PENDING_SOCKETS_PER_ENDPOINT": "20",
+    "WEBHOOK_ROTATION_GRACE_SECONDS": "600",
+  },
   // Set SLACK_FEEDBACK_BOT_TOKEN and SLACK_FEEDBACK_CHANNEL with wrangler secret put.
   // Anonymous feedback uses the rate limit table from migration 0002 when available.
   // OAuth credentials and BETTER_AUTH_SECRET are Worker secrets, never vars
@@ -24,7 +34,8 @@
   //
   // Remote MCP (https://agent-yes.com/mcp, lab/ui/cf/mcpRelay.ts) keeps its
   // OAuth grants and machine tokens in AUTH_DB: apply
-  // migrations/0002_mcp_relay.sql before deploying it.
+  // migrations/0002_mcp_relay.sql before deploying it. Webhooks (webhooks.ts)
+  // need migrations/0003_webhooks.sql.
   "d1_databases": [
     {
       "binding": "AUTH_DB",
@@ -69,6 +80,7 @@
       { "name": "DEVICE_SIGNAL", "class_name": "DeviceSignal" },
       { "name": "ROOMS", "class_name": "Room" },
       { "name": "EXPOSURES", "class_name": "Exposure" },
+      { "name": "WEBHOOK_HUB", "class_name": "WebhookHub" },
       // Remote MCP relay (mcpRelay.ts): one per account; holds the hibernatable
       // sockets of that account's `ay serve --mcp` machines.
       { "name": "MCP_RELAY", "class_name": "McpRelay" },
@@ -80,6 +92,7 @@
     { "tag": "v2", "new_sqlite_classes": ["Exposure"] },
     { "tag": "v3", "new_sqlite_classes": ["DeviceSignal"] },
     { "tag": "v4", "new_sqlite_classes": ["McpRelay"] },
+    { "tag": "v5", "new_sqlite_classes": ["WebhookHub"] },
   ],
   // One Worker, two custom domains: the UI on agent-yes.com, signaling on
   // s.agent-yes.com. Custom domains auto-provision DNS in the zone.
@@ -94,4 +107,43 @@
     { "pattern": "*.agent-yes.com/*", "zone_name": "agent-yes.com" },
   ],
   "observability": { "enabled": true },
+  // The PR workflow replaces the two sentinel values in an ephemeral copy
+  // after resolving this account's workers.dev subdomain and staging D1 id.
+  // Bindings and vars are non-inheritable, so list every one explicitly. There
+  // are deliberately no routes or custom domains in this environment.
+  "env": {
+    "staging": {
+      "name": "agent-yes-signal-staging",
+      "workers_dev": true,
+      "preview_urls": false,
+      "routes": [],
+      "vars": {
+        "BETTER_AUTH_URL": "https://agent-yes-signal-staging.preview.workers.dev",
+        "AUTH_ALLOW_PREVIEW_ORIGIN": "1",
+        "WEBHOOK_MAX_ENDPOINTS": "5",
+        "WEBHOOK_MAX_EVENTS_PER_DAY": "1000",
+        "WEBHOOK_RETENTION_DAYS": "7",
+        "WEBHOOK_REPLAY_LIMIT": "500",
+        "WEBHOOK_MAX_SOCKETS_PER_ENDPOINT": "10",
+        "WEBHOOK_MAX_PENDING_SOCKETS_PER_ENDPOINT": "20",
+        "WEBHOOK_ROTATION_GRACE_SECONDS": "600",
+      },
+      "d1_databases": [
+        {
+          "binding": "AUTH_DB",
+          "database_name": "agent-yes-accounts-staging",
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "migrations",
+        },
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "DEVICE_SIGNAL", "class_name": "DeviceSignal" },
+          { "name": "ROOMS", "class_name": "Room" },
+          { "name": "EXPOSURES", "class_name": "Exposure" },
+          { "name": "WEBHOOK_HUB", "class_name": "WebhookHub" },
+        ],
+      },
+    },
+  },
 }

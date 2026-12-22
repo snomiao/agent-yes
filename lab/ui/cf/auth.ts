@@ -7,22 +7,35 @@ export const AUTH_PATH = "/api/auth";
 export interface AuthEnv {
   AUTH_DB?: D1Database;
   BETTER_AUTH_URL?: string;
+  /** Allows one explicit HTTPS workers.dev origin in an isolated preview env. */
+  AUTH_ALLOW_PREVIEW_ORIGIN?: string;
   BETTER_AUTH_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
 }
 
-/** Canonical in production; an explicit loopback URL supports local previews. */
-export function authOrigin(env: Pick<AuthEnv, "BETTER_AUTH_URL">): string {
+/** Canonical in production; loopback and explicitly flagged workers.dev previews are isolated. */
+export function authOrigin(
+  env: Pick<AuthEnv, "BETTER_AUTH_URL" | "AUTH_ALLOW_PREVIEW_ORIGIN">,
+): string {
   const url = new URL(env.BETTER_AUTH_URL || AUTH_ORIGIN);
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  const preview =
+    env.AUTH_ALLOW_PREVIEW_ORIGIN === "1" &&
+    url.protocol === "https:" &&
+    url.port === "" &&
+    /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.workers\.dev$/u.test(
+      url.hostname,
+    );
   if (
     url.username ||
     url.password ||
     url.search ||
     url.hash ||
     url.pathname !== "/" ||
-    (url.origin !== AUTH_ORIGIN && !(local && ["http:", "https:"].includes(url.protocol)))
+    (url.origin !== AUTH_ORIGIN &&
+      !(local && ["http:", "https:"].includes(url.protocol)) &&
+      !preview)
   )
     throw new Error("Invalid authentication origin");
   return url.origin;
