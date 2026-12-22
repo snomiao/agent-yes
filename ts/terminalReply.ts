@@ -82,3 +82,12 @@ export const isTerminalQueryOnly = (s: string): boolean =>
   /^(?:\x1b\[(?:\??\d*n|[>=]?0?c|>0?q|\?u|\??\d+\$p)|\x1b\](?:1\d|4;\d+);\?(?:\x07|\x1b\\))+$/.test(
     s,
   );
+
+/**
+ * Does a daemon write count as meaningful input (stamps `.input` / last_stdin_at)?
+ * Not when it is purely terminal auto-replies: cursor/DA/DSR reports, or OSC colour
+ * replies (`ESC]11;rgb:…BEL`), which an xterm answers without any person typing.
+ * The write itself is never discarded here; this only decides the activity stamp.
+ */
+export const isMeaningfulSendInput = (s: string): boolean =>
+  !isTerminalReply(s) && !isUnpromptedTerminalReply(s);

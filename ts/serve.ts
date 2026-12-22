@@ -67,7 +67,7 @@ import { MAX_CALLBACK_MSG_BYTES, frameVisitorMessage, verifyCapability } from ".
 import { pickLastActive } from "./lsIdle.ts";
 import { eventFile } from "./stream/state.ts";
 import { lastInputAt, newestInputAt, touchInputActivity } from "./stdinActivity.ts";
-import { isRedundantViewerReply, isTerminalReply } from "./terminalReply.ts";
+import { isMeaningfulSendInput, isRedundantViewerReply } from "./terminalReply.ts";
 import { framePaste, shouldFramePaste } from "./bracketedPaste.ts";
 import * as serveSampler from "./serveSampler.ts";
 import { withIpcLock } from "./ipcLock.ts";
@@ -3388,7 +3388,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
   // resolveLastStdinAt below and the /api/send handler that stamps these.
   const meaningfulStdinAt = new Map<number, number>();
   const anyDaemonWriteAt = new Map<number, number>();
-  // isTerminalReply (ts/terminalReply.ts) spots payloads that are purely such
+  // isMeaningfulSendInput (ts/terminalReply.ts) spots payloads that are purely such
   // auto-replies — incl. the DECXCPR `ESC[?r;cR` form and bursts of several
   // replies concatenated in one chunk — so they never count as meaningful.
   // Stamp both maps after a daemon FIFO write, keyed off the FIFO's post-write mtime
@@ -5238,7 +5238,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         // terminal auto-reply (xterm answering the TUI's cursor/DA query, forwarded
         // over this same wire) is protocol noise, not input — stamp anyDaemonWriteAt
         // but not the "meaningful" time, so a resize/redraw can't trip the flash.
-        await noteStdinWrite(record.pid, record.fifo_file, !isTerminalReply(msg));
+        await noteStdinWrite(record.pid, record.fifo_file, isMeaningfulSendInput(msg));
         // Record the recipient's inbox on THIS host (the sender records its own
         // outbox on its host). The sender crossed the wire, so `from.cwd` names a
         // path on another machine — mark it remote so the peer's cwd isn't misread

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isMeaningfulSendInput,
   isRedundantViewerReply,
   isTerminalQueryOnly,
   isTerminalReply,
@@ -176,5 +177,19 @@ describe("isTerminalQueryOnly", () => {
       "\x1b[$p", // DECRQM without a mode
     ])
       expect(isTerminalQueryOnly(out)).toBe(false);
+  });
+});
+
+describe("isMeaningfulSendInput", () => {
+  it("does not stamp input activity for cursor or OSC colour auto-replies", () => {
+    expect(isMeaningfulSendInput("\x1b[?1;2c")).toBe(false);
+    expect(isMeaningfulSendInput("\x1b[12;40R")).toBe(false);
+    expect(isMeaningfulSendInput("\x1b]11;rgb:1e1e/1e1e/1e1e\x07")).toBe(false);
+    expect(isMeaningfulSendInput("\x1b]10;rgb:ffff/ffff/ffff\x1b\\")).toBe(false);
+  });
+  it("still counts real typing", () => {
+    expect(isMeaningfulSendInput("hello")).toBe(true);
+    expect(isMeaningfulSendInput("\x1b[A")).toBe(true);
+    expect(isMeaningfulSendInput("")).toBe(true);
   });
 });
