@@ -179,7 +179,7 @@ spec:
               "--",
               "sh",
               "-c",
-              'cd "$(cat /ws/.checkout-path)" && exec ay "$@"',
+              'd=$(cat /ws/.checkout-path) && [ -n "$d" ] && [ -d "$d" ] && cd "$d" && exec ay "$@"',
               "--",
             ]
           # The hub must escape `$` as `$$` in every arg it builds: Kubernetes expands
@@ -199,7 +199,11 @@ spec:
           # absent: pin `--host 0.0.0.0 --port 7777` (matching the Service targetPort,
           # gated by NetworkPolicy to hub ingress only) for Service DNS reachability,
           # or omit the listener and use an outbound tunnel to the hub (see Security
-          # rule 4 and open question 1).
+          # rule 4 and open question 1). Both containers share one network namespace, so
+          # the agent could bind 7777 while the sidecar restarts and capture the hub's
+          # bearer token: the hub must authenticate the sidecar's identity (for example
+          # mTLS with credentials only the sidecar holds) before sending the token, or
+          # the outbound tunnel must be used instead of a listener.
           # The image ENTRYPOINT is tini and `ay serve --webrtc` is only its default CMD,
           # so `args` must repeat the executable: `ay serve ...`. `--token-file` does not
           # exist yet (open question 1); this manifest depends on that flag landing.
