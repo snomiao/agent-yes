@@ -59,8 +59,11 @@ Add a `target` to `/api/spawn`, with `local` as the default (today's path):
 - **`k8s`**: the hub runs the existing gate (allowlist / `provisionHook`), then turns
   the request into a `SandboxClaim` from a template, or a bare Pod on clusters without
   agent-sandbox. Request fields map as follows:
-  - **Bare Pod / cold-start Sandbox:** `from` → init-container args;
-    `cli` + `prompt` → main-container args. **Cross-pod `fork` is out of scope for the
+  - **Bare Pod / direct Sandbox:** `from` → init-container args;
+    `cli` + `prompt` → main-container args. A `SandboxClaim` only references a
+    `SandboxTemplate` and has no per-claim argument overrides, so a claim-based cold
+    start must either have the hub generate a one-off template per request, or use the
+    post-claim provisioning described for warm pools below. **Cross-pod `fork` is out of scope for the
     initial target:** `fork.fromCwd` names a local worktree whose path and Git
     metadata do not exist on the new pod's independent PVC. Supporting it needs a
     source-transfer step (push a branch, or clone from the hub) or a shared volume;
@@ -68,7 +71,7 @@ Add a `target` to `/api/spawn`, with `local` as the default (today's path):
   - **Warm pool (`SandboxWarmPool`):** warm pods run their `initContainers` _before_
     a claim arrives, so repo/branch provisioning and agent start happen **post-claim**
     (for example, via a claim-time RPC or controller exec into the claimed pod rather
-    than static init-container args).
+    than static init-container args). Claim-based cold starts follow the same rule.
   - owner / repo / branch / requesting agent → Kubernetes labels disallow `/` and cap
     values at 63 characters, so encode or hash `owner/repo` and `branch` for selector
     labels (`agent-yes/repo`, `agent-yes/branch`, `agent-yes/parent`) and store the raw
@@ -290,7 +293,10 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
    plus the infrastructure a default-deny policy would otherwise break: DNS (UDP/TCP 53
    to cluster DNS) and the cloud credential endpoints (GKE Workload Identity: the
    metadata server; EKS Pod Identity: the node-local agent at `169.254.170.23`; IRSA on Fargate: the
-   regional STS endpoint).
+   regional STS endpoint). If the outbound-tunnel option (rule 4) is chosen, also allow
+   the hub's control endpoint and any transport infrastructure it needs. Plain
+   Kubernetes NetworkPolicy applies to the whole pod, not one container, so this
+   exception is visible to the agent container as well.
    Agents run auto-approved, so this is the main thing that limits prompt injection.
 6. **Gate on the hub.** The `provisionAllowlist` / `provisionHook` check runs on the
    hub before any pod exists. The pod's own `ay serve` should refuse `/api/spawn`
