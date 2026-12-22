@@ -5868,6 +5868,15 @@ export async function enterDialogShown(logPath: string | undefined, cli: string)
 }
 
 /**
+ * Footer markers of a CLI's normal input screen, used ONLY to release a prompt-parked
+ * send for a CLI that configures no `ready` pattern (so stdin stays enabled at startup).
+ * Not re-verified against a live OpenCode build.
+ */
+const DRAIN_READY_MARKERS: Record<string, RegExp[]> = {
+  opencode: [/tab\s+agents\s+ctrl\+p\s+commands/m],
+};
+
+/**
  * Whether a blocking prompt may still be on screen, for releasing a prompt-parked
  * message. An unreadable or empty log is NOT evidence the prompt cleared: it keeps
  * waiting. Only a rendered screen that no longer classifies as needs-input releases.
@@ -5898,7 +5907,7 @@ export async function promptStillShown(logPath: string | undefined, cli: string)
   // `ready` alone (a half-redrawn Claude screen can match its separator rule):
   // it needs a positive `empty`.
   if (hasSupportedComposer(cli)) return true;
-  return !matches(cfg.ready);
+  return !(matches(cfg.ready) || matches(DRAIN_READY_MARKERS[cli]));
 }
 
 export async function extractNeedsInput(logPath: string, cli: string): Promise<NeedsInput | null> {
@@ -7654,11 +7663,12 @@ async function cmdSend(
             blockedAtPrompt = true;
             parkReason = atPrompt;
           }
-          if (!parkReason && (await listPending(record.pid)).length) {
+          // Behind a prompt-parked message: drain on the same terms once it clears. Decided
+          // independently of parkReason (the typing guard may already have set one).
+          const queuedBehind = (await listPending(record.pid)).length > 0;
+          if (queuedBehind && (await pendingParkedAtPrompt(record.pid))) inheritPromptPark = true;
+          if (!parkReason && queuedBehind)
             parkReason = "earlier messages to this agent are still queued";
-            // Behind a prompt-parked message: drain on the same terms once it clears.
-            if (await pendingParkedAtPrompt(record.pid)) inheritPromptPark = true;
-          }
           if (!parkReason) {
             if (record.cli === "agy") await ensureAgyComposerFocus(record, fifoPath);
             const composer = await readComposerState(record);

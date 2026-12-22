@@ -2492,6 +2492,7 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
     body: string,
     extraArgs: string[] = [],
     cli = "claude",
+    force = true,
   ) {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
@@ -2522,7 +2523,7 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
         "send",
         String(process.pid),
         body,
-        "--force",
+        ...(force ? ["--force"] : []),
         ...extraArgs,
       ]);
       return { code, stdout: stdout.join("") };
@@ -2717,6 +2718,57 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
         await rm(dir, { recursive: true, force: true });
       }
     },
+  );
+
+  it.skipIf(!itUnix)(
+    "a typing-backoff-parked send queued behind a prompt-parked message inherits parkedAtPrompt",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-inherit-send-"));
+      const log = path.join(dir, "session.log");
+      let typing: ReturnType<typeof setInterval> | undefined;
+      try {
+        const home = process.env.AGENT_YES_HOME!;
+        const pendingDir = path.join(home, "pending");
+        await mkdir(pendingDir, { recursive: true });
+        // An existing drainer keeps the records for inspection (no background process).
+        await writeFile(path.join(pendingDir, process.pid + ".drainer"), String(process.pid));
+        await writeFile(log, "all done\r\n❯ \r\n");
+        const { enqueuePending, listPending, readPending } = await import("./composerGuard.ts");
+        await enqueuePending({
+          queuedAt: Date.now() - 1000,
+          pid: process.pid,
+          fifoPath: "/x/fifo",
+          fullBody: "first",
+          trailing: "\r",
+          identity: "first",
+          record: {},
+          parkedAtPrompt: true,
+        });
+        // The user keeps typing for longer than the send's typing backoff, so the new
+        // send is parked by the typing guard (parkReason already set) behind it.
+        const { stdinActivityPath } = await loadModule();
+        await mkdir(path.dirname(stdinActivityPath(process.pid)), { recursive: true });
+        const touch = () => writeFile(stdinActivityPath(process.pid), String(Date.now()));
+        await touch();
+        typing = setInterval(() => void touch(), 400);
+        await withDrainedFifo(
+          async (fifo) => {
+            const { code } = await send(fifo, log, "second", [], "claude", false);
+            expect(code).toBe(4);
+            const names = await listPending(process.pid);
+            const second = (await Promise.all(names.map((n) => readPending(process.pid, n)))).find(
+              (m) => m?.fullBody.includes("second"),
+            );
+            expect(second?.parkedAtPrompt).toBe(true);
+          },
+          () => {},
+        );
+      } finally {
+        if (typing) clearInterval(typing);
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
   );
 
   it.skipIf(!itUnix)("reports QUEUED with its distinct exit 4", async () => {
@@ -6732,5 +6784,13 @@ describe("prompt-parked drain safety", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("opencode drain readiness stays out of `ready`", () => {
+  it("keeps ready empty so stdin is enabled at startup", async () => {
+    const { loadSharedCliDefaults } = await import("./configShared.ts");
+    const clis = await loadSharedCliDefaults(import.meta.url);
+    expect(clis.opencode?.ready ?? []).toEqual([]);
   });
 });
