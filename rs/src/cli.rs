@@ -74,6 +74,7 @@ pub const SUBCOMMANDS: &[&str] = &[
 /// `cy connect the frontend to the API` must reach the agent; the commands stay
 /// on the manager entry). Mirrors `MANAGER_SUBCOMMANDS` in ts/subcommands.ts.
 pub const MANAGER_SUBCOMMANDS: &[&str] = &[
+    "feedback",
     // manage this host
     "box",
     "fleet",
