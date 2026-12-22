@@ -9,6 +9,7 @@
 // does the same in rs/src/serve/reply_alias.rs.
 
 import { readFile } from "fs/promises";
+import { xmlAttribute } from "./envelopeXml.ts";
 import { hostname } from "os";
 import path from "path";
 import { agentYesHome } from "./agentYesHome.ts";
@@ -19,7 +20,8 @@ export function roomAliasPlaceholder(room: string): string {
   return `<alias-for-room-${room}>`;
 }
 
-const PLACEHOLDER = /<alias-for-room-([A-Za-z0-9_-]{1,64})>/g;
+const PLACEHOLDER =
+  /<alias-for-room-([A-Za-z0-9_-]{1,64})>|&lt;alias-for-room-([A-Za-z0-9_-]{1,64})&gt;/g;
 
 /**
  * `msg` with the room placeholders in its envelope header replaced by the
@@ -27,10 +29,17 @@ const PLACEHOLDER = /<alias-for-room-([A-Za-z0-9_-]{1,64})>/g;
  * <ay-msg …> header: the body is the sender's text and is never rewritten.
  */
 export function fillRoomAlias(msg: string, aliasFor: (room: string) => string | undefined): string {
-  if (!msg.startsWith("<ay-msg ")) return msg;
+  if (!/^<ay-(?:remote-)?msg(?:-[0-9a-f]{8})? /.test(msg)) return msg;
   const nl = msg.indexOf("\n");
   const head = nl < 0 ? msg : msg.slice(0, nl);
-  const filled = head.replace(PLACEHOLDER, (all, room: string) => aliasFor(room) ?? all);
+  const filled = head.replace(PLACEHOLDER, (all, legacy: string, encoded: string) => {
+    const alias = aliasFor(legacy ?? encoded);
+    return alias === undefined
+      ? all
+      : encoded
+        ? xmlAttribute(alias).replace(/'/g, "&apos;")
+        : alias;
+  });
   return filled === head ? msg : filled + (nl < 0 ? "" : msg.slice(nl));
 }
 

@@ -17,11 +17,25 @@ pub use crate::supported_clis::SUPPORTED_CLIS;
 ///
 /// A detached daemon (launchd/systemd) has a PATH WITHOUT ~/.bun/bin and
 /// ~/.cargo/bin, so a bare "ay" fails with "Executable not found" — the exact
-/// error the console used to surface on restart. Prefer the sibling wrapper,
-/// then the same recovered shell PATH used to launch children. Cache installs
-/// may contain only `ayrs`, so the sibling is not guaranteed to exist.
+/// error the console used to surface on restart. In order:
+///
+/// 1. this very binary, when it is the `ay` command itself (a file whose stem
+///    is `ay` or `agent-yes`). The daemon ships as `ayrs` today, beside a
+///    runner named `agent-yes-native` (see NATIVE_RUNNER in ts/rustBinary.ts),
+///    so this holds only for a binary that is the command;
+/// 2. the sibling `agent-yes` that `cargo install` puts beside `ayrs`;
+/// 3. `ay`, then `agent-yes`, on the recovered login-shell PATH, then on the
+///    daemon's own PATH. On Windows with the extensions of PATHEXT that a
+///    program can be started from, so that npm's and pnpm's `ay.cmd` shims
+///    are found as well as bun's `ay.exe` (see `find_on_path`).
+///
+/// Cache installs may contain only `ayrs`, so the sibling is not guaranteed
+/// to exist.
 fn ay_bin() -> Option<std::path::PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
+        if is_ay_command(&exe) {
+            return Some(exe);
+        }
         // `ayrs` and `agent-yes` are installed side by side by `cargo install`.
         if let Some(dir) = exe.parent() {
             let sibling = dir.join(if cfg!(windows) {
@@ -34,19 +48,107 @@ fn ay_bin() -> Option<std::path::PathBuf> {
             }
         }
     }
-    super::shell_env::login_shell_env()
+    let shell = super::shell_env::login_shell_env();
+    let pathext = cfg!(windows).then(|| {
+        shell
+            .as_ref()
+            .and_then(|env| env.get("PATHEXT").cloned())
+            .or_else(|| std::env::var("PATHEXT").ok())
+            .unwrap_or_else(|| DEFAULT_PATHEXT.to_string())
+    });
+    let is_file = |p: &std::path::Path| p.is_file();
+    shell
+        .as_ref()
         .and_then(|env| env.get("PATH"))
-        .and_then(|path| ay_on_path(std::ffi::OsStr::new(path)))
-        .or_else(|| std::env::var_os("PATH").and_then(|path| ay_on_path(&path)))
+        .and_then(|path| ay_on_path(std::ffi::OsStr::new(path), pathext.as_deref(), is_file))
+        .or_else(|| {
+            std::env::var_os("PATH").and_then(|path| ay_on_path(&path, pathext.as_deref(), is_file))
+        })
 }
 
-fn ay_on_path(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
-    ["ay", "agent-yes"].into_iter().find_map(|name| {
-        let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-        std::env::split_paths(path)
-            .map(|d| d.join(&name))
-            .find(|p| p.is_file())
-    })
+/// Whether `exe` is the `ay` command itself: its file name, without an
+/// `.exe` on Windows, is `ay` or `agent-yes`.
+fn is_ay_command(exe: &std::path::Path) -> bool {
+    let is_exe = exe
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    let name = if cfg!(windows) && is_exe {
+        exe.file_stem()
+    } else {
+        exe.file_name()
+    };
+    let Some(stem) = name.and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if cfg!(windows) {
+        stem.eq_ignore_ascii_case("ay") || stem.eq_ignore_ascii_case("agent-yes")
+    } else {
+        stem == "ay" || stem == "agent-yes"
+    }
+}
+
+/// What Windows takes for PATHEXT when it is not set.
+#[cfg_attr(not(windows), allow(dead_code))]
+const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
+
+/// `ay`, else `agent-yes`, in the directories of `path` (see `find_on_path`).
+fn ay_on_path(
+    path: &std::ffi::OsStr,
+    pathext: Option<&str>,
+    is_file: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    ["ay", "agent-yes"]
+        .into_iter()
+        .find_map(|name| find_on_path(name, std::env::split_paths(path), pathext, &is_file))
+}
+
+/// The first `<dir>/<name>` that is a file. With `pathext` (Windows), the
+/// first `<dir>\<name><ext>` instead, for the directories in order and, in
+/// each, the extensions of PATHEXT in order, as a command prompt looks a
+/// command up. Only the extensions a program can be started from count:
+/// `.com`, `.exe`, and the `.bat` and `.cmd` files that Rust starts through
+/// cmd.exe with their arguments quoted for it (see `spawn_detached_windows`).
+/// They are tried in small letters, as the files are named (`ay.cmd`, not
+/// PATHEXT's `ay.CMD`). Empty entries of PATH are skipped.
+fn find_on_path(
+    name: &str,
+    dirs: impl IntoIterator<Item = std::path::PathBuf>,
+    pathext: Option<&str>,
+    is_file: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    const STARTABLE: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+    let extensions: Vec<String> = match pathext {
+        None => vec![String::new()],
+        Some(pathext) => pathext
+            .split(';')
+            .map(str::trim)
+            .filter(|ext| {
+                STARTABLE
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+            })
+            .map(str::to_ascii_lowercase)
+            .collect(),
+    };
+    dirs.into_iter()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .find_map(|dir| {
+            extensions
+                .iter()
+                .map(|ext| dir.join(format!("{name}{ext}")))
+                .find(|file| is_file(file))
+        })
+}
+
+/// Whether Rust starts `program` through cmd.exe, as it does a `.bat` or a
+/// `.cmd` file (npm's and pnpm's `ay.cmd`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_batch_file(program: &std::path::Path) -> bool {
+    program
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
 }
 
 /// Launch a detached, fully orphaned child that outlives this request AND is
@@ -75,11 +177,15 @@ fn spawn_detached(
     {
         use std::os::unix::process::CommandExt;
         // pid-report pipe: the grandchild writes its pid back to the daemon.
-        let mut fds = [0i32; 2];
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let (rd, wr) = (fds[0], fds[1]);
+        // Owned so every early return closes both ends; close-on-exec so a
+        // concurrent spawn on another runtime thread can't inherit `wr` and
+        // keep the read below from ever seeing EOF.
+        use std::os::fd::AsRawFd;
+        let (rd_fd, wr_fd) = cloexec_pipe()?;
+        let (rd, wr) = (rd_fd.as_raw_fd(), wr_fd.as_raw_fd());
+        // SAFETY: the hook runs in the forked child before exec and only makes
+        // async-signal-safe calls (setsid, fork, getpid, write, close, _exit);
+        // `rd`/`wr` stay open in the parent until spawn() has returned.
         unsafe {
             cmd.pre_exec(move || {
                 // Intermediate: a new session + process group, so a later
@@ -114,15 +220,15 @@ fn spawn_detached(
             });
         }
         let mut child = cmd.spawn()?;
-        unsafe {
-            libc::close(wr);
-        }
+        drop(wr_fd);
         // The grandchild writes its pid before it execs, so this returns in
         // microseconds — or EOFs if the fork chain died, which surfaces as a
         // spawn error below.
         let mut pid_buf = [0u8; std::mem::size_of::<libc::pid_t>()];
         let mut got = 0usize;
         while got < pid_buf.len() {
+            // SAFETY: `rd` is open (owned by `rd_fd`) and the pointer/length
+            // name the unfilled tail of `pid_buf`.
             let n = unsafe {
                 libc::read(
                     rd,
@@ -138,9 +244,7 @@ fn spawn_detached(
                 break; // EOF (0) or a real error
             }
         }
-        unsafe {
-            libc::close(rd);
-        }
+        drop(rd_fd);
         // Reap the intermediate (it exited the moment it forked).
         let _ = child.wait();
         if got != pid_buf.len() {
@@ -155,6 +259,32 @@ fn spawn_detached(
     {
         return Ok(cmd.spawn()?.id());
     }
+}
+
+/// A pipe whose two ends are owned (closed on drop) and close-on-exec.
+#[cfg(unix)]
+fn cloexec_pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut fds = [0 as libc::c_int; 2];
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call above just created these two descriptors.
+    let ends = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        use std::os::fd::AsRawFd;
+        for fd in [&ends.0, &ends.1] {
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(ends)
 }
 
 /// Launch a detached agent that outlives this daemon: through
@@ -233,9 +363,20 @@ fn spawn_detached_windows(
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
     use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
 
+    // A batch file (npm's and pnpm's `ay.cmd`) is run by cmd.exe, which reads
+    // `&`, `|` or `%` in a prompt as its own. `--batch` makes the launcher
+    // start it through cmd.exe with every argument quoted for cmd.exe, and
+    // refuse one it cannot hand over unchanged (a line break). Without a
+    // launcher, or with one that predates `--batch` (it exits 3), Rust's own
+    // Command below does the same quoting, but the agent stays our child.
+    let batch = is_batch_file(bin);
     if let Some(launcher) = launcher {
         let mut cmd = agent_command(launcher, cwd, agent_id);
-        cmd.arg("--detach").arg(bin).args(args);
+        cmd.arg("--detach");
+        if batch {
+            cmd.arg("--batch");
+        }
+        cmd.arg(bin).args(args);
         match detach_via_launcher(cmd) {
             Ok(pid) => return Ok(pid),
             Err(e) => {
@@ -255,6 +396,16 @@ fn spawn_detached_windows(
             let pid = cmd.spawn()?.id();
             warn_in_job();
             Ok(pid)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput && batch => {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is a batch file, and Windows cannot hand it an argument with a line break \
+                     unchanged ({e}); an ay.exe ahead of it on PATH (bun's) takes such arguments",
+                    bin.display()
+                ),
+            ))
         }
         Err(e) => Err(e),
     }
@@ -516,6 +667,94 @@ mod spawn_detached_windows_tests {
         }
     }
 
+    /// npm's and pnpm's `ay.cmd`: a stand-in shim that writes what it would
+    /// hand on (`%*`) beside itself, then stays up for a while.
+    fn batch_shim(dir: &std::path::Path) -> PathBuf {
+        let shim = dir.join("ay.cmd");
+        std::fs::write(
+            &shim,
+            "@echo off\r\n>\"%~dp0args.txt\" echo(%*\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n 15 127.0.0.1 >nul\r\n",
+        )
+        .unwrap();
+        shim
+    }
+
+    fn shim_args(dir: &std::path::Path) -> String {
+        let file = dir.join("args.txt");
+        let t0 = Instant::now();
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                if text.ends_with('\n') {
+                    return text.trim_end().to_string();
+                }
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "the shim did not write its arguments"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The shim path end to end: through the launcher the shim is not our
+    /// child, and a prompt with cmd.exe's own characters reaches `%*` quoted
+    /// as one argument, with `%PATH%` not expanded.
+    #[test]
+    fn an_npm_shim_is_started_through_the_launcher_with_its_prompt_intact() {
+        let launcher = built_launcher();
+        assert!(
+            launcher.is_file(),
+            "{} is missing: build the binaries first (cargo build)",
+            launcher.display()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let shim = batch_shim(dir.path());
+        let args: Vec<String> = [
+            "--yes",
+            "claude",
+            "--",
+            r#"fix "this" & that | more %PATH% ^x"#,
+        ]
+        .map(String::from)
+        .to_vec();
+        let pid = spawn_detached_windows(
+            Some(&launcher),
+            &shim,
+            &args,
+            dir.path().to_str().unwrap(),
+            None,
+        )
+        .expect("the shim starts");
+        let agent = Agent(pid);
+        let ppid = parent_pid(agent.0).expect("the shim's cmd.exe is listed");
+        assert_ne!(ppid, std::process::id(), "the daemon is the shim's parent");
+        assert_eq!(
+            shim_args(dir.path()),
+            r#"--yes claude -- "fix ""this"" & that | more %PATH% ^x""#
+        );
+    }
+
+    /// cmd.exe cannot be handed a line break: the spawn fails, and nothing runs.
+    #[test]
+    fn an_npm_shim_is_not_started_with_a_line_break() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = batch_shim(dir.path());
+        let args = vec!["claude".to_string(), "one\ntwo".to_string()];
+        for launcher in [Some(built_launcher()), None] {
+            let err = spawn_detached_windows(
+                launcher.as_deref(),
+                &shim,
+                &args,
+                dir.path().to_str().unwrap(),
+                None,
+            )
+            .expect_err("a line break is refused");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!dir.path().join("args.txt").exists(), "the shim ran");
+    }
+
     /// PING.EXE stands in for a launcher that predates `--detach`: it rejects
     /// the flag and prints no pid. The agent is then started directly.
     #[test]
@@ -587,14 +826,23 @@ pub fn kill(body: &str) -> super::api::ApiResponse {
         let pgid = rec
             .wrapper_pid
             .filter(|p| *p > 1)
-            .map(|p| unsafe { libc::getpgid(p as i32) });
+            .and_then(|p| libc::pid_t::try_from(p).ok())
+            // SAFETY: getpgid only reads the process table.
+            .map(|p| unsafe { libc::getpgid(p) });
         if let Some(g) = pgid.filter(|g| *g > 1) {
+            // SAFETY: plain syscall; `g > 1` keeps it to that one group.
             if unsafe { libc::kill(-g, libc::SIGKILL) } == 0 {
                 killed.push(format!("group {g}"));
             }
         }
         let mut sig = |target: u32, label: String| {
-            if target > 1 && unsafe { libc::kill(target as i32, libc::SIGKILL) } == 0 {
+            // A u32 above i32::MAX would wrap to a negative pid_t, which names
+            // a group (or, as -1, every process this user owns).
+            let Some(target) = libc::pid_t::try_from(target).ok().filter(|t| *t > 1) else {
+                return;
+            };
+            // SAFETY: plain syscall to one positive pid.
+            if unsafe { libc::kill(target, libc::SIGKILL) } == 0 {
                 killed.push(label);
             }
         };
@@ -886,6 +1134,100 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_pid_report_pipe_is_close_on_exec() {
+        use std::os::fd::AsRawFd;
+        let (rd, wr) = cloexec_pipe().unwrap();
+        for fd in [rd.as_raw_fd(), wr.as_raw_fd()] {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert!(flags != -1 && flags & libc::FD_CLOEXEC != 0);
+        }
+    }
+
+    #[test]
+    fn the_ay_command_is_its_own_agent_launcher() {
+        use std::path::Path;
+        assert!(is_ay_command(Path::new("/x/agent-yes")));
+        assert!(is_ay_command(Path::new("/x/commands-ab12/ay")));
+        assert!(!is_ay_command(Path::new("/x/ayrs")));
+        assert!(!is_ay_command(Path::new("/x/agent-yes-native")));
+        assert!(!is_ay_command(Path::new("/x/agent-yes-win32-x64.exe")));
+        if cfg!(windows) {
+            assert!(is_ay_command(Path::new(r"C:\x\commands-ab12\AY.EXE")));
+            assert!(is_ay_command(Path::new(r"C:\x\agent-yes.exe")));
+            assert!(!is_ay_command(Path::new(r"C:\x\ayrs.exe")));
+        }
+    }
+
+    #[test]
+    fn ay_is_found_through_pathext_as_npm_and_bun_install_it() {
+        use std::path::PathBuf;
+        let files = [
+            "/w/npm/ay.cmd",
+            "/w/npm/ay.ps1",
+            "/w/npm/ay",
+            "/w/bun/ay.exe",
+            "/w/pnpm/agent-yes.cmd",
+            "/w/bat/ay.bat",
+        ];
+        let is_file =
+            |p: &std::path::Path| files.contains(&p.to_string_lossy().replace('\\', "/").as_str());
+        let dirs = |ds: &[&str]| ds.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let find = |name: &str, ds: &[&str], pathext: Option<&str>| {
+            find_on_path(name, dirs(ds), pathext, is_file)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+        };
+        // npm's and pnpm's shim: the .cmd, never the sh script or the .ps1.
+        assert_eq!(
+            find("ay", &["/w/npm"], Some(DEFAULT_PATHEXT)).as_deref(),
+            Some("/w/npm/ay.cmd")
+        );
+        // PATH order first, then PATHEXT order within one directory.
+        assert_eq!(
+            find("ay", &["/w/bun", "/w/npm"], Some(DEFAULT_PATHEXT)).as_deref(),
+            Some("/w/bun/ay.exe")
+        );
+        assert_eq!(
+            find("ay", &["/w/npm", "/w/bun"], Some(DEFAULT_PATHEXT)).as_deref(),
+            Some("/w/npm/ay.cmd")
+        );
+        assert_eq!(
+            find("ay", &["/w/bat"], Some(".exe;.bat")).as_deref(),
+            Some("/w/bat/ay.bat")
+        );
+        // Extensions a program cannot be started from are not taken.
+        assert_eq!(find("ay", &["/w/npm"], Some(".PS1;.JS")), None);
+        // An empty PATH entry is skipped, not taken for the working directory.
+        assert_eq!(
+            find("ay", &["", "/w/bun"], Some(DEFAULT_PATHEXT)).as_deref(),
+            Some("/w/bun/ay.exe")
+        );
+        // Without PATHEXT (Linux, macOS) the name is taken as it is.
+        assert_eq!(
+            find("ay", &["/w/bun", "/w/npm"], None).as_deref(),
+            Some("/w/npm/ay")
+        );
+        // `ay` before `agent-yes`, in every directory.
+        let path = std::env::join_paths(["/w/pnpm", "/w/npm"]).unwrap();
+        assert_eq!(
+            ay_on_path(&path, Some(DEFAULT_PATHEXT), is_file)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .as_deref(),
+            Some("/w/npm/ay.cmd")
+        );
+        let path = std::env::join_paths(["/w/pnpm"]).unwrap();
+        assert_eq!(
+            ay_on_path(&path, Some(DEFAULT_PATHEXT), is_file)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .as_deref(),
+            Some("/w/pnpm/agent-yes.cmd")
+        );
+        assert!(is_batch_file(std::path::Path::new("/w/npm/ay.CMD")));
+        assert!(is_batch_file(std::path::Path::new("/w/bat/ay.bat")));
+        assert!(!is_batch_file(std::path::Path::new("/w/bun/ay.exe")));
+    }
 
     #[test]
     fn kill_rejects_a_bad_body() {

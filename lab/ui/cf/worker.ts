@@ -21,16 +21,20 @@ import { AUTH_PATH, authFetch, type AuthEnv } from "./auth";
 
 import { signal } from "./device-signal";
 export { DeviceSignal } from "./device-signal";
+import { mcpRoute } from "./mcpRelay";
+export { McpRelay } from "./mcpRelay";
 
 export interface Env extends AuthEnv {
   DEVICE_SIGNAL: DurableObjectNamespace;
   ROOMS: DurableObjectNamespace;
   EXPOSURES: DurableObjectNamespace;
+  MCP_RELAY?: DurableObjectNamespace;
   ASSETS: Fetcher;
 }
 
 export { Exposure } from "./exposure";
 import {
+  minVersion,
   onClose,
   onFrame,
   onHello,
@@ -204,6 +208,12 @@ export default {
     // The lab subdomain is served entirely out of the /lab asset directory.
     if (host === LAB_HOST) return labFetch(url, req, env);
 
+    // Remote MCP (issue #728): /mcp, its OAuth 2.1 endpoints, `ay share mcp login`'s
+    // device flow, and the relay socket `ay serve --mcp` dials. Canonical origin
+    // only; every route there needs a Google-signed-in account.
+    const mcp = await mcpRoute(req, env);
+    if (mcp) return mcp;
+
     if (url.pathname === "/api/device-pair") return signal(req, env);
     if (url.pathname === AUTH_PATH || url.pathname.startsWith(`${AUTH_PATH}/`)) {
       return authFetch(req, env);
@@ -250,8 +260,23 @@ export default {
   },
 };
 
+/**
+ * The room's settings. MIN_AY_VERSION: the oldest agent-yes a room admits
+ * (roomRouting.ts onHello), unset by default (every hello admitted). See the
+ * example in wrangler.jsonc.
+ */
+interface RoomEnv {
+  MIN_AY_VERSION?: unknown;
+}
+
+// Say once per isolate that a MIN_AY_VERSION which is not a version is ignored.
+let warnedMinVersion = false;
+
 export class Room {
-  constructor(private state: DurableObjectState) {
+  constructor(
+    private state: DurableObjectState,
+    private env: RoomEnv = {},
+  ) {
     // Answer the host's 20s keepalive ping from the runtime itself, so a ping on
     // a hibernated socket is pong'd WITHOUT waking the DO. Waking on every ping
     // would keep the DO out of hibernation and accrue billable duration — the
@@ -308,8 +333,20 @@ export class Room {
         mesh: await st.get<boolean>("mesh"),
         hostToken: await st.get<string>("hostToken"),
       };
-      const { effects, store } = onHello(ws, msg, stored, this.socks(), Date.now(), () =>
-        crypto.randomUUID(),
+      const min = this.env.MIN_AY_VERSION;
+      const configured = min != null && (typeof min !== "string" || min.trim() !== "");
+      if (configured && !minVersion(min) && !warnedMinVersion) {
+        warnedMinVersion = true;
+        console.warn("MIN_AY_VERSION is not a version; no minimum applies");
+      }
+      const { effects, store } = onHello(
+        ws,
+        msg,
+        stored,
+        this.socks(),
+        Date.now(),
+        () => crypto.randomUUID(),
+        min,
       );
       for (const [k, v] of Object.entries(store ?? {})) await st.put(k, v);
       return this.apply(effects);

@@ -30,6 +30,29 @@ const SIG_DEFAULT = "s.agent-yes.com"; // signaling host (override in the hash w
 const SUB = "ay-signal-1";
 export { SIG_DEFAULT };
 
+// The agent-yes release this page was built from (index.html's AY_VERSION), or
+// "" when the page does not know it (served raw by `ay serve`, the /r/ viewer).
+export function pageVersion() {
+  const v = globalThis.AY_VERSION;
+  return typeof v === "string" && /^\d+\.\d+\.\d+[0-9A-Za-z.+-]*$/.test(v) ? v : "";
+}
+
+// The room hello. `web: true`: a web page is deployed with the signaling
+// Worker, so the room's minimum agent-yes version does not apply to it
+// (lab/ui/cf/roomRouting.ts); `ver` says which release it was built from.
+export function clientHello(authToken, ver = pageVersion()) {
+  const hello = { type: "hello", role: "client", v: 2, token: authToken, multi: true, web: true };
+  if (ver) hello.ver = ver;
+  return hello;
+}
+
+// One roster entry as the room sends it ({peer, name, ver?}); ver "" when unknown.
+const rosterEntry = (h) => ({
+  peer: h.peer,
+  name: String(h.name ?? ""),
+  ver: typeof h.ver === "string" ? h.ver : "",
+});
+
 const PERF_KEY = "ay.perf";
 // Force-log ("this was slow") threshold. 750ms hid everything a LAN user
 // would call slow — on a local network a 300ms round-trip is already an
@@ -229,12 +252,7 @@ export class RTCClient {
           resolve();
         }
       };
-      ws.onopen = () => (
-        mark("signal.open"),
-        ws.send(
-          JSON.stringify({ type: "hello", role: "client", v: 2, token: authToken, multi: true }),
-        )
-      );
+      ws.onopen = () => (mark("signal.open"), ws.send(JSON.stringify(clientHello(authToken))));
       // The member a host frame comes from; an older server's one host is "host".
       const fromOf = (m) => (typeof m.from === "string" && m.from ? m.from : "host");
       const ours = (m) => !this.member || fromOf(m) === this.member;
@@ -250,9 +268,7 @@ export class RTCClient {
           if (this._v2 && m.v !== 2)
             return fail(new Error("host is running an old agent-yes — ask it to upgrade"));
           if (Array.isArray(m.hosts)) {
-            this.roster = m.hosts
-              .filter((h) => h && typeof h.peer === "string")
-              .map((h) => ({ peer: h.peer, name: String(h.name ?? "") }));
+            this.roster = m.hosts.filter((h) => h && typeof h.peer === "string").map(rosterEntry);
             if (this.member && !this.roster.some((h) => h.peer === this.member))
               return fail(new Error("that host left the room"));
             this.member = this.member || this.roster[0]?.peer || null;
@@ -263,8 +279,7 @@ export class RTCClient {
         } else if (m.type === "host-join" || m.type === "host-leave") {
           if (!this.roster || typeof m.peer !== "string") return;
           this.roster = this.roster.filter((h) => h.peer !== m.peer);
-          if (m.type === "host-join")
-            this.roster.push({ peer: m.peer, name: String(m.name ?? "") });
+          if (m.type === "host-join") this.roster.push(rosterEntry(m));
           this.onroster(this.roster);
           // pc is created on the offer below so it can use the host-supplied
           // iceServers (incl. short-lived TURN creds for relaying behind NAT).

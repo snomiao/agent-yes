@@ -6,7 +6,7 @@ Implement a file-based locking mechanism to prevent multiple claude-yes agents f
 
 ## Requirements
 
-1. Before spawning an agent, save task info to `~/.claude-yes/running.lock.json`
+1. Before spawning an agent, save task info to `~/.agent-yes/running.lock.json`
 2. Lock file structure: `{tasks: [{cwd, task, pid, status}]}`
 3. Check lock when launching agent:
    - If cwd exists and running → watch and show "queueing-for-unlock-of-[task]"
@@ -36,7 +36,7 @@ interface Task {
 
 ### 1. Lock File Location
 
-- Path: `~/.claude-yes/running.lock.json`
+- Path: `~/.agent-yes/running.lock.json`
 - Create directory if doesn't exist
 
 ### 2. Concurrency Safety (Critical)
@@ -292,3 +292,5 @@ No changes needed - lock logic is internal to index.ts
 4. Maximum queue wait time with timeout
 5. Lock inheritance for child processes
 6. Database backend instead of JSON file
+
+Both runtimes use `AGENT_YES_HOME/running.lock.json` when `AGENT_YES_HOME` is set. During an upgrade, let older running jobs finish and use the updated CLI for new jobs.

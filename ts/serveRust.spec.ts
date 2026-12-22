@@ -139,6 +139,17 @@ describe("planRustServe", () => {
 
   it("falls back, naming the flag, on anything ayrs cannot express", () => {
     expect(planRustServe(["--share"], env)).toMatchObject({ kind: "ts", reason: "--share" });
+    // The remote MCP relay (ts/mcpRelay.ts) lives in the TypeScript server only.
+    for (const argv of [
+      ["--mcp"],
+      ["--webrtc", "--mcp=https://agent-yes.com"],
+      ["--mcp", "--mcp-read-only"],
+    ]) {
+      expect(planRustServe(argv, env)).toMatchObject({
+        kind: "ts",
+        reason: expect.stringContaining("the MCP relay is TypeScript-only"),
+      });
+    }
     // --http without a port is the Portless console, which ayrs lacks.
     expect(planRustServe(["--webrtc", "--http"], env)).toMatchObject({
       kind: "ts",
@@ -168,7 +179,26 @@ describe("planRustServe", () => {
       argv: ["serve", "--webrtc", "webrtc://r1:e1.ab@s.example", "--join"],
       feature: "--join",
     });
-    expect(planRustServe(["--webrtc", "--join"], env)).toMatchObject({ kind: "ts" });
+    // bare --webrtc: ayrs reads the link from AY_ROOM_URL / AY_ROOM
+    expect(planRustServe(["--webrtc", "--join"], env)).toEqual({
+      kind: "rust-only",
+      argv: ["serve", "--webrtc", "--join"],
+      feature: "--join",
+    });
+    expect(planRustServe(["--join"], env)).toMatchObject({ kind: "ts" });
+    expect(planRustServe(["join-secret", "--new"], env)).toEqual({
+      kind: "rust-only",
+      argv: ["serve", "join-secret", "--new"],
+      feature: "join-secret",
+    });
+    expect(planRustServe(["join-secret", "--new", "--sighost", "s.example"], env)).toEqual({
+      kind: "rust-only",
+      argv: ["serve", "--sighost", "s.example", "join-secret", "--new"],
+      feature: "join-secret",
+    });
+    expect(
+      planRustServe(["join-secret", "--new", "--webrtc", "webrtc://r1:e1.ab@s.example"], env),
+    ).toMatchObject({ kind: "ts" });
     expect(planRustServe(["join-secret"], env)).toEqual({
       kind: "rust-only",
       argv: ["serve", "join-secret"],
@@ -303,9 +333,9 @@ describe("joinRefusal", () => {
   });
 
   it("refuses a daemon install whose flags would not run on ayrs", () => {
-    expect(joinRefusal(["install", "--webrtc", "--join"], env)).toBe(
-      "--join needs --webrtc <room link>",
-    );
+    // A bare --webrtc is fine: the daemon reads the link from AY_ROOM_URL.
+    expect(joinRefusal(["install", "--webrtc", "--join"], env)).toBeNull();
+    expect(joinRefusal(["install", "--join"], env)).toBe("--join needs --webrtc [room link]");
     expect(joinRefusal(["install", "--webrtc", link, "--join", "--token", "t"], env)).toBe(
       "--token",
     );

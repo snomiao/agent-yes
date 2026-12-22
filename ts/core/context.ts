@@ -49,6 +49,11 @@ export class AgentContext {
   // State managers
   stdinReady = new ReadyManager();
   stdinFirstReady = new ReadyManager();
+  // Ready while a `needsInput` menu (e.g. a first-run login picker) is on
+  // screen: the CLI is waiting for the user, so user keystrokes pass even
+  // before the first `ready` match. Only gates user stdin — never the initial
+  // prompt, which still waits for stdinFirstReady / stdinReady.
+  menuOnScreen = new ReadyManager();
   nextStdout = new ReadyManager();
   idleWaiter = new IdleWaiter();
   // Rendered screen, set once the terminal emulator exists (see messageContext)

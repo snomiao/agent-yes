@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { invokedCliName } from "./invokedCli.ts";
+import { invokedCliName, legacyAliasNotice } from "./invokedCli.ts";
+import pkg from "../package.json";
 
 // argv[1] is the invoked binary path; argv[0] is the runtime (node/bun).
 const argv = (bin: string) => ["/usr/bin/bun", bin];
@@ -26,5 +27,27 @@ describe("invokedCliName", () => {
 
   it("is undefined when argv[1] is missing", () => {
     expect(invokedCliName(["/usr/bin/bun"])).toBeUndefined();
+  });
+});
+
+describe("legacy alias migration", () => {
+  it("keeps every published alias targeting its harness and names its replacement", () => {
+    const aliases = Object.keys(pkg.bin).filter(
+      (name) => name === "cy" || (name.endsWith("-yes") && name !== "agent-yes"),
+    );
+    expect(aliases.length).toBeGreaterThan(10);
+    for (const name of aliases) {
+      const args = argv(`/pkg/dist/${name}.js`);
+      const cli = invokedCliName(args);
+      expect(cli).toBeTruthy();
+      expect(legacyAliasNotice(args)).toContain(`use 'ay ${cli}'`);
+      expect(legacyAliasNotice(args)).toContain(`before '${cli}'`);
+    }
+  });
+
+  it("does not deprecate the generic commands or the separate liagent tool", () => {
+    for (const name of ["ay", "agent-yes", "cli", "liagent"])
+      expect(legacyAliasNotice(argv(`/pkg/dist/${name}.js`))).toBeUndefined();
+    expect(legacyAliasNotice(["bun"])).toBeUndefined();
   });
 });

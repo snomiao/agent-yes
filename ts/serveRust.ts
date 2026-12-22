@@ -12,8 +12,11 @@
  *   --webrtc            (bare: load/mint the persisted room)
  *   --webrtc <link>     / --webrtc=<link>  (a room link, any spelling; passed on
  *                                          as webrtc://)
- *   --join              (host that room as one of its members; ayrs only)
- *   join-secret         (print the link + join secret members need; ayrs only)
+ *   --join              (host that room as one of its members; ayrs only;
+ *                        with a bare --webrtc the link comes from AY_ROOM_URL,
+ *                        else AY_ROOM)
+ *   join-secret [--new] (print the link + join secret members need; --new
+ *                        mints a fresh fleet token instead; ayrs only)
  *   --port <n>          / --port=<n>       (loopback HTTP console; 0 = free port)
  *   --sighost <host>    / --sighost=<host>
  *   --http              (with --port: ayrs's --port listener IS the HTTP
@@ -36,12 +39,14 @@
  *   - the daemon subcommands (install/uninstall/status/logs/start/stop/
  *     restart/healthcheck) and -d/--daemon: ayrs has its own OS-supervisor install and
  *     the two must not manage each other's registration
+ *   - --mcp / --mcp-read-only (the remote MCP relay, ts/mcpRelay.ts)
  *   - --share (http+webrtc over Portless), --http without --port (Portless),
  *     a non-loopback --host (ayrs listens on loopback only), --token, --tls-*,
  *     --local
  */
 
 /** Subcommands `ay serve` dispatches before flag parsing — never delegated. */
+import { isIP } from "node:net";
 import { splitRoomLink, toWebrtcUrl } from "./webrtcLink.ts";
 
 export const SERVE_SUBCOMMANDS = new Set([
@@ -66,11 +71,13 @@ export type RustServePlan =
   /** Only ayrs can do this; there is no TypeScript fallback. */
   | { kind: "rust-only"; argv: string[]; feature: string; ice?: IceFlags };
 
-const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-const isIp = (s: string) =>
-  IPV4.test(s)
-    ? s.split(".").every((n) => Number(n) <= 255)
-    : /^[0-9a-fA-F:]+:[0-9a-fA-F:.]*$/.test(s);
+/**
+ * An IPv4 or IPv6 literal, as `--ice-public-ip` accepts (anything else falls
+ * back to TS). node:net's parser, so `:::` or `1:2` are refused here rather
+ * than failing ayrs's own parse at startup; so are `%` zone ids
+ * (`fe80::1%en0`), which node accepts and Rust's IpAddr does not.
+ */
+export const isIp = (s: string) => isIP(s) !== 0 && !s.includes("%"); // no zone ids: ayrs's IpAddr refuses them
 
 /**
  * The env ayrs reads its ICE settings from (rs/src/serve/ice_net.rs).
@@ -136,13 +143,22 @@ export function planRustServe(
   }
   const first = rest[0]!;
   if (first === "join-secret") {
-    const flags = rest.slice(1);
+    // --new mints a fresh fleet token (AY_ROOM_URL + AY_JOIN_SECRET) and
+    // writes nothing; it only takes --sighost.
+    const isNew = rest.includes("--new");
+    const flags = rest.slice(1).filter((a) => a !== "--new");
+    if (isNew && flags.some((a) => a === "--webrtc" || a.startsWith("--webrtc=")))
+      return { kind: "ts", reason: "`ay serve join-secret --new` takes only --sighost", rest };
     const plan = flags.length
       ? planRustServe(flags, env)
       : ({ kind: "rust", argv: ["serve"] } as const);
     if (plan.kind !== "rust" || plan.argv.some((a) => a === "--port" || a === "--join"))
       return { kind: "ts", reason: `\`ay serve join-secret\` takes only --webrtc/--sighost`, rest };
-    return { kind: "rust-only", argv: [...plan.argv, "join-secret"], feature: first };
+    return {
+      kind: "rust-only",
+      argv: [...plan.argv, "join-secret", ...(isNew ? ["--new"] : [])],
+      feature: first,
+    };
   }
   if (SERVE_SUBCOMMANDS.has(first)) {
     return { kind: "ts", reason: `\`ay serve ${first}\``, rest };
@@ -234,6 +250,13 @@ export function planRustServe(
         ice = { publicIps: ice?.publicIps ?? [], udpPort: v };
         break;
       }
+      case "--mcp":
+      case "--mcp-read-only":
+        return {
+          kind: "ts",
+          reason: `${name}: the MCP relay is TypeScript-only`,
+          rest,
+        };
       default:
         return { kind: "ts", reason: a, rest };
     }
@@ -241,8 +264,10 @@ export function planRustServe(
   if (ice && !argv.includes("--webrtc"))
     return { kind: "ts", reason: "--ice-* flags need --webrtc", rest };
   if (argv.includes("--join")) {
-    if (!argv.some((x) => x.startsWith("webrtc://")))
-      return { kind: "ts", reason: "--join needs --webrtc <room link>", rest };
+    // A bare --webrtc is fine: ayrs reads the link from AY_ROOM_URL / AY_ROOM,
+    // which keeps it (and the view secret it carries) out of argv.
+    if (!argv.includes("--webrtc"))
+      return { kind: "ts", reason: "--join needs --webrtc [room link]", rest };
     return { kind: "rust-only", argv, feature: "--join", ...(ice ? { ice } : {}) };
   }
   return { kind: "rust", argv, ...(ice ? { ice } : {}) };

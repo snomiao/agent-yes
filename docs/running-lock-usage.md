@@ -15,7 +15,7 @@ When you start an agent, the system checks if the current directory is inside a 
 
 ### Lock File Location
 
-Lock information is stored in: `~/.claude-yes/running.lock.json`
+Lock information is stored in: `~/.agent-yes/running.lock.json`
 
 ## Usage Examples
 
@@ -101,7 +101,7 @@ Each task in the lock file includes:
 You can inspect the current lock state:
 
 ```bash
-cat ~/.claude-yes/running.lock.json
+cat ~/.agent-yes/running.lock.json
 ```
 
 Example output:
@@ -194,7 +194,7 @@ await claudeYes({
 If a lock seems stuck:
 
 1. Check if the process is actually running: `ps aux | grep <pid>`
-2. Manually clean stale locks: `echo '{"tasks":[]}' > ~/.claude-yes/running.lock.json`
+2. Manually clean stale locks: `echo '{"tasks":[]}' > ~/.agent-yes/running.lock.json`
 3. The next agent will automatically clean invalid locks
 
 ### Multiple Agents Not Queueing
@@ -210,3 +210,5 @@ Both agents should show the same git root.
 ### Disable Locking (Not Recommended)
 
 If you need to disable locking for testing, you can modify the lock file to always return empty tasks, but this is not recommended for production use.
+
+Both runtimes use `AGENT_YES_HOME/running.lock.json` when `AGENT_YES_HOME` is set. During an upgrade, let older running jobs finish and use the updated CLI for new jobs.

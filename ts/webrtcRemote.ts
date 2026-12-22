@@ -32,6 +32,7 @@ import {
   mergeMemberLs,
   otherMembers,
   reduceSignal,
+  rosterMember,
   socketError,
   splitMemberKeyword,
   timeoutError,
@@ -39,6 +40,7 @@ import {
   type RoomMember,
   type SignalState,
 } from "./webrtcSignal.ts";
+import { getInstalledPackage } from "./versionChecker.ts";
 
 export { isWebrtcSpec, parseWebrtcLink } from "./webrtcLink.ts";
 export type { WebrtcLink } from "./webrtcLink.ts";
@@ -385,8 +387,10 @@ class RoomSignal {
     ws.onopen = async () => {
       this.sig.opened = true;
       const authToken = await deriveAuthToken(this.link.s, room, host);
+      // `ver`: this agent-yes's version; a room with a minimum refuses older ones.
+      const ver = getInstalledPackage().version;
       ws.send(
-        JSON.stringify({ type: "hello", role: "client", v: 2, token: authToken, multi: true }),
+        JSON.stringify({ type: "hello", role: "client", v: 2, ver, token: authToken, multi: true }),
       );
     };
     ws.onerror = (e: any) => this.fail(socketError(this.sig, String(e?.message ?? e)));
@@ -433,9 +437,7 @@ class RoomSignal {
     const m = JSON.parse(typeof ev.data === "string" ? ev.data : await ev.data.text());
     if (m?.type === "welcome") {
       if (Array.isArray(m.hosts)) {
-        this.roster = m.hosts
-          .filter((h: any) => h && typeof h.peer === "string")
-          .map((h: any) => ({ peer: h.peer, name: String(h.name ?? "") }));
+        this.roster = m.hosts.filter((h: any) => h && typeof h.peer === "string").map(rosterMember);
         // Ask each member we want for a connection; it then offers.
         for (const h of this.roster!) this.join(h);
       }
@@ -445,7 +447,7 @@ class RoomSignal {
     }
     if (m?.type === "host-join" && this.roster && typeof m.peer === "string") {
       if (!this.roster.some((h) => h.peer === m.peer)) {
-        const h = { peer: m.peer, name: String(m.name ?? "") };
+        const h = rosterMember(m);
         this.roster.push(h);
         this.join(h);
       }

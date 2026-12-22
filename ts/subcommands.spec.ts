@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PASTE_END, PASTE_START } from "./bracketedPaste.ts";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "fs/promises";
 import { appendFileSync } from "fs";
+import { PassThrough } from "node:stream";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -50,6 +51,36 @@ afterEach(async () => {
 async function loadModule() {
   return await import("./subcommands.ts");
 }
+
+// agy runs a slash command in place. While `/model …` is typed it opens a
+// completion picker under the composer box whose highlighted item starts with
+// `>` like the input row (AGY_SLASH_TYPED); after Enter no turn starts, it
+// echoes the command NAME alone with a `⎿` result row and clears its input
+// (AGY_SLASH_RAN). Synthetic model names.
+const AGY_SLASH_BODY = "/model model-x-medium";
+const AGY_RULE = "─".repeat(40);
+const AGY_SLASH_TYPED = [
+  "  Model X (Low)",
+  "",
+  AGY_RULE,
+  `> ${AGY_SLASH_BODY}`,
+  AGY_RULE,
+  "> Model X (Medium)      model-x-medium",
+  "",
+  "  ↑/↓ Navigate · enter Select · tab Complete",
+  "                          auto · Model X · low",
+];
+const AGY_SLASH_RAN = [
+  "  Model X (Low)",
+  "",
+  "> /model",
+  "  ⎿  Model set to Model X (Medium)",
+  "",
+  AGY_RULE,
+  ">",
+  AGY_RULE,
+  "? for shortcuts           auto · Model X · medium",
+];
 
 /** Reader fds held open by `liveFifo`, closed after every test. */
 const heldFifoFds: number[] = [];
@@ -618,6 +649,35 @@ describe("subcommands.matchKeyword", () => {
     expect(matchKeyword({ ...baseRecord, cwd: process.cwd() + "/sub" }, ".")).toBe(false);
   });
 
+  // Parity with the native match_keyword (rs/src/cli_read.rs): a keyword of
+  // several whitespace-separated tokens matches when EVERY token matches a field.
+  it("matches a multi-token keyword only when every token matches", async () => {
+    const { matchKeyword } = await loadModule();
+    const agy = {
+      ...baseRecord,
+      pid: 1001,
+      cli: "agy",
+      cwd: "/repo/alpha/tree/main",
+      prompt: "fix extension build",
+    };
+    const claude = { ...agy, pid: 1002, cli: "claude", prompt: "review docs" };
+    expect(matchKeyword(agy, "alpha agy")).toBe(true);
+    expect(matchKeyword(claude, "alpha agy")).toBe(false);
+    expect(matchKeyword(claude, "alpha claude")).toBe(true);
+    expect(matchKeyword(agy, "agy extension")).toBe(true);
+    expect(matchKeyword(agy, "agy nonexistent")).toBe(false);
+    expect(matchKeyword(agy, "1001 agy")).toBe(true);
+    expect(matchKeyword(claude, "1001 claude")).toBe(false);
+    // The whole phrase is still tried as one token first.
+    expect(matchKeyword(agy, "fix extension")).toBe(true);
+    // Surrounding and repeated whitespace is ignored.
+    expect(matchKeyword(agy, "  alpha   agy  ")).toBe(true);
+    // `.` (this dir) combines with a cli name.
+    const here = { ...agy, cwd: process.cwd() };
+    expect(matchKeyword(here, ". agy")).toBe(true);
+    expect(matchKeyword(here, ". claude")).toBe(false);
+  });
+
   it("matches by agent_id prefix", async () => {
     const { matchKeyword } = await loadModule();
     const r = { ...baseRecord, agent_id: "a1b2c3d4e5f6" };
@@ -648,6 +708,50 @@ describe("subcommands.matchKeyword", () => {
 
 describe("subcommands.resolveOne exact-identity precedence", () => {
   const opts = { all: false, active: false, json: true, latest: true, cwdScope: null };
+
+  it.runIf(process.platform === "win32")(
+    "picks on Windows and leaves stdin usable for attach",
+    async () => {
+      const { resolveOne } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      for (const pid of [1111, 2222]) {
+        await appendGlobalPid({
+          pid,
+          cli: "codex",
+          cwd: "/repo/alpha",
+          prompt: "pick-demo",
+          started_at: Date.now() - pid,
+          status: "active",
+          log_file: null,
+          exit_code: null,
+          exit_reason: null,
+        });
+      }
+      const input = Object.assign(new PassThrough(), {
+        isTTY: false,
+        isRaw: false,
+        setRawMode: vi.fn(),
+      });
+      const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+      const tty = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+      Object.defineProperty(process, "stdin", { configurable: true, value: input });
+      Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: true });
+      try {
+        const pick = () => resolveOne("pick-demo", { ...opts, latest: false });
+        await expect(pick()).rejects.toThrow(/disambiguate/);
+        input.isTTY = true;
+        input.write("\x1b[B\r");
+        expect((await pick()).pid).toBe(2222);
+        expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
+        expect(input.destroyed).toBe(false);
+        expect(input.listenerCount("data")).toBe(0);
+      } finally {
+        Object.defineProperty(process, "stdin", stdin);
+        if (tty) Object.defineProperty(process.stderr, "isTTY", tty);
+        else Reflect.deleteProperty(process.stderr, "isTTY");
+      }
+    },
+  );
 
   // Regression for the `/w/#room:206812` deep link rendering a sibling's terminal:
   // sharing the URL pastes the pid into other agents' prompts, so a bare pid
@@ -765,6 +869,90 @@ describe("subcommands.runSubcommand routing", () => {
     const { runSubcommand } = await loadModule();
     const code = await runSubcommand(["bun", "cli.js", "definitely-not-a-cmd"]);
     expect(code).toBeNull();
+  });
+
+  it("filters stale PIDs before attach and tail selection and tails every live match", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const errors = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
+      if (pid === 1113) throw new Error("gone");
+      return true;
+    });
+    try {
+      for (const pid of [1111, 1112, 1113]) {
+        const log_file = path.join(testHome, String(pid));
+        await writeFile(log_file, "sample-" + pid + "\r\n");
+        await appendGlobalPid({
+          pid,
+          cli: "demo",
+          cwd: testHome,
+          prompt: null,
+          log_file,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: pid,
+        });
+      }
+      const run = (...args: string[]) => runSubcommand(["bun", "cli.js", ...args]);
+      expect(await run("attach", "demo", "--latest")).toBe(1);
+      expect(errors.mock.calls.flat().join("")).toContain("pid 1112: no fifo_file");
+      expect(await run("tail", "demo", "--latest")).toBe(0);
+      expect(output.mock.calls.flat().join("").trim()).toBe("sample-1112");
+      output.mockClear();
+      expect(await run("tail", "--all")).toBe(0);
+      const text = output.mock.calls.flat().join("");
+      expect(text).toMatch(/pid 1112.*sample-1112.*pid 1111.*sample-1111/s);
+      expect(text).not.toContain("1113");
+    } finally {
+      kill.mockRestore();
+      output.mockRestore();
+      errors.mockRestore();
+    }
+  });
+
+  // `ay attach . opencode` took `.` alone, which matched every agent in the dir.
+  it("attach ANDs all of its positional tokens into one keyword", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const origCwd = process.cwd();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-attach-kw-"));
+    const stderr: string[] = [];
+    const orig = process.stderr.write.bind(process.stderr);
+    try {
+      process.chdir(dir);
+      const base = {
+        cwd: process.cwd(),
+        prompt: null,
+        log_file: null,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+      };
+      const agents = [
+        [3101, "claude"],
+        [3102, "codex"],
+        [process.pid, "opencode"],
+      ] as const;
+      for (const [pid, cli] of agents)
+        await appendGlobalPid({ ...base, pid, cli, started_at: Date.now() - pid });
+      (process.stderr as any).write = (s: any) => {
+        stderr.push(String(s));
+        return true;
+      };
+      // Resolves to the opencode agent alone; this fixture gives it no input channel.
+      expect(await runSubcommand(["bun", "cli.js", "attach", ".", "opencode"])).toBe(1);
+      expect(stderr.join("")).toContain(`ay attach: pid ${process.pid}: no fifo_file recorded`);
+      stderr.length = 0;
+      expect(await runSubcommand(["bun", "cli.js", "attach", ".", "nothing"])).toBe(1);
+      expect(stderr.join("")).toContain('no agent matched ". nothing"');
+    } finally {
+      process.stderr.write = orig;
+      process.chdir(origCwd);
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("ls on an empty index prints 'no running agents'", async () => {
@@ -1798,6 +1986,90 @@ describe("subcommands.submitAndConfirm (ay send swallowed-Enter fix)", () => {
         expect(await reaction).toBe(true);
         expect(result.confirmed).toBe(false);
         expect(result.submission).toBe("queued");
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Regression: the picker's `>` item was read as the input row, which hid the
+  // typed command, so every slash command sent to agy was reported NOT
+  // SUBMITTED (exit 1) after agy had run it (see AGY_SLASH_TYPED / _RAN).
+  it.skipIf(!itUnix)("confirms a slash command agy ran in place", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-agy-slash-"));
+    try {
+      const log = path.join(dir, "agent.log");
+      await writeFile(log, AGY_SLASH_TYPED.join("\r\n") + "\r\n");
+      const { submitAndConfirm } = await loadModule();
+      await withFifo(async (fifo, onKeystroke) => {
+        let bytes = "";
+        const reaction = onKeystroke(5000, (value) => {
+          bytes = value;
+        }).then(async (got) => {
+          if (got) await writeFile(log, AGY_SLASH_RAN.join("\r\n") + "\r\n");
+          return got;
+        });
+        const result = await submitAndConfirm(
+          rec({ cli: "agy", log_file: log }),
+          fifo,
+          "\r",
+          AGY_SLASH_BODY,
+        );
+        expect(await reaction).toBe(true);
+        expect(bytes).toBe("\r");
+        expect(result).toMatchObject({ confirmed: true, submission: "submitted" });
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A bare `/model` opens agy's model dialog instead of echoing anything, and
+  // the box held only `/mod` when it was read before Enter (agy draws slash
+  // commands a character at a time). Leaving the box is the only evidence.
+  it.skipIf(!itUnix)("confirms a bare slash command that opened an agy dialog", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-agy-dialog-"));
+    try {
+      const log = path.join(dir, "agent.log");
+      const typed = [
+        AGY_RULE,
+        "> /mod",
+        AGY_RULE,
+        "> /model  Set a model",
+        "",
+        "  ↑/↓ Navigate · enter Select · tab Complete",
+        "esc to cancel             auto · Model X · low",
+      ];
+      const dialog = [
+        AGY_RULE,
+        ">",
+        AGY_RULE,
+        "Switch Model",
+        "",
+        "> Model X     (current)",
+        "  Model Y",
+        "",
+        "Keyboard: ↑/↓ Navigate  enter Select  esc Go Back",
+        "",
+        "                          auto · Model X · low",
+      ];
+      await writeFile(log, typed.join("\r\n") + "\r\n");
+      const { submitAndConfirm } = await loadModule();
+      await withFifo(async (fifo, onKeystroke) => {
+        const reaction = onKeystroke(5000).then(async (got) => {
+          if (got) await writeFile(log, dialog.join("\r\n") + "\r\n");
+          return got;
+        });
+        const result = await submitAndConfirm(
+          rec({ cli: "agy", log_file: log }),
+          fifo,
+          "\r",
+          "/model",
+        );
+        expect(await reaction).toBe(true);
+        expect(result).toMatchObject({ confirmed: true, submission: "submitted" });
+        // One Enter only: a second one would pick the dialog's highlighted model.
+        expect(await onKeystroke(100)).toBe(false);
       });
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -3421,6 +3693,36 @@ describe("subcommands.cmdRestart", () => {
     // No bare numeric pid anywhere in the hint.
     expect(`${out}${err}`).not.toMatch(/\bpid \d+/);
   });
+
+  // An in-place restart keeps the wrapper, so its pid IS stable — print it.
+  it("restartHintLines prints the stable pid for an in-place restart", async () => {
+    const mod = await loadModule();
+    const { out, err } = mod.restartHintLines("claude", "/repo/alpha", "restoreArgs", 1111);
+    expect(out).toMatch(/restarted claude in place/);
+    expect(out).toMatch(/pid 1111 unchanged/);
+    expect(err).toMatch(/ay tail -f 1111/);
+  });
+
+  // Self-restart: only a live target restarted from inside its own process
+  // tree is detached, and the detached copy (--scheduled) never re-detaches.
+  it("shouldScheduleRestart detaches only a live self-restart, once", async () => {
+    const mod = await loadModule();
+    const s = mod.shouldScheduleRestart;
+    expect(s({ scheduled: false, alive: true, callerIsDescendant: true })).toBe(true);
+    expect(s({ scheduled: true, alive: true, callerIsDescendant: true })).toBe(false);
+    expect(s({ scheduled: false, alive: false, callerIsDescendant: true })).toBe(false);
+    expect(s({ scheduled: false, alive: true, callerIsDescendant: false })).toBe(false);
+  });
+
+  it("resolveResumeArgs tags how the args were chosen", async () => {
+    const mod = await loadModule();
+    const conf = { resumeCommand: /claude --resume (\S+)/, restoreArgs: ["--continue"] } as any;
+    expect(mod.resolveResumeArgs(conf, "run claude --resume abc123", { fresh: false }).kind).toBe(
+      "printed",
+    );
+    expect(mod.resolveResumeArgs(conf, "", { fresh: false }).kind).toBe("restore");
+    expect(mod.resolveResumeArgs(conf, "", { fresh: true, prompt: "p" }).kind).toBe("fresh");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -3485,11 +3787,64 @@ describe("subcommands.listRecords merges per-cwd TS file with global", () => {
 describe("subcommands.resolveReadWindow", () => {
   const total = 100;
 
-  it("defaults: tail = last 96, head = first 96, cat = all", async () => {
+  it("defaults: tail = last 16 (without input box), head = first 96, cat = all", async () => {
     const { resolveReadWindow } = await loadModule();
-    expect(resolveReadWindow({ total: 200, mode: "tail" })).toEqual({ start: 104, end: 200 });
+    expect(resolveReadWindow({ total: 200, mode: "tail" })).toEqual({ start: 184, end: 200 });
     expect(resolveReadWindow({ total: 200, mode: "head" })).toEqual({ start: 0, end: 96 });
     expect(resolveReadWindow({ total: 200, mode: "cat" })).toEqual({ start: 0, end: 200 });
+  });
+
+  it("smart tail default: 16 lines without input box, or 10 lines above input box preserving subagent rows", async () => {
+    const { defaultTailSlice, resolveReadWindow } = await loadModule();
+
+    // 1. No input box -> last 16 lines
+    const plain = Array.from({ length: 40 }, (_, i) => `log line ${i + 1}`);
+    const plainRes = defaultTailSlice(plain);
+    expect(plainRes.start).toBe(24);
+    expect(plainRes.lines).toHaveLength(16);
+    expect(plainRes.lines[0]).toBe("log line 25");
+    expect(plainRes.lines[plainRes.lines.length - 1]).toBe("log line 40");
+
+    // 2. Boxed composer with subagent rows below -> starts 10 lines above the top rule
+    //    and preserves ALL subagent/footer rows through the end (ignoring `> ● ...` as composer top)
+    const boxed = [
+      ...Array.from({ length: 30 }, (_, i) => `output ${i + 1}`),
+      "────────────────────────────────────────", // index 30 (composer top)
+      "> ",
+      "────────────────────────────────────────",
+      "> ● Agent(Researcher) running...",
+      "  ● Agent(Builder) running...",
+      "  ● Agent(Tester) running...",
+      "  ● Agent(Reviewer) idle",
+      "  Auto mode · 4 agents",
+    ];
+    const boxedRes = defaultTailSlice(boxed);
+    expect(boxedRes.start).toBe(20);
+    expect(boxedRes.lines[0]).toBe("output 21");
+    expect(boxedRes.lines[boxedRes.lines.length - 1]).toBe("  Auto mode · 4 agents");
+    expect(boxedRes.lines.some((l) => l.includes("> ● Agent(Researcher)"))).toBe(true);
+    expect(boxedRes.lines.some((l) => l.includes("● Agent(Reviewer)"))).toBe(true);
+
+    expect(resolveReadWindow({ total: boxed.length, lines: boxed, mode: "tail" })).toEqual({
+      start: 20,
+      end: boxed.length,
+    });
+    // Explicit -n 50 bypasses smart default
+    expect(resolveReadWindow({ total: boxed.length, lines: boxed, mode: "tail", n: 50 })).toEqual({
+      start: 0,
+      end: boxed.length,
+    });
+
+    // 3. Standalone unboxed prompt row (e.g. codex `›`)
+    const unboxed = [
+      ...Array.from({ length: 30 }, (_, i) => `step ${i + 1}`),
+      "› next prompt",
+      "  ⏎ send · 80% context left",
+    ];
+    const unboxedRes = defaultTailSlice(unboxed);
+    expect(unboxedRes.start).toBe(20);
+    expect(unboxedRes.lines[0]).toBe("step 21");
+    expect(unboxedRes.lines[unboxedRes.lines.length - 1]).toBe("  ⏎ send · 80% context left");
   });
 
   it("respects -n for tail/head; cat ignores -n (stays whole)", async () => {
@@ -3820,7 +4175,11 @@ describe("subcommands.resolveResumeArgs", () => {
         fresh: true,
         prompt: "do the thing",
       }),
-    ).toEqual({ args: ["do the thing"], strategy: "fresh (replay original prompt)" });
+    ).toEqual({
+      args: ["do the thing"],
+      strategy: "fresh (replay original prompt)",
+      kind: "fresh",
+    });
   });
 
   it("--fresh with no prompt yields no args", async () => {
@@ -3828,6 +4187,7 @@ describe("subcommands.resolveResumeArgs", () => {
     expect(resolveResumeArgs(undefined, "", { fresh: true })).toEqual({
       args: [],
       strategy: "fresh (no prompt)",
+      kind: "fresh",
     });
   });
 
@@ -3838,6 +4198,7 @@ describe("subcommands.resolveResumeArgs", () => {
     expect(resolveResumeArgs(conf, log, { fresh: false })).toEqual({
       args: ["--resume", "abc-123"],
       strategy: "printed resume command: --resume abc-123",
+      kind: "printed",
     });
   });
 
@@ -3853,7 +4214,7 @@ describe("subcommands.resolveResumeArgs", () => {
     const { resolveResumeArgs } = await loadModule();
     expect(
       resolveResumeArgs({ restoreArgs: ["--continue"] }, "no resume hint here", { fresh: false }),
-    ).toEqual({ args: ["--continue"], strategy: "restoreArgs (--continue)" });
+    ).toEqual({ args: ["--continue"], strategy: "restoreArgs (--continue)", kind: "restore" });
     // resumeCommand present but no match in the log → still falls back.
     expect(
       resolveResumeArgs(
@@ -3869,6 +4230,7 @@ describe("subcommands.resolveResumeArgs", () => {
     expect(resolveResumeArgs(undefined, "", { fresh: false })).toEqual({
       args: ["--continue"],
       strategy: "--continue (fallback)",
+      kind: "restore",
     });
   });
 });
@@ -3979,7 +4341,7 @@ describe("subcommands.cmdWhoami", () => {
     expect(text).toMatch(/agent {5}claude #\d+ {2}\(agent_id aaaa0000bbbb\)/);
     expect(text).toMatch(/reply {5}ay send aaaa0000bbbb/);
     expect(text).toMatch(
-      /<ay-msg from claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:\/repo\/alpha#\d+ — reply: ay send aaaa0000bbbb "\.\.\.">/,
+      /<ay-msg-00000000 from="claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:\/repo\/alpha#\d+" t="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z" reply='ay send aaaa0000bbbb "\.\.\."'>/,
     );
   });
 });
@@ -4065,9 +4427,9 @@ describe("subcommands.cmdSend double-envelope warning", () => {
         const received = buf.subarray(0, n).toString();
         expect(received.startsWith(PASTE_START)).toBe(true);
         expect(received).toMatch(
-          /<ay-msg [0-9a-f]{8} from claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:\/repo\/beta#900001 — /,
+          /<ay-msg-[0-9a-f]{8} from="claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:\/repo\/beta#900001" /,
         );
-        expect(received).toContain("<ay-msg deadbeef");
+        expect(received).toContain("&lt;ay-msg deadbeef");
         fs.closeSync(rdwrFd);
       } finally {
         await rm(tmp, { recursive: true, force: true }).catch(() => null);
@@ -4222,7 +4584,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
       // from start-of-payload to start-of-paste.
       expect(received.startsWith(PASTE_START)).toBe(true);
       expect(received).toMatch(
-        /<ay-msg [0-9a-f]{8} from claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:.+:crm-lane#900001 — reply: ay send cccc0000dddd "\.\.\.">/,
+        /<ay-msg-[0-9a-f]{8} from="claude [A-Za-z0-9._-]+@[A-Za-z0-9._-]+:.+:crm-lane#900001" t="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z" reply='ay send cccc0000dddd "\.\.\."'>/,
       );
       fs.closeSync(rdwrFd);
     } finally {
@@ -5238,6 +5600,65 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     return log;
   }
 
+  // An agy dialog (the model list a bare `/model` opens) drawn under its empty
+  // input box, or the completion list under a half-typed slash command.
+  function agyPickerLog(composer: string): string {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const rows = ["  step 1: lorem ipsum", "", rule, `> ${composer}`, rule];
+    if (composer) rows.push("> /model  Set a model", "  /mcp    Manage servers", "");
+    else
+      rows.push(
+        "Switch Model",
+        "",
+        "  Search:",
+        `          ${"─".repeat(20)}`,
+        "",
+        "> Model X  (current)",
+        "  Model Y",
+        "",
+      );
+    rows.push(
+      composer
+        ? "  ↑/↓ Navigate · enter Select · tab Complete"
+        : "Keyboard: ↑/↓ Navigate  enter Select  esc Go Back",
+      `${GRAY}                         auto · Model X · low\x1b[0m`,
+    );
+    return "\x1b[2J" + rows.map((t, i) => at(50 - rows.length + i + 1, t)).join("");
+  }
+
+  it("parks behind an agy dialog under its empty box instead of typing into it", async () => {
+    expect(await stateOf(agyPickerLog(""), "agy")).toEqual({
+      kind: "hidden",
+      reason: "a selection dialog is open under its input box",
+      picker: true,
+    });
+    // A half-typed slash command with its completion list stays a draft.
+    expect(await stateOf(agyPickerLog("/mo"), "agy")).toEqual({
+      kind: "draft",
+      chars: 3,
+      picker: true,
+    });
+  });
+
+  it("never presses Enter on an open agy picker for its owner", async () => {
+    const { submitStableDraft } = await loadModule();
+    for (const composer of ["", "/mo"]) {
+      const n = 2000 + logs++;
+      const log_file = path.join(testHome, `${n}.raw.log`);
+      const fifo_file = path.join(testHome, `${n}.fifo`);
+      await writeFile(log_file, agyPickerLog(composer));
+      await writeFile(fifo_file, "");
+      const record = { pid: n, cli: "agy", log_file, fifo_file } as never;
+      const waits: number[] = [];
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async (ms) => {
+        waits.push(ms);
+      });
+      expect(sent).toBe(false);
+      expect(waits).toEqual([]);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    }
+  });
+
   it("reads agy's empty box drawn before the last 32 KB, not a past `>` turn", async () => {
     // The 32 KB tail alone shows the past turn as the prompt and its answer as a draft.
     expect(await stateOf(agyIdleLog(""), "agy")).toEqual({ kind: "empty", ghost: false });
@@ -5296,5 +5717,570 @@ describe("inspectSubmission: shells without a composer", () => {
     expect(inspectSubmission(["alice@box:~/repo$ "], "echo PIPE_OK_1").submission).toBe(
       "not-submitted",
     );
+  });
+});
+
+describe("subcommands quota-wait state", () => {
+  const at = (h: number, m: number) => new Date(2026, 0, 1, h, m).getTime();
+  const rec = (over: any) => ({
+    pid: process.pid,
+    cli: "agy",
+    prompt: null,
+    cwd: "/repo/alpha",
+    log_file: null,
+    fifo_file: null,
+    status: "active",
+    exit_code: null,
+    exit_reason: null,
+    started_at: Date.now(),
+    ...over,
+  });
+
+  it("reads an agent waiting out a quota cap as quota-wait, not idle or stuck", async () => {
+    const mod = await loadModule();
+    const quota_wait = { until: at(15, 20), next_at: at(15, 2), attempt: 1 };
+    expect(await mod.deriveLiveState(rec({ quota_wait, unresponsive: true }))).toEqual({
+      state: "quota-wait",
+      question: null,
+    });
+    expect((await mod.deriveLiveState(rec({ quota_wait: null }))).state).toBe("active");
+  });
+
+  it("labels the wait with the expected recovery and the next resend", async () => {
+    const mod = await loadModule();
+    expect(mod.quotaWaitLabel({ until: at(15, 20), next_at: at(15, 2), attempt: 0 })).toBe(
+      "⏳ quota cap, back ~15:20 (next resend 15:02)",
+    );
+    expect(mod.quotaWaitLabel({ until: at(9, 5), next_at: at(9, 1), attempt: 3 })).toBe(
+      "⏳ quota cap, back ~09:05 (next resend 09:01, 3 failed)",
+    );
+  });
+});
+
+describe("agy slash commands: picker rows and in-place echoes", () => {
+  const RULE = AGY_RULE;
+  const BODY = AGY_SLASH_BODY;
+  const TYPED = AGY_SLASH_TYPED;
+  const RAN = AGY_SLASH_RAN;
+  const rows = (texts: string[]) =>
+    texts.map((text) => ({
+      text,
+      cells: [...text].map((ch) => ({ ch, dim: false, inverse: false, colored: false })),
+    }));
+
+  it("reads the typed command, not the picker's highlighted item, as the input row", async () => {
+    const { composerBoxed, composerPromptRow, classifyComposer } =
+      await import("./composerGuard.ts");
+    const { inspectSubmission } = await loadModule();
+    expect(composerPromptRow(TYPED, "agy")).toBe(3);
+    expect(composerBoxed(TYPED, "agy")).toBe(true);
+    expect(classifyComposer(rows(TYPED), "agy")).toEqual({
+      kind: "draft",
+      chars: 20,
+      picker: true,
+    });
+    expect(inspectSubmission(TYPED, BODY, "agy")).toMatchObject({
+      submission: "not-submitted",
+      retry: true,
+      composerVisible: true,
+      inComposer: true,
+    });
+    // The picker a bare `/` opens, highlighted on its first command.
+    const slash = [
+      RULE,
+      "> /",
+      RULE,
+      "> /add-dir      Add a directory",
+      "  /agents       List agents",
+    ];
+    const menu = [...slash, "", "  ↑/↓ Navigate · enter Select · tab Complete", "? for shortcuts"];
+    expect(composerPromptRow(menu, "agy")).toBe(1);
+    // Other CLIs keep reading a `>` row as a markdown quote, never a prompt.
+    expect(composerPromptRow(TYPED, "claude")).toBe(-1);
+  });
+
+  it("counts agy's in-place echo of a slash command as its transcript copy", async () => {
+    const { inspectSubmission } = await loadModule();
+    expect(inspectSubmission(RAN, BODY, "agy")).toMatchObject({
+      submission: "submitted",
+      transcriptMatches: 1,
+      composerVisible: true,
+      inComposer: false,
+    });
+    // The name alone, with no `⎿` result row under it, is not evidence.
+    const bare = ["> /model", "", "some other output", RULE, ">", RULE, "? for shortcuts"];
+    expect(inspectSubmission(bare, BODY, "agy").transcriptMatches).toBe(0);
+    // Another command's echo is not ours.
+    const other = ["> /mode", "  ⎿  Mode set", RULE, ">", RULE, "? for shortcuts"];
+    expect(inspectSubmission(other, BODY, "agy").transcriptMatches).toBe(0);
+    // A plain message that merely starts like a command name is not a command.
+    expect(inspectSubmission(RAN, "model model-x-medium", "agy").transcriptMatches).toBe(0);
+  });
+
+  it("parks behind an agy dialog that has replaced the input box", async () => {
+    const { classifyComposer, composerPromptRow } = await import("./composerGuard.ts");
+    const dialog = [
+      "Switch Model",
+      "",
+      "  Search:",
+      `          ${"─".repeat(20)}`,
+      "",
+      "> Model X     (current)",
+      "  Model Y",
+      "",
+      "Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back",
+      "",
+      "                          auto · Model X · medium",
+    ];
+    expect(composerPromptRow(dialog, "agy")).toBe(-1);
+    expect(classifyComposer(rows(dialog), "agy")).toMatchObject({ kind: "hidden", picker: true });
+    // agy keeps its empty input box drawn above the dialog: still the dialog.
+    const boxed = [RULE, ">", RULE, ...dialog];
+    expect(classifyComposer(rows(boxed), "agy")).toMatchObject({ kind: "hidden", picker: true });
+    // A picker left in history above an empty box is closed: the box is empty.
+    expect(classifyComposer(rows([...dialog, RULE, ">", RULE, "? for shortcuts"]), "agy")).toEqual({
+      kind: "empty",
+      ghost: false,
+    });
+  });
+
+  it("reads a slash command agy is still drawing as ours, without a retry", async () => {
+    const { inspectSubmission } = await loadModule();
+    // agy pauses mid-command while it recomputes its completion list.
+    const drawing = [
+      RULE,
+      "> /mod",
+      RULE,
+      "> /model  Set a model",
+      "",
+      "  ↑/↓ Navigate · enter Select · tab Complete",
+      "esc to cancel             auto · Model X · low",
+    ];
+    expect(inspectSubmission(drawing, "/model", "agy")).toMatchObject({
+      submission: "not-submitted",
+      retry: false,
+      inComposer: true,
+    });
+    // The whole command keeps its retry.
+    const whole = drawing.map((l) => (l === "> /mod" ? "> /model" : l));
+    expect(inspectSubmission(whole, "/model", "agy")).toMatchObject({
+      retry: true,
+      inComposer: true,
+    });
+    // Only for an agy slash command: a prefix of plain text, or on another CLI, is not ours.
+    const plain = [RULE, "> hello", RULE, "? for shortcuts"];
+    expect(inspectSubmission(plain, "hello world", "agy").inComposer).toBe(false);
+    const claude = ["────────", "❯ /mod", "────────", "  ? for shortcuts"];
+    expect(inspectSubmission(claude, "/model", "claude").inComposer).toBe(false);
+    // Another command in the box is not ours either.
+    expect(inspectSubmission(drawing, "/mcp", "agy").inComposer).toBe(false);
+  });
+
+  it("does not take a draft line that quotes the picker hint for a picker", async () => {
+    const { classifyComposer, composerPromptRow } = await import("./composerGuard.ts");
+    const draft = [
+      RULE,
+      "> the hint reads:",
+      "  ↑/↓ Navigate · enter Select · tab Complete",
+      RULE,
+      "? for shortcuts",
+    ];
+    expect(composerPromptRow(draft, "agy")).toBe(1);
+    expect(classifyComposer(rows(draft), "agy")).toMatchObject({ kind: "draft" });
+  });
+});
+
+describe("agy subagent focus and composer guard", () => {
+  const RULE = "─".repeat(40);
+  const rec = (over: any = {}) => ({
+    pid: process.pid,
+    cli: "agy",
+    prompt: null,
+    cwd: "/repo/alpha",
+    log_file: null,
+    fifo_file: null,
+    status: "active",
+    exit_code: null,
+    exit_reason: null,
+    started_at: Date.now(),
+    ...over,
+  });
+
+  it("detects focused subagent and background-task rows below the agy composer", async () => {
+    const { hasAgyFocusedSubagentRow } = await loadModule();
+    expect(
+      hasAgyFocusedSubagentRow([
+        RULE,
+        ">",
+        RULE,
+        "> ● Agent(self: Worker) running step 1",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(true);
+    expect(
+      hasAgyFocusedSubagentRow([
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Worker) running step 1",
+        "> ● [12:00:00] task build",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(true);
+    expect(
+      hasAgyFocusedSubagentRow([
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Worker) running step 1",
+        "  ● [12:00:00] task build",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(false);
+    expect(hasAgyFocusedSubagentRow([RULE, "> normal draft text", RULE, "? for shortcuts"])).toBe(
+      false,
+    );
+  });
+
+  it("detects the agy subagent detail viewer overlay without confusing the normal composer", async () => {
+    const { isAgySubagentViewer } = await loadModule();
+    expect(
+      isAgySubagentViewer([
+        "Agent(self: Worker)",
+        RULE,
+        "Running checks...",
+        RULE,
+        "↑/↓ scroll · shift+k kill · esc back",
+      ]),
+    ).toBe(true);
+    expect(
+      isAgySubagentViewer([
+        "Agent(self: Worker)",
+        RULE,
+        "Finished.",
+        RULE,
+        "shift+k kill · esc back",
+      ]),
+    ).toBe(true);
+    expect(
+      isAgySubagentViewer([
+        "Agent(self: Worker)",
+        RULE,
+        "Finished.",
+        RULE,
+        "↑/↓ scroll · esc back",
+      ]),
+    ).toBe(true);
+    expect(
+      isAgySubagentViewer([
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Worker) running",
+        RULE,
+        "? for shortcuts",
+      ]),
+    ).toBe(false);
+    expect(isAgySubagentViewer([RULE, "> shift+k kill · esc back", RULE, "? for shortcuts"])).toBe(
+      false,
+    );
+  });
+
+  it("ignores focused subagent rows in agy composer prompt and box detection", async () => {
+    const { composerBoxed, composerPromptRow } = await import("./composerGuard.ts");
+    const { inspectSubmission } = await loadModule();
+    const screen = [
+      RULE,
+      "> normal draft text",
+      RULE,
+      "> ● Agent(self: Worker) running",
+      RULE,
+      "? for shortcuts",
+    ];
+    expect(composerPromptRow(screen, "agy")).toBe(1);
+    expect(composerBoxed(screen, "agy")).toBe(true);
+    expect(inspectSubmission(screen, "normal draft text", "agy")).toMatchObject({
+      submission: "not-submitted",
+      composerVisible: true,
+      inComposer: true,
+    });
+  });
+
+  it("exits the agy subagent viewer with Esc and moves focus back to the composer with Up", async () => {
+    const { ensureAgyComposerFocus } = await loadModule();
+    const frames = [
+      ["Agent(self: Worker)", RULE, "Running...", RULE, "shift+k kill · esc back"],
+      [
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Helper)",
+        "> ● Agent(self: Worker)",
+        RULE,
+        "? for shortcuts",
+      ],
+      [
+        RULE,
+        ">",
+        RULE,
+        "> ● Agent(self: Helper)",
+        "  ● Agent(self: Worker)",
+        RULE,
+        "? for shortcuts",
+      ],
+      [
+        RULE,
+        ">",
+        RULE,
+        "  ● Agent(self: Helper)",
+        "  ● Agent(self: Worker)",
+        RULE,
+        "? for shortcuts",
+      ],
+    ];
+    let idx = 0;
+    const writes: string[] = [];
+    const sleeps: number[] = [];
+
+    const changed = await ensureAgyComposerFocus(rec(), "/tmp/fake.fifo", {
+      readRows: async () => frames[Math.min(idx++, frames.length - 1)]!,
+      write: async (data) => {
+        writes.push(data);
+      },
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    expect(changed).toBe(true);
+    expect(writes).toEqual(["\x1b", "\x1b[A", "\x1b[A"]);
+    expect(sleeps).toEqual([120, 100, 100]);
+  });
+
+  it("bounds Up presses and no-ops when composer is already focused or CLI is not agy", async () => {
+    const { ensureAgyComposerFocus } = await loadModule();
+    const stuckScreen = [RULE, ">", RULE, "> ● Agent(self: Worker)", RULE, "? for shortcuts"];
+    const writes: string[] = [];
+
+    const changed = await ensureAgyComposerFocus(rec(), "/tmp/fake.fifo", {
+      readRows: async () => stuckScreen,
+      write: async (data) => {
+        writes.push(data);
+      },
+      sleep: async () => {},
+      maxUpPresses: 3,
+    });
+    expect(changed).toBe(true);
+    expect(writes).toEqual(["\x1b[A", "\x1b[A", "\x1b[A"]);
+
+    const idleWrites: string[] = [];
+    const normalScreen = [RULE, ">", RULE, "  ● Agent(self: Worker)", RULE, "? for shortcuts"];
+    expect(
+      await ensureAgyComposerFocus(rec(), "/tmp/fake.fifo", {
+        readRows: async () => normalScreen,
+        write: async (data) => {
+          idleWrites.push(data);
+        },
+        sleep: async () => {},
+      }),
+    ).toBe(false);
+    expect(idleWrites).toEqual([]);
+
+    expect(
+      await ensureAgyComposerFocus(rec({ cli: "claude" }), "/tmp/fake.fifo", {
+        readRows: async () => stuckScreen,
+        write: async (data) => {
+          idleWrites.push(data);
+        },
+        sleep: async () => {},
+      }),
+    ).toBe(false);
+    expect(idleWrites).toEqual([]);
+  });
+});
+
+describe("ay attach replay formatting", () => {
+  it("keeps TTY colors and resumes live echo inside the composer above the footer", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 20, rows: 6 };
+    const raw = "\x1b[?1049h\x1b[31mRED\x1b[0m\x1b[4;1H│ >        │\x1b[6;1HF\x1b[4;5H";
+    const replay = await renderAttachReplay(Buffer.from(raw), size, true);
+    const live = "x\x1b[38;2;1;2;3m界\x1b[0m";
+    async function screen(snapshot: string) {
+      const term = new Terminal({ ...size, allowProposedApi: true });
+      try {
+        await new Promise<void>((done) => term.write(snapshot + live, done));
+        const buffer = term.buffer.active;
+        return {
+          red: buffer.getLine(0)?.getCell(0)?.getFgColor(),
+          composer: buffer.getLine(3)?.translateToString(true),
+          rgb: buffer.getLine(3)?.getCell(5)?.getFgColor(),
+          footer: buffer.getLine(5)?.translateToString(true),
+          cursor: [buffer.cursorX, buffer.cursorY],
+        };
+      } finally {
+        term.dispose();
+      }
+    }
+    const original = await screen(raw);
+    expect(original).toMatchObject({
+      red: 1,
+      composer: "│ > x界    │",
+      rgb: 0x010203,
+      footer: "F",
+    });
+    expect(await screen(formatAttachReplayOutput(replay, true, true))).toEqual(original);
+  });
+
+  it("replays at the agent PTY geometry while clamping to a smaller attach viewport", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    // Normal-screen session with cursor on row 2 (0-based 1) and footer on row 8:
+    // rowOffset shifts to 1 so the cursor row stays visible at viewport row 0
+    // while rows/cols outside the 15x4 viewport are safely clamped.
+    const raw =
+      "\x1b[1;1H" + "X".repeat(30) + "\x1b[2;1H" + "Y".repeat(25) + "\x1b[8;1HFOOTER\x1b[2;4H";
+    const replay = await renderAttachReplay(Buffer.from(raw), { cols: 30, rows: 8 }, true, {
+      cols: 15,
+      rows: 4,
+    });
+    const term = new Terminal({ cols: 15, rows: 4, scrollback: 0, allowProposedApi: true });
+    try {
+      await new Promise<void>((done) =>
+        term.write(formatAttachReplayOutput(replay, true, false), done),
+      );
+      const buf = term.buffer.active;
+      expect(buf.getLine(0)?.translateToString(true)).toBe("Y".repeat(15));
+      expect(buf.getLine(1)?.translateToString(true)).toBe("");
+      expect(buf.getLine(2)?.translateToString(true)).toBe("");
+      expect(buf.getLine(3)?.translateToString(true)).toBe("");
+      expect([buf.cursorX, buf.cursorY]).toEqual([3, 0]);
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("preserves pending autowrap across the replay-to-live boundary for ASCII and wide glyphs", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 10, rows: 4 };
+
+    for (const raw of ["\x1b[32m1234567890\x1b[0m", "\x1b[32m12345678界\x1b[0m"]) {
+      const replay = await renderAttachReplay(Buffer.from(raw), size, true, size);
+      const live = "Z";
+
+      const run = async (stream: string) => {
+        const term = new Terminal({ ...size, scrollback: 0, allowProposedApi: true });
+        try {
+          await new Promise<void>((done) => term.write(stream, done));
+          const buf = term.buffer.active;
+          return {
+            row0: buf.getLine(0)?.translateToString(true),
+            row1: buf.getLine(1)?.translateToString(true),
+            fg0: buf.getLine(0)?.getCell(0)?.getFgColor(),
+            fg1: buf.getLine(1)?.getCell(0)?.getFgColor(),
+            cursor: [buf.cursorX, buf.cursorY],
+          };
+        } finally {
+          term.dispose();
+        }
+      };
+
+      const original = await run(raw + live);
+      expect(original.row1).toBe("Z");
+      expect(original.cursor).toEqual([1, 1]);
+      expect(await run(formatAttachReplayOutput(replay, true, false) + live)).toEqual(original);
+    }
+  });
+
+  it("stays top-anchored for truncated alt-screen logs when initialAltScreen is true", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    // Truncated tail slice does NOT contain `\x1b[?1049h` (it appeared only in headBuf).
+    const tailOnly = "\x1b[1;1HTUI-HEADER\x1b[8;1HSTATUS\x1b[8;7H";
+    const replay = await renderAttachReplay(
+      Buffer.from(tailOnly),
+      { cols: 20, rows: 8 },
+      true,
+      { cols: 20, rows: 4 },
+      true,
+    );
+    const term = new Terminal({ cols: 20, rows: 4, scrollback: 0, allowProposedApi: true });
+    try {
+      await new Promise<void>((done) =>
+        term.write(formatAttachReplayOutput(replay, true, true), done),
+      );
+      const buf = term.buffer.active;
+      // Top-anchored at row 0: preserves TUI header instead of shifting rowOffset to bottom rows.
+      expect(buf.getLine(0)?.translateToString(true)).toBe("TUI-HEADER");
+      expect(buf.getLine(3)?.translateToString(true)).toBe("");
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("preserves active SGR rendition across the replay-to-live boundary including pending-wrap", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 10, rows: 4 };
+
+    // Case 1: active red SGR without trailing reset, mid-row.
+    // Case 2: active red SGR set without printing a cell.
+    // Case 3: active red SGR ending exactly at right margin (pending-wrap path).
+    for (const raw of ["\x1b[31mred", "\x1b[31m", "\x1b[31m1234567890"]) {
+      const replay = await renderAttachReplay(Buffer.from(raw), size, true, size);
+      const live = "more";
+
+      const run = async (stream: string) => {
+        const term = new Terminal({ ...size, scrollback: 0, allowProposedApi: true });
+        try {
+          await new Promise<void>((done) => term.write(stream, done));
+          const buf = term.buffer.active;
+          const liveRow = raw.endsWith("1234567890") ? 1 : 0;
+          const liveCol = raw === "\x1b[31mred" ? 3 : 0;
+          const cell = buf.getLine(liveRow)?.getCell(liveCol);
+          return {
+            row0: buf.getLine(0)?.translateToString(true),
+            row1: buf.getLine(1)?.translateToString(true),
+            liveChar: cell?.getChars(),
+            liveFg: cell?.getFgColor(),
+            cursor: [buf.cursorX, buf.cursorY],
+          };
+        } finally {
+          term.dispose();
+        }
+      };
+
+      const original = await run(raw + live);
+      expect(original.liveChar).toBe("m");
+      expect(original.liveFg).toBe(1);
+      expect(await run(formatAttachReplayOutput(replay, true, false) + live)).toEqual(original);
+    }
+  });
+
+  it("renders initial attach replay at the terminal's cols and rows", async () => {
+    const { renderAttachReplay } = await loadModule();
+    const longLine = "A".repeat(45);
+    const buf = new TextEncoder().encode(`${longLine}\r\n`);
+
+    const wrapped = await renderAttachReplay(buf, { cols: 20, rows: 10 });
+    const lines = wrapped.split("\n");
+    expect(lines).toEqual(["A".repeat(20), "A".repeat(20), "A".repeat(5)]);
+
+    const tailed = await renderAttachReplay(buf, { cols: 20, rows: 2 });
+    expect(tailed.split("\n")).toEqual(["A".repeat(20), "A".repeat(5)]);
+  });
+
+  it("clears screen and homes cursor on TTY without appending an extra newline", async () => {
+    const { formatAttachReplayOutput } = await loadModule();
+    expect(formatAttachReplayOutput("line1\nline2", true)).toBe("\x1b[2J\x1b[Hline1\nline2");
+    expect(formatAttachReplayOutput("", true)).toBe("\x1b[2J\x1b[H");
+    expect(formatAttachReplayOutput("line1\nline2", false)).toBe("line1\nline2\n");
+    expect(formatAttachReplayOutput("line1\n", false)).toBe("line1\n");
+    expect(formatAttachReplayOutput("", false)).toBe("");
   });
 });

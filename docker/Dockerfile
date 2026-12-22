@@ -1,15 +1,19 @@
 # setup node, bun, git, debian(bookworm)
 FROM node:latest
-RUN npm i -g bun
 
-# python3 and build tools
-RUN apt update -y && apt upgrade -y
+# python3, unzip (needed by bun installer), and build tools
 RUN apt-get update -y && apt-get install -y \
     git \
     build-essential \
     python3 \
     curl \
+    unzip \
     && rm -rf /var/lib/apt/lists/*
+
+# Install Bun as the project package manager
+RUN curl -fsSL https://bun.sh/install | bash
+ENV BUN_INSTALL="/root/.bun"
+ENV PATH="${BUN_INSTALL}/bin:${PATH}"
 
 # VS Code installation disabled for Docker compatibility
 # Users can install VS Code manually if needed in their containers
@@ -38,20 +42,13 @@ RUN curl -fsSL https://ampcode.com/install.sh | bash
 # GitHub Copilot - use native installation
 RUN curl -fsSL https://gh.io/copilot-install | bash
 
-# Remaining tools via npm (no native installers available)
-RUN npm i -g \
+# Remaining tools via bun (no native installers available)
+RUN bun add -g \
     @qwen-code/qwen-code \
     @vibe-kit/grok-cli \
     @openai/codex \
     @augmentcode/auggie \
     opencode-ai
-    
-
-# install bun seems not working
-RUN curl -fsSL https://bun.com/install | bash && \
-    echo 'export BUN_INSTALL="$HOME/.bun"' >> /root/.bashrc && \
-    echo 'export PATH="$BUN_INSTALL/bin:$PATH"' >> /root/.bashrc && \
-    . /root/.bashrc
     
 # install this project
 WORKDIR /src/agent-yes

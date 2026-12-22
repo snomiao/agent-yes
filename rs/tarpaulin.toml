@@ -12,6 +12,12 @@ exclude-files = [
   # can't trace into the thread's read loop. Unit tests in src/fifo.rs
   # still run for correctness, they just don't contribute to coverage.
   "src/fifo.rs",
+  # The native front door's process side (role, real probes, hand-back) and
+  # rustify's hand-back helper: their tests run, and the built binary is
+  # driven through every state by tests/front-door/e2e.ts (the hand-back
+  # matrix) and rs/tests/front_door_orphan.rs, which coverage cannot count.
+  "src/front_door_os.rs",
+  "src/js_fallback.rs",
 ]
 # Run with all features disabled (swarm requires libp2p build)
 run-types = ["Tests"]
