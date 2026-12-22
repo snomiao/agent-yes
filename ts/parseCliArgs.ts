@@ -226,6 +226,40 @@ function optionNames(parser: ReturnType<typeof buildParser>): string[] {
     .concat(Object.keys(options.key ?? {}));
 }
 
+/** Names (canonical + aliases, no leading dashes) of options that take a separate value. */
+function valueOptionNames(parser: ReturnType<typeof buildParser>): Set<string> {
+  const options = (
+    parser as unknown as {
+      getOptions(): { alias?: Record<string, string[]>; string?: string[] };
+    }
+  ).getOptions();
+  const names = new Set<string>(["cli"]);
+  for (const key of options.string ?? []) {
+    names.add(key);
+    for (const alias of options.alias?.[key] ?? []) names.add(alias);
+  }
+  return names;
+}
+
+/**
+ * Index in `rawArgs` of the first positional word, skipping wrapper options and the
+ * values they consume (`--prompt exec exec --json` → the second `exec`). Undefined
+ * when no positional is found before `--`.
+ */
+function findFirstPositional(
+  rawArgs: string[],
+  valueOptions: ReadonlySet<string>,
+): number | undefined {
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-") || arg === "-") return i;
+    if (arg.includes("=")) continue;
+    if (valueOptions.has(arg.replace(/^-+/, ""))) i++; // its value is not a positional
+  }
+  return undefined;
+}
+
 /**
  * Every option name agent-yes defines, canonical names and aliases, without
  * the leading `--`, each once: `timeout`, `t`, `idle-timeout`, …. They are the
@@ -269,7 +303,11 @@ export function parseCliArgs(
   // Extract cli args and dash prompt (same logic as cli.ts:76-91)
   const optionalIndex = (e: number) => (0 <= e ? e : undefined);
   const rawArgs = argv.slice(2);
-  const cliArgIndex = optionalIndex(rawArgs.indexOf(String(parsedArgv._[0])));
+  const cliArgIndex =
+    parsedArgv._[0] === undefined
+      ? undefined
+      : (findFirstPositional(rawArgs, valueOptionNames(yargsInstance)) ??
+        optionalIndex(rawArgs.indexOf(String(parsedArgv._[0]))));
   const dashIndex = optionalIndex(rawArgs.indexOf("--"));
 
   // Reconstruct what yargs consumed vs what it didn't

@@ -9348,8 +9348,10 @@ export function buildRestartArgv(
     // launch parsers would otherwise swallow the first word as the CLI selector or
     // read a dash-leading / `resume` / `exec` prompt as a flag or subcommand.
     const text = resumeArgs.join(" ");
+    // With native flags the CLI name is positional, so a prompt that equals a supported
+    // CLI name (`codex`) must be one `--prompt=<text>` token, never a separate word.
     const head = [
-      ...(text.startsWith("-") ? ["--prompt=" + text] : ["--prompt", text]),
+      ...(text.startsWith("-") || native.length > 0 ? ["--prompt=" + text] : ["--prompt", text]),
       ...wrapper,
     ];
     // Native flags need the positional CLI name to reach the wrapped CLI.

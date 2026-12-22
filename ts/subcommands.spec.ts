@@ -4345,11 +4345,20 @@ describe("subcommands.buildRestartArgv", () => {
     const { buildRestartArgv } = await loadModule();
     const { parseCliArgs } = await import("./parseCliArgs.ts");
     for (const prompt of ["fix the bug", "--model"]) {
-      const argv = buildRestartArgv("claude", ["/x/agent-yes", "--cli=claude"], prompt, [prompt], [], {
-        fresh: true,
-      });
+      const argv = buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "--cli=claude"],
+        prompt,
+        [prompt],
+        [],
+        {
+          fresh: true,
+        },
+      );
       expect(argv).toEqual(
-        prompt.startsWith("-") ? ["--cli=claude", `--prompt=${prompt}`] : ["--cli=claude", "--prompt", prompt],
+        prompt.startsWith("-")
+          ? ["--cli=claude", `--prompt=${prompt}`]
+          : ["--cli=claude", "--prompt", prompt],
       );
       const parsed = parseCliArgs(["node", "agent-yes", ...argv]);
       expect(parsed.prompt).toBe(prompt);
@@ -4574,7 +4583,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["--continue"],
         { fresh: true },
       ),
-    ).toEqual(["--prompt", "hello world", "claude", "--model", "m-low"]);
+    ).toEqual(["--prompt=hello world", "claude", "--model", "m-low"]);
     expect(
       buildRestartArgv(
         "claude",
@@ -4662,7 +4671,7 @@ describe("subcommands.buildRestartArgv", () => {
       buildRestartArgv("claude", verbose, "run the task", ["run the task"], ["--continue"], {
         fresh: true,
       }),
-    ).toEqual(["--prompt", "run the task", "--stream", "claude", "--verbose"]);
+    ).toEqual(["--prompt=run the task", "--stream", "claude", "--verbose"]);
   });
   it("keeps native args after -- on implicit stream-json and recorded stream launches", async () => {
     const { buildRestartArgv } = await loadModule();
@@ -4793,7 +4802,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["resume", "--last"],
         { fresh: true },
       ),
-    ).toEqual(["--prompt", "hello world", "-y", "codex", "-p", "profile-a"]);
+    ).toEqual(["--prompt=hello world", "-y", "codex", "-p", "profile-a"]);
   });
 });
 

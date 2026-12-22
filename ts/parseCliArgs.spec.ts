@@ -532,4 +532,16 @@ describe("stream transport", () => {
     expect(literal.cliArgs).toEqual([]);
     expect(literal.prompt).toBe(`resume ${id}`);
   });
+
+  it("locates the positional past an option value that equals it (--prompt exec exec --json)", () => {
+    const config = parseCliArgs(
+      ["node", "agent-yes", "--cli=codex", "--prompt", "exec", "exec", "--json"],
+      undefined,
+      { quiet: true },
+    );
+    expect(config.cli).toBe("codex");
+    expect(config.explicitPrompt).toBe("exec");
+    // The second `exec` is Codex's own subcommand, so `--json` follows it natively.
+    expect(config.cliArgs).toEqual(["exec", "--json"]);
+  });
 });

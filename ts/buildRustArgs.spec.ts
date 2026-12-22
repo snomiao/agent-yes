@@ -1,6 +1,7 @@
 #!/usr/bin/env bun test
 import { describe, expect, it } from "vitest";
 import { buildRustArgs } from "./buildRustArgs";
+import { buildRestartArgv } from "./subcommands.ts";
 
 const SUPPORTED_CLIS = [
   "claude",
@@ -364,5 +365,22 @@ describe("buildRustArgs", () => {
       const restart = ["--cli=codex", "exec", "resume", "--last", "--json", "--model", "m"];
       expect(buildRustArgs(argv(...restart), undefined, SUPPORTED_CLIS)).toEqual(restart);
     });
+  });
+});
+
+describe("fresh restart argv round-trips through buildRustArgs", () => {
+  it("keeps a prompt that equals a CLI name (`codex`) as the prompt of a Claude restart with native flags", () => {
+    const restart = buildRestartArgv(
+      "claude",
+      ["/x/agent-yes", "--cli=claude", "--model", "opus", "--prompt", "codex"],
+      "codex",
+      ["codex"],
+      [],
+      { fresh: true },
+    );
+    expect(restart).toEqual(["--prompt=codex", "claude", "--model", "opus"]);
+    const rust = buildRustArgs(argv(...restart), undefined, SUPPORTED_CLIS);
+    // The CLI stays claude; `codex` is only the prompt text.
+    expect(rust).toEqual(["--cli=claude", "--prompt=codex", "--model", "opus"]);
   });
 });
