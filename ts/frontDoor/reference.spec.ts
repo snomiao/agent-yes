@@ -238,6 +238,7 @@ const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
   ],
   exeDirConfig: [[true, "exe-dir-config"]],
   cwdOccupied: [[true, "cwd-occupied"]],
+  parentInferable: [[true, "parent-inferable"]],
   stdoutKind: [
     ["fifo", NATIVE],
     ["socket", NATIVE],
@@ -274,7 +275,8 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude"], { config: "patterns", configStreamClis: ["claude"] }, "config-patterns"],
   [["claude"], { configStreamClis: ["claude"], exeDirConfig: true }, "exe-dir-config"],
   [["claude"], { exeDirConfig: true, cwdOccupied: true }, "exe-dir-config"],
-  [["claude"], { cwdOccupied: true, stdoutKind: "other" }, "cwd-occupied"],
+  [["claude"], { cwdOccupied: true, parentInferable: true }, "cwd-occupied"],
+  [["claude"], { parentInferable: true, stdoutKind: "other" }, "parent-inferable"],
   [["claude"], { stdoutKind: "other", colourEnv: true }, "banner-stdout"],
   [["codex"], { configStreamClis: ["claude"] }, NATIVE],
   // The shape comes before every probe but G0 and G1.

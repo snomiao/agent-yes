@@ -749,6 +749,28 @@ impl Probes for RealProbes {
         )
     }
 
+    fn parent_inferable(&self) -> bool {
+        let pids_file = self.ay_home().map(|h| h.join("pids.jsonl"));
+        let pids = match &pids_file {
+            None => None,
+            Some(f) => match std::fs::read_to_string(f) {
+                Ok(t) => Some(Some(t)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => Some(None),
+            },
+        };
+        fd::parent_inferable_state(
+            self.set_not_empty("AGENT_YES_PID"),
+            self.var("AGENT_YES_NO_INFER_PARENT"),
+            pids.as_ref().map(|p| p.as_deref()),
+            || {
+                use agent_yes::cli_control::{ancestor_pids_from_table, read_ancestry_table};
+                let table = read_ancestry_table()?;
+                Some(ancestor_pids_from_table(std::process::id(), &table, 32))
+            },
+        )
+    }
+
     fn stdout_kind(&self) -> StdoutKind {
         self.stdout.1
     }
@@ -1771,6 +1793,56 @@ mod tests {
             None,
         );
         assert!(!p.cwd_occupied());
+    }
+
+    /// The real parent-inferable probe: a registered record whose pid is this
+    /// process's parent (an ancestor in the real process table).
+    #[cfg(unix)]
+    #[test]
+    fn front_door_probes_parent_inferable() {
+        let t = tmp();
+        let base = real_dir(&t);
+        let ay_home = base.join("ay-home");
+        std::fs::create_dir_all(&ay_home).unwrap();
+        let ay_home_s = ay_home.to_string_lossy().to_string();
+        let env = [("AGENT_YES_HOME", ay_home_s.as_str())];
+        assert!(
+            !probes_with(&base, &env, &base, None).parent_inferable(),
+            "no pids.jsonl"
+        );
+        let parent = std::os::unix::process::parent_id();
+        std::fs::write(
+            ay_home.join("pids.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({ "pid": 2147483646u32, "wrapper_pid": parent })
+            ),
+        )
+        .unwrap();
+        assert!(
+            probes_with(&base, &env, &base, None).parent_inferable(),
+            "parent registered"
+        );
+        let nested = [
+            ("AGENT_YES_HOME", ay_home_s.as_str()),
+            ("AGENT_YES_PID", "1111"),
+        ];
+        assert!(
+            !probes_with(&base, &nested, &base, None).parent_inferable(),
+            "env says"
+        );
+        std::fs::write(
+            ay_home.join("pids.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({ "pid": 2147483646u32, "wrapper_pid": 2147483645u32 })
+            ),
+        )
+        .unwrap();
+        assert!(
+            !probes_with(&base, &env, &base, None).parent_inferable(),
+            "not an ancestor"
+        );
     }
 
     /// The real config probe: the vectors of probes.json as files in a root, a home and a cwd.

@@ -70,6 +70,8 @@ export interface Probes {
   configStreamClis: string[]; // []     (the CLIs whose defaultArgs name --output-format)
   exeDirConfig: boolean; // false
   cwdOccupied: boolean; // false
+  /** AGENT_YES_PID unset and a live registered agent is an ancestor of this process (3.8). */
+  parentInferable: boolean; // false
   /**
    * What kind of file stdout is (fstat): the banner rule SB1. A native start
    * is made only where tests/fixtures/front-door/banner.json has a cell for
@@ -132,6 +134,7 @@ export const ALL_CLEAR: Probes = Object.freeze({
   configStreamClis: [] as string[],
   exeDirConfig: false,
   cwdOccupied: false,
+  parentInferable: false,
   stdoutKind: "terminal",
   colourEnv: false,
 }) as Probes;
@@ -635,6 +638,7 @@ export function decide(command: "ay", args: string[], probes: Probes): Decision 
   if (probes.config !== null) return back(`config-${probes.config}`);
   if (probes.exeDirConfig) return back("exe-dir-config");
   if (probes.cwdOccupied) return back("cwd-occupied");
+  if (probes.parentInferable) return back("parent-inferable");
   // The banner: only where banner.json measured this kind of stdout on this system.
   if (!(BANNER_MEASURED[probes.platform] ?? []).includes(probes.stdoutKind))
     return back("banner-stdout");

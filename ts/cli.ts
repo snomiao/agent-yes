@@ -253,6 +253,17 @@ if (!config.showVersion && !config.appendPrompt && !config.tray) {
   await warnIfCwdOccupied(process.argv);
 }
 
+// The env is a claim a harness can scrub; the process tree is not. When a
+// codex/claude shell tool dropped AGENT_YES_PID, recover the spawner from the
+// registered ancestor so the child still gets `<ay-init-msg>` and reports back.
+// Stamped on process.env so both runtimes inherit it unchanged. Real launches only;
+// skipped under test runners and with AGENT_YES_NO_INFER_PARENT=1.
+if (!config.showVersion && !config.appendPrompt && !config.tray && !process.env.AGENT_YES_PID) {
+  const { inferParentAgentPid } = await import("./spawnerAncestry.ts");
+  const parentPid = await inferParentAgentPid();
+  if (parentPid) process.env.AGENT_YES_PID = String(parentPid);
+}
+
 // Handle --rust (Rust-first): spawn the Rust binary first (including --stream
 // and NDJSON auto-detect sessions), falling back to TypeScript only when
 // --no-rust is passed or the Rust binary is unavailable.
