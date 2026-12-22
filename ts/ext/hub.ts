@@ -63,12 +63,19 @@ export function findDistDir(): string {
   return path.resolve(here, "../../ext/dist");
 }
 
-function ayBin(): string {
-  return process.env.AY_EXT_AY_BIN || "ay";
+/**
+ * The `ay` to run: AY_EXT_AY_BIN, else the same CLI this hub runs from. Not a PATH
+ * lookup: a global `ay` linked to a checkout vanishes while that checkout rebuilds
+ * dist/, and every call in that window failed.
+ */
+function ayCmd(): string[] {
+  if (process.env.AY_EXT_AY_BIN) return [process.env.AY_EXT_AY_BIN];
+  const cli = process.argv[1];
+  return cli && /\bcli\.(ts|js)$/.test(cli) ? [process.execPath, cli] : ["ay"];
 }
 
 async function runAy(args: string[], stdin?: string, timeoutMs = 30_000) {
-  const p = Bun.spawn([ayBin(), ...args], {
+  const p = Bun.spawn([...ayCmd(), ...args], {
     stdin: stdin == null ? "ignore" : new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",
@@ -96,16 +103,37 @@ type AgentRow = {
   prompt?: string | null;
 };
 
-let agentsCache: { at: number; rows: AgentRow[] } | null = null;
-async function listAgents(): Promise<AgentRow[]> {
-  if (agentsCache && Date.now() - agentsCache.at < 3000) return agentsCache.rows;
-  const r = await runAy(["ls", "--json", "--active", "--local"]);
-  let rows: AgentRow[] = [];
+/**
+ * One row per agent id, preferring a row that names its cli. Separate wrapper
+ * processes can report the same agent id; `raw` keeps them all so a member picked
+ * by pid (a console drag) still reaches that exact process.
+ */
+export function oneRowPerAgent<R extends { agent_id: string; cli?: string }>(rows: R[]): R[] {
+  const by = new Map<string, R>();
+  for (const r of rows) {
+    const cur = by.get(r.agent_id);
+    if (!cur || ((!cur.cli || cur.cli === "unknown") && r.cli && r.cli !== "unknown"))
+      by.set(r.agent_id, r);
+  }
+  return [...by.values()];
+}
+
+let agentsCache: { at: number; rows: AgentRow[]; raw: AgentRow[]; ok: boolean } | null = null;
+/** Running agents. `ok` is false when `ay ls` failed: the rows are then the last good ones. */
+async function listAgentsResult() {
+  if (agentsCache && Date.now() - agentsCache.at < 3000) return agentsCache;
+  let raw: AgentRow[] | null = null;
   try {
-    rows = JSON.parse(r.out);
+    const r = await runAy(["ls", "--json", "--active", "--local"]);
+    if (r.code === 0) raw = JSON.parse(r.out) as AgentRow[];
   } catch {}
-  agentsCache = { at: Date.now(), rows };
-  return rows;
+  agentsCache = raw
+    ? { at: Date.now(), rows: oneRowPerAgent(raw), raw, ok: true }
+    : { at: Date.now(), rows: agentsCache?.rows ?? [], raw: agentsCache?.raw ?? [], ok: false };
+  return agentsCache;
+}
+async function listAgents(): Promise<AgentRow[]> {
+  return (await listAgentsResult()).rows;
 }
 
 const EXT_ORIGIN_RE = /^(chrome-extension|moz-extension|safari-web-extension|extension):\/\//;
@@ -181,10 +209,28 @@ export function startHub(opts: HubOpts = {}) {
   const state = new ExtState();
   const store = new ChannelStore(opts.dataDir ?? extHome());
 
-  /** Running agents; also drops members that exited from every channel. */
+  /**
+   * Running agents; also drops members that exited from every channel. Only on a
+   * good listing, and only once an agent has been missing from two in a row, so a
+   * failed or partial `ay ls` never disconnects anyone.
+   */
+  const missing = new Map<string, number>();
   const aliveAgents = async () => {
-    const rows = await listAgents();
-    if (rows.length) store.prune(new Set(rows.map((r) => r.agent_id)));
+    const { rows, ok } = await listAgentsResult();
+    if (!ok || !rows.length) return rows;
+    const alive = new Set(rows.map((r) => r.agent_id));
+    const keep = new Set(alive);
+    for (const c of store.list())
+      for (const id of c.agents) {
+        if (alive.has(id)) {
+          missing.delete(id);
+          continue;
+        }
+        const n = (missing.get(id) ?? 0) + 1;
+        missing.set(id, n);
+        if (n < 2) keep.add(id);
+      }
+    for (const id of store.prune(keep)) missing.delete(id);
     return rows;
   };
   const describe = (id: string, rows: AgentRow[]) => {
@@ -208,13 +254,22 @@ export function startHub(opts: HubOpts = {}) {
   };
   const callerAgent = async (pid: unknown) => {
     if (pid == null || pid === "") return null;
-    return (await listAgents()).find((a) => a.pid === Number(pid)) ?? null;
+    return (await listAgentsResult()).raw.find((a) => a.pid === Number(pid)) ?? null;
   };
+  /** agentId → the pid the user picked, for ids that several processes report. */
+  const pins = new Map<string, number>();
   /** Fire-and-forget `ay send` to each target; returns the ids that failed. */
   const deliver = async (targets: string[], envelope: string) => {
+    const { rows, raw } = await listAgentsResult();
+    // By pid: `ay send <agentId>` refuses when several processes report the id.
+    const ref = (id: string) => {
+      const pin = pins.get(id);
+      if (pin && raw.some((r) => r.pid === pin && r.agent_id === id)) return String(pin);
+      return String(rows.find((r) => r.agent_id === id)?.pid ?? id);
+    };
     const rs = await Promise.all(
       targets.map((id) =>
-        runAy(["send", id, "--stdin", "--raw", "--force", "--no-wait"], envelope),
+        runAy(["send", ref(id), "--stdin", "--raw", "--force", "--no-wait"], envelope),
       ),
     );
     return targets.filter((_, i) => rs[i]!.code !== 0);
@@ -361,13 +416,15 @@ export function startHub(opts: HubOpts = {}) {
           const c = body.ref ? store.resolve(String(body.ref)) : pageChannel(body.url, body.chId);
           if (!c) return json({ error: "unknown channel" }, 404);
           const alive = await aliveAgents();
-          // A console drag carries the agent id, or only its pid for older hosts.
-          const byPid =
-            !body.agentId && body.pid ? alive.find((a) => a.pid === Number(body.pid)) : null;
+          const { raw } = await listAgentsResult();
+          // A console drag carries the agent id and its pid (or only the pid).
+          const byPid = body.pid ? raw.find((a) => a.pid === Number(body.pid)) : null;
           const caller = body.agentId || byPid ? null : await callerAgent(body.callerPid);
           const agentId = String(body.agentId ?? byPid?.agent_id ?? caller?.agent_id ?? "");
           if (!agentId) return json({ error: "agentId required (or run inside an agent)" }, 400);
-          const agent = alive.find((a) => a.agent_id === agentId);
+          const picked = byPid?.agent_id === agentId ? byPid : null;
+          const agent = picked ?? alive.find((a) => a.agent_id === agentId);
+          if (route === "ch/join" && picked) pins.set(agentId, picked.pid);
           if (route === "ch/join" && !agent)
             return json({ error: `agent ${agentId} is not running on this host` }, 404);
           const changed = route === "ch/join" ? store.join(c, agentId) : store.leave(c, agentId);

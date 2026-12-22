@@ -36,7 +36,11 @@ const [cmd, ...rest] = process.argv.slice(2);
 const fs = require("fs");
 const ids = ${JSON.stringify(AGENTS)};
 if (cmd === "ls") console.log(JSON.stringify(ids.map((id, i) => ({ agent_id: id, pid: 1111 * (i + 1), cli: "claude", cwd: "/repo/alpha" + i, title: "demo " + i, status: "idle" }))));
-else if (cmd === "send") fs.appendFileSync(${JSON.stringify(home)} + "/sent-" + rest[0] + ".txt", (await Bun.stdin.text()) + "\\n---\\n");
+else if (cmd === "send") {
+  // Like the real one: the keyword is an agent id or a pid.
+  const to = /^\\d+$/.test(rest[0]) ? ids[Number(rest[0]) / 1111 - 1] : rest[0];
+  fs.appendFileSync(${JSON.stringify(home)} + "/sent-" + to + ".txt", (await Bun.stdin.text()) + "\\n---\\n");
+}
 else if (cmd === "tail") process.stdout.write("terminal of " + rest[0] + "\\n");
 `,
 );
@@ -218,13 +222,28 @@ check(
 check("no avatars while nobody is connected", !(await sh('[data-k="avatars"]').isVisible()));
 
 // join one agent to the page channel from the console
-await waitShadow(`r.querySelector("select.add")?.options.length > 1`);
-await sh("select.add").selectOption(AGENTS[0]!);
+check(
+  "panel has no title text, tabs start with Chat · Eval log · +",
+  !((await sh("header").textContent()) ?? "").includes("ay console") &&
+    (await sh(".tabs button").allTextContents()).join("|") === "Chat|Eval log|+",
+  await sh(".tabs button").allTextContents(),
+);
+await sh(".tabs .plus").click();
+await waitShadow(`r.querySelectorAll(".addlist .cand").length === ${AGENTS.length}`);
+check("[+] lists every running agent", true);
+await sh('[data-k="addq"]').fill("a1a1");
+await waitShadow(`r.querySelectorAll(".addlist .cand").length === 1`);
+await sh('[data-k="addq"]').press("Enter");
 await waitShadow(`r.querySelector(".chs button.on .n")?.textContent === "1"`);
 check(
-  "agent joined the page channel",
-  (await sh(".chip").first().textContent())?.includes("a1a1a1") ?? false,
+  "agent joined the page channel and got a terminal tab",
+  ((await sh(".tabs button.agent").first().textContent()) ?? "").includes("a1a1a1") &&
+    !(await sh(".addmenu").isVisible()),
 );
+await sh(".tabs button.agent").first().click();
+await waitShadow(`r.querySelector('[data-p="term"]').textContent.includes("terminal of")`);
+check("its tab shows the agent's terminal", await sh('[data-p="term"]').isVisible());
+await sh('.tabs button[data-t="chat"]').click();
 check(
   "its avatar sits on the input box",
   (await sh(".av").count()) === 1 &&
@@ -453,6 +472,41 @@ check(
   await sh('[data-k="status"]').textContent(),
 );
 await ayExt(["ch", "leave", pageCh, AGENTS[5]!]);
+
+// closing an agent's tab disconnects it from the channel
+await ayExt(["ch", "join", pageCh, AGENTS[1]!]);
+await waitShadow(
+  `[...r.querySelectorAll(".tabs button.agent")].some((b) => b.textContent.includes("b2b2b2"))`,
+);
+await sh(".tabs button.agent .x").first().click();
+await waitShadow(`!r.querySelector(".tabs button.agent")`);
+r = await ayExt(["ch", "ls", "--json"]);
+check(
+  "✕ on an agent tab disconnects it",
+  !(JSON.parse(r.stdout) as { id: string; agents: string[] }[]).some(
+    (c) => c.id === pageCh && c.agents.includes(AGENTS[1]!),
+  ),
+  r.stdout,
+);
+
+// the panel drags by its header and keeps the spot
+const before = await sh(".panel").boundingBox();
+const hb = (await sh("header").boundingBox())!;
+await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+await page.mouse.down();
+await page.mouse.move(hb.x + hb.width / 2 - 200, hb.y + hb.height / 2 - 100, { steps: 5 });
+await page.mouse.up();
+const after = await sh(".panel").boundingBox();
+const saved = await page.evaluate(`JSON.parse(localStorage.getItem("__gm") || "{}").panelPos`);
+check(
+  "dragging the header moves the panel and remembers where",
+  !!before &&
+    !!after &&
+    before.x - after.x > 150 &&
+    !!saved &&
+    Math.abs((saved as any).x - after.x) < 2,
+  { before, after, saved },
+);
 
 // a web page cannot call the API
 const evil = await fetch(`${base}/agent-yes/api/ext/pair`, {

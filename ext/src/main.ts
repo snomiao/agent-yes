@@ -16,6 +16,7 @@ import { runJob } from "./runner";
 import { selectionToMd } from "./selection";
 import { css } from "./style";
 import { trustedHTML } from "./tt";
+import { rank } from "../../ts/ext/suggest.ts";
 
 declare const __AY_EXT_ORIGIN__: string;
 declare const __AY_EXT_BASE__: string;
@@ -162,8 +163,8 @@ function start() {
   <button class="fab${IS_DEV ? " dev" : ""}" title="ay console${IS_DEV ? " (dev build)" : ""} (Alt+A)">ay<span class="dot"></span><span class="unread"></span>${IS_DEV ? '<span class="devtag">dev</span>' : ""}</button>
   <div class="drop" hidden><div class="dropcard"><div class="dropic">⇣</div><b data-k="droptitle">Drop to connect this agent to this page</b><div class="mut sm" data-k="dropsub"></div></div></div>
   <section class="panel" hidden>
-    <header>
-      <strong>ay console</strong>${IS_DEV ? '<span class="pill dev">dev</span>' : ""}
+    <header title="Drag to move · double-click to reset">
+      ${IS_DEV ? '<span class="pill dev">dev</span>' : ""}
       <span class="pill" data-k="conn">…</span>
       <span class="grow"></span>
       <button class="icon" data-k="gear" title="Settings">⚙</button>
@@ -183,27 +184,32 @@ function start() {
     <div class="main">
       <nav class="chs" data-k="chs"></nav>
       <div class="chkey mut sm" data-k="chkey"></div>
-      <div class="members" data-k="members"></div>
       <div class="grant" hidden>
         <span>⚡ eval in this tab: <b data-k="gagents"></b> · <span data-k="gexp"></span></span>
         <button class="ghost sm" data-k="revoke">Revoke</button>
       </div>
-      <div class="hist" data-k="hist"></div>
-      <div class="ctxs"></div>
-      <div class="row"><button class="ghost sm" data-k="addsel" title="Add the current page selection">+ selection</button><span class="mut sm" data-k="selhint"></span></div>
-      <div class="composer">
-        <div class="avatars" data-k="avatars"></div>
-        <textarea data-k="text" rows="2" placeholder="Message the channel… (⌘/Ctrl+Enter)"></textarea>
+      <nav class="tabs" data-k="tabs"></nav>
+      <div class="addmenu" data-k="addmenu" hidden>
+        <input data-k="addq" placeholder="Find an agent… (best matches for this page first)">
+        <div class="addlist" data-k="addlist"></div>
       </div>
-      <div class="row">
-        <label class="chk"><input type="checkbox" data-k="eval"> allow eval in this tab</label>
-        <span class="grow"></span>
-        <button data-k="send">Send</button>
+      <div data-p="chat">
+        <div class="hist" data-k="hist"></div>
+        <div class="ctxs"></div>
+        <div class="row"><button class="ghost sm" data-k="addsel" title="Add the current page selection">+ selection</button><span class="mut sm" data-k="selhint"></span></div>
+        <div class="composer">
+          <div class="avatars" data-k="avatars"></div>
+          <textarea data-k="text" rows="2" placeholder="Message the channel… (⌘/Ctrl+Enter)"></textarea>
+        </div>
+        <div class="row">
+          <label class="chk"><input type="checkbox" data-k="eval"> allow eval in this tab</label>
+          <span class="grow"></span>
+          <button data-k="send">Send</button>
+        </div>
       </div>
+      <div class="out log" data-p="log" hidden></div>
+      <pre class="out term" data-p="term" data-k="term" hidden></pre>
       <p class="status" data-k="status"></p>
-      <nav class="tabs"><button data-t="log" class="on">Eval log</button><button data-t="term">Terminal</button></nav>
-      <div class="out log" data-p="log"></div>
-      <div data-p="term" hidden><select data-k="termagent"></select><pre class="out" data-k="term"></pre></div>
     </div>
   </section>`);
 
@@ -272,7 +278,8 @@ function start() {
   let grants: Grant[] = [];
   let evalLog: LogEntry[] = [];
   let lastRange: Range | null = null;
-  let tab: "log" | "term" = "log";
+  /** "chat", "log", or the agent id whose terminal tab is open. */
+  let tab = "chat";
 
   const originKey = `evalAllowed:${location.origin}`;
   $<HTMLInputElement>("eval").checked = GM_getValue<boolean>(originKey, false);
@@ -380,7 +387,7 @@ function start() {
         ? "every page · all agents in this channel"
         : c.key
       : "";
-    renderMembers();
+    renderTabs();
     renderAvatars();
     fab.classList.toggle("has-unread", chans.some(unread));
   }
@@ -434,39 +441,127 @@ function start() {
     );
   }
 
-  function renderMembers() {
-    const box = $("members");
-    box.replaceChildren();
+  // ---------- tabs: Chat · Eval log · one terminal per connected agent · [+] ----------
+
+  const isAgentTab = () => tab !== "chat" && tab !== "log";
+  let tabsSig = "";
+  function renderTabs() {
     const c = cur();
-    if (!c) return;
-    for (const m of c.members) {
-      const chip = el("span", `chip${m.alive ? "" : " dead"}`);
-      chip.title = `${m.cli} ${m.agentId}\n${m.cwd}\n${m.title}`;
-      const x = el("button", "icon sm", "✕");
-      x.title = "Remove from this channel";
-      x.onclick = () => void memberOp("ch/leave", m.agentId);
-      chip.append(el("span", "", `${m.cli} ${m.agentId.slice(0, 6)}`), x);
-      box.append(chip);
-    }
-    const add = el("select", "add") as HTMLSelectElement;
-    const others = agents.filter((a) => !c.members.some((m) => m.agentId === a.agentId));
-    add.append(new Option(c.members.length ? "+ agent" : "+ add an agent to listen here", ""));
-    for (const a of others)
-      add.append(
-        new Option(
-          `${a.cli} · ${dirOf(a.cwd)} · ${a.title.replace(/^[^\w]+/, "").slice(0, 30)} (${a.agentId.slice(0, 6)})`,
-          a.agentId,
-        ),
+    const members = c?.members ?? [];
+    if (isAgentTab() && !members.some((m) => m.agentId === tab)) tab = "chat";
+    for (const p of root.querySelectorAll<HTMLElement>("[data-p]"))
+      p.hidden = p.dataset.p !== (isAgentTab() ? "term" : tab);
+    const sig = JSON.stringify([tab, c?.id, members.map((m) => [m.agentId, m.alive])]);
+    if (sig === tabsSig) return;
+    tabsSig = sig;
+    const nav = $("tabs");
+    nav.replaceChildren();
+    const mk = (id: string, label: string, cls = "") => {
+      const b = el("button", `${cls}${tab === id ? " on" : ""}`);
+      b.dataset.t = id;
+      b.append(el("span", "", label));
+      b.onclick = () => selectTab(id);
+      nav.append(b);
+      return b;
+    };
+    mk("chat", "Chat");
+    mk("log", "Eval log");
+    for (const m of members) {
+      const b = mk(
+        m.agentId,
+        `${m.cli} ${m.agentId.slice(0, 6)}`,
+        `agent${m.alive ? "" : " dead"}`,
       );
-    add.onchange = () => add.value && void memberOp("ch/join", add.value);
-    box.append(add);
-    renderTermSelect();
+      const dot = el("i", "adot");
+      dot.style.background = avatarColor(m.agentId);
+      b.prepend(dot);
+      b.title = `${m.cli} ${m.agentId}\n${m.cwd}\n${m.title}\nTerminal output · ✕ disconnects it from ${KIND_NAME[c!.kind]}`;
+      const x = el("span", "x", "✕");
+      x.title = `Disconnect from ${KIND_NAME[c!.kind]}`;
+      x.onclick = (e) => {
+        e.stopPropagation();
+        void memberOp("ch/leave", m.agentId);
+      };
+      b.append(x);
+    }
+    const plus = el("button", "plus", "+");
+    plus.title = "Connect an agent to this channel";
+    plus.onclick = () => toggleAddMenu();
+    nav.append(plus);
   }
+
+  function selectTab(id: string) {
+    tab = id;
+    tabsSig = "";
+    renderTabs();
+    if (id === "log") renderLog();
+    if (isAgentTab()) {
+      $("term").textContent = "…";
+      void refreshTerm();
+    }
+  }
+
+  const addMenu = () => $("addmenu");
+  function toggleAddMenu(show = addMenu().hidden) {
+    addMenu().hidden = !show;
+    if (!show) return;
+    $<HTMLInputElement>("addq").value = "";
+    renderAddMenu();
+    $<HTMLInputElement>("addq").focus();
+    void loadAgents().then(renderAddMenu);
+  }
+  function renderAddMenu() {
+    const list = $("addlist");
+    list.replaceChildren();
+    const taken = new Set(cur()?.members.map((m) => m.agentId) ?? []);
+    const q = $<HTMLInputElement>("addq").value;
+    const ranked = rank(
+      agents.filter((a) => !taken.has(a.agentId)),
+      { title: document.title, url: location.href },
+      q,
+    );
+    if (!ranked.length)
+      list.append(
+        el("p", "mut sm", agents.length ? "No matching agents." : "No other agents running."),
+      );
+    ranked.slice(0, 60).forEach(({ agent: a, score }, i) => {
+      const b = el("button", "cand");
+      const dot = el("i", "adot");
+      dot.style.background = avatarColor(a.agentId);
+      b.append(
+        dot,
+        el("b", "", `${a.cli} ${a.agentId.slice(0, 6)}`),
+        el("span", "mut", ` ${dirOf(a.cwd)}`),
+      );
+      if (!q && score > 0 && i < 3) b.append(el("span", "sug", "suggested"));
+      const t = a.title.replace(/^[^\p{L}\p{N}]+/u, "");
+      if (t) b.append(el("div", "ct mut sm", t));
+      b.title = `${a.cli} ${a.agentId}\n${a.cwd}\n${a.title}`;
+      b.onclick = async () => {
+        toggleAddMenu(false);
+        await memberOp("ch/join", a.agentId);
+      };
+      list.append(b);
+    });
+  }
+  $("addq").addEventListener("input", renderAddMenu);
+  $("addq").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") (root.querySelector(".addlist .cand") as HTMLElement | null)?.click();
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      toggleAddMenu(false);
+    }
+  });
+  root.addEventListener("pointerdown", (e) => {
+    const t = e.target as Element;
+    if (!addMenu().hidden && !t.closest?.(".addmenu, .tabs .plus")) toggleAddMenu(false);
+  });
 
   async function memberOp(route: "ch/join" | "ch/leave", agentId: string) {
     const c = cur();
     if (!c) return;
-    const r = await call(route, { url: location.href, chId: c.id, agentId });
+    const pid = agents.find((a) => a.agentId === agentId)?.pid;
+    const r = await call(route, { url: location.href, chId: c.id, agentId, pid });
     if (r.status !== 200)
       return status(
         `${route === "ch/join" ? "Join" : "Leave"} failed: ${r.data.error ?? r.status}`,
@@ -618,19 +713,9 @@ function start() {
 
   // ---------- terminal (agent output) --------------------------------------------------
 
-  function renderTermSelect() {
-    const sel = $<HTMLSelectElement>("termagent");
-    const prev = sel.value;
-    sel.replaceChildren();
-    const ids = cur()?.members.map((m) => m.agentId) ?? [];
-    if (!ids.length) sel.append(new Option("no agents in this channel", ""));
-    for (const id of ids) sel.append(new Option(agentName(id), id));
-    if (ids.includes(prev)) sel.value = prev;
-  }
-
   async function refreshTerm() {
-    const agentId = $<HTMLSelectElement>("termagent").value;
-    if (!agentId || panel.hidden || tab !== "term") return;
+    const agentId = isAgentTab() ? tab : "";
+    if (!agentId || panel.hidden) return;
     const r = await call<{ text: string }>(`tail?agent=${agentId}&n=40`);
     if (r.status !== 200) return;
     const pre = $("term");
@@ -738,9 +823,49 @@ function start() {
     void refreshTerm();
   }
 
+  // ---------- drag the panel by its header; the spot is kept across pages -------------
+  type Pos = { x: number; y: number };
+  function placePanel(p = GM_getValue<Pos | null>("panelPos", null)) {
+    if (!p) {
+      panel.style.left = panel.style.top = panel.style.right = panel.style.bottom = "";
+      return;
+    }
+    const r = panel.getBoundingClientRect();
+    const x = Math.max(0, Math.min(p.x, innerWidth - Math.min(r.width, innerWidth)));
+    const y = Math.max(0, Math.min(p.y, innerHeight - Math.min(r.height, innerHeight)));
+    Object.assign(panel.style, { left: `${x}px`, top: `${y}px`, right: "auto", bottom: "auto" });
+  }
+  const head = panel.querySelector("header") as HTMLElement;
+  head.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || (e.target as Element).closest("button, input, select, a")) return;
+    e.preventDefault();
+    const r = panel.getBoundingClientRect();
+    const dx = e.clientX - r.left;
+    const dy = e.clientY - r.top;
+    head.setPointerCapture(e.pointerId);
+    head.classList.add("dragging");
+    const move = (ev: PointerEvent) => placePanel({ x: ev.clientX - dx, y: ev.clientY - dy });
+    const up = () => {
+      head.removeEventListener("pointermove", move);
+      head.classList.remove("dragging");
+      const b = panel.getBoundingClientRect();
+      GM_setValue("panelPos", { x: Math.round(b.left), y: Math.round(b.top) });
+    };
+    head.addEventListener("pointermove", move);
+    head.addEventListener("pointerup", up, { once: true });
+    head.addEventListener("pointercancel", up, { once: true });
+  });
+  head.addEventListener("dblclick", (e) => {
+    if ((e.target as Element).closest("button")) return;
+    GM_setValue("panelPos", null);
+    placePanel(null);
+  });
+  listen(window, "resize", () => !panel.hidden && placePanel());
+
   let openTimer = 0;
   function open(withSelection = true) {
     panel.hidden = false;
+    placePanel();
     GM_setValue("did_open", true);
     if (withSelection) captureSelection();
     showPaired(!!token());
@@ -766,7 +891,6 @@ function start() {
   $("close").addEventListener("click", close);
   $("send").addEventListener("click", send);
   $("revoke").addEventListener("click", revoke);
-  $("termagent").addEventListener("change", () => void refreshTerm());
   $<HTMLInputElement>("eval").addEventListener("change", (e) =>
     GM_setValue(originKey, (e.target as HTMLInputElement).checked),
   );
@@ -804,15 +928,6 @@ function start() {
   };
   $("pair").addEventListener("click", doPair);
   $("pairbtn").addEventListener("click", doPair);
-  for (const b of root.querySelectorAll<HTMLButtonElement>(".tabs button"))
-    b.addEventListener("click", () => {
-      tab = b.dataset.t as typeof tab;
-      for (const x of root.querySelectorAll<HTMLButtonElement>(".tabs button"))
-        x.classList.toggle("on", x === b);
-      for (const p of root.querySelectorAll<HTMLElement>("[data-p]"))
-        p.hidden = p.dataset.p !== tab;
-      void refreshTerm();
-    });
 
   listen(
     document,
@@ -822,7 +937,10 @@ function start() {
         e.preventDefault();
         if (retired) return;
         panel.hidden ? open() : close();
-      } else if (e.key === "Escape" && !panel.hidden && e.composedPath().includes(host)) close();
+      } else if (e.key === "Escape" && !panel.hidden && e.composedPath().includes(host)) {
+        if (!addMenu().hidden) toggleAddMenu(false);
+        else close();
+      }
     },
     true,
   );
