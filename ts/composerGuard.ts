@@ -446,6 +446,25 @@ export interface PendingSend {
   /** False for `ay send --lines` batches: a stream may legitimately repeat a
    *  batch verbatim, so the drainer must not drop it as a resend. */
   dedupe?: boolean;
+  /** Parked because the target sat at a permission/confirmation prompt (not a
+   *  draft or hidden composer). Lets the drainer release it for CLIs whose normal
+   *  composer is unrecognized (`unknown`) once the prompt clears. */
+  parkedAtPrompt?: boolean;
+}
+
+/**
+ * Whether the drainer may deliver a parked message given the composer reading.
+ * Only a positive `empty` reading releases it, except a message parked at a prompt
+ * for a CLI whose composer is `unknown`: it would otherwise wait forever, so it is
+ * released once the prompt is gone.
+ */
+export function drainMayDeliver(
+  composerKind: string,
+  parkedAtPrompt: boolean | undefined,
+  promptStillShown: boolean,
+): boolean {
+  if (composerKind === "empty") return true;
+  return composerKind === "unknown" && Boolean(parkedAtPrompt) && !promptStillShown;
 }
 
 /** How long a parked message waits for the composer before it is given up. */

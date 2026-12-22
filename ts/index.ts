@@ -1062,7 +1062,9 @@ export default async function agentYes({
       else ctx.menuOnScreen.unready();
 
       if (conf.scrolledUp?.length && scrollBottomLimitMs > 0) {
-        const scrolledUp = conf.scrolledUp.some((rx: RegExp) => rx.test(autoRetryScreen));
+        // The full visible screen (matches the Rust runtime), not the 24-line tail.
+        const scrollScreen = removeControlCharacters(xtermProxy.visibleScreen());
+        const scrolledUp = conf.scrolledUp.some((rx: RegExp) => rx.test(scrollScreen));
         // Dedupe only applies to one uninterrupted scrolled-up episode.
         scrollBottomSentScreen = retainScrollBottomSent(scrolledUp, scrollBottomSentScreen);
         if (
@@ -1070,14 +1072,14 @@ export default async function agentYes({
             scrolledUp,
             ctx.idleWaiter.idleTimeMs(),
             scrollBottomLimitMs,
-            autoRetryScreen,
+            scrollScreen,
             scrollBottomSentScreen,
           )
         ) {
           logger.info(`[${cli}-yes] transcript scrolled up while idle; sending Ctrl+End`);
           // No idleWaiter.ping(): housekeeping, not activity.
           ctx.messageContext.shell.write(CTRL_END);
-          scrollBottomSentScreen = autoRetryScreen;
+          scrollBottomSentScreen = scrollScreen;
         }
       }
 

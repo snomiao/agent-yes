@@ -170,6 +170,7 @@ import {
   type RecentSend,
   isComposerChrome,
   claimPending,
+  drainMayDeliver,
   type ComposerState,
   enqueuePending,
   listPending,
@@ -6825,10 +6826,15 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           // Only a positive reading releases a parked message: an unreadable
           // screen or one without a composer (a menu) waits for the next poll.
           const composer = await readComposerState(record);
-          if (composer.kind !== "empty") return;
+          const promptStillShown =
+            composer.kind === "unknown" && msg.parkedAtPrompt
+              ? Boolean(record.log_file && (await extractNeedsInput(record.log_file, record.cli)))
+              : false;
+          if (!drainMayDeliver(composer.kind, msg.parkedAtPrompt, promptStillShown)) return;
           if (msg.interrupt) {
             await interruptSendTarget(record, msg.fifoPath);
-            if ((await readComposerState(record)).kind !== "empty") return;
+            const after = (await readComposerState(record)).kind;
+            if (after !== "empty" && !(after === "unknown" && msg.parkedAtPrompt)) return;
           }
           if (!(await claimPending(pid, name))) return;
           result = await deliverBody(
@@ -7495,6 +7501,7 @@ async function cmdSend(
             identity,
             record: mailBase,
             ...(internal.stream ? { dedupe: false } : {}),
+            ...(blockedAtPrompt ? { parkedAtPrompt: true } : {}),
           });
           parked = true;
         };

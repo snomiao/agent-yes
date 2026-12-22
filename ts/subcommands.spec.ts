@@ -6424,3 +6424,18 @@ describe("ay attach replay formatting", () => {
     expect(formatAttachReplayOutput("", false)).toBe("");
   });
 });
+
+describe("drainMayDeliver", () => {
+  it("releases a prompt-parked message on an unsupported-composer CLI once the prompt clears", async () => {
+    const { drainMayDeliver } = await import("./composerGuard.ts");
+    // Still at the blocking prompt: keep waiting.
+    expect(drainMayDeliver("unknown", true, true)).toBe(false);
+    // Prompt cleared, composer unrecognized: deliver instead of stranding forever.
+    expect(drainMayDeliver("unknown", true, false)).toBe(true);
+    // Not parked at a prompt: an unreadable composer still waits.
+    expect(drainMayDeliver("unknown", undefined, false)).toBe(false);
+    expect(drainMayDeliver("draft", true, false)).toBe(false);
+    expect(drainMayDeliver("hidden", true, false)).toBe(false);
+    expect(drainMayDeliver("empty", undefined, false)).toBe(true);
+  });
+});
