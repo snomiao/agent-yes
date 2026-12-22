@@ -333,23 +333,32 @@ export class WebhookHub {
     const cutoff = this.deleteExpired();
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 50));
     const since = Math.max(0, Number(url.searchParams.get("since")) || 0);
-    const rows = this.state.storage.sql
-      .exec<StoredEvent>(
-        `SELECT seq, delivery, at, body FROM events
-          WHERE seq > ? AND at >= ? ORDER BY seq DESC LIMIT ?`,
-        since,
-        cutoff,
-        limit,
-      )
-      .toArray()
-      .reverse()
-      .map((row) => ({
-        seq: row.seq,
-        delivery: row.delivery,
-        receivedAt: row.at,
-        event: JSON.parse(row.body),
-      }));
-    return jsonResponse({ events: rows, last: this.last(), first: this.first() });
+    const picked: StoredEvent[] = [];
+    let bytes = 0;
+    let truncated = false;
+    for (const row of this.state.storage.sql.exec<StoredEvent>(
+      `SELECT seq, delivery, at, body FROM events
+        WHERE seq > ? AND at >= ? ORDER BY seq DESC LIMIT ?`,
+      since,
+      cutoff,
+      limit,
+    )) {
+      // Stop at a cumulative payload budget (newest rows win); callers page
+      // older rows by lowering the range using `first` of the returned page.
+      if (picked.length > 0 && bytes + row.body.length > REPLAY_MAX_BYTES) {
+        truncated = true;
+        break;
+      }
+      bytes += row.body.length;
+      picked.push(row);
+    }
+    const rows = picked.reverse().map((row) => ({
+      seq: row.seq,
+      delivery: row.delivery,
+      receivedAt: row.at,
+      event: JSON.parse(row.body),
+    }));
+    return jsonResponse({ events: rows, last: this.last(), first: this.first(), truncated });
   }
 
   /** Delete expired rows and return the cutoff used by the caller's read. */

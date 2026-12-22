@@ -7332,6 +7332,8 @@ async function cmdSend(
           },
         ),
     });
+    // A stream session confirmed the replay receipt, so the route batch is delivered.
+    if (webhookRouteReceipt) await writeWebhookRouteReceipt(webhookRouteReceipt);
     await recordMessage({
       at: Date.now(),
       nonce,

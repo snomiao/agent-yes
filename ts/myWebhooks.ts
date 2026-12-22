@@ -480,16 +480,18 @@ async function subscribe(rest: string[], deps: MyWebhooksDeps): Promise<number> 
       deps,
       signal: abort.signal,
       onEvent: async (seq, event) => {
+        // Queued callbacks outlive the abort; --once must print exactly one record.
+        if (argv.once) {
+          if (seen) return;
+          seen = true;
+        }
         const row = { endpointId: endpoint.id, seq, event };
         process.stdout.write(
           argv.json
             ? JSON.stringify(row) + "\n"
             : `${endpoint.id} ${seq} ${event.kind}.${event.action} ${event.repo ?? ""}\n`,
         );
-        if (argv.once && !seen) {
-          seen = true;
-          abort.abort();
-        }
+        if (argv.once) abort.abort();
       },
       onCursor: async () => {},
       onGap: (from, to) =>

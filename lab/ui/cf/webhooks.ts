@@ -116,15 +116,15 @@ async function tokenRequest(req: Request, env: WebhooksEnv): Promise<Response> {
   const token = `ayt_${randomToken()}`;
   const tokenHash = await sha256(token);
   const now = Date.now();
-  await env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE user_id = ?")
-    .bind(account.id)
-    .all();
-  await env.AUTH_DB.prepare(
-    `INSERT INTO webhook_api_token (id, user_id, token_hash, created_at)
-     VALUES (?, ?, ?, ?)`,
-  )
-    .bind(`tok_${randomToken(18)}`, account.id, tokenHash, now)
-    .all();
+  // One D1 batch is a single transaction: concurrent rotations serialize, so
+  // exactly one token survives and a failed insert keeps the old token.
+  await env.AUTH_DB.batch([
+    env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE user_id = ?").bind(account.id),
+    env.AUTH_DB.prepare(
+      `INSERT INTO webhook_api_token (id, user_id, token_hash, created_at)
+       VALUES (?, ?, ?, ?)`,
+    ).bind(`tok_${randomToken(18)}`, account.id, tokenHash, now),
+  ]);
   return jsonResponse({ token, createdAt: now }, 201);
 }
 

@@ -412,11 +412,20 @@ export function webhookPointer(
   if (rows.length === 1) {
     const row = rows[0]!;
     const ev = row.event;
-    const where = [ev.repo, typeof ev.number === "number" ? `#${ev.number}` : ""]
+    // Payload-controlled strings are never interpolated unless they match a
+    // strict identifier shape; everything else lives in the spool, not the composer.
+    const safe = (value: unknown, re: RegExp): string =>
+      typeof value === "string" && re.test(value) ? value : "";
+    const kind = safe(ev.kind, /^[a-z0-9_-]{1,32}$/u) || "event";
+    const action = safe(ev.action, /^[A-Za-z0-9_.-]{1,40}$/u);
+    const where = [
+      safe(ev.repo, /^[\w.-]{1,100}\/[\w.-]{1,100}$/u),
+      typeof ev.number === "number" && Number.isSafeInteger(ev.number) ? `#${ev.number}` : "",
+    ]
       .filter(Boolean)
       .join("");
     pointer =
-      `webhook ${ev.kind}${where ? ` ${where}` : ""} (${ev.action}) seq ${row.seq}: ` +
+      `webhook ${kind}${where ? ` ${where}` : ""}${action ? ` (${action})` : ""} seq ${row.seq}: ` +
       `details: ay my webhooks show-event ${routeId} ${row.seq}`;
   } else {
     pointer =
