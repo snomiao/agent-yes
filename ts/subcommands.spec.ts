@@ -5389,7 +5389,7 @@ describe("drainerLauncher", () => {
 
 describe("send-drain recovery", () => {
   it.skipIf(process.platform === "win32")(
-    "releases a stalled drainer and delivers the same parked message when the prompt is visible",
+    "keeps polling past the renderer-reset deadline and delivers once the prompt clears with no second send",
     async () => {
       const { cmdSendDrain } = await loadModule();
       const { enqueuePending, listPending, readPending } = await import("./composerGuard.ts");
@@ -5423,22 +5423,29 @@ describe("send-drain recovery", () => {
       });
       const name = `${message.id}.json`;
       const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
-      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-      try {
-        expect(await cmdSendDrain([String(pid)], 100)).toBe(1);
-        expect(stderr).toHaveBeenCalledWith(
-          expect.stringContaining("pending messages remain queued"),
-        );
-      } finally {
-        stderr.mockRestore();
-      }
-      await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+      let settled = false;
+      const drain = cmdSendDrain([String(pid)], {
+        pollBaseMs: 20,
+        pollCapMs: 40,
+        rendererResetMs: 80,
+      }).finally(() => {
+        settled = true;
+      });
+
+      // Wait across multiple poll cycles and past the renderer-reset deadline:
+      // the single drainer must stay alive rather than exiting and stranding
+      // the queued message.
+      await new Promise((r) => setTimeout(r, 240));
+      expect(settled).toBe(false);
+      expect((await readFile(lock, "utf-8")).trim()).toBe(String(pid));
       expect(await listPending(pid)).toEqual([name]);
       expect(await readPending(pid, name)).toEqual(message);
       expect(await readFile(fifo, "utf-8")).toBe("");
 
+      // Once a sparse visible empty prompt appears, the same drainer delivers
+      // the queued message with no second send and no manual restart.
       appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
-      expect(await cmdSendDrain([String(pid)], 1000)).toBe(0);
+      expect(await drain).toBe(0);
       expect(await readFile(fifo, "utf-8")).toBe("fixture message");
       expect(await listPending(pid)).toEqual([]);
       await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });

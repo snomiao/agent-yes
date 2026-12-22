@@ -6602,11 +6602,12 @@ async function interruptPermissionPrompt(record: GlobalPidRecord): Promise<boole
 }
 
 // Drainer pacing: poll the parked target with a φ backoff from 500 ms up to 5 s,
-// reset after every delivery. The drainer releases ownership after a stall,
-// while pending messages keep their original expiration.
+// reset after every delivery. Worst case a message waits PENDING_MAX_AGE_MS.
+// Periodically drop the cached composer renderer while waiting without progress
+// so a stale incremental xterm state recovers without exiting the drainer.
 const DRAIN_POLL_BASE_MS = 500;
 const DRAIN_POLL_CAP_MS = 5000;
-const DRAIN_IDLE_TIMEOUT_MS = 2 * 60_000;
+const DRAIN_RENDERER_RESET_MS = 2 * 60_000;
 
 function drainerLockPath(pid: number): string {
   return path.join(agentYesHome(), "pending", `${pid}.drainer`);
@@ -6674,15 +6675,18 @@ function pidAlive(pid: number): boolean {
 /**
  * `ay send-drain <pid>` — deliver the messages `ay send` parked for <pid>
  * because its composer held a draft. Runs until the queue is empty, the target
- * exits, or delivery stops making progress. A stalled drainer leaves pending
- * messages on disk so the next send can start a fresh drainer.
+ * exits, or every message expired. One drainer per target (a pid file under
+ * pending/); a second one exits at once. Normally started by `ay send` itself.
  */
 export async function cmdSendDrain(
   rest: string[],
-  idleTimeoutMs = DRAIN_IDLE_TIMEOUT_MS,
+  opts?: { pollBaseMs?: number; pollCapMs?: number; rendererResetMs?: number },
 ): Promise<number> {
   const pid = Number(rest[0]);
   if (!Number.isInteger(pid) || pid <= 0) throw new Error("usage: ay send-drain <pid>");
+  const pollBaseMs = opts?.pollBaseMs ?? DRAIN_POLL_BASE_MS;
+  const pollCapMs = opts?.pollCapMs ?? DRAIN_POLL_CAP_MS;
+  const rendererResetMs = opts?.rendererResetMs ?? DRAIN_RENDERER_RESET_MS;
   const lockFile = drainerLockPath(pid);
   await mkdir(path.dirname(lockFile), { recursive: true });
   const other = await liveDrainer(pid);
@@ -6695,7 +6699,7 @@ export async function cmdSendDrain(
   if ((await liveDrainer(pid)) !== process.pid) return 0;
   try {
     let attempt = 0;
-    let idleDeadline = performance.now() + idleTimeoutMs;
+    let resetDeadline = performance.now() + rendererResetMs;
     // sender + body hash → when this drainer delivered it: a second parked copy
     // of the same message from the same agent within the window is dropped.
     const delivered = new Map<string, number>();
@@ -6734,12 +6738,6 @@ export async function cmdSendDrain(
         if (gone) return 1;
         continue;
       }
-      if (performance.now() >= idleDeadline) {
-        process.stderr.write(
-          `ay send-drain: no delivery progress for pid ${pid}; pending messages remain queued.\n`,
-        );
-        return 1;
-      }
       const from = senderKey(
         (msg.record as { from?: { agent_id?: string; pid?: number } | null }).from,
       );
@@ -6756,6 +6754,10 @@ export async function cmdSendDrain(
         continue;
       }
       const record = (await readGlobalPids()).find((r) => r.pid === pid);
+      if (performance.now() >= resetDeadline) {
+        if (record?.log_file) dropComposerTerm(record.log_file);
+        resetDeadline = performance.now() + rendererResetMs;
+      }
       if (record && !isSlashCommand(msgBody) && !isExitRequest(msgBody)) {
         const { waitForUsagePace } = await import("./usagePace.ts");
         await waitForUsagePace(record.cwd, record.cli, () => pidAlive(pid));
@@ -6798,16 +6800,13 @@ export async function cmdSendDrain(
           submission: d.submission,
         } as MessageRecord);
         attempt = 0;
-        idleDeadline = performance.now() + idleTimeoutMs;
+        resetDeadline = performance.now() + rendererResetMs;
         continue;
       }
       attempt++;
-      const delay = Math.min(
-        Math.max(0, idleDeadline - performance.now()),
-        DRAIN_POLL_CAP_MS,
-        DRAIN_POLL_BASE_MS * 1.618 ** (attempt - 1),
+      await new Promise((r) =>
+        setTimeout(r, Math.min(pollCapMs, pollBaseMs * 1.618 ** (attempt - 1))),
       );
-      await new Promise((r) => setTimeout(r, delay));
     }
   } finally {
     if ((await liveDrainer(pid)) === process.pid) await rm(lockFile, { force: true });
