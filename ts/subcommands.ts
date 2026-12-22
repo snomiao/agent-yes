@@ -2338,6 +2338,11 @@ function isNumericPidSelector(keyword: string): boolean {
   return /^\d+$/.test(keyword) && !isAgentIdShaped(keyword);
 }
 
+/** A hex token that may name an agent by id prefix (any length); the standalone and compound selectors share it. */
+function isHexIdPrefixSelector(token: string): boolean {
+  return /^[0-9a-f]+$/i.test(token);
+}
+
 function matchesAgentIdSelector(agentId: unknown, keyword: string): boolean {
   if (typeof agentId !== "string" || !agentId.trim()) return false;
   const id = agentId.trim().toLowerCase();
@@ -2434,7 +2439,7 @@ async function remoteSendTargetFromInventory(
   const hexTokens = keyword
     .trim()
     .split(/\s+/)
-    .filter((t) => /^[0-9a-f]{6,}$/i.test(t));
+    .filter((t) => isHexIdPrefixSelector(t) && !isNumericPidSelector(t));
   includeExited ||= hexTokens.length > 0;
   const params = new URLSearchParams();
   if (includeExited) params.set("all", "1");
@@ -2497,6 +2502,31 @@ async function remoteSendTargetFromInventory(
   }
   if (isAgentIdShaped(keyword))
     throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
+  // A hex token that is an agent id prefix of ANY row (live or exited) names that
+  // agent: bind it strictly to `agent_id` and apply the other tokens on top, never
+  // matching it fuzzily against another agent's prompt/cwd.
+  const allTokens = keyword.trim().split(/\s+/);
+  const idTokens = hexTokens.filter((tok) =>
+    rows.some(
+      (r) =>
+        typeof r?.agent_id === "string" && r.agent_id.toLowerCase().startsWith(tok.toLowerCase()),
+    ),
+  );
+  if (idTokens.length > 0 && allTokens.length > 1) {
+    const others = allTokens.filter((t) => !idTokens.includes(t));
+    const bound = live.filter(
+      (r) =>
+        idTokens.every(
+          (tok) =>
+            typeof r?.agent_id === "string" &&
+            r.agent_id.toLowerCase().startsWith(tok.toLowerCase()),
+        ) &&
+        (others.length === 0 || matchesRemoteInventoryKeyword(r, others.join(" "))),
+    );
+    if (bound.length !== 1)
+      throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
+    return bound[0];
+  }
   // Filter client-side too so a legacy host whose `/api/ls` ignores `?keyword=`
   // cannot cause an unrelated lone live agent to be pinned and written to.
   const matched = live.filter((r) => matchesRemoteInventoryKeyword(r, keyword));
@@ -2532,7 +2562,7 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
         // A short hex id prefix that the host resolved to this exited record
         // names it: never re-resolve it against live rows that merely mention
         // the string in a prompt or cwd.
-        (/^[0-9a-f]+$/i.test(keyword) &&
+        (isHexIdPrefixSelector(keyword) &&
           typeof target?.agent_id === "string" &&
           target.agent_id.toLowerCase().startsWith(keyword.toLowerCase()))
       )
@@ -2543,7 +2573,7 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
         "remote send: target agent has exited; nothing sent",
         // As on the live-status path: a short hex selector may name an exited agent by
         // id prefix, which must not hide behind a newer exited prompt mention.
-        /^[0-9a-f]+$/i.test(keyword),
+        isHexIdPrefixSelector(keyword),
       );
     } else if (!isNumericPidSelector(keyword)) {
       // `/api/status/:keyword` picks the newest match (e.g. Rust `resolve_one`), even
@@ -2558,7 +2588,7 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
         remote,
         keyword,
         undefined,
-        /^[0-9a-f]+$/i.test(keyword),
+        isHexIdPrefixSelector(keyword),
       );
       if (!sameInspectedRemoteTarget(target, verified))
         throw new Error("remote send: target changed between inspection requests; nothing sent");
@@ -2596,7 +2626,7 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
       isMissingRoute(res.status, detail)
         ? undefined
         : `remote send: could not inspect target (HTTP ${res.status}: ${detail}); nothing sent`,
-      /^[0-9a-f]+$/i.test(keyword) && !isNumericPidSelector(keyword),
+      isHexIdPrefixSelector(keyword) && !isNumericPidSelector(keyword),
     );
   }
   if (isExitedRemoteTarget(target))

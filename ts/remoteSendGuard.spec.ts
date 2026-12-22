@@ -593,3 +593,36 @@ it("an exited agent's short id inside a multi-token selector is never fuzzy-matc
   expect(stderr).toContain("target agent has exited");
   expect(new URL(lsUrls[0]!).searchParams.get("all")).toBe("1");
 });
+
+it("a hex id token in a compound selector never fuzzy-matches another agent's prompt", async () => {
+  statusCode = 404;
+  rows = [
+    { pid: 1111, cli: "claude", agent_id: "abcdef123456", cwd: "/repo/alpha", status: "active" },
+    { pid: 2222, cli: "codex", cwd: "/repo/beta", prompt: "see abcdef", status: "active" },
+  ];
+  expect(await sendTo("abcdef codex")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("missing or ambiguous");
+});
+
+it("a compound selector with a hex id prefix and a matching cli still pins that agent", async () => {
+  statusCode = 404;
+  rows = [
+    { pid: 1111, cli: "codex", agent_id: "abcdef123456", cwd: "/repo/alpha", status: "active" },
+    { pid: 2222, cli: "codex", cwd: "/repo/beta", prompt: "see abcdef", status: "active" },
+  ];
+  expect(await sendTo("abcdef codex")).toBe(0);
+  expect(posts[0]).toMatchObject({ expectedPid: 1111 });
+});
+
+it("a 5-char hex id in a compound selector keeps the exited-id protection of the standalone form", async () => {
+  statusCode = 404;
+  rows = [
+    { pid: 1111, cli: "codex", agent_id: "abcde123456", status: "exited" },
+    { pid: 2222, cli: "codex", cwd: "/repo/alpha", prompt: "see abcde", status: "active" },
+  ];
+  expect(await sendTo("abcde codex")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("target agent has exited");
+  expect(new URL(lsUrls[0]!).searchParams.get("all")).toBe("1");
+});
