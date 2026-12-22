@@ -121,8 +121,9 @@ async function pruneStaleActivityMarkers(): Promise<void> {
   }
   await Promise.all(
     names.map(async (name) => {
-      if (!name.endsWith(".stdin")) return;
-      const pid = Number(name.slice(0, -".stdin".length));
+      const suffix = name.endsWith(".stdin") ? ".stdin" : name.endsWith(".input") ? ".input" : null;
+      if (!suffix) return;
+      const pid = Number(name.slice(0, -suffix.length));
       if (!Number.isInteger(pid) || isAlive(pid)) return;
       try {
         await unlink(path.join(dir, name));
