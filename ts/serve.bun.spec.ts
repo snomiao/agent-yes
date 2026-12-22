@@ -18,8 +18,15 @@ import {
 
 describe("portlessConsoleUrl", () => {
   it("uses the stable local HTTPS hostname and keeps auth in the fragment", () => {
-    expect(portlessConsoleUrl()).toBe("https://agent-yes.localhost/");
-    expect(portlessConsoleUrl("a b")).toBe("https://agent-yes.localhost/#k=a%20b");
+    const savedPortlessUrl = process.env.PORTLESS_URL;
+    delete process.env.PORTLESS_URL;
+    try {
+      expect(portlessConsoleUrl()).toBe("https://agent-yes.localhost/");
+      expect(portlessConsoleUrl("a b")).toBe("https://agent-yes.localhost/#k=a%20b");
+    } finally {
+      if (savedPortlessUrl === undefined) delete process.env.PORTLESS_URL;
+      else process.env.PORTLESS_URL = savedPortlessUrl;
+    }
   });
 });
 

@@ -6,23 +6,39 @@ import { randomUUID } from "node:crypto";
 import { detachedChildEnv } from "../forkNested.ts";
 import { readGlobalPids, type GlobalPidRecord } from "../globalPidIndex.ts";
 
-/** Start a TS wrapper and return only once its canonical CLI pid is discoverable. */
+/** Start a wrapper (TS or native Rust binary) and return once its canonical CLI pid is discoverable. */
 export async function detachStream(options: {
   entry: string;
   args: string[];
   cwd: string;
   timeoutMs?: number;
+  isBinary?: boolean;
 }): Promise<GlobalPidRecord> {
   const dir = path.join(options.cwd, ".agent-yes");
   mkdirSync(dir, { recursive: true });
   const errorFile = path.join(dir, `stream-start-${randomUUID()}.log`);
   const errorFd = openSync(errorFile, "wx", 0o600);
-  const child = spawn(process.execPath, [options.entry, ...options.args], {
-    cwd: options.cwd,
-    detached: true,
-    stdio: ["ignore", "ignore", errorFd],
-    env: { ...detachedChildEnv(process.env), AGENT_YES_ATTACH: "1", AGENT_YES_NO_CWD_WARN: "1" },
-  });
+  const child = options.isBinary
+    ? spawn(options.entry, options.args, {
+        cwd: options.cwd,
+        detached: true,
+        stdio: ["ignore", "ignore", errorFd],
+        env: {
+          ...detachedChildEnv(process.env),
+          AGENT_YES_ATTACH: "1",
+          AGENT_YES_NO_CWD_WARN: "1",
+        },
+      })
+    : spawn(process.execPath, [options.entry, ...options.args], {
+        cwd: options.cwd,
+        detached: true,
+        stdio: ["ignore", "ignore", errorFd],
+        env: {
+          ...detachedChildEnv(process.env),
+          AGENT_YES_ATTACH: "1",
+          AGENT_YES_NO_CWD_WARN: "1",
+        },
+      });
   closeSync(errorFd);
   let failure: string | undefined;
   child.on("error", (error) => {

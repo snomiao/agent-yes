@@ -1,46 +1,42 @@
-mod agent_permissions;
-mod build_info;
+use agent_yes::{
+    agent_permissions, build_info, cli_control, cli_read, config_loader, fifo, hot_upgrade,
+    identity, live_output, log_files, pid_store, reaper, running_lock, serve, stream,
+    supported_clis, usage, utils, vterm, whoami, workdir_sampler,
+};
+
 mod cli;
+mod codex_restart;
 mod codex_sessions;
 mod config;
-mod config_loader;
 #[cfg(any(windows, test))]
 mod conpty_mode_filter;
 mod context;
 #[cfg(unix)]
 mod cursor_query;
-mod fifo;
 mod front_door;
 mod front_door_os;
-mod identity;
 mod idle_waiter;
 mod init_msg;
 mod installer;
+mod terminal_relay;
 // rustify's hand-back helper v7, unchanged but for ROOT_ENV: the packer and the
 // install smoke test look for its texts in the binary. Its lines are longer
 // than rustfmt's.
 #[rustfmt::skip]
 mod js_fallback;
-mod live_output;
-mod log_files;
 mod logger;
 mod messaging;
 mod non_tty_renderer;
-mod pid_store;
 mod pty_spawner;
 mod queued_immediate;
 mod quota_wait;
 mod ready_manager;
-mod reaper;
-mod running_lock;
+mod restart_request;
 mod subagent_approval;
-mod supported_clis;
 mod swarm;
 mod title_scanner;
-mod utils;
-mod vterm;
+mod usage_monitor;
 mod webhook;
-mod workdir_sampler;
 
 use anyhow::Result;
 use cli::CliArgs;
@@ -179,7 +175,20 @@ fn warn_cwd_passthrough() {
 fn main() -> Result<()> {
     use front_door_os::{Checked, Role};
     match front_door_os::role() {
-        Role::Standalone => runner_main(None),
+        Role::Standalone => {
+            // Handle `agent-yes serve ...` before `runner_main` starts its
+            // tokio runtime so env vars can be cleaned single-threaded and
+            // `serve::cli` owns its own runtime.
+            let raw_args: Vec<String> = std::env::args().collect();
+            if raw_args.get(1).map(String::as_str) == Some("serve") {
+                if let cli_read::CliOutcome::Exit(code) =
+                    serve::cli::dispatch_ay_serve(&raw_args[2..], None)
+                {
+                    std::process::exit(code);
+                }
+            }
+            runner_main(None)
+        }
         Role::Orphan(orphan) => front_door_os::orphan_exit(&orphan),
         Role::Command(command) => {
             // A panic in the front door is a decline: the JavaScript answers.
@@ -192,6 +201,33 @@ fn main() -> Result<()> {
                 Checked::Native { args, banner } => {
                     front_door_os::start_native(&command, &banner);
                     runner_main(Some(args))
+                }
+                Checked::NativeSubcommand(args) => {
+                    let outcome = match args.first().map(String::as_str) {
+                        Some("usage") => {
+                            cli_read::CliOutcome::Exit(usage::cli::run_usage(&args[1..]))
+                        }
+                        Some("reap") => cli_read::CliOutcome::Exit(reaper::run_reap(&args[1..])),
+                        Some("whoami") => {
+                            cli_read::CliOutcome::Exit(whoami::run_whoami(&args[1..]))
+                        }
+                        Some("serve") => {
+                            let ui_dir = command.root.join("lab").join("ui");
+                            serve::cli::dispatch_ay_serve(&args[1..], Some(&ui_dir))
+                        }
+                        _ => cli_read::dispatch(&args)
+                            .or_else(|| cli_control::dispatch(&args))
+                            .unwrap_or(cli_read::CliOutcome::HandBack),
+                    };
+                    match outcome {
+                        cli_read::CliOutcome::Exit(code) => {
+                            front_door_os::forget_launcher_env(&command);
+                            std::process::exit(code);
+                        }
+                        cli_read::CliOutcome::HandBack => {
+                            front_door_os::hand_back(&command, front_door::Reason::Subcommand);
+                        }
+                    }
                 }
                 Checked::HandBack(reason) => front_door_os::hand_back(&command, reason),
             }
@@ -210,6 +246,32 @@ async fn runner_main(native: Option<cli::Args>) -> Result<()> {
         // arguments, which are the user's and not the runner's vector.
         Some(parsed) => cli::resolve_args(parsed, "")?,
         None => {
+            // Native subcommands run directly in Rust without delegating to JS.
+            let raw_args: Vec<String> = std::env::args().collect();
+            match raw_args.get(1).map(String::as_str) {
+                Some("usage") => {
+                    let code = usage::cli::run_usage(&raw_args[2..]);
+                    std::process::exit(code);
+                }
+                Some("reap") => {
+                    let code = reaper::run_reap(&raw_args[2..]);
+                    std::process::exit(code);
+                }
+                Some("whoami") => {
+                    let code = whoami::run_whoami(&raw_args[2..]);
+                    std::process::exit(code);
+                }
+                Some(first) if first != "read" || cli::is_manager_invocation() => {
+                    if let Some(cli_read::CliOutcome::Exit(code)) =
+                        cli_read::dispatch(&raw_args[1..])
+                            .or_else(|| cli_control::dispatch(&raw_args[1..]))
+                    {
+                        std::process::exit(code);
+                    }
+                }
+                _ => {}
+            }
+
             // Delegate management subcommands (ls/send/restart/stop/serve/…) to the JS
             // launcher. This binary is only the agent runner; without this, a leading
             // subcommand word would be parsed by clap as prompt text and spawn an agent.
@@ -272,10 +334,118 @@ async fn runner_main(native: Option<cli::Args>) -> Result<()> {
         }
     }
 
-    // Run the agent
-    let exit_code = run_agent(args, &cwd).await?;
+    // Run the agent (or adopt an existing PTY after a SIGUSR2 hot-upgrade)
+    let exit_code = if args.adopt_pty_fd.is_some()
+        || args.child_pid.is_some()
+        || args.handoff_state.is_some()
+    {
+        run_adopted_agent(args).await?
+    } else {
+        run_agent(args, &cwd).await?
+    };
 
     std::process::exit(exit_code);
+}
+
+async fn run_adopted_agent(args: CliArgs) -> Result<i32> {
+    #[cfg(not(unix))]
+    {
+        let _ = args;
+        anyhow::bail!("PTY hot-upgrade adopt mode is only supported on Unix");
+    }
+
+    #[cfg(unix)]
+    {
+        use crate::config::get_runtime_cli_config;
+        use crate::context::AgentContext;
+        use crate::pid_store::PidStore;
+        use crate::pty_spawner::adopt_pty;
+
+        let master_fd = args
+            .adopt_pty_fd
+            .ok_or_else(|| anyhow::anyhow!("--adopt-pty-fd is required in adopt mode"))?;
+        let child_pid = args
+            .child_pid
+            .ok_or_else(|| anyhow::anyhow!("--child-pid is required in adopt mode"))?;
+        let state_path = args
+            .handoff_state
+            .ok_or_else(|| anyhow::anyhow!("--handoff-state is required in adopt mode"))?;
+
+        let state = hot_upgrade::read_and_remove_handoff_state(&state_path)?;
+        let cli_config = get_runtime_cli_config(&state.cli)?;
+        let pid = std::process::id();
+
+        let mut ctx = adopt_pty(master_fd, child_pid)?;
+        reaper::register(pid, child_pid as i32);
+
+        let mut agent_ctx = AgentContext::new(
+            state.cli.clone(),
+            cli_config,
+            state.verbose,
+            args.robust,
+            state.auto_yes,
+            state.cwd.clone(),
+            pid,
+            state.rows.max(1),
+            state.cols.max(1),
+            state.non_tty,
+            None,
+        );
+        agent_ctx.restore_from_handoff(&state).await;
+
+        let fifo_path = state.fifo_file.as_ref().map(std::path::PathBuf::from);
+        let pid_store = PidStore::new();
+        pid_store.update_adopted(
+            pid,
+            &state.cli,
+            state.prompt.as_deref(),
+            &state.cwd,
+            state.log_file.as_deref(),
+            state.fifo_file.as_deref(),
+            state.agent_id.clone(),
+            state.started_at,
+            state.parent_pid,
+        );
+
+        let _workdir_sampler = workdir_sampler::spawn(pid, state.agent_id.clone());
+        let mut keyboard = None;
+
+        let run_result = agent_ctx
+            .run_with_fifo(
+                &mut ctx,
+                state.idle_exit,
+                args.idle_action.as_deref(),
+                fifo_path.clone(),
+                &mut keyboard,
+            )
+            .await;
+
+        ctx.reap_group();
+        if let Some(ref p) = fifo_path {
+            fifo::cleanup_fifo(p);
+        }
+        fifo::cleanup_stdin_activity(pid);
+        workdir_sampler::remove_workdir(pid);
+
+        let rendered_log = agent_ctx.finalize_log();
+        let exit_code = run_result.as_ref().copied().unwrap_or(1);
+        let exit_reason = if agent_ctx.is_user_abort {
+            "user_abort"
+        } else if exit_code == 0 {
+            "completed"
+        } else {
+            "crashed"
+        };
+        pid_store.update_status(
+            pid,
+            "exited",
+            Some(exit_code),
+            Some(exit_reason),
+            rendered_log.as_deref(),
+        );
+        webhook::notify("EXIT", state.prompt.as_deref().unwrap_or(""), &state.cwd);
+        Ok(exit_code)
+    }
 }
 
 async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
@@ -285,6 +455,69 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     use crate::pty_spawner::spawn_agent;
 
     let cli_config = get_runtime_cli_config(&args.cli)?;
+    if let Err(error) = usage_monitor::prepare(cwd, &args.cli) {
+        tracing::warn!("Workspace usage monitor setup failed: {error}");
+    }
+
+    // Rust-first NDJSON / JSON-stream pipe mode — checked BEFORE PTY `<ay-msg>`
+    // envelope wrapping so stream tasks stay verbatim, and inspecting `raw_cli_args`
+    // so native flags after `--` (e.g. `ay claude -- -p --output-format stream-json`)
+    // are recognized too.
+    let mut stream_candidate: Vec<String> = Vec::new();
+    stream_candidate.extend(cli_config.default_args.iter().cloned());
+    stream_candidate.extend(args.raw_cli_args.iter().cloned());
+    if let Some(mut plan) = crate::stream::detect::plan_stream_launch(
+        &args.cli,
+        &stream_candidate,
+        args.explicit_prompt.as_deref(),
+        args.stream,
+    ) {
+        {
+            let binary = cli_config.binary.as_deref().unwrap_or(args.cli.as_str());
+            if !installer::ensure_cli_installed(
+                &args.cli,
+                binary,
+                &cli_config.install,
+                args.install,
+            ) {
+                return Ok(127);
+            }
+        }
+        if args.skip_permissions {
+            for ya in &cli_config.yes_args {
+                if !plan.args.contains(ya) {
+                    plan.args.push(ya.clone());
+                }
+            }
+            if cli_config.yes_args.is_empty()
+                && matches!(plan.protocol, crate::stream::types::StreamProtocol::Claude)
+            {
+                plan.args.push("--dangerously-skip-permissions".to_string());
+            }
+        }
+        if args.continue_session
+            && matches!(plan.protocol, crate::stream::types::StreamProtocol::Claude)
+            && !plan.args.iter().any(|a| a == "--continue" || a == "-c")
+        {
+            plan.args.push("--continue".to_string());
+        }
+        let perms = crate::agent_permissions::derive_permissions(
+            &plan.args,
+            &cli_config.yes_args,
+            false,
+            false,
+        );
+        return crate::stream::runner::run_stream(crate::stream::runner::StreamRunConfig {
+            plan,
+            cwd: cwd.to_string(),
+            binary: cli_config.binary.clone(),
+            extra_env: cli_config.env.clone(),
+            permissions: Some(perms),
+            no_tty: args.no_tty,
+            force_tty: args.force_tty,
+        })
+        .await;
+    }
 
     // Wrap the initial spawn prompt in the same nonce-tagged `<ay-msg …>`
     // provenance envelope that `ay send` applies, when this agent was spawned BY
@@ -412,6 +645,17 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         cmd_args.extend(cli_config.restore_args.iter().cloned());
     }
 
+    // For an in-place `ay restart --foreground`: the launch argv as it was
+    // (`fresh` replays it), and the same argv WITHOUT the prompt, which a resume
+    // builds on so a resumed session isn't handed its first task a second time.
+    let initial_cmd_args = cmd_args.clone();
+    let mut resume_base: Vec<String> = Vec::new();
+    resume_base.extend(cli_config.default_args.iter().cloned());
+    resume_base.extend(args.cli_args.iter().cloned());
+    if args.skip_permissions {
+        resume_base.extend(cli_config.yes_args.iter().cloned());
+    }
+
     // Acquire run lock if --queue
     let _lock = if args.queue {
         let lock = running_lock::RunningLock::new(cwd);
@@ -472,6 +716,23 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     // Track consecutive fast failures and give up after a few rather than
     // spinning forever.
     let mut fast_failures: u32 = 0;
+
+    // In-place restart state. A marker left by a dead process that had our pid
+    // number must never trigger a respawn, so start from a clean slate. The
+    // agent id minted on the first iteration is re-used by every respawn: the
+    // wrapper (and so the pid, FIFO and terminal) is the same agent throughout.
+    restart_request::clear(pid);
+    let mut stable_agent_id: Option<String> = None;
+    let mut in_place_restart = false;
+    let mut iter_initial_input = initial_input.clone();
+    let mut keyboard = None;
+    let mut resuming: Option<codex_restart::Restart> = None;
+    let codex_scope = if cli::is_codex_family(&args.cli) {
+        codex_restart::home(&cli_config, cwd)
+            .and_then(|home| Some((home.clone(), home.canonicalize().ok()?)))
+    } else {
+        None
+    };
     const MAX_FAST_FAILURES: u32 = 3;
     const FAST_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -479,7 +740,23 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         let iter_start = std::time::Instant::now();
 
         // Spawn the agent process
-        let mut ctx = spawn_agent(&args.cli, &cmd_args, &cli_config, cwd, args.verbose).await?;
+        let mut ctx = match spawn_agent(
+            &args.cli,
+            &cmd_args,
+            &cli_config,
+            cwd,
+            args.verbose,
+            codex_scope.as_ref().filter(|_| resuming.is_some()),
+        )
+        .await
+        {
+            Ok(ctx) => ctx,
+            Err(_) if resuming.is_some() => {
+                resuming.as_mut().unwrap().failed();
+                return Ok(1);
+            }
+            Err(e) => return Err(e),
+        };
 
         // Record (wrapper pid, agent pgid) so a later sweep reaps this agent's
         // process group if WE die before running reap_group (e.g. SIGKILL).
@@ -500,9 +777,16 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             term_rows,
             term_cols,
             render_plain,
-            initial_input.clone(),
+            iter_initial_input.clone(),
         );
-        if let Some(p) = args.prompt.as_deref() {
+        let launch_prompt = if resuming.is_none() {
+            args.prompt.as_deref()
+        } else {
+            None
+        };
+        agent_ctx.codex_scope = codex_scope.clone();
+        agent_ctx.resumed = resuming.take();
+        if let Some(p) = launch_prompt {
             agent_ctx.set_launch_prompt(p);
         }
 
@@ -533,24 +817,56 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             args.robust,
             args.robust && !cli_config.restore_args.is_empty(),
         );
-        pid_store.register_full(
+        pid_store.register_with_agent_id(
             pid,
             &args.cli,
-            args.prompt.as_deref(),
+            launch_prompt,
             cwd,
             log_file.as_deref(),
             fifo_str.as_deref(),
             Some(permissions),
+            stable_agent_id.clone(),
         );
-        webhook::notify("RUNNING", args.prompt.as_deref().unwrap_or(""), cwd);
+        webhook::notify("RUNNING", launch_prompt.unwrap_or(""), cwd);
 
         // Sample where the agent's shells actually work (workdir_sampler.rs);
         // stops when this iteration's loop ends.
         let my_pid = std::process::id();
-        let agent_id = pid_store.find_agent(my_pid).and_then(|r| r.agent_id);
+        let my_record = pid_store.find_agent(my_pid);
+        let agent_id = my_record.as_ref().and_then(|r| r.agent_id.clone());
+        let started_at_ms = my_record
+            .as_ref()
+            .map(|r| r.started_at)
+            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        let parent_pid = my_record.as_ref().and_then(|r| r.parent_pid);
+        let parent_agent_id = parent_pid
+            .and_then(|ppid| pid_store.find_agent(ppid))
+            .and_then(|r| r.agent_id);
+        agent_ctx.set_identity(
+            agent_id.clone(),
+            started_at_ms,
+            launch_prompt.map(str::to_string),
+            parent_pid,
+            parent_agent_id,
+        );
+        if stable_agent_id.is_none() {
+            stable_agent_id = agent_id.clone();
+        }
         // A crashed predecessor with our pid may have left a sample behind.
         workdir_sampler::remove_workdir(my_pid);
         let _workdir_sampler = workdir_sampler::spawn(my_pid, agent_id);
+
+        // After an in-place restart, tell the waiting `ay restart` once the
+        // respawned CLI is ready for input. Aborted with the iteration, so a CLI
+        // that dies before becoming ready never reports ready.
+        let ready_reporter = in_place_restart.then(|| {
+            let mut first_ready = agent_ctx.stdin_first_ready.clone();
+            tokio::spawn(async move {
+                first_ready.wait().await;
+                restart_request::mark_ready(pid);
+            })
+        });
+        in_place_restart = false;
 
         // Run the main loop
         let run_result = agent_ctx
@@ -559,6 +875,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
                 args.timeout_ms,
                 args.idle_action.as_deref(),
                 fifo_path.clone(),
+                &mut keyboard,
             )
             .await;
 
@@ -568,6 +885,9 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         // core. The child's pgid survives that reparenting, so this catches them.
         // Runs on every loop exit (crash, fatal, normal, restart).
         ctx.reap_group();
+        if let Some(h) = ready_reporter {
+            h.abort();
+        }
 
         // FIFO cleanup — happens for every loop exit (crash, fatal, normal).
         if let Some(ref p) = fifo_path {
@@ -586,7 +906,16 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         let exit_code = run_result.as_ref().copied().unwrap_or(1);
 
         // Update PID store and send EXIT webhook
-        let exit_reason = if agent_ctx.is_user_abort {
+        // Consumed here (not after the status update) so the exit it asked for
+        // is recorded as a restart rather than a completion or crash.
+        let restart_req = if run_result.is_ok() {
+            restart_request::take_pending(pid)
+        } else {
+            None
+        };
+        let exit_reason = if restart_req.is_some() || agent_ctx.codex_restart.is_some() {
+            "restarted"
+        } else if agent_ctx.is_user_abort {
             "user_abort"
         } else if agent_ctx.is_fatal {
             "fatal"
@@ -607,7 +936,70 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             &format!("{} exitCode={}", exit_reason, exit_code),
             cwd,
         );
+        if let Some(mut request) = agent_ctx.codex_restart.take() {
+            if run_result.is_ok() && exit_code == 0 && !agent_ctx.is_user_abort {
+                if let Ok(id) = request.prepare() {
+                    cmd_args = codex_restart::resume_args(&resume_base, &id);
+                    iter_initial_input = None;
+                    fast_failures = 0;
+                    eprintln!("ay: resuming Codex thread {id}");
+                    resuming = Some(request);
+                    continue;
+                }
+            }
+            request.failed();
+            return Ok(1);
+        }
+        // A failed explicit resume must never fall through to the fresh or
+        // robust startup paths, even if the child exited successfully.
+        if let Some(mut r) = agent_ctx.resumed.take() {
+            if !agent_ctx.is_user_abort
+                && (!agent_ctx.resume_ready
+                    || exit_code != 0
+                    || run_result.is_err()
+                    || agent_ctx.should_restart_without_continue)
+            {
+                r.failed();
+                return Ok(exit_code.max(1));
+            }
+        }
         run_result?;
+
+        // `ay restart --foreground` asked for this exit: respawn the CLI in this
+        // same wrapper (same pid, FIFO, agent id and terminal) instead of
+        // returning. Checked first: the exit it requested is not a crash, and a
+        // CLI that exits 0 would otherwise end the wrapper.
+        if let Some(req) = restart_req {
+            let default_resume = restart_request::resume_args(
+                crate::cli::is_codex_family(&args.cli),
+                if crate::cli::is_codex_family(&args.cli) {
+                    codex_sessions::get_session(cwd)
+                } else {
+                    None
+                },
+                &cli_config.restore_args,
+            );
+            cmd_args = restart_request::respawn_args(
+                &req,
+                &initial_cmd_args,
+                &resume_base,
+                &cli_config.restore_args,
+                default_resume,
+            );
+            // A resumed shell must not have its launch command typed again.
+            iter_initial_input = if req.fresh {
+                initial_input.clone()
+            } else {
+                None
+            };
+            fast_failures = 0;
+            in_place_restart = true;
+            info!(
+                "In-place restart requested; respawning {} {:?}",
+                args.cli, cmd_args
+            );
+            continue;
+        }
 
         // Handle restart-without-continue (e.g., "No conversation found to continue")
         // Must be checked before normal crash restart to avoid re-adding --continue

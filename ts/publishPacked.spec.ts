@@ -26,6 +26,8 @@ type Fixture = {
   helper?: number;
   publish?: { dir: string; tag: string }[];
   latest?: string;
+  // GITHUB_SHA, the commit of the run that publishes: npm provenance names it.
+  runSha?: string;
 };
 
 const fullPlan = [
@@ -94,6 +96,7 @@ echo ${quote(fixture.latest ?? "1.0.0")}`,
       HOME: dir,
       GITHUB_REPOSITORY: "snomiao/agent-yes",
       GITHUB_OUTPUT: output,
+      GITHUB_SHA: fixture.runSha ?? SHA,
     },
     encoding: "utf8",
     timeout: 20_000,
@@ -172,6 +175,26 @@ describe.skipIf(process.platform === "win32")("publish-packed.sh", () => {
     const { result, lines } = await run(args);
     expect(result.status).toBe(2);
     expect(lines).toEqual([]);
+  });
+
+  it("publishes only from a run of the packed commit, which provenance names", async () => {
+    // 1.326.0 was published from the run of a push, at a commit two before its
+    // tag: its provenance named a commit whose source was not the one built.
+    for (const runSha of ["c".repeat(40), ""]) {
+      for (const extra of [[], ["--guard-latest"]]) {
+        const { result, packer, outputs, lines } = await run([...base, ...extra], { runSha });
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(
+          `this run is at '${runSha}', not ${SHA}: npm provenance would name a commit that was not packed`,
+        );
+        expect(lines).toEqual([]);
+        expect(packer).toEqual([]);
+        expect(outputs).toBe("");
+      }
+    }
+    // A dry run publishes nothing: a pull request's runs at its merge commit.
+    const dry = await run([...base, "--dry-run"], { runSha: "c".repeat(40) });
+    expect(dry.result.status, dry.result.stderr).toBe(0);
   });
 
   it("publishes with provenance, waiting for the builds, without the guard", async () => {

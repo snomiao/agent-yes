@@ -39,6 +39,7 @@
  *   - the daemon subcommands (install/uninstall/status/logs/start/stop/
  *     restart/healthcheck) and -d/--daemon: ayrs has its own OS-supervisor install and
  *     the two must not manage each other's registration
+ *   - --mcp / --mcp-read-only (the remote MCP relay, ts/mcpRelay.ts)
  *   - --share (http+webrtc over Portless), --http without --port (Portless),
  *     a non-loopback --host (ayrs listens on loopback only), --token, --tls-*,
  *     --local
@@ -249,6 +250,13 @@ export function planRustServe(
         ice = { publicIps: ice?.publicIps ?? [], udpPort: v };
         break;
       }
+      case "--mcp":
+      case "--mcp-read-only":
+        return {
+          kind: "ts",
+          reason: `${name}: the MCP relay is TypeScript-only`,
+          rest,
+        };
       default:
         return { kind: "ts", reason: a, rest };
     }

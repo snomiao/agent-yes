@@ -405,14 +405,20 @@ describe("the stable release", () => {
     }
   });
 
-  it("publishes after a push that tagged, or on publish_tag from main", async () => {
+  it("publishes only in a run of the tag, dispatched on it with publish_tag", async () => {
+    // npm provenance names the run's commit (github.sha). The run of a push is
+    // at the push's commit, not at the release commit semantic-release tagged:
+    // 1.326.0 named 2a5b5e8, two commits before its tag 3db45cc.
     const job = (await workflow()).jobs.publish;
-    expect(job.needs).toBe("release");
-    expect(String(job.if).replace(/\s+/g, " ").trim()).toBe(
-      "${{ !cancelled() && vars.HOLD_PROD != '1' && ( " +
-        "(github.event_name == 'push' && needs.release.result == 'success' && needs.release.outputs.tag != '') || " +
-        "(github.event_name == 'workflow_dispatch' && inputs.publish_tag != '' && github.ref == 'refs/heads/main')) }}",
+    expect(job.needs).toBeUndefined();
+    // A dispatch on another ref runs the job, whose first step fails and
+    // says how to dispatch it (tested against fakes below).
+    expect(job.if).toBe(
+      "github.event_name == 'workflow_dispatch' && inputs.publish_tag != '' && vars.HOLD_PROD != '1'",
     );
+    const first = (job.steps as Step[])[0]!;
+    expect(first.id).toBe("tag");
+    expect(first.run).toContain('if [[ $GITHUB_REF != "refs/tags/$TAG" ]]; then');
     expect(job.permissions).toEqual({ contents: "read", actions: "write", "id-token": "write" });
     expect(job.outputs).toEqual({
       tag: "${{ steps.tag.outputs.tag }}",
@@ -420,12 +426,44 @@ describe("the stable release", () => {
       native_run: "${{ steps.run.outputs.run_id }}",
       published: "${{ steps.publish.outputs.published }}",
     });
-    // The checkout is the tagged commit: the scripts and the final claude-yes
-    // compatibility release are those of the release, not of main as it is now.
+    // The checkout is the run's commit, the tag's: the scripts and the final
+    // claude-yes compatibility release are those of the release, not of main.
     const checkout = (job.steps as { uses?: string; with?: Record<string, unknown> }[]).find(
       (step) => String(step.uses).startsWith("actions/checkout"),
     );
-    expect(checkout?.with?.ref).toBe("${{ steps.tag.outputs.tag }}");
+    expect(checkout?.with?.ref).toBe("${{ github.sha }}");
+    // The packed run is found by the run's own commit, never by the tag's
+    // commit as the API reads it, nor handed over by another run.
+    const packed = stepWith(job.steps, 'WANT="Build Rust Binaries $TAG"');
+    expect(packed.run).toContain("SHA=$GITHUB_SHA");
+    expect(packed.run).not.toContain("/commits/");
+    expect(JSON.stringify(job)).not.toContain("needs.release");
+  });
+
+  it("after a push, publishes from a run of the tag and waits for it", async () => {
+    const { jobs } = await workflow();
+    const job = jobs["publish-on-tag"];
+    expect(job.needs).toBe("release");
+    expect(job.if).toBe(
+      "${{ vars.HOLD_PROD != '1' && github.event_name == 'push' && needs.release.outputs.tag != '' }}",
+    );
+    // It publishes nothing itself.
+    expect(job.permissions).toEqual({ contents: "read", actions: "write" });
+    expect(job["timeout-minutes"]).toBe(240);
+    const step = stepWith(job.steps, "gh workflow run release.yml");
+    expect(step.env).toEqual({
+      GH_TOKEN: "${{ github.token }}",
+      TAG: "${{ needs.release.outputs.tag }}",
+      SHA: "${{ needs.release.outputs.sha }}",
+    });
+    expect(lines(step.run)).toContain(
+      'gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f publish_tag="$TAG"',
+    );
+    // The job publish is the only publisher of the stable release.
+    const guarded = Object.entries<Job>(jobs).filter(([, other]) =>
+      JSON.stringify(other).includes("--guard-latest"),
+    );
+    expect(guarded.map(([name]) => name)).toEqual(["publish"]);
   });
 
   it("publishes through publish-packed.sh with the guard, then the Docker image, and never claude-yes", async () => {
@@ -477,7 +515,7 @@ describe("the stable release", () => {
     // step 1). The job release honours it on a push; the job publish must
     // honour it too, or the dispatch publish_tag would still publish.
     const { jobs } = await workflow();
-    for (const name of ["release", "publish"])
+    for (const name of ["release", "publish-on-tag", "publish"])
       expect(String(jobs[name].if), name).toContain("vars.HOLD_PROD != '1'");
     // A skipped job is only grey: the job held writes a notice on the same
     // two paths, and can publish nothing.
@@ -493,9 +531,9 @@ describe("the stable release", () => {
     expect(run).toContain("gh variable delete HOLD_PROD");
   });
 
-  it("runs every job after publish also when the job release was skipped", async () => {
-    // On the dispatch publish_tag the job release is skipped; a job that
-    // follows publish with the implicit success() would be skipped with it.
+  it("runs every job after publish also when publish failed after it published", async () => {
+    // A job that follows publish with the implicit success() would be skipped
+    // when a step after the publish failed (the Docker dispatch).
     const { jobs } = await workflow();
     const after = Object.entries(jobs as Record<string, Job & { needs?: unknown }>).filter(
       ([, job]) => ([] as unknown[]).concat(job.needs ?? []).includes("publish"),
@@ -639,9 +677,10 @@ type FakeRun = { databaseId: number; displayTitle: string; conclusion: string; h
 async function publishStep(
   text: string,
   env: Record<string, string>,
-  fixture: { runs?: FakeRun[]; live?: number[]; appears?: boolean } = {},
+  fixture: { runs?: FakeRun[]; live?: number[]; appears?: boolean; states?: string[] } = {},
+  job = "publish",
 ) {
-  const step = stepWith((await workflow()).jobs.publish.steps, text);
+  const step = stepWith((await workflow()).jobs[job].steps, text);
   expect(step.shell).toBe("bash");
   expect(step.run).not.toContain("${{");
   const dir = await mkdtemp(path.join(tmpdir(), "ay-publish-"));
@@ -662,10 +701,14 @@ async function publishStep(
               databaseId: 777,
               createdAt: "2999-01-01T00:00:00Z",
               displayTitle: `Build Rust Binaries ${env.TAG}`,
+              headBranch: env.TAG,
+              headSha: TAG_SHA,
             },
           ],
     ),
   );
+  // What `gh run view` answers, one line a call; the last one stays.
+  await writeFile(path.join(dir, "states"), (fixture.states ?? []).join("\n") + "\n");
   for (const id of fixture.live ?? [])
     await writeFile(
       path.join(dir, `artifacts-${id}.json`),
@@ -682,6 +725,10 @@ case "$1 $2" in
     f=${quote(dir)}/artifacts-$id.json; [ -f "$f" ] || echo '{"artifacts":[]}' > "$f"
     jq -r "$q" "$f" ;;
   "workflow run") ;;
+  "run view") f=${quote(path.join(dir, "states"))}; line=$(head -n 1 "$f")
+    if [ "$(wc -l < "$f")" -gt 1 ]; then tail -n +2 "$f" > "$f.next" && mv "$f.next" "$f"; fi
+    [ "$line" != fail ] || exit 1
+    printf '%s\n' "$line" ;;
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac`;
   await writeFile(path.join(bin, "gh"), `#!/bin/bash\n${gh}\n`, { mode: 0o755 });
@@ -697,6 +744,7 @@ esac`;
         GITHUB_REPOSITORY: "snomiao/agent-yes",
         GITHUB_SERVER_URL: "https://github.com",
         GITHUB_OUTPUT: out,
+        GITHUB_STEP_SUMMARY: path.join(dir, "summary"),
         ...env,
       },
       encoding: "utf8",
@@ -718,34 +766,37 @@ const hasJq = spawnSync("jq", ["--version"]).status === 0;
 describe.skipIf(process.platform === "win32" || !hasJq)(
   "the job publish, run against fakes",
   () => {
-    it("takes the tag of the job release after a push, and a stable vX.Y.Z on a dispatch", async () => {
-      const push = await publishStep("PUBLISH_TAG", {
-        GITHUB_EVENT_NAME: "push",
-        RELEASE_TAG: "v1.321.0",
-        PUBLISH_TAG: "",
-      });
-      expect(push.result.status, push.result.stderr).toBe(0);
-      expect(push.outputs).toEqual({ tag: "v1.321.0", version: "1.321.0" });
-      const beta = await publishStep("PUBLISH_TAG", {
-        GITHUB_EVENT_NAME: "push",
-        RELEASE_TAG: "v1.321.0-beta.2",
-        PUBLISH_TAG: "",
-      });
-      expect(beta.outputs).toEqual({ tag: "v1.321.0-beta.2", version: "1.321.0-beta.2" });
-      const dispatch = await publishStep("PUBLISH_TAG", {
-        GITHUB_EVENT_NAME: "workflow_dispatch",
-        RELEASE_TAG: "",
-        PUBLISH_TAG: "v1.321.0",
-      });
-      expect(dispatch.outputs).toEqual({ tag: "v1.321.0", version: "1.321.0" });
+    it("takes a release tag of main or of the beta branch, in a run of that tag only", async () => {
+      for (const [tag, version] of [
+        ["v1.321.0", "1.321.0"],
+        ["v1.321.0-beta.2", "1.321.0-beta.2"],
+      ]) {
+        const good = await publishStep("PUBLISH_TAG", {
+          GITHUB_REF: `refs/tags/${tag}`,
+          PUBLISH_TAG: tag!,
+        });
+        expect(good.result.status, good.result.stderr).toBe(0);
+        expect(good.outputs).toEqual({ tag, version });
+      }
       for (const tag of ["", "1.321.0", "v1.321.0-beta.3.1", "v1.321", "v1.321.0 ", "main"]) {
         const bad = await publishStep("PUBLISH_TAG", {
-          GITHUB_EVENT_NAME: "workflow_dispatch",
-          RELEASE_TAG: "",
+          GITHUB_REF: `refs/tags/${tag}`,
           PUBLISH_TAG: tag,
         });
         expect(bad.result.status, tag).not.toBe(0);
         expect(bad.outputs).toEqual({});
+      }
+      // A run of another ref: its commit is not the tag's.
+      for (const ref of ["refs/heads/main", "refs/tags/V1.321.0", "refs/tags/v1.321.0-beta.2"]) {
+        const elsewhere = await publishStep("PUBLISH_TAG", {
+          GITHUB_REF: ref,
+          PUBLISH_TAG: "v1.321.0",
+        });
+        expect(elsewhere.result.status, ref).not.toBe(0);
+        expect(elsewhere.result.stderr).toContain(
+          "dispatch it on the tag: gh workflow run release.yml --ref v1.321.0 -f publish_tag=v1.321.0",
+        );
+        expect(elsewhere.outputs).toEqual({});
       }
     });
 
@@ -756,27 +807,25 @@ describe.skipIf(process.platform === "win32" || !hasJq)(
       headSha: TAG_SHA,
       ...extra,
     });
-    const dispatchEnv = {
-      GITHUB_EVENT_NAME: "workflow_dispatch",
-      TAG: "v1.321.0",
-      RELEASE_SHA: "",
-      RELEASE_RUN: "",
-    };
+    const PACKED = 'WANT="Build Rust Binaries $TAG"';
+    const dispatchEnv = { TAG: "v1.321.0", GITHUB_SHA: TAG_SHA };
 
-    it("after a push takes the commit and the run of the job release, and asks nothing", async () => {
-      const { result, outputs, calls } = await publishStep("RELEASE_RUN", {
-        GITHUB_EVENT_NAME: "push",
-        TAG: "v1.321.0",
-        RELEASE_SHA: "c".repeat(40),
-        RELEASE_RUN: "555",
-      });
+    it("takes no run made from a commit other than its own", async () => {
+      // The run's commit is what npm provenance names: a run of the tag made
+      // from another commit is not taken, whatever the tag is now.
+      const own = "e".repeat(40);
+      const { result, outputs, calls } = await publishStep(
+        PACKED,
+        { ...dispatchEnv, GITHUB_SHA: own },
+        { runs: [run(60)], live: [60] },
+      );
       expect(result.status, result.stderr).toBe(0);
-      expect(outputs).toEqual({ sha: "c".repeat(40), run_id: "555" });
-      expect(calls).toEqual([]);
+      expect(outputs).toEqual({ sha: own, run_id: "777", dispatched: "true" });
+      expect(calls.some((call) => call.includes("/commits/"))).toBe(false);
     });
 
-    it("on a dispatch takes the newest successful run of the tag's commit whose npm-dist lives", async () => {
-      const { result, outputs, calls } = await publishStep("RELEASE_RUN", dispatchEnv, {
+    it("takes the newest successful run of its commit whose npm-dist lives", async () => {
+      const { result, outputs, calls } = await publishStep(PACKED, dispatchEnv, {
         runs: [
           run(90, { conclusion: "failure" }),
           run(80, { headSha: "d".repeat(40) }),
@@ -796,8 +845,8 @@ describe.skipIf(process.platform === "win32" || !hasJq)(
       expect(list[0]).toContain("--event workflow_dispatch --limit=100");
     });
 
-    it("on a dispatch builds the tag when no packed run is left, and says it must be waited for", async () => {
-      const { result, outputs, calls } = await publishStep("RELEASE_RUN", dispatchEnv, {
+    it("builds the tag when no packed run is left, and says it must be waited for", async () => {
+      const { result, outputs, calls } = await publishStep(PACKED, dispatchEnv, {
         runs: [run(60)],
         live: [],
       });
@@ -809,9 +858,54 @@ describe.skipIf(process.platform === "win32" || !hasJq)(
     });
 
     it("fails when the build it started does not appear", async () => {
-      const { result, outputs } = await publishStep("RELEASE_RUN", dispatchEnv, { appears: false });
+      const { result, outputs } = await publishStep(PACKED, dispatchEnv, { appears: false });
       expect(result.status).not.toBe(0);
       expect(outputs.run_id).toBeUndefined();
+    });
+
+    // The job publish-on-tag, after a push.
+    const handOff = (
+      fixture: Parameters<typeof publishStep>[2],
+      env: Record<string, string> = {},
+    ) =>
+      publishStep(
+        "gh workflow run release.yml",
+        { TAG: "v1.321.0", SHA: TAG_SHA, ...env },
+        fixture,
+        "publish-on-tag",
+      );
+
+    it("dispatches the run of the tag, finds it by tag and commit, and ends as it ends", async () => {
+      const ok = await handOff({ states: ["queued ", "in_progress ", "completed success"] });
+      expect(ok.result.status, ok.result.stderr).toBe(0);
+      expect(ok.calls).toContain(
+        "gh workflow run release.yml --repo snomiao/agent-yes --ref v1.321.0 -f publish_tag=v1.321.0",
+      );
+      expect(ok.calls.filter((call) => call.startsWith("gh run view"))).toHaveLength(3);
+      expect(ok.result.stdout).toContain("https://github.com/snomiao/agent-yes/actions/runs/777");
+      // A read that fails is read again.
+      const flaky = await handOff({ states: ["fail", "completed success"] });
+      expect(flaky.result.status, flaky.result.stderr).toBe(0);
+      for (const conclusion of ["failure", "cancelled"]) {
+        const failed = await handOff({ states: ["in_progress ", `completed ${conclusion}`] });
+        expect(failed.result.status, conclusion).toBe(1);
+        expect(failed.result.stderr).toContain(`The run of v1.321.0 concluded ${conclusion}`);
+      }
+    });
+
+    it("fails, and says how to finish, when no run of the tag at its commit appears", async () => {
+      for (const [fixture, env] of [
+        [{ appears: false }, {}],
+        // A run of the tag, but not at the commit the job release tagged.
+        [{ states: ["completed success"] }, { SHA: "f".repeat(40) }],
+      ] as const) {
+        const { result, calls } = await handOff(fixture, env as Record<string, string>);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(
+          "Finish it with: gh workflow run release.yml --ref v1.321.0 -f publish_tag=v1.321.0",
+        );
+        expect(calls.some((call) => call.startsWith("gh run view"))).toBe(false);
+      }
     });
   },
 );

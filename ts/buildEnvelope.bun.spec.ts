@@ -72,4 +72,20 @@ describe("buildEnvelope", () => {
       `reply='ay send &lt;alias-for-room-r1&gt;:worker-d:24db968a3ab1 "..."`,
     );
   });
+
+  it("emits a UTC ISO-8601 seconds timestamp t=... by default and accepts explicit instants", () => {
+    const def = buildEnvelope(base);
+    expect(def.prefix).toMatch(
+      /^<ay-msg-deadbeef from="claude alice@box:\/repo\/alpha:main#1111" t="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z" reply='/,
+    );
+
+    const ts = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
+    expect(buildEnvelope({ ...base, at: new Date(ts) }).prefix).toContain(
+      ' t="2026-01-02T03:04:05Z" ',
+    );
+    expect(buildEnvelope({ ...base, at: ts }).prefix).toContain(' t="2026-01-02T03:04:05Z" ');
+    expect(
+      buildEnvelope({ ...base, remote: { senderHost: "box" }, at: new Date(ts) }).prefix,
+    ).toContain(' t="2026-01-02T03:04:05Z" ');
+  });
 });
