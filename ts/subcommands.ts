@@ -58,12 +58,7 @@ import {
   senderLabel,
   type ObservedSender,
 } from "./messageLog.ts";
-import {
-  isNonce,
-  redactReplyTarget,
-  resolveReplyRoute,
-  type ExactLocalTarget,
-} from "./replyRoute.ts";
+import { isNonce, resolveReplyRoute, type ExactLocalTarget } from "./replyRoute.ts";
 import { badgeLabel, matchBadges, TYPING_BADGE } from "./badges.ts";
 import {
   classifyNeedsInput,
@@ -124,7 +119,6 @@ import {
   type ResolvedRemote,
   readRemotes,
   resolveRemoteSpec,
-  resolveSavedRemoteAlias,
 } from "./remotes.ts";
 import {
   cacheAgeLabel,
@@ -6853,7 +6847,6 @@ async function cmdSend(
   inputBody?: string,
   internal: {
     stream?: boolean;
-    resolvedRemote?: ResolvedRemote;
     exactLocalTarget?: ExactLocalTarget;
   } = {},
 ): Promise<number> {
@@ -6990,11 +6983,9 @@ async function cmdSend(
       throw new Error("ay send: refusing to send an empty message (stdin was empty).");
     return body;
   };
-  const streamInput = async (target: string, pinnedRemote?: ResolvedRemote): Promise<number> => {
+  const streamInput = async (target: string): Promise<number> => {
     const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
-    const remote = internal.exactLocalTarget
-      ? null
-      : (pinnedRemote ?? (await resolveRemoteSpec(target)));
+    const remote = internal.exactLocalTarget ? null : await resolveRemoteSpec(target);
     const overhead = await envelopeCostFor("\n", rawFlag, remote || undefined, remark);
     const fits = (body: string) => {
       const text = body;
@@ -7011,7 +7002,6 @@ async function cmdSend(
       (body) =>
         cmdSend(args, body, {
           stream: true,
-          resolvedRemote: remote || undefined,
           exactLocalTarget: internal.exactLocalTarget,
         }),
       fits,
@@ -7036,7 +7026,7 @@ async function cmdSend(
 
   const codeName = argv.code.toLowerCase();
   if (!internal.exactLocalTarget) {
-    const remote = internal.resolvedRemote ?? (await resolveRemoteSpec(keyword));
+    const remote = await resolveRemoteSpec(keyword);
     // --raw / AGENT_YES_SEND_RAW means "deliver verbatim"; it has to be honoured
     // on this path too, now that the remote path wraps at all.
     if (remote && argv.interrupt)
@@ -7044,7 +7034,7 @@ async function cmdSend(
         "ay send: --interrupt requires a local target; run ay send --interrupt on the target host",
       );
     if (remote && rawMessage === "-" && inputBody === undefined && argv.lines)
-      return streamInput(keyword, remote);
+      return streamInput(keyword);
     if (remote)
       return runRemoteSend(
         remote,
@@ -7654,8 +7644,9 @@ async function cmdReply(rest: string[]): Promise<number> {
   if (!nonce || nonce === "--help" || nonce === "-h") {
     process.stdout.write(
       "Usage: ay reply <nonce> <msg|-> [ay send options]\n\n" +
-        "Answer the message whose envelope tag is <ay-msg-NONCE …> (or <ay-remote-msg-NONCE …>).\n" +
-        "The sender is looked up in your own inbox; options after the nonce are `ay send`'s.\n",
+        "Answer the local message whose envelope tag is <ay-msg-NONCE …>.\n" +
+        "The sender is looked up in your own inbox (remote messages without verified\n" +
+        "transport provenance require explicit `ay send`); options after the nonce are `ay send`'s.\n",
     );
     return nonce ? 0 : 1;
   }
@@ -7678,28 +7669,9 @@ async function cmdReply(rest: string[]): Promise<number> {
     process.stderr.write(`ay reply: ${route.error}\n`);
     return 1;
   }
-  const displayTarget = redactReplyTarget(route.target);
-  let resolvedRemote: ResolvedRemote | undefined;
-  if (route.remote) {
-    const colon = route.target.indexOf(":");
-    const alias = colon > 0 ? route.target.slice(0, colon) : "";
-    const targetKeyword = colon > 0 ? route.target.slice(colon + 1) : undefined;
-    // Resolve strictly from the saved alias table — never through the
-    // general-purpose `resolveRemoteSpec` parser (which checks inline
-    // `token@host:port` before saved aliases).
-    const remote = alias ? await resolveSavedRemoteAlias(alias, targetKeyword) : null;
-    if (!remote) {
-      process.stderr.write(
-        `ay reply: remote target '${displayTarget}' does not match any configured remote alias — use \`ay send\` explicitly\n`,
-      );
-      return 1;
-    }
-    resolvedRemote = remote;
-  }
-  process.stderr.write(`ay reply: answering message ${nonce} → ${displayTarget}\n`);
+  process.stderr.write(`ay reply: answering message ${nonce} → ${route.target}\n`);
   return await cmdSend([route.target, ...rest.slice(1)], undefined, {
-    resolvedRemote,
-    exactLocalTarget: route.remote ? undefined : route.local,
+    exactLocalTarget: route.local,
   });
 }
 

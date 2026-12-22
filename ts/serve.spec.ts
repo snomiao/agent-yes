@@ -806,7 +806,7 @@ describe("daemonRegistration", () => {
 });
 
 describe("recordWireSendInbox for remote stream deliveries", () => {
-  it("records wire messages in the recipient inbox so ay reply resolves them", async () => {
+  it("records wire messages in the recipient inbox so ay reply sees them and reports the provenance refusal", async () => {
     const { readMailbox } = await import("./messageLog.ts");
     const { resolveReplyRoute } = await import("./replyRoute.ts");
     const cwd = mkdtempSync(path.join(os.tmpdir(), "ay-stream-wire-inbox-"));
@@ -822,13 +822,12 @@ describe("recordWireSendInbox for remote stream deliveries", () => {
       const inbox = await readMailbox(cwd, "inbox");
       expect(inbox).toHaveLength(1);
       expect(inbox[0]).toMatchObject({ remote: "wire", body: envelope });
-      expect(resolveReplyRoute(inbox, { agent_id: "me000000aaaa", pid: 2222 }, "3f9a1c2e")).toEqual(
-        {
-          ok: true,
-          target: "fleet:pe000000bbbb",
-          remote: true,
-        },
-      );
+      const route = resolveReplyRoute(inbox, { agent_id: "me000000aaaa", pid: 2222 }, "3f9a1c2e");
+      expect(route.ok).toBe(false);
+      if (!route.ok) {
+        expect(route.error).toMatch(/remote delivery without verified transport provenance/);
+        expect(route.error).not.toMatch(/no message 3f9a1c2e/);
+      }
 
       // Guard against regressing the stream /api/send early return before inbox recording.
       const serveSrc = await readFile(path.join(__dirname, "serve.ts"), "utf-8");

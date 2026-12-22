@@ -5849,13 +5849,13 @@ describe("subcommands.cmdReply", () => {
       // because no such agent is registered — which is exactly what we stub.
       expect(stderr.join("")).toMatch(/answering message 3f9a1c2e → pe000000bbbb/);
 
-      // A remote message whose alias does not match any configured remote on
-      // this host must be refused rather than falling back to local dispatch.
+      // Remote wire messages lack verified transport provenance, so `ay reply`
+      // fails closed and never dispatches automatically.
       await recordInbox({
         at: Date.now(),
         from: { pid: 999992, cli: "claude", cwd: "/repo/remote", agent_id: "re000000eeee" },
         to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
-        body: `<ay-remote-msg-deadbeef from="claude remote@box:/repo:main#999992" reply='ay send unknown-remote:re000000eeee "..."'>\nhi\n</ay-remote-msg-deadbeef>`,
+        body: `<ay-remote-msg-deadbeef from="claude remote@box:/repo:main#999992" reply='ay send fleet:re000000eeee "..."'>\nhi\n</ay-remote-msg-deadbeef>`,
         wrapped: false,
         remote: "wire",
       });
@@ -5863,7 +5863,7 @@ describe("subcommands.cmdReply", () => {
       expect(await runSubcommand(["bun", "cli.js", "reply", "deadbeef", "--no-wait", "done"])).toBe(
         1,
       );
-      expect(stderr.join("")).toMatch(/does not match any configured remote alias/);
+      expect(stderr.join("")).toMatch(/remote delivery without verified transport provenance/);
       expect(stderr.join("")).not.toMatch(/answering message deadbeef/);
 
       // A legacy local PID reply must require exact PID match and never fall

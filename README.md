@@ -292,7 +292,7 @@ ay read <keyword>                      # same, with pagination (--last/--range/�
                                        #   ay read <keyword> paginates the rendered log
 ay send <keyword> "next: run tests"    # append a prompt to that agent's stdin
 ay send <keyword> "" --code=ctrl-c     # send a Ctrl+C
-ay reply <nonce> "done, see PR"        # answer the <ay-msg-NONCE …> you received (sender found in your inbox)
+ay reply <nonce> "done, see PR"        # answer a local <ay-msg-NONCE …> from your inbox (remote messages ask for explicit ay send)
 ay attach <keyword...>                 # interactive attach (detach: Ctrl-\)
 ay stop <keyword>                      # graceful shutdown (claude/codex: /exit)
 ```
