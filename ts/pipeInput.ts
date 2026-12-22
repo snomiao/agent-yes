@@ -272,6 +272,7 @@ export class FirstBatch {
 export class PipeSource {
   private pending: Promise<IteratorResult<string>> | undefined;
   private readonly iterator: AsyncIterator<string>;
+  private closed = false;
   /**
    * `release` tears down the underlying stream (destroying fd 0). It is needed
    * because `return()` on a generator that is parked on a read of a silent pipe
@@ -303,8 +304,10 @@ export class PipeSource {
       this.close();
     }
   }
-  /** Stop reading and release fd 0, so the producer sees EPIPE. */
+  /** Stop reading and release fd 0, so the producer sees EPIPE. Idempotent. */
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     try {
       this.release?.();
     } catch {
@@ -580,6 +583,22 @@ export const PUMP_EXIT_QUEUED = 4;
 /** How long a draft in the agent's input box may hold piped text back. */
 export const DRAFT_WAIT_MS = 60_000;
 
+/** Sleep for `ms`, waking immediately if `signal` aborts. */
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /**
  * Wait while the agent's input box holds a draft (what `ay send` parks a
  * message for), polling every `pollMs`. True when the box is free, false when
@@ -595,12 +614,67 @@ export async function waitWhileDraft(opts: {
   now?: () => number;
 }): Promise<boolean> {
   const now = opts.now ?? Date.now;
-  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const sleep = opts.sleep ?? ((ms: number) => abortableSleep(ms, opts.signal));
   const until = now() + (opts.maxMs ?? DRAFT_WAIT_MS);
   while (!opts.signal.aborted) {
     if (!(await opts.hasDraft())) return true;
     if (now() >= until) return false;
     await sleep(opts.pollMs ?? 500);
+  }
+  return false;
+}
+
+/**
+ * Wait while the agent is mid-turn (screen shows a `working` marker), polling
+ * every `pollMs`. True once idle, false if `signal` aborted first. Unlike a
+ * user draft there is no timeout: a legitimate agent turn can take minutes, and
+ * the piped text stays in the OS pipe until the agent can accept more input.
+ */
+export async function waitWhileBusy(opts: {
+  isBusy: () => boolean | Promise<boolean>;
+  signal: AbortSignal;
+  pollMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<boolean> {
+  const sleep = opts.sleep ?? ((ms: number) => abortableSleep(ms, opts.signal));
+  while (!opts.signal.aborted) {
+    if (!(await opts.isBusy())) return true;
+    await sleep(opts.pollMs ?? 200);
+  }
+  return false;
+}
+
+/**
+ * After submitting a piped batch with Enter, give the agent a brief settle
+ * window (`settleMs`) to paint its `working` indicator, then wait until it is
+ * no longer busy. A fast or fake harness that never enters `working` returns
+ * once the settle window elapses; a busy agent holds the next batch until its
+ * turn completes.
+ */
+export async function waitForTurnToSettle(opts: {
+  isBusy: () => boolean | Promise<boolean>;
+  signal: AbortSignal;
+  settleMs?: number;
+  pollMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}): Promise<boolean> {
+  const now = opts.now ?? Date.now;
+  const sleep = opts.sleep ?? ((ms: number) => abortableSleep(ms, opts.signal));
+  const pollMs = opts.pollMs ?? 50;
+  const settleUntil = now() + (opts.settleMs ?? 300);
+  while (!opts.signal.aborted) {
+    if (await opts.isBusy()) {
+      return waitWhileBusy({
+        isBusy: opts.isBusy,
+        signal: opts.signal,
+        pollMs: Math.max(pollMs, 200),
+        sleep,
+      });
+    }
+    const remaining = settleUntil - now();
+    if (remaining <= 0) return true;
+    await sleep(Math.min(pollMs, remaining));
   }
   return false;
 }
@@ -619,8 +693,8 @@ export interface PumpResult {
  * data waits in the OS pipe, so the producer blocks and nothing is dropped.
  *
  * A finite pipe flushes at EOF and the promise resolves; the agent session is
- * not affected. If `signal` aborts (the agent exited) the source is closed so
- * the producer sees EPIPE.
+ * not affected. If `signal` aborts (the agent exited) or delivery fails with a
+ * nonzero status, the source is closed so the producer sees EPIPE.
  */
 export async function runPipePump(opts: {
   source: PipeSource;
@@ -638,10 +712,13 @@ export async function runPipePump(opts: {
   try {
     await Promise.race([
       opts.gate,
-      new Promise<void>((resolve) => opts.signal.addEventListener("abort", () => resolve())),
+      new Promise<void>((resolve) => {
+        if (opts.signal.aborted) return resolve();
+        opts.signal.addEventListener("abort", () => resolve(), { once: true });
+      }),
     ]);
     if (opts.signal.aborted) return { code: 0 };
-    await new Promise((resolve) => setTimeout(resolve, opts.settleMs ?? PUMP_SETTLE_MS));
+    await abortableSleep(opts.settleMs ?? PUMP_SETTLE_MS, opts.signal);
     if (opts.signal.aborted) return { code: 0 };
     const code = await sendStdinLines(
       opts.source.rest(opts.carry),
@@ -655,9 +732,11 @@ export async function runPipePump(opts: {
     return code ? { code, reason: "delivery to the agent failed" } : { code: 0 };
   } catch (error) {
     if (opts.signal.aborted) return { code: 0 };
-    stop();
     return { code: 1, reason: error instanceof Error ? error.message : String(error) };
   } finally {
+    // Always close the source on exit (normal, abort, throw, or nonzero
+    // delivery while the producer is silent) so fd 0 is released for EPIPE.
+    stop();
     opts.signal.removeEventListener("abort", stop);
   }
 }

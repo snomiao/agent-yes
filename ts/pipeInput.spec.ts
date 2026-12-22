@@ -22,6 +22,8 @@ import {
   isForegroundStat,
   isNestedPid,
   openControllingTty,
+  waitForTurnToSettle,
+  waitWhileBusy,
   waitWhileDraft,
   parseStdinEnv,
   runPipePump,
@@ -693,11 +695,15 @@ describe("the draft check", () => {
       false,
     );
   });
-  it("a delivery parked on a draft stops the pump and says why", async () => {
+  it("a delivery parked on a draft stops the pump, releases the source, and says why", async () => {
     const input = new PassThrough();
+    let released = 0;
     input.write("one\n");
     const result = await runPipePump({
-      source: new PipeSource(decodeStdin(input)),
+      source: new PipeSource(decodeStdin(input), () => {
+        released++;
+        input.destroy();
+      }),
       carry: "",
       gate: Promise.resolve(),
       fits: () => true,
@@ -709,7 +715,91 @@ describe("the draft check", () => {
     });
     expect(result.code).toBe(PUMP_EXIT_QUEUED);
     expect(result.reason).toMatch(/input box/);
-    input.destroy();
+    // Even while the producer is silent with an outstanding read, closing the
+    // source on nonzero delivery immediately tears down stdin for EPIPE.
+    expect(released).toBe(1);
+    expect(input.destroyed).toBe(true);
+  });
+
+  it("a nonzero delivery failure closes a silent source immediately", async () => {
+    const input = new PassThrough();
+    let released = 0;
+    input.write("first line\n");
+    const result = await runPipePump({
+      source: new PipeSource(decodeStdin(input), () => {
+        released++;
+        input.destroy();
+      }),
+      carry: "",
+      gate: Promise.resolve(),
+      fits: () => true,
+      signal: new AbortController().signal,
+      deliver: async () => 1,
+      settleMs: 0,
+      debounceMs: 10,
+      maxWaitMs: 40,
+    });
+    expect(result.code).toBe(1);
+    expect(released).toBe(1);
+    expect(input.destroyed).toBe(true);
+  });
+});
+
+describe("waiting while the agent is busy", () => {
+  it("waitWhileBusy holds until the agent is idle", async () => {
+    let checks = 0;
+    const ok = await waitWhileBusy({
+      isBusy: () => ++checks < 4,
+      signal: new AbortController().signal,
+      pollMs: 1,
+      sleep: async () => {},
+    });
+    expect(ok).toBe(true);
+    expect(checks).toBe(4);
+  });
+
+  it("waitWhileBusy returns false immediately when aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    expect(await waitWhileBusy({ isBusy: () => true, signal: controller.signal })).toBe(false);
+  });
+
+  it("waitForTurnToSettle holds the next batch once the agent paints a working marker", async () => {
+    let clock = 0;
+    let busyTicks = 0;
+    const ok = await waitForTurnToSettle({
+      // Becomes busy at t=100 (within the 300ms settle window), stays busy for 3 ticks.
+      isBusy: () => {
+        if (clock < 100) return false;
+        return ++busyTicks <= 3;
+      },
+      signal: new AbortController().signal,
+      settleMs: 300,
+      pollMs: 50,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    });
+    expect(ok).toBe(true);
+    expect(busyTicks).toBe(4);
+    expect(clock).toBeGreaterThanOrEqual(700);
+  });
+
+  it("waitForTurnToSettle proceeds after settleMs when the harness never shows a working marker", async () => {
+    let clock = 0;
+    const ok = await waitForTurnToSettle({
+      isBusy: () => false,
+      signal: new AbortController().signal,
+      settleMs: 300,
+      pollMs: 50,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    });
+    expect(ok).toBe(true);
+    expect(clock).toBe(300);
   });
 });
 

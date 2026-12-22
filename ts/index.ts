@@ -63,6 +63,8 @@ import {
   flattenForTyping,
   PUMP_EXIT_QUEUED,
   releaseStdinToDevNull,
+  waitForTurnToSettle,
+  waitWhileBusy,
   waitWhileDraft,
   isInteractive,
   isNestedPid,
@@ -535,13 +537,16 @@ export default async function agentYes({
 
   // Piped stdin: the first batch of whole lines joins the command-line prompt in
   // one first turn (`<prompt>\n\n<ay-msg-… remark='Source: stdin …'>…</ay-msg-…>`).
-  // The registry keeps only `originalPrompt`, never the piped data. Whatever was
-  // read beyond the batch is streamed after the agent is ready.
+  // The registry keeps only `originalPrompt` and `registryCliArgs`, never the
+  // piped data. Whatever was read beyond the batch is streamed after the agent
+  // is ready.
+  let pipeComposed = false;
   let pipeCarry = "";
   if (firstBatch && pipeInput) {
     const done = await firstBatch;
     pipeCarry = done.carry;
     if (done.batch) {
+      pipeComposed = true;
       prompt = composePrompt({
         prompt,
         batch: done.batch,
@@ -556,16 +561,21 @@ export default async function agentYes({
       );
   }
 
+  let registryCliArgs = [...cliArgs];
   // If possible pass prompt via cli args, its usually faster than stdin
   if (prompt && cliConf.promptArg) {
+    const registryPrompt = pipeComposed ? originalPrompt : prompt;
     if (cliConf.promptArg === "first-arg") {
       cliArgs = [prompt, ...cliArgs];
+      if (registryPrompt) registryCliArgs = [registryPrompt, ...registryCliArgs];
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg === "last-arg") {
       cliArgs = [...cliArgs, prompt];
+      if (registryPrompt) registryCliArgs = [...registryCliArgs, registryPrompt];
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg.startsWith("--")) {
       cliArgs = [cliConf.promptArg, prompt, ...cliArgs];
+      if (registryPrompt) registryCliArgs = [cliConf.promptArg, registryPrompt, ...registryCliArgs];
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg === "typed") {
       // Shell mode (bash/cmd/powershell): don't pass an argv (that would
@@ -699,7 +709,7 @@ export default async function agentYes({
     await pidStore.registerProcess({
       pid: shell.pid,
       cli,
-      args: cliArgs,
+      args: registryCliArgs,
       // The task as the user/parent wrote it — NOT the delivered `prompt`, which
       // by now carries the `<ay-init-msg>` wrapper (and any SKILL.md header /
       // peer hint). `ay ls` shows this field as the agent's role; a wall of
@@ -899,7 +909,12 @@ export default async function agentYes({
         await pidStore.registerProcess({
           pid: shell.pid,
           cli,
-          args: exactResume ? [] : args,
+          args: exactResume
+            ? []
+            : [
+                ...parseCommandString(cliCommand).slice(1),
+                ...registryCliArgs.filter((arg) => !["--continue", "--resume"].includes(arg)),
+              ],
           wrapperPid: process.pid,
           parentPid,
           prompt: exactResume ? undefined : originalPrompt,
@@ -1422,35 +1437,50 @@ export default async function agentYes({
         })
           ? frameAsPaste(text)
           : text;
-        await ctx.stdinReady.wait(pumpStop.signal);
+        const isBusy = () => Boolean(isStillWorkingQ());
+        // Wait until the agent is ready, idle (not mid-turn), and its input box
+        // holds no draft before writing the next batch. While we wait, later
+        // lines stay in the OS pipe and apply backpressure to the producer.
+        while (!pumpStop.signal.aborted) {
+          await ctx.stdinReady.wait(pumpStop.signal);
+          if (pumpStop.signal.aborted) return 1;
+          if (!(await waitWhileBusy({ isBusy, signal: pumpStop.signal }))) return 1;
+          // Never type into the user's own half-written message (the check
+          // `ay send` makes): wait for the box to be free, give up after a while.
+          const clear = await waitWhileDraft({
+            hasDraft: async () => {
+              try {
+                const mine = (await readGlobalPids({ liveOnly: true })).find(
+                  (r) => r.pid === shell.pid,
+                );
+                if (!mine) return false;
+                const { readComposerState } = await import("./subcommands.ts");
+                // Like `ay send`: a draft, or a box that holds one out of sight, parks it.
+                const { kind } = await readComposerState(mine);
+                return kind === "draft" || kind === "hidden";
+              } catch {
+                return false; // cannot see the box: deliver, as `ay send` does
+              }
+            },
+            signal: pumpStop.signal,
+          });
+          if (pumpStop.signal.aborted) return 1;
+          if (!clear) return PUMP_EXIT_QUEUED;
+          // Re-check busy in case the agent started a turn while waiting on a draft.
+          if (!isBusy()) break;
+        }
         if (pumpStop.signal.aborted) return 1;
-        // Never type into the user's own half-written message (the check
-        // `ay send` makes): wait for the box to be free, give up after a while.
-        const clear = await waitWhileDraft({
-          hasDraft: async () => {
-            try {
-              const mine = (await readGlobalPids({ liveOnly: true })).find(
-                (r) => r.pid === shell.pid,
-              );
-              if (!mine) return false;
-              const { readComposerState } = await import("./subcommands.ts");
-              // Like `ay send`: a draft, or a box that holds one out of sight, parks it.
-              const { kind } = await readComposerState(mine);
-              return kind === "draft" || kind === "hidden";
-            } catch {
-              return false; // cannot see the box: deliver, as `ay send` does
-            }
-          },
-          signal: pumpStop.signal,
-        });
-        if (pumpStop.signal.aborted) return 1;
-        if (!clear) return PUMP_EXIT_QUEUED;
         ctx.nextStdout.unready();
         shell.write(payload);
         ctx.idleWaiter.ping();
         await sleep(150); // let the paste land before the Enter that submits it
+        if (pumpStop.signal.aborted) return 1;
+        ctx.nextStdout.unready();
         shell.write("\r"); // the Enter goes after the paste end marker, never inside it
         ctx.idleWaiter.ping();
+        // Give the agent a moment to start its turn and wait until it finishes
+        // before accepting the next piped batch.
+        if (!(await waitForTurnToSettle({ isBusy, signal: pumpStop.signal }))) return 1;
         return 0;
       },
     });

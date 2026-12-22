@@ -176,6 +176,70 @@ describe.skipIf(process.platform === "win32")("piped stdin under the TypeScript 
       expect(r.argv[0]).toContain("\nevent one\nevent two\n\n</ay-msg-");
       // EOF is not a message: nothing was typed into the agent.
       expect(r.stdin).toBe("");
+      // Persisted process registry (both workspace pids.json and global pids.jsonl)
+      // must keep only the command-line prompt and args, never the piped data.
+      for (const persisted of [
+        path.join(r.dir, ".agent-yes", "pids.json"),
+        path.join(r.dir, "home", "pids.jsonl"),
+      ]) {
+        const text = await readFile(persisted, "utf8").catch(() => "");
+        expect(text).not.toContain("event one");
+        expect(text).not.toContain("event two");
+        expect(text).not.toContain("<ay-msg-");
+      }
+    } finally {
+      await cleanup(r);
+    }
+  }, 40000);
+
+  it("holds the next piped batch while the agent is busy working on the previous turn", async () => {
+    // Fake codex that enters working mode ("esc to interrupt") on receiving a
+    // submitted batch, logs BUSY_START, stays busy for 1.5s, then logs BUSY_END
+    // and returns to the idle prompt.
+    const busyFake = `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+const log = process.env.PROBE_LOG;
+appendFileSync(log, "ARGV " + JSON.stringify(process.argv.slice(2)) + "\\n");
+process.stdin.setRawMode?.(true);
+process.stdout.write("\\x1b[?2004h\\r\\n› \\r\\n");
+let busy = false;
+process.stdin.on("data", (d) => {
+  const s = d.toString();
+  appendFileSync(log, "STDIN " + JSON.stringify(s) + "\\n");
+  if (s.includes("\\r") && !busy) {
+    busy = true;
+    appendFileSync(log, "BUSY_START\\n");
+    process.stdout.write("\\x1b[2J\\x1b[H• Working (1s • esc to interrupt)\\r\\n");
+    setTimeout(() => {
+      busy = false;
+      appendFileSync(log, "BUSY_END\\n");
+      process.stdout.write("\\x1b[2J\\x1b[H› \\r\\n");
+    }, 1500);
+  }
+});
+setTimeout(() => process.exit(2), Number(process.env.EXIT_AFTER_MS ?? 20000));
+`;
+    const r = await run({
+      args: ["codex", "watch"],
+      fake: busyFake,
+      producer: async (write, end, waitFor) => {
+        write("initial\n");
+        await waitFor((log) => log.includes("ARGV"));
+        write("batch one\n");
+        await waitFor((log) => log.includes("BUSY_START"));
+        // Write batch two while the agent is actively busy on batch one.
+        write("batch two\n");
+        end();
+      },
+      stopWhen: (log) => log.includes("batch two"),
+    });
+    try {
+      const busyStart = r.log.indexOf("BUSY_START");
+      const busyEnd = r.log.indexOf("BUSY_END");
+      const batchTwo = r.log.indexOf("batch two");
+      expect(busyStart).toBeGreaterThanOrEqual(0);
+      expect(busyEnd).toBeGreaterThan(busyStart);
+      expect(batchTwo).toBeGreaterThan(busyEnd);
     } finally {
       await cleanup(r);
     }

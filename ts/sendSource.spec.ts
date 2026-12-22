@@ -188,4 +188,117 @@ describe("ay send --source (text piped in by `producer | ay <cli>`)", () => {
     },
     30000,
   );
+
+  it.skipIf(!unix)(
+    "waits for a draft to clear under --source instead of parking into the pending queue, and stops with exit 4 on timeout",
+    async () => {
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { listPending } = await import("./composerGuard.ts");
+      const fifo = path.join(testHome, "agent-draft.fifo");
+      if (spawnSync("mkfifo", [fifo]).status !== 0) return;
+      const reader = fs.openSync(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+      heldFds.push(reader);
+      const logFile = path.join(testHome, "agent-draft.raw.log");
+      // Boxed codex composer showing a live user draft.
+      fs.writeFileSync(logFile, "\r\n› my half-typed draft\r\n  gpt-5 · 90% context left\r\n");
+      await appendGlobalPid({
+        pid: process.pid,
+        cli: "codex",
+        prompt: null,
+        cwd: process.cwd(),
+        log_file: logFile,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now() - 60_000,
+      });
+
+      const savedDraftWait = process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+      process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = "350";
+      const stdin = new PassThrough();
+      const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
+      Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+      const err = capture(process.stderr);
+      const out = capture(process.stdout);
+      try {
+        // Case 1: draft never clears -> stops with exit 4 (SEND_EXIT_QUEUED),
+        // nothing parked in pending queue, nothing written to the FIFO.
+        const sent = run([
+          String(process.pid),
+          "--stdin",
+          "--lines",
+          "--source",
+          "stdin",
+          "--no-wait",
+        ]);
+        stdin.write("batch one\n");
+        const code = await sent;
+        expect(code).toBe(4);
+        expect(err.text()).toContain("held text for too long");
+        expect(await listPending(process.pid)).toHaveLength(0);
+        const buf = Buffer.alloc(4096);
+        let readBytes = 0;
+        try {
+          readBytes = fs.readSync(reader, buf, 0, buf.length, null);
+        } catch {
+          readBytes = 0;
+        }
+        expect(readBytes).toBe(0);
+      } finally {
+        stdin.end();
+        Object.defineProperty(process, "stdin", original);
+        err.restore();
+        out.restore();
+        if (savedDraftWait === undefined) delete process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+        else process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = savedDraftWait;
+      }
+
+      // Case 2: draft clears within the timeout -> delivered cleanly with exit 0.
+      const savedDraftWait2 = process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+      process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = "3000";
+      const stdin2 = new PassThrough();
+      Object.defineProperty(process, "stdin", { value: stdin2, configurable: true });
+      const err2 = capture(process.stderr);
+      const out2 = capture(process.stdout);
+      try {
+        const sent = run([
+          String(process.pid),
+          "--stdin",
+          "--lines",
+          "--source",
+          "stdin",
+          "--no-wait",
+        ]);
+        stdin2.write("delivered after clear\n");
+        stdin2.end();
+        setTimeout(() => {
+          fs.writeFileSync(logFile, "\x1b[2J\x1b[H› \r\n  gpt-5 · 90% context left\r\n");
+        }, 200);
+        const code = await sent;
+        expect(code, err2.text()).toBe(0);
+        expect(await listPending(process.pid)).toHaveLength(0);
+        const buf = Buffer.alloc(1 << 16);
+        let received = "";
+        for (;;) {
+          let n = 0;
+          try {
+            n = fs.readSync(reader, buf, 0, buf.length, null);
+          } catch {
+            break;
+          }
+          if (!n) break;
+          received += buf.subarray(0, n).toString();
+        }
+        expect(received).toContain("delivered after clear");
+      } finally {
+        Object.defineProperty(process, "stdin", original);
+        err2.restore();
+        out2.restore();
+        if (savedDraftWait2 === undefined) delete process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+        else process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = savedDraftWait2;
+      }
+    },
+    30000,
+  );
 });

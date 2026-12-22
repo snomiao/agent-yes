@@ -898,8 +898,14 @@ pub enum PumpResult {
 const MAX_RESTARTS: u32 = 5;
 
 /// The `ay send --lines` exit code for "queued": the target's composer had the
-/// user's own text, so the message is parked, not delivered.
+/// user's own text, so delivery was parked or timed out waiting for the draft.
 const EXIT_QUEUED: i32 = 4;
+
+/// True when `ay send --source` already waited out the full draft timeout and
+/// gave up — restarting it would multiply the wait and swallow the error at EOF.
+fn is_draft_timeout(reason: &str) -> bool {
+    reason.contains("held text for too long")
+}
 
 /// Keeps the last lines an `ay send` child wrote to stderr, for the reason
 /// shown when it fails.
@@ -974,14 +980,11 @@ fn exit_code_of(status: std::process::ExitStatus) -> i32 {
 /// the child block when it is busy delivering, so a busy agent stops the reads,
 /// the pipe fills and the producer blocks: nothing is dropped.
 ///
-/// Exit codes of the child: 0 at EOF is done; 4 (queued) at EOF is the last
-/// batch parked (earlier ones may be too), which is not an error; anything else
-/// is a failure and stops the reading.
-///
-/// Current `ay send --lines` keeps streaming past a queued batch and reports 4
-/// only at EOF, so it never exits 4 before EOF. Older launchers stopped the
-/// stream on the first queued batch, so a 4 before EOF still restarts the
-/// child (at most [`MAX_RESTARTS`] times, `restart_delay` apart); never at EOF.
+/// Exit codes of the child: 0 at EOF is done; 4 (queued) when the child reports
+/// a draft timeout stops delivery immediately (both mid-stream and at EOF) and
+/// records the reason; a legacy 4 without a draft timeout still restarts up to
+/// [`MAX_RESTARTS`] times before EOF and is accepted at EOF; anything else is a
+/// failure and stops the reading.
 pub fn run_pump(
     mut input: PumpInput,
     spawn: &mut dyn FnMut() -> std::io::Result<std::process::Child>,
@@ -1021,7 +1024,8 @@ pub fn run_pump(
                 // We ended it (shutdown): not a failure.
                 return Some(PumpResult::Stopped);
             }
-            if code == EXIT_QUEUED && !eof {
+            let why = stderr.reason();
+            if code == EXIT_QUEUED && !eof && !is_draft_timeout(&why) {
                 restarts += 1;
                 if restarts > MAX_RESTARTS {
                     let reason = format!(
@@ -1034,7 +1038,6 @@ pub fn run_pump(
                 sleep_unless_stopped(shared, restart_delay);
                 return None;
             }
-            let why = stderr.reason();
             let reason = if code == 0 {
                 "the ay launcher stopped reading before the stream ended".to_string()
             } else if why.is_empty() {
@@ -1120,8 +1123,15 @@ pub fn run_pump(
                         _ if shared.stopped() => PumpResult::Stopped,
                         0 => PumpResult::Finished,
                         EXIT_QUEUED => {
-                            info!("pump: the last batch is parked (the composer holds text)");
-                            PumpResult::Finished
+                            let why = stderr.reason();
+                            if is_draft_timeout(&why) {
+                                let reason = format!("exit {code}: {why}");
+                                shared.fail(reason.clone());
+                                PumpResult::Failed(reason)
+                            } else {
+                                info!("pump: the last batch is parked (the composer holds text)");
+                                PumpResult::Finished
+                            }
                         }
                         _ => {
                             let why = stderr.reason();
@@ -2387,6 +2397,54 @@ mod tests {
         assert_eq!(result, PumpResult::Finished);
         assert_eq!(runs.load(Ordering::Relaxed), 1);
         assert!(shared.failure().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pump_stops_immediately_on_draft_timeout_mid_stream() {
+        let rig = pump_rig("", false);
+        let shared = PumpShared::new();
+        let runs = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counter = runs.clone();
+        let mut inner = script_child(
+            "echo 'ay send: the agent'\''s input box held text for too long (delivery stopped)' >&2; exit 4",
+        );
+        let mut spawn = move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            inner()
+        };
+        let result = run_pump(rig.input, &mut spawn, &shared, Duration::from_millis(5));
+        let PumpResult::Failed(reason) = result else {
+            panic!("expected a failure, got {result:?}");
+        };
+        assert!(reason.contains("held text for too long"), "{reason}");
+        assert_eq!(
+            runs.load(Ordering::Relaxed),
+            1,
+            "must not multiply the draft wait"
+        );
+        assert!(rig.stop.load(Ordering::Relaxed));
+        assert!(shared.failure().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pump_fails_on_draft_timeout_at_eof() {
+        let rig = pump_rig("last\n", true);
+        let shared = PumpShared::new();
+        let result = run_pump(
+            rig.input,
+            &mut script_child(
+                "cat > /dev/null; echo 'ay send: the agent'\''s input box held text for too long (delivery stopped)' >&2; exit 4",
+            ),
+            &shared,
+            Duration::from_millis(5),
+        );
+        let PumpResult::Failed(reason) = result else {
+            panic!("expected a failure, got {result:?}");
+        };
+        assert!(reason.contains("held text for too long"), "{reason}");
+        assert!(shared.failure().is_some());
     }
 
     #[cfg(unix)]

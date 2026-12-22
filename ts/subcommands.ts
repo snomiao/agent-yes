@@ -3,6 +3,7 @@ import { addVersions } from "./agentVersions.ts";
 import { xmlAttribute, xmlText } from "./envelopeXml.ts";
 import { sendStdinLines } from "./sendStdin.ts";
 import { decodeStdin, flattenForTyping, sanitizeControls } from "./pipeText.ts";
+import { DRAFT_WAIT_MS, envNumber, waitWhileBusy, waitWhileDraft } from "./pipeInput.ts";
 import { sendStream } from "./stream/send.ts";
 /**
  * `ay ls / read / cat / tail / head / send` subcommand implementations.
@@ -6827,14 +6828,16 @@ export async function streamSendBatches(
   source: AsyncIterable<Uint8Array | string>,
   send: (body: string) => Promise<number>,
   fits: (body: string) => boolean,
-  options?: Parameters<typeof sendStdinLines>[3],
+  options?: Parameters<typeof sendStdinLines>[3] & { onQueued?: "continue" | "stop" },
 ): Promise<number> {
+  const stopOnQueued = options?.onQueued === "stop";
   let queued = 0;
   const code = await sendStdinLines(
     source,
     async (body) => {
       const rc = await send(body);
       if (rc !== SEND_EXIT_QUEUED) return rc;
+      if (stopOnQueued) return rc;
       queued++;
       return 0;
     },
@@ -6842,6 +6845,7 @@ export async function streamSendBatches(
     options,
   );
   if (code) {
+    if (code === SEND_EXIT_QUEUED && stopOnQueued) return code;
     process.stderr.write(
       `ay send: stdin streaming stopped: a batch failed (exit ${code}); remaining input was not sent.` +
         (queued
@@ -7025,7 +7029,7 @@ async function cmdSend(
       source ? decodeStdin(process.stdin) : process.stdin,
       (body) => cmdSend(args, body, { stream: true }),
       fits,
-      source ? { oversize: "truncate" } : undefined,
+      source ? { oversize: "truncate", onQueued: "stop" } : undefined,
     );
   };
 
@@ -7388,102 +7392,165 @@ async function cmdSend(
   };
   // A draft nobody is touching (unchanged at 1, 2, 4, 8 s) is submitted for its
   // owner, so it does not hold this message until someone clears the box.
+  // Skipped for --source: piped text waits for the user's draft instead of
+  // submitting their half-typed line.
   if (
     fullBody &&
     !interrupt &&
     !noWait &&
     !parkReason &&
+    !source &&
     (await listPending(record.pid)).length === 0
   ) {
     await submitStableDraft(record);
   }
+  // For piped stdin (`--source`), apply backpressure while the target is busy
+  // or its input box holds a draft (up to DRAFT_WAIT_MS = 1 minute) instead of
+  // parking batches into an unbounded pending queue. While waiting, stdin is
+  // not read so the OS pipe fills and blocks the producer.
+  const sourceBackpressure = Boolean(source && fullBody);
+  const draftWaitMs = envNumber(process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS) ?? DRAFT_WAIT_MS;
+  const draftDeadline = Date.now() + draftWaitMs;
+  const draftPollMs = Math.min(500, Math.max(20, Math.floor(draftWaitMs / 4)));
+  let draftTimedOut = false;
+
   // The body and its Enter are ONE transaction: every gap between them (the
   // paste-settle wait, the submit-confirm retries) is a window where another
   // writer's bytes would land mid-message. See ts/ipcLock.ts.
   try {
-    await withIpcLock(
-      record.pid,
-      async () => {
-        // Composer guard (ts/composerGuard.ts): never type into someone else's
-        // draft. Checked under the input lock, right before the write, so no
-        // other `ay send` can change the composer between the check and the
-        // paste. A message already parked for this pid also parks this one, so
-        // delivery keeps send order.
-        // Dedupe at the sink: the same agent re-sending the same body within a
-        // minute (it read rc=4 QUEUED as a failure) is dropped, not typed or
-        // parked twice. --force and human (shell) senders are exempt.
-        // A --lines stream is exempt too: identical batches are separate events.
-        const dedupeKey = force || !body || internal.stream ? null : senderKey(mailBase.from);
-        if (dedupeKey) {
-          duplicateOf = await findRecentDuplicate(record.pid, dedupeKey, body);
-          if (duplicateOf) return;
-        }
-        const park = async () => {
-          if (dedupeKey) await noteRecentSend(record.pid, dedupeKey, body, "queued");
-          await enqueuePending({
-            queuedAt: Date.now(),
-            pid: record.pid,
-            fifoPath,
-            fullBody,
-            trailing,
-            interrupt,
-            identity,
-            record: mailBase,
-            ...(internal.stream || source !== undefined ? { dedupe: false } : {}),
-          });
-          parked = true;
+    for (;;) {
+      let retryAfterDraft = false;
+      if (sourceBackpressure) {
+        const abort = new AbortController();
+        const targetWorking = async () => {
+          if (!isPidAlive(record.pid)) {
+            abort.abort();
+            return false;
+          }
+          if (noWait || !record.log_file) return false;
+          const cfg = (await cliDefaults())[record.cli];
+          if (!cfg?.working?.length) return false;
+          const lines = await renderLogTailLines(record.log_file, 40).catch(() => null);
+          return Boolean(lines && isWorkingScreen(lines, cfg.working));
         };
-        if (interrupt && (await interruptPermissionPrompt(record))) {
-          process.stderr.write(
-            "ay send: --interrupt skipped: target is at a permission/confirmation prompt; sending as usual\n",
-          );
-          interrupt = false;
+        const targetHasDraftOrPending = async () => {
+          if (!isPidAlive(record.pid)) {
+            abort.abort();
+            return false;
+          }
+          if ((await listPending(record.pid)).length > 0) return true;
+          if (!record.log_file) return false;
+          const { kind } = await readComposerState(record);
+          return kind === "draft" || kind === "hidden";
+        };
+        await waitWhileBusy({ isBusy: targetWorking, signal: abort.signal, pollMs: 200 });
+        if (!abort.signal.aborted) {
+          const remaining = Math.max(0, draftDeadline - Date.now());
+          const clear = await waitWhileDraft({
+            hasDraft: targetHasDraftOrPending,
+            signal: abort.signal,
+            maxMs: remaining,
+            pollMs: draftPollMs,
+          });
+          if (!clear && !abort.signal.aborted) {
+            draftTimedOut = true;
+            break;
+          }
         }
-        if (fullBody) {
-          if (!parkReason && (await listPending(record.pid)).length)
-            parkReason = "earlier messages to this agent are still queued";
-          if (!parkReason) {
-            if (record.cli === "agy") await ensureAgyComposerFocus(record, fifoPath);
+      }
+      parkReason = sourceBackpressure ? null : parkReason;
+      await withIpcLock(
+        record.pid,
+        async () => {
+          // Composer guard (ts/composerGuard.ts): never type into someone else's
+          // draft. Checked under the input lock, right before the write, so no
+          // other `ay send` can change the composer between the check and the
+          // paste. A message already parked for this pid also parks this one, so
+          // delivery keeps send order.
+          // Dedupe at the sink: the same agent re-sending the same body within a
+          // minute (it read rc=4 QUEUED as a failure) is dropped, not typed or
+          // parked twice. --force and human (shell) senders are exempt.
+          // A --lines stream is exempt too: identical batches are separate events.
+          const dedupeKey = force || !body || internal.stream ? null : senderKey(mailBase.from);
+          if (dedupeKey) {
+            duplicateOf = await findRecentDuplicate(record.pid, dedupeKey, body);
+            if (duplicateOf) return;
+          }
+          const park = async () => {
+            if (dedupeKey) await noteRecentSend(record.pid, dedupeKey, body, "queued");
+            await enqueuePending({
+              queuedAt: Date.now(),
+              pid: record.pid,
+              fifoPath,
+              fullBody,
+              trailing,
+              interrupt,
+              identity,
+              record: mailBase,
+              ...(internal.stream || source !== undefined ? { dedupe: false } : {}),
+            });
+            parked = true;
+          };
+          if (interrupt && (await interruptPermissionPrompt(record))) {
+            process.stderr.write(
+              "ay send: --interrupt skipped: target is at a permission/confirmation prompt; sending as usual\n",
+            );
+            interrupt = false;
+          }
+          if (fullBody) {
+            if (!parkReason && (await listPending(record.pid)).length)
+              parkReason = "earlier messages to this agent are still queued";
+            if (!parkReason) {
+              if (record.cli === "agy") await ensureAgyComposerFocus(record, fifoPath);
+              const composer = await readComposerState(record);
+              if (composer.kind === "draft")
+                parkReason = `its input box holds a draft (${composer.chars} chars)`;
+              else if (composer.kind === "hidden")
+                parkReason = composer.picker
+                  ? `${composer.reason}; close it with: ay key ${record.pid} esc`
+                  : composer.reason;
+              else if (composer.kind === "unknown")
+                process.stderr.write(
+                  `warning: ay send could not see pid ${record.pid}'s input box (${composer.reason}) — sending without the draft check.\n`,
+                );
+            }
+            if (parkReason) {
+              if (sourceBackpressure && internal.stream) {
+                // Never park piped --lines batches into an unbounded pending queue:
+                // release the lock and keep waiting until draftDeadline, then stop.
+                if (Date.now() < draftDeadline) retryAfterDraft = true;
+                else draftTimedOut = true;
+                return;
+              }
+              await park();
+              return;
+            }
+          }
+          if (interrupt) {
+            await interruptSendTarget(record, fifoPath);
+            // Cancellation can restore a prior draft. Recheck before pasting so
+            // stopping the turn never submits or overwrites that restored input.
             const composer = await readComposerState(record);
-            if (composer.kind === "draft")
-              parkReason = `its input box holds a draft (${composer.chars} chars)`;
-            else if (composer.kind === "hidden")
-              parkReason = composer.picker
-                ? `${composer.reason}; close it with: ay key ${record.pid} esc`
-                : composer.reason;
-            else if (composer.kind === "unknown")
-              process.stderr.write(
-                `warning: ay send could not see pid ${record.pid}'s input box (${composer.reason}) — sending without the draft check.\n`,
-              );
+            if (composer.kind === "draft" || composer.kind === "hidden") {
+              parkReason = "input box was occupied after cancelling the current turn";
+              await park();
+              return;
+            }
           }
-          if (parkReason) {
-            await park();
-            return;
-          }
-        }
-        if (interrupt) {
-          await interruptSendTarget(record, fifoPath);
-          // Cancellation can restore a prior draft. Recheck before pasting so
-          // stopping the turn never submits or overwrites that restored input.
-          const composer = await readComposerState(record);
-          if (composer.kind === "draft" || composer.kind === "hidden") {
-            parkReason = "input box was occupied after cancelling the current turn";
-            await park();
-            return;
-          }
-        }
-        ({
-          confirmed,
-          screen: lastScreen,
-          submission: receipt.submission,
-        } = await deliverBody(record, fifoPath, fullBody, trailing, identity, canConfirm));
-        if (dedupeKey) await noteRecentSend(record.pid, dedupeKey, body, "sent");
-      },
-      (why) =>
-        process.stderr.write(
-          `warning: ay send writing pid ${record.pid} without the input lock (${why})\n`,
-        ),
-    );
+          ({
+            confirmed,
+            screen: lastScreen,
+            submission: receipt.submission,
+          } = await deliverBody(record, fifoPath, fullBody, trailing, identity, canConfirm));
+          if (dedupeKey) await noteRecentSend(record.pid, dedupeKey, body, "sent");
+        },
+        (why) =>
+          process.stderr.write(
+            `warning: ay send writing pid ${record.pid} without the input lock (${why})\n`,
+          ),
+      );
+      if (!retryAfterDraft) break;
+    }
   } catch (e) {
     // The reader can die between the probe above and this write — a lock wait
     // is a real window, and so is the write itself: a reader present at open()
@@ -7498,6 +7565,12 @@ async function cmdSend(
       `ay send: pid ${record.pid} (${record.cli}) became UNREACHABLE mid-send — its stdin FIFO ${fifoPath} stopped taking a writer (${code}). The message may be partly delivered. Retire the row with: ay stop ${record.pid} (registry only, sends no signal); ay restart writes to this same FIFO and would fail the same way.\n`,
     );
     return SEND_EXIT_UNREACHABLE;
+  }
+  if (draftTimedOut) {
+    process.stderr.write(
+      `ay send: the agent's input box held text for too long (delivery stopped)\n`,
+    );
+    return SEND_EXIT_QUEUED;
   }
   if (duplicateOf) {
     const dup = duplicateOf as RecentSend;
@@ -7628,6 +7701,7 @@ async function cmdSend(
     const tip = stopTipForCli(record.cli, record.pid);
     if (tip) process.stderr.write(tip);
   }
+  if (submission === "queued" && sourceBackpressure && internal.stream) return 0;
   return submission === "queued" ? SEND_EXIT_QUEUED : confirmed ? 0 : 1;
 }
 
