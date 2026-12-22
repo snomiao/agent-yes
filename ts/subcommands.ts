@@ -6872,13 +6872,19 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
       const expired = Date.now() - msg.queuedAt > PENDING_MAX_AGE_MS;
       if (gone || expired) {
         const why = gone ? "target exited before its input box was free" : "expired after 24h";
-        for (const n of gone ? names : [name]) await retirePending(pid, n, why);
-        await recordMessage({
-          at: Date.now(),
-          ...(msg.record as Omit<MessageRecord, "at">),
-          confirmed: false,
-          submission: "retired",
-        } as MessageRecord);
+        for (const n of gone ? names : [name]) {
+          // Every dropped message gets a `retired` entry, so none stays routable
+          // as a queued placeholder.
+          const dropped = n === name ? msg : await readPending(pid, n);
+          await retirePending(pid, n, why);
+          if (dropped)
+            await recordMessage({
+              at: Date.now(),
+              ...(dropped.record as Omit<MessageRecord, "at">),
+              confirmed: false,
+              submission: "retired",
+            } as MessageRecord);
+        }
         if (gone) return 1;
         continue;
       }
@@ -6891,6 +6897,12 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           name,
           `duplicate of the same sender's identical message delivered ${Math.round((Date.now() - prev) / 1000)}s ago`,
         );
+        await recordMessage({
+          at: Date.now(),
+          ...(msg.record as Omit<MessageRecord, "at">),
+          confirmed: false,
+          submission: "retired",
+        } as MessageRecord);
         continue;
       }
       const found = (await readGlobalPids()).find((r) => r.pid === pid);
@@ -6981,6 +6993,26 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
   }
 }
 
+/**
+ * Why a message pinned to `record`'s exact session may no longer be delivered, or null
+ * when the live registration still is that session. Read under the input lock: the pid
+ * may have exited or been recycled while the sender waited for it.
+ */
+export async function pinnedTargetChanged(record: {
+  pid: number;
+  agent_id?: string | null;
+  started_at?: number;
+}): Promise<string | null> {
+  const live = (await readGlobalPids({ liveOnly: true })).find((r) => r.pid === record.pid);
+  if (!live) return `pid ${record.pid} is gone`;
+  return sessionChanged(live, {
+    agentId: record.agent_id ?? null,
+    startedAt: record.started_at ?? null,
+  })
+    ? `pid ${record.pid} now belongs to a different session than the message was addressed to`
+    : null;
+}
+
 /** Does the live registration differ from the exact session a parked message was addressed to? */
 export function sessionChanged(
   record: { agent_id?: string | null; started_at?: number },
@@ -6989,7 +7021,7 @@ export function sessionChanged(
   if (!expected) return false;
   return Boolean(
     (expected.agentId && record.agent_id !== expected.agentId) ||
-      (expected.startedAt && record.started_at !== expected.startedAt),
+    (expected.startedAt && record.started_at !== expected.startedAt),
   );
 }
 
@@ -7686,6 +7718,14 @@ async function cmdSend(
         // other `ay send` can change the composer between the check and the
         // paste. A message already parked for this pid also parks this one, so
         // delivery keeps send order.
+        // A message pinned to one exact session (a reply, or an exact local target)
+        // revalidates that identity under the lock, before anything is written: the
+        // pid may have exited or been recycled while this waited (e.g. `ay reply -`
+        // blocked on stdin EOF), and nothing may be typed into whatever holds it now.
+        if (internal.replyNonce || internal.exactLocalTarget) {
+          const stale = await pinnedTargetChanged(record);
+          if (stale) throw new Error(`ay send: ${stale}; nothing was sent`);
+        }
         // Dedupe at the sink: the same agent re-sending the same body within a
         // minute (it read rc=4 QUEUED as a failure) is dropped, not typed or
         // parked twice. --force and human (shell) senders are exempt.
