@@ -5720,6 +5720,16 @@ export async function composerIsMenuCursor(record: GlobalPidRecord): Promise<boo
     const matchesNeedsInput = (t: string) =>
       patterns.some((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, "")).test(t));
     if (numberedRow) {
+      // A multi-line numbered DRAFT in a valid box (`❯ 1. First` / `2. Second`) under
+      // composer footer chrome and no dialog footer is a draft, not a menu.
+      const below = texts.slice(prompt + 1).join("\n");
+      if (
+        // a ruled box (rule above the prompt row), not merely a footer under it
+        composerBoxed(texts, record.cli, true) &&
+        /\? for shortcuts|shift\+tab|bypass permissions|accept edits|plan mode/i.test(below) &&
+        !/esc to cancel|enter to select|tab to amend/i.test(below)
+      )
+        return false;
       const corroborated =
         texts.slice(prompt + 1).some((t) => /^\s*(?:[❯›>]\s*)?\d+\.\s/u.test(t)) ||
         // The cursor may sit on a LATER option (`› 2. Cancel`): the option just above
@@ -5862,8 +5872,12 @@ async function readLogTailBytes(logPath: string): Promise<Uint8Array | null> {
  */
 export async function enterDialogShown(logPath: string | undefined, cli: string): Promise<boolean> {
   if (!logPath) return false;
-  const enter = (await cliDefaults())[cli]?.enter;
+  const cfg = (await cliDefaults())[cli];
+  const enter = cfg?.enter;
   if (!enter?.length) return false;
+  // Park only where a release exists: a CLI with no supported composer and no ready
+  // marker (Amp) could never leave the queue once parked at its dialog.
+  if (!hasSupportedComposer(cli) && !cfg?.ready?.length && !DRAIN_READY_MARKERS[cli]) return false;
   const lines = await renderLogTailLines(logPath, 40);
   if (!lines) return false;
   const text = lines.join("\n");

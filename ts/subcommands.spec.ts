@@ -6798,6 +6798,60 @@ describe("prompt-parked drain safety", () => {
     }
   });
 
+  it("never parks a send at an auto-answered dialog for a CLI with no release path (Amp)", async () => {
+    const { enterDialogShown } = await import("./subcommands.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-amp-dialog-"));
+    try {
+      const log = path.join(dir, "amp.log");
+      await writeFile(log, "\x1b[2J\x1b[H  \u2713 Approve running `ls`?\r\n");
+      // Amp has no supported composer, no ready pattern and no drain marker.
+      expect(await enterDialogShown(log, "amp")).toBe(false);
+      // OpenCode has a drain marker, so its dialog still parks.
+      const oc = path.join(dir, "oc.log");
+      await writeFile(
+        oc,
+        "\x1b[2J\x1b[H  \u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      expect(await enterDialogShown(oc, "opencode")).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a boxed multi-line numbered draft under composer footer chrome as a draft", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-boxed-draft-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const write = async (name: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli: "claude", log_file: file } as never;
+      };
+      const draft = await write("draft.log", [
+        "  done with the last step",
+        rule,
+        "\u276f 1. First item",
+        "  2. Second item",
+        rule,
+        "  ? for shortcuts",
+      ]);
+      expect(await composerIsMenuCursor(draft)).toBe(false);
+      // The same box under a DIALOG footer is a live menu.
+      const menu = await write("menu.log", [
+        "Do you want to proceed?",
+        rule,
+        "\u276f 1. First item",
+        "  2. Second item",
+        rule,
+        "  Esc to cancel",
+      ]);
+      expect(await composerIsMenuCursor(menu)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps waiting on a cleared screen, and releases only on a visible prompt-free screen", async () => {
     const { promptStillShown } = await import("./subcommands.ts");
     const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
