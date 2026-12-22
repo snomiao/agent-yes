@@ -80,10 +80,15 @@ export async function openVerifiedLiveLog(
       return null;
     }
     if (!procFd) return fh;
-    const [linkTarget, pathStat] = await Promise.all([
-      readlink(livePath).catch(() => null),
+    // Prefer the pinned handle's own /proc/self/fd link: it describes the file
+    // actually opened, so a wrapper reusing the fd number mid-verification
+    // cannot make the target check and the read disagree. Fall back to the
+    // recorded link where /proc/self/fd is unavailable.
+    const [selfTarget, pathStat] = await Promise.all([
+      readlink(`/proc/self/fd/${fh.fd}`).catch(() => null),
       stat(livePath).catch(() => null),
     ]);
+    const linkTarget = selfTarget ?? (await readlink(livePath).catch(() => null));
     const expectedOk =
       linkTarget === expectedLogPath || linkTarget === `${expectedLogPath} (deleted)`;
     const inodeOk = pathStat !== null && pathStat.dev === fdStat.dev && pathStat.ino === fdStat.ino;
