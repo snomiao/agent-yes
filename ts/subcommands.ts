@@ -6023,6 +6023,16 @@ function selfCorroborationError(platform: NodeJS.Platform = process.platform): s
   return "ay send: @myself requires a corroborated agent-yes session";
 }
 
+/** `ay reply` reads the caller's inbox, so it needs the same corroborated identity as `@myself`. */
+export function replyCorroborationError(via: SenderVia | undefined): string | null {
+  if (via === undefined || via === "env" || via === "ancestry") return null;
+  return (
+    "ay reply: your agent identity is not corroborated (" +
+    via +
+    "); use `ay send <target> …` explicitly"
+  );
+}
+
 export function assertSelfDelivery(
   sender: Pick<GlobalPidRecord, "pid" | "agent_id"> | null,
   target: Pick<GlobalPidRecord, "pid" | "agent_id">,
@@ -7135,6 +7145,10 @@ async function cmdSend(
               : `no live agent has exact pid ${target.value}`,
           );
         }
+        if (matches.length > 1)
+          throw new Error(
+            `ay send: ${matches.length} live agents match ${target.kind} "${target.value}" (duplicate identity); use \`ay send <pid> …\` explicitly`,
+          );
         return matches[0]!;
       })()
     : // Recheck the pinned sender against live records for every batch, even with --all.
@@ -7734,7 +7748,12 @@ async function cmdReply(rest: string[]): Promise<number> {
     );
     return 1;
   }
-  const { agent } = await senderContext();
+  const { agent, via } = await senderContext();
+  const uncorroborated = replyCorroborationError(agent ? via : undefined);
+  if (agent && uncorroborated) {
+    process.stderr.write(`${uncorroborated}\n`);
+    return 1;
+  }
   if (!agent) {
     process.stderr.write(
       "ay reply: run it from inside an agent (your inbox is found through your agent identity); " +

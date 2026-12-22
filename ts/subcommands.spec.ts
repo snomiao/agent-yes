@@ -5792,6 +5792,59 @@ describe("subcommands.cmdReply", () => {
     expect(stderr.join("")).toMatch(/not a message nonce/);
   });
 
+  it("replyCorroborationError accepts only corroborated identities", async () => {
+    const { replyCorroborationError } = await loadModule();
+    expect(replyCorroborationError("env")).toBeNull();
+    expect(replyCorroborationError("ancestry")).toBeNull();
+    expect(replyCorroborationError("env-uncorroborated")).toMatch(/not corroborated/);
+    expect(replyCorroborationError("env-unverified")).toMatch(/not corroborated/);
+  });
+
+  it("refuses to reply when two live agents share the sender's agent_id", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const { recordInbox } = await import("./messageLog.ts");
+    const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
+    try {
+      const base = {
+        cli: "claude",
+        prompt: null,
+        cwd,
+        log_file: null,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now() - 60_000,
+        agent_id: "dd0000000001",
+      };
+      await appendGlobalPid({ ...base, pid: 999981 });
+      await appendGlobalPid({ ...base, pid: 999982 });
+      await appendGlobalPid({
+        ...base,
+        cli: "codex",
+        pid: process.pid,
+        wrapper_pid: process.ppid,
+        parent_pid: null,
+        agent_id: "aaaa0000dddd",
+      });
+      process.env[envKey] = String(process.ppid);
+      await recordInbox({
+        at: Date.now(),
+        nonce: "d00d0001",
+        from: { pid: 999981, cli: "claude", cwd, agent_id: "dd0000000001" },
+        to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
+        body: "dup",
+        wrapped: true,
+      });
+      expect(await runSubcommand(["bun", "cli.js", "reply", "d00d0001", "--no-wait", "ok"])).toBe(
+        1,
+      );
+      expect(stderr.join("")).toMatch(/duplicate identity/);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("--help prints usage and exits 0", async () => {
     const { runSubcommand } = await loadModule();
     const out: string[] = [];
@@ -5827,11 +5880,11 @@ describe("subcommands.cmdReply", () => {
         exit_code: null,
         exit_reason: null,
         started_at: Date.now(),
-        wrapper_pid: 515151,
+        wrapper_pid: process.ppid,
         parent_pid: null,
         agent_id: "aaaa0000cccc",
       });
-      process.env[envKey] = "515151";
+      process.env[envKey] = String(process.ppid);
       expect(await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "hi"])).toBe(1);
       expect(stderr.join("")).toMatch(/no message 3f9a1c2e was delivered to you/);
 

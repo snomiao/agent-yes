@@ -91,6 +91,12 @@ export function resolveReplyRoute(
       );
       continue;
     }
+    if (rec.from_via === "env-uncorroborated") {
+      unroutableErrors.push(
+        `message ${nonce} has an uncorroborated sender attribution — inspect it and reply explicitly with \`ay send <target>\``,
+      );
+      continue;
+    }
     const from = rec.from;
     if (from?.agent_id) {
       if (from.agent_id.startsWith("-")) {

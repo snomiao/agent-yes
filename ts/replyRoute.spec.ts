@@ -96,6 +96,12 @@ describe("resolveReplyRoute", () => {
     if (!r.ok) expect(r.error).toMatch(/no message 3f9a1c2e/);
   });
 
+  it("refuses automatic routing for an uncorroborated sender attribution", () => {
+    const r = resolveReplyRoute([rec({ from_via: "env-uncorroborated" })], ME, "3f9a1c2e");
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/uncorroborated sender attribution/);
+  });
+
   it("falls back to PID matching for legacy inbox records lacking recipient agent_id, excluding entries older than started_at", () => {
     const legacyTo = { pid: ME.pid, cli: "codex", cwd: "/repo/beta" };
     const meWithStart = { ...ME, started_at: 1000 };
