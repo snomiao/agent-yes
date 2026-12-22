@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scopedGate } from "./serve.ts";
+import { scopedGate, scopedStatusBody } from "./serve.ts";
 
 const scope = (caps: string[]) =>
   ({ pid: "1111", caps, exp: Math.floor(Date.now() / 1000) + 60 }) as never;
@@ -23,5 +23,22 @@ describe("scopedGate: interactive tokens may inspect only their bound agent", ()
     expect((await scopedGate(view, "GET", "/api/version", bound))?.status).toBe(403);
     // Existing grants are unchanged.
     expect(await scopedGate(view, "GET", "/api/tail/1111", bound)).toBeNull();
+  });
+});
+
+describe("scopedStatusBody: the status handler rechecks the bound pid", () => {
+  const scope = { pid: "1111", canSend: true, caps: ["send"] } as never;
+  it("marks a bound record's status as scoped", () => {
+    expect(scopedStatusBody(scope, { pid: 1111 }, { pid: 1111, state: "idle" })).toEqual({
+      pid: 1111,
+      state: "idle",
+      scoped: true,
+    });
+  });
+  it("refuses a record that is not the bound pid (keyword re-resolved to another agent)", () => {
+    expect(scopedStatusBody(scope, { pid: 2222 }, { pid: 2222 })).toBeNull();
+  });
+  it("leaves master-token status untouched (no scoped field)", () => {
+    expect(scopedStatusBody(undefined, { pid: 2222 }, { pid: 2222 })).toEqual({ pid: 2222 });
   });
 });

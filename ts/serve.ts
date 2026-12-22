@@ -480,6 +480,23 @@ async function scopedKeywordOk(keyword: string, scope: TermScope): Promise<boole
 }
 
 /**
+ * The status body for `record`, or null when a scoped token is not bound to that exact
+ * record. The pid is rechecked against the record the handler actually resolved (the
+ * gate resolved the keyword separately, and a fuzzy keyword can change owner between the
+ * two lookups). A scoped answer carries `scoped: true`, which tells a sender that this
+ * token can only ever address this one agent.
+ */
+export function scopedStatusBody<T extends object>(
+  scope: TermScope | undefined,
+  record: { pid: number | string },
+  snap: T,
+): (T & { scoped?: true }) | null {
+  if (!scope) return snap;
+  if (String(record.pid) !== String(scope.pid)) return null;
+  return { ...snap, scoped: true };
+}
+
+/**
  * Confine a scoped token to its capability. Returns a 403 Response when the
  * request is outside the token's grant, or null when it's allowed to proceed.
  * Allowed: GET /api/tail|size/<kw> for the bound pid; POST /api/send for the bound
@@ -4712,7 +4729,13 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       try {
         const record = await resolveOne(keyword, defaultOpts({ all: true }));
         const snap = await snapshotStatus(record);
-        return Response.json(snap);
+        const body = scopedStatusBody(
+          authResult.kind === "scoped" ? authResult.scope : undefined,
+          record,
+          snap,
+        );
+        if (!body) return new Response("scoped token: not bound to this agent", { status: 403 });
+        return Response.json(body);
       } catch (e) {
         return new Response((e as Error).message, { status: 404 });
       }

@@ -2654,7 +2654,9 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
         // A scoped (interactive terminal) token cannot list the fleet, but it can only
         // ever address its one bound agent, which the status call just identified: trust
         // that single answer (the guarded /api/send still pins pid/agent/start).
-        if (!(e instanceof ScopedInventoryDenied)) throw e;
+        // Only when the host declared single-agent scope in its status answer: an
+        // arbitrary proxy 403 on /api/ls proves nothing, so that fails closed.
+        if (!(e instanceof ScopedInventoryDenied) || target?.scoped !== true) throw e;
         verified = target;
       }
       if (!sameInspectedRemoteTarget(target, verified))

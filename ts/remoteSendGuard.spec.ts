@@ -297,6 +297,7 @@ it("an interactive scoped token sends to its bound agent when /api/ls is forbidd
     cli: "codex",
     cwd: "/repo/target",
     state: "idle",
+    scoped: true, // the host proves this token addresses a single agent
   };
   expect(await sendTo("bound0000001")).toBe(0);
   expect(posts).toHaveLength(1);
@@ -306,6 +307,20 @@ it("an interactive scoped token sends to its bound agent when /api/ls is forbidd
   posts.length = 0;
   expect(await sendTo("bound0000001")).toBe(1);
   expect(posts).toEqual([]);
+});
+
+it("an unscoped host answering 403 on /api/ls (e.g. a proxy) fails closed", async () => {
+  lsCode = 403;
+  statusBody = {
+    pid: 1111,
+    agent_id: "bound0000001",
+    cli: "codex",
+    cwd: "/repo/target",
+    state: "idle",
+  }; // no `scoped: true`
+  expect(await sendTo("bound0000001")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("could not inspect target inventory");
 });
 
 it("a scoped token inspecting another agent (403 on /api/status) sends nothing", async () => {
