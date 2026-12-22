@@ -182,6 +182,10 @@ export function sendTargetMismatch(
   return null;
 }
 
+export function serveVersionPayload(): { version: string; sendTargetGuard: true } {
+  return { version: getInstalledPackage().version, sendTargetGuard: true };
+}
+
 export function portlessConsoleUrl(token?: string): string {
   return portlessConsoleUrlForOrigin(
     process.env.PORTLESS_URL?.replace(/\/$/, "") || `https://${PORTLESS_APP_NAME}.localhost`,
@@ -4331,7 +4335,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     // `ay serve install` can tell whether the live daemon is stale and roll it
     // forward. A daemon too old to expose this just 404s → treated as outdated.
     if (req.method === "GET" && p === "/api/version") {
-      return Response.json({ version: getInstalledPackage().version });
+      return Response.json(serveVersionPayload());
     }
 
     // GET /api/spawn-config — read-only disclosure of WHETHER a host-local spawn

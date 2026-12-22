@@ -2565,6 +2565,28 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
   };
 }
 
+async function assertRemoteSendTargetGuard(remote: ResolvedRemote): Promise<void> {
+  const res = await remoteGet(remote, "/api/version");
+  if (res.ok) {
+    let data: unknown;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    if (
+      data &&
+      typeof data === "object" &&
+      (data as { sendTargetGuard?: unknown }).sendTargetGuard === true
+    )
+      return;
+  }
+  throw new Error(
+    "remote send: remote server does not support identity-guarded /api/send — " +
+      "upgrade the remote ay serve, or pass --raw-keys to send unguarded",
+  );
+}
+
 async function runRemoteSend(
   remote: ResolvedRemote,
   msg: string,
@@ -2592,6 +2614,7 @@ async function runRemoteSend(
         `ay send: refusing — remote pid ${target.pid} runs ${target.cli}, which is not a verified AI agent; ` +
           "the message would be typed as raw keystrokes. Pass --raw-keys if intentional.",
       );
+    await assertRemoteSendTargetGuard(remote);
   }
   // Attribute the send so the remote can record its recipient's inbox with a real
   // sender (not an anonymous cross-wire write). Human shell → no `from`.

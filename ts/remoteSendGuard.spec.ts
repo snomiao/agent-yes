@@ -6,6 +6,8 @@ let home: string;
 let cli: string;
 let statusCode: number;
 let statusBody: unknown;
+let versionCode: number;
+let versionBody: unknown;
 let rows: unknown[] | null;
 let lsUrls: string[];
 let posts: Record<string, unknown>[];
@@ -20,6 +22,8 @@ beforeEach(async () => {
   cli = "bash";
   statusCode = 200;
   statusBody = null;
+  versionCode = 200;
+  versionBody = { version: "1.338.0", sendTargetGuard: true };
   rows = null;
   lsUrls = [];
   posts = [];
@@ -36,6 +40,11 @@ beforeEach(async () => {
       if (init?.method === "POST") {
         posts.push(JSON.parse(String(init.body)));
         return Response.json({ pid: 1111, cli, cwd: "/repo/target" });
+      }
+      if (url.pathname === "/api/version") {
+        if (versionCode !== 200)
+          return new Response(String(versionBody ?? "Not found"), { status: versionCode });
+        return Response.json(versionBody);
       }
       if (url.pathname.startsWith("/api/status/")) {
         if (statusCode !== 200)
@@ -413,4 +422,28 @@ it("retains started_at and agent_id from /api/status when /api/ls omits them", a
     expectedAgentId: "a1b2c3d4e5f6",
     expectedStartedAt: 1_700_000_000_000,
   });
+});
+
+it("fails closed when remote /api/version lacks sendTargetGuard or is missing", async () => {
+  cli = "codex";
+  versionBody = { version: "1.337.0" };
+  expect(await send()).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("identity-guarded /api/send");
+  expect(stderr).toContain("--raw-keys");
+
+  stderr = "";
+  versionCode = 404;
+  versionBody = "Not found";
+  expect(await send()).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("identity-guarded /api/send");
+});
+
+it("--raw-keys allows sending to an older server without sendTargetGuard", async () => {
+  cli = "codex";
+  versionBody = { version: "1.337.0" };
+  expect(await send("--raw-keys")).toBe(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({ keyword: "1111", expectedPid: 1111, expectedCli: "codex" });
 });

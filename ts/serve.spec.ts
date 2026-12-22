@@ -21,6 +21,7 @@ import {
   runningDaemonVersion,
   sendTargetMismatch,
   serveBanner,
+  serveVersionPayload,
   shareLinkStatus,
   vendorAssetType,
 } from "./serve.ts";
@@ -837,5 +838,14 @@ describe("sendTargetMismatch", () => {
     expect(
       sendTargetMismatch({ pid: 2222, cli: "bash" }, { expectedStartedAt: 1_700_000_000_000 }),
     ).toContain("resolved started_at none");
+  });
+});
+
+describe("serveVersionPayload", () => {
+  it("advertises sendTargetGuard: true alongside the package version", () => {
+    const payload = serveVersionPayload();
+    expect(typeof payload.version).toBe("string");
+    expect(payload.version.length).toBeGreaterThan(0);
+    expect(payload.sendTargetGuard).toBe(true);
   });
 });

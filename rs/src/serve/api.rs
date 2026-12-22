@@ -1772,6 +1772,7 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
             &json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "features": ["rtc-stdin-v1"],
+                "sendTargetGuard": true,
             }),
         ),
         ("GET", "/api/schedule-summary") => {
@@ -2492,6 +2493,17 @@ mod tests {
             missing_id_err.contains("resolved agent_id none"),
             "{missing_id_err}"
         );
+    }
+
+    #[tokio::test]
+    async fn api_version_advertises_send_target_guard() {
+        let res = handle("GET", "/api/version", "").await;
+        assert_eq!(res.status, 200);
+        let Body::Full(bytes) = res.body else {
+            panic!("/api/version: streamed body")
+        };
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["sendTargetGuard"], json!(true));
     }
 
     #[tokio::test]
