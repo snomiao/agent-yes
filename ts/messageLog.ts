@@ -111,11 +111,12 @@ export interface MessageRecord {
   /** Whether `ay send` confirmed the CLI acted on it. */
   confirmed?: boolean;
   /**
-   * Destination submission evidence; queued is accepted but not yet submitted.
+   * Destination submission evidence; queued is accepted but not yet submitted,
+   * unconfirmed means written without a readable log to verify submission.
    * `retired`: the parked message was dropped without ever being written to the
    * target (it exited, expired, or the pid changed session), so it is never routable.
    */
-  submission?: "submitted" | "queued" | "not-submitted" | "unchecked" | "retired";
+  submission?: "submitted" | "queued" | "not-submitted" | "unconfirmed" | "unchecked" | "retired";
   /** Whether the body was wrapped in an `[ay-msg …]` attribution block. */
   wrapped: boolean;
   /** The remote url/alias when this message crossed the wire (`ay send <remote>:<kw>`);
