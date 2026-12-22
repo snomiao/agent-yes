@@ -23,7 +23,9 @@ describe("authCli", () => {
       ["http://localhost:7432", "http://localhost:3000"],
       async (url) => url.endsWith(":7432"),
     );
-    expect(found).toEqual([{ url: "http://localhost:7432", label: "Local (http://localhost:7432)" }]);
+    expect(found).toEqual([
+      { url: "http://localhost:7432", label: "Local (http://localhost:7432)" },
+    ]);
   });
 
   it("lets interactive users choose official, discovered local, or custom URL", async () => {
@@ -31,12 +33,18 @@ describe("authCli", () => {
 
     // Default (empty) -> official
     expect(
-      await resolveLoginTarget({}, { probe, prompt: async () => "", stdout: () => {}, isTTY: true }),
+      await resolveLoginTarget(
+        {},
+        { probe, prompt: async () => "", stdout: () => {}, isTTY: true },
+      ),
     ).toBe(OFFICIAL_AUTH_URL);
 
     // Choice 2 -> discovered localhost
     expect(
-      await resolveLoginTarget({}, { probe, prompt: async () => "2", stdout: () => {}, isTTY: true }),
+      await resolveLoginTarget(
+        {},
+        { probe, prompt: async () => "2", stdout: () => {}, isTTY: true },
+      ),
     ).toBe("http://localhost:7432");
 
     // Choice 3 -> custom URL
@@ -53,10 +61,13 @@ describe("authCli", () => {
     const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
     try {
       const lines: string[] = [];
-      const code = await cmdAuth(["login", "--url", "http://localhost:7432", "--token", "tok123", "--no-open"], {
-        home,
-        stdout: (l) => lines.push(l),
-      });
+      const code = await cmdAuth(
+        ["login", "--url", "http://localhost:7432", "--token", "tok123", "--no-open"],
+        {
+          home,
+          stdout: (l) => lines.push(l),
+        },
+      );
       expect(code).toBe(0);
       expect(readAuthState(home)?.url).toBe("http://localhost:7432");
       expect(readAuthState(home)?.token).toBe("tok123");

@@ -75,6 +75,7 @@ pub const SUBCOMMANDS: &[&str] = &[
 /// on the manager entry). Mirrors `MANAGER_SUBCOMMANDS` in ts/subcommands.ts.
 pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     // manage this host
+    "auth",
     "box",
     "fleet",
     "setup",
@@ -676,10 +677,12 @@ mod tests {
         for other in ["claude", "codex", "-p", "--cli=claude", "restartx", "hello"] {
             assert!(!is_subcommand(other, true), "{other} is not a subcommand");
         }
-        // `setup` is manager-only: a subcommand for `ay`/`agent-yes`, not for a
-        // cli-bound alias like `cy` (there it's a prompt word).
+        // `setup` and `auth` are manager-only: subcommands for `ay`/`agent-yes`,
+        // not for a cli-bound alias like `cy` (there they're prompt words).
         assert!(is_subcommand("setup", true));
         assert!(!is_subcommand("setup", false));
+        assert!(is_subcommand("auth", true));
+        assert!(!is_subcommand("auth", false));
         // Same for the prompt-word verbs: `ay read <keyword>` pages a log and
         // `ay connect <url>` saves a remote, while `cy read foo.rs` / `cy connect
         // the frontend to the API` are prompt text and must not be swallowed.

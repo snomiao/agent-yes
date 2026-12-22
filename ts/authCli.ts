@@ -46,7 +46,8 @@ export function readAuthState(home = agentYesHome()): AuthState | null {
     return {
       url: parsed.url,
       token: typeof parsed.token === "string" && parsed.token ? parsed.token : undefined,
-      loggedInAt: typeof parsed.loggedInAt === "string" ? parsed.loggedInAt : new Date().toISOString(),
+      loggedInAt:
+        typeof parsed.loggedInAt === "string" ? parsed.loggedInAt : new Date().toISOString(),
     };
   } catch {
     return null;
@@ -178,7 +179,12 @@ export async function resolveLoginTarget(
   return normalizeBaseUrl(custom);
 }
 
-function parseFlags(args: string[]): { sub: string | undefined; opts: LoginOptions; show: boolean; help: boolean } {
+function parseFlags(args: string[]): {
+  sub: string | undefined;
+  opts: LoginOptions;
+  show: boolean;
+  help: boolean;
+} {
   let sub: string | undefined;
   const opts: LoginOptions = {};
   let show = false;
@@ -270,7 +276,14 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
         }
       }
       if (opts.json) {
-        out(JSON.stringify({ url: baseUrl, loginUrl, saved: file, authenticated: Boolean(opts.token) }));
+        out(
+          JSON.stringify({
+            url: baseUrl,
+            loginUrl,
+            saved: file,
+            authenticated: Boolean(opts.token),
+          }),
+        );
       } else {
         out(`Deployment: ${baseUrl}`);
         if (opts.token) {
