@@ -680,7 +680,13 @@ clis:
     needsInput:
       - pattern: 'Confirm\s+Cancel[^\n]*⇆ select\s+enter confirm'
         flags: m
-    ready: []
+    # Normal prompt screen footer ("tab agents  ctrl+p commands"). Gives a message
+    # parked behind a confirm dialog a positive signal to drain on once the dialog
+    # is answered (its composer is not recognized, so it reads `unknown`). Not
+    # re-verified against a live OpenCode build.
+    ready:
+      - pattern: 'tab\s+agents\s+ctrl\+p\s+commands'
+        flags: m
 
   # DeepSeek Harness (dsh-legacy) — the original DeepSeek Harness CLI
   # (https://github.com/deepseek-ai/deepseek-harness). `dsh --profile tui`

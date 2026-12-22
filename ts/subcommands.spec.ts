@@ -5877,6 +5877,59 @@ describe("ay send: a target blocked at a prompt", () => {
     expect(state.kind).toBe("draft");
   });
 
+  async function menuRecord(cli: string, rows: string[]) {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-composer-"));
+    const file = path.join(dir, "1111.raw.log");
+    await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+    return { pid: 1111, cli, log_file: file } as never;
+  }
+
+  it("treats unnumbered needsInput cursors as the menu, not a composer", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    for (const rows of [
+      ["Do you trust the files in this folder?", "\u276f Yes, I trust this folder", "  No, exit"],
+      ["Choose the text style", "\u276f \u2714 Dark mode", "  Light mode"],
+    ]) {
+      expect(await composerIsMenuCursor(await menuRecord("claude", rows))).toBe(true);
+    }
+  });
+
+  it("never reads an inverse-highlighted numbered menu cursor as a free composer", async () => {
+    const { composerIsMenuCursor, readComposerState } = await loadModule();
+    const record = await menuRecord("claude", [
+      "Do you want to proceed?",
+      "\x1b[7m\u276f 1. Yes\x1b[0m",
+      "  2. No",
+      "  Esc to cancel",
+    ]);
+    // Whatever kind the composer reader assigns, the drainer must see a live menu.
+    expect(await composerIsMenuCursor(record)).toBe(true);
+    expect(["empty", "unknown", "hidden", "draft"]).toContain(
+      (await readComposerState(record)).kind,
+    );
+  });
+
+  it("drains an OpenCode message once its confirm dialog gives way to the ready screen", async () => {
+    const { promptStillShown } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-opencode-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H  Confirm   Cancel                      \u21c6 select  enter confirm\r\n",
+      );
+      await writeFile(
+        ready,
+        "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents  ctrl+p commands\r\n",
+      );
+      expect(await promptStillShown(dialog, "opencode")).toBe(true);
+      expect(await promptStillShown(ready, "opencode")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps stdin streaming running when batches are parked at a prompt (exit 6)", async () => {
     const { SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, streamSendBatches } = await loadModule();
     const sent: string[] = [];

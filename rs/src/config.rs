@@ -668,7 +668,12 @@ mod tests {
         assert!(config.install.bash.is_some());
         assert!(config.install.npm.is_some());
         assert_eq!(config.help, Some("https://opencode.ai/".into()));
-        assert!(config.ready.is_empty());
+        // A positive ready marker (the prompt screen footer) lets a message parked
+        // behind a confirm dialog drain once the dialog is answered.
+        assert!(config
+            .ready
+            .iter()
+            .any(|p| p.is_match("  tab agents  ctrl+p commands")));
         assert!(!config.enter.is_empty());
         assert!(config.fatal.is_empty());
         assert!(!config.no_eol);

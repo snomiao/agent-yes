@@ -5711,7 +5711,17 @@ export async function composerIsMenuCursor(record: GlobalPidRecord): Promise<boo
     const texts = rows.map((r) => r.text);
     const prompt = composerPromptRow(texts, record.cli);
     if (prompt < 0) return false;
-    return /^\s*[❯›>]\s*\d+\.\s/u.test(texts[prompt]!);
+    if (/^\s*[❯›>]\s*\d+\.\s/u.test(texts[prompt]!)) return true;
+    // Unnumbered cursors (`❯ Yes, I trust this folder`, `❯ ✔ Dark mode`): the row taken
+    // for the composer is part of the menu when it is on or above the last row that
+    // matches the CLI's needsInput patterns; only a row strictly BELOW is a composer.
+    const patterns = (await cliDefaults())[record.cli]?.needsInput ?? [];
+    let lastMenuRow = -1;
+    texts.forEach((t, i) => {
+      if (patterns.some((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, "")).test(t)))
+        lastMenuRow = i;
+    });
+    return lastMenuRow >= 0 && prompt <= lastMenuRow;
   } catch {
     return false;
   }
@@ -6877,6 +6887,9 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           // Only a positive reading releases a parked message: an unreadable
           // screen or one without a composer (a menu) waits for the next poll.
           const composer = await readComposerState(record);
+          // An inverse-highlighted menu cursor row reads as an empty composer: never
+          // deliver into a menu that is still open.
+          if (composer.kind === "empty" && (await composerIsMenuCursor(record))) return;
           const stillShown =
             composer.kind === "unknown" && msg.parkedAtPrompt
               ? await promptStillShown(record.log_file, record.cli)
@@ -6885,6 +6898,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           if (msg.interrupt) {
             await interruptSendTarget(record, msg.fifoPath);
             const after = (await readComposerState(record)).kind;
+            if (after === "empty" && (await composerIsMenuCursor(record))) return;
             // The interrupt may not have dismissed the prompt: re-check the
             // post-interrupt screen before releasing into it.
             const shownAfter =
