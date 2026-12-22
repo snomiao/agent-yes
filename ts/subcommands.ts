@@ -5693,17 +5693,15 @@ export async function readComposerState(
 /** Waits between re-reads of a draft before it counts as abandoned (~15 s in all). */
 export const DRAFT_STABLE_WAITS_MS = [1000, 2000, 4000, 8000];
 
-/** The bottom of the screen as plain text, to tell "unchanged" from "changed". */
+/** The active composer rows as plain text, to tell "unchanged" from "changed". */
 async function composerFingerprint(record: GlobalPidRecord): Promise<string | null> {
   if (!record.log_file) return null;
   try {
     const rows = await renderComposerRows({ ...record, log_file: record.log_file });
-    return rows
-      ? rows
-          .slice(-8)
-          .map((r) => r.text)
-          .join("\n")
-      : null;
+    if (!rows) return null;
+    const texts = rows.map((r) => r.text);
+    const promptIdx = composerPromptRow(texts, record.cli);
+    return (promptIdx >= 0 ? texts.slice(promptIdx) : texts).join("\n");
   } catch {
     return null;
   }
@@ -6710,6 +6708,9 @@ export async function cmdSendDrain(
     // Track the log state at the last renderer reset so an unchanged large log
     // is not dropped and replayed from scratch on every idle interval.
     let lastResetLog: { path: string; size: number; mtimeMs: number } | null = null;
+    // Never drop a cached renderer that currently sees an active draft: an
+    // append-only partial redraw could lose observed draft continuation rows.
+    let lastComposerKind: ComposerState["kind"] | null = null;
     // sender + body hash → when this drainer delivered it: a second parked copy
     // of the same message from the same agent within the window is dropped.
     const delivered = new Map<string, number>();
@@ -6765,7 +6766,7 @@ export async function cmdSendDrain(
       }
       const record = (await readGlobalPids()).find((r) => r.pid === pid);
       if (performance.now() >= resetDeadline) {
-        if (record?.log_file) {
+        if (record?.log_file && lastComposerKind !== "draft" && !(await isUserTyping(pid))) {
           const st = await stat(record.log_file).catch(() => null);
           const changed =
             !lastResetLog ||
@@ -6799,6 +6800,7 @@ export async function cmdSendDrain(
           // Only a positive reading releases a parked message: an unreadable
           // screen or one without a composer (a menu) waits for the next poll.
           const composer = await readComposerState(record);
+          lastComposerKind = composer.kind;
           if (composer.kind !== "empty") return;
           if (msg.interrupt) {
             await interruptSendTarget(record, msg.fifoPath);
@@ -6827,6 +6829,7 @@ export async function cmdSendDrain(
         attempt = 0;
         resetDeadline = performance.now() + rendererResetMs;
         lastResetLog = null;
+        lastComposerKind = null;
         continue;
       }
       attempt++;

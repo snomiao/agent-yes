@@ -5525,6 +5525,76 @@ describe("send-drain recovery", () => {
       await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
+
+  it.skipIf(process.platform === "win32")(
+    "does not reset a cached renderer while it sees an active draft",
+    async () => {
+      const { cmdSendDrain } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-draft.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(
+        log,
+        "\x1b[2J\x1b[H─────\r\n❯ keep typing\r\n─────\r\n  ← 2 agents · ↓ to manage",
+      );
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        interrupt: true,
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        const drain = cmdSendDrain([String(pid)], {
+          pollBaseMs: 20,
+          pollCapMs: 40,
+          rendererResetMs: 60,
+          onRendererReset: () => {
+            resets++;
+          },
+        });
+
+        // Append partial redraws while the draft stays active across multiple
+        // reset deadlines: the cached renderer must not be dropped.
+        await new Promise((r) => setTimeout(r, 100));
+        appendFileSync(log, "\x1b[2;3Hkeep typing more");
+        await new Promise((r) => setTimeout(r, 140));
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("");
+
+        // Once the draft clears to an empty prompt, the drainer delivers.
+        appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+        expect(await drain).toBe(0);
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+        expect(await listPending(pid)).toEqual([]);
+        await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
 });
 
 describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () => {
@@ -5627,6 +5697,32 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       let n = 0;
       const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
         if (++n === 2) await writeFile(log_file, idleLog("btw how are you"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("leaves a tall draft alone when an upper line above the last 8 rows changes", async () => {
+      const { submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+      const tallDraft = (firstLine: string) =>
+        [
+          "\x1b[2J\x1b[H",
+          rule,
+          `❯ ${firstLine}`,
+          ...Array.from({ length: 10 }, (_, i) => `  line ${i + 1}`),
+          rule,
+          `${GRAY}  ? for shortcuts\x1b[0m`,
+        ].join("\r\n");
+      await writeFile(log_file, tallDraft("draft head v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "claude", log_file, fifo_file } as never;
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) await writeFile(log_file, tallDraft("draft head v2"));
       });
       expect(sent).toBe(false);
       expect(await readFile(fifo_file, "utf-8")).toBe("");
