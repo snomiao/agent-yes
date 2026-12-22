@@ -925,6 +925,77 @@ fn redact_browser_url(url: &str) -> String {
     }
 }
 
+/// The room link a rendered native unit was installed with (`AY_WEBRTC_URL` in a
+/// launchd plist, a systemd `Environment=` line or the Windows `.cmd` shim), or
+/// `None` for the persisted-room install that carries none.
+pub fn parse_unit_room_link(unit: &str) -> Option<String> {
+    let plist_key = format!("<key>{ROOM_LINK_ENV}</key><string>");
+    if let Some(i) = unit.find(&plist_key) {
+        let rest = &unit[i + plist_key.len()..];
+        let end = rest.find("</string>")?;
+        return Some(
+            rest[..end]
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&"),
+        );
+    }
+    let prefix = format!("{ROOM_LINK_ENV}=");
+    for line in unit.lines() {
+        let line = line.trim();
+        if let Some(kv) = line
+            .strip_prefix("Environment=\"")
+            .and_then(|l| l.strip_suffix('"'))
+        {
+            if let Some(v) = kv.strip_prefix(&prefix) {
+                // Undo render_unit's escaping: `\\`, `\"` and `%%`.
+                let mut out = String::new();
+                let mut chars = v.chars().peekable();
+                while let Some(c) = chars.next() {
+                    match (c, chars.peek()) {
+                        ('\\', Some(&n)) if n == '\\' || n == '"' => {
+                            out.push(n);
+                            chars.next();
+                        }
+                        ('%', Some('%')) => {
+                            out.push('%');
+                            chars.next();
+                        }
+                        _ => out.push(c),
+                    }
+                }
+                return Some(out);
+            }
+        }
+        if let Some(v) = line
+            .strip_prefix(&format!("set \"{prefix}"))
+            .and_then(|l| l.strip_suffix('"'))
+        {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// The browser console URL (secret included) of the installed native service, for
+/// `ay serve status --show`. `Ok(None)` when no native unit exists or it runs the
+/// persisted room, so the caller can fall back to the existing behaviour.
+pub fn reveal_installed_console() -> Result<Option<String>> {
+    #[cfg(windows)]
+    let path = script_path()?;
+    #[cfg(not(windows))]
+    let path = unit_path()?;
+    let Ok(unit) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    let Some(room) = parse_unit_room_link(&unit) else {
+        return Ok(None);
+    };
+    let (_webrtc_url, browser_url) =
+        super::share::resolve_share_urls(Some(&room), super::share::DEFAULT_SIGHOST)?;
+    Ok(Some(browser_url))
+}
+
 fn format_install_console_line(browser_url: &str, show_secrets: bool) -> String {
     if show_secrets {
         format!("console: {browser_url}")
@@ -1872,5 +1943,39 @@ mod tests {
             format_install_console_line(&official, true),
             format!("console: {official}")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_an_explicit_room_back_from_a_rendered_native_unit() {
+        let room = "webrtc://r1:e1.ab%cd\"x@s.agent-yes.com";
+        let env = vec![(ROOM_LINK_ENV.to_string(), room.to_string())];
+        let unit = render_unit(
+            "/x/bin/ayrs",
+            &service_args("s.agent-yes.com"),
+            &env,
+            "/x/out.log",
+            "/x/err.log",
+        );
+        assert_eq!(parse_unit_room_link(&unit).as_deref(), Some(room));
+        // The persisted-room install carries no link: nothing to reveal.
+        let bare = render_unit(
+            "/x/bin/ayrs",
+            &service_args("s.agent-yes.com"),
+            &[],
+            "/x/out.log",
+            "/x/err.log",
+        );
+        assert_eq!(parse_unit_room_link(&bare), None);
+    }
+
+    #[test]
+    fn reads_a_room_back_from_plist_and_windows_shims() {
+        let plist = format!(
+            "<key>EnvironmentVariables</key>\n  <dict>\n    <key>{ROOM_LINK_ENV}</key><string>a&amp;b</string>\n  </dict>"
+        );
+        assert_eq!(parse_unit_room_link(&plist).as_deref(), Some("a&b"));
+        let cmd = format!("@echo off\r\nset \"{ROOM_LINK_ENV}={ROOM}\"\r\n");
+        assert_eq!(parse_unit_room_link(&cmd).as_deref(), Some(ROOM));
     }
 }

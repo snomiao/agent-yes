@@ -441,6 +441,15 @@ pub fn parse_ay_serve(rest: &[String], no_rust_env: bool) -> ServeDispatch {
 /// `AGENT_YES_ICE_*` before launching the async serve runtime.
 pub fn dispatch_ay_serve(rest: &[String], ui_dir_hint: Option<&Path>) -> CliOutcome {
     let no_rust_env = std::env::var("AGENT_YES_NO_RUST").as_deref() == Ok("1");
+    // `status --show` is TypeScript's, except for a native service installed with an
+    // explicit room link, which only the installed unit knows: reveal it here.
+    if !no_rust_env && rest.len() == 2 && rest[0] == "status" && rest[1] == "--show" {
+        if let Ok(Some(url)) = serve::service::reveal_installed_console() {
+            let _ = serve::service::status();
+            println!("console: {url}");
+            return CliOutcome::Exit(0);
+        }
+    }
     match parse_ay_serve(rest, no_rust_env) {
         ServeDispatch::Help => {
             print!("{}", format_serve_help());
