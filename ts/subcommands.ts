@@ -2339,11 +2339,21 @@ function matchesAgentIdSelector(agentId: unknown, keyword: string): boolean {
   return id === kw || (isAgentIdShaped(keyword) && id.startsWith(kw));
 }
 
+function matchesRemoteInventoryToken(record: GlobalPidRecord, token: string): boolean {
+  if (!token || token === "." || token === "./") return false;
+  if (isNumericPidSelector(token)) return record.pid === Number(token);
+  if (isAgentIdShaped(token)) return matchesAgentIdSelector(record.agent_id, token);
+  return matchKeyword(record, token);
+}
+
 function matchesRemoteInventoryKeyword(row: unknown, keyword: string): boolean {
   if (!row || typeof row !== "object") return false;
   const r = row as Record<string, unknown>;
   const phrase = keyword.trim();
-  if (!phrase || phrase === "." || phrase === "./") return false;
+  if (!phrase) return false;
+  const tokens = phrase.split(/\s+/);
+  // Never let `.` or `./` match against the LOCAL machine's process.cwd().
+  if (tokens.some((t) => t === "." || t === "./")) return false;
   const pid = typeof r.pid === "number" && Number.isSafeInteger(r.pid) ? r.pid : 0;
   const record = {
     pid,
@@ -2353,17 +2363,43 @@ function matchesRemoteInventoryKeyword(row: unknown, keyword: string): boolean {
     prompt: typeof r.prompt === "string" ? r.prompt : undefined,
     agent_id: typeof r.agent_id === "string" ? r.agent_id : undefined,
   } as GlobalPidRecord;
-  if (matchKeyword(record, phrase)) return true;
-  if (isNumericPidSelector(phrase) || isAgentIdShaped(phrase)) return false;
-  const tokens = phrase.toLowerCase().split(/\s+/);
-  return tokens.every(
-    (t) =>
-      record.cwd.toLowerCase().includes(t) ||
-      (record.workdir?.toLowerCase().includes(t) ?? false) ||
-      record.cli.toLowerCase().includes(t) ||
-      (record.prompt?.toLowerCase().includes(t) ?? false) ||
-      (record.agent_id?.toLowerCase().startsWith(t) ?? false),
-  );
+  if (tokens.length === 1) return matchesRemoteInventoryToken(record, tokens[0]!);
+  if (tokens.some((t) => isNumericPidSelector(t) || isAgentIdShaped(t)))
+    return tokens.every((t) => matchesRemoteInventoryToken(record, t));
+  return matchKeyword(record, phrase);
+}
+
+function sameInspectedRemoteTarget(statusTarget: any, inventoryTarget: any): boolean {
+  if (
+    Number.isSafeInteger(statusTarget?.pid) &&
+    statusTarget.pid > 0 &&
+    inventoryTarget?.pid !== statusTarget.pid
+  )
+    return false;
+  const statusAgentId =
+    typeof statusTarget?.agent_id === "string" ? statusTarget.agent_id.trim() : "";
+  const invAgentId =
+    typeof inventoryTarget?.agent_id === "string" ? inventoryTarget.agent_id.trim() : "";
+  if (statusAgentId && invAgentId && statusAgentId.toLowerCase() !== invAgentId.toLowerCase())
+    return false;
+  const statusCli = typeof statusTarget?.cli === "string" ? statusTarget.cli.trim() : "";
+  const invCli = typeof inventoryTarget?.cli === "string" ? inventoryTarget.cli.trim() : "";
+  if (statusCli && invCli && statusCli.toLowerCase() !== invCli.toLowerCase()) return false;
+  const statusStartedAt =
+    typeof statusTarget?.started_at === "number" &&
+    Number.isSafeInteger(statusTarget.started_at) &&
+    statusTarget.started_at > 0
+      ? statusTarget.started_at
+      : null;
+  const invStartedAt =
+    typeof inventoryTarget?.started_at === "number" &&
+    Number.isSafeInteger(inventoryTarget.started_at) &&
+    inventoryTarget.started_at > 0
+      ? inventoryTarget.started_at
+      : null;
+  if (statusStartedAt !== null && invStartedAt !== null && statusStartedAt !== invStartedAt)
+    return false;
+  return true;
 }
 
 async function remoteSendTargetFromInventory(
@@ -2450,8 +2486,12 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
     ) {
       // `/api/status/:keyword` picks the newest match on fuzzy keywords (e.g.
       // Rust `resolve_one`) and omits `agent_id` on current TS/Rust hosts.
-      // Verify uniqueness and exact agent-id binding via live-only `/api/ls`.
-      target = await remoteSendTargetFromInventory(remote, keyword);
+      // Verify uniqueness and exact agent-id binding via live-only `/api/ls`,
+      // and fail closed if the target changed between the two inspection calls.
+      const verified = await remoteSendTargetFromInventory(remote, keyword);
+      if (!sameInspectedRemoteTarget(target, verified))
+        throw new Error("remote send: target changed between inspection requests; nothing sent");
+      target = verified;
     }
   } else {
     const detail = (await res.text()).trim();

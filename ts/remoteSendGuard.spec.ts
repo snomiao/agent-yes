@@ -357,3 +357,27 @@ it("legacy /api/ls ignoring ?keyword= fails closed instead of pinning an unrelat
   expect(posts).toEqual([]);
   expect(lsUrls).toHaveLength(1);
 });
+
+it("target drift between live /api/status and /api/ls inspection fails closed without POSTing", async () => {
+  statusCode = 200;
+  statusBody = { pid: 1111, cli: "codex", cwd: "/repo/target", state: "idle" };
+  rows = [{ pid: 2222, cli: "codex", cwd: "/repo/target", status: "active" }];
+  expect(await send()).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("changed between inspection requests");
+});
+
+it("multi-token selector with a numeric PID never matches another agent whose prompt mentions it", async () => {
+  statusCode = 404;
+  rows = [
+    {
+      pid: 2222,
+      cli: "codex",
+      cwd: "/repo/alpha",
+      prompt: "investigate 1111 codex failure",
+      status: "active",
+    },
+  ];
+  expect(await sendTo("1111 codex")).toBe(1);
+  expect(posts).toEqual([]);
+});
