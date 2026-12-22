@@ -543,11 +543,11 @@ the input box into the transcript. Exit codes: `0` = confirmed sent, `1` =
 `NOT SUBMITTED` (inspect the target before resending), `3` = target unreachable,
 `4` = `QUEUED` (accepted and waiting to run — do not resend as a failure; wait
 for the target to process it), `5` = `UNCONFIRMED` (written to the input, but no
-readable PTY log was available to verify submission — inspect with `ay tail`
-first rather than blindly resending, because the original write may already have
-landed). Even if the raw log path was unlinked, `ay send` reads through the
-agent's open file descriptor (on Linux via `/proc/<pid>/fd`) to confirm
-delivery. It never sends extra Enter keys to unreadable screens, completion
+readable PTY log was available to verify submission — inspect the target
+terminal directly rather than blindly resending, because the original write may
+already have landed). Even if the raw log path was unlinked, `ay send` reads
+through the agent's open file descriptor (on Linux via `/proc/<pid>/fd`) to
+confirm delivery. It never sends extra Enter keys to unreadable screens, completion
 menus, or dialogs. `--no-wait` skips confirmation as before, so exit `0` with
 `--no-wait` does not mean submission was verified.
 

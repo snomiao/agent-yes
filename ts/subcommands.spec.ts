@@ -1424,6 +1424,7 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
     async () => {
       const { runSubcommand } = await loadModule();
       const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { readMailbox } = await import("./messageLog.ts");
       const { spawnSync } = await import("child_process");
       const tmp = await mkdtemp(path.join(tmpdir(), "ay-fifo-dirlog-"));
       try {
@@ -1438,7 +1439,7 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
           pid: process.pid,
           cli: "claude",
           prompt: null,
-          cwd: process.cwd(),
+          cwd: tmp,
           log_file: dirLog,
           fifo_file: fifo,
           status: "active",
@@ -1466,6 +1467,43 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
           ]);
           expect(code).toBe(5);
           expect(stdout.join("")).toMatch(/UNCONFIRMED/);
+          const inbox = await readMailbox(tmp, "inbox");
+          expect(inbox.at(-1)).toMatchObject({
+            body: "hello-unreadable",
+            confirmed: false,
+            submission: "unconfirmed",
+          });
+
+          // Absent log_file takes the deliverBody fallback and also persists "unconfirmed".
+          await appendGlobalPid({
+            pid: process.pid,
+            cli: "claude",
+            prompt: null,
+            cwd: tmp,
+            log_file: null,
+            fifo_file: fifo,
+            status: "active",
+            exit_code: null,
+            exit_reason: null,
+            started_at: Date.now(),
+          });
+          stdout.length = 0;
+          const noLogCode = await runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            "hello-no-log",
+            "--force",
+          ]);
+          expect(noLogCode).toBe(5);
+          expect(stdout.join("")).toMatch(/UNCONFIRMED/);
+          const inboxAfter = await readMailbox(tmp, "inbox");
+          expect(inboxAfter.at(-1)).toMatchObject({
+            body: "hello-no-log",
+            confirmed: false,
+            submission: "unconfirmed",
+          });
         } finally {
           process.stdout.write = orig;
           if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;

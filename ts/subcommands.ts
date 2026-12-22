@@ -6373,8 +6373,8 @@ export const SEND_EXIT_QUEUED = 4;
  * there is no readable screen to confirm it was submitted (no log recorded,
  * the log is unreadable/empty, or it was unlinked with no live descriptor).
  * Distinct from 1 (evidence says our text may still sit in the input box, or
- * the send failed) so callers inspect the target (ay tail) before deciding
- * whether to resend — the original write may already have landed.
+ * the send failed) so callers inspect the target terminal directly before
+ * deciding whether to resend — the original write may already have landed.
  */
 export const SEND_EXIT_UNCONFIRMED = 5;
 
@@ -6452,7 +6452,7 @@ export async function submitAndConfirm(
 ): Promise<{
   confirmed: boolean;
   screen: string[];
-  submission: SubmissionState;
+  submission: SubmissionState | "unconfirmed";
   evidenceAvailable: boolean;
 }> {
   const logFile = record.log_file!;
@@ -6513,11 +6513,12 @@ export async function submitAndConfirm(
     if (delivered(evidence)) return outcome(evidence, screen);
     if (!canRetry(evidence, screen)) break;
   }
+  const evidenceAvailable = screenRead !== null;
   return {
     confirmed: false,
     screen,
-    submission: "not-submitted",
-    evidenceAvailable: screenRead !== null,
+    submission: evidenceAvailable ? "not-submitted" : "unconfirmed",
+    evidenceAvailable,
   };
 }
 
@@ -6551,7 +6552,7 @@ async function deliverBody(
 ): Promise<{
   confirmed: boolean;
   screen: string[];
-  submission: "submitted" | "queued" | "not-submitted" | "unchecked";
+  submission: "submitted" | "queued" | "not-submitted" | "unconfirmed" | "unchecked";
   evidenceAvailable: boolean;
 }> {
   if (fullBody && trailing) {
@@ -6587,7 +6588,7 @@ async function deliverBody(
   return {
     confirmed: !canConfirm,
     screen: [],
-    submission: canConfirm ? "not-submitted" : "unchecked",
+    submission: canConfirm ? "unconfirmed" : "unchecked",
     evidenceAvailable: false,
   };
 }
@@ -6884,8 +6885,8 @@ async function cmdSend(
         "the message was parked for delivery once the box is empty — do not resend;\n" +
         "an identical resend from the same agent within 60s is dropped as a DUPLICATE),\n" +
         "5 UNCONFIRMED (written to the input, but no readable log to verify the submit;\n" +
-        "inspect with ay tail before deciding whether to resend — the write may already\n" +
-        "have landed), 1 everything else.\n\n" +
+        "inspect the target terminal directly before deciding whether to resend — the\n" +
+        "write may already have landed), 1 everything else.\n\n" +
         "`-`/--stdin waits for EOF. For a producer that never ends (a tail, a watcher,\n" +
         "an event subscription) add --lines: batches stream as they arrive, a busy\n" +
         "target parks them in order (exit 4 does not stop the stream), and only a\n" +
@@ -7350,8 +7351,10 @@ async function cmdSend(
   const identity = nonce ? `<ay-msg-${nonce}` : body;
   let confirmed = !canConfirm;
   let evidenceAvailable = !canConfirm;
-  const receipt: { submission: "submitted" | "queued" | "not-submitted" | "unchecked" } = {
-    submission: canConfirm ? "not-submitted" : "unchecked",
+  const receipt: {
+    submission: "submitted" | "queued" | "not-submitted" | "unconfirmed" | "unchecked";
+  } = {
+    submission: canConfirm ? "unconfirmed" : "unchecked",
   };
   let lastScreen: string[] = [];
   let parked = false;
