@@ -30,3 +30,16 @@ export function invokedCliName(argv: string[]): string | undefined {
       .replace(/-yes$/, "") || undefined;
   return (raw && CLI_ALIASES[raw]) || raw;
 }
+
+/** Migration notice for the legacy CLI-specific commands; they still work. */
+export function legacyAliasNotice(argv: string[]): string | undefined {
+  const name = argv[1]
+    ?.split(/[/\\]/)
+    .at(-1)
+    ?.replace(/\.[jt]s$/, "");
+  if (!name || name === "agent-yes" || (!name.endsWith("-yes") && !CLI_ALIASES[name]))
+    return undefined;
+  const cli = invokedCliName(argv);
+  if (!cli) return undefined;
+  return `[agent-yes] ${name} is deprecated; use 'ay ${cli}'. Put agent-yes options before '${cli}'.`;
+}

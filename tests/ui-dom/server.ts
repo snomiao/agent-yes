@@ -106,6 +106,8 @@ export async function startServer(
       return file(res, join(UI, "index.html"), "text/html; charset=utf-8");
     if (req.method === "GET" && p === "/console-logic.js")
       return file(res, join(UI, "console-logic.js"), "text/javascript; charset=utf-8");
+    if (req.method === "GET" && p === "/stream-view.js")
+      return file(res, join(UI, "stream-view.js"), "text/javascript; charset=utf-8");
     // index.html statically imports ./e2e.js too; without it the whole page
     // module fails to load and nothing renders (the list stays empty). Same for
     // ./rtc.js (the extracted ay-share WebRTC wire) — a 404 on a module import

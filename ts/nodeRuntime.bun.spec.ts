@@ -73,6 +73,19 @@ describe("ensureNodeRuntime", () => {
     expect(body).toBe("#!/bin/sh\nexec '/opt/we$ird `dir'\\''/bun' \"$@\"\n");
   });
 
+  it("write: false never creates the shim, but uses an up-to-date one", async () => {
+    expect(await ensureNodeRuntime(noNode, { write: false })).toBeNull();
+    await expect(stat(path.join(home, "bin"))).rejects.toThrow(); // nothing written
+    const shim = await ensureNodeRuntime(noNode); // a write path materializes it
+    process.env.PATH = savedPath;
+    expect(await ensureNodeRuntime(noNode, { write: false })).toBe(shim);
+    expect(process.env.PATH!.split(path.delimiter)[0]).toBe(path.join(home, "bin"));
+    // a stale shim (bun moved) is left as it is
+    const other = (cmd: string) => (cmd === "bun" ? "/elsewhere/bun" : null);
+    expect(await ensureNodeRuntime(other, { write: false })).toBeNull();
+    expect(await readFile(shim!, "utf-8")).toContain("/fake/bin/bun");
+  });
+
   it("is a no-op when a real node exists", async () => {
     expect(await ensureNodeRuntime(() => "/usr/bin/whatever")).toBeNull();
   });

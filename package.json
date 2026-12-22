@@ -1,8 +1,9 @@
 {
   "name": "agent-yes",
-  "version": "1.312.0",
-  "description": "A wrapper tool that automates interactions with various AI CLI tools by automatically handling common prompts and responses.",
+  "version": "1.338.0",
+  "description": "A meta-harness that drives agent harnesses: launch, automate, coordinate, and recover Claude Code, Codex, and other agent CLIs with ay <harness>.",
   "keywords": [
+    "agent-harness",
     "ai",
     "anthropic",
     "assistant",
@@ -14,8 +15,9 @@
     "copilot",
     "cursor",
     "grok",
-    "qwen",
-    "wrapper"
+    "meta-harness",
+    "orchestration",
+    "qwen"
   ],
   "homepage": "https://github.com/snomiao/agent-yes#readme",
   "bugs": {
@@ -65,6 +67,7 @@
     "!ts/terminal/*.spec.ts",
     "dist/**/*.js",
     "lab/ui/console-logic.js",
+    "lab/ui/stream-view.js",
     "lab/ui/device-sync.js",
     "lab/ui/device-transfer.js",
     "lab/ui/sync-storage.js",
@@ -189,12 +192,10 @@
     "typecheck": "tsrs --noEmit",
     "typecheck:tsgo": "tsgo --noEmit",
     "fmt": "oxlint --fix --fix-suggestions && oxfmt",
-    "verify-deps": "node ./scripts/verify-deps.js",
+    "verify-deps": "bun ./scripts/verify-deps.js",
     "_prepack": "bun run build",
-    "prepublishOnly": "bun run build && npm run verify-deps",
+    "prepublishOnly": "bun run build && bun run verify-deps",
     "prepare": "husky",
-    "release": "standard-version && npm publish",
-    "release:beta": "standard-version && npm publish --tag beta",
     "test": "vitest run",
     "test:bun": "bun test --timeout 30000 .bun.",
     "test:coverage": "vitest run --coverage",
@@ -208,7 +209,7 @@
     "@snomiao/ws-provision": "^0.1.0",
     "@xterm/headless": "^6.0.0",
     "better-auth": "1.7.25",
-    "bun-pty": "^0.4.8",
+    "bun-pty": "^0.4.11",
     "execa": "^9.6.1",
     "from-node-stream": "^0.2.0",
     "ms": "^2.1.3",
@@ -268,6 +269,32 @@
   },
   "engines": {
     "node": ">=22.0.0"
+  },
+  "packageManager": "bun@1.4.2",
+  "rustify": {
+    "mode": "hybrid",
+    "bins": {
+      "ay": "agent-yes-native"
+    },
+    "rootEnv": "AGENT_YES_PACKAGE_ROOT",
+    "extra": [
+      "ayrs",
+      "ay-spawn-hidden"
+    ],
+    "extraPlatforms": {
+      "ay-spawn-hidden": [
+        "win32-x64",
+        "win32-arm64"
+      ]
+    },
+    "platforms": [
+      "linux-x64",
+      "linux-arm64",
+      "darwin-x64",
+      "darwin-arm64",
+      "win32-x64",
+      "win32-arm64"
+    ]
   },
   "trustedDependencies": [
     "node-datachannel",

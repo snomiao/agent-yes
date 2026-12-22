@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IdleWaiter } from "../idleWaiter.ts";
 import { ReadyManager } from "../ReadyManager.ts";
-import { sendEnter, type MessageContext } from "./messaging.ts";
+import {
+  sendEnter,
+  shouldHandleRobustExit,
+  shutdownAgent,
+  type MessageContext,
+} from "./messaging.ts";
 
 const PROMPT = " Do you want to proceed?\n ❯ 1. Yes\n   2. No";
 
@@ -54,4 +59,39 @@ describe("sendEnter", () => {
     await done;
     expect(writes).toEqual(["\r"]);
   });
+});
+afterEach(() => vi.useRealTimers());
+
+it("shutdown reaches its deadline even if the shell never becomes ready", async () => {
+  vi.useFakeTimers();
+  const context = {
+    shell: { write: vi.fn() },
+    idleWaiter: new IdleWaiter(),
+    stdinReady: new ReadyManager(),
+    nextStdout: new ReadyManager(),
+  };
+  const kill = vi.fn();
+  const exit = new Promise<void>(() => {});
+
+  const shutdown = shutdownAgent(context, ["/exit"], exit, kill);
+  await vi.advanceTimersByTimeAsync(2000);
+  await shutdown;
+  expect(kill).toHaveBeenCalledOnce();
+
+  context.stdinReady.ready();
+  await vi.runAllTimersAsync();
+  expect(context.shell.write).not.toHaveBeenCalled();
+});
+
+it("suppresses recovery only for the PTY targeted by an intentional shutdown", () => {
+  expect(shouldHandleRobustExit(true, false, 1111, 1111)).toBe(false);
+  // A restart without restore arguments starts a new PTY. Its later crash can recover.
+  expect(shouldHandleRobustExit(true, false, 2222, 1111)).toBe(true);
+  expect(shouldHandleRobustExit(true, false, 1111, undefined)).toBe(true);
+});
+
+it("keeps fatal exit bookkeeping subject to the original robust flag", () => {
+  expect(shouldHandleRobustExit(true, true, 1111, 1111)).toBe(true);
+  expect(shouldHandleRobustExit(false, true, 1111, 1111)).toBe(false);
+  expect(shouldHandleRobustExit(false, false, 2222, 1111)).toBe(false);
 });

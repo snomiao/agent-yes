@@ -215,7 +215,9 @@ pub fn format_room_url(room: &RoomUrl) -> String {
 
 /// What a log gets instead of a room link: the room id, without its secret.
 fn link_not_logged(room: &str) -> String {
-    format!("room {room} (the link carries its secret, so it is not logged; `ay serve status` prints it)")
+    format!(
+        "room {room} (the link carries its secret, so it is not logged; `ay serve status --show` prints it)"
+    )
 }
 
 // The errors below never echo `s`: it carries the room secret, and they land
@@ -412,6 +414,10 @@ pub struct ShareConfig {
     /// Host `url`'s room as one more member next to its other hosts, which
     /// takes the room's join secret (see room_member.rs).
     pub join: bool,
+    /// The serve token, loaded once by the caller for every transport
+    /// (`api::load_or_create_token`), so the room host and the HTTP server
+    /// never hold different tokens.
+    pub api_token: String,
 }
 
 /// Path of the advisory lock recording which pid is hosting a given room.
@@ -604,6 +610,7 @@ async fn claim_room_blocking_at(
     path: &std::path::Path,
     room: &str,
     interval: Duration,
+    still_current: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     let mut announced: Option<i32> = None;
     loop {
@@ -624,6 +631,9 @@ async fn claim_room_blocking_at(
                         interval.as_secs().max(1)
                     );
                 }
+                // With --port the HTTP server already serves this process's
+                // token while it waits: stop as soon as that goes stale.
+                still_current()?;
                 tokio::time::sleep(interval).await;
             }
         }
@@ -631,13 +641,210 @@ async fn claim_room_blocking_at(
 }
 
 /// Daemon startup claim on the real lock path, with the production interval.
-async fn claim_room_blocking(room: &str) -> Result<()> {
-    claim_room_blocking_at(&room_lock_path(room), room, CLAIM_RETRY_INTERVAL).await
+/// While it waits, a rotated serve token ends the wait with an error (see
+/// TokenWatch).
+async fn claim_room_blocking(room: &str, api_token: &str) -> Result<()> {
+    let watch = TokenWatch::new(api_token, api::token_path());
+    let still_current = || watch.poll();
+    claim_room_blocking_at(
+        &room_lock_path(room),
+        room,
+        CLAIM_RETRY_INTERVAL,
+        &still_current,
+    )
+    .await
+}
+
+const TOKEN_RESTART: &str =
+    "exiting so that a restart loads the current token into both the HTTP server and the room host";
+
+/// What the serve token file says about `loaded`, the token this process's
+/// HTTP server already serves. Read-only: it never mints.
+enum TokenState {
+    Same,
+    /// Changed or removed: the token was rotated.
+    Rotated(anyhow::Error),
+    /// Not proof of a rotation (a transient Windows sharing violation, say).
+    Unreadable(std::io::Error),
+}
+
+fn token_state(loaded: &str, path: &std::path::Path) -> TokenState {
+    match std::fs::read_to_string(path) {
+        Ok(token) if token.trim() == loaded => TokenState::Same,
+        Ok(_) => TokenState::Rotated(anyhow!(
+            "the serve token in {} changed while waiting to host the room; {TOKEN_RESTART}",
+            path.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => TokenState::Rotated(anyhow!(
+            "the serve token file {} was removed (rotated) while waiting to host the room; \
+             {TOKEN_RESTART}",
+            path.display()
+        )),
+        Err(e) => TokenState::Unreadable(e),
+    }
+}
+
+fn token_unreadable(path: &std::path::Path, e: std::io::Error) -> anyhow::Error {
+    anyhow!(
+        "the serve token file {} could not be read: {e}; {TOKEN_RESTART}",
+        path.display()
+    )
+}
+
+/// The token check on every poll of the claim wait: hosting with the old
+/// token while the file holds a new one would answer every client with 401.
+/// One unreadable read is let pass; two in a row end the wait.
+struct TokenWatch<'a> {
+    loaded: &'a str,
+    path: PathBuf,
+    unreadable: std::cell::Cell<u32>,
+}
+
+impl<'a> TokenWatch<'a> {
+    fn new(loaded: &'a str, path: PathBuf) -> Self {
+        TokenWatch {
+            loaded,
+            path,
+            unreadable: std::cell::Cell::new(0),
+        }
+    }
+
+    fn poll(&self) -> Result<()> {
+        match token_state(self.loaded, &self.path) {
+            TokenState::Same => {
+                self.unreadable.set(0);
+                Ok(())
+            }
+            TokenState::Rotated(e) => Err(e),
+            TokenState::Unreadable(e) => {
+                self.unreadable.set(self.unreadable.get() + 1);
+                if self.unreadable.get() >= 2 {
+                    Err(token_unreadable(&self.path, e))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+/// Err unless the serve token file still holds `loaded`. Checked once more
+/// after the claim; an unreadable file is retried briefly without blocking
+/// the runtime.
+async fn ensure_token_unchanged(loaded: &str, path: &std::path::Path) -> Result<()> {
+    let mut retries = 3;
+    loop {
+        match token_state(loaded, path) {
+            TokenState::Same => return Ok(()),
+            TokenState::Rotated(e) => return Err(e),
+            TokenState::Unreadable(_) if retries > 0 => {
+                retries -= 1;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            TokenState::Unreadable(e) => return Err(token_unreadable(path, e)),
+        }
+    }
 }
 
 #[cfg(test)]
 mod claim_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_token_rotated_while_waiting_for_the_room_stops_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".serve-token");
+        std::fs::write(&path, "synthetic-token-a\n").unwrap();
+        ensure_token_unchanged("synthetic-token-a", &path)
+            .await
+            .unwrap();
+        std::fs::write(&path, "synthetic-token-b").unwrap();
+        let error = ensure_token_unchanged("synthetic-token-a", &path)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("changed while waiting"),
+            "{error}"
+        );
+        std::fs::remove_file(&path).unwrap();
+        let error = ensure_token_unchanged("synthetic-token-a", &path)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("was removed"), "{error}");
+        // Read-only: a missing file is not minted.
+        assert!(!path.exists());
+        // Unreadable (a directory where the file should be): retried, then
+        // reported as such rather than as a rotation.
+        std::fs::create_dir(&path).unwrap();
+        let error = ensure_token_unchanged("synthetic-token-a", &path)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("could not be read"), "{error}");
+    }
+
+    #[test]
+    fn the_wait_lets_one_unreadable_read_pass_but_not_two() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".serve-token");
+        std::fs::write(&path, "synthetic-token-a").unwrap();
+        let watch = TokenWatch::new("synthetic-token-a", path.clone());
+        watch.poll().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap(); // unreadable, but not removed
+        watch.poll().unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "synthetic-token-a").unwrap();
+        watch.poll().unwrap(); // a good read resets the count
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        watch.poll().unwrap();
+        let error = watch.poll().unwrap_err();
+        assert!(error.to_string().contains("could not be read"), "{error}");
+        // A rotation ends it at once.
+        let rotated = TokenWatch::new("synthetic-token-a", dir.path().join("missing"));
+        let error = rotated.poll().unwrap_err();
+        assert!(error.to_string().contains("was removed"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_parked_claim_stops_when_the_token_is_rotated() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("lock.pid");
+        let token = dir.path().join(".serve-token");
+        std::fs::write(&token, "synthetic-token-a").unwrap();
+        // A live holder the claim would otherwise wait on for 30 s.
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        std::fs::write(&p, child.id().to_string()).unwrap();
+        let rotate = {
+            let token = token.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                std::fs::write(&token, "synthetic-token-b").unwrap();
+            })
+        };
+        let watch = TokenWatch::new("synthetic-token-a", token.clone());
+        let still_current = || watch.poll();
+        let error = tokio::time::timeout(
+            Duration::from_secs(10),
+            claim_room_blocking_at(&p, "r1", Duration::from_millis(25), &still_current),
+        )
+        .await
+        .expect("a rotated token must end the wait")
+        .unwrap_err();
+        let _ = child.kill();
+        let _ = child.wait();
+        rotate.join().unwrap();
+        assert!(
+            error.to_string().contains("changed while waiting"),
+            "{error}"
+        );
+        // The live holder keeps the room.
+        assert_eq!(held_pid(&p), child.id() as i32);
+    }
 
     fn held_pid(p: &std::path::Path) -> i32 {
         LockHolder::parse(&std::fs::read_to_string(p).unwrap())
@@ -722,6 +929,66 @@ mod claim_tests {
     }
 
     #[test]
+    fn the_join_room_comes_from_the_env_in_either_spelling() {
+        let v = format!("e1.{}", "ab".repeat(32));
+        let j = format!("j1.{}", "cd".repeat(32));
+        let w = format!("webrtc://r1:{v}@s.agent-yes.com");
+        let env = |pairs: Vec<(&'static str, String)>| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+        };
+        assert_eq!(room_url_from_env(env(vec![])).unwrap(), None);
+        assert_eq!(
+            room_url_from_env(env(vec![("AY_ROOM_URL", w.clone())])).unwrap(),
+            Some(w.clone())
+        );
+        // AY_ROOM_URL wins; AY_ROOM may be the https host link join-secret prints.
+        let host_link = format!("https://agent-yes.com/w/#r2:{v}:{j}");
+        assert_eq!(
+            room_url_from_env(env(vec![
+                ("AY_ROOM", host_link.clone()),
+                ("AY_ROOM_URL", w.clone())
+            ]))
+            .unwrap(),
+            Some(w)
+        );
+        let u = room_url_from_env(env(vec![("AY_ROOM", host_link)]))
+            .unwrap()
+            .unwrap();
+        let r = parse_share_url(&u).unwrap();
+        assert_eq!(
+            (r.room.as_str(), r.token.as_str(), r.host.as_str()),
+            ("r2", v.as_str(), DEFAULT_SIGHOST)
+        );
+        assert_eq!(r.join.as_deref(), Some(j.as_str()));
+        let dev = format!("http://localhost:7778/w/#r3:{v}@s.example");
+        let r = parse_share_url(
+            &room_url_from_env(env(vec![("AY_ROOM", dev)]))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r.host, "s.example");
+        assert!(room_url_from_env(env(vec![("AY_ROOM_URL", "nope".into())])).is_err());
+    }
+
+    #[test]
+    fn a_new_fleet_token_is_two_env_lines_in_the_expected_shapes() {
+        let out = format_new_fleet_token(DEFAULT_SIGHOST);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2, "{out}");
+        let url = lines[0].strip_prefix("AY_ROOM_URL=").unwrap();
+        let r = parse_share_url(url).unwrap();
+        assert!(r.room.len() == 13 && r.room.starts_with('r'));
+        assert!(r.room[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(e2e::parse_secret(&r.token).unwrap().1);
+        assert_eq!(r.host, DEFAULT_SIGHOST);
+        assert!(r.join.is_none());
+        let j = lines[1].strip_prefix("AY_JOIN_SECRET=").unwrap();
+        assert!(e2e::derive_host_token(j, &r.room, &r.host).is_ok());
+        assert_ne!(out, format_new_fleet_token(DEFAULT_SIGHOST));
+    }
+
+    #[test]
     fn a_host_link_carries_the_join_secret_apart_from_the_view_token() {
         let v = format!("e1.{}", "ab".repeat(32));
         let j = format!("j1.{}", "cd".repeat(32));
@@ -800,7 +1067,7 @@ mod claim_tests {
         // assertion here rather than just a CI guard.
         tokio::time::timeout(
             Duration::from_secs(5),
-            claim_room_blocking_at(&p, "r1", Duration::from_secs(3600)),
+            claim_room_blocking_at(&p, "r1", Duration::from_secs(3600), &|| Ok(())),
         )
         .await
         .expect("free room must not park")
@@ -834,7 +1101,7 @@ mod claim_tests {
         // timeout turns any regression into a fast failure instead of a hung CI.
         tokio::time::timeout(
             Duration::from_secs(10),
-            claim_room_blocking_at(&p, "r1", Duration::from_millis(25)),
+            claim_room_blocking_at(&p, "r1", Duration::from_millis(25), &|| Ok(())),
         )
         .await
         .expect("park must take over once the holder exits")
@@ -868,10 +1135,101 @@ mod claim_tests {
     }
 }
 
-pub async fn run_share(cfg: ShareConfig) -> Result<()> {
+/// Env names a `--join` host reads its room link from when `--webrtc` has no
+/// value, so the link (it carries the view secret) stays out of argv / `ps`.
+/// `AY_ROOM_URL` (what `ay serve join-secret --new` prints) wins over
+/// `AY_ROOM` (the host link `ay serve join-secret` prints).
+pub const ROOM_ENV: &[&str] = &["AY_ROOM_URL", "AY_ROOM"];
+
+/// The room link from the environment (see [`ROOM_ENV`]), normalized to
+/// `webrtc://room:e1.<view>[:j1.<join>]@host`.
+pub fn room_url_from_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<String>> {
+    for k in ROOM_ENV {
+        let Some(v) = get(k)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        return match normalize_room_link(&v) {
+            Some(u) => Ok(Some(u)),
+            None => bail!("{k} is not a room link (want webrtc://<room>:e1.<view>@<host>)"),
+        };
+    }
+    Ok(None)
+}
+
+/// `webrtc://…` as-is, a console link `https://agent-yes.com/w/#room:e1.…`
+/// / `http://localhost:7778/w/#room:e1.…@host`, or a `/room/#room=…&s=…` link
+/// turned into `webrtc://…`.
+pub fn normalize_room_link(v: &str) -> Option<String> {
+    if v.starts_with("webrtc://") {
+        return parse_share_url(v).ok().map(|_| v.to_string());
+    }
+    if let Some((base, frag)) = v.split_once("/w/#") {
+        let (roomtok, host) = match frag.rsplit_once('@') {
+            Some((rt, h)) => (rt, h.to_string()),
+            None if base == "https://agent-yes.com" => (frag, DEFAULT_SIGHOST.to_string()),
+            None => return None,
+        };
+        let u = format!("webrtc://{roomtok}@{host}");
+        return parse_share_url(&u).ok().map(|_| u);
+    }
+    if v.starts_with("https://") || v.starts_with("http://") {
+        if let Some((_, frag)) = v.split_once('#') {
+            let frag = frag.strip_prefix('?').unwrap_or(frag);
+            if frag.contains('=') && (frag.starts_with("room=") || frag.contains("&room=")) {
+                let mut room = None;
+                let mut s = None;
+                let mut j = None;
+                let mut sig = None;
+                for pair in frag.split('&') {
+                    if let Some((k, val)) = pair.split_once('=') {
+                        match k {
+                            "room" if !val.is_empty() => room = Some(val),
+                            "s" if !val.is_empty() => s = Some(val),
+                            "j" if !val.is_empty() => j = Some(val),
+                            "sig" if !val.is_empty() => sig = Some(val),
+                            _ => {}
+                        }
+                    }
+                }
+                if let (Some(room), Some(s)) = (room, s) {
+                    let host = sig.unwrap_or(DEFAULT_SIGHOST);
+                    let u = match j {
+                        Some(join) => format!("webrtc://{room}:{s}:{join}@{host}"),
+                        None => format!("webrtc://{room}:{s}@{host}"),
+                    };
+                    return parse_share_url(&u).ok().map(|_| u);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `ayrs serve join-secret --new`: a fresh room link and join secret for a
+/// fleet that shares one room with no creator. Writes nothing: every member
+/// (this machine included) gets both from its environment.
+pub fn format_new_fleet_token(sighost: &str) -> String {
+    let room = mint_room(sighost);
+    format!(
+        "AY_ROOM_URL={}\nAY_JOIN_SECRET={}\n",
+        format_room_url(&room),
+        e2e::mint_join_secret()
+    )
+}
+
+pub async fn run_share(mut cfg: ShareConfig) -> Result<()> {
+    if cfg.join && cfg.url.is_none() {
+        cfg.url = room_url_from_env(|k| std::env::var(k).ok())?;
+    }
     let explicit = cfg.url.is_some();
     if cfg.join && !explicit {
-        bail!("--join needs the room's link (--webrtc <link> --join)");
+        bail!(
+            "--join needs the room's link: --webrtc <link> --join, or set AY_ROOM_URL \
+             (`ay serve join-secret --new` mints one)"
+        );
     }
     let mut room = match &cfg.url {
         Some(u) => parse_share_url(u)?,
@@ -888,8 +1246,9 @@ pub async fn run_share(cfg: ShareConfig) -> Result<()> {
     // exiting here is what produced the relaunch storm. Waiting costs nothing:
     // the room is already being served correctly by the incumbent, and we take
     // over the moment it dies.
-    claim_room_blocking(&room.room).await?;
-    let api_token = api::load_or_create_token().context("serve token")?;
+    claim_room_blocking(&room.room, &cfg.api_token).await?;
+    let api_token = std::mem::take(&mut cfg.api_token);
+    ensure_token_unchanged(&api_token, &api::token_path()).await?;
 
     let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
     // Outlives connect_once so a peer keeps its serialized task across the
@@ -1113,7 +1472,7 @@ async fn connect_once(
     let (mut sink, mut stream) = ws.split();
 
     let auth_token = e2e::derive_auth_token(secret, &room.room, &room.host)?;
-    let mut hello = json!({"type": "hello", "role": "host", "v": 2, "token": auth_token});
+    let mut hello = json!({"type": "hello", "role": "host", "v": 2, "ver": env!("CARGO_PKG_VERSION"), "token": auth_token});
     if let Some(m) = member {
         // One member of a room that may have several hosts. A signaling
         // server without multi-host rooms ignores these fields.

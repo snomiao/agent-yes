@@ -23,6 +23,7 @@ import {
   randomHex,
   unpackEnvelope,
 } from "../lab/ui/e2e.js";
+import { getInstalledPackage } from "./versionChecker.ts";
 
 const SUB = "ay-signal-1";
 // MAX_CHUNK is imported from e2e.js; ICE is replaced by STUN + getIceServers (TURN) below.
@@ -191,15 +192,20 @@ export async function readShareRoom(runtime: ShareRuntime = "ts"): Promise<strin
   return null;
 }
 
+/** A fresh encrypted room url (`webrtc://<room>:e1.<secret>@<sighost>`), not persisted. */
+export function mintShareRoomUrl(sighost = DEFAULT_SIGHOST): string {
+  const room = "r" + randomBytes(6).toString("hex");
+  const s = randomBytes(32).toString("hex");
+  return `webrtc://${room}:${MARKER}${s}@${sighost}`;
+}
+
 export async function loadOrCreateShareRoom(
   sighost = DEFAULT_SIGHOST,
   runtime: ShareRuntime = "ts",
 ): Promise<string> {
   const existing = await readShareRoom(runtime);
   if (existing) return existing;
-  const room = "r" + randomBytes(6).toString("hex");
-  const s = randomBytes(32).toString("hex");
-  const url = `webrtc://${room}:${MARKER}${s}@${sighost}`;
+  const url = mintShareRoomUrl(sighost);
   await mkdir(path.dirname(shareRoomPath(runtime)), { recursive: true });
   await writeFile(shareRoomPath(runtime), url, { mode: 0o600 });
   return url;
@@ -393,6 +399,8 @@ export async function startShare(
   // where the console link above is for a human to watch it.
   const mkJoinLink = () => formatRoomLink(room, S, host);
   let authToken = await deriveAuthToken(S, room, host);
+  // This agent-yes's version, said in the room hello (lab/ui/cf/roomRouting.ts).
+  const ver = getInstalledPackage().version;
   let link = mkLink();
   let joinLink = mkJoinLink();
 
@@ -524,7 +532,7 @@ export async function startShare(
     };
     ws.onopen = () => {
       maybeSlow("signal.open", signalStartedAt, { room, host });
-      ws.send(JSON.stringify({ type: "hello", role: "host", v: 2, token: authToken }));
+      ws.send(JSON.stringify({ type: "hello", role: "host", v: 2, ver, token: authToken }));
       ready = true;
       lastRecv = Date.now();
       // Keepalive + dead-link detection: ping the rendezvous and expect a pong.
