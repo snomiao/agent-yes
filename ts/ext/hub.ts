@@ -12,11 +12,20 @@ import { randomBytes } from "crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
 import path from "path";
 import { agentYesHome } from "../agentYesHome.ts";
+import {
+  type ChEntry,
+  ChannelStore,
+  channelsFor,
+  chLabel,
+  replyCmd,
+  type Channel,
+} from "./channels.ts";
 import { formatEnvelope, newMsgId, type ExtCtx } from "./envelope.ts";
 import { landingHtml } from "./landing.ts";
 import { ExtState } from "./state.ts";
 
 export const DEFAULT_PORT = 5262;
+export const ROOT_PREFIX = "/agent-yes";
 export const PAGE_PREFIX = "/agent-yes/ext";
 export const API_PREFIX = "/agent-yes/api/ext";
 
@@ -133,6 +142,7 @@ export function devLoader(built: string, scriptUrl: string, versionUrl: string):
     onload(r) {
       if (r.status !== 200) return console.warn("[ay ext dev] build fetch", r.status);
       const body = r.responseText.replace(/\\/\\/ ==UserScript==[\\s\\S]*?\\/\\/ ==\\/UserScript==/, "");
+      const AY_EXT_DEV = true; // read by the bundle: dev badge, prod stands down
       try { eval(body); } catch (e) { console.error("[ay ext dev] eval failed", e); }
     },
     onerror(e) { console.warn("[ay ext dev] hub unreachable", e); },
@@ -142,12 +152,59 @@ export function devLoader(built: string, scriptUrl: string, versionUrl: string):
 `;
 }
 
-export type HubOpts = { port?: number; host?: string; distDir?: string; publicOrigin?: string };
+export type HubOpts = {
+  port?: number;
+  host?: string;
+  distDir?: string;
+  publicOrigin?: string;
+  /** Where channels.json + ch/*.jsonl live (default: extHome()). */
+  dataDir?: string;
+};
 
 export function startHub(opts: HubOpts = {}) {
   const port = opts.port ?? DEFAULT_PORT;
   const distDir = opts.distDir ?? findDistDir();
   const state = new ExtState();
+  const store = new ChannelStore(opts.dataDir ?? extHome());
+
+  /** Running agents; also drops members that exited from every channel. */
+  const aliveAgents = async () => {
+    const rows = await listAgents();
+    if (rows.length) store.prune(new Set(rows.map((r) => r.agent_id)));
+    return rows;
+  };
+  const describe = (id: string, rows: AgentRow[]) => {
+    const a = rows.find((r) => r.agent_id === id);
+    return {
+      agentId: id,
+      cli: a?.cli ?? "?",
+      cwd: a?.cwd ?? "",
+      title: (a?.title ?? "").replace(/\s+/g, " ").trim(),
+      alive: !!a,
+    };
+  };
+  /** One of the three channels of page `src` — a page can't post elsewhere. */
+  const pageChannel = (src: unknown, chId: unknown): Channel | null => {
+    try {
+      const c = channelsFor(String(src)).find((x) => x.id === chId);
+      return c ? store.touch(c) : null;
+    } catch {
+      return null;
+    }
+  };
+  const callerAgent = async (pid: unknown) => {
+    if (pid == null || pid === "") return null;
+    return (await listAgents()).find((a) => a.pid === Number(pid)) ?? null;
+  };
+  /** Fire-and-forget `ay send` to each target; returns the ids that failed. */
+  const deliver = async (targets: string[], envelope: string) => {
+    const rs = await Promise.all(
+      targets.map((id) =>
+        runAy(["send", id, "--stdin", "--raw", "--force", "--no-wait"], envelope),
+      ),
+    );
+    return targets.filter((_, i) => rs[i]!.code !== 0);
+  };
   const pollers = new Map<string, () => void>();
   const token = () => loadOrCreateToken();
   setInterval(() => state.sweep(), 5000).unref?.();
@@ -209,6 +266,8 @@ export function startHub(opts: HubOpts = {}) {
       }
 
       // ---- API ---------------------------------------------------------------
+      if (p === ROOT_PREFIX || p === `${ROOT_PREFIX}/`)
+        return Response.redirect(`${PAGE_PREFIX}/`, 302);
       if (!p.startsWith(`${API_PREFIX}/`)) return new Response("not found", { status: 404 });
       const route = p.slice(API_PREFIX.length + 1);
       if (!originAllowed(req.headers.get("origin")))
@@ -244,12 +303,58 @@ export function startHub(opts: HubOpts = {}) {
             })),
           );
         }
-        case "msg": {
+        case "ch": {
+          // The page's three channels with live members, narrowest first.
+          const page = url.searchParams.get("url") ?? "";
+          let chs;
+          try {
+            chs = channelsFor(page);
+          } catch {
+            return json({ error: "url required" }, 400);
+          }
+          const rows = await aliveAgents();
+          return json(
+            chs.map((c) => {
+              const last = store.history(c.id, { limit: 1 })[0];
+              return {
+                ...c,
+                label: chLabel(c),
+                members: store.members(c.id).map((id) => describe(id, rows)),
+                lastAt: last?.t ?? null,
+                lastFrom: last?.from.kind ?? null,
+              };
+            }),
+          );
+        }
+        case "ch/history": {
+          const id = url.searchParams.get("id") ?? "";
+          const since = Number(url.searchParams.get("since") || 0) || undefined;
+          return json(store.history(id, { since, limit: 200 }));
+        }
+        case "ch/join":
+        case "ch/leave": {
+          const c = body.ref ? store.resolve(String(body.ref)) : pageChannel(body.url, body.chId);
+          if (!c) return json({ error: "unknown channel" }, 404);
+          const caller = body.agentId ? null : await callerAgent(body.callerPid);
+          const agentId = String(body.agentId ?? caller?.agent_id ?? "");
+          if (!agentId) return json({ error: "agentId required (or run inside an agent)" }, 400);
+          if (route === "ch/join" && !(await aliveAgents()).some((a) => a.agent_id === agentId))
+            return json({ error: `agent ${agentId} is not running` }, 404);
+          const changed = route === "ch/join" ? store.join(c, agentId) : store.leave(c, agentId);
+          return json({
+            ok: true,
+            changed,
+            channel: { ...c, label: chLabel(c) },
+            members: store.members(c.id),
+          });
+        }
+        case "ch/send": {
+          // The user, from a page, to one of that page's channels.
           const {
             tabId,
             url: src,
             title,
-            agentId,
+            chId,
             ctx,
             text,
             allowEval,
@@ -257,49 +362,136 @@ export function startHub(opts: HubOpts = {}) {
             tabId: string;
             url: string;
             title?: string;
-            agentId: string;
+            chId: string;
             ctx: ExtCtx[];
             text: string;
             allowEval: boolean;
           };
-          if (!tabId || !src || !agentId)
-            return json({ error: "tabId, url, agentId required" }, 400);
-          const agent = (await listAgents()).find((a) => a.agent_id === agentId);
-          if (!agent) return json({ error: `agent ${agentId} is not running` }, 404);
-          const msgId = newMsgId();
+          const c = pageChannel(src, chId);
+          if (!tabId || !c)
+            return json({ error: "tabId, url and one of the page's chId required" }, 400);
+          const ctxs = Array.isArray(ctx) ? ctx : [];
+          if (!String(text ?? "").trim() && !ctxs.length)
+            return json({ error: "empty message" }, 400);
+          const rows = await aliveAgents();
+          const targets = store.members(c.id).filter((id) => rows.some((a) => a.agent_id === id));
+          const mid = newMsgId();
+          // Grant before delivery: an agent may read the message (and eval) before
+          // `ay send` returns. A send without the box revokes the targets' grants.
+          for (const id of targets)
+            state.recordMsg({
+              msgId: mid,
+              tabId,
+              url: src,
+              title,
+              agentId: id,
+              pid: rows.find((a) => a.agent_id === id)?.pid ?? null,
+              evalAllowed: !!allowEval,
+            });
+          state.seeTab(tabId, src, title);
           const envelope = formatEnvelope({
-            id: msgId,
-            ctx: Array.isArray(ctx) ? ctx : [],
+            id: mid,
+            from: "you (browser)",
+            ch: chLabel(c),
+            to: targets,
+            reply: replyCmd(c),
+            ctx: ctxs,
             src,
             title,
             text: String(text ?? ""),
             evalAllowed: !!allowEval,
           });
-          // Grant before delivery: an agent may read the message (and eval) before
-          // `ay send` returns. Fire-and-forget so a busy agent can't stall the page.
-          const grant = state.recordMsg({
-            msgId,
-            tabId,
-            url: src,
-            title,
-            agentId,
-            pid: agent.pid,
-            evalAllowed: !!allowEval,
-          });
-          const r = await runAy(
-            ["send", agentId, "--stdin", "--raw", "--force", "--no-wait"],
-            envelope,
+          const failed = await deliver(targets, envelope);
+          for (const id of failed) state.revoke({ tabId, agentId: id }, "delivery failed");
+          const entry: ChEntry = {
+            mid,
+            t: Date.now(),
+            from: { kind: "user", label: "you" },
+            text: String(text ?? ""),
+            ctx: ctxs.length ? ctxs : undefined,
+            src,
+            to: targets.filter((id) => !failed.includes(id)),
+            eval: !!allowEval || undefined,
+          };
+          store.append(c, entry);
+          console.log(
+            `${new Date().toISOString()} msg ${mid} ${c.id} → ${entry.to.length} eval=${!!allowEval}`,
           );
-          if (r.code !== 0) {
-            state.revoke({ msgId }, "delivery failed");
-            return json({ error: (r.err || r.out).trim() || `ay send exited ${r.code}` }, 502);
-          }
-          console.log(`${new Date().toISOString()} msg ${msgId} → ${agentId} eval=${!!allowEval}`);
+          return json({ entry, envelope, failed, grants: state.grantsFor(tabId) });
+        }
+        case "ch/say": {
+          // An agent (or the owner's terminal) into a channel: every OTHER member gets it.
+          const c = store.resolve(String(body.ref ?? ""));
+          if (!c)
+            return json(
+              {
+                error: `unknown channel ${body.ref} — use the id from the message's reply attribute`,
+              },
+              404,
+            );
+          const text = String(body.text ?? "");
+          if (!text.trim()) return json({ error: "empty message" }, 400);
+          const me = await callerAgent(body.callerPid);
+          const rows = await aliveAgents();
+          const targets = store
+            .members(c.id)
+            .filter((id) => id !== me?.agent_id && rows.some((a) => a.agent_id === id));
+          const mid = newMsgId();
+          const from = me ? `${me.cli} ${me.agent_id}` : "you (terminal)";
+          const failed = await deliver(
+            targets,
+            formatEnvelope({
+              id: mid,
+              from,
+              ch: chLabel(c),
+              to: targets,
+              reply: replyCmd(c),
+              ctx: [],
+              text,
+              evalAllowed: false,
+            }),
+          );
+          const entry: ChEntry = {
+            mid,
+            t: Date.now(),
+            from: me
+              ? {
+                  kind: "agent",
+                  agentId: me.agent_id,
+                  label: `${me.cli} ${me.agent_id.slice(0, 6)}`,
+                }
+              : { kind: "user", label: "you (terminal)" },
+            text,
+            to: targets.filter((id) => !failed.includes(id)),
+          };
+          store.append(c, entry);
+          return json({ entry, failed, channel: { ...c, label: chLabel(c) } });
+        }
+        case "ch/list": {
+          const rows = await aliveAgents();
+          return json(
+            store.list().map((c) => ({
+              ...c,
+              label: chLabel(c),
+              members: c.agents.map((id) => describe(id, rows)),
+              messages: store.history(c.id).length,
+            })),
+          );
+        }
+        case "ch/read": {
+          const c = store.resolve(String(url.searchParams.get("ref") ?? ""));
+          if (!c) return json({ error: "unknown channel" }, 404);
+          const n = Number(url.searchParams.get("n") || 30);
           return json({
-            msgId,
-            envelope,
-            grant: grant && { ...grant, expiresAt: state.expiresAt(grant) },
+            channel: { ...c, label: chLabel(c) },
+            entries: store.history(c.id, { limit: n }),
           });
+        }
+        case "ch/clear": {
+          const c = store.resolve(String(body.ref ?? ""));
+          if (!c) return json({ error: "unknown channel" }, 404);
+          store.clear(c.id);
+          return json({ ok: true });
         }
         case "poll": {
           const tabId = url.searchParams.get("tab") ?? "";

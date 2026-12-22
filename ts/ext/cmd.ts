@@ -30,6 +30,16 @@ Commands:
   revoke <ref>           end the eval grant behind <ref>
   unpair                 rotate the token: every paired browser must pair again
 
+Channels (every page has three: url — this exact URL incl. #hash, origin, all):
+  say <ch> <text|->      post into a channel; every other member agent gets it
+  ch [ls] [--json]       channels, members, message counts
+  ch read <ch> [-n N]    recent history
+  ch join <ch> [agent]   subscribe an agent (default: the calling agent)
+  ch leave <ch> [agent]  unsubscribe
+  ch clear <ch>          wipe a channel's history
+  <ch> is the id from a message's reply='ay ext say <id> …' (u-…, o-…), "all",
+  url:<url>, origin:<origin>, or a bare http(s) URL (its url channel).
+
 eval:
   <ref> is the id in <ay-msg-ID> (also in the eval="…" attribute). The code runs
   as an async function body in that tab; a bare expression returns its value.
@@ -230,6 +240,74 @@ export async function cmdExt(argv: string[]): Promise<number> {
           `  tab ${g.tabId} → agent ${g.agentId}  ${g.origin}  msgs ${g.msgIds.join(",")}  expires in ${fmtAgo(g.expiresAt - now)}`,
         );
       return 0;
+    }
+    case "say": {
+      const [ref, ...parts] = rest;
+      let text = parts.join(" ");
+      if (!ref || !text) return (console.error("usage: ay ext say <ch> <text|->"), 1);
+      if (text === "-") text = await new Response(Bun.stdin.stream()).text();
+      if (!(await hubUp())) return (console.error("ay ext: hub is not running (ay ext up)"), 1);
+      const { status, data } = await api(
+        "ch/say",
+        { ref, text, callerPid: process.env.AGENT_YES_PID || null },
+        60_000,
+      );
+      if (status !== 200) return (console.error(`ay ext say: ${data.error ?? status}`), 1);
+      const { audience } = await import("./envelope.ts");
+      console.log(
+        `→ ${data.channel.label}: delivered to ${audience(data.entry.to)}${data.failed.length ? `; failed: ${data.failed.join(", ")}` : ""}`,
+      );
+      return 0;
+    }
+    case "ch": {
+      if (!(await hubUp())) return (console.error("ay ext: hub is not running (ay ext up)"), 1);
+      const [op = "ls", ref, arg] = rest;
+      const { audience } = await import("./envelope.ts");
+      if (op === "ls" || op === "--json") {
+        const { data } = await api("ch/list");
+        if (rest.includes("--json")) return (console.log(JSON.stringify(data, null, 2)), 0);
+        if (!data.length)
+          console.log("no channels yet — send from a page, or: ay ext ch join <url>");
+        for (const c of data)
+          console.log(
+            `${c.id.padEnd(10)} ${c.label}\n           ${c.messages} msgs · members: ${c.members.map((m: any) => `${m.cli} ${m.agentId.slice(0, 6)}`).join(", ") || "none"}`,
+          );
+        return 0;
+      }
+      if (!ref) return (console.error(`usage: ay ext ch ${op} <ch>`), 1);
+      if (op === "read") {
+        const i = rest.indexOf("-n");
+        const n = i >= 0 ? Number(rest[i + 1]) : 30;
+        const { status, data } = await api(`ch/read?ref=${encodeURIComponent(ref)}&n=${n}`);
+        if (status !== 200) return (console.error(`ay ext ch read: ${data.error}`), 1);
+        console.log(`# ${data.channel.label} (${data.channel.id})`);
+        for (const e of data.entries) {
+          const sel = e.ctx?.length ? ` [+${e.ctx.length} selection]` : "";
+          console.log(
+            `${new Date(e.t).toLocaleTimeString()} ${e.from.label}${sel} → ${audience(e.to)}\n  ${e.text.replace(/\n/g, "\n  ")}`,
+          );
+        }
+        return 0;
+      }
+      if (op === "join" || op === "leave") {
+        const { status, data } = await api(`ch/${op}`, {
+          ref,
+          agentId: arg,
+          callerPid: process.env.AGENT_YES_PID || null,
+        });
+        if (status !== 200) return (console.error(`ay ext ch ${op}: ${data.error}`), 1);
+        console.log(
+          `${op === "join" ? "joined" : "left"} ${data.channel.label} (${data.channel.id}) — members: ${audience(data.members)}`,
+        );
+        return 0;
+      }
+      if (op === "clear") {
+        const { status, data } = await api("ch/clear", { ref });
+        if (status !== 200) return (console.error(`ay ext ch clear: ${data.error}`), 1);
+        console.log("cleared");
+        return 0;
+      }
+      return (console.error(`ay ext ch: unknown op ${op}`), 1);
     }
     case "revoke": {
       const ref = rest[0];

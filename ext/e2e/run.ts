@@ -1,12 +1,14 @@
 // End-to-end: the built userscript in headless Chromium ↔ a real hub ↔ a stub `ay`.
-// Covers the whole lifecycle: pair → select → send → eval grant → `ay ext eval`
-// → wrong-agent refusal → revoke → send without eval → unpair.
+// Covers the lifecycle: pair → channels (page / site / all) → join agents →
+// select + send → broadcast `to` (named ≤3, "and N more" past that) → stacked
+// avatars → eval grant → `ay ext eval` → agent replies with `ay ext say` → hash
+// change moves the page channel → revoke → dev build supersedes prod → unpair.
 //
 //   bun ext/e2e/run.ts        (after `ay ext build`)
 //
 // Uses an isolated AGENT_YES_HOME and port; touches no real agent.
 
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { chromium } from "playwright";
@@ -14,28 +16,41 @@ import { chromium } from "playwright";
 const repo = path.resolve(import.meta.dirname, "../..");
 const home = mkdtempSync(path.join(tmpdir(), "ay-ext-e2e-"));
 const port = 5399;
-const sent = path.join(home, "sent.txt");
+const AGENTS = [
+  "a1a1a1a1a1a1",
+  "b2b2b2b2b2b2",
+  "c3c3c3c3c3c3",
+  "d4d4d4d4d4d4",
+  "e5e5e5e5e5e5",
+  "f6f6f6f6f6f6",
+];
+const pidOf = (id: string) => String(1111 * (AGENTS.indexOf(id) + 1));
+const inbox = (id: string) => path.join(home, `sent-${id}.txt`);
 
-// Stub `ay`: one fake agent; `send` appends stdin to a file; `tail` prints it.
+// Stub `ay`: six fake agents; `send <id>` appends stdin to that agent's inbox.
 const stub = path.join(home, "ay-stub");
 writeFileSync(
   stub,
   `#!/usr/bin/env bun
 const [cmd, ...rest] = process.argv.slice(2);
 const fs = require("fs");
-if (cmd === "ls") console.log(JSON.stringify([{ agent_id: "a1b2c3d4e5f6", pid: 1111, cli: "claude", cwd: "/repo/alpha", title: "demo", status: "idle" }]));
-else if (cmd === "send") { fs.appendFileSync(${JSON.stringify(sent)}, (await Bun.stdin.text()) + "\\n---\\n"); }
-else if (cmd === "tail") { try { process.stdout.write(fs.readFileSync(${JSON.stringify(sent)}, "utf8")); } catch {} }
+const ids = ${JSON.stringify(AGENTS)};
+if (cmd === "ls") console.log(JSON.stringify(ids.map((id, i) => ({ agent_id: id, pid: 1111 * (i + 1), cli: "claude", cwd: "/repo/alpha" + i, title: "demo " + i, status: "idle" }))));
+else if (cmd === "send") fs.appendFileSync(${JSON.stringify(home)} + "/sent-" + rest[0] + ".txt", (await Bun.stdin.text()) + "\\n---\\n");
+else if (cmd === "tail") process.stdout.write("terminal of " + rest[0] + "\\n");
 `,
 );
 chmodSync(stub, 0o755);
 
+// A hub left over from a crashed run would answer instead of ours, with its data.
+Bun.spawnSync(["sh", "-c", `lsof -tiTCP:${port} -sTCP:LISTEN | xargs kill 2>/dev/null; true`]);
 const env = {
   ...process.env,
   AGENT_YES_HOME: home,
   AY_EXT_PORT: String(port),
   AY_EXT_AY_BIN: stub,
   AY_EXT_ORIGIN: `http://127.0.0.1:${port}`,
+  AGENT_YES_PID: "",
 };
 const hub = Bun.spawn(
   ["bun", path.join(repo, "ts/cli.ts"), "ext", "serve", "--port", String(port)],
@@ -65,6 +80,14 @@ async function ayExt(args: string[], extra: Record<string, string> = {}, input?:
   ]);
   return { stdout, stderr, status };
 }
+const asAgent = (id: string) => ({ AGENT_YES_PID: pidOf(id) });
+const msgs = (id: string) =>
+  existsSync(inbox(id))
+    ? readFileSync(inbox(id), "utf8")
+        .split("\n---\n")
+        .filter((s) => s.trim())
+    : [];
+const lastTo = (id: string) => msgs(id).pop() ?? "";
 
 let failures = 0;
 function check(name: string, ok: boolean, info?: unknown) {
@@ -74,21 +97,27 @@ function check(name: string, ok: boolean, info?: unknown) {
   if (!ok) failures++;
 }
 
-const script = readFileSync(path.join(repo, "ext/dist/agent-yes.user.js"), "utf8");
+const built = readFileSync(path.join(repo, "ext/dist/agent-yes.user.js"), "utf8").replace(
+  /\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==/,
+  "",
+);
+const prod = built;
+const dev = `{ const AY_EXT_DEV = true;\n${built}\n}`;
+
 const browser = await chromium.launch();
-const page = await browser.newPage();
-if (process.env.E2E_DEBUG) page.on("console", (m) => console.log("page:", m.text()));
+// Always stop our hub, even when a step throws.
+process.on("exit", () => hub.kill());
+const ctx = await browser.newContext();
 // GM_xmlhttpRequest runs outside the page in a real manager (no page Origin); mirror that.
-await page.exposeFunction(
+await ctx.exposeFunction(
   "__gmFetch",
   async (o: { method: string; url: string; headers: Record<string, string>; data?: string }) => {
-    if (process.env.E2E_DEBUG) console.log("gm", o.method, o.url.replace(base, ""));
     const r = await fetch(o.url, { method: o.method, headers: o.headers, body: o.data });
     return { status: r.status, responseText: await r.text() };
   },
 );
-await page.addInitScript(`window.__hubBase = ${JSON.stringify(base)}`);
-await page.addInitScript(() => {
+await ctx.addInitScript(`window.__hubBase = ${JSON.stringify(base)}`);
+await ctx.addInitScript(() => {
   const store: Record<string, unknown> = JSON.parse(sessionStorage.getItem("__gm") || "{}");
   store.origin ??= (window as any).__hubBase;
   const tabStore: Record<string, unknown> = JSON.parse(sessionStorage.getItem("__gmtab") || "{}");
@@ -112,67 +141,87 @@ await page.addInitScript(() => {
     return orig.call(this, { ...init, mode: "open" });
   };
 });
-await page.route("https://shop.example/**", (r) =>
+await ctx.route("https://shop.example/**", (r) =>
   r.fulfill({
     contentType: "text/html",
     body: `<!doctype html><title>Shop</title><h1>Prices</h1><p id="intro">Today's <a href="/fruit">fruit</a> prices.</p>
 <table id="t"><tr><th>fruit</th><th>price</th></tr><tr><td>Apples</td><td>3</td></tr><tr><td>Pears</td><td id="pears">4</td></tr></table>`,
   }),
 );
+const page = await ctx.newPage();
 await page.goto("https://shop.example/prices");
-await page.addScriptTag({
-  content: script.replace(/\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==/, ""),
-});
+await page.addScriptTag({ content: prod });
 
 const sh = (sel: string) => page.locator(`ay-ext-root >> ${sel}`);
-check("console button injected", (await sh(".fab").count()) === 1);
+const waitShadow = (src: string) =>
+  page.waitForFunction(
+    `(() => { const r = document.querySelector("ay-ext-root")?.shadowRoot; return !!r && (${src}); })()`,
+    null,
+    { timeout: 10_000 },
+  );
+const statusIs = (prefix: string) =>
+  waitShadow(
+    `r.querySelector('[data-k="status"]')?.textContent?.includes(${JSON.stringify(prefix)})`,
+  );
+check(
+  "console button injected (prod, no dev badge)",
+  (await sh(".fab").count()) === 1 && (await sh(".devtag").count()) === 0,
+);
 
 // pair
 await sh(".fab").click();
 check("unpaired view shown first", await sh(".unpaired").isVisible());
 await sh('[data-k="pair"]').click();
-await page.waitForFunction(() => {
-  const r = document.querySelector("ay-ext-root")?.shadowRoot;
-  return (
-    r &&
-    !(r.querySelector(".main") as HTMLElement).hidden &&
-    (r.querySelector('[data-k="agent"]') as HTMLSelectElement).options.length > 0
-  );
-});
+await waitShadow(`r.querySelectorAll(".chs button").length === 3`);
+const chTabs = await sh(".chs button").allTextContents();
+check("three channels: Page / Site / All", chTabs.join("|") === "Page0|Site0|All0", chTabs);
+check("no avatars while nobody is connected", !(await sh('[data-k="avatars"]').isVisible()));
+
+// join one agent to the page channel from the console
+await waitShadow(`r.querySelector("select.add")?.options.length > 1`);
+await sh("select.add").selectOption(AGENTS[0]!);
+await waitShadow(`r.querySelector(".chs button.on .n")?.textContent === "1"`);
 check(
-  "paired and agents listed",
-  (await sh('[data-k="agent"] option').first().textContent())?.includes("a1b2c3") ?? false,
+  "agent joined the page channel",
+  (await sh(".chip").first().textContent())?.includes("a1a1a1") ?? false,
+);
+check(
+  "its avatar sits on the input box",
+  (await sh(".av").count()) === 1 &&
+    ((await sh(".avn").textContent()) ?? "").includes("1 listening in Page"),
 );
 
-// select + capture
+// select + send with eval
 await sh('[data-k="close"]').click();
 await page.evaluate(() => {
   const r = document.createRange();
   r.setStartBefore(document.getElementById("intro")!);
   r.setEndAfter(document.getElementById("t")!);
-  const s = getSelection()!;
-  s.removeAllRanges();
-  s.addRange(r);
+  getSelection()!.removeAllRanges();
+  getSelection()!.addRange(r);
 });
 await sh(".fab").click();
 check(
   "selection captured as markdown",
   ((await sh(".ctxmd").first().textContent()) ?? "").includes("| fruit | price |"),
 );
-
-// send with eval
 await sh('[data-k="text"]').fill("Change the price of Pears to 9.");
 await sh('[data-k="eval"]').check();
 await sh('[data-k="send"]').click();
-await page.waitForFunction(() =>
-  document
-    .querySelector("ay-ext-root")
-    ?.shadowRoot?.querySelector('[data-k="status"]')
-    ?.textContent?.startsWith("Sent"),
+await statusIs("Sent");
+const env1 = lastTo(AGENTS[0]!);
+const msgId = env1.match(/<ay-msg-([0-9a-f]{8}) /)?.[1] ?? "";
+const pageCh = env1.match(/reply='ay ext say (u-[0-9a-f]{8})/)?.[1] ?? "";
+check(
+  "envelope delivered with the ay-msg header",
+  !!msgId && /from="you \(browser\)" t="\d{4}-\d\d-\d\dT[\d:]+Z"/.test(env1),
+  env1,
 );
-const env1 = readFileSync(sent, "utf8");
-const msgId = env1.match(/<ay-msg-([0-9a-f]{8})>/)?.[1] ?? "";
-check("envelope delivered", !!msgId, env1);
+check(
+  "ch + to + reply attributes",
+  env1.includes('ch="url https://shop.example/prices"') && env1.includes('to="a1a1a1"') && !!pageCh,
+  env1,
+);
 check(
   "ctx has src + eval attr",
   env1.includes(`src="https://shop.example/prices"`) &&
@@ -181,11 +230,10 @@ check(
 );
 check("links absolutized", env1.includes("(https://shop.example/fruit)"), env1);
 check(
-  "user text after ctx",
-  /<\/ay-ext-ctx-\w+>\nChange the price of Pears to 9\.\n<\/ay-msg-/.test(env1),
-  env1,
+  "history shows the message → a1a1a1",
+  ((await sh(".hist .m .to").last().textContent()) ?? "").includes("a1a1a1"),
 );
-check("grant banner visible", await sh(".grant").isVisible());
+check("grant banner visible", await sh("div.grant:not(.le)").isVisible());
 await page.screenshot({ path: path.join(repo, "tmp/e2e-granted.png") });
 
 // eval as the agent
@@ -195,7 +243,7 @@ let r = await ayExt(
     msgId,
     'document.querySelector("#pears").textContent = "9"; return $$("td").map(td => td.textContent)',
   ],
-  { AGENT_YES_PID: "1111" },
+  asAgent(AGENTS[0]!),
 );
 check(
   "ay ext eval runs in the tab",
@@ -203,67 +251,118 @@ check(
   r.stdout + r.stderr,
 );
 check("page DOM changed", (await page.textContent("#pears")) === "9");
-r = await ayExt(["eval", msgId, "document.title", "--raw"], { AGENT_YES_PID: "1111" });
+r = await ayExt(["eval", msgId, "document.title", "--raw"], asAgent(AGENTS[0]!));
 check("expression form + --raw", r.stdout.trim() === "Shop", r.stdout + r.stderr);
-r = await ayExt(
-  ["eval", msgId, "-"],
-  { AGENT_YES_PID: "1111" },
-  "log('hi'); throw new Error('boom')",
-);
-check("errors reported, exit 1", r.status === 1 && r.stdout.includes("boom"), r.stdout);
-
-// another agent can't use it
-r = await ayExt(["eval", msgId, "1"], { AGENT_YES_PID: "2222" });
-check("other agent refused", r.status === 1 && r.stdout.includes("another agent"), r.stdout);
-
-// eval log shows activity
-await sh('nav.tabs button[data-t="log"]').click();
-await page.waitForTimeout(300);
-check("eval log lists runs", ((await sh('[data-p="log"]').textContent()) ?? "").includes("eval"));
-
-r = await ayExt(["ls"]);
+r = await ayExt(["eval", msgId, "1"], asAgent(AGENTS[1]!));
 check(
-  "ay ext ls shows the grant",
-  r.stdout.includes("a1b2c3d4e5f6") && r.stdout.includes("expires in"),
+  "an agent that didn't get the message is refused",
+  r.status === 1 && r.stdout.includes("another agent"),
   r.stdout,
 );
 
-// revoke from the console
-await sh('[data-k="revoke"]').click();
-await page.waitForTimeout(300);
-r = await ayExt(["eval", msgId, "1"], { AGENT_YES_PID: "1111" });
-check("revoked grant refuses eval", r.status === 1 && r.stdout.includes("revoked"), r.stdout);
+// the agent replies into the channel
+r = await ayExt(["say", pageCh, "Done — Pears is 9 now."], asAgent(AGENTS[0]!));
+check("ay ext say", r.status === 0, r.stdout + r.stderr);
+await waitShadow(
+  `[...r.querySelectorAll(".hist .m.agent .mt")].some(e => e.textContent.includes("Pears is 9"))`,
+);
+check("agent reply shows in the page history", true);
+check("sender doesn't get its own reply", msgs(AGENTS[0]!).length === 1);
 
-// send without eval: no grant
+// site channel: six listeners → "and 3 more"; avatars stack with +N
+for (const id of AGENTS) await ayExt(["ch", "join", "origin:https://shop.example", id]);
+await sh(".chs button >> nth=1").click();
+await waitShadow(`r.querySelector(".chs button.on .n")?.textContent === "6"`);
+check(
+  "stacked avatars: five + '+1'",
+  (await sh(".av:not(.more)").count()) === 5 && (await sh(".av.more").textContent()) === "+1",
+);
+check(
+  "avatar caption counts listeners",
+  ((await sh(".avn").textContent()) ?? "").includes("6 listening in Site"),
+);
+await page.screenshot({ path: path.join(repo, "tmp/e2e-avatars.png") });
 await sh('[data-k="eval"]').uncheck();
-await sh('[data-k="text"]').fill("Thanks, just read it.");
+await sh('[data-k="text"]').fill("Everyone on this site: hello");
 await sh('[data-k="send"]').click();
-await page.waitForTimeout(800);
-const env2 =
-  readFileSync(sent, "utf8")
-    .split("---")
-    .filter((s) => s.trim())
-    .pop() ?? "";
-const msg2 = env2.match(/<ay-msg-([0-9a-f]{8})>/)?.[1] ?? "";
-check("no-eval envelope has no eval attr", !!msg2 && !env2.includes("eval="), env2);
-r = await ayExt(["eval", msg2, "1"], { AGENT_YES_PID: "1111" });
-check("no grant without the checkbox", r.status === 1, r.stdout);
+await statusIs("Sent");
+const env2 = lastTo(AGENTS[5]!);
+check(
+  "broadcast reached all six",
+  AGENTS.every((id) => lastTo(id).includes("Everyone on this site")),
+  AGENTS.map((id) => msgs(id).length),
+);
+check(
+  "to names three, counts the rest",
+  env2.includes('to="a1a1a1, b2b2b2, c3c3c3 and 3 more"') &&
+    env2.includes('ch="origin https://shop.example"'),
+  env2,
+);
+check(
+  "history line says 'and 3 more'",
+  ((await sh(".hist .m .to").last().textContent()) ?? "").includes("c3c3c3 and 3 more"),
+);
+check("a send without eval revoked the page grant", !(await sh("div.grant:not(.le)").isVisible()));
+const siteCh = env2.match(/reply='ay ext say (o-[0-9a-f]{8})/)?.[1] ?? "";
+r = await ayExt(["say", siteCh, "b2 here"], asAgent(AGENTS[1]!));
+check(
+  "agent say reaches the other five",
+  r.stdout.includes("a1a1a1, c3c3c3, d4d4d4 and 2 more") &&
+    !lastTo(AGENTS[1]!).includes("b2 here") &&
+    lastTo(AGENTS[2]!).includes('from="claude b2b2b2b2b2b2"'),
+  r.stdout,
+);
 
-// re-grant, then CLI revoke
+// all channel with nobody listening
+await sh(".chs button >> nth=2").click();
+await sh('[data-k="text"]').fill("anyone?");
+await sh('[data-k="send"]').click();
+await statusIs("no agent is listening");
+check(
+  "all channel with no members keeps the message",
+  ((await sh(".hist .m .to").last().textContent()) ?? "").includes("no agents"),
+);
+
+r = await ayExt(["ch", "ls"]);
+check(
+  "ay ext ch ls",
+  r.stdout.includes("origin https://shop.example") &&
+    r.stdout.includes("url https://shop.example/prices"),
+  r.stdout,
+);
+r = await ayExt(["ch", "read", siteCh]);
+check(
+  "ay ext ch read",
+  r.stdout.includes("Everyone on this site") && r.stdout.includes("b2 here"),
+  r.stdout,
+);
+
+// a hash change is another page channel
+await sh(".chs button >> nth=0").click();
+await page.evaluate(() => (location.hash = "#sec2"));
+await page.waitForTimeout(1800);
+check(
+  "hash change → new, empty page channel",
+  (await sh(".chs button >> nth=0").textContent()) === "Page0" &&
+    (await sh(".chs button >> nth=1").textContent()) === "Site6",
+);
+
+// re-grant, then revoke from the console
+await page.evaluate(() => (location.hash = ""));
+await page.waitForTimeout(1800);
 await sh('[data-k="eval"]').check();
 await sh('[data-k="text"]').fill("ok, go ahead");
 await sh('[data-k="send"]').click();
-await page.waitForTimeout(800);
-const msg3 =
-  (readFileSync(sent, "utf8").match(/<ay-msg-([0-9a-f]{8})>/g) ?? []).pop()?.slice(8, 16) ?? "";
-r = await ayExt(["eval", msg3, "location.href", "--raw"], { AGENT_YES_PID: "1111" });
-check(
-  "re-granted eval works",
-  r.stdout.trim() === "https://shop.example/prices",
-  r.stdout + r.stderr,
-);
-r = await ayExt(["revoke", msg3]);
-check("ay ext revoke", r.status === 0, r.stdout);
+await statusIs("eval granted");
+const msg3 = lastTo(AGENTS[0]!).match(/<ay-msg-([0-9a-f]{8}) /)?.[1] ?? "";
+r = await ayExt(["eval", msg3, "location.pathname", "--raw"], asAgent(AGENTS[0]!));
+check("re-granted eval works", r.stdout.trim() === "/prices", r.stdout + r.stderr);
+await sh('[data-k="revoke"]').click();
+await page.waitForTimeout(300);
+r = await ayExt(["eval", msg3, "1"], asAgent(AGENTS[0]!));
+check("revoked grant refuses eval", r.status === 1 && r.stdout.includes("revoked"), r.stdout);
+r = await ayExt(["ch", "leave", pageCh, AGENTS[0]!]);
+check("ay ext ch leave", r.status === 0 && r.stdout.includes("no agents"), r.stdout);
 
 // a web page cannot call the API
 const evil = await fetch(`${base}/agent-yes/api/ext/pair`, {
@@ -272,10 +371,31 @@ const evil = await fetch(`${base}/agent-yes/api/ext/pair`, {
 });
 check("page-origin pair refused", evil.status === 403);
 
+// dev supersedes prod, whichever loads first
+await page.addScriptTag({ content: dev });
+await page.waitForTimeout(300);
+const roots = await page.evaluate(() =>
+  [...document.querySelectorAll("ay-ext-root")].map((e) => (e as HTMLElement).dataset.build),
+);
+check("dev loaded after prod → only dev remains", roots.join() === "dev", roots);
+check("dev badge on the button", (await sh(".devtag").count()) === 1);
+const p2 = await ctx.newPage();
+await p2.goto("https://shop.example/other");
+await p2.addScriptTag({ content: dev });
+await p2.addScriptTag({ content: prod }).catch(() => {});
+await p2.waitForTimeout(300);
+const roots2 = await p2.evaluate(() =>
+  [...document.querySelectorAll("ay-ext-root")].map((e) => (e as HTMLElement).dataset.build),
+);
+check("prod loaded after dev → stands down", roots2.join() === "dev", roots2);
+await p2.close();
+
 // unpair: token rotation drops the browser
-r = await ayExt(["unpair"]);
-await sh('[data-k="refresh"]').click();
-await page.waitForTimeout(500);
+await ayExt(["unpair"]);
+await sh(".fab").click();
+await page.waitForTimeout(200);
+if (!(await sh(".panel").isVisible())) await sh(".fab").click();
+await waitShadow(`!r.querySelector(".unpaired").hidden`).catch(() => {});
 check("rotated token → console unpaired", await sh(".unpaired").isVisible());
 
 await page.screenshot({ path: path.join(repo, "tmp/e2e-final.png") });

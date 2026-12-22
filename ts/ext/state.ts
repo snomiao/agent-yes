@@ -42,8 +42,8 @@ export type LogEntry = {
 
 export class ExtState {
   tabs = new Map<string, Tab>();
-  /** msgId → who sent it where. */
-  msgs = new Map<string, { tabId: string; agentId: string; at: number }>();
+  /** msgId → the tab it came from and every agent it was delivered to. */
+  msgs = new Map<string, { tabId: string; agentIds: string[]; at: number }>();
   grants = new Map<string, Grant>();
   jobs = new Map<string, Job>();
   log: LogEntry[] = [];
@@ -74,7 +74,10 @@ export class ExtState {
     return t;
   }
 
-  /** Record a sent message; creates/renews the grant or (no eval) revokes it. */
+  /**
+   * Record delivery of a message to one agent (call once per recipient of a
+   * broadcast); creates/renews that agent's grant or (no eval) revokes it.
+   */
   recordMsg(m: {
     msgId: string;
     tabId: string;
@@ -85,7 +88,9 @@ export class ExtState {
     evalAllowed: boolean;
   }): Grant | null {
     const tab = this.seeTab(m.tabId, m.url, m.title);
-    this.msgs.set(m.msgId, { tabId: m.tabId, agentId: m.agentId, at: this.now() });
+    const rec = this.msgs.get(m.msgId) ?? { tabId: m.tabId, agentIds: [], at: this.now() };
+    if (!rec.agentIds.includes(m.agentId)) rec.agentIds.push(m.agentId);
+    this.msgs.set(m.msgId, rec);
     this.push({ kind: "msg", tabId: m.tabId, agentId: m.agentId, detail: m.msgId });
     const k = this.key(m.tabId, m.agentId);
     if (!m.evalAllowed) {
@@ -122,15 +127,16 @@ export class ExtState {
   revoke(q: { tabId?: string; agentId?: string; msgId?: string }, why: string): number {
     let tabId = q.tabId;
     let agentId = q.agentId;
+    let agentIds: string[] | null = agentId ? [agentId] : null;
     if (q.msgId) {
       const m = this.msgs.get(q.msgId);
       if (!m) return 0;
       tabId = m.tabId;
-      agentId = m.agentId;
+      agentIds = m.agentIds;
     }
     let n = 0;
     for (const [k, g] of this.grants) {
-      if ((tabId && g.tabId !== tabId) || (agentId && g.agentId !== agentId)) continue;
+      if ((tabId && g.tabId !== tabId) || (agentIds && !agentIds.includes(g.agentId))) continue;
       this.grants.delete(k);
       n++;
       this.push({ kind: "revoke", tabId: g.tabId, agentId: g.agentId, detail: why });
@@ -162,14 +168,14 @@ export class ExtState {
     caller: { pid: number | null; agentId?: string | null },
   ): { grant: Grant } | { error: string; status: number } {
     let tabId = ref;
-    let agentId: string | undefined;
+    let agentIds: string[] | undefined;
     const m = this.msgs.get(ref);
     if (m) {
       tabId = m.tabId;
-      agentId = m.agentId;
+      agentIds = m.agentIds;
     }
     const cands = [...this.grants.values()].filter(
-      (g) => g.tabId === tabId && (!agentId || g.agentId === agentId),
+      (g) => g.tabId === tabId && (!agentIds || agentIds.includes(g.agentId)),
     );
     if (cands.length === 0) {
       const why = this.log
