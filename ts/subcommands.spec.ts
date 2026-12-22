@@ -7217,6 +7217,48 @@ describe("prompt-parked drain safety", () => {
     }
   });
 
+  it("parks an INITIAL OpenCode send at an open dialog even when a stray `›` + separator reads as a composer", async () => {
+    const { initialPromptPark } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-initial-park-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const write = async (name: string, cli: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli, log_file: file } as never;
+      };
+      const dialog = [
+        "\u203a ",
+        rule,
+        "  \u25b3 Permission required",
+        "  Allow once  Allow always  Reject",
+      ];
+      const open = await write("open.log", "opencode", dialog);
+      // Whatever the composer reader makes of the stray prompt row, the dialog parks it.
+      expect(await initialPromptPark(open, null)).toMatch(/confirmation dialog/);
+      // A snapshot-detected prompt is not discarded by a false empty/draft reading either.
+      expect(await initialPromptPark(open, "it is at a prompt")).toBe("it is at a prompt");
+      // Dialog gone, footer back: nothing to park at.
+      const ready = await write("ready.log", "opencode", [
+        "\u203a ",
+        rule,
+        "  tab agents  ctrl+p commands",
+      ]);
+      expect(await initialPromptPark(ready, null)).toBeNull();
+      // A CLI with a supported composer still lets a live empty composer clear a stale prompt.
+      const idle = await write("idle.log", "claude", [
+        "  done",
+        rule,
+        "\u276f ",
+        rule,
+        "  ? for shortcuts",
+      ]);
+      expect(await initialPromptPark(idle, "stale `\u203a 1.` line")).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps waiting on a cleared screen, and releases only on a visible prompt-free screen", async () => {
     const { promptStillShown } = await import("./subcommands.ts");
     const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));

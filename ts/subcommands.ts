@@ -7006,6 +7006,40 @@ export async function drainReleaseOk(
   return drainMayDeliver(kind, parkedAtPrompt, shown);
 }
 
+/**
+ * Whether an INITIAL send must park at a prompt, given what the status snapshot already
+ * said (`atPrompt`). A live composer drawn under a stale `› 1. ...` line or dialog text
+ * clears it, but only for CLIs whose composer the reader understands: for the others
+ * (OpenCode, Cursor, ...) a stray `›` + separator can read as an empty/draft composer
+ * while a dialog is still open, so that reading never discards the prompt or the dialog.
+ */
+export async function initialPromptPark(
+  record: GlobalPidRecord,
+  atPrompt: string | null,
+): Promise<string | null> {
+  const composerless = !hasSupportedComposer(record.cli);
+  if (atPrompt && !composerless) {
+    const kind = (await readComposerState(record)).kind;
+    // The highlighted `› 1. ...` row of a live menu is not a composer below it: only a
+    // composer strictly under the menu clears the prompt.
+    if ((kind === "empty" || kind === "draft") && !(await composerIsMenuCursor(record)))
+      return null;
+  }
+  // An auto-answered dialog (OpenCode's permission prompt) is no needs_input state but
+  // swallows the paste just the same: park like promptStillShown.
+  if (
+    !atPrompt &&
+    (await enterDialogShown(
+      record.log_file ?? undefined,
+      record.cli,
+      liveLogExpectedPath(record),
+    )) &&
+    (composerless || !["empty", "draft"].includes((await readComposerState(record)).kind))
+  )
+    return "it is showing a confirmation dialog that swallows input";
+  return atPrompt;
+}
+
 async function cmdSendDrain(rest: string[]): Promise<number> {
   const pid = Number(rest[0]);
   if (!Number.isInteger(pid) || pid <= 0) throw new Error("usage: ay send-drain <pid>");
@@ -7801,26 +7835,7 @@ async function cmdSend(
           // though a live composer (empty, or holding a draft) is drawn below it: a
           // real prompt replaces the composer. A draft is still parked below, under
           // its own reason, rather than as a blocked prompt (exit 6).
-          if (atPrompt) {
-            const kind = (await readComposerState(record)).kind;
-            // The highlighted `› 1. ...` row of a live menu is not a composer below
-            // it: only a composer strictly under the menu clears the prompt.
-            if ((kind === "empty" || kind === "draft") && !(await composerIsMenuCursor(record)))
-              atPrompt = null;
-          }
-          // An auto-answered dialog (OpenCode's permission prompt) is no needs_input
-          // state but swallows the paste just the same: park like promptStillShown.
-          // A live composer below a stale dialog line in the transcript is not blocked.
-          if (
-            !atPrompt &&
-            (await enterDialogShown(
-              record.log_file ?? undefined,
-              record.cli,
-              liveLogExpectedPath(record),
-            )) &&
-            !["empty", "draft"].includes((await readComposerState(record)).kind)
-          )
-            atPrompt = "it is showing a confirmation dialog that swallows input";
+          atPrompt = await initialPromptPark(record, atPrompt);
           if (atPrompt) {
             blockedAtPrompt = true;
             parkReason = atPrompt;
