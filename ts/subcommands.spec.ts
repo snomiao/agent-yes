@@ -5389,7 +5389,77 @@ describe("drainerLauncher", () => {
 
 describe("send-drain recovery", () => {
   it.skipIf(process.platform === "win32")(
-    "keeps polling past the renderer-reset deadline and delivers once the prompt clears with no second send",
+    "recovers a stale cached renderer after the reset deadline and delivers with no second send",
+    async () => {
+      const { cmdSendDrain } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-stale.raw.log");
+      await writeFile(fifo, "");
+      const padTo = (s: string, bytes: number) => {
+        const len = Buffer.byteLength(s, "utf-8");
+        return s + " ".repeat(Math.max(0, bytes - len));
+      };
+      const fixedBytes = 128;
+      // Start with a partial redraw showing only the background-agent footer.
+      await writeFile(log, padTo("  ← 2 agents · ↓ to manage", fixedBytes));
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const drain = cmdSendDrain([String(pid)], {
+        pollBaseMs: 20,
+        pollCapMs: 40,
+        rendererResetMs: 160,
+        onRendererReset: () => {
+          resets++;
+        },
+      });
+
+      // Let the first poll populate the incremental composer cache, then rewrite
+      // the log in place at the exact same byte length so the cached renderer
+      // stays stale until the reset deadline drops it.
+      await new Promise((r) => setTimeout(r, 90));
+      await writeFile(
+        log,
+        padTo("\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage", fixedBytes),
+      );
+      expect(resets).toBe(0);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+
+      // Crossing the reset deadline drops the stale cache, replays the log
+      // fresh, and delivers with no second send or manual restart.
+      expect(await drain).toBe(0);
+      expect(resets).toBeGreaterThanOrEqual(1);
+      expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+      expect(await listPending(pid)).toEqual([]);
+      await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps polling past the reset deadline without repeatedly resetting an unchanged log",
     async () => {
       const { cmdSendDrain } = await loadModule();
       const { enqueuePending, listPending, readPending } = await import("./composerGuard.ts");
@@ -5424,19 +5494,23 @@ describe("send-drain recovery", () => {
       const name = `${message.id}.json`;
       const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
       let settled = false;
+      let resets = 0;
       const drain = cmdSendDrain([String(pid)], {
         pollBaseMs: 20,
         pollCapMs: 40,
-        rendererResetMs: 80,
+        rendererResetMs: 50,
+        onRendererReset: () => {
+          resets++;
+        },
       }).finally(() => {
         settled = true;
       });
 
-      // Wait across multiple poll cycles and past the renderer-reset deadline:
-      // the single drainer must stay alive rather than exiting and stranding
-      // the queued message.
-      await new Promise((r) => setTimeout(r, 240));
+      // Wait across multiple reset intervals while the log is unchanged: the
+      // drainer must stay alive and reset the unchanged log at most once.
+      await new Promise((r) => setTimeout(r, 260));
       expect(settled).toBe(false);
+      expect(resets).toBe(1);
       expect((await readFile(lock, "utf-8")).trim()).toBe(String(pid));
       expect(await listPending(pid)).toEqual([name]);
       expect(await readPending(pid, name)).toEqual(message);

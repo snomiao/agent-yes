@@ -6680,7 +6680,12 @@ function pidAlive(pid: number): boolean {
  */
 export async function cmdSendDrain(
   rest: string[],
-  opts?: { pollBaseMs?: number; pollCapMs?: number; rendererResetMs?: number },
+  opts?: {
+    pollBaseMs?: number;
+    pollCapMs?: number;
+    rendererResetMs?: number;
+    onRendererReset?: (logPath: string) => void;
+  },
 ): Promise<number> {
   const pid = Number(rest[0]);
   if (!Number.isInteger(pid) || pid <= 0) throw new Error("usage: ay send-drain <pid>");
@@ -6700,6 +6705,9 @@ export async function cmdSendDrain(
   try {
     let attempt = 0;
     let resetDeadline = performance.now() + rendererResetMs;
+    // Track the log state at the last renderer reset so an unchanged large log
+    // is not dropped and replayed from scratch on every idle interval.
+    let lastResetLog: { path: string; size: number; mtimeMs: number } | null = null;
     // sender + body hash → when this drainer delivered it: a second parked copy
     // of the same message from the same agent within the window is dropped.
     const delivered = new Map<string, number>();
@@ -6755,7 +6763,22 @@ export async function cmdSendDrain(
       }
       const record = (await readGlobalPids()).find((r) => r.pid === pid);
       if (performance.now() >= resetDeadline) {
-        if (record?.log_file) dropComposerTerm(record.log_file);
+        if (record?.log_file) {
+          const st = await stat(record.log_file).catch(() => null);
+          const changed =
+            !lastResetLog ||
+            lastResetLog.path !== record.log_file ||
+            !st ||
+            lastResetLog.size !== st.size ||
+            lastResetLog.mtimeMs !== st.mtimeMs;
+          if (changed) {
+            dropComposerTerm(record.log_file);
+            opts?.onRendererReset?.(record.log_file);
+            lastResetLog = st
+              ? { path: record.log_file, size: st.size, mtimeMs: st.mtimeMs }
+              : null;
+          }
+        }
         resetDeadline = performance.now() + rendererResetMs;
       }
       if (record && !isSlashCommand(msgBody) && !isExitRequest(msgBody)) {
@@ -6801,6 +6824,7 @@ export async function cmdSendDrain(
         } as MessageRecord);
         attempt = 0;
         resetDeadline = performance.now() + rendererResetMs;
+        lastResetLog = null;
         continue;
       }
       attempt++;
