@@ -32,7 +32,51 @@ describe("first-arg prompt placement", () => {
       "--json",
       "fix it",
     ]);
+    expect(withFirstArgPrompt("codex", ["--model", "m"], "hi")).toEqual(["hi", "--model", "m"]);
+  });
+
+  it("escapes literal Codex prompts at the spawn boundary", () => {
+    // Plain launch: dash-leading or subcommand-looking prompts go last, behind `--`.
     expect(withFirstArgPrompt("codex", ["--model", "m"], "--help")).toEqual([
+      "--model",
+      "m",
+      "--",
+      "--help",
+    ]);
+    expect(withFirstArgPrompt("codex", [], "resume")).toEqual(["--", "resume"]);
+    expect(withFirstArgPrompt("codex", ["--model", "m"], "exec")).toEqual([
+      "--model",
+      "m",
+      "--",
+      "exec",
+    ]);
+    // An ordinary prompt still leads; an existing `--` is reused.
+    expect(withFirstArgPrompt("codex", ["--model", "m"], "hello")).toEqual([
+      "hello",
+      "--model",
+      "m",
+    ]);
+    expect(withFirstArgPrompt("codex", ["--", "x"], "--help")).toEqual(["--", "x", "--help"]);
+    // After exec, `resume` would be the nested subcommand unless escaped.
+    expect(withFirstArgPrompt("codex", ["exec", "--json"], "resume")).toEqual([
+      "exec",
+      "--json",
+      "--",
+      "resume",
+    ]);
+    expect(withFirstArgPrompt("codex", ["resume", "--last"], "resume")).toEqual([
+      "resume",
+      "--last",
+      "resume",
+    ]);
+    expect(withFirstArgPrompt("codex", ["exec", "--", "a"], "resume")).toEqual([
+      "exec",
+      "--",
+      "a",
+      "resume",
+    ]);
+    // Other CLIs are untouched.
+    expect(withFirstArgPrompt("claude", ["--model", "m"], "--help")).toEqual([
       "--help",
       "--model",
       "m",

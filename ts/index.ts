@@ -232,6 +232,25 @@ export { config, CLIS_CONFIG };
  * });
  * ```
  */
+/** Words Codex reads as a subcommand when they lead its argv. */
+const CODEX_SUBCOMMAND_WORDS: ReadonlySet<string> = new Set([
+  "exec",
+  "resume",
+  "app-server",
+  "review",
+  "login",
+  "logout",
+  "mcp",
+  "fork",
+  "cloud",
+  "apply",
+  "sandbox",
+  "debug",
+  "features",
+  "completion",
+  "mcp-server",
+]);
+
 /** Does a leading Codex subcommand mean a first-arg prompt must go after the arguments? */
 export function promptBelongsAfterSubcommand(cli: string, cliArgs: readonly string[]): boolean {
   return cli.startsWith("codex") && (cliArgs[0] === "exec" || cliArgs[0] === "resume");
@@ -243,8 +262,18 @@ export function promptBelongsAfterSubcommand(cli: string, cliArgs: readonly stri
  * `--help` as a flag.
  */
 export function withFirstArgPrompt(cli: string, cliArgs: string[], prompt: string): string[] {
-  if (!promptBelongsAfterSubcommand(cli, cliArgs)) return [prompt, ...cliArgs];
-  return prompt.startsWith("-") ? [...cliArgs, "--", prompt] : [...cliArgs, prompt];
+  const hasSeparator = cliArgs.includes("--");
+  if (!promptBelongsAfterSubcommand(cli, cliArgs)) {
+    // A prompt that Codex would read as a flag or subcommand must not lead the argv: it goes
+    // last, behind `--`, so it stays literal prompt text.
+    if (cli.startsWith("codex") && (prompt.startsWith("-") || CODEX_SUBCOMMAND_WORDS.has(prompt)))
+      return hasSeparator ? [...cliArgs, prompt] : [...cliArgs, "--", prompt];
+    return [prompt, ...cliArgs];
+  }
+  // After `exec` / `resume`: a dash-leading prompt, or `resume` after `exec` (which would be
+  // the nested subcommand), gets `--`.
+  const needsSeparator = prompt.startsWith("-") || (cliArgs[0] === "exec" && prompt === "resume");
+  return needsSeparator && !hasSeparator ? [...cliArgs, "--", prompt] : [...cliArgs, prompt];
 }
 
 export default async function agentYes({

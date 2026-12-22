@@ -319,21 +319,31 @@ export function parseCliArgs(
   // / `--continue`. Re-parse just the prefix up to and including the subcommand.
   {
     const raw = argv.slice(2);
+    const isCodexName = (v: string) => v === "codex" || v.startsWith("codex-");
+    const subcommands = ["resume", "exec", "app-server"];
+    const valueOpts = valueOptionNames(yargsInstance);
+    const boolOpts = booleanOptionNames(yargsInstance);
     const cliValue = String(parsedArgv.cli ?? "");
-    const first = String(parsedArgv._[0] ?? "");
-    if (
-      (cliValue === "codex" || cliValue.startsWith("codex-")) &&
-      ["resume", "exec", "app-server"].includes(first)
+    let cut: number | undefined;
+    if (isCodexName(cliValue) && subcommands.includes(String(parsedArgv._[0] ?? ""))) {
+      // `--cli=codex <subcommand> …`
+      const at = findFirstPositional(raw, valueOpts, boolOpts);
+      if (at !== undefined && raw[at] === String(parsedArgv._[0])) cut = at;
+    } else if (
+      !cliValue &&
+      !invokedCliName(argv) &&
+      isCodexName(String(parsedArgv._[0] ?? "").replace(/-yes$/, "")) &&
+      subcommands.includes(String(parsedArgv._[1] ?? ""))
     ) {
-      const at = findFirstPositional(
-        raw,
-        valueOptionNames(yargsInstance),
-        booleanOptionNames(yargsInstance),
-      );
-      if (at !== undefined && raw[at] === first) {
-        yargsInstance = buildParser(argv, supportedClis);
-        parsedArgv = parseWith(yargsInstance, [...argv.slice(0, 2), ...raw.slice(0, at + 1)]);
-      }
+      // positional selector: `ay codex <subcommand> …`
+      const sel = findFirstPositional(raw, valueOpts, boolOpts);
+      const rest = sel === undefined ? undefined : findFirstPositional(raw.slice(sel + 1), valueOpts, boolOpts);
+      if (sel !== undefined && rest !== undefined && raw[sel + 1 + rest] === String(parsedArgv._[1]))
+        cut = sel + 1 + rest;
+    }
+    if (cut !== undefined) {
+      yargsInstance = buildParser(argv, supportedClis);
+      parsedArgv = parseWith(yargsInstance, [...argv.slice(0, 2), ...raw.slice(0, cut + 1)]);
     }
   }
 
@@ -380,13 +390,26 @@ export function parseCliArgs(
   // relaunches Codex): these are the wrapped CLI's own subcommands, not the
   // positional CLI selector or prompt text, so keep them native. An escaped
   // `-- resume work` never reaches here: `_` only holds pre-`--` positionals.
+  const isCodexSelector = (v: string) => v === "codex" || v.startsWith("codex-");
+  // Where the native subcommand starts in `rawArgs`: on the first positional for
+  // `--cli=codex …`, right after the selector for `ay codex …`.
+  const subViaFlag = Boolean(parsedArgv.cli);
+  const subcommandAt = (() => {
+    if (cliName) return undefined;
+    if (subViaFlag) {
+      return isCodexSelector(String(parsedArgv.cli)) ? (cliArgIndex ?? 0) : undefined;
+    }
+    const selector = String(parsedArgv._[0] ?? "").replace(/-yes$/, "");
+    return dashIndex !== 0 && isCodexSelector(selector) && cliArgIndex !== undefined
+      ? cliArgIndex + 1
+      : undefined;
+  })();
   const nativeSubcommandCount = (() => {
-    if (cliName || !parsedArgv.cli) return 0;
-    if (!(parsedArgv.cli === "codex" || String(parsedArgv.cli).startsWith("codex-"))) return 0;
-    const first = String(parsedArgv._[0]);
-    // A positional that sits after an explicit `--` is literal prompt text.
-    if (dashIndex !== undefined && (cliArgIndex ?? 0) > dashIndex) return 0;
-    const at = cliArgIndex ?? 0;
+    if (subcommandAt === undefined) return 0;
+    const at = subcommandAt;
+    // A subcommand word that sits after an explicit `--` is literal prompt text.
+    if (dashIndex !== undefined && at >= dashIndex) return 0;
+    const first = rawArgs[at];
     let count: number;
     if (first === "app-server") return 1;
     if (first === "resume") count = 1;
@@ -423,7 +446,7 @@ export function parseCliArgs(
       // likely misplacement — `ay claude --timeout=30s` would silently drop the
       // timeout (#349) — so warn on those without changing what's forwarded.
       const allAfterCli = rawArgs.slice(
-        (cliArgIndex ?? 0) + (resumeSubcommand ? 0 : 1),
+        (cliArgIndex ?? 0) + (resumeSubcommand && subViaFlag ? 0 : 1),
         dashIndex ?? undefined,
       );
       const misplaced = allAfterCli.filter((arg) => {
@@ -526,7 +549,7 @@ export function parseCliArgs(
     nativeArgs: (() => {
       const args =
         parsedArgv._[0] && !cliName
-          ? rawArgs.slice((cliArgIndex ?? 0) + (resumeSubcommand ? 0 : 1))
+          ? rawArgs.slice((cliArgIndex ?? 0) + (resumeSubcommand && subViaFlag ? 0 : 1))
           : [
               ...cliArgsForSpawn,
               ...positionalPromptWords,

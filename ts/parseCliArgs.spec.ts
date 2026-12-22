@@ -575,4 +575,31 @@ describe("stream transport", () => {
     expect(s2.cliArgs).toEqual(["exec", "--full-auto", "--search"]);
     expect(s2.prompt).toBe("do it");
   });
+
+  it("keeps Codex subcommands native behind a positional `ay codex` selector", () => {
+    const exec = parseCliArgs(["node", "agent-yes", "codex", "exec", "--json", "fix it"]);
+    expect(exec.cli).toBe("codex");
+    expect(exec.cliArgs).toEqual(["exec", "--json"]);
+    expect(exec.prompt).toBe("fix it");
+
+    const resume = parseCliArgs(["node", "agent-yes", "codex", "resume", "abc-123", "-p", "profile-a"]);
+    expect(resume.cliArgs).toEqual(["resume", "abc-123", "-p", "profile-a"]);
+    expect(resume.prompt ?? "").toBe("");
+
+    const nested = parseCliArgs(["node", "agent-yes", "codex", "exec", "resume", "abc-123", "-c", "k=v"]);
+    expect(nested.cliArgs).toEqual(["exec", "resume", "abc-123", "-c", "k=v"]);
+    expect(nested.prompt ?? "").toBe("");
+
+    const server = parseCliArgs(["node", "agent-yes", "codex", "app-server"]);
+    expect(server.cliArgs).toEqual(["app-server"]);
+
+    // A wrapper flag before the selector still applies; a plain prompt is still a prompt.
+    const plain = parseCliArgs(["node", "agent-yes", "--timeout", "5m", "codex", "fix", "it"]);
+    expect(plain.cliArgs).toEqual([]);
+    expect(plain.prompt).toBe("fix it");
+    // `ay codex --json hello`: the Codex boolean never swallows the prompt word.
+    const bool = parseCliArgs(["node", "agent-yes", "codex", "--json", "hello"]);
+    expect(bool.cliArgs).toEqual(["--json"]);
+    expect(bool.prompt).toBe("hello");
+  });
 });
