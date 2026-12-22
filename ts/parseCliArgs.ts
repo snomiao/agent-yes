@@ -28,6 +28,10 @@ export function buildParser(argv: string[], supportedClis?: readonly string[]) {
       "Run Claude with a 30 seconds idle timeout (will type /exit when timeout), everything after `--` will be treated as the prompt",
     )
     .example(
+      'gh-live tail --since=-30m | $0 codex "explain these events"',
+      "Pipe text in: it reaches the agent with the prompt in one first message, later lines stream in as messages, and you can still type to the agent (AGENT_YES_STDIN=raw keeps the old raw-bytes behaviour, AGENT_YES_STDIN=off ignores the pipe)",
+    )
+    .example(
       "$0 claude --stdpush",
       "Run Claude with external stdin input enabled via --append-prompt",
     )
@@ -210,6 +214,9 @@ export function buildParser(argv: string[], supportedClis?: readonly string[]) {
     .parserConfiguration({
       "unknown-options-as-args": true,
       "halt-at-non-option": true,
+      // Keep positional tokens verbatim: `1.0` must not become `1`, or its position
+      // in raw argv (the prompt boundary) can no longer be found.
+      "parse-positional-numbers": false,
     });
   return yargsInstance;
 }
@@ -468,6 +475,17 @@ export function parseCliArgs(
   // Extract cli args and dash prompt (same logic as cli.ts:76-91)
   const optionalIndex = (e: number) => (0 <= e ? e : undefined);
   const rawArgs = argv.slice(2);
+  // `ay --cli codex explain all`: the CLI came from the flag, so the first bare
+  // word is already part of the prompt, not the CLI's name. Without this the
+  // first word was dropped (`ay codex explain all` and `ay --cli codex explain all`
+  // must read the same).
+  const cliByFlag = !cliName && typeof (parsedArgv as { cli?: unknown }).cli === "string";
+  const afterCliFlag = (() => {
+    if (!cliByFlag) return 0;
+    const at = rawArgs.findIndex((a) => a === "--cli" || a.startsWith("--cli="));
+    if (at < 0) return 0;
+    return rawArgs[at]!.includes("=") ? at + 1 : at + 2;
+  })();
   const cliArgIndex =
     parsedArgv._[0] === undefined
       ? undefined
@@ -475,7 +493,10 @@ export function parseCliArgs(
           rawArgs,
           valueOptionNames(yargsInstance),
           booleanOptionNames(yargsInstance),
-        ) ?? optionalIndex(rawArgs.indexOf(String(parsedArgv._[0]))));
+        ) ?? optionalIndex(rawArgs.indexOf(String(parsedArgv._[0]), afterCliFlag)));
+  // Where the wrapped CLI's own arguments start: after the CLI name, or at the
+  // first bare word when the CLI came from `--cli`.
+  const afterCliName = (cliArgIndex ?? 0) + (cliByFlag ? 0 : 1);
   const dashIndex = optionalIndex(rawArgs.indexOf("--"));
 
   // Reconstruct what yargs consumed vs what it didn't
@@ -502,7 +523,6 @@ export function parseCliArgs(
   // relaunches Codex): these are the wrapped CLI's own subcommands, not the
   // positional CLI selector or prompt text, so keep them native. An escaped
   // `-- resume work` never reaches here: `_` only holds pre-`--` positionals.
-  const subViaFlag = Boolean(parsedArgv.cli);
   // Where the native subcommand starts in `rawArgs`, past any Codex global options in front.
   const sub = codexSubLocation(
     rawArgs,
@@ -545,7 +565,6 @@ export function parseCliArgs(
     }
     return count;
   })();
-  const resumeSubcommand = nativeSubcommandCount > 0;
   // The resolved CLI, however it was named: binary (`codex-yes`), `--cli=codex`, or the
   // positional `ay codex …`.
   const resolvedCli = String(
@@ -588,16 +607,13 @@ export function parseCliArgs(
       }
       return result;
     }
-    if (parsedArgv._[0] && !cliName) {
+    if (parsedArgv._[0] !== undefined && !cliName) {
       // Explicit CLI name provided as positional arg — separate flags from bare
       // words. Every flag here is forwarded to the wrapped CLI BY DESIGN (its
       // flags must stay reachable), but a flag that agent-yes also defines is a
       // likely misplacement — `ay claude --timeout=30s` would silently drop the
       // timeout (#349) — so warn on those without changing what's forwarded.
-      const allAfterCli = rawArgs.slice(
-        (cliArgIndex ?? 0) + (resumeSubcommand && subViaFlag ? 0 : 1),
-        dashIndex ?? undefined,
-      );
+      const allAfterCli = rawArgs.slice(afterCliName, dashIndex ?? undefined);
       const misplaced = allAfterCli.filter((arg) => {
         const [flag] = arg.split("=");
         return (
@@ -699,15 +715,15 @@ export function parseCliArgs(
       const args =
         sub !== undefined && nativeHead !== undefined
           ? [...nativeHead, ...rawArgs.slice(sub.pos + nativeSubcommandCount)]
-          : parsedArgv._[0] && !cliName
-            ? rawArgs.slice((cliArgIndex ?? 0) + (resumeSubcommand && subViaFlag ? 0 : 1))
+          : parsedArgv._[0] !== undefined && !cliName
+            ? rawArgs.slice(afterCliName)
             : [
                 ...cliArgsForSpawn,
                 ...positionalPromptWords,
                 ...(dashIndex === undefined ? [] : rawArgs.slice(dashIndex + 1)),
               ];
       const separator = args.indexOf("--");
-      if (parsedArgv._[0] && !cliName && separator !== -1) args.splice(separator, 1);
+      if (parsedArgv._[0] !== undefined && !cliName && separator !== -1) args.splice(separator, 1);
       return args;
     })(),
     worktree: parsedArgv.worktree,

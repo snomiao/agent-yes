@@ -33,11 +33,17 @@ import {
 } from "./resume/codexSessionManager.ts";
 import pty, { ptyPackage } from "./pty.ts";
 import { removeControlCharacters } from "./removeControlCharacters.ts";
-import { isTerminalQueryOnly } from "./terminalReply.ts";
+import {
+  isTerminalQueryOnly,
+  isTerminalReply,
+  isUnpromptedTerminalReply,
+} from "./terminalReply.ts";
 import { stripClaudeSessionPin } from "./sessionEnv.ts";
 import { acquireLock, releaseLock, shouldUseLock } from "./runningLock.ts";
 import { logger } from "./logger.ts";
 import { createFifoStream } from "./beta/fifo.ts";
+import { withIpcLock } from "./ipcLock.ts";
+import { listPending } from "./composerGuard.ts";
 import { PidStore } from "./pidStore.ts";
 import { StdinReplyTracker } from "./terminalReply.ts";
 import { TitlePublisher, TitleScanner } from "./titleScanner.ts";
@@ -85,6 +91,36 @@ import {
   matchLineTypingRespond,
   matchesWorkingScreen,
 } from "./configShared.ts";
+import {
+  PipeSource,
+  classifyStdin,
+  collectFirstBatch,
+  composePrompt,
+  createEnvelopeRenderer,
+  createFits,
+  decideStdin,
+  decodeStdin,
+  envNumber,
+  flattenForTyping,
+  PUMP_EXIT_QUEUED,
+  releaseStdinToDevNull,
+  waitForTurnToSettle,
+  PASTE_DEFERRED,
+  pipeBoxOccupied,
+  pasteAndSubmit,
+  waitWhileBusy,
+  waitWhileDraft,
+  isInteractive,
+  isNestedPid,
+  openControllingTty,
+  parseStdinEnv,
+  runPipePump,
+  composerBlocksPipe,
+  localKeystrokeActive,
+  STDIN_REMARK_PLAIN,
+  type PumpResult,
+} from "./pipeInput.ts";
+import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
 
 export { removeControlCharacters };
 export { AgentContext };
@@ -373,13 +409,53 @@ export default async function agentYes({
 
   // Track when user sends Ctrl+C to avoid treating intentional exit as crash
   let userSentCtrlC = false;
+  // Piped stdin (ts/pipeInput.ts): the pump waits for the prompt to be handled,
+  // and a delivery failure is reported once the terminal is restored at exit.
+  const promptHandled = Promise.withResolvers<void>();
+  let pumpFailure: PumpResult | undefined;
 
-  if (verbose)
-    logger.debug(
-      `[stdin] isTTY: ${process.stdin.isTTY}, setRawMode available: ${!!process.stdin.setRawMode}`,
-    );
-  process.stdin.setRawMode?.(true); // must be called any stdout/stdin usage
-  if (verbose) logger.debug(`[stdin] Raw mode set, isRaw: ${(process.stdin as any).isRaw}`);
+  // What is on fd 0? A pipe or file means `producer | ay <cli> ...`: the text
+  // reaches the agent as messages and keystrokes come from /dev/tty instead
+  // (ts/pipeInput.ts). Decided once, before anything reads stdin. The launcher
+  // (ts/cli.ts) must never consume stdin before this point.
+  const stdinPlan = decideStdin({
+    kind: classifyStdin(),
+    env: parseStdinEnv(process.env.AGENT_YES_STDIN),
+    promptArg: conf.promptArg,
+    nested: isNestedPid((env ?? process.env).AGENT_YES_PID),
+    interactive: isInteractive(),
+    windows: process.platform === "win32",
+    stream: false, // --stream never reaches here (ts/cli.ts runs the stream runner)
+    swarm: false, // --swarm is Rust-only
+    graceMs: envNumber(process.env.AGENT_YES_STDIN_GRACE_MS),
+    capUnits: envNumber(process.env.AGENT_YES_STDIN_CAP),
+  });
+  if (verbose) logger.debug(`[stdin] plan: ${JSON.stringify(stdinPlan)}`);
+  if (stdinPlan.mode === "off") releaseStdinToDevNull(); // the producer gets EPIPE
+  const pipeInput = stdinPlan.mode === "message" ? stdinPlan : undefined;
+  // Piped text: start reading now so the first batch collects while we start up.
+  const pipeSource = pipeInput
+    ? new PipeSource(decodeStdin(process.stdin), () => process.stdin.destroy())
+    : undefined;
+  const firstBatch =
+    pipeInput?.compose && pipeSource
+      ? collectFirstBatch(pipeSource, {
+          graceMs: pipeInput.graceMs,
+          capUnits: pipeInput.capUnits,
+        })
+      : undefined;
+  // Keystrokes for a piped session come from the controlling terminal, in raw
+  // mode; undefined (no tty, background job) means pipe-only.
+  const controllingTty = stdinPlan.mode === "legacy" ? undefined : openControllingTty();
+  if (controllingTty) process.on("exit", () => controllingTty.close());
+  if (stdinPlan.mode === "legacy") {
+    if (verbose)
+      logger.debug(
+        `[stdin] isTTY: ${process.stdin.isTTY}, setRawMode available: ${!!process.stdin.setRawMode}`,
+      );
+    process.stdin.setRawMode?.(true); // must be called any stdout/stdin usage
+    if (verbose) logger.debug(`[stdin] Raw mode set, isRaw: ${(process.stdin as any).isRaw}`);
+  }
 
   // XtermProxy: headless xterm emulator that auto-responds to all terminal
   // queries (DSR, DA, etc.) so the spawned CLI never blocks waiting for replies.
@@ -559,18 +635,52 @@ export default async function agentYes({
     }
   }
 
+  // Piped stdin: the first batch of whole lines joins the command-line prompt in
+  // one first turn (`<prompt>\n\n<ay-msg-… remark='Source: stdin …'>…</ay-msg-…>`).
+  // The registry keeps only `originalPrompt` and `registryCliArgs`, never the
+  // piped data. Whatever was read beyond the batch is streamed after the agent
+  // is ready.
+  let pipeComposed = false;
+  // Set while the pipe pump is inside its paste + settle + Enter transaction.
+  let pipeTx: Promise<void> | undefined;
+  let pipeCarry = "";
+  if (firstBatch && pipeInput) {
+    const done = await firstBatch;
+    pipeCarry = done.carry;
+    if (done.batch) {
+      pipeComposed = true;
+      prompt = composePrompt({
+        prompt,
+        batch: done.batch,
+        complete: done.eof && !done.carry,
+        render: await createEnvelopeRenderer(),
+        capUnits: pipeInput.capUnits,
+      });
+    }
+    if (verbose)
+      logger.debug(
+        `[stdin] first batch: ${done.reason}, ${done.batch.length} chars, carry ${done.carry.length}, eof ${done.eof}`,
+      );
+  }
+
+  let registryCliArgs = [...cliArgs];
   // If possible pass prompt via cli args, its usually faster than stdin
   if (prompt && cliConf.promptArg) {
+    const registryPrompt = pipeComposed ? originalPrompt : prompt;
     if (cliConf.promptArg === "first-arg") {
       // Codex subcommands (`exec`, `resume`) take the prompt AFTER them: `codex exec … <prompt>`,
       // never `codex <prompt> exec …`.
       cliArgs = withFirstArgPrompt(cli, cliArgs, prompt);
+      if (registryPrompt)
+        registryCliArgs = withFirstArgPrompt(cli, registryCliArgs, registryPrompt);
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg === "last-arg") {
       cliArgs = [...cliArgs, prompt];
+      if (registryPrompt) registryCliArgs = [...registryCliArgs, registryPrompt];
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg.startsWith("--")) {
       cliArgs = [cliConf.promptArg, prompt, ...cliArgs];
+      if (registryPrompt) registryCliArgs = [cliConf.promptArg, registryPrompt, ...registryCliArgs];
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg === "typed") {
       // Shell mode (bash/cmd/powershell): don't pass an argv (that would
@@ -704,7 +814,7 @@ export default async function agentYes({
     await pidStore.registerProcess({
       pid: shell.pid,
       cli,
-      args: cliArgs,
+      args: registryCliArgs,
       // The task as the user/parent wrote it — NOT the delivered `prompt`, which
       // by now carries the `<ay-init-msg>` wrapper (and any SKILL.md header /
       // peer hint). `ay ls` shows this field as the agent's role; a wall of
@@ -904,7 +1014,12 @@ export default async function agentYes({
         await pidStore.registerProcess({
           pid: shell.pid,
           cli,
-          args: exactResume ? [] : args,
+          args: exactResume
+            ? []
+            : [
+                ...parseCommandString(cliCommand).slice(1),
+                ...registryCliArgs.filter((arg) => !["--continue", "--resume"].includes(arg)),
+              ],
           wrapperPid: process.pid,
           parentPid,
           prompt: exactResume ? undefined : originalPrompt,
@@ -1496,12 +1611,19 @@ export default async function agentYes({
   // CRITICAL FIX: fromReadable() from 'from-node-stream' doesn't work properly with stdin
   // because it doesn't handle Node.js stream modes correctly. We create a custom ReadableStream
   // that properly manages stdin's flowing mode and event listeners.
+  // Keystrokes: ay's own stdin normally; the controlling terminal when stdin is
+  // a pipe (the pipe itself is read by the pump above, never as keystrokes).
+  const keyInput: NodeJS.ReadableStream | undefined =
+    stdinPlan.mode === "legacy" ? process.stdin : controllingTty?.stream;
+  // When the local keyboard last produced real input (see the data handler below).
+  let lastLocalKeystrokeAt = 0;
   // Stamp activity/<pid>.stdin on real terminal keystrokes (throttled), so
   // `ay ls` IDLE / --idle-over see typing like they do for Rust-run agents.
   let lastStdinStampAt = 0;
   const replyTracker = new StdinReplyTracker();
   const stampStdinActivity = (chunk: Buffer) => {
-    if (!process.stdin.isTTY) return;
+    // A real keyboard: our own TTY stdin, or the controlling terminal when stdin is a pipe.
+    if (!(stdinPlan.mode === "legacy" ? process.stdin.isTTY : controllingTty)) return;
     // Terminal auto-replies (cursor-position / attribute reports) are not typing.
     const text = chunk.toString("latin1");
     if (!replyTracker.isHuman(text)) return;
@@ -1516,14 +1638,21 @@ export default async function agentYes({
   const stdinStream = new ReadableStream<Buffer>(
     {
       start(controller) {
+        // Piped session with no controlling terminal: nobody types; the stream
+        // simply stays open until the agent exits.
+        if (!keyInput) return;
         // Set up stdin in flowing mode so 'data' events fire
-        process.stdin.resume();
+        keyInput.resume();
 
         let closed = false;
 
         // Handle data events
         const dataHandler = (chunk: Buffer) => {
           stampStdinActivity(chunk);
+          // Real keystrokes (not a terminal answering a query) hold the pipe pump back.
+          const raw = chunk.toString("latin1");
+          if (!isTerminalReply(raw) && !isUnpromptedTerminalReply(raw))
+            lastLocalKeystrokeAt = Date.now();
           try {
             if (localRestart) {
               const keys = restartKeys.feed(chunk.toString("latin1"));
@@ -1561,17 +1690,155 @@ export default async function agentYes({
           }
         };
 
-        process.stdin.on("data", dataHandler);
-        process.stdin.on("end", endHandler);
-        process.stdin.on("close", endHandler);
-        process.stdin.on("error", errorHandler);
+        keyInput.on("data", dataHandler);
+        keyInput.on("end", endHandler);
+        keyInput.on("close", endHandler);
+        keyInput.on("error", errorHandler);
       },
       cancel(_reason) {
-        process.stdin.pause();
+        keyInput?.pause();
       },
     },
     { highWaterMark: 16 },
   );
+
+  // Piped stdin, after the first batch: stream the rest as messages once the
+  // agent is ready and its prompt has been handled. A finite pipe ends at EOF
+  // and the session stays interactive; a never-ending one runs until the agent
+  // exits. See ts/pipeInput.ts.
+  const pumpStop = new AbortController();
+  let pumpResult: Promise<PumpResult> | undefined;
+  if (pipeInput && pipeSource) {
+    const render = await createEnvelopeRenderer();
+    const fits = await createFits(STDIN_REMARK_PLAIN);
+    pumpResult = runPipePump({
+      source: pipeSource,
+      carry: pipeCarry,
+      gate: Promise.all([ctx.stdinFirstReady.wait(pumpStop.signal), promptHandled.promise]),
+      fits,
+      signal: pumpStop.signal,
+      deliver: async (body) => {
+        // Straight to the agent's input, downstream of the Ctrl+C/Ctrl+Y//auto
+        // interpreter: piped text is never read as a control key.
+        // A harness without bracketed paste types the text: every line break
+        // would be an Enter and submit that line on its own, outside the envelope.
+        const typed = !cliConf.bracketedPaste;
+        const text = render({
+          body: typed ? flattenForTyping(body) : body,
+          remark: STDIN_REMARK_PLAIN,
+        });
+        const payload = shouldFramePaste({
+          supported: Boolean(cliConf.bracketedPaste),
+          body: text,
+          isSlashCommand: false,
+        })
+          ? frameAsPaste(text)
+          : text;
+        const isBusy = () => Boolean(isStillWorkingQ());
+        const composerHasDraft = async () => {
+          // A menu on screen holds the pipe back even when the box cannot be read.
+          if (composerBlocksPipe(ctx.menuOnScreen.isReady, "")) return true;
+          try {
+            const mine = (await readGlobalPids({ liveOnly: true })).find(
+              (r) => r.pid === shell.pid,
+            );
+            if (!mine) return false;
+            const { readComposerState } = await import("./subcommands.ts");
+            // Like `ay send`: a draft, or a box that holds one out of sight, parks it.
+            const { kind } = await readComposerState(mine);
+            return composerBlocksPipe(ctx.menuOnScreen.isReady, kind);
+          } catch {
+            return false; // cannot see the box: deliver, as `ay send` does
+          }
+        };
+        // Leave the box alone while the user has a draft or is typing, and while an
+        // earlier parked `ay send` message is still waiting (keeps delivery order).
+        const hasDraft = () =>
+          pipeBoxOccupied({
+            hasDraft: composerHasDraft,
+            isTyping: async () => {
+              const { isUserTyping, TYPING_WINDOW_MS } = await import("./subcommands.ts");
+              // The activity file only records the Rust runtime's input; the TS
+              // keyboard handler above tracks its own.
+              return (
+                localKeystrokeActive(lastLocalKeystrokeAt, Date.now(), TYPING_WINDOW_MS) ||
+                (await isUserTyping(shell.pid))
+              );
+            },
+            pendingCount: async () => (await listPending(shell.pid)).length,
+          });
+        // The paste, its settle wait and the Enter are one transaction, held
+        // under the same per-agent lock `ay send` takes: neither a keyboard/FIFO
+        // write (held by `pipeTx`) nor another `ay send` can land between them.
+        let endTx: () => void = () => {};
+        const focus =
+          cli === "agy"
+            ? async () => {
+                const mine = (await readGlobalPids({ liveOnly: true })).find(
+                  (r) => r.pid === shell.pid,
+                );
+                if (!mine) return;
+                const { ensureAgyComposerFocus } = await import("./subcommands.ts");
+                // Straight to the PTY: the FIFO path would wait behind `pipeTx`.
+                await ensureAgyComposerFocus(mine, pidStore.getFifoPath(shell.pid), {
+                  write: async (data) => {
+                    shell.write(data);
+                  },
+                }).catch(() => false);
+              }
+            : undefined;
+        // Wait until the agent is ready, idle (not mid-turn), and its input box
+        // holds no draft, then paste. The box is checked again once the send lock
+        // is held (another `ay send` may have held it while the user started
+        // typing); if it was taken meanwhile we go back to waiting.
+        // While we wait, later lines stay in the OS pipe and apply backpressure.
+        let code = PASTE_DEFERRED;
+        while (code === PASTE_DEFERRED) {
+          if (pumpStop.signal.aborted) return 1;
+          await ctx.stdinReady.wait(pumpStop.signal);
+          if (pumpStop.signal.aborted) return 1;
+          if (!(await waitWhileBusy({ isBusy, signal: pumpStop.signal }))) return 1;
+          // Never type into the user's own half-written message (the check
+          // `ay send` makes): wait for the box to be free, give up after a while.
+          const clear = await waitWhileDraft({ hasDraft, signal: pumpStop.signal });
+          if (pumpStop.signal.aborted) return 1;
+          if (!clear) return PUMP_EXIT_QUEUED;
+          // Re-check busy in case the agent started a turn while waiting on a draft.
+          if (isBusy()) continue;
+          code = await pasteAndSubmit({
+            payload,
+            signal: pumpStop.signal,
+            lock: (fn) => withIpcLock(shell.pid, fn),
+            ready: async () => !isBusy() && !(await hasDraft()),
+            focus,
+            begin: () => {
+              pipeTx = new Promise<void>((resolve) => (endTx = resolve));
+            },
+            end: () => {
+              pipeTx = undefined;
+              endTx();
+            },
+            write: (data) => {
+              ctx.nextStdout.unready();
+              shell.write(data);
+              ctx.idleWaiter.ping();
+            },
+          });
+        }
+        if (code) return code;
+        // Give the agent a moment to start its turn and wait until it finishes
+        // before accepting the next piped batch.
+        if (!(await waitForTurnToSettle({ isBusy, signal: pumpStop.signal }))) return 1;
+        return 0;
+      },
+    });
+    void pumpResult.then((result) => {
+      if (result.code) {
+        pumpFailure = result;
+        logger.warn(`[stdin] piped delivery stopped: ${result.reason}`);
+      }
+    });
+  }
 
   let aborted = false;
   await sflow(stdinStream)
@@ -1687,7 +1954,11 @@ export default async function agentYes({
     .onStart(async function promptOnStart() {
       // send prompt when start
       if (prompt) logger.debug("Sending initial prompt");
-      if (prompt) await sendMessage(ctx.messageContext, prompt);
+      try {
+        if (prompt) await sendMessage(ctx.messageContext, prompt);
+      } finally {
+        promptHandled.resolve(); // opens the pipe pump's gate
+      }
     })
 
     // pipe content by shell
@@ -1698,6 +1969,8 @@ export default async function agentYes({
           // picker) must receive keys, not hold them until force-ready.
           if (!ctx.menuOnScreen.isReady)
             await Promise.race([ctx.stdinReady.wait(), ctx.menuOnScreen.wait()]);
+          // Hold keyboard/FIFO bytes while a piped paste + Enter is in flight.
+          while (pipeTx) await pipeTx;
           shell.write(data);
           // Forwarded user input counts as activity too (mirrors the Rust
           // runtime's ping on stdin forward) — the auto-retry idle gate below
@@ -1910,6 +2183,14 @@ export default async function agentYes({
 
   // and then get its exitcode
   const exitCode = await pendingExitCode.promise;
+  // Stop streaming piped text (this closes fd 0, so the producer sees EPIPE) and
+  // give the terminal back before anything else is printed.
+  pumpStop.abort();
+  controllingTty?.close();
+  if (pumpFailure)
+    process.stderr.write(
+      `agent-yes: piped stdin delivery stopped (exit ${pumpFailure.code}): ${pumpFailure.reason}\n`,
+    );
   logger.info(`[${cli}-yes] ${cli} exited with code ${exitCode}`);
 
   // Final report to the parent — awaited (not fire-and-forget) so the message is

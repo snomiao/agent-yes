@@ -840,7 +840,7 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
             !rest
                 .iter()
                 .any(|a| a == "--remote" || a.starts_with("--remote="))
-                && !first_positional(rest, &["--code", "--remark", "--cwd"])
+                && !first_positional(rest, &["--code", "--remark", "--source", "--cwd"])
                     .is_some_and(looks_like_remote_token)
         }
         "serve" => {

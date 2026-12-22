@@ -14,6 +14,8 @@ use crate::vterm::VTermProxy;
 use anyhow::Result;
 use crossterm::terminal;
 use std::io::Write;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
@@ -461,6 +463,32 @@ pub struct AgentContext {
     ndjson_sniffer: crate::stream::detect::NdjsonSniffer,
     /// Active NDJSON bridge once first-line sniffing promotes this session to stream mode.
     ndjson_bridge: Option<crate::stream::pty_bridge::NdjsonPtyBridge>,
+
+    /// Bracketed-paste state of the input channel (see paste_scan.rs).
+    paste_scan: crate::paste_scan::PasteScan,
+
+    /// Piped stdin in message mode (pipe_input.rs): fd 0 is a pipe whose text
+    /// goes to the agent as messages, so it is never read as keystrokes. The
+    /// user's keys come from `tty` instead; without one the run is pipe-only.
+    pipe_mode: bool,
+    tty: Option<crate::pipe_input::TtyHandle>,
+
+    /// `AGENT_YES_STDIN=raw` with a piped fd 0: keys that arrive before the
+    /// agent is ready wait here instead of being dropped, so
+    /// `echo y | AGENT_YES_STDIN=raw ay claude` is not lost to a startup race.
+    queue_until_ready: bool,
+    queued_input: Vec<u8>,
+}
+
+/// The most input held back before the agent is ready.
+const QUEUED_INPUT_MAX: usize = 1 << 20;
+
+/// What to write when `data` is forwarded: anything held back earlier comes first, so
+/// raw input is never reordered across the not-ready -> ready transition.
+fn forward_bytes(queued: &mut Vec<u8>, data: &[u8]) -> Vec<u8> {
+    let mut out = std::mem::take(queued);
+    out.extend_from_slice(data);
+    out
 }
 
 /// Is this terminal-input chunk something a person typed? Pure terminal auto-replies
@@ -627,7 +655,19 @@ impl AgentContext {
             restored_quota_wait_until_ms: None,
             ndjson_sniffer: crate::stream::detect::NdjsonSniffer::new(),
             ndjson_bridge: None,
+            paste_scan: crate::paste_scan::PasteScan::default(),
+            pipe_mode: false,
+            tty: None,
+            queue_until_ready: false,
+            queued_input: Vec::new(),
         }
+    }
+
+    /// Switch to piped-stdin message mode: do not read fd 0; read keystrokes
+    /// from `tty` (the controlling terminal) when there is one.
+    pub fn set_pipe_input(&mut self, tty: Option<crate::pipe_input::TtyHandle>) {
+        self.pipe_mode = true;
+        self.tty = tty;
     }
 
     /// Record agent identity metadata so a `SIGUSR2` hot-upgrade can serialize
@@ -895,13 +935,24 @@ impl AgentContext {
         #[cfg(unix)]
         let early_input = {
             static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if !self.render_plain
-                && std::io::IsTerminal::is_terminal(&std::io::stdin())
-                && std::io::IsTerminal::is_terminal(&std::io::stdout())
-                && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
-            {
+            // The terminal is fd 0, or, when fd 0 is a pipe of messages, the
+            // controlling terminal opened for keystrokes (pipe_input.rs): the
+            // reply must come back through the handle the key reader will use.
+            let query_fd: Option<std::os::fd::RawFd> = if self.pipe_mode {
+                use std::os::fd::AsRawFd;
+                self.tty.as_ref().map(|t| t.as_raw_fd())
+            } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                Some(0)
+            } else {
+                None
+            };
+            if let Some(query_fd) = query_fd.filter(|_| {
+                !self.render_plain
+                    && std::io::IsTerminal::is_terminal(&std::io::stdout())
+                    && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            }) {
                 let (pos, keys) = crate::cursor_query::query(
-                    0,
+                    query_fd,
                     &mut std::io::stdout(),
                     // crossterm's wait: long enough for a reply over a slow
                     // SSH/VPN link, which would otherwise reach the child late.
@@ -990,7 +1041,9 @@ impl AgentContext {
         // Keep the FIFO separate so IPC and pasted records cannot restart us.
         let mut keys = crate::codex_restart::Keys::default();
         let local_codex = crate::cli::is_codex_family(&self.cli)
-            && std::io::IsTerminal::is_terminal(&std::io::stdin());
+            && (std::io::IsTerminal::is_terminal(&std::io::stdin())
+                || (self.pipe_mode && self.tty.is_some()));
+        self.queue_until_ready = !self.pipe_mode && crate::pipe_input::raw_pipe_requested();
         let keyboard = keyboard.get_or_insert_with(|| {
             let (stdin_tx, stdin_rx) = mpsc::channel::<Vec<u8>>(100);
             // Keys typed while the cursor query above waited go first, as typed.
@@ -1000,50 +1053,84 @@ impl AgentContext {
                 let _ = stdin_tx.try_send(chunk);
             }
 
-            // Spawn stdin reader task
-            tokio::spawn({
-                let stdin_tx = stdin_tx.clone();
-                async move {
-                    // Only a human attached to a terminal "types"; a piped/headless
-                    // run's stdin is the fed prompt, not interactive input, so don't
-                    // let it light the typing badge. FIFO/`ay send` input arrives on
-                    // a different reader and is never stamped here.
-                    let is_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+            if self.pipe_mode {
+                // Keystrokes from the controlling terminal, when fd 0 is a pipe that
+                // carries messages instead (pipe_input.rs). Same channel as fd 0 would
+                // feed, so Ctrl+C, Ctrl+Y, /auto and the typing badge work as usual.
+                // Stays alive with `keyboard` across respawns; exits when `stdin_rx` drops.
+                #[cfg(unix)]
+                if let Some(tty) = self.tty.clone() {
                     let my_pid = std::process::id();
                     let mut last_touch: Option<Instant> = None;
+                    let input_stop = Arc::new(AtomicBool::new(false));
                     let mut reply_tracker = StdinReplyTracker::default();
-                    let mut stdin = tokio::io::stdin();
-                    let mut buf = [0u8; 1024];
-                    loop {
-                        match stdin.read(&mut buf).await {
-                            Ok(0) => break,
-                            Ok(n) => {
-                                if is_tty && reply_tracker.is_human(&buf[..n]) {
-                                    // Throttle: the first keystroke after a pause
-                                    // stamps immediately (badge lights at once); a
-                                    // fast burst coalesces to one write per window.
-                                    let now = Instant::now();
-                                    let due = last_touch.is_none_or(|t| {
-                                        now.duration_since(t)
-                                            >= Duration::from_millis(STDIN_ACTIVITY_THROTTLE_MS)
-                                    });
-                                    if due {
-                                        crate::fifo::touch_stdin_activity(my_pid);
-                                        last_touch = Some(now);
+                    crate::pipe_input::spawn_tty_reader(
+                        tty,
+                        stdin_tx.clone(),
+                        input_stop,
+                        move |chunk: &[u8]| {
+                            // Terminal auto-replies (CPR/DA/OSC colours) are not typing.
+                            if !reply_tracker.is_human(chunk) {
+                                return;
+                            }
+                            let now = Instant::now();
+                            let due = last_touch.is_none_or(|t| {
+                                now.duration_since(t)
+                                    >= Duration::from_millis(STDIN_ACTIVITY_THROTTLE_MS)
+                            });
+                            if due {
+                                crate::fifo::touch_stdin_activity(my_pid);
+                                last_touch = Some(now);
+                            }
+                        },
+                    );
+                }
+            } else {
+                // Spawn stdin reader task (not in message mode: fd 0 is the pipe).
+                tokio::spawn({
+                    let stdin_tx = stdin_tx.clone();
+                    async move {
+                        // Only a human attached to a terminal "types"; a piped/headless
+                        // run's stdin is the fed prompt, not interactive input, so don't
+                        // let it light the typing badge. FIFO/`ay send` input arrives on
+                        // a different reader and is never stamped here.
+                        let is_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+                        let my_pid = std::process::id();
+                        let mut last_touch: Option<Instant> = None;
+                        let mut reply_tracker = StdinReplyTracker::default();
+                        let mut stdin = tokio::io::stdin();
+                        let mut buf = [0u8; 1024];
+                        loop {
+                            match stdin.read(&mut buf).await {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    if is_tty && reply_tracker.is_human(&buf[..n]) {
+                                        // Throttle: the first keystroke after a pause
+                                        // stamps immediately (badge lights at once); a
+                                        // fast burst coalesces to one write per window.
+                                        let now = Instant::now();
+                                        let due = last_touch.is_none_or(|t| {
+                                            now.duration_since(t)
+                                                >= Duration::from_millis(STDIN_ACTIVITY_THROTTLE_MS)
+                                        });
+                                        if due {
+                                            crate::fifo::touch_stdin_activity(my_pid);
+                                            last_touch = Some(now);
+                                        }
+                                    }
+                                    if stdin_tx.send(buf[..n].to_vec()).await.is_err() {
+                                        break;
                                     }
                                 }
-                                if stdin_tx.send(buf[..n].to_vec()).await.is_err() {
+                                Err(e) => {
+                                    error!("stdin read error: {}", e);
                                     break;
                                 }
                             }
-                            Err(e) => {
-                                error!("stdin read error: {}", e);
-                                break;
-                            }
                         }
                     }
-                }
-            });
+                });
+            }
 
             stdin_rx
         });
@@ -1126,7 +1213,11 @@ impl AgentContext {
         #[cfg(windows)]
         let saved_console_in_mode = crate::pty_spawner::enable_vt_input();
         // Set terminal to raw mode for proper signal handling.
-        let _raw_mode = terminal::enable_raw_mode();
+        // Not for a pipe-only run (piped stdin, no terminal to read keys from):
+        // raw mode would reach for /dev/tty, and from a background job that
+        // stops the whole job.
+        let raw_mode_on = !(self.pipe_mode && self.tty.is_none());
+        let _raw_mode = raw_mode_on.then(terminal::enable_raw_mode);
 
         // Watch channel for terminal resize events (SIGWINCH → child PTY).
         // watch semantics: sender never blocks, receiver always sees the latest value.
@@ -1278,6 +1369,10 @@ impl AgentContext {
                 .ok();
 
         loop {
+            // Raw-mode input held back before readiness is bounded: while it is full,
+            // stop reading the keyboard (the channel applies backpressure) instead of
+            // silently dropping what arrives.
+            let queue_full = self.queue_until_ready && self.queued_input.len() >= QUEUED_INPUT_MAX;
             tokio::select! {
                 // SIGUSR2: in-place hot-upgrade
                 Some(()) = async {
@@ -1322,6 +1417,24 @@ impl AgentContext {
                 _ = heartbeat.tick() => {
                     self.heartbeat_check(&mut msg_ctx).await?;
 
+                    // Input held back before the agent was ready goes in now.
+                    if !self.queued_input.is_empty()
+                        && should_forward_stdin(
+                            self.stdin_ready.is_ready().await,
+                            self.auto_yes_enabled,
+                            self.menu_on_screen,
+                        )
+                    {
+                        let held = std::mem::take(&mut self.queued_input);
+                        {
+                            let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
+                            w.write_all(&held)?;
+                            w.flush()?;
+                        }
+                        self.idle_waiter.ping();
+                        self.mark_stdin_sent();
+                    }
+
                     // No-output watchdog escalated: Esc didn't unstick a stalled
                     // stream. Exit non-zero (not fatal/abort) so a --robust parent
                     // restarts the CLI with its --continue restore args.
@@ -1358,8 +1471,8 @@ impl AgentContext {
                 // Stdin data
                 Some((data, local)) = async {
                     tokio::select! {
-                        Some(data) = keyboard.recv() => Some((data,true)),
-                        Some(data) = fifo_rx.recv() => Some((data,false)),
+                        Some(data) = keyboard.recv(), if !queue_full => Some((data, true)),
+                        Some(data) = fifo_rx.recv() => Some((data, false)),
                         else => None,
                     }
                 } => {
@@ -1437,8 +1550,14 @@ impl AgentContext {
                             }
                         }
                     } else { data };
+
+                    // Keys count as controls only OUTSIDE a bracketed paste: an
+                    // `ay send` message arrives as one paste, and a 0x03, a 0x19
+                    // or a `/auto` line inside it is message content (see
+                    // paste_scan.rs).
+                    let scan = self.paste_scan.scan(&data);
                     // Check for Ctrl+C
-                    if data.contains(&0x03) {
+                    if scan.ctrl_c > 0 {
                         // Only abort if stdin not ready (still loading)
                         if !self.stdin_ready.is_ready().await {
                             info!("User aborted: SIGINT");
@@ -1454,7 +1573,7 @@ impl AgentContext {
                             // can arrive coalesced in a single read, and one
                             // timestamp per chunk would never reach the threshold.
                             let now = Instant::now();
-                            let presses = data.iter().filter(|&&b| b == 0x03).count().max(1);
+                            let presses = scan.ctrl_c.max(1);
                             for _ in 0..presses {
                                 self.ctrl_c_times.push(now);
                             }
@@ -1500,13 +1619,16 @@ impl AgentContext {
                         }
                     }
                     // Check for Ctrl+Y (toggle auto-yes)
-                    else if data.contains(&0x19) {
+                    else if scan.ctrl_y {
                         self.toggle_auto_yes().await;
                     }
                     // Text input: accumulate line buffer for /auto detection
-                    else if let Ok(text) = String::from_utf8(data.clone()) {
-                        self.stdin_line_buffer.push_str(&text);
-                        let has_enter = text.contains('\r') || text.contains('\n');
+                    else if let Ok(_text) = String::from_utf8(data.clone()) {
+                        // Only what was typed counts toward a `/auto` line; a
+                        // pasted message is forwarded but never parsed.
+                        let typed = String::from_utf8_lossy(&scan.outside).into_owned();
+                        self.stdin_line_buffer.push_str(&typed);
+                        let has_enter = typed.contains('\r') || typed.contains('\n');
                         let is_auto_cmd = has_enter && self.stdin_line_buffer.trim() == "/auto";
                         if has_enter {
                             self.stdin_line_buffer.clear();
@@ -1528,8 +1650,10 @@ impl AgentContext {
                             self.menu_on_screen,
                         ) {
                             {
+                                // Held-back raw input goes first: arrival order is kept.
+                                let out = forward_bytes(&mut self.queued_input, &data);
                                 let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
-                                w.write_all(&data)?;
+                                w.write_all(&out)?;
                                 w.flush()?;
                             }
                             if self.cli_config.quota_wait {
@@ -1537,6 +1661,10 @@ impl AgentContext {
                             }
                             self.idle_waiter.ping();
                             self.mark_stdin_sent();
+                        } else if self.queue_until_ready {
+                            // Never discarded: once the queue reaches its cap the keyboard
+                            // arm stops reading (`queue_full`), so at most this one chunk overshoots.
+                            self.queued_input.extend_from_slice(&data);
                         }
                     }
                 }
@@ -1682,7 +1810,9 @@ impl AgentContext {
             }
         }
         // Restore terminal mode
-        let _ = terminal::disable_raw_mode();
+        if raw_mode_on {
+            let _ = terminal::disable_raw_mode();
+        }
         // disable_raw_mode only ORs crossterm's own bits back — put the input
         // mode back exactly as we found it (clears VT input if we enabled it).
         #[cfg(windows)]
@@ -1691,7 +1821,6 @@ impl AgentContext {
         }
 
         // The keyboard reader stays with the wrapper across respawns.
-
         // FIFO reader thread will exit on its own when the channel closes
         // (we already dropped our extra sender clone). Just join briefly.
         if let Some(h) = fifo_handle {
@@ -3562,6 +3691,17 @@ mod tests {
             downs += h.out.take().matches(DOWN).count();
         }
         assert_eq!(downs, 1 + TYPING_RESPOND_MAX_RESENDS as usize);
+    }
+
+    #[test]
+    fn raw_input_order_is_kept_across_the_readiness_transition() {
+        let mut queued = b"first ".to_vec();
+        // The agent became ready between heartbeats; a new chunk arrives first.
+        let out = forward_bytes(&mut queued, b"second");
+        assert_eq!(out, b"first second");
+        assert!(queued.is_empty());
+        // Nothing held back: the chunk passes through unchanged.
+        assert_eq!(forward_bytes(&mut queued, b"third"), b"third");
     }
 
     #[test]

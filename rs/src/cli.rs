@@ -186,6 +186,56 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
     Some(delegate_to_js(&raw[1..]))
 }
 
+/// The JS launcher this binary may start, resolved to a full path.
+#[derive(Clone)]
+pub(crate) struct JsLauncher {
+    /// The file to start.
+    pub target: std::path::PathBuf,
+    /// The name it is started under (`AGENT_YES_JS_CLI`, or `ay`).
+    pub name: String,
+}
+
+impl JsLauncher {
+    /// A command for the launcher with `args`, started under its own name
+    /// (argv[0]) like [`delegate_to_js`] does. The caller sets stdio.
+    pub fn command(&self, args: &[String]) -> std::process::Command {
+        let mut cmd = std::process::Command::new(&self.target);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.arg0(&self.name);
+        }
+        cmd.args(args);
+        cmd
+    }
+}
+
+/// Find the JS launcher by the rules `delegate_to_js` uses (`AGENT_YES_JS_CLI`,
+/// else `ay` on PATH, never this very binary). `sub` only names the subcommand
+/// in a refusal message. Does not start anything: the piped-stdin pump spawns
+/// it as a child instead of replacing this process.
+pub(crate) fn resolve_js_launcher(
+    sub: &str,
+) -> Result<JsLauncher, crate::front_door_os::DelegateError> {
+    let js_cli = env::var("AGENT_YES_JS_CLI").ok().filter(|s| !s.is_empty());
+    let launcher = js_cli.clone().unwrap_or_else(|| "ay".to_string());
+    let exe = env::current_exe().ok();
+    let path = env::var_os("PATH");
+    let cwd = env::current_dir().ok();
+    let target = crate::front_door_os::delegate_target(
+        sub,
+        &launcher,
+        js_cli.is_some(),
+        exe.as_deref(),
+        path.as_deref(),
+        cwd.as_deref(),
+    )?;
+    Ok(JsLauncher {
+        target,
+        name: launcher,
+    })
+}
+
 /// Re-exec the JS launcher with `forward_args`, inheriting stdio and propagating
 /// the exit code. Target is `ay` by default; `AGENT_YES_JS_CLI` overrides with a
 /// path or command name for non-standard installs.
@@ -198,9 +248,9 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
 /// named as the launcher: with a native `ay` on PATH, starting `ay` by name
 /// could start this file again (8.3).
 fn delegate_to_js(forward_args: &[String]) -> i32 {
+    let sub = forward_args.first().map(String::as_str).unwrap_or("");
     let js_cli = env::var("AGENT_YES_JS_CLI").ok().filter(|s| !s.is_empty());
     let launcher = js_cli.clone().unwrap_or_else(|| "ay".to_string());
-    let sub = forward_args.first().map(String::as_str).unwrap_or("");
 
     let not_found_msg = || {
         eprintln!(
@@ -210,18 +260,8 @@ fn delegate_to_js(forward_args: &[String]) -> i32 {
         );
     };
 
-    let exe = env::current_exe().ok();
-    let path = env::var_os("PATH");
-    let cwd = env::current_dir().ok();
-    let target = match crate::front_door_os::delegate_target(
-        sub,
-        &launcher,
-        js_cli.is_some(),
-        exe.as_deref(),
-        path.as_deref(),
-        cwd.as_deref(),
-    ) {
-        Ok(target) => target,
+    let found = match resolve_js_launcher(sub) {
+        Ok(found) => found,
         Err(crate::front_door_os::DelegateError::NotFound) => {
             not_found_msg();
             return 127;
@@ -237,10 +277,7 @@ fn delegate_to_js(forward_args: &[String]) -> i32 {
         use std::os::unix::process::CommandExt;
         // exec replaces this process, so signals/exit propagate perfectly; it
         // returns only if the launcher couldn't be started.
-        let err = std::process::Command::new(&target)
-            .arg0(&launcher)
-            .args(forward_args)
-            .exec();
+        let err = found.command(forward_args).exec();
         if err.kind() == std::io::ErrorKind::NotFound {
             not_found_msg();
         } else {
@@ -250,10 +287,7 @@ fn delegate_to_js(forward_args: &[String]) -> i32 {
     }
     #[cfg(not(unix))]
     {
-        match std::process::Command::new(&target)
-            .args(forward_args)
-            .status()
-        {
+        match found.command(forward_args).status() {
             Ok(status) => status.code().unwrap_or(1),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 not_found_msg();
@@ -340,6 +374,15 @@ pub struct CliArgs {
 #[command(name = "agent-yes")]
 #[command(version = crate::build_info::VERSION)]
 #[command(about = "Meta-harness for driving and coordinating agent harnesses")]
+#[command(after_help = "\
+Piped input:
+  gh-live tail | ay codex explain all those msgs
+  cat notes.txt | ay claude \"summarize\"
+    The prompt words and the first piped lines reach the agent together; later
+    lines follow as messages while it runs. At the end of the pipe the session
+    stays interactive, and you can type to the agent as usual.
+    AGENT_YES_STDIN=raw sends piped bytes as keystrokes (the old behaviour);
+    AGENT_YES_STDIN=off ignores the pipe.")]
 pub(crate) struct Args {
     /// CLI tool to use (claude, codex, copilot, cursor, grok, qwen, auggie)
     #[arg(long, default_value = "claude")]
@@ -697,6 +740,7 @@ fn parse_duration(s: &str) -> Result<u64> {
 }
 
 /// Extract prompt from args (handles -- separator and bare words)
+#[cfg(test)]
 fn extract_prompt_from_args(
     args: Vec<String>,
     explicit_prompt: Option<String>,

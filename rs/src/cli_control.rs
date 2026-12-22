@@ -2293,7 +2293,7 @@ pub fn launch_flags_from_argv_opts(
     let rest = argv.get(i..).unwrap_or(&[]);
     let mut wrapper = Vec::new();
     let mut native = Vec::new();
-    let mut passthrough = Vec::new();
+    let passthrough = Vec::new();
     let mut cli_selected = is_cli_bound_script(script);
     let mut after_positional_cli = false;
     let mut exec_seen = false;
@@ -3304,6 +3304,7 @@ Options:
       --stdin             Read the body from stdin (alias for positional -); send once at EOF
       --lines             Stream stdin lines in batches for never-ending producers
       --remark            Attach a source remark as an escaped XML attribute
+      --source            Mark the body as text piped in by a producer (e.g. --source stdin)
       --all               Include exited agents
       --latest            Use most recent match
       --cwd               Restrict to agents under this dir
@@ -3313,7 +3314,7 @@ Options:
       --raw, --no-wrap    Send the body verbatim without <ay-msg …> wrapper
 ";
 
-const SEND_VALUE_FLAGS: &[&str] = &["code", "remark", "cwd", "allow", "deny", "answer"];
+const SEND_VALUE_FLAGS: &[&str] = &["code", "remark", "source", "cwd", "allow", "deny", "answer"];
 const SEND_BOOL_FLAGS: &[&str] = &[
     "interrupt",
     "i",
@@ -3342,6 +3343,8 @@ pub fn validate_send_args(args: &[String]) -> Result<bool, String> {
     let mut has_stdin = false;
     let mut has_lines = false;
     let mut has_remark = false;
+    let mut has_source = false;
+    let mut source_empty = false;
     let mut has_raw = false;
     let mut positionals: Vec<String> = Vec::new();
     let mut unknowns: Vec<String> = Vec::new();
@@ -3366,6 +3369,16 @@ pub fn validate_send_args(args: &[String]) -> Result<bool, String> {
             if SEND_VALUE_FLAGS.contains(&name) {
                 if name == "remark" {
                     has_remark = true;
+                } else if name == "source" {
+                    has_source = true;
+                    let val = if has_eq {
+                        long.split_once('=').map(|(_, v)| v)
+                    } else {
+                        args.get(i + 1).map(String::as_str)
+                    };
+                    if val.is_none_or(|v| v.trim().is_empty()) {
+                        source_empty = true;
+                    }
                 }
                 if !has_eq {
                     i += 1;
@@ -3417,7 +3430,12 @@ pub fn validate_send_args(args: &[String]) -> Result<bool, String> {
     if has_lines && !has_stdin && positional_msg != "-" {
         return Err("ay send: --lines requires --stdin or positional -".to_string());
     }
-    if has_remark && (has_raw || std::env::var("AGENT_YES_SEND_RAW").as_deref() == Ok("1")) {
+    if source_empty {
+        return Err("ay send: --source needs a label, e.g. --source stdin".to_string());
+    }
+    if (has_remark || has_source)
+        && (has_raw || std::env::var("AGENT_YES_SEND_RAW").as_deref() == Ok("1"))
+    {
         return Err(
             "ay send: --remark requires an XML envelope and cannot be combined with --raw"
                 .to_string(),
@@ -3475,7 +3493,7 @@ fn try_native_stream_send(args: &[String]) -> Option<CliOutcome> {
             break;
         }
         match a {
-            "--stdin" | "--lines" | "--remark" => return None,
+            "--stdin" | "--lines" | "--remark" | "--source" => return None,
             "-i" | "--interrupt" => interrupt = true,
             "--no-wait" | "--noWait" | "--async" => no_wait = true,
             "--latest" => latest = true,
@@ -3506,7 +3524,7 @@ fn try_native_stream_send(args: &[String]) -> Option<CliOutcome> {
                 answer_spec = Some(a["--answer=".len()..].to_string())
             }
             _ if a.starts_with("--cwd=") => cwd_scope = Some(a["--cwd=".len()..].to_string()),
-            _ if a.starts_with("--remark=") => return None,
+            _ if a.starts_with("--remark=") || a.starts_with("--source=") => return None,
             _ if a.starts_with('-') && a != "-" => {}
             _ => positionals.push(a.to_string()),
         }
@@ -4396,6 +4414,12 @@ mod tests {
         assert!(validate_send_args(&sv(&["1234", "msg", "--stdin"])).is_err());
         assert!(validate_send_args(&sv(&["1234", "msg", "--lines"])).is_err());
         assert!(validate_send_args(&sv(&["1234", "msg", "--remark", "x", "--raw"])).is_err());
+        assert_eq!(
+            validate_send_args(&sv(&["1234", "--stdin", "--lines", "--source", "stdin"])),
+            Ok(false)
+        );
+        assert!(validate_send_args(&sv(&["1234", "msg", "--source", ""])).is_err());
+        assert!(validate_send_args(&sv(&["1234", "msg", "--source", "stdin", "--raw"])).is_err());
     }
 
     #[test]

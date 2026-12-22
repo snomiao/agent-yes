@@ -69,6 +69,44 @@ describe("ay send --lines streaming", () => {
     expect(parked).toEqual(["one\n", "two\n", "three\n", "four\n"]);
   });
 
+  it("keeps the sender alive across a CLI-queued batch so no later batch is lost or repeated", async () => {
+    const sent: string[] = [];
+    const results = [0, SEND_EXIT_QUEUED, 0, 0];
+    const code = await streamSendBatches(
+      paced(["one\n", "two\n", "three\n", "four\n"]),
+      async (body) => {
+        sent.push(body);
+        return results.shift() ?? 0;
+      },
+      oneLine,
+      { ...timing, onQueued: "continue" },
+    );
+    // Every batch exactly once, in order; the queued one only shows in the exit status.
+    expect(sent).toEqual(["one\n", "two\n", "three\n", "four\n"]);
+    expect(code).toBe(SEND_EXIT_QUEUED);
+  });
+
+  it("a queued-batch policy decides per batch: a draft timeout stops, a CLI queue continues", async () => {
+    const sent: string[] = [];
+    let draftTimedOut = false;
+    const code = await streamSendBatches(
+      paced(["one\n", "two\n", "three\n", "four\n"]),
+      async (body) => {
+        sent.push(body);
+        if (body === "two\n") return SEND_EXIT_QUEUED; // CLI-queued: stream goes on
+        if (body === "three\n") {
+          draftTimedOut = true;
+          return SEND_EXIT_QUEUED; // the draft never cleared: stop here
+        }
+        return 0;
+      },
+      oneLine,
+      { ...timing, onQueued: () => (draftTimedOut ? "stop" : "continue") },
+    );
+    expect(sent).toEqual(["one\n", "two\n", "three\n"]);
+    expect(code).toBe(SEND_EXIT_QUEUED);
+  });
+
   it("exits 0 at EOF when every batch was sent", async () => {
     const code = await streamSendBatches(
       paced(["a\n", "b\n"]),

@@ -510,7 +510,7 @@ export function isNativeSubcommand(args: string[]): boolean {
     return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
   }
   if (cmd === "send") {
-    const first = firstPositional(rest, ["--code", "--remark", "--cwd"]);
+    const first = firstPositional(rest, ["--code", "--remark", "--source", "--cwd"]);
     return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
   }
   if (cmd === "serve") {

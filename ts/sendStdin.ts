@@ -1,11 +1,25 @@
 import { StringDecoder } from "node:string_decoder";
+import { truncateToFit, truncationKeep } from "./pipeText.ts";
 
 /** Bounded, sequential delivery. Never split a JSONL record between messages. */
 export async function sendStdinLines(
   source: AsyncIterable<Uint8Array | string>,
   send: (body: string) => Promise<number>,
   fits: (body: string) => boolean,
-  { debounceMs = 300, maxWaitMs = 2000 } = {},
+  {
+    debounceMs = 300,
+    maxWaitMs = 2000,
+    oversize = "throw",
+  }: {
+    debounceMs?: number;
+    maxWaitMs?: number;
+    /**
+     * A line that cannot fit one message: "throw" (default) fails the stream;
+     * "truncate" cuts it to fit and ends it with `...[+N chars truncated]`, so a
+     * never-ending feed survives one long record.
+     */
+    oversize?: "throw" | "truncate";
+  } = {},
 ): Promise<number> {
   const iterator = source[Symbol.asyncIterator]();
   const decoder = new StringDecoder("utf8");
@@ -13,15 +27,33 @@ export async function sendStdinLines(
     batch = "";
   let first = 0,
     last = 0;
+  // Characters already discarded from the line being read (truncate mode only).
+  let dropped = 0;
+  // True once the current line was cut: every later character of that line is
+  // dropped too, however cheap it is to send, so the kept prefix never grows.
+  let truncating = false;
   let pending: ReturnType<typeof iterator.next> | undefined;
   const flush = async () => {
     const body = batch;
     batch = "";
     return body.trim() ? send(body) : 0;
   };
+  const tooLong = () =>
+    new Error("ay send: stdin line exceeds the message limit; send a file path instead");
+  const noRoom = () =>
+    new Error(
+      "ay send: --source/--remark leaves too little room in the message for even the truncation marker; shorten the remark or send the text another way",
+    );
   const line = async (value: string) => {
-    if (!fits(value))
-      throw new Error("ay send: stdin line exceeds the message limit; send a file path instead");
+    if (oversize === "truncate") {
+      const cut = truncateToFit(value, fits, dropped);
+      // "" for a non-blank line means not even the truncation marker fits: dropping
+      // the record silently would lose data, so fail and say why.
+      if (!cut && (value.trim() || dropped > 0)) throw noRoom();
+      value = cut;
+      dropped = 0;
+      truncating = false;
+    } else if (!fits(value)) throw tooLong();
     if (batch && !fits(batch + value)) {
       const code = await flush();
       if (code) return code;
@@ -52,11 +84,20 @@ export async function sendStdinLines(
         continue;
       }
       pending = undefined;
-      partial += result.done
+      let text = result.done
         ? decoder.end()
         : typeof result.value === "string"
           ? result.value
           : decoder.write(Buffer.from(result.value));
+      if (truncating) {
+        // Rest of an already-cut line: drop it up to (not including) its newline.
+        const nl = text.indexOf("\n");
+        const cut = nl === -1 ? text.length : nl;
+        dropped += cut;
+        text = text.slice(cut);
+        if (nl !== -1) truncating = false;
+      }
+      partial += text;
       let newline: number;
       while ((newline = partial.indexOf("\n")) !== -1) {
         const value = partial.slice(0, newline + 1);
@@ -68,8 +109,14 @@ export async function sendStdinLines(
           if (code) return code;
         }
       }
-      if (!fits(partial))
-        throw new Error("ay send: stdin line exceeds the message limit; send a file path instead");
+      if (!fits(partial)) {
+        if (oversize !== "truncate") throw tooLong();
+        // Keep only a prefix that can still be sent; count the rest for the marker.
+        const keep = Math.max(0, truncationKeep(partial, "", fits, dropped));
+        dropped += partial.length - keep;
+        partial = partial.slice(0, keep);
+        truncating = true;
+      }
       if (result.done) {
         if (partial) {
           const code = await line(partial);
