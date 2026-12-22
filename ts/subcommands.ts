@@ -54,7 +54,7 @@ import { formatIdentity, localHost, localUser } from "./identity.ts";
 import { hostedRoomMember, roomAliasPlaceholder } from "./roomReplyAlias.ts";
 import { buildAgentForest, flattenForest } from "./agentTree.ts";
 import { mayHoldTaskBlock, parseTaskCounts, type TaskCounts } from "./todoParse.ts";
-import { touchStdinActivity } from "./stdinActivity.ts";
+import { lastInputAt, touchInputActivity } from "./stdinActivity.ts";
 import { agentYesHome } from "./agentYesHome.ts";
 import { ayScriptOnPath } from "./ayScript.ts";
 import { PidStore } from "./pidStore.ts";
@@ -3441,8 +3441,12 @@ async function deriveLastActiveAt(r: GlobalPidRecord): Promise<number> {
     r.mode === "stream"
       ? mtime(eventFile(r)).then((t) => t ?? mtime(r.log_file))
       : mtime(r.log_file),
-    // The user's last keystroke at the agent's terminal counts as activity too.
-    lastStdinAt(r.pid),
+    // The user's last keystroke at the agent's terminal counts as activity too,
+    // and so does automated input delivered via `ay send` / the console (a
+    // separate marker, so it never reads as human typing).
+    Promise.all([lastStdinAt(r.pid), lastInputAt(r.pid)]).then(([a, b]) =>
+      a === null && b === null ? null : Math.max(a ?? 0, b ?? 0),
+    ),
   ]);
   return pickLastActive(r.started_at, outputAt, stdinAt);
 }
@@ -7452,7 +7456,7 @@ async function cmdSend(
           record.pid,
           async () => {
             await writeToIpc(fifoPath, payload);
-            await touchStdinActivity(record.pid);
+            await touchInputActivity(record.pid);
           },
           (reason) => {
             throw new Error(`ay send: cannot lock stream input (${reason}); nothing sent`);
@@ -7652,7 +7656,7 @@ async function cmdSend(
           screen: lastScreen,
           submission: receipt.submission,
         } = await deliverBody(record, fifoPath, fullBody, trailing, identity, canConfirm));
-        await touchStdinActivity(record.pid);
+        await touchInputActivity(record.pid);
         if (dedupeKey) await noteRecentSend(record.pid, dedupeKey, body, "sent");
       },
       (why) =>

@@ -66,7 +66,7 @@ import { CLAUDE_SESSION_PIN_ENV } from "./sessionEnv.ts";
 import { MAX_CALLBACK_MSG_BYTES, frameVisitorMessage, verifyCapability } from "./callbackCore.ts";
 import { pickLastActive } from "./lsIdle.ts";
 import { eventFile } from "./stream/state.ts";
-import { touchStdinActivity } from "./stdinActivity.ts";
+import { lastInputAt, touchInputActivity } from "./stdinActivity.ts";
 import { isRedundantViewerReply, isTerminalReply } from "./terminalReply.ts";
 import { framePaste, shouldFramePaste } from "./bracketedPaste.ts";
 import * as serveSampler from "./serveSampler.ts";
@@ -3397,7 +3397,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
   const noteStdinWrite = async (pid: number, fifo: string, meaningful: boolean) => {
     // Meaningful input also stamps the shared marker, so `ay ls` and the Rust
     // server see it without this daemon's in-memory maps.
-    if (meaningful) await touchStdinActivity(pid);
+    if (meaningful) await touchInputActivity(pid);
     const mt = await stat(fifo)
       .then((s) => s.mtimeMs)
       .catch(() => null);
@@ -3462,7 +3462,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       fifoStdinAt !== null || termStdinAt !== null
         ? Math.max(fifoStdinAt ?? Number.NEGATIVE_INFINITY, termStdinAt ?? Number.NEGATIVE_INFINITY)
         : null;
-    const lastActiveAt = pickLastActive(r.started_at, outputAt, lastStdinAt);
+    const inputAt = status !== "exited" ? await lastInputAt(r.pid) : null;
+    const lastActiveAt = pickLastActive(r.started_at, outputAt, lastStdinAt, inputAt);
     // Where the agent works now (its shells' cwd, sampled by the Rust wrapper),
     // not just where it was spawned: the console labels and groups agents by it.
     const where = await resolveWorkDir(r);

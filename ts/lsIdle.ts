@@ -64,12 +64,13 @@ export function applyFleetIdle<
       h.records = [];
       continue;
     }
-    // A cached host's idle time is measured at its snapshot time, not today:
-    // an old snapshot must not read as a day of confirmed inactivity.
+    // A cached host's idle time is measured at its snapshot time, not today (an
+    // old snapshot must not read as a day of confirmed inactivity) — preferring
+    // the row's own `observed_at` so host-vs-client clock skew does not distort it.
     const at = h.cached && typeof h.asOf === "number" ? h.asOf : idleNow;
     const out = h.records.map((r) => ({
       ...r,
-      ...idleFields(rowLastActiveAt(r), h.cached ? at : rowNow(r, at)),
+      ...idleFields(rowLastActiveAt(r), rowNow(r, at)),
     }));
     h.records =
       idleOverMs == null
@@ -80,7 +81,7 @@ export function applyFleetIdle<
             idleNow,
             (r) => rowLastActiveAt(r),
             (r) => r.status === "stopped" || r.status === "exited",
-            (r) => (h.cached ? at : rowNow(r, at)),
+            (r) => rowNow(r, at),
           );
   }
   return { skippedCachedHosts };

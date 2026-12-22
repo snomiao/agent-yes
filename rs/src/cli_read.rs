@@ -815,6 +815,15 @@ fn last_stdin_at(pid: u32) -> Option<i64> {
         .filter(|&ms| ms > 0)
 }
 
+/// Last AUTOMATED delivered input (`activity/<pid>.input`): idle clock only.
+fn last_input_at(pid: u32) -> Option<i64> {
+    let p = global_dir().join("activity").join(format!("{pid}.input"));
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|&ms| ms > 0)
+}
+
 fn is_user_typing(pid: u32) -> bool {
     last_stdin_at(pid).is_some_and(|t| now_ms() - t < TYPING_WINDOW_MS)
 }
@@ -848,7 +857,10 @@ pub fn derive_last_active_at(rec: &PidRecord) -> i64 {
         rec.log_file.as_deref().and_then(file_mtime_ms)
     };
     let stdin_at = last_stdin_at(rec.pid);
-    pick_last_active(rec.started_at, &[output_at, stdin_at])
+    pick_last_active(
+        rec.started_at,
+        &[output_at, stdin_at, last_input_at(rec.pid)],
+    )
 }
 
 /// `last_active` (ISO UTC ms) and `idle_for_s` (whole non-negative seconds)
@@ -3750,6 +3762,27 @@ mod tests {
             let mut with_fifo = rec.clone();
             with_fifo.fifo_file = Some(fifo.to_string_lossy().into_owned());
             assert_eq!(derive_last_active_at(&with_fifo), stdin_at);
+
+            // An automated send stamps `<pid>.input`: it advances the idle clock
+            // (max of the two markers) but never reads as human typing.
+            // (The fixture's stdin time is in the far future; make it old so
+            // the typing window check is meaningful.)
+            fs::write(home.join("activity").join(format!("{pid}.stdin")), "1000").unwrap();
+            let input_at = at + 5 * H;
+            fs::write(
+                home.join("activity").join(format!("{pid}.input")),
+                input_at.to_string(),
+            )
+            .unwrap();
+            assert_eq!(derive_last_active_at(&rec), input_at);
+            assert!(!is_user_typing(pid), ".input must not trip is_user_typing");
+            assert_eq!(last_stdin_at(pid), Some(1000), ".stdin stays human-only");
+            fs::remove_file(home.join("activity").join(format!("{pid}.input"))).unwrap();
+            fs::write(
+                home.join("activity").join(format!("{pid}.stdin")),
+                stdin_at.to_string(),
+            )
+            .unwrap();
 
             let enriched = EnrichedRecord::from_record(rec.clone());
             let live = LiveStateInfo {

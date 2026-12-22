@@ -75,10 +75,37 @@ pub fn touch_stdin_activity(pid: u32) {
     let _ = std::fs::write(&path, now_ms.to_string());
 }
 
+/// Marker for AUTOMATED delivered input (`ay send`, console composer, stream
+/// sends): `activity/<pid>.input`. Kept separate from `<pid>.stdin`, which is
+/// strictly human terminal typing — `is_user_typing` reads only `.stdin`, so an
+/// automated send never trips the typing badge or send backoff. Idle clocks use
+/// the max of the two.
+pub fn input_activity_path(pid: u32) -> Option<PathBuf> {
+    crate::log_files::global_dir().map(|dir| dir.join("activity").join(format!("{}.input", pid)))
+}
+
+/// Stamp the delivered-input marker with the current unix-ms. Best-effort.
+pub fn touch_input_activity(pid: u32) {
+    let Some(path) = input_activity_path(pid) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let _ = std::fs::write(&path, now_ms.to_string());
+}
+
 /// Remove the activity marker on agent exit so a dead pid's stale timestamp
 /// can't linger and mislead a later reader.
 pub fn cleanup_stdin_activity(pid: u32) {
     if let Some(path) = stdin_activity_path(pid) {
+        let _ = std::fs::remove_file(path);
+    }
+    if let Some(path) = input_activity_path(pid) {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -109,7 +136,10 @@ pub fn prune_stale_activity_markers_with_options(
         let name = entry.file_name();
         let Some(pid) = name
             .to_str()
-            .and_then(|n| n.strip_suffix(".stdin"))
+            .and_then(|n| {
+                n.strip_suffix(".stdin")
+                    .or_else(|| n.strip_suffix(".input"))
+            })
             .and_then(|p| p.parse::<u32>().ok())
         else {
             continue; // not a <pid>.stdin marker
@@ -484,6 +514,30 @@ mod tests {
         assert!(p.ends_with("fifo/42.stdin"));
         let parent = p.parent().unwrap();
         assert!(parent.ends_with("fifo"));
+    }
+
+    #[test]
+    fn test_input_activity_marker_is_separate_from_stdin() {
+        let _guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("AGENT_YES_HOME");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+
+        touch_input_activity(4343);
+        assert!(input_activity_path(4343).unwrap().exists());
+        assert!(
+            !stdin_activity_path(4343).unwrap().exists(),
+            "automated input must not write the human .stdin marker"
+        );
+        cleanup_stdin_activity(4343);
+        assert!(!input_activity_path(4343).unwrap().exists());
+
+        match prev {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
     }
 
     #[test]

@@ -138,6 +138,13 @@ fn last_stdin_at(pid: u32) -> Option<i64> {
     std::fs::read_to_string(p).ok()?.trim().parse().ok()
 }
 
+/// Last AUTOMATED delivered input (`activity/<pid>.input`) — idle-clock only;
+/// never feeds the typing badge.
+fn last_input_at(pid: u32) -> Option<i64> {
+    let p = global_dir().join("activity").join(format!("{pid}.input"));
+    std::fs::read_to_string(p).ok()?.trim().parse().ok()
+}
+
 // ---- log-derived metadata (title / status_text), same logic as ts/serve.ts ----
 
 // Every cache below is keyed by log path and holds one (size, mtime) version
@@ -629,8 +636,10 @@ fn with_meta(r: &PidRecord) -> Value {
     // Include terminal keystroke / stdin activity so remote `/api/ls` rows
     // agree with local `ay ls`'s IDLE clock.
     let stdin_at = last_stdin_at(r.pid);
-    let effective_last_active =
-        crate::cli_read::pick_last_active(r.started_at, &[last_active, stdin_at]);
+    let effective_last_active = crate::cli_read::pick_last_active(
+        r.started_at,
+        &[last_active, stdin_at, last_input_at(r.pid)],
+    );
     o.insert("last_active_at".into(), json!(effective_last_active));
     // Output-only mtime, so status snapshots' `log_mtime_ms` is not bumped by stdin.
     o.insert("last_output_at".into(), json!(last_active));
@@ -1423,7 +1432,7 @@ async fn handle_send(body: &str) -> ApiResponse {
         };
         return match write_fifo(&fifo, payload.as_bytes()) {
             Ok(()) => {
-                crate::fifo::touch_stdin_activity(rec.pid);
+                crate::fifo::touch_input_activity(rec.pid);
                 json_res(
                     200,
                     &json!({
@@ -1465,7 +1474,7 @@ async fn handle_send(body: &str) -> ApiResponse {
     };
     match result {
         Ok(()) => {
-            crate::fifo::touch_stdin_activity(rec.pid);
+            crate::fifo::touch_input_activity(rec.pid);
             json_res(
                 200,
                 &json!({

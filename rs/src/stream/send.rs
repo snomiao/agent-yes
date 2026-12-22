@@ -134,7 +134,7 @@ pub fn send_stream_blocking(
 
     write_fifo_payload(fifo, payload.as_bytes())?;
     // Meaningful input: stamp the shared marker so idle clocks agree.
-    crate::fifo::touch_stdin_activity(record.pid);
+    crate::fifo::touch_input_activity(record.pid);
 
     if !req.wait_receipt {
         return Ok(receipt_id);

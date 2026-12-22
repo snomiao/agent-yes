@@ -1,16 +1,16 @@
-import { mkdtemp, readFile, rm } from "fs/promises";
+import { mkdtemp, rm } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { lastStdinAt } from "./subcommands.ts";
-import { stdinActivityFile, touchStdinActivity } from "./stdinActivity.ts";
+import { isUserTyping, lastStdinAt } from "./subcommands.ts";
+import { inputActivityFile, lastInputAt, touchInputActivity } from "./stdinActivity.ts";
 
-describe("touchStdinActivity", () => {
+describe("touchInputActivity", () => {
   let home = "";
   let prev: string | undefined;
   beforeEach(async () => {
     prev = process.env.AGENT_YES_HOME;
-    home = await mkdtemp(path.join(tmpdir(), "ay-stdin-activity-"));
+    home = await mkdtemp(path.join(tmpdir(), "ay-input-activity-"));
     process.env.AGENT_YES_HOME = home;
   });
   afterEach(async () => {
@@ -19,10 +19,11 @@ describe("touchStdinActivity", () => {
     await rm(home, { recursive: true, force: true });
   });
 
-  it("stamps activity/<pid>.stdin so the local idle clock sees delivered input", async () => {
-    await touchStdinActivity(1111, 1_700_000_000_000);
-    expect(stdinActivityFile(1111)).toBe(path.join(home, "activity", "1111.stdin"));
-    expect(await readFile(stdinActivityFile(1111), "utf-8")).toBe("1700000000000");
-    expect(await lastStdinAt(1111)).toBe(1_700_000_000_000);
+  it("stamps activity/<pid>.input, never the human .stdin marker", async () => {
+    await touchInputActivity(1111);
+    expect(inputActivityFile(1111)).toBe(path.join(home, "activity", "1111.input"));
+    expect(await lastInputAt(1111)).toBeGreaterThan(0);
+    expect(await lastStdinAt(1111)).toBeNull();
+    expect(await isUserTyping(1111)).toBe(false);
   });
 });

@@ -1,25 +1,33 @@
-import { mkdir, writeFile } from "fs/promises";
+import { mkdir, readFile, writeFile } from "fs/promises";
 import path from "path";
 import { agentYesHome } from "./agentYesHome.ts";
 
-/** Path of the meaningful-input marker for an agent: `activity/<pid>.stdin`. */
-export function stdinActivityFile(pid: number): string {
-  return path.resolve(agentYesHome(), "activity", `${pid}.stdin`);
+/**
+ * Marker for AUTOMATED delivered input (`ay send`, the console composer, stream
+ * sends): `activity/<pid>.input`. Deliberately separate from `activity/<pid>.stdin`,
+ * which is strictly real human terminal typing — `isUserTyping()` reads only
+ * `.stdin`, so automated sends never trip the typing badge or send backoff.
+ * Idle clocks use the max of the two.
+ */
+export function inputActivityFile(pid: number): string {
+  return path.resolve(agentYesHome(), "activity", `${pid}.input`);
 }
 
-/**
- * Stamp the meaningful-input marker (unix-ms) for an agent. Called when real
- * input is delivered (`ay send`, the console composer, terminal keystrokes) —
- * never for terminal auto-replies — so every idle clock (`ay ls` local and
- * `/api/ls`, TS and Rust) agrees that a quiet agent was just fed input.
- * Best-effort: a failed write only means a stale hint.
- */
-export async function touchStdinActivity(pid: number, now = Date.now()): Promise<void> {
+/** Stamp the delivered-input marker (unix-ms). Best-effort. */
+export async function touchInputActivity(pid: number, now = Date.now()): Promise<void> {
   try {
-    const file = stdinActivityFile(pid);
+    const file = inputActivityFile(pid);
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, String(now));
   } catch {
     // best-effort
   }
+}
+
+/** Epoch-ms of the last delivered automated input, or null. */
+export async function lastInputAt(pid: number): Promise<number | null> {
+  const raw = await readFile(inputActivityFile(pid), "utf-8").catch(() => null);
+  if (raw === null) return null;
+  const ms = Number(raw.trim());
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
 }
