@@ -655,7 +655,9 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
   } finally {
     clearInterval(timer);
     abort.abort();
-    // Never release the consumer lock while a delivery can still rewrite state.json.
+    // Let every stream task (and its queued frame callbacks) settle first, then
+    // never release the consumer lock while a delivery can still rewrite state.json.
+    await Promise.allSettled(tasks);
     await Promise.allSettled([...active]);
     await serial.run(async () => undefined).catch(() => undefined);
     process.off("SIGINT", stop);
@@ -758,7 +760,8 @@ async function superviseStream(options: StreamOptions): Promise<void> {
   while (!options.signal.aborted) {
     const outcome = await streamOnce({ ...options, since }).catch((error) => {
       if (options.signal.aborted) return { since, reconnect: false };
-      if (error instanceof WebhookApiError && error.status === 401) throw error;
+      if (error instanceof WebhookApiError && (error.status === 401 || error.status === 400))
+        throw error;
       process.stderr.write(
         `webhook stream ${options.endpoint.id}: ${error instanceof Error ? error.message : String(error)}; reconnecting\n`,
       );
@@ -877,7 +880,11 @@ export async function streamOnce(
     socket.addEventListener("close", (event) => {
       if (event.code === 4003) {
         finish(
-          new Error("webhook subscription filters are too large; use fewer or shorter filters"),
+          new WebhookApiError(
+            "webhook subscription filters are too large; use fewer or shorter filters",
+            400,
+            null,
+          ),
         );
         return;
       }

@@ -83,6 +83,12 @@ export class WebhookHub {
     if (url.pathname === "/_events" && req.method === "GET") {
       return this.eventsRequest(endpointId, url);
     }
+    if (url.pathname === "/_revoke" && req.method === "POST") {
+      // Account token revoked or replaced: drop every live stream so each client
+      // must re-authenticate with a token that still exists.
+      for (const socket of this.state.getWebSockets()) socket.close(4001, "token revoked");
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname === "/_close" && req.method === "POST") {
       for (const socket of this.state.getWebSockets()) socket.close(1008, "endpoint deleted");
       return new Response(null, { status: 204 });

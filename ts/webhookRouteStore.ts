@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open as openFile, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { lock } from "proper-lockfile";
 import { agentYesHome } from "./agentYesHome.ts";
@@ -147,8 +147,20 @@ export class WebhookRouteStore {
     // A crash mid-append can leave an unterminated final record. Isolate it on its
     // own line so the next append cannot fuse with it and corrupt a good record.
     const spoolFile = path.join(store.dir, "events.jsonl");
-    const existing = await readFile(spoolFile, "utf8").catch(() => "");
-    if (existing && !existing.endsWith("\n")) await appendFile(spoolFile, "\n");
+    // Inspect only the final byte; the spool can be large.
+    const handle = await openFile(spoolFile, "r").catch(() => null);
+    if (handle) {
+      try {
+        const { size } = await handle.stat();
+        if (size > 0) {
+          const last = Buffer.alloc(1);
+          await handle.read(last, 0, 1, size - 1);
+          if (last[0] !== 0x0a) await appendFile(spoolFile, "\n");
+        }
+      } finally {
+        await handle.close();
+      }
+    }
     await store.jsonl.load();
     store.state = await store.readState();
     return store;

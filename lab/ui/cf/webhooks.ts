@@ -110,6 +110,7 @@ async function tokenRequest(req: Request, env: WebhooksEnv): Promise<Response> {
     await env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE user_id = ?")
       .bind(account.id)
       .all();
+    await revokeLiveStreams(env, account.id);
     return new Response(null, { status: 204 });
   }
   if (req.method !== "POST") return methodNotAllowed("GET, POST, DELETE");
@@ -125,6 +126,7 @@ async function tokenRequest(req: Request, env: WebhooksEnv): Promise<Response> {
        VALUES (?, ?, ?, ?)`,
     ).bind(`tok_${randomToken(18)}`, account.id, tokenHash, now),
   ]);
+  await revokeLiveStreams(env, account.id);
   return jsonResponse({ token, createdAt: now }, 201);
 }
 
@@ -609,4 +611,21 @@ async function readBoundedBody(req: Request, max: number): Promise<ArrayBuffer |
     offset += chunk.byteLength;
   }
   return out.buffer;
+}
+
+/** Close live subscriber sockets of every endpoint the account owns. */
+async function revokeLiveStreams(env: WebhooksEnv, userId: string): Promise<void> {
+  const rows = await dbRows<{ id: string }>(
+    env.AUTH_DB!,
+    "SELECT id FROM webhook_endpoint WHERE user_id = ? AND deleted_at IS NULL",
+    userId,
+  ).catch(() => []);
+  await Promise.allSettled(
+    rows.map((row) =>
+      endpointStub(env, row.id).fetch("https://webhook.internal/_revoke", {
+        method: "POST",
+        headers: internalHeaders(row.id),
+      }),
+    ),
+  );
 }
