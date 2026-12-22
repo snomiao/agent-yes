@@ -2409,10 +2409,17 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
         keyword,
         "remote send: target agent has exited; nothing sent",
       );
-    } else if (!isNumericPidSelector(keyword) && !isAgentIdShaped(keyword)) {
-      // `/api/status/:keyword` picks the newest match when multiple live agents
-      // match a fuzzy keyword (e.g. Rust `resolve_one`). Verify uniqueness
-      // against live-only `/api/ls` before authorizing the write.
+    } else if (
+      !isNumericPidSelector(keyword) &&
+      (!isAgentIdShaped(keyword) ||
+        !(
+          typeof target?.agent_id === "string" &&
+          target.agent_id.trim().toLowerCase() === keyword.toLowerCase()
+        ))
+    ) {
+      // `/api/status/:keyword` picks the newest match on fuzzy keywords (e.g.
+      // Rust `resolve_one`) and omits `agent_id` on current TS/Rust hosts.
+      // Verify uniqueness and exact agent-id binding via live-only `/api/ls`.
       target = await remoteSendTargetFromInventory(remote, keyword);
     }
   } else {

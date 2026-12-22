@@ -290,3 +290,31 @@ it("fuzzy keyword matching multiple live agents on /api/ls is rejected even if /
   expect(posts).toEqual([]);
   expect(lsUrls).toHaveLength(1);
 });
+
+it("id-shaped selector verifies uniqueness via /api/ls when /api/status omits agent_id", async () => {
+  statusCode = 200;
+  statusBody = { pid: 1111, cli: "codex", cwd: "/repo/alpha", state: "idle" };
+
+  // Non-matching agent_id (e.g. matched via prompt) is rejected.
+  rows = [{ pid: 1111, cli: "codex", agent_id: "deadbeef9999", status: "active" }];
+  expect(await sendTo("abcdef012345")).toBe(1);
+  expect(posts).toEqual([]);
+
+  // Ambiguous prefix match across two live agents is rejected.
+  rows = [
+    { pid: 1111, cli: "codex", agent_id: "abcdef012345aa", status: "active" },
+    { pid: 2222, cli: "codex", agent_id: "abcdef012345bb", status: "active" },
+  ];
+  expect(await sendTo("abcdef012345")).toBe(1);
+  expect(posts).toEqual([]);
+
+  // Unique matching agent_id succeeds and pins the live agent's identity.
+  rows = [{ pid: 1111, cli: "codex", agent_id: "abcdef012345", status: "active" }];
+  expect(await sendTo("abcdef012345")).toBe(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({
+    keyword: "abcdef012345",
+    expectedPid: 1111,
+    expectedCli: "codex",
+  });
+});
