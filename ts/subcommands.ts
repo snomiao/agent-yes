@@ -2035,7 +2035,7 @@ async function runRemoteLs(
           (r) => r.status === "stopped" || r.status === "exited",
         );
   if (opts.json) {
-    process.stdout.write(
+    await writeStdoutFlushed(
       JSON.stringify(
         records.map((r: any) => ({ ...r, ...idleFields(rowLastActiveAt(r), idleNow) })),
         null,

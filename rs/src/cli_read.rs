@@ -880,7 +880,7 @@ pub fn parse_idle_over(value: &str) -> Option<i64> {
     {
         let secs: f64 = s.parse().ok()?;
         let ms = secs * 1000.0;
-        return if ms.is_finite() && ms > 0.0 {
+        return if ms.is_finite() && ms.round() >= 1.0 && ms <= (i64::MAX as f64) {
             Some(ms.round() as i64)
         } else {
             None
@@ -909,7 +909,7 @@ pub fn parse_idle_over(value: &str) -> Option<i64> {
         _ => return None,
     };
     let ms = n * mult;
-    if ms.is_finite() && ms > 0.0 && ms <= (i64::MAX as f64) {
+    if ms.is_finite() && ms.round() >= 1.0 && ms <= (i64::MAX as f64) {
         Some(ms.round() as i64)
     } else {
         None
@@ -3690,7 +3690,7 @@ mod tests {
         assert_eq!(parse_idle_over(" 30s "), Some(30_000));
         assert_eq!(parse_idle_over("120"), Some(120_000));
         assert_eq!(parse_idle_over("1.5h"), Some(5_400_000));
-        for bad in ["", "soon", "0", "0s", "-5m", "10x"] {
+        for bad in ["", "soon", "0", "0s", "-5m", "10x", "0.0001", "0.1ms"] {
             assert_eq!(parse_idle_over(bad), None, "should reject {bad:?}");
         }
 

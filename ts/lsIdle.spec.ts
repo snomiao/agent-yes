@@ -26,6 +26,10 @@ describe("parseIdleOver", () => {
     expect(parseIdleOver(".5")).toBe(500);
     expect(parseIdleOver("1.5")).toBe(1500);
   });
+  it("rejects durations that round to 0 ms", () => {
+    expect(parseIdleOver("0.0001")).toBeNull();
+    expect(parseIdleOver("0.1ms")).toBeNull();
+  });
   it("rejects junk, zero and negatives", () => {
     for (const v of ["", "soon", "0", "0s", "-5m", undefined, null])
       expect(parseIdleOver(v)).toBe(null);

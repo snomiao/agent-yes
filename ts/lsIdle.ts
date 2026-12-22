@@ -98,7 +98,7 @@ export function parseIdleOver(value: unknown): number | null {
   const n = /^(\d+(\.\d*)?|\.\d+)$/.test(s)
     ? Math.round(Number(s) * 1000)
     : (ms(s as ms.StringValue) as unknown);
-  return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : null;
+  return typeof n === "number" && Number.isFinite(n) && Math.round(n) >= 1 ? Math.round(n) : null;
 }
 
 /**
