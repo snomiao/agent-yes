@@ -70,7 +70,19 @@ export function resolveReplyRoute(
   me: ReplySelf,
   nonce: string,
 ): ReplyRoute {
-  const hits = inbox.filter((rec) => {
+  // A parked send logs a `queued` placeholder at queue time and a completed record at
+  // drain time under the SAME nonce. Judge the message by its completed delivery: the
+  // placeholder's earlier timestamp would let a duplicate session that started in
+  // between pass the started_at checks below.
+  const completed = new Set(
+    inbox
+      .filter((rec) => rec.submission !== "queued" && typeof rec.nonce === "string" && rec.nonce)
+      .map((rec) => rec.nonce!.toLowerCase()),
+  );
+  const candidates = inbox.filter(
+    (rec) => !(rec.submission === "queued" && rec.nonce && completed.has(rec.nonce.toLowerCase())),
+  );
+  const hits = candidates.filter((rec) => {
     if (!partyMatches(rec.to, me.agent_id, me.pid)) return false;
     // PID-only recipient match (no agent_id on either side): a record older than
     // this process predates it, so it belongs to an earlier holder of the PID.

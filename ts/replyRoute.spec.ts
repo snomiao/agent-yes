@@ -249,4 +249,18 @@ describe("resolveReplyRoute", () => {
     // The original recipient pid always matches.
     expect(resolveReplyRoute([delivered], { ...ME, started_at: 1000 }, "3f9a1c2e").ok).toBe(true);
   });
+
+  it("prefers the completed delivery over its queued placeholder for the same nonce", () => {
+    const queued = rec({ at: 100, submission: "queued" });
+    const delivered = rec({ at: 9000, submission: "submitted" });
+    // A duplicate holder of the agent id started between queue time and drain time.
+    const sibling = { ...ME, pid: 3333, started_at: 5000 };
+    expect(resolveReplyRoute([queued], sibling, "3f9a1c2e").ok).toBe(true); // placeholder alone is fooled
+    expect(resolveReplyRoute([queued, delivered], sibling, "3f9a1c2e").ok).toBe(false);
+    expect(resolveReplyRoute([delivered, queued], sibling, "3f9a1c2e").ok).toBe(false);
+    // The original recipient still resolves, and a queued-only record still routes.
+    expect(resolveReplyRoute([queued, delivered], { ...ME, started_at: 1000 }, "3f9a1c2e").ok).toBe(
+      true,
+    );
+  });
 });
