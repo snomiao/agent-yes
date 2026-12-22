@@ -29,44 +29,25 @@ describe("authCli", () => {
     ]);
   });
 
-  it("verifies local candidates are actual agent-yes deployments (rejects 404 and unrelated apps)", async () => {
-    // 1. Unrelated dev server returning 404 on /api/health and /
+  it("probes /auth/ to verify authentication support (rejects 404, unrelated apps, and bare ay serve consoles)", async () => {
+    // 1. Unrelated dev server returning 404 on /auth/
     const notFoundFetch = (async () =>
       new Response("Not Found", { status: 404 })) as unknown as typeof fetch;
     expect(await defaultProbe("http://localhost:3000", 400, notFoundFetch)).toBe(false);
 
-    // 2. Unrelated dev server returning 200 OK generic health & HTML
-    const unrelatedFetch = (async (input: string | URL | Request) => {
-      const u = String(input);
-      if (u.endsWith("/api/health")) {
-        return new Response(JSON.stringify({ status: "ok" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      return new Response("<html><head><title>My Vite App</title></head></html>", {
+    // 2. Unrelated dev server returning 200 OK generic HTML on /auth/
+    const unrelatedFetch = (async () =>
+      new Response("<html><head><title>My Vite App</title></head></html>", {
         status: 200,
         headers: { "content-type": "text/html" },
-      });
-    }) as unknown as typeof fetch;
+      })) as unknown as typeof fetch;
     expect(await defaultProbe("http://localhost:3000", 400, unrelatedFetch)).toBe(false);
 
-    // 3. Genuine agent-yes deployment via /api/health JSON marker
-    const healthMatchFetch = (async (input: string | URL | Request) => {
-      if (String(input).endsWith("/api/health")) {
-        return new Response(JSON.stringify({ service: "agent-yes", ok: true }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      return new Response("Not Found", { status: 404 });
-    }) as unknown as typeof fetch;
-    expect(await defaultProbe("http://localhost:8787", 400, healthMatchFetch)).toBe(true);
-
-    // 4. Genuine local `ay serve` console (401 on /api/health, 200 HTML with agent-yes title on /)
-    const serveConsoleFetch = (async (input: string | URL | Request) => {
-      if (String(input).endsWith("/api/health")) {
-        return new Response("unauthorized", { status: 401 });
+    // 3. Bare self-hosted `ay serve` console: serves `agent-yes · console` at /, but NO /auth/
+    const bareConsoleFetch = (async (input: string | URL | Request) => {
+      const u = String(input);
+      if (u.endsWith("/auth/")) {
+        return new Response("not found", { status: 404 });
       }
       return new Response(
         "<!doctype html><html><head><title>agent-yes · console</title></head></html>",
@@ -76,15 +57,33 @@ describe("authCli", () => {
         },
       );
     }) as unknown as typeof fetch;
-    expect(await defaultProbe("http://localhost:7432", 400, serveConsoleFetch)).toBe(true);
+    expect(await defaultProbe("http://localhost:7432", 400, bareConsoleFetch)).toBe(false);
 
-    // 5. Genuine deployment identified by x-agent-yes header
-    const headerFetch = (async () =>
-      new Response("ok", {
-        status: 200,
-        headers: { "x-agent-yes": "1" },
-      })) as unknown as typeof fetch;
-    expect(await defaultProbe("https://agent-yes.localhost", 400, headerFetch)).toBe(true);
+    // 4. Genuine agent-yes deployment with /auth/ serving Sign in · agent-yes
+    const requestedUrls: string[] = [];
+    const authTitleFetch = (async (input: string | URL | Request) => {
+      requestedUrls.push(String(input));
+      return new Response(
+        "<!doctype html><html><head><title>Sign in · agent-yes</title></head></html>",
+        {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        },
+      );
+    }) as unknown as typeof fetch;
+    expect(await defaultProbe("http://localhost:8787/", 400, authTitleFetch)).toBe(true);
+    expect(requestedUrls).toEqual(["http://localhost:8787/auth/"]);
+
+    // 5. Genuine agent-yes deployment with /auth/ loading /auth/page.js
+    const authScriptFetch = (async () =>
+      new Response(
+        '<!doctype html><html><head><script type="module" src="/auth/page.js"></script></head></html>',
+        {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        },
+      )) as unknown as typeof fetch;
+    expect(await defaultProbe("https://agent-yes.localhost", 400, authScriptFetch)).toBe(true);
   });
 
   it("lets interactive users choose official, discovered local, or custom URL", async () => {
@@ -166,6 +165,7 @@ describe("authCli", () => {
       expect(code).toBe(0);
       expect(JSON.parse(loginLines.join("\n"))).toMatchObject({
         url: OFFICIAL_AUTH_URL,
+        loginUrl: `${OFFICIAL_AUTH_URL}/auth/`,
         authenticated: false,
       });
 
@@ -230,9 +230,10 @@ describe("authCli", () => {
           stdout: (l) => diffLines.push(l),
         }),
       ).toBe(0);
-      expect(openedUrls).toEqual(["http://localhost:7432/login"]);
+      expect(openedUrls).toEqual(["http://localhost:7432/auth/"]);
       expect(JSON.parse(diffLines.join("\n"))).toMatchObject({
         url: "http://localhost:7432",
+        loginUrl: "http://localhost:7432/auth/",
         saved: null,
         authenticated: false,
         preservedCredentials: true,

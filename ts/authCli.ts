@@ -85,9 +85,8 @@ export function clearAuthState(home = agentYesHome()): boolean {
 export type ProbeFn = (url: string, timeoutMs: number) => Promise<boolean>;
 
 const PROBE_BODY_LIMIT = 16_384;
-const AGENT_YES_NAME_RE = /^agent[-_ ]?yes\b/i;
-const AGENT_YES_HTML_RE =
-  /<title[^>]*>[^<]*agent[\s-]?yes[^<]*<\/title>|\bdata-app\s*=\s*["']agent-yes["']|<meta[^>]+name\s*=\s*["']application-name["'][^>]+content\s*=\s*["']agent-yes["']/i;
+const AGENT_YES_AUTH_HTML_RE =
+  /<title[^>]*>[^<]*sign\s*in[^<]*agent[\s-]?yes[^<]*<\/title>|<script[^>]+src\s*=\s*["'][^"']*\/auth\/page\.js["']/i;
 
 async function readResponsePrefix(res: Response, maxBytes = PROBE_BODY_LIMIT): Promise<string> {
   if (res.body && typeof res.body.getReader === "function") {
@@ -114,32 +113,9 @@ async function readResponsePrefix(res: Response, maxBytes = PROBE_BODY_LIMIT): P
   return text.slice(0, maxBytes);
 }
 
-function hasAgentYesHeader(res: Response): boolean {
-  return Boolean(res.headers.get("x-agent-yes")?.trim());
-}
-
-function isAgentYesHealthResponse(res: Response, body: string): boolean {
+function isAgentYesAuthResponse(res: Response, body: string): boolean {
   if (!res.ok) return false;
-  if (hasAgentYesHeader(res)) return true;
-  try {
-    const parsed = JSON.parse(body) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-    const obj = parsed as Record<string, unknown>;
-    if (obj.agentYes === true) return true;
-    for (const key of ["service", "app", "name"] as const) {
-      const value = obj[key];
-      if (typeof value === "string" && AGENT_YES_NAME_RE.test(value.trim())) return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-function isAgentYesRootResponse(res: Response, body: string): boolean {
-  if (!res.ok) return false;
-  if (hasAgentYesHeader(res)) return true;
-  return AGENT_YES_HTML_RE.test(body);
+  return AGENT_YES_AUTH_HTML_RE.test(body);
 }
 
 export async function defaultProbe(
@@ -151,33 +127,17 @@ export async function defaultProbe(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    try {
-      const healthRes = await fetchFn(`${base}/api/health`, {
-        method: "GET",
-        headers: { accept: "application/json" },
-        signal: controller.signal,
-      });
-      if (healthRes.ok) {
-        const body = await readResponsePrefix(healthRes);
-        if (isAgentYesHealthResponse(healthRes, body)) return true;
-      } else {
-        await healthRes.body?.cancel().catch(() => {});
-      }
-    } catch {
-      if (controller.signal.aborted) return false;
-    }
-
-    const rootRes = await fetchFn(`${base}/`, {
+    const authRes = await fetchFn(`${base}/auth/`, {
       method: "GET",
       headers: { accept: "text/html,application/xhtml+xml" },
       signal: controller.signal,
     });
-    if (!rootRes.ok) {
-      await rootRes.body?.cancel().catch(() => {});
+    if (!authRes.ok) {
+      await authRes.body?.cancel().catch(() => {});
       return false;
     }
-    const body = await readResponsePrefix(rootRes);
-    return isAgentYesRootResponse(rootRes, body);
+    const body = await readResponsePrefix(authRes);
+    return isAgentYesAuthResponse(authRes, body);
   } catch {
     return false;
   } finally {
@@ -412,7 +372,7 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
         stdout: opts.json ? () => {} : out,
         isTTY: deps.isTTY,
       });
-      const loginUrl = `${baseUrl}/login`;
+      const loginUrl = `${baseUrl}/auth/`;
       const existing = readAuthState(home);
       const now = new Date().toISOString();
 
