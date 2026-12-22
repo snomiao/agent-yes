@@ -113,9 +113,14 @@ type Peer = {
 };
 const peers = new Map<string, Peer>();
 
+// The agent-yes version of this checkout, said in the hello (cf/roomRouting.ts).
+const ver = JSON.parse(
+  readFileSync(new URL("../../package.json", import.meta.url), "utf-8"),
+).version;
+
 const ws = new WebSocket(`${wsScheme}://${host}/${room}`, [SUB]);
 ws.onopen = () => {
-  ws.send(JSON.stringify({ type: "hello", role: "host", v: 2, token: authToken })); // authToken, never S
+  ws.send(JSON.stringify({ type: "hello", role: "host", v: 2, ver, token: authToken })); // authToken, never S
   console.log(`[share] host online · room=${room} · bridging ${API}`);
 };
 ws.onclose = (e) => {

@@ -1,22 +1,13 @@
 name: Build Rust Binaries
-run-name: Build Rust Binaries ${{ inputs.tag || github.ref_name }}
+run-name: Build Rust Binaries ${{ inputs.tag || inputs.version || github.ref_name }}
 
 on:
-  # PR builds for testing (no release upload)
+  # Every pull request to main: the job `changes` below decides whether the
+  # native pipeline runs, and `native-gate` reports on every pull request, so
+  # that it can be a required check (a workflow filtered by path cannot be:
+  # a check that never reports blocks the pull request for good).
   pull_request:
     branches: [main]
-    paths:
-      - "rs/**"
-      # The workflow itself: a change to WHAT gets built or shipped (a new [[bin]]
-      # in the artifact step, a --bin filter on a cross leg) is exactly the change
-      # whose cross-compile legs cannot be reproduced locally — and with only
-      # `rs/**` here it merged untested, because touching the recipe never
-      # triggered the matrix that runs it.
-      - ".github/workflows/rust-build.yml"
-      # How the launcher finds the binaries. The npm install test below
-      # (job `npm`) is what proves that it finds the packaged ones.
-      - "ts/rustBinary.ts"
-      - "package.json"
 
   # Triggered by release.yml after semantic-release creates a new tag
   workflow_dispatch:
@@ -30,19 +21,60 @@ on:
         required: false
         default: "true"
         type: boolean
+      version:
+        description: "A version to stamp and pack instead of the tag's (rehearsals: <x>-rehearse.<n>)"
+        required: false
+        default: ""
+        type: string
+      npm:
+        description: "Also pack, install and prove the npm packages (job npm)"
+        required: false
+        default: false
+        type: boolean
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Whether this run needs the native pipeline: always, except on a pull
+  # request that touches none of the paths the binaries, the packed package or
+  # the front door's proof are made from. `HEAD` is the merge commit a pull
+  # request is checked out at; its first parent is main.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.native.outputs.native }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: native
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "native=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          echo "$changed"
+          if echo "$changed" | grep -Eq '^(rs/|ts/|tests/front-door/|tests/fixtures/front-door/|\.github/scripts/|\.github/workflows/(rust-build|release)\.yml$|docker/Dockerfile\.release$|package\.json$|bun\.lock$|agent-yes\.config\.ts$|default\.config\.yaml$|tsdown\.config\.ts$)'; then
+            echo "native=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "native=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build ${{ matrix.target }}
+    needs: changes
+    if: needs.changes.outputs.native == 'true'
     runs-on: ${{ matrix.os }}
     # Generous cap for Rust LTO + cross/zig darwin builds, but far under the 6h
     # default so a stuck compile/link can't run away.
     timeout-minutes: 45
-    # PR runs only, empty otherwise: the version the npm install test packs
-    # (see "Stamp a never-released version"). Every leg writes the same value.
+    # The version the binaries are stamped with and the npm job packs (see
+    # "Stamp the version"). Every leg writes the same value.
     outputs:
       npm-version: ${{ steps.npm_version.outputs.version }}
     strategy:
@@ -83,11 +115,13 @@ jobs:
 
           # macOS x64 (Intel) — cross-compiled from Linux via cargo-zigbuild
           # (no macOS runner: the zigbuild Docker image bundles the macOS SDK).
+          # zig signs only arm64 links, so this one is signed after the build.
           - target: x86_64-apple-darwin
             os: ubuntu-latest
             artifact: agent-yes-darwin-x64
             ext: ""
             zig: true
+            adhoc-sign: true
             npm: darwin-x64
 
           # macOS ARM64 (Apple Silicon) — cross-compiled from Linux via zigbuild
@@ -105,6 +139,14 @@ jobs:
             ext: ".exe"
             npm: win32-x64
 
+          # Windows ARM64, built on a Windows arm64 runner, so that the
+          # Windows tests below run on the binaries that are shipped.
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            artifact: agent-yes-win32-arm64
+            ext: ".exe"
+            npm: win32-arm64
+
     steps:
       - uses: actions/checkout@v4
         with:
@@ -118,32 +160,40 @@ jobs:
           echo "Building from tag: ${{ inputs.tag }}"
           echo "RELEASE_TAG=${{ inputs.tag }}" >> $GITHUB_ENV
 
-      # Automated npm beta tags point at the tested main commit instead of a
-      # version-bump commit. Stamp Cargo.toml in the ephemeral runner so the
-      # binary reports the exact prerelease version used by agent-yes@beta.
-      - name: Stamp prerelease version
-        if: github.event_name == 'workflow_dispatch' && contains(inputs.tag, '-beta.')
-        shell: bash
-        run: |
-          VERSION="${{ inputs.tag }}"
-          VERSION="${VERSION#v}"
-          sed -i.bak "s/^version = \".*\"/version = \"${VERSION}\"/" rs/Cargo.toml
-          rm -f rs/Cargo.toml.bak
-          grep -m1 '^version = ' rs/Cargo.toml
-
-      # PR runs: stamp a version no GitHub release has, the same on every leg.
-      # The npm install test (job `npm`) packs this version, so a launcher that
-      # missed the packaged binaries and fell back to downloading the release
-      # would get a 404, and the test would fail instead of passing silently.
-      - name: Stamp a never-released version (PR)
+      # The version of this build, in every case, written into Cargo.toml where
+      # it is not the one there:
+      # - a pull request: a version no GitHub release has, the same on every
+      #   leg. The npm install test (job `npm`) packs it, so a launcher that
+      #   missed the packaged binaries and fell back to downloading the
+      #   release would get a 404, and the test would fail instead of passing
+      #   silently;
+      # - the input `version` (a rehearsal): that value;
+      # - a beta tag: automated npm beta tags point at the tested main commit
+      #   instead of a version-bump commit, so the binary is stamped with the
+      #   exact prerelease version used by agent-yes@beta;
+      # - any other tag: the tag without its v (Cargo.toml already has it).
+      - name: Stamp the version
         id: npm_version
-        if: github.event_name == 'pull_request'
         shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           BASE=$(grep -m1 '^version = ' rs/Cargo.toml | sed -E 's/^version = "([^"]*)".*/\1/')
-          VERSION="${BASE}-ci.${{ github.run_number }}"
-          sed -i.bak "s/^version = \".*\"/version = \"${VERSION}\"/" rs/Cargo.toml
-          rm -f rs/Cargo.toml.bak
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            VERSION="${BASE}-ci.${RUN_NUMBER}"
+          elif [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          elif [ -n "$TAG" ]; then
+            VERSION="${TAG#v}"
+          else
+            VERSION="$BASE"
+          fi
+          if [ "$VERSION" != "$BASE" ]; then
+            sed -i.bak "s/^version = \".*\"/version = \"${VERSION}\"/" rs/Cargo.toml
+            rm -f rs/Cargo.toml.bak
+          fi
           grep -m1 '^version = ' rs/Cargo.toml
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -181,6 +231,11 @@ jobs:
       # above, ../default.config.yaml absent inside the rs-only mount). Output
       # lands in rs/target/<target>/release/agent-yes, same path the native
       # build uses, so "Prepare artifact" below is unchanged.
+      #
+      # The x86_64 link reserves header room (-headerpad_max_install_names) so
+      # the ad-hoc signing step below can add its load command; zig leaves
+      # none, and rcodesign fails with "insufficient room to write code
+      # signature load command". The variable only affects that target.
       - name: Build darwin with cargo-zigbuild (Docker)
         if: matrix.zig
         run: |
@@ -188,8 +243,41 @@ jobs:
             -v "${{ github.workspace }}/rs":/io \
             -w /io \
             -e CARGO_TERM_COLOR=always \
+            -e "CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=-C link-arg=-Wl,-headerpad_max_install_names" \
             ghcr.io/rust-cross/cargo-zigbuild:latest \
             bash -c "rustup target add ${{ matrix.target }} && cargo zigbuild --release --target ${{ matrix.target }} --bin agent-yes --bin ayrs"
+
+      # zig's Mach-O linker ad-hoc signs arm64 output (macOS will not run an
+      # unsigned arm64 binary) but leaves x86_64 output unsigned. Intel Macs
+      # run unsigned binaries, yet the launcher (ts/rustBinary.ts
+      # hasValidMacSignature) checks `codesign --verify` and discarded the
+      # unsigned runner on every start, falling back to TypeScript. Sign it
+      # ad hoc, as the arm64 linker does, with rcodesign (Linux, no Apple
+      # account needed). Docker left rs/target owned by root.
+      # Not RCODESIGN_*: rcodesign reads those names as its own settings.
+      - name: Ad-hoc sign darwin binaries (rcodesign)
+        if: matrix.adhoc-sign
+        env:
+          SIGNER_VERSION: 0.29.0
+          SIGNER_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+        run: |
+          name="apple-codesign-${SIGNER_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSL -o "$RUNNER_TEMP/rcodesign.tar.gz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${SIGNER_VERSION}/${name}.tar.gz"
+          echo "${SIGNER_SHA256}  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
+          sudo chown -R "$(id -u):$(id -g)" rs/target
+          for bin in agent-yes ayrs; do
+            "$RUNNER_TEMP/$name/rcodesign" sign "rs/target/${{ matrix.target }}/release/$bin"
+          done
+
+      # Every macOS binary must leave this job signed, arm64 and x64 alike.
+      - name: Check darwin binaries are signed
+        if: matrix.zig
+        run: |
+          node .github/scripts/macho-signed.mjs \
+            rs/target/${{ matrix.target }}/release/agent-yes \
+            rs/target/${{ matrix.target }}/release/ayrs
 
       - name: Build with cargo
         if: "!matrix.cross && !matrix.zig"
@@ -208,7 +296,64 @@ jobs:
         run: |
           cargo test --release --target ${{ matrix.target }} --test spawn_hidden_detach
           cargo test --release --target ${{ matrix.target }} --bin ay-spawn-hidden
-          cargo test --release --target ${{ matrix.target }} --bin ayrs spawn_detached
+          cargo test --release --target ${{ matrix.target }} --lib spawn_detached
+
+      # The serve token loader (rs/src/serve/token.rs) publishes the token with
+      # a hard link, falls back to an exclusive create, and must agree with the
+      # TypeScript loader across processes. Nothing else runs these tests: one
+      # native Linux leg plus Windows (NTFS hard links), reusing the release
+      # build above. Bun lets the cross-runtime test include its TS workers.
+      - name: Install Bun (serve token tests)
+        if: github.event_name == 'pull_request' && (matrix.target == 'x86_64-unknown-linux-gnu' || runner.os == 'Windows')
+        uses: oven-sh/setup-bun@v2
+
+      - name: Test private credential publication
+        if: github.event_name == 'pull_request' && (matrix.target == 'x86_64-unknown-linux-gnu' || runner.os == 'Windows')
+        working-directory: rs
+        shell: bash
+        run: |
+          cargo test --release --target ${{ matrix.target }} --lib serve::token
+          cargo test --release --target ${{ matrix.target }} --lib serve::room_member
+
+      # Guards around unsafe signal, liveness, pipe and hostname calls: never
+      # signal pid 0/1 or a wrapped pid, report such pids dead, keep the
+      # pid-report pipe close-on-exec. Most are Unix-only, and the macOS
+      # targets here are cross-built, so they run on the native Linux leg.
+      # --exact with the count: a filter that matches nothing would pass.
+      - name: Test unsafe call guards (Unix)
+        if: github.event_name == 'pull_request' && matrix.target == 'x86_64-unknown-linux-gnu'
+        working-directory: rs
+        shell: bash
+        run: |
+          cargo test --release --target ${{ matrix.target }} --bin agent-yes -- --exact \
+            pty_spawner::tests::only_a_single_ordinary_pid_is_signalled \
+            front_door_os::tests::a_pid_that_names_no_single_process_is_not_alive \
+            2>&1 | tee /dev/stderr | grep -F 'test result: ok. 2 passed' >/dev/null
+          cargo test --release --target ${{ matrix.target }} --lib -- --exact \
+            pid_store::tests::a_pid_that_names_no_single_process_is_not_alive \
+            identity::tests::a_hostname_stops_at_its_first_nul \
+            serve::control::tests::the_pid_report_pipe_is_close_on_exec \
+            2>&1 | tee /dev/stderr | grep -F 'test result: ok. 3 passed' >/dev/null
+
+      # The room claim, and the serve-token checks made while waiting for it
+      # (share.rs claim_tests). Linux only: the tests park on a `sleep` child.
+      - name: Test room claim and token checks (Linux)
+        if: github.event_name == 'pull_request' && matrix.target == 'x86_64-unknown-linux-gnu'
+        working-directory: rs
+        run: cargo test --release --target ${{ matrix.target }} --lib serve::share::claim_tests
+
+      # The native front door (docs/front-door.md): its decisions against the
+      # fixture, the role on built layouts, the real probes, and the built
+      # binary at a command's place without its package. With rustify's
+      # hand-back helper's own tests. Reuses the release build above.
+      - name: Test the native front door
+        if: github.event_name == 'pull_request' && (matrix.target == 'x86_64-unknown-linux-gnu' || runner.os == 'Windows')
+        working-directory: rs
+        shell: bash
+        run: |
+          cargo test --release --target ${{ matrix.target }} --bin agent-yes front_door
+          cargo test --release --target ${{ matrix.target }} --bin agent-yes js_fallback
+          cargo test --release --target ${{ matrix.target }} --test front_door_orphan
 
       - name: Prepare artifact
         shell: bash
@@ -244,8 +389,8 @@ jobs:
       # level. The packer copies them into the platform package's bin/. The
       # runner goes in as agent-yes-native, not agent-yes: see NATIVE_RUNNER in
       # ts/rustBinary.ts.
-      - name: Stage npm platform binaries (PR)
-        if: github.event_name == 'pull_request' && matrix.npm
+      - name: Stage npm platform binaries
+        if: matrix.npm
         shell: bash
         run: |
           src="rs/target/${{ matrix.target }}/release"
@@ -258,8 +403,8 @@ jobs:
           fi
           ls -la "$dir"
 
-      - name: Upload npm platform binaries (PR)
-        if: github.event_name == 'pull_request' && matrix.npm
+      - name: Upload npm platform binaries
+        if: matrix.npm
         uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.npm }}
@@ -288,7 +433,7 @@ jobs:
           # Each per-target dir holds its main binary ALREADY target-suffixed
           # (agent-yes-darwin-arm64 — it is also downloaded standalone) plus
           # companion bins under their plain cargo names (ayrs,
-          # ay-spawn-hidden.exe). Flattening 7 dirs meant every platform's `ayrs`
+          # ay-spawn-hidden.exe). Flattening 8 dirs meant every platform's `ayrs`
           # landed on the same path and the last write won, so this bundle shipped
           # ONE arbitrary platform's binary under a name claiming all of them.
           # Give the companions the same platform alias the main binary carries.
@@ -379,23 +524,28 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # npm platform packages (pull requests only; nothing is published). rustify's
-  # pipeline packs the binaries staged above as agent-yes@<version>-<platform>
-  # packages, which the otherwise unchanged JavaScript package pulls in as
-  # optional dependencies. It then installs that release from a throwaway local
-  # registry on every platform listed in package.json `rustify.platforms`, with
-  # bun and with npm, and runs it. The commands stay JavaScript; the launcher
-  # finds the binaries in the platform package (ts/rustBinary.ts
-  # getPlatformPackageBinDir) instead of downloading them on first run.
+  # npm platform packages (nothing is published here). rustify's pipeline
+  # packs the binaries staged above as agent-yes@<version>-<platform>
+  # packages, which the JavaScript package pulls in as optional dependencies,
+  # with `ay` mapped to the native binary through rustify's launcher (package.json
+  # `rustify.bins`; the repository's own package.json keeps `ay` the JavaScript,
+  # so a plain `npm publish` is unchanged). It then installs that release from
+  # a throwaway local registry on every platform, with bun, npm and pnpm, and
+  # runs the lines below. Runs on pull requests that touch the native paths,
+  # and on a dispatch with `npm` (rehearsals, and later the release).
   #
-  # `ay serve join-secret` runs ayrs and nothing else: there is no TypeScript
-  # fallback for it. Because the version stamped above has no GitHub release,
-  # it can only pass with the binary from the platform package. The room in
-  # the link is synthetic, so the runner's own room is left alone.
+  # The lines: `[native…]` must be answered by the binary itself and
+  # `[handback…]` handed to the JavaScript (docs/front-door.md). `ay serve
+  # join-secret` runs ayrs and nothing else: because the version stamped above
+  # has no GitHub release, it can only pass with the binary from the platform
+  # package. The room in the link is synthetic, so the runner's own room is
+  # left alone. qwen is not installed on the runners, so a start of it stops
+  # at the runner's pre-flight with 127; `bash -- exit` is a real start that
+  # ends by itself.
   npm:
     name: npm platform packages
-    needs: build
-    if: github.event_name == 'pull_request'
+    needs: [changes, build]
+    if: (github.event_name == 'pull_request' && needs.changes.outputs.native == 'true') || inputs.npm
     uses: snomiao/rustify/.github/workflows/rust-npm-build.yml@releases/v1
     with:
       prebuilt: true
@@ -403,7 +553,96 @@ jobs:
       # Only used by the pipeline's own build, which `prebuilt` skips.
       bins: agent-yes ayrs ay-spawn-hidden
       version: ${{ needs.build.outputs.npm-version }}
+      npm-tag: ${{ contains(inputs.tag, '-beta.') && 'beta' || inputs.version != '' && 'rehearse' || 'latest' }}
       js-build: bun install --frozen-lockfile && bun run build
-      smoke: agent-yes --version
+      smoke: ay --version
+      # The packed version <x>-ci.<n> is older than `latest`: without this the
+      # JavaScript would replace the install under test from the real registry,
+      # and no agent start would be native (rule S8).
+      # TERM: the runners have none, and rule SB2 hands an agent start back
+      # where the colour of the banner line was not measured.
+      smoke-env: |
+        AGENT_YES_NO_UPDATE=1
+        TERM=xterm-256color
       smoke-extra: |
-        ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+        [native] ay --version => rust (release) !> ts; agents run in
+        [native] ay -v => agent-yes v
+        agent-yes --version => ts; agents run in rust (release) !> downloaded on first run
+        [handback] ay --help => ay setup
+        [handback] ay => ay - agent-yes CLI
+        [handback] ay help => ay - agent-yes CLI
+        [handback] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
+        [handback] [127] ay --verbose qwen => [rust] Using binary
+        [handback] ay claude -h => Usage:
+        [native] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+        [native:linux,darwin] [handback:win32] [127] ay qwen => rust (release)
+        [native:linux,darwin] [handback:win32] ay --timeout 20s bash -- exit => rust (release)
+      # The front door's proof, on the four systems on which the binary starts
+      # an agent itself, with the binaries that are packed: the native leg
+      # against the JavaScript leg, the hand-back matrix and the relink leg of
+      # tests/front-door/e2e.ts. On darwin-arm64 the Rust tests of the front
+      # door as well (no other job builds this crate on macOS), and the one
+      # that the agent starts at its absolute nice (pty_spawner.rs
+      # nice_prefix: the macOS exec race it exists for), on pull requests
+      # only: a run that a release waits for must not hinge on a cold compile.
+      # On all four, on pull requests, the same for the TypeScript runner
+      # (ts/agentNice.bun.spec.ts: niceCommand, and spawnAgent under bun-pty);
+      # no other job runs it on macOS.
+      parity-platforms: '["linux-x64","linux-arm64","darwin-arm64","darwin-x64"]'
+      parity-timeout-minutes: 45
+      parity: >-
+        bun install --frozen-lockfile && bun run build
+        && if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+        bun test --timeout 30000 ts/agentNice.bun.spec.ts; fi
+        && if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$RUSTIFY_PLATFORM" = darwin-arm64 ]; then
+        (cd rs && cargo test --bin agent-yes front_door && (cargo test --bin agent-yes -- --exact pty_spawner::tests::nice_prefix_starts_the_agent_at_its_nice 2>&1 | tee /dev/stderr | grep -F 'test result: ok. 1 passed' >/dev/null)
+        && cargo test --test front_door_orphan); fi
+        && bun tests/front-door/e2e.ts --native "$RUSTIFY_BIN_DIR/agent-yes-native"
+        --launcher "$(dirname "$RUSTIFY_PARITY")/../npm/launcher.cjs"
+
+  # The publish path of the packed release, without publishing: the script
+  # the rehearsal, the native beta and the stable channel call
+  # (.github/scripts/publish-packed.sh), on what the job `npm` packed, with
+  # npm's --dry-run. It holds no id-token, so it cannot publish.
+  publish-dry-run:
+    name: publish-dry-run
+    needs: [build, npm]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - name: Publish the packed release (dry run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.npm-version }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash .github/scripts/publish-packed.sh --run "$GITHUB_RUN_ID" --version "$VERSION" --sha "$SHA" --dry-run
+
+  # The one required check of this workflow (docs/front-door.md; spec 9.5):
+  # it reports on every pull request, green when the native pipeline was not
+  # needed or passed.
+  native-gate:
+    name: native-gate
+    needs: [changes, build, npm, publish-dry-run]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          NATIVE: ${{ needs.changes.outputs.native }}
+          RESULTS: ${{ needs.build.result }} ${{ needs.npm.result }} ${{ needs.publish-dry-run.result }}
+        run: |
+          [ "$CHANGES" = success ] || exit 1
+          [ "$NATIVE" = false ] && exit 0
+          [ "$RESULTS" = "success success success" ]

@@ -3,13 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // applyAgentNice reaches setPriority through a dynamic `await import("os")`, so
 // the module has to be mocked rather than spied — a namespace object's exports
 // are frozen and a spy on them never takes effect.
-const setPriority = vi.fn();
+const { setPriority } = vi.hoisted(() => ({ setPriority: vi.fn() }));
 vi.mock("os", async (importActual) => {
   const actual = await importActual<typeof import("os")>();
   return { ...actual, default: { ...actual, setPriority }, setPriority };
 });
 
-import { agentNiceValue, applyAgentNice } from "./agentNice.ts";
+import { agentNiceValue, applyAgentNice, niceCommand } from "./agentNice.ts";
 
 describe("agentNice.agentNiceValue", () => {
   it("defaults to 5 when unset or empty", () => {
@@ -60,5 +60,39 @@ describe("agentNice.applyAgentNice", () => {
     });
 
     await expect(applyAgentNice(4242, { AGENT_YES_AGENT_NICE: "5" })).resolves.toBeUndefined();
+  });
+});
+
+describe("agentNice.niceCommand", () => {
+  const unix = { platform: "darwin" as const, ownNice: () => -10, exists: () => true };
+
+  it("starts the agent under nice(1) at its absolute nice", () => {
+    expect(niceCommand("/bin/claude", ["--x"], {}, unix)).toEqual({
+      file: "/usr/bin/nice",
+      args: ["-n", "15", "/bin/claude", "--x"],
+      niced: true,
+    });
+    expect(
+      niceCommand("/bin/claude", [], { AGENT_YES_AGENT_NICE: "7" }, { ...unix, ownNice: () => 0 })
+        .args,
+    ).toEqual(["-n", "7", "/bin/claude"]);
+  });
+
+  it("falls back to /bin/nice", () => {
+    const c = niceCommand("/bin/claude", [], {}, { ...unix, exists: (f) => f === "/bin/nice" });
+    expect(c.file).toBe("/bin/nice");
+  });
+
+  it("leaves the command alone where it cannot or need not lower the nice", () => {
+    const plain = { file: "/bin/claude", args: ["a"], niced: false };
+    expect(niceCommand("/bin/claude", ["a"], {}, { ...unix, platform: "win32" })).toEqual(plain);
+    expect(niceCommand("/bin/claude", ["a"], { AGENT_YES_AGENT_NICE: "0" }, unix)).toEqual(plain);
+    expect(niceCommand("/bin/claude", ["a"], {}, { ...unix, ownNice: () => 5 })).toEqual(plain);
+    expect(niceCommand("/bin/claude", ["a"], {}, { ...unix, ownNice: () => 10 })).toEqual(plain);
+    expect(niceCommand("/bin/claude", ["a"], {}, { ...unix, exists: () => false })).toEqual(plain);
+    const throws = () => {
+      throw new Error("ESRCH");
+    };
+    expect(niceCommand("/bin/claude", ["a"], {}, { ...unix, ownNice: throws })).toEqual(plain);
   });
 });

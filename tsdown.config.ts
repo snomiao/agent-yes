@@ -10,6 +10,8 @@ export default defineConfig({
     terminal: "./ts/terminal/browser.ts",
     widget: "./ts/widget/browser.ts",
     widgets: "./ts/widgets.ts",
+    // Run by the `ay box` PATH shim (ts/box/launch.ts), not by users.
+    "box-exec": "./ts/box/execEntry.ts",
   },
   outDir: "dist",
   platform: "node",

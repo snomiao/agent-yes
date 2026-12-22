@@ -112,19 +112,26 @@ pub fn local_host() -> String {
 }
 
 #[cfg(unix)]
-pub(crate) fn raw_hostname() -> String {
+pub fn raw_hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most buf.len() bytes into buf.
     let ok = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) == 0 };
     if !ok {
         return String::new();
     }
+    name_before_nul(&buf)
+}
+
+/// The text before the first NUL of a C string buffer (all of it when there
+/// is none, as POSIX allows on truncation); invalid UTF-8 is replaced.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn name_before_nul(buf: &[u8]) -> String {
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..end]).to_string()
+    String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
 #[cfg(not(unix))]
-pub(crate) fn raw_hostname() -> String {
+pub fn raw_hostname() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()
 }
 
@@ -259,6 +266,16 @@ pub fn format_identity(parts: &IdentityParts<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hostname_stops_at_its_first_nul() {
+        let mut buf = [0u8; 16];
+        buf[..5].copy_from_slice(b"alpha");
+        buf[6..9].copy_from_slice(b"xyz"); // junk after the terminator
+        assert_eq!(name_before_nul(&buf), "alpha");
+        assert_eq!(name_before_nul(b"beta"), "beta"); // no NUL at all
+        assert_eq!(name_before_nul(&[0u8; 8]), "");
+    }
     use serde::Deserialize;
 
     #[derive(Deserialize)]

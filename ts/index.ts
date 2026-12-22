@@ -1,10 +1,12 @@
+import { homedir as codexUserHome } from "node:os";
+import { CodexRestart, RestartKeys } from "./resume/codexRestart.ts";
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
 import { randomBytes } from "node:crypto";
 import { QueuedImmediate } from "./queuedImmediate.ts";
 import { SubagentApproval } from "./subagentApproval.ts";
 import { execaCommandSync, parseCommandString } from "execa";
 import { fromWritable } from "from-node-stream";
-import { mkdir, open, readFile, stat, unlink, writeFile } from "fs/promises";
+import { mkdir, open, readFile, stat, writeFile } from "fs/promises";
 import path from "path";
 import DIE from "phpdie";
 import sflow from "sflow";
@@ -25,7 +27,7 @@ import { logger } from "./logger.ts";
 import { createFifoStream } from "./beta/fifo.ts";
 import { PidStore } from "./pidStore.ts";
 import { TitlePublisher, TitleScanner } from "./titleScanner.ts";
-import { sendEnter, sendMessage } from "./core/messaging.ts";
+import { sendEnter, sendMessage, shouldHandleRobustExit, shutdownAgent } from "./core/messaging.ts";
 import {
   AUTO_RETRY_GIVE_UP_MS,
   AUTO_RETRY_MIN_IDLE_MS,
@@ -37,12 +39,7 @@ import {
   shouldFireRetry,
 } from "./autoRetry.ts";
 import { recordInbox } from "./messageLog.ts";
-import {
-  initializeLogPaths,
-  setupDebugLogging,
-  saveLogFile,
-  saveDeprecatedLogFile,
-} from "./core/logging.ts";
+import { initializeLogPaths, setupDebugLogging, saveDeprecatedLogFile } from "./core/logging.ts";
 import { spawnAgent } from "./core/spawner.ts";
 import { resolveProgram } from "./resolveBinary.ts";
 import { AgentContext } from "./core/context.ts";
@@ -52,6 +49,7 @@ import { notifyWebhook } from "./webhookNotifier.ts";
 import { readGlobalPids } from "./globalPidIndex.ts";
 import * as reaper from "./reaper.ts";
 import { derivePermissions } from "./agentPermissions.ts";
+import { usageRetryAllowed } from "./usagePace.ts";
 
 export { removeControlCharacters };
 export { AgentContext };
@@ -174,12 +172,10 @@ export type AgentYesConfig = {
   clis: { [key: string]: AgentCliConfig };
 };
 
-// load user config from agent-yes.config.ts if exists
-export const config = await import("../agent-yes.config.ts").then((mod) => mod.default || mod);
-export const CLIS_CONFIG = config.clis as Record<
-  keyof Awaited<typeof config>["clis"],
-  AgentCliConfig
->;
+// load user config from agent-yes.config.ts if exists (in ./clisConfig.ts,
+// which does not load the PTY module; see there)
+import { config, CLIS_CONFIG } from "./clisConfig.ts";
+export { config, CLIS_CONFIG };
 
 /**
  * Main function to run agent-cli with automatic yes/no responses
@@ -323,6 +319,9 @@ export default async function agentYes({
   if (skipPermissions && cliConf.yesArgs?.length) {
     cliArgs = [...cliArgs, ...cliConf.yesArgs];
   }
+
+  // Capture launch flags before adding a task, --continue or any injected text.
+  const restartBase = [...cliArgs];
 
   // The AGENT_YES_PID we INHERITED is the wrapper pid of the agent that spawned
   // us — see the ptyEnv block below, which reads the same value before re-stamping
@@ -556,6 +555,17 @@ export default async function agentYes({
     env: ptyEnv,
   };
 
+  const restartKeys = new RestartKeys();
+  const localRestart =
+    isCodexFamily(cli) && process.stdin.isTTY
+      ? new CodexRestart(
+          path.resolve(
+            workingDir,
+            ptyEnv.CODEX_HOME || path.join(ptyEnv.HOME || codexUserHome(), ".codex"),
+          ),
+          agentYesHome(),
+        )
+      : undefined;
   let shell = spawnAgent({
     cli,
     cliConf,
@@ -589,6 +599,7 @@ export default async function agentYes({
       data = modeFilter.feed(data) + (final ? modeFilter.finish() : "");
     if (!data) return;
     const currentPid = shell.pid;
+    localRestart?.observe(data, cliConf.ready);
     xtermProxy.write(data);
     globalAgentRegistry.appendStdout(currentPid, data);
     const title = titleScanner.feed(data);
@@ -690,6 +701,7 @@ export default async function agentYes({
     if (!ctx.stdinFirstReady.isReady) ctx.stdinFirstReady.ready();
   });
 
+  let exiting: { shell: typeof shell; done: Promise<void> } | undefined;
   const pendingExitCode = Promise.withResolvers<number | null>();
 
   shell.onExit(async function onExit({ exitCode }) {
@@ -718,7 +730,32 @@ export default async function agentYes({
 
     // Handle restart without continue args (e.g., "No conversation found to continue")
     // logger.debug(``, { shouldRestartWithoutContinue, robust })
-    if (ctx.shouldRestartWithoutContinue) {
+    let exactResume: string[] | undefined;
+    if (localRestart?.pending) {
+      try {
+        if (exitCode === 0) exactResume = localRestart.prepare(restartBase);
+      } catch {
+        /* handled below */
+      }
+      if (!exactResume) {
+        localRestart.failed();
+        await pidStore
+          .updateStatus(exitedPid, "exited", { exitReason: "normal", exitCode: 1 })
+          .catch(() => {});
+        return pendingExitCode.resolve(1);
+      }
+    } else if (
+      localRestart?.resuming &&
+      !intentionalExit &&
+      (!localRestart.ready || exitCode !== 0 || ctx.shouldRestartWithoutContinue)
+    ) {
+      localRestart.failed();
+      await pidStore
+        .updateStatus(exitedPid, "exited", { exitReason: "crash", exitCode: exitCode || 1 })
+        .catch(() => {});
+      return pendingExitCode.resolve(exitCode || 1);
+    }
+    if (exactResume || ctx.shouldRestartWithoutContinue) {
       // Update status (non-blocking)
       try {
         await pidStore.updateStatus(exitedPid, "exited", {
@@ -731,40 +768,55 @@ export default async function agentYes({
       ctx.shouldRestartWithoutContinue = false; // reset flag
       ctx.isFatal = false; // reset fatal flag to allow restart
 
-      // Enforce restart limit with exponential backoff
-      if (ctx.restartCount >= 10) {
-        logger.error(`${cli} reached max restarts (10), giving up.`);
-        return pendingExitCode.resolve(exitCode);
+      // Only automatic recovery attempts need crash-loop backoff.
+      if (!exactResume) {
+        if (ctx.restartCount >= 10) {
+          logger.error(`${cli} reached max restarts (10), giving up.`);
+          return pendingExitCode.resolve(exitCode);
+        }
+        const backoffMs = 1000 * Math.pow(2, ctx.restartCount);
+        logger.info(`Restart ${ctx.restartCount + 1}/10, waiting ${backoffMs}ms before restart...`);
+        await sleep(backoffMs);
+        ctx.restartCount++;
       }
-      const backoffMs = 1000 * Math.pow(2, ctx.restartCount);
-      logger.info(`Restart ${ctx.restartCount + 1}/10, waiting ${backoffMs}ms before restart...`);
-      await sleep(backoffMs);
-      ctx.restartCount++;
 
       // Restart without continue args - use original cliArgs without restoreArgs
       const cliCommand = cliConf?.binary || cli;
       let [bin, ...args] = [
         ...parseCommandString(cliCommand),
-        ...cliArgs.filter((arg) => !["--continue", "--resume"].includes(arg)),
+        ...(exactResume ?? cliArgs.filter((arg) => !["--continue", "--resume"].includes(arg))),
       ];
-      logger.info(`Restarting ${cli} ${JSON.stringify([bin, ...args])}`);
+      logger.info(`Restarting ${cli}`);
 
       const restartPtyOptions = {
-        name: ptyEnv.TERM,
+        name: ptyOptions.name,
         ...getTerminalDimensions(),
         cwd: cwd ?? process.cwd(),
         env: ptyEnv,
       };
       // Resolve via PATH so a cwd entry named like the CLI can't shadow it (#138).
-      shell = pty.spawn(resolveProgram(bin!, ptyEnv.PATH), args, restartPtyOptions);
+      try {
+        if (exactResume)
+          restartPtyOptions.env = { ...ptyEnv, CODEX_HOME: localRestart!.checkScope() };
+        shell = pty.spawn(resolveProgram(bin!, ptyEnv.PATH), args, restartPtyOptions);
+      } catch (error) {
+        if (!exactResume) throw error;
+        localRestart!.failed();
+        return pendingExitCode.resolve(1);
+      }
       shellWrite = (data: string) => shell.write(data);
+      ctx.shell = shell;
+      shell.onData(onData);
+      shell.onExit(onExit);
       // Register process in pidStore (non-blocking)
       try {
         await pidStore.registerProcess({
           pid: shell.pid,
           cli,
-          args,
-          prompt: originalPrompt,
+          args: exactResume ? [] : args,
+          wrapperPid: process.pid,
+          parentPid,
+          prompt: exactResume ? undefined : originalPrompt,
           cwd: workingDir,
         });
       } catch (error) {
@@ -774,8 +826,6 @@ export default async function agentYes({
       // fresh pgid; without this the reaper would track the old (now-dead) group
       // and the live one would leak if we're SIGKILLed. Mirrors the Rust loop.
       reaper.register(process.pid, shell.pid).catch(() => {});
-      // Update context with new shell
-      ctx.shell = shell;
       // Register new agent in registry (non-blocking)
       try {
         globalAgentRegistry.register(shell.pid, {
@@ -783,15 +833,13 @@ export default async function agentYes({
           context: ctx,
           cwd: workingDir,
           cli,
-          prompt: originalPrompt,
+          prompt: exactResume ? undefined : originalPrompt,
           startTime: Date.now(),
           stdoutBuffer: [],
         });
       } catch (error) {
         logger.warn(`[agentRegistry] Failed to register restarted agent ${shell.pid}:`, error);
       }
-      shell.onData(onData);
-      shell.onExit(onExit);
       // Re-mark stdin ready for manual mode after restart
       if ((cliConf.ready && cliConf.ready.length === 0) || !ctx.autoYesEnabled) {
         ctx.stdinReady.ready();
@@ -800,7 +848,11 @@ export default async function agentYes({
       return;
     }
 
-    if (agentCrashed && robust && conf?.restoreArgs) {
+    if (
+      agentCrashed &&
+      conf?.restoreArgs &&
+      shouldHandleRobustExit(robust, ctx.isFatal, exitedPid, exiting?.shell.pid)
+    ) {
       if (!conf.restoreArgs) {
         logger.warn(
           `robust is only supported for ${Object.entries(CLIS_CONFIG)
@@ -820,14 +872,16 @@ export default async function agentYes({
         } catch (error) {
           logger.warn(`[pidStore] Failed to update status for PID ${exitedPid}:`, error);
         }
-        notifyWebhook("EXIT", `fatal exitCode=${exitCode ?? "?"}`, workingDir).catch(() => null);
+        await notifyWebhook("EXIT", `fatal exitCode=${exitCode ?? "?"}`, workingDir).catch(
+          () => null,
+        );
         return pendingExitCode.resolve(exitCode);
       }
 
       // Enforce restart limit with exponential backoff
       if (ctx.restartCount >= 10) {
         logger.error(`${cli} reached max restarts (10), giving up.`);
-        notifyWebhook("EXIT", `max-restarts exitCode=${exitCode ?? "?"}`, workingDir).catch(
+        await notifyWebhook("EXIT", `max-restarts exitCode=${exitCode ?? "?"}`, workingDir).catch(
           () => null,
         );
         return pendingExitCode.resolve(exitCode);
@@ -863,7 +917,7 @@ export default async function agentYes({
       }
 
       const restorePtyOptions = {
-        name: ptyEnv.TERM,
+        name: ptyOptions.name,
         ...getTerminalDimensions(),
         cwd: cwd ?? process.cwd(),
         env: ptyEnv,
@@ -921,7 +975,7 @@ export default async function agentYes({
     } catch (error) {
       logger.warn(`[pidStore] Failed to update status for PID ${exitedPid}:`, error);
     }
-    notifyWebhook("EXIT", `${exitReason} exitCode=${exitCode ?? "?"}`, workingDir).catch(
+    await notifyWebhook("EXIT", `${exitReason} exitCode=${exitCode ?? "?"}`, workingDir).catch(
       () => null,
     );
     return pendingExitCode.resolve(exitCode);
@@ -953,6 +1007,9 @@ export default async function agentYes({
     const rendered = xtermProxy.tail(24).replace(/\s+/g, " ");
     return conf.working?.some((rgx) => rgx.test(rendered));
   };
+
+  const autoResponseAllowed = () =>
+    ctx.autoYesEnabled && !conf.enterExclude?.some((rx) => rx.test(xtermProxy.visibleScreen()));
 
   // Heartbeat for auto-response on rendered terminal output
   // This catches patterns that appear via CSI positioning instead of newlines
@@ -1013,7 +1070,11 @@ export default async function agentYes({
           // scheduled retry doesn't collide with a line the user is actively
           // typing into the prompt (see AUTO_RETRY_MIN_IDLE_MS).
           const idleMs = ctx.idleWaiter.idleTimeMs();
-          if (!shouldFireRetry(working, readyNow, idleMs, AUTO_RETRY_MIN_IDLE_MS)) {
+          if (
+            !autoResponseAllowed() ||
+            !shouldFireRetry(working, readyNow, idleMs, AUTO_RETRY_MIN_IDLE_MS) ||
+            !usageRetryAllowed(workingDir, cli, idleMs)
+          ) {
             retryNextAt = now + 500; // busy / not at prompt / still active — re-check shortly
           } else {
             retryStreak += 1;
@@ -1067,9 +1128,9 @@ export default async function agentYes({
         }
 
         // enter matchers: send Enter when any enter regex matches
-        if (conf.enter?.some((rx: RegExp) => rx.test(line))) {
+        if (autoResponseAllowed() && conf.enter?.some((rx: RegExp) => rx.test(line))) {
           logger.debug(`heartbeat|sendEnter matched|${line}`);
-          await sendEnter(ctx.messageContext, 400);
+          await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed);
           continue;
         }
 
@@ -1077,11 +1138,14 @@ export default async function agentYes({
         const typeingRespondMatched = Object.entries(conf.typingRespond ?? {}).filter(
           ([_sendString, onThePatterns]) => onThePatterns.some((rx) => rx.test(line)),
         );
-        if (typeingRespondMatched.length) {
+        if (autoResponseAllowed() && typeingRespondMatched.length) {
           await sflow(typeingRespondMatched)
             .map(
               async ([sendString]) =>
-                await sendMessage(ctx.messageContext, sendString, { waitForReady: false }),
+                await sendMessage(ctx.messageContext, sendString, {
+                  waitForReady: false,
+                  canSend: autoResponseAllowed,
+                }),
             )
             .toCount();
           continue;
@@ -1105,7 +1169,7 @@ export default async function agentYes({
         }
 
         // session ID capture for codex
-        if (isCodexFamily(cli)) {
+        if (isCodexFamily(cli) && !localRestart?.pending && !localRestart?.resuming) {
           const sessionId = extractSessionId(line);
           if (sessionId) {
             logger.debug(`heartbeat|session|captured session ID: ${sessionId}`);
@@ -1126,7 +1190,7 @@ export default async function agentYes({
 
   // Clear heartbeat on exit
   const cleanupHeartbeat = () => clearInterval(heartbeatInterval);
-  shell.onExit(cleanupHeartbeat);
+  void pendingExitCode.promise.then(cleanupHeartbeat);
 
   // Report to whoever spawned us when this agent settles idle (done), parks on a
   // question (stuck), or exits. `<ay-init-msg>` asks the AGENT to do this; this
@@ -1185,6 +1249,15 @@ export default async function agentYes({
         // Handle data events
         const dataHandler = (chunk: Buffer) => {
           try {
+            if (localRestart) {
+              const keys = restartKeys.feed(chunk.toString("latin1"));
+              if (keys === null) {
+                if (localRestart.start()) shell.write("/quit\r");
+                return;
+              }
+              if (!keys) return;
+              chunk = Buffer.from(keys, "latin1");
+            }
             controller.enqueue(chunk);
           } catch {
             // Ignore enqueue errors (stream may be closed)
@@ -1337,7 +1410,7 @@ export default async function agentYes({
 
     .onStart(async function promptOnStart() {
       // send prompt when start
-      logger.debug("Sending prompt message: " + JSON.stringify(prompt));
+      if (prompt) logger.debug("Sending initial prompt");
       if (prompt) await sendMessage(ctx.messageContext, prompt);
     })
 
@@ -1466,9 +1539,9 @@ export default async function agentYes({
             }
 
             // enter matchers: send Enter when any enter regex matches
-            if (conf.enter?.some((rx: RegExp) => line.match(rx))) {
+            if (autoResponseAllowed() && conf.enter?.some((rx: RegExp) => line.match(rx))) {
               logger.debug(`sendEnter matched|${line}`);
-              return await sendEnter(ctx.messageContext, 400); // wait for idle for a short while and then send Enter
+              return await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed); // wait for idle for a short while and then send Enter
             }
 
             // typingRespond matcher: if matched, send the specified message
@@ -1476,11 +1549,15 @@ export default async function agentYes({
               ([_sendString, onThePatterns]) => onThePatterns.some((rx) => line.match(rx)),
             );
             const typingResponded =
+              autoResponseAllowed() &&
               typeingRespondMatched.length &&
               (await sflow(typeingRespondMatched)
                 .map(
                   async ([sendString]) =>
-                    await sendMessage(ctx.messageContext, sendString, { waitForReady: false }),
+                    await sendMessage(ctx.messageContext, sendString, {
+                      waitForReady: false,
+                      canSend: autoResponseAllowed,
+                    }),
                 )
                 .toCount());
             if (typingResponded) return;
@@ -1501,7 +1578,7 @@ export default async function agentYes({
             }
 
             // session ID capture for codex
-            if (isCodexFamily(cli)) {
+            if (isCodexFamily(cli) && !localRestart?.pending && !localRestart?.resuming) {
               const sessionId = extractSessionId(line);
               if (sessionId) {
                 logger.debug(`session|captured session ID: ${sessionId}`);
@@ -1536,16 +1613,18 @@ export default async function agentYes({
     .by(createTerminatorStream(pendingExitCode.promise))
     .to(fromWritable(process.stdout));
 
-  const renderedSaved = await saveLogFile(ctx.logPaths.logPath, xtermProxy.render());
-
-  // The raw byte log exists for live tailing during the run. Once a non-empty
-  // rendered log is durably written — and the session stayed on the normal
-  // screen buffer, so the render holds the full scrollback — the raw log is
-  // redundant: drop it and repoint the index at the rendered log. On crash /
-  // empty render / alt-screen we keep the raw log; the startup sweep prunes it.
-  if (renderedSaved && !usedAltScreen && ctx.logPaths.rawLogPath && ctx.logPaths.logPath) {
-    await unlink(ctx.logPaths.rawLogPath).catch(() => null);
-    await pidStore.markRendered(shell.pid, ctx.logPaths.logPath).catch(() => null);
+  if (ctx.logPaths.rawLogPath) {
+    try {
+      const { archiveLog } = await import("./logArchive.ts");
+      const rendered = await archiveLog(
+        ctx.logPaths.rawLogPath,
+        xtermProxy.render(),
+        usedAltScreen || xtermProxy.hasUsedAltScreen,
+      );
+      await pidStore.markRendered(shell.pid, rendered);
+    } catch (error) {
+      logger.warn("Failed to archive session log; raw replay retained:", error);
+    }
   }
 
   // and then get its exitcode
@@ -1569,30 +1648,29 @@ export default async function agentYes({
 
   return { exitCode, logs: finalRender };
 
-  async function exitAgent() {
-    ctx.robust = false; // disable robust to avoid auto restart
+  function exitAgent() {
+    if (exiting?.shell === shell) return exiting.done;
 
-    // send exit command to the shell, must sleep a bit to avoid claude treat it as pasted input
-    for (const cmd of cliConf.exitCommands ?? ["/exit"]) await sendMessage(ctx.messageContext, cmd);
+    const child = shell;
+    const done = requestExit(child);
+    exiting = { shell: child, done };
+    return done;
+  }
 
-    // wait for shell to exit or kill it with a timeout
-    let exited = false;
-    await Promise.race([
-      pendingExitCode.promise.then(() => (exited = true)), // resolve when shell exits
-
-      // if shell doesn't exit in 2 seconds, kill it. Rust's equivalent (rs/src/context.rs)
-      // doesn't wait for the child's own exit at all — it sends the exit command(s) and tears
-      // down immediately. 2s keeps a real grace window for a CLI to actually process `/exit`
-      // (flush session state, close connections) while still bounding the worst case — down
-      // from a previous 5s that mostly just delayed force-killing CLIs that never respond.
-      new Promise<void>((resolve) =>
-        setTimeout(() => {
-          if (exited) return; // if shell already exited, do nothing
-          shell.kill(); // kill the shell process if it doesn't exit in time
-          resolve();
-        }, 2000),
-      ), // 2 seconds timeout
-    ]);
+  async function requestExit(child: typeof shell) {
+    ctx.robust = false;
+    const exited = Promise.withResolvers<void>();
+    const subscription = child.onExit(() => exited.resolve());
+    try {
+      await shutdownAgent(
+        { ...ctx.messageContext, shell: child },
+        cliConf.exitCommands ?? ["/exit"],
+        exited.promise,
+        () => child.kill(),
+      );
+    } finally {
+      subscription.dispose();
+    }
   }
 
   function getTerminalDimensions() {

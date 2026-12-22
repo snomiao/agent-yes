@@ -29,8 +29,8 @@ export class IdleWaiter {
     return Date.now() - this.lastActivityTime;
   }
 
-  async wait(ms: number) {
-    while (this.lastActivityTime >= Date.now() - ms)
+  async wait(ms: number, signal?: AbortSignal) {
+    while (!signal?.aborted && this.lastActivityTime >= Date.now() - ms)
       await new Promise((resolve) => setTimeout(resolve, this.checkInterval));
   }
 }
