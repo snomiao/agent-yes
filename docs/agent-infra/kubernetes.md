@@ -178,10 +178,13 @@ spec:
 ---
 apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxWarmPool
-metadata: { name: agent-yes-claude }
+metadata: { name: agent-yes-warm-claude }
 spec:
   replicas: 3
-  sandboxTemplateRef: { name: agent-yes-claude }
+  # References a separate idle warm-pool template (without the cold-start
+  # `codehost provision` initContainer above, since initContainers run before a
+  # claim arrives); repo provisioning and agent launch happen post-claim.
+  sandboxTemplateRef: { name: agent-yes-warm-claude }
 ```
 
 With a warm pool, image pull and pod startup are already done; on claim, the hub
