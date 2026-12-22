@@ -485,7 +485,10 @@ export function drainMayDeliver(
   parkedAtPrompt: boolean | undefined,
   promptStillShown: boolean,
 ): boolean {
-  if (composerKind === "empty") return true;
+  // `promptStillShown` is only supplied (true) for a prompt-parked message whose reading
+  // cannot be trusted alone: an `empty` reading of a composerless CLI can be a stray
+  // `›` + separator in the transcript while a dialog is still open.
+  if (composerKind === "empty") return !(parkedAtPrompt && promptStillShown);
   return composerKind === "unknown" && Boolean(parkedAtPrompt) && !promptStillShown;
 }
 

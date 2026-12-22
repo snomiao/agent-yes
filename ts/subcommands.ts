@@ -6333,10 +6333,14 @@ export async function writeKeysPaced(
  * returns the cursor position + option numbers so `ay select` can compute the
  * cursor delta.
  */
-export async function extractMenu(logPath: string, cli: string): Promise<MenuState | null> {
+export async function extractMenu(
+  logPath: string,
+  cli: string,
+  expectedLogPath?: string,
+): Promise<MenuState | null> {
   const cfg = (await cliDefaults())[cli];
   if (!cfg?.needsInput?.length) return null;
-  const lines = await renderLogTailLines(logPath, 40);
+  const lines = await renderLogTailLines(logPath, 40, undefined, expectedLogPath);
   if (!lines) return null;
   return parseMenu(lines, { needsInput: cfg.needsInput, working: cfg.working });
 }
@@ -6982,6 +6986,26 @@ function pidAlive(pid: number): boolean {
  * exits, or every message expired. One drainer per target (a pid file under
  * pending/); a second one exits at once. Normally started by `ay send` itself.
  */
+/**
+ * May a parked message be released given the composer reading? A prompt-parked message
+ * for a CLI WITHOUT a supported composer (OpenCode, Cursor, ...) also needs
+ * `promptStillShown` to be clear on an `empty` reading, not only on `unknown`: a stray
+ * `›` + separator in the transcript reads as an empty composer while a dialog is open.
+ */
+export async function drainReleaseOk(
+  record: GlobalPidRecord,
+  kind: string,
+  parkedAtPrompt: boolean | undefined,
+): Promise<boolean> {
+  const check =
+    Boolean(parkedAtPrompt) &&
+    (kind === "unknown" || (kind === "empty" && !hasSupportedComposer(record.cli)));
+  const shown = check
+    ? await promptStillShown(record.log_file ?? undefined, record.cli, liveLogExpectedPath(record))
+    : false;
+  return drainMayDeliver(kind, parkedAtPrompt, shown);
+}
+
 async function cmdSendDrain(rest: string[]): Promise<number> {
   const pid = Number(rest[0]);
   if (!Number.isInteger(pid) || pid <= 0) throw new Error("usage: ay send-drain <pid>");
@@ -7071,22 +7095,14 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           // An inverse-highlighted menu cursor row reads as an empty composer: never
           // deliver into a menu that is still open.
           if (composer.kind === "empty" && (await composerIsMenuCursor(record))) return;
-          const stillShown =
-            composer.kind === "unknown" && msg.parkedAtPrompt
-              ? await promptStillShown(record.log_file, record.cli, liveLogExpectedPath(record))
-              : false;
-          if (!drainMayDeliver(composer.kind, msg.parkedAtPrompt, stillShown)) return;
+          if (!(await drainReleaseOk(record, composer.kind, msg.parkedAtPrompt))) return;
           if (msg.interrupt) {
             await interruptSendTarget(record, msg.fifoPath);
             const after = (await readComposerState(record)).kind;
             if (after === "empty" && (await composerIsMenuCursor(record))) return;
             // The interrupt may not have dismissed the prompt: re-check the
             // post-interrupt screen before releasing into it.
-            const shownAfter =
-              after === "unknown" && msg.parkedAtPrompt
-                ? await promptStillShown(record.log_file, record.cli, liveLogExpectedPath(record))
-                : false;
-            if (!drainMayDeliver(after, msg.parkedAtPrompt, shownAfter)) return;
+            if (!(await drainReleaseOk(record, after, msg.parkedAtPrompt))) return;
           }
           if (!(await claimPending(pid, name))) return;
           result = await deliverBody(
@@ -7797,7 +7813,11 @@ async function cmdSend(
           // A live composer below a stale dialog line in the transcript is not blocked.
           if (
             !atPrompt &&
-            (await enterDialogShown(record.log_file ?? undefined, record.cli, liveLogExpectedPath(record))) &&
+            (await enterDialogShown(
+              record.log_file ?? undefined,
+              record.cli,
+              liveLogExpectedPath(record),
+            )) &&
             !["empty", "draft"].includes((await readComposerState(record)).kind)
           )
             atPrompt = "it is showing a confirmation dialog that swallows input";
@@ -7915,7 +7935,9 @@ async function cmdSend(
       } as MessageRecord);
     if (blockedAtPrompt) {
       const numbered = record.log_file
-        ? await extractMenu(record.log_file, record.cli).catch(() => null)
+        ? await extractMenu(record.log_file, record.cli, liveLogExpectedPath(record)).catch(
+            () => null,
+          )
         : null;
       process.stderr.write(blockedPromptHint(record.pid, numbered !== null));
       return SEND_EXIT_NEEDS_INPUT;
@@ -8386,7 +8408,7 @@ async function cmdSelect(rest: string[]): Promise<number> {
   const force = Boolean(argv.force) || process.env.AGENT_YES_FORCE_SEND === "1";
   const sender = await enforceSendGuards(record, force);
 
-  const menu = await extractMenu(record.log_file, record.cli);
+  const menu = await extractMenu(record.log_file, record.cli, liveLogExpectedPath(record));
   if (!menu) {
     throw new Error(
       `pid ${record.pid} (${record.cli}) is not parked on a selection menu (not needs_input).\n  Check with:  ay status ${record.pid}`,

@@ -7178,6 +7178,45 @@ describe("prompt-parked drain safety", () => {
     }
   });
 
+  it("never releases a prompt-parked OpenCode send into an open dialog behind a stray `›` + separator", async () => {
+    const { drainReleaseOk } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-opencode-stray-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const write = async (name: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli: "opencode", log_file: file } as never;
+      };
+      const open = await write("open.log", [
+        "\u203a an earlier prompt",
+        rule,
+        "  \u25b3 Permission required",
+        "  Allow once  Allow always  Reject",
+      ]);
+      // A stray `›` + separator can read as an empty composer (the reader's kind for this
+      // exact screen varies); the open dialog must hold a prompt-parked message whichever
+      // reading it gets.
+      expect(await drainReleaseOk(open, "empty", true)).toBe(false);
+      expect(await drainReleaseOk(open, "unknown", true)).toBe(false);
+      // Dialog answered and the footer is back: it drains (empty or unknown reading).
+      const ready = await write("ready.log", [
+        "\u203a an earlier prompt",
+        rule,
+        "  tab agents  ctrl+p commands",
+      ]);
+      expect(await drainReleaseOk(ready, "empty", true)).toBe(true);
+      expect(await drainReleaseOk(ready, "unknown", true)).toBe(true);
+      // Not prompt-parked, or a CLI with a supported composer: the reading alone decides.
+      expect(await drainReleaseOk(open, "empty", false)).toBe(true);
+      expect(
+        await drainReleaseOk({ ...(open as object), cli: "claude" } as never, "empty", true),
+      ).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps waiting on a cleared screen, and releases only on a visible prompt-free screen", async () => {
     const { promptStillShown } = await import("./subcommands.ts");
     const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
