@@ -5813,6 +5813,28 @@ describe("ay send: a target blocked at a prompt", () => {
     expect(state, JSON.stringify(state)).toMatchObject({ kind: "empty" });
   });
 
+  it("reads a typed draft below a historical numbered line as a draft, not a blocked prompt", async () => {
+    const { readComposerState } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-composer-"));
+    const file = path.join(dir, "1111.raw.log");
+    await writeFile(
+      file,
+      "\x1b[2J" +
+        [
+          "\u203a 1. old prompt",
+          "  answer to the old prompt",
+          "",
+          "\u203a half typed",
+          "",
+          "  gpt-5 default \u00b7 /repo/alpha",
+        ]
+          .map((t, i) => `\x1b[${40 + i};1H${t}`)
+          .join(""),
+    );
+    const state = await readComposerState({ pid: 1111, cli: "codex", log_file: file } as never);
+    expect(state.kind).toBe("draft");
+  });
+
   it("keeps stdin streaming running when batches are parked at a prompt (exit 6)", async () => {
     const { SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, streamSendBatches } = await loadModule();
     const sent: string[] = [];

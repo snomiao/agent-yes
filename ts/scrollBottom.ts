@@ -29,3 +29,11 @@ export function shouldScrollBottom(
 ): boolean {
   return limitMs > 0 && scrolledUp && idleMs >= limitMs && screen !== lastSentScreen;
 }
+
+/** The nudge dedupe only holds for one uninterrupted scrolled-up episode. */
+export function retainScrollBottomSent(
+  scrolledUp: boolean,
+  lastSent: string | null,
+): string | null {
+  return scrolledUp ? lastSent : null;
+}

@@ -2475,6 +2475,9 @@ impl AgentContext {
             .iter()
             .any(|p| p.is_match(&screen));
         let hash = hash_str(&screen);
+        // Dedupe only applies to one uninterrupted scrolled-up episode.
+        self.scroll_bottom_sent_hash =
+            retain_scroll_bottom_sent(scrolled_up, self.scroll_bottom_sent_hash);
         if !should_scroll_bottom(
             scrolled_up,
             self.idle_waiter.idle_time_ms(),
@@ -2740,6 +2743,15 @@ fn is_stalled(
 const CTRL_END: &[u8] = b"\x1b[1;5F";
 const SCROLL_BOTTOM_IDLE_DEFAULT_SECS: u64 = 300;
 
+/// The nudge dedupe only holds for one uninterrupted scrolled-up episode.
+fn retain_scroll_bottom_sent(scrolled_up: bool, last_sent: Option<u64>) -> Option<u64> {
+    if scrolled_up {
+        last_sent
+    } else {
+        None
+    }
+}
+
 fn scroll_bottom_idle_secs() -> u64 {
     std::env::var("AGENT_YES_SCROLL_BOTTOM_IDLE_SECS")
         .ok()
@@ -2801,6 +2813,21 @@ mod tests {
         // Same screen we already nudged: don't repeat; a changed screen may retry.
         assert!(!should_scroll_bottom(true, limit, limit, 1, Some(1)));
         assert!(should_scroll_bottom(true, limit, limit, 2, Some(1)));
+    }
+
+    #[test]
+    fn scroll_bottom_dedupe_clears_when_marker_leaves_screen() {
+        use super::{retain_scroll_bottom_sent, should_scroll_bottom};
+        assert_eq!(retain_scroll_bottom_sent(true, Some(7)), Some(7));
+        assert_eq!(retain_scroll_bottom_sent(false, Some(7)), None);
+        let limit = 300_000;
+        assert!(should_scroll_bottom(
+            true,
+            limit,
+            limit,
+            7,
+            retain_scroll_bottom_sent(false, Some(7))
+        ));
     }
 
     #[test]

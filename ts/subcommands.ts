@@ -7511,8 +7511,13 @@ async function cmdSend(
           // never reaches the sender. Check for it first and name it.
           let atPrompt = promptParkReason(await snapshotStatus(record).catch(() => null));
           // A historical `› 1. ...` line in the transcript can read as a menu even
-          // though a fresh empty composer is active below it: nothing blocks input.
-          if (atPrompt && (await readComposerState(record)).kind === "empty") atPrompt = null;
+          // though a live composer (empty, or holding a draft) is drawn below it: a
+          // real prompt replaces the composer. A draft is still parked below, under
+          // its own reason, rather than as a blocked prompt (exit 6).
+          if (atPrompt) {
+            const kind = (await readComposerState(record)).kind;
+            if (kind === "empty" || kind === "draft") atPrompt = null;
+          }
           if (atPrompt) {
             blockedAtPrompt = true;
             parkReason = atPrompt;

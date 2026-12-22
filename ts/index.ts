@@ -38,7 +38,12 @@ import {
   formatDurationSecs,
   shouldFireRetry,
 } from "./autoRetry.ts";
-import { CTRL_END, scrollBottomIdleMs, shouldScrollBottom } from "./scrollBottom.ts";
+import {
+  CTRL_END,
+  retainScrollBottomSent,
+  scrollBottomIdleMs,
+  shouldScrollBottom,
+} from "./scrollBottom.ts";
 import { recordInbox } from "./messageLog.ts";
 import { initializeLogPaths, setupDebugLogging, saveDeprecatedLogFile } from "./core/logging.ts";
 import { spawnAgent } from "./core/spawner.ts";
@@ -1058,6 +1063,8 @@ export default async function agentYes({
 
       if (conf.scrolledUp?.length && scrollBottomLimitMs > 0) {
         const scrolledUp = conf.scrolledUp.some((rx: RegExp) => rx.test(autoRetryScreen));
+        // Dedupe only applies to one uninterrupted scrolled-up episode.
+        scrollBottomSentScreen = retainScrollBottomSent(scrolledUp, scrollBottomSentScreen);
         if (
           shouldScrollBottom(
             scrolledUp,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scrollBottomIdleMs, shouldScrollBottom } from "./scrollBottom.ts";
+import { retainScrollBottomSent, scrollBottomIdleMs, shouldScrollBottom } from "./scrollBottom.ts";
 
 describe("shouldScrollBottom", () => {
   const limit = 300_000;
@@ -22,5 +22,15 @@ describe("scrollBottomIdleMs", () => {
     expect(scrollBottomIdleMs({})).toBe(300_000);
     expect(scrollBottomIdleMs({ AGENT_YES_SCROLL_BOTTOM_IDLE_SECS: "60" })).toBe(60_000);
     expect(scrollBottomIdleMs({ AGENT_YES_SCROLL_BOTTOM_IDLE_SECS: "0" })).toBe(0);
+  });
+});
+
+describe("retainScrollBottomSent", () => {
+  it("keeps the dedupe while scrolled up and clears it once the marker is gone", () => {
+    expect(retainScrollBottomSent(true, "screen A")).toBe("screen A");
+    expect(retainScrollBottomSent(false, "screen A")).toBeNull();
+    // A later episode on an identical screen is nudged again.
+    const afterGap = retainScrollBottomSent(false, "screen A");
+    expect(shouldScrollBottom(true, 10, 10, "screen A", afterGap)).toBe(true);
   });
 });
