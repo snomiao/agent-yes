@@ -718,7 +718,7 @@ describe("account webhook backend", () => {
     const token = await addAccount(f, "oversize");
     const endpoint = await createEndpoint(f, token, "custom");
     // ~1 MiB of backslashes doubles when embedded as a JSON string.
-    const response = await deliver(f, endpoint, "\\".repeat(1_000_000), {
+    const response = await deliver(f, endpoint, JSON.stringify("\\".repeat(500_000)), {
       delivery: "oversize-1",
     });
     expect(response.status).toBe(413);
@@ -754,6 +754,25 @@ describe("account webhook backend", () => {
       .db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'events_at_idx'")
       .get();
     expect(row).toEqual({ name: "events_at_idx" });
+  });
+
+  it("rejects fractional log limits and malformed custom JSON without consuming quota", async () => {
+    const f = await fixture();
+    const token = await addAccount(f, "strict-input");
+    const endpoint = await createEndpoint(f, token, "custom");
+    for (const query of ["limit=1.5", "since=0.5", "before=2.5", "limit=0", "limit=abc"])
+      expect((await apiRequest(f, token, `/${endpoint.id}/log?${query}`)).status).toBe(400);
+    expect((await apiRequest(f, token, `/${endpoint.id}/log?limit=2`)).status).toBe(200);
+
+    const usage = () =>
+      f.db.query("SELECT COUNT(*) AS count FROM webhook_daily_usage").get() as { count: number };
+    const bad = await deliver(f, endpoint, "{not json", { delivery: "bad-json" });
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ error: "invalid JSON body" });
+    expect(usage().count).toBe(0);
+
+    for (const [i, body] of ["null", "true", "123", '"hi"', "[]", "{}"].entries())
+      expect((await deliver(f, endpoint, body, { delivery: `valid-${i}` })).status).toBe(202);
   });
 
   it("never restarts a hub sequence and never reuses a deleted endpoint id", async () => {

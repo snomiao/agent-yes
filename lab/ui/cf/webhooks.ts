@@ -413,7 +413,15 @@ async function endpointRequest(req: Request, env: WebhooksEnv, url: URL): Promis
     if (endpoint.repo && endpoint.repo.toLowerCase() !== event.repo.toLowerCase())
       return jsonResponse({ error: "repository does not match endpoint" }, 403);
   } else {
-    event = customEvent(new TextDecoder().decode(body), req.headers, endpoint);
+    const text = new TextDecoder().decode(body);
+    // A signed but malformed body is a sender bug: reject it before anything is recorded
+    // or any quota is reserved. Any valid JSON value (null, true, 123, "hi", [], {}) is fine.
+    try {
+      JSON.parse(text);
+    } catch {
+      return jsonResponse({ error: "invalid JSON body" }, 400);
+    }
+    event = customEvent(text, req.headers, endpoint);
   }
   const filter = endpointFilter(JSON.parse(endpoint.filters));
   if (hasFilter(filter) && !matches(filter, event as never))

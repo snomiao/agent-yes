@@ -471,6 +471,14 @@ async function endpointLog(rest: string[], deps: MyWebhooksDeps): Promise<number
     .option("json", { type: "boolean", default: false })
     .parseAsync();
   const id = requiredPosition(argv._[0], "webhook id");
+  for (const [name, value, min] of [
+    ["limit", argv.limit, 1],
+    ["since", argv.since, 0],
+    ["before", argv.before, 1],
+  ] as const) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < min))
+      throw new Error(`ay my webhooks log: --${name} must be an integer >= ${min}`);
+  }
   const query = new URLSearchParams({ since: String(argv.since), limit: String(argv.limit) });
   if (argv.before !== undefined) query.set("before", String(argv.before));
   const result = await api(deps).request<{
@@ -754,7 +762,10 @@ async function routeInbox(rest: string[]): Promise<number> {
   assertWebhookRouteId(routeId);
   const store = await WebhookRouteStore.open(routeId);
   const rows = store.events().filter((row) => row.seq > Math.max(0, Math.floor(argv.since)));
-  for (const row of rows) {
+  for (const indexed of rows) {
+    // One payload in memory at a time, read from the spool on demand.
+    const row = await store.event(indexed.seq);
+    if (!row) continue;
     if (argv.json) process.stdout.write(JSON.stringify(row) + "\n");
     else
       process.stdout.write(
@@ -775,7 +786,7 @@ async function routeShowEvent(rest: string[]): Promise<number> {
   const seq = Number(argv._[1]);
   if (!Number.isSafeInteger(seq) || seq <= 0) throw new Error("show-event requires a positive seq");
   const store = await WebhookRouteStore.open(routeId);
-  const row = store.event(seq);
+  const row = await store.event(seq);
   if (!row) throw new Error(`webhook route ${routeId} has no event seq ${seq}`);
   printJson(row);
   return 0;

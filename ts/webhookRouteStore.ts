@@ -29,6 +29,17 @@ export interface WebhookSpoolEvent extends JsonlDoc {
   event: WebhookEventValue;
 }
 
+/** The small, identifier-shaped slice of an event kept in memory (the payload stays on disk). */
+export interface WebhookEventSummary {
+  kind?: unknown;
+  action?: unknown;
+  repo?: unknown;
+  number?: unknown;
+}
+
+/** An indexed spool row: metadata only; read the payload with `store.event(seq)`. */
+export type WebhookSpoolRow = Omit<WebhookSpoolEvent, "event"> & { summary: WebhookEventSummary };
+
 export interface WebhookRouteFilters {
   repos?: string[];
   kinds?: string[];
@@ -136,6 +147,9 @@ export class WebhookRouteStore {
   readonly routeId: string;
   readonly dir: string;
   private readonly jsonl: JsonlStore<Omit<WebhookSpoolEvent, "_id">>;
+  /** Compact the spool file only once this much dead weight accumulated. */
+  private static readonly COMPACT_DEAD_LINES = 128;
+  private static readonly COMPACT_DEAD_BYTES = 1024 * 1024;
   private readonly stateFile: string;
   private readonly metaFile: string;
   private state: WebhookRouteState = defaultState();
@@ -148,6 +162,18 @@ export class WebhookRouteStore {
     this.metaFile = path.join(this.dir, "route.json");
     this.jsonl = new JsonlStore<Omit<WebhookSpoolEvent, "_id">>(
       path.join(this.dir, "events.jsonl"),
+      {
+        // Payloads can be up to 1 MiB each: keep only metadata in memory.
+        slim: {
+          drop: ["event"],
+          derive: (doc) => {
+            const ev = (doc.event ?? {}) as WebhookEventValue;
+            return {
+              summary: { kind: ev.kind, action: ev.action, repo: ev.repo, number: ev.number },
+            };
+          },
+        },
+      },
     );
   }
 
@@ -263,12 +289,24 @@ export class WebhookRouteStore {
     }
   }
 
-  events(): WebhookSpoolEvent[] {
-    return (this.jsonl.getAll() as WebhookSpoolEvent[]).sort((a, b) => a.seq - b.seq);
+  /** Indexed rows ordered by seq. Payloads are not held in memory. */
+  events(): WebhookSpoolRow[] {
+    return (this.jsonl.getAll() as unknown as WebhookSpoolRow[]).sort((a, b) => a.seq - b.seq);
   }
 
-  event(seq: number): WebhookSpoolEvent | null {
-    return this.events().find((row) => row.seq === seq) ?? null;
+  /** The full stored event for `seq`, read from disk on demand. */
+  async event(seq: number): Promise<WebhookSpoolEvent | null> {
+    const row = this.events().find((candidate) => candidate.seq === seq);
+    if (!row) return null;
+    const full = (await this.jsonl.readFull(row._id)) as WebhookSpoolEvent | null;
+    if (!full) return null;
+    const { _off: _o, _len: _l, ...clean } = full as WebhookSpoolEvent & Record<string, unknown>;
+    return clean as WebhookSpoolEvent;
+  }
+
+  /** Full rows (with payloads) for rows already selected from the index, one at a time. */
+  async eventFor(row: WebhookSpoolRow): Promise<WebhookSpoolEvent | null> {
+    return this.event(row.seq);
   }
 
   fetched(endpointId: string): number {
@@ -288,24 +326,26 @@ export class WebhookRouteStore {
     serverSeq: number,
     event: WebhookEventValue,
     receivedAt = Date.now(),
-  ): Promise<{ row: WebhookSpoolEvent; added: boolean }> {
+  ): Promise<{ row: WebhookSpoolRow; added: boolean }> {
     if (!Number.isSafeInteger(serverSeq) || serverSeq <= 0)
       throw new Error(`invalid webhook server sequence: ${serverSeq}`);
     const id = `${endpointId}:${serverSeq}`;
-    const existing = this.jsonl.getById(id) as WebhookSpoolEvent | undefined;
+    const existing = this.jsonl.getById(id) as unknown as WebhookSpoolRow | undefined;
     if (existing) {
       await this.advanceFetched(endpointId, serverSeq);
       return { row: existing, added: false };
     }
     const seq = this.state.lastSeq + 1;
-    const row = (await this.jsonl.append({
+    await this.jsonl.append({
       _id: id,
       seq,
       endpointId,
       serverSeq,
       receivedAt,
       event,
-    })) as WebhookSpoolEvent;
+    });
+    // Hand back the indexed (payload-free) row, exactly what a reopen would show.
+    const row = this.jsonl.getById(id) as unknown as WebhookSpoolRow;
     this.state.lastSeq = seq;
     await this.advanceFetched(endpointId, serverSeq);
     return { row, added: true };
@@ -324,7 +364,7 @@ export class WebhookRouteStore {
     await this.saveState();
   }
 
-  pending(): WebhookSpoolEvent[] {
+  pending(): WebhookSpoolRow[] {
     return this.events().filter((row) => row.seq > this.state.delivered);
   }
 
@@ -414,7 +454,17 @@ export class WebhookRouteStore {
         return row.seq <= this.state.delivered && Math.max(row.receivedAt, deliveredAt) < cutoff;
       });
     for (const row of removable) await this.jsonl.deleteById(row._id);
-    if (removable.length) await this.jsonl.compact();
+    // Expired rows leave every query at once, but the file is only rewritten once
+    // enough dead weight built up (never per expiring row).
+    if (removable.length) {
+      const dead = this.jsonl.deadStats();
+      if (
+        dead.lines >= WebhookRouteStore.COMPACT_DEAD_LINES ||
+        dead.bytes >= WebhookRouteStore.COMPACT_DEAD_BYTES ||
+        dead.lines >= dead.live * 2
+      )
+        await this.jsonl.compact();
+    }
     // Delivery boundaries live until their rows are pruned; drop those entirely
     // below the oldest remaining row, then sweep receipts of finished batches.
     let oldest = Infinity;
@@ -468,13 +518,13 @@ export async function acquireWebhookRouteLock(routeId: string): Promise<() => Pr
 export function webhookPointer(
   routeId: string,
   batch: WebhookRouteBatch,
-  events: WebhookSpoolEvent[],
+  events: WebhookSpoolRow[],
 ): string {
   const rows = events.filter((row) => row.seq >= batch.fromSeq && row.seq <= batch.toSeq);
   let pointer: string;
   if (rows.length === 1) {
     const row = rows[0]!;
-    const ev = row.event;
+    const ev = row.summary;
     // Payload-controlled strings are never interpolated unless they match a
     // strict identifier shape; everything else lives in the spool, not the composer.
     const safe = (value: unknown, re: RegExp): string =>

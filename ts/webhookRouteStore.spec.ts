@@ -131,7 +131,7 @@ describe("durable webhook route spool", () => {
     expect(pointer).toContain("show-event");
 
     const reopened = await open();
-    expect(reopened.event(1)?.event.body).toBe(body);
+    expect((await reopened.event(1))?.event.body).toBe(body);
     const raw = await readFile(path.join(store.dir, "events.jsonl"), "utf8");
     expect(raw).toContain(body);
   });
@@ -354,6 +354,76 @@ describe("durable webhook route spool", () => {
 
     await WebhookRouteStore.open(webhookRouteId(config), { repair: true });
     expect(await readFile(spool, "utf8")).toBe(before + "\n");
+  });
+
+  it("keeps payloads out of the in-memory index and reads them from disk on demand", async () => {
+    const big = "p".repeat(200_000);
+    const store = await open();
+    const spooled = await store.spool(
+      "wh_endpoint",
+      1,
+      { kind: "custom", action: "received", body: big },
+      1,
+    );
+    // spool() hands back the same payload-free row a reopen would index.
+    expect(JSON.stringify(spooled.row)).not.toContain("ppppp");
+    expect(JSON.stringify(store.events())).not.toContain("ppppp");
+    expect((await store.event(1))?.event.body).toBe(big);
+
+    const reopened = await open();
+    expect(JSON.stringify(reopened.events())).not.toContain("ppppp");
+    expect(reopened.events()[0]?.summary).toMatchObject({ kind: "custom", action: "received" });
+    expect((await reopened.event(1))?.event.body).toBe(big);
+    expect(await reopened.event(99)).toBeNull();
+  });
+
+  it("reads every payload correctly after compaction moved the byte offsets", async () => {
+    const store = await open();
+    for (let i = 1; i <= 5; i++)
+      await store.spool("wh_endpoint", i, { kind: "custom", action: "x", body: `body-${i}` }, 1);
+    const { batch } = await store.prepareDelivery("test-lane");
+    await writeWebhookRouteReceipt(store.receiptRef(batch!));
+    await store.commitReceipt(batch, 0);
+    for (let i = 6; i <= 8; i++)
+      await store.spool(
+        "wh_endpoint",
+        i,
+        { kind: "custom", action: "x", body: `body-${i}` },
+        3 * 86_400_000,
+      );
+    // Expire the first five; with only three live rows left the dead weight forces a rewrite.
+    expect(await store.pruneDelivered(1, 3 * 86_400_000 + 1)).toBe(5);
+    const reopened = await open();
+    for (const seq of [6, 7, 8]) {
+      expect((await store.event(seq))?.event.body).toBe(`body-${seq}`);
+      expect((await reopened.event(seq))?.event.body).toBe(`body-${seq}`);
+    }
+    // A spool written after the rewrite lands at a fresh, correct offset.
+    await store.spool("wh_endpoint", 9, { kind: "custom", action: "x", body: "body-9" }, 1);
+    expect((await store.event(9))?.event.body).toBe("body-9");
+  });
+
+  it("does not rewrite the spool for one expired row, but does once enough dead weight builds up", async () => {
+    const store = await open();
+    for (let i = 1; i <= 200; i++)
+      await store.spool("wh_endpoint", i, { kind: "custom", action: "x", body: `b${i}` }, i);
+    const { batch } = await store.prepareDelivery("test-lane");
+    await writeWebhookRouteReceipt(store.receiptRef(batch!));
+    await store.commitReceipt(batch, 0);
+    const file = path.join(store.dir, "events.jsonl");
+    const lines = async () => (await readFile(file, "utf8")).split("\n").filter(Boolean);
+    const old = 86_400_000 + 100;
+    // Only the first row is old enough: it leaves the index but not the file yet.
+    expect(await store.pruneDelivered(1, 1 + 86_400_000 + 1)).toBe(1);
+    expect(store.events()).toHaveLength(199);
+    expect((await lines()).some((line) => line.includes("$$deleted"))).toBe(true);
+    expect(await lines()).toHaveLength(201);
+
+    // Expire many more: now the dead weight crosses the threshold and the file is rewritten.
+    expect(await store.pruneDelivered(1, old)).toBeGreaterThan(60);
+    const after = await lines();
+    expect(after.some((line) => line.includes("$$deleted"))).toBe(false);
+    expect(after).toHaveLength(store.events().length);
   });
 
   it("uses a stable route id independent of filter ordering", () => {

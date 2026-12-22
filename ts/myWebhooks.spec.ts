@@ -963,3 +963,20 @@ describe("subscribe sibling failure", () => {
     expect(sockets.get(second.streamUrl)?.closed?.code).toBe(1000);
   });
 });
+
+describe("log argument validation", () => {
+  it("rejects fractional --limit before any request", async () => {
+    let calls = 0;
+    const fetchMock = (async () => {
+      calls++;
+      return Response.json({ events: [] });
+    }) as unknown as typeof fetch;
+    await expect(
+      cmdMy(["webhooks", "log", "wh_synthetic1234567890", "--limit", "1.5"], {
+        ...deps(),
+        fetch: fetchMock,
+      }),
+    ).rejects.toThrow(/--limit must be an integer/);
+    expect(calls).toBe(0);
+  });
+});

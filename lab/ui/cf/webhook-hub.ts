@@ -446,9 +446,21 @@ export class WebhookHub {
   private eventsRequest(endpointId: string, url: URL): Response {
     if (!endpointId) return jsonResponse({ error: "not found" }, 404);
     const cutoff = this.deleteExpired();
-    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 50));
-    const since = Math.max(0, Number(url.searchParams.get("since")) || 0);
-    const before = Number(url.searchParams.get("before")) || Number.MAX_SAFE_INTEGER;
+    // Strict non-negative integers: a fractional value must never reach SQLite's
+    // LIMIT/comparison bindings (limit=1.5 would bind 2.5).
+    const intParam = (name: string): number | null | undefined => {
+      const raw = url.searchParams.get(name);
+      if (raw === null || raw === "") return undefined;
+      return /^\d{1,15}$/u.test(raw) ? Number(raw) : null;
+    };
+    const rawLimit = intParam("limit");
+    const rawSince = intParam("since");
+    const rawBefore = intParam("before");
+    if (rawLimit === null || rawSince === null || rawBefore === null || rawLimit === 0)
+      return jsonResponse({ error: "limit, since and before must be positive integers" }, 400);
+    const limit = Math.min(200, rawLimit ?? 50);
+    const since = rawSince ?? 0;
+    const before = rawBefore || Number.MAX_SAFE_INTEGER;
     const picked: StoredEvent[] = [];
     let bytes = 0;
     let truncated = false;

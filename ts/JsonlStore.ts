@@ -21,14 +21,67 @@ export interface JsonlDoc {
  * - Multi-process safe via proper-lockfile (reads don't need lock)
  * - Compact on close: deduplicates into clean file via atomic rename
  */
+/**
+ * Optional slim mode: the listed keys never stay in memory. Each live record
+ * keeps only its other fields plus the byte range of its line (`_off`/`_len`),
+ * and the full record is read back on demand with `readFull()`. `derive` adds
+ * small in-memory-only fields computed from the full record while it is parsed.
+ */
+export interface JsonlSlimOptions {
+  drop: string[];
+  derive?: (doc: any) => Record<string, unknown>;
+}
+
 export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
   private filePath: string;
   private tempPath: string;
   private docs = new Map<string, T & JsonlDoc>();
+  private slim?: JsonlSlimOptions;
+  /** Non-blank lines currently in the file (live records, superseded ones and tombstones). */
+  private lineCount = 0;
+  /** Bytes of every line in the file (slim stores only). */
+  private fileBytes = 0;
 
-  constructor(filePath: string) {
+  constructor(filePath: string, options: { slim?: JsonlSlimOptions } = {}) {
     this.filePath = filePath;
     this.tempPath = filePath + "~";
+    this.slim = options.slim;
+  }
+
+  private slimmed(doc: Record<string, any>, off: number, len: number): T & JsonlDoc {
+    const out: Record<string, any> = { ...doc, ...this.slim!.derive?.(doc) };
+    for (const key of this.slim!.drop) delete out[key];
+    out._off = off;
+    out._len = len;
+    return out as T & JsonlDoc;
+  }
+
+  /** Dead weight in the file: lines (and bytes, slim stores) no live record needs. */
+  deadStats(): { lines: number; bytes: number; live: number } {
+    let liveBytes = 0;
+    if (this.slim) for (const doc of this.docs.values()) liveBytes += (doc as any)._len ?? 0;
+    return {
+      lines: Math.max(0, this.lineCount - this.docs.size),
+      bytes: this.slim ? Math.max(0, this.fileBytes - liveBytes) : 0,
+      live: this.docs.size,
+    };
+  }
+
+  /** Read one record's full content (slim stores read its line from disk). */
+  async readFull(id: string): Promise<(T & JsonlDoc) | null> {
+    const doc = this.docs.get(id);
+    if (!doc) return null;
+    if (!this.slim) return doc;
+    const { _off: off, _len: len } = doc as any;
+    const handle = await open(this.filePath, "r");
+    try {
+      const buf = Buffer.alloc(len);
+      const { bytesRead } = await handle.read(buf, 0, len, off);
+      const full = JSON.parse(buf.subarray(0, bytesRead).toString("utf8").trim());
+      return full as T & JsonlDoc;
+    } finally {
+      await handle.close();
+    }
   }
 
   /**
@@ -45,6 +98,8 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
     }
 
     this.docs = new Map();
+    this.lineCount = 0;
+    this.fileBytes = 0;
     if (!existsSync(this.filePath)) return this.docs;
 
     // Stream line by line: a spool of large records must never be materialised
@@ -53,15 +108,23 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
     const input = createReadStream(this.filePath, { encoding: "utf8" });
     const lines = createInterface({ input, crlfDelay: Infinity });
     try {
+      let offset = 0;
       for await (const line of lines) {
+        // Lines are written with "\n"; readline strips it, so add it back for offsets.
+        const lineStart = offset;
+        const lineLen = Buffer.byteLength(line, "utf8") + 1;
+        offset += lineLen;
         const trimmed = line.trim();
         if (!trimmed) continue;
+        this.lineCount++;
+        this.fileBytes += lineLen;
         try {
-          const doc = JSON.parse(trimmed) as T & JsonlDoc;
-          if (!doc._id) continue;
-          if (doc.$$deleted) {
-            this.docs.delete(doc._id);
+          const parsed = JSON.parse(trimmed) as T & JsonlDoc;
+          if (!parsed._id) continue;
+          if (parsed.$$deleted) {
+            this.docs.delete(parsed._id);
           } else {
+            const doc = this.slim ? this.slimmed(parsed, lineStart, lineLen) : parsed;
             // Merge: last line per _id wins, fields merged
             const existing = this.docs.get(doc._id);
             if (existing) {
@@ -127,18 +190,23 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
       const before = await this.endState();
       if (before.size > 0 && !before.terminated) await appendFile(this.filePath, "\n");
       const safeSize = before.size > 0 && !before.terminated ? before.size + 1 : before.size;
+      const line = JSON.stringify(fullDoc) + "\n";
       try {
-        await appendFile(this.filePath, JSON.stringify(fullDoc) + "\n");
+        await appendFile(this.filePath, line);
       } catch (error) {
         await truncate(this.filePath, safeSize).catch(() => undefined);
         throw error;
       }
-      // Update in-memory
+      this.lineCount++;
+      const lineLen = Buffer.byteLength(line, "utf8");
+      this.fileBytes += lineLen;
+      // Update in-memory (slim stores keep only the byte range, never the payload)
+      const memDoc = this.slim ? this.slimmed(fullDoc, safeSize, lineLen) : fullDoc;
       const existing = this.docs.get(fullDoc._id);
       if (existing) {
-        this.docs.set(fullDoc._id, { ...existing, ...fullDoc });
+        this.docs.set(fullDoc._id, { ...existing, ...memDoc });
       } else {
-        this.docs.set(fullDoc._id, fullDoc);
+        this.docs.set(fullDoc._id, memDoc);
       }
       return fullDoc;
     });
@@ -148,6 +216,7 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
    * Update a document by _id. Appends a merge line. Acquires lock.
    */
   async updateById(id: string, patch: Partial<T>): Promise<void> {
+    if (this.slim) throw new Error("updateById is not supported on a slim JsonlStore");
     await this.withLock(async () => {
       const line = { _id: id, ...patch } as JsonlDoc;
       await appendFile(this.filePath, JSON.stringify(line) + "\n");
@@ -184,7 +253,10 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
   async deleteById(id: string): Promise<void> {
     await this.withLock(async () => {
       const tombstone: JsonlDoc = { _id: id, $$deleted: true };
-      await appendFile(this.filePath, JSON.stringify(tombstone) + "\n");
+      const line = JSON.stringify(tombstone) + "\n";
+      await appendFile(this.filePath, line);
+      this.lineCount++;
+      this.fileBytes += Buffer.byteLength(line, "utf8");
       this.docs.delete(id);
     });
   }
@@ -196,33 +268,57 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
    */
   async compact(): Promise<void> {
     // Stream one record per write so a large spool never becomes one giant string.
-    const writeTo = async (target: string): Promise<void> => {
+    // Slim stores copy each live record's raw line from the current file.
+    const newOffsets = new Map<string, number>();
+    const writeTo = async (target: string): Promise<number> => {
       const handle = await open(target, "w");
+      const source = this.slim ? await open(this.filePath, "r").catch(() => null) : null;
+      let written = 0;
       try {
         for (const doc of this.docs.values()) {
-          const { _id, $$deleted: _$$deleted, ...rest } = doc;
-          const buf = Buffer.from(JSON.stringify({ _id, ...rest }) + "\n", "utf8");
+          let buf: Buffer;
+          if (this.slim) {
+            const { _off: off, _len: len } = doc as any;
+            if (!source) throw new Error(`cannot compact ${this.filePath}: source file missing`);
+            buf = Buffer.alloc(len);
+            const { bytesRead } = await source.read(buf, 0, len, off);
+            if (bytesRead !== len) throw new Error(`short read compacting ${this.filePath}`);
+            newOffsets.set(doc._id, written);
+          } else {
+            const { _id, $$deleted: _$$deleted, ...rest } = doc;
+            buf = Buffer.from(JSON.stringify({ _id, ...rest }) + "\n", "utf8");
+          }
           let offset = 0;
           while (offset < buf.length) {
             const { bytesWritten } = await handle.write(buf, offset, buf.length - offset);
             if (bytesWritten === 0) throw new Error(`short write compacting ${target}`);
             offset += bytesWritten;
           }
+          written += buf.length;
         }
         await handle.sync();
       } finally {
         await handle.close();
+        await source?.close();
       }
+      return written;
     };
 
-    // Never fall back to rewriting the live file in place: a failed write or lock
-    // must leave the existing spool intact, so drop the partial temp and propagate.
     // A per-attempt temp path: a lock loser must never touch another writer's file.
     const ownTemp = `${this.filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
     try {
       await this.withLock(async () => {
-        await writeTo(ownTemp);
+        const written = await writeTo(ownTemp);
         await rename(ownTemp, this.filePath);
+        // The file now holds exactly the live records: refresh offsets and counters.
+        if (this.slim) {
+          for (const [id, off] of newOffsets) {
+            const doc = this.docs.get(id) as any;
+            if (doc) doc._off = off;
+          }
+        }
+        this.lineCount = this.docs.size;
+        this.fileBytes = written;
       });
     } catch (error) {
       await unlink(ownTemp).catch(() => undefined);
