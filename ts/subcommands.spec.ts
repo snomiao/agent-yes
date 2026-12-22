@@ -5710,6 +5710,22 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     expect(await stateOf(idleLog("btw how"))).toEqual({ kind: "draft", chars: 6 });
   });
 
+  it("widens past a top-of-viewport box in the 32 KB tail to find a real draft at the bottom", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    // Real draft at rows 47–49 drawn before the last 32 KB, followed by >32 KB
+    // of absolute-position redraws of an empty box at rows 1–3.
+    let log =
+      "\x1b[2J" +
+      at(47, rule) +
+      at(48, "❯ btw how") +
+      at(49, rule) +
+      at(50, `${GRAY}  ? for shortcuts\x1b[0m`);
+    for (let k = 0; log.length < 48 * 1024; k++) {
+      log += at(1, rule) + at(2, "❯ ") + at(3, rule) + at(4, `${GRAY}  status ${k % 10}\x1b[0m`);
+    }
+    expect(await stateOf(log)).toEqual({ kind: "draft", chars: 6 });
+  });
+
   it("reads a Claude screen that never shows its box as hidden, not as a draft", async () => {
     const turn = "❯ please summarise the plan\r\n  answer: sed do eiusmod tempor\r\n";
     expect(await stateOf(turn.repeat(3000))).toEqual({

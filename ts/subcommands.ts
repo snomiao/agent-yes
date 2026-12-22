@@ -5580,14 +5580,6 @@ async function renderComposerRows(
       record.cli,
       ruled,
     );
-  const readRows = (term: ComposerTerm["term"]) => {
-    const tail = rowsFromXterm(term as never, 40, fromContent);
-    if (fromContent || !ruled || hasBox(tail)) return tail;
-    // An otherwise blank viewport can put the real box above the usual tail.
-    // Require a complete live box before taking that wider reading.
-    const viewport = rowsFromXterm(term as never, 40, "viewport");
-    return hasBox(viewport) ? viewport : tail;
-  };
   try {
     const { size } = await stat(logPath);
     if (size === 0) return null;
@@ -5597,6 +5589,7 @@ async function renderComposerRows(
       ct = undefined;
     }
     let rows: ReturnType<typeof rowsFromXterm> | undefined;
+    let term: ComposerTerm["term"] | undefined;
     let next = 0;
     if (ct) {
       if (size > ct.offset) {
@@ -5604,7 +5597,8 @@ async function renderComposerRows(
         await new Promise<void>((resolve) => ct!.term.write(delta, resolve));
         ct.offset += delta.length;
       }
-      rows = readRows(ct.term);
+      term = ct.term;
+      rows = rowsFromXterm(ct.term as never, 40, fromContent);
       next = ct.whole ? windows.length : ct.window + 1;
       if (hasBox(rows)) next = windows.length;
     }
@@ -5612,16 +5606,16 @@ async function renderComposerRows(
       const from = Math.max(0, size - windows[w]!);
       const buf = await readLogRange(logPath, from, size);
       const Terminal = await loadXtermTerminal();
-      const term = new Terminal({
+      const fresh = new Terminal({
         cols: geom?.cols && geom.cols > 0 ? geom.cols : 200,
         rows: geom?.rows && geom.rows > 0 ? geom.rows : 50,
         scrollback: 1000,
         allowProposedApi: true,
       });
-      await new Promise<void>((resolve) => term.write(buf, resolve));
+      await new Promise<void>((resolve) => fresh.write(buf, resolve));
       dropComposerTerm(logPath);
       composerTerms.set(logPath, {
-        term,
+        term: fresh,
         key,
         window: w,
         offset: from + buf.length,
@@ -5629,8 +5623,16 @@ async function renderComposerRows(
       });
       if (composerTerms.size > COMPOSER_TERMS_MAX)
         dropComposerTerm(composerTerms.keys().next().value!); // oldest first
-      rows = readRows(term);
+      term = fresh;
+      rows = rowsFromXterm(fresh as never, 40, fromContent);
       if (from === 0 || hasBox(rows)) break;
+    }
+    if (!fromContent && ruled && term && rows && !hasBox(rows)) {
+      // An otherwise blank viewport can put the real box above the usual tail.
+      // Only fall back after all replay windows lacked a box in the tail, so a
+      // real bottom composer from an earlier window still wins.
+      const viewport = rowsFromXterm(term as never, 40, "viewport");
+      if (hasBox(viewport)) rows = viewport;
     }
     return rows ?? [];
   } catch (e) {
