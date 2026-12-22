@@ -840,7 +840,10 @@ pub fn derive_last_active_at(rec: &PidRecord) -> i64 {
     let output_at = if crate::stream::state::is_stream_record(rec) {
         let events_path =
             crate::stream::state::event_file_for(rec.log_file.as_deref(), &rec.cwd, rec.pid);
-        events_path.to_str().and_then(file_mtime_ms)
+        events_path
+            .to_str()
+            .and_then(file_mtime_ms)
+            .or_else(|| rec.log_file.as_deref().and_then(file_mtime_ms))
     } else {
         rec.log_file.as_deref().and_then(file_mtime_ms)
     };

@@ -2615,7 +2615,7 @@ export function statusSnapshotFromLsRow(r: any, now = Date.now()): Record<string
     activity: r.status_text ?? null,
     question: r.question ?? null,
     note: r.note ?? null,
-    log_mtime_ms: state === "stopped" ? null : (r.last_active_at ?? null),
+    log_mtime_ms: state === "stopped" ? null : (r.last_output_at ?? r.last_active_at ?? null),
     started_at: r.started_at,
     age_ms: typeof r.started_at === "number" ? now - r.started_at : null,
     exit_code: r.exit_code ?? null,
@@ -3393,14 +3393,18 @@ export async function deriveLiveState(
  * left-panel age. A long-lived but quiet agent then reads as stale, not "new".
  */
 async function deriveLastActiveAt(r: GlobalPidRecord): Promise<number> {
-  // Stream-mode agents write their event file, not a PTY log.
-  const file = r.mode === "stream" ? eventFile(r) : r.log_file;
-  const [outputAt, stdinAt] = await Promise.all([
-    file
-      ? stat(file)
+  // Stream-mode agents write their event file, not a PTY log; fall back to the
+  // log when the event file is missing (same as serve.ts's /api/ls).
+  const mtime = (f: string | null | undefined) =>
+    f
+      ? stat(f)
           .then((s) => s.mtimeMs)
           .catch(() => null)
-      : Promise.resolve(null),
+      : Promise.resolve(null);
+  const [outputAt, stdinAt] = await Promise.all([
+    r.mode === "stream"
+      ? mtime(eventFile(r)).then((t) => t ?? mtime(r.log_file))
+      : mtime(r.log_file),
     // The user's last keystroke at the agent's terminal counts as activity too.
     lastStdinAt(r.pid),
   ]);

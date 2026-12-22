@@ -632,6 +632,8 @@ fn with_meta(r: &PidRecord) -> Value {
     let effective_last_active =
         crate::cli_read::pick_last_active(r.started_at, &[last_active, stdin_at]);
     o.insert("last_active_at".into(), json!(effective_last_active));
+    // Output-only mtime, so status snapshots' `log_mtime_ms` is not bumped by stdin.
+    o.insert("last_output_at".into(), json!(last_active));
     o.insert("last_stdin_at".into(), json!(stdin_at));
     // Per-agent resource window (CPU-seconds/RSS/procs) from the background
     // sampler. Null until the sampler's first pass lands; the console degrades
@@ -2374,6 +2376,9 @@ mod tests {
 
     #[test]
     fn with_meta_includes_stdin_activity_in_last_active_at() {
+        let _env_guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let prev = std::env::var_os("AGENT_YES_HOME");
         std::env::set_var("AGENT_YES_HOME", dir.path());

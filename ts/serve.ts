@@ -3466,6 +3466,9 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       ...r,
       ...where,
       last_active_at: lastActiveAt,
+      // Output-only mtime (log / stream events), kept separate so status
+      // snapshots' `log_mtime_ms` is not bumped by stdin.
+      last_output_at: outputAt,
       last_stdin_at: lastStdinAt,
       // Precedence: exited stays exited; the Rust supervisor's unresponsive flag is
       // an authoritative wedge signal (`stuck`); then a blocked menu (`needs_input`);

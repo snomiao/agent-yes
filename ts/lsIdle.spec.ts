@@ -178,3 +178,19 @@ describe("applyFleetIdle", () => {
     expect(hosts[0]!.records[0].idle_for_s).toBe(2 * 3600);
   });
 });
+
+describe("statusSnapshotFromLsRow log_mtime_ms", () => {
+  it("prefers the output-only timestamp over the stdin-inclusive last_active_at", async () => {
+    const { statusSnapshotFromLsRow } = await import("./subcommands.ts");
+    const snap = statusSnapshotFromLsRow(
+      { pid: 1111, status: "idle", started_at: 1, last_output_at: 1000, last_active_at: 9000 },
+      10_000,
+    );
+    expect(snap.log_mtime_ms).toBe(1000);
+    const legacy = statusSnapshotFromLsRow(
+      { pid: 1111, status: "idle", started_at: 1, last_active_at: 9000 },
+      10_000,
+    );
+    expect(legacy.log_mtime_ms).toBe(9000);
+  });
+});
