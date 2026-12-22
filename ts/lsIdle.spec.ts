@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { filterIdleOver, idleFields, parseIdleOver, pickLastActive } from "./lsIdle.ts";
+import {
+  applyFleetIdle,
+  filterIdleOver,
+  idleFields,
+  parseIdleOver,
+  pickLastActive,
+  rowLastActiveAt,
+} from "./lsIdle.ts";
 
 const H = 3_600_000;
 const D = 24 * H;
@@ -72,5 +79,102 @@ describe("filterIdleOver", () => {
   });
   it("drops stopped agents and rows with no activity time", () => {
     expect(pick(1000)).toEqual([1111, 2222, 5555]);
+  });
+});
+
+describe("rowLastActiveAt", () => {
+  it("combines last_active_at, last_stdin_at, and started_at", () => {
+    expect(rowLastActiveAt({ started_at: 100, last_active_at: 200, last_stdin_at: 500 })).toBe(500);
+    expect(rowLastActiveAt({ started_at: 100, last_active_at: 600, last_stdin_at: 500 })).toBe(600);
+    expect(rowLastActiveAt({ started_at: 100, last_active_at: null, last_stdin_at: null })).toBe(
+      100,
+    );
+    expect(rowLastActiveAt({})).toBe(null);
+  });
+});
+
+describe("applyFleetIdle", () => {
+  const now = 100 * D;
+
+  it("does not select a remote row whose last_stdin_at is recent even when last_active_at is old", () => {
+    const hosts = [
+      {
+        host: "remote-a",
+        cached: false,
+        records: [
+          {
+            pid: 101,
+            status: "idle",
+            started_at: now - 10 * D,
+            last_active_at: now - 8 * D,
+            last_stdin_at: now - 5 * 60_000,
+          },
+          {
+            pid: 102,
+            status: "idle",
+            started_at: now - 10 * D,
+            last_active_at: now - 8 * D,
+            last_stdin_at: now - 9 * D,
+          },
+        ],
+      },
+    ];
+    const { skippedCachedHosts } = applyFleetIdle(hosts, now, 7 * D);
+    expect(skippedCachedHosts).toEqual([]);
+    expect(hosts[0]!.records.map((r) => r.pid)).toEqual([102]);
+    expect(hosts[0]!.records[0].idle_for_s).toBe(8 * 24 * 3600);
+  });
+
+  it("excludes stale cached remote hosts from --idle-over candidates and reports them", () => {
+    const hosts = [
+      {
+        host: "local",
+        cached: false,
+        records: [
+          { pid: 1, status: "idle", started_at: now - 10 * D, last_active_at: now - 9 * D },
+        ],
+      },
+      {
+        host: "remote-live",
+        cached: false,
+        records: [
+          { pid: 2, status: "idle", started_at: now - 10 * D, last_active_at: now - 8 * D },
+        ],
+      },
+      {
+        host: "remote-stale",
+        cached: true,
+        records: [
+          { pid: 3, status: "active", started_at: now - 10 * D, last_active_at: now - 8 * D },
+        ],
+      },
+    ];
+    const { skippedCachedHosts } = applyFleetIdle(hosts, now, 7 * D);
+    expect(skippedCachedHosts).toEqual(["remote-stale"]);
+    expect(hosts[0]!.records.map((r) => r.pid)).toEqual([1]);
+    expect(hosts[1]!.records.map((r) => r.pid)).toEqual([2]);
+    expect(hosts[2]!.records).toEqual([]);
+  });
+
+  it("keeps cached remote rows with idle fields when --idle-over is not set", () => {
+    const hosts = [
+      {
+        host: "remote-stale",
+        cached: true,
+        records: [
+          {
+            pid: 3,
+            status: "idle",
+            started_at: now - 10 * D,
+            last_active_at: now - 8 * D,
+            last_stdin_at: now - 2 * H,
+          },
+        ],
+      },
+    ];
+    const { skippedCachedHosts } = applyFleetIdle(hosts, now, null);
+    expect(skippedCachedHosts).toEqual([]);
+    expect(hosts[0]!.records.length).toBe(1);
+    expect(hosts[0]!.records[0].idle_for_s).toBe(2 * 3600);
   });
 });

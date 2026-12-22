@@ -1,5 +1,12 @@
 import { eventFile, readStreamSnapshot } from "./stream/state.ts";
-import { filterIdleOver, idleFields, parseIdleOver, pickLastActive } from "./lsIdle.ts";
+import {
+  applyFleetIdle,
+  filterIdleOver,
+  idleFields,
+  parseIdleOver,
+  pickLastActive,
+  rowLastActiveAt,
+} from "./lsIdle.ts";
 import { addVersions } from "./agentVersions.ts";
 import { xmlAttribute, xmlText } from "./envelopeXml.ts";
 import { sendStdinLines } from "./sendStdin.ts";
@@ -2018,20 +2025,24 @@ async function runRemoteLs(
           fetched,
           opts.idleOverMs,
           idleNow,
-          (r) => r.last_active_at,
+          (r) => rowLastActiveAt(r),
           (r) => r.status === "stopped" || r.status === "exited",
         );
   if (records.length === 0) {
     process.stderr.write(
-      remote.keyword
-        ? `no agents matched "${remote.keyword}" on ${remote.label}\n`
-        : `no running agents on ${remote.label}\n`,
+      opts.idleOverMs != null
+        ? `no running agents idle for ${humanizeAge(opts.idleOverMs)} or more on ${remote.label}\n`
+        : remote.keyword
+          ? `no agents matched "${remote.keyword}" on ${remote.label}\n`
+          : `no running agents on ${remote.label}\n`,
     );
     return 0;
   }
   process.stderr.write(`[remote ${remote.label}]\n`);
-  const idleOf = (r: any) =>
-    typeof r.last_active_at === "number" ? humanizeAge(idleNow - r.last_active_at) : "-";
+  const idleOf = (r: any) => {
+    const at = rowLastActiveAt(r);
+    return at !== null ? humanizeAge(idleNow - at) : "-";
+  };
   const termWidth = (process.stdout as any).columns ?? 120;
   const widths = {
     pid: Math.max(3, ...records.map((r: any) => String(r.pid).length)),
@@ -2944,22 +2955,12 @@ async function runAllRemotesLs(opts: {
   }
   for (const s of sections)
     byHost.push({ host: s.alias, records: s.snap?.records ?? [], cached: !s.live });
-  // `last_active` / `idle_for_s` on every row (remote rows derive them from the
-  // `last_active_at` their /api/ls already carries), then the --idle-over filter.
+  // `last_active` / `idle_for_s` on every row (remote rows combine
+  // `last_active_at`, `last_stdin_at`, and `started_at`), then `--idle-over`.
+  // Stale cached remote snapshots are excluded from `--idle-over` candidates so
+  // yesterday's snapshot of an active agent is never flagged as confirmed idle.
   const idleNow = Date.now();
-  const withIdle = (records: any[]): any[] => {
-    const out = records.map((r) => ({ ...r, ...idleFields(r.last_active_at, idleNow) }));
-    return opts.idleOverMs == null
-      ? out
-      : filterIdleOver(
-          out,
-          opts.idleOverMs,
-          idleNow,
-          (r) => r.last_active_at,
-          (r) => r.status === "stopped" || r.status === "exited",
-        );
-  };
-  for (const h of byHost) h.records = withIdle(h.records);
+  const { skippedCachedHosts } = applyFleetIdle(byHost, idleNow, opts.idleOverMs);
 
   if (opts.json) {
     // Aggregated shape (only when remotes are asked for — plain `ay ls --json`
@@ -2981,6 +2982,11 @@ async function runAllRemotesLs(opts: {
       ),
     };
     await writeStdoutFlushed(JSON.stringify(out, null, 2) + "\n");
+    if (skippedCachedHosts.length > 0) {
+      process.stderr.write(
+        `skipped unconfirmed cached remote(s) for --idle-over: ${skippedCachedHosts.join(", ")} (use --waitFor=all to refresh)\n`,
+      );
+    }
     return failed ? 1 : 0;
   }
 
@@ -3012,7 +3018,11 @@ async function runAllRemotesLs(opts: {
   const anyCached = sections.some((s) => !s.live);
   const footer = () => {
     if (rows.some((r) => r.cached))
-      process.stderr.write(`* = from cache (IDLE is real; STATUS may have changed since)\n`);
+      process.stderr.write(`* = from cache (STATUS and IDLE are as of the cached snapshot)\n`);
+    if (skippedCachedHosts.length > 0)
+      process.stderr.write(
+        `skipped unconfirmed cached remote(s) for --idle-over: ${skippedCachedHosts.join(", ")} (use --waitFor=all to refresh)\n`,
+      );
     if (anyCached)
       process.stderr.write(
         `ay ls --waitFor=all   # block until fresh data from every local+remote machine\n`,
@@ -3020,14 +3030,21 @@ async function runAllRemotesLs(opts: {
   };
 
   if (rows.length === 0) {
-    process.stderr.write("no running agents\n");
+    process.stderr.write(
+      opts.idleOverMs != null
+        ? `no running agents idle for ${humanizeAge(opts.idleOverMs)} or more\n`
+        : "no running agents\n",
+    );
     footer();
     return failed ? 1 : 0;
   }
 
   const termWidth = (process.stdout as any).columns ?? 120;
   const now = Date.now();
-  const ageOf = (rec: any) => humanizeAge(now - (rec.last_active_at ?? rec.started_at));
+  const ageOf = (rec: any) => {
+    const at = rowLastActiveAt(rec);
+    return at !== null ? humanizeAge(now - at) : "-";
+  };
   const badgeOf = (rec: any) => (rec.tasks ? `${rec.tasks.done}/${rec.tasks.total} ` : "");
   const hostW = Math.max(4, ...rows.map((r) => r.host.length));
   const pidW = Math.max(3, ...rows.map((r) => String(r.rec.pid).length));

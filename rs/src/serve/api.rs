@@ -626,11 +626,13 @@ fn with_meta(r: &PidRecord) -> Value {
         },
     );
     // TS falls back to started_at when there's no log yet (freshly spawned).
-    o.insert(
-        "last_active_at".into(),
-        json!(last_active.unwrap_or(r.started_at)),
-    );
-    o.insert("last_stdin_at".into(), json!(last_stdin_at(r.pid)));
+    // Include terminal keystroke / stdin activity so remote `/api/ls` rows
+    // agree with local `ay ls`'s IDLE clock.
+    let stdin_at = last_stdin_at(r.pid);
+    let effective_last_active =
+        crate::cli_read::pick_last_active(r.started_at, &[last_active, stdin_at]);
+    o.insert("last_active_at".into(), json!(effective_last_active));
+    o.insert("last_stdin_at".into(), json!(stdin_at));
     // Per-agent resource window (CPU-seconds/RSS/procs) from the background
     // sampler. Null until the sampler's first pass lands; the console degrades
     // to a transparent backdrop.
@@ -2368,5 +2370,51 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(String::from_utf8_lossy(&incremental).contains("incremental"));
+    }
+
+    #[test]
+    fn with_meta_includes_stdin_activity_in_last_active_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("AGENT_YES_HOME");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+
+        let pid = std::process::id();
+        let started_at = 1_700_000_000_000i64;
+        let stdin_at = started_at + 3_600_000;
+        std::fs::create_dir_all(dir.path().join("activity")).unwrap();
+        std::fs::write(
+            dir.path().join("activity").join(format!("{pid}.stdin")),
+            stdin_at.to_string(),
+        )
+        .unwrap();
+
+        let rec = PidRecord {
+            mode: None,
+            pid,
+            cli: "claude".to_string(),
+            prompt: None,
+            cwd: dir.path().to_string_lossy().into_owned(),
+            log_file: None,
+            fifo_file: None,
+            status: "active".to_string(),
+            unresponsive: false,
+            exit_code: None,
+            exit_reason: None,
+            started_at,
+            wrapper_pid: Some(pid),
+            parent_pid: None,
+            agent_id: None,
+            title: None,
+            permissions: None,
+            quota_wait: None,
+        };
+        let meta = with_meta(&rec);
+        assert_eq!(meta["last_stdin_at"], stdin_at);
+        assert_eq!(meta["last_active_at"], stdin_at);
+
+        match prev {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
     }
 }

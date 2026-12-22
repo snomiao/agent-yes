@@ -39,6 +39,7 @@ import {
   extractTaskCounts,
   isSlashCommand,
   isUserTyping,
+  lastStdinAt as readTerminalStdinAt,
   listRecords,
   readNotes,
   readLogForRender,
@@ -63,6 +64,8 @@ import { isTermToken, mintTermToken, verifyTermToken, type TermScope } from "./t
 import { isCallbackRevoked, loadCallbackSecretReadOnly } from "./callback.ts";
 import { CLAUDE_SESSION_PIN_ENV } from "./sessionEnv.ts";
 import { MAX_CALLBACK_MSG_BYTES, frameVisitorMessage, verifyCapability } from "./callbackCore.ts";
+import { pickLastActive } from "./lsIdle.ts";
+import { eventFile } from "./stream/state.ts";
 import { isRedundantViewerReply, isTerminalReply } from "./terminalReply.ts";
 import { framePaste, shouldFramePaste } from "./bracketedPaste.ts";
 import * as serveSampler from "./serveSampler.ts";
@@ -3397,22 +3400,36 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     // dot and the CLI agree.
     const question =
       status !== "exited" && !r.unresponsive ? await logNeedsInput(r.log_file, r.cli) : null;
-    // Last-active time: the log file's mtime, i.e. when the agent last wrote
-    // output (stdout). The console's left panel shows the age off this instead
-    // of started_at, so a long-lived-but-quiet agent reads as stale, not "new".
-    // Falls back to started_at when there's no log yet (freshly spawned).
-    const lastActiveAt = r.log_file
-      ? await stat(r.log_file)
-          .then((s) => s.mtimeMs)
-          .catch(() => r.started_at)
-      : r.started_at;
+    // Last-active time: newest of the output log (or stream event file) mtime,
+    // meaningful stdin / terminal keystroke activity, and started_at — matching
+    // `ay ls`'s local IDLE clock so remote and local views agree.
+    const outputAt =
+      r.mode === "stream"
+        ? ((await stat(eventFile(r))
+            .then((s) => s.mtimeMs)
+            .catch(() => null)) ??
+          (r.log_file
+            ? await stat(r.log_file)
+                .then((s) => s.mtimeMs)
+                .catch(() => null)
+            : null))
+        : r.log_file
+          ? await stat(r.log_file)
+              .then((s) => s.mtimeMs)
+              .catch(() => null)
+          : null;
     // Last-stdin time: when this agent was last fed MEANINGFUL input — a real
-    // keystroke, the console composer, or an `ay send` (local or remote) — but NOT
-    // the TUI's terminal-protocol auto-replies, which would otherwise make a resize
-    // or redraw look like input. The console flashes a row when this advances (so a
-    // collaborator sees input land even when they weren't the one sending it) and can
-    // sort by it. See resolveLastStdinAt / noteStdinWrite. Null for exited agents.
-    const lastStdinAt = status !== "exited" ? await resolveLastStdinAt(r) : null;
+    // keystroke (activity/<pid>.stdin), the console composer, or an `ay send`
+    // (local or remote) — but NOT the TUI's terminal-protocol auto-replies,
+    // which would otherwise make a resize or redraw look like input. Null for
+    // exited agents.
+    const fifoStdinAt = status !== "exited" ? await resolveLastStdinAt(r) : null;
+    const termStdinAt = status !== "exited" ? await readTerminalStdinAt(r.pid) : null;
+    const lastStdinAt =
+      fifoStdinAt !== null || termStdinAt !== null
+        ? Math.max(fifoStdinAt ?? Number.NEGATIVE_INFINITY, termStdinAt ?? Number.NEGATIVE_INFINITY)
+        : null;
+    const lastActiveAt = pickLastActive(r.started_at, outputAt, lastStdinAt);
     // Where the agent works now (its shells' cwd, sampled by the Rust wrapper),
     // not just where it was spawned: the console labels and groups agents by it.
     const where = await resolveWorkDir(r);

@@ -19,6 +19,58 @@ export function pickLastActive(startedAt: number, ...times: (number | null | und
   return best;
 }
 
+/**
+ * Latest known activity timestamp on a local or remote `/api/ls` row: combines
+ * `last_active_at` (output log or stream event-file mtime) and `last_stdin_at`
+ * (keystroke / stdin write), falling back to `started_at`. Null when none of
+ * the three is a finite number.
+ */
+export function rowLastActiveAt(row: {
+  started_at?: number | null;
+  last_active_at?: number | null;
+  last_stdin_at?: number | null;
+}): number | null {
+  let best: number | null = null;
+  for (const t of [row.last_active_at, row.last_stdin_at, row.started_at]) {
+    if (typeof t === "number" && Number.isFinite(t) && (best === null || t > best)) best = t;
+  }
+  return best;
+}
+
+/**
+ * Decorate each fleet host's rows with `last_active` / `idle_for_s` and, when
+ * `idleOverMs` is set, apply `--idle-over`. Stale / unconfirmed cached remote
+ * hosts (`cached: true`) are excluded from `--idle-over` candidates so an old
+ * snapshot of an active agent is never falsely flagged as idle; their host
+ * names are returned in `skippedCachedHosts`.
+ */
+export function applyFleetIdle<H extends { host: string; records: any[]; cached?: boolean }>(
+  hosts: H[],
+  idleNow: number,
+  idleOverMs?: number | null,
+): { skippedCachedHosts: string[] } {
+  const skippedCachedHosts: string[] = [];
+  for (const h of hosts) {
+    if (idleOverMs != null && h.cached) {
+      skippedCachedHosts.push(h.host);
+      h.records = [];
+      continue;
+    }
+    const out = h.records.map((r) => ({ ...r, ...idleFields(rowLastActiveAt(r), idleNow) }));
+    h.records =
+      idleOverMs == null
+        ? out
+        : filterIdleOver(
+            out,
+            idleOverMs,
+            idleNow,
+            (r) => rowLastActiveAt(r),
+            (r) => r.status === "stopped" || r.status === "exited",
+          );
+  }
+  return { skippedCachedHosts };
+}
+
 /** The `last_active` (ISO) and `idle_for_s` fields `ay ls --json` adds to each row. */
 export function idleFields(
   lastActiveAt: number | null | undefined,
