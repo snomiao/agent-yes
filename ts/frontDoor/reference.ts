@@ -192,24 +192,14 @@ const PRE: PreForm[] = [
   { id: "use-skills", token: "--use-skills", value: "none" },
   { id: "yes", token: "--yes", value: "none" },
   { id: "yes", token: "-y", value: "none" },
+  { id: "stream", token: "--stream", value: "none" },
   { id: "prompt", token: "--prompt", value: "separate" },
   { id: "prompt", token: "--prompt=", value: "joined" },
   { id: "prompt", token: "-p", value: "separate" },
 ];
 
 /** T4: tokens that act wherever they stand. A token ending in `=` is a prefix. */
-const ANYWHERE = [
-  "--version",
-  "-v",
-  "--rust",
-  "--rust=",
-  "--swarm",
-  "--swarm=",
-  "--cli",
-  "--cli=",
-  "--output-format",
-  "--output-format=",
-];
+const ANYWHERE = ["--version", "-v", "--rust", "--rust=", "--swarm", "--swarm=", "--cli", "--cli="];
 
 /** T7: the modes whose `.env.M` and `.env.M.local` bun loads (and NODE_ENV's value). */
 const ENV_FILE_MODES = ["development", "production", "test"];
@@ -638,7 +628,6 @@ export function decide(command: "ay", args: string[], probes: Probes): Decision 
   if (!probes.homeDir) return back("home-dir-missing");
   if (!probes.migrated) return back("migration-due");
   if (probes.config !== null) return back(`config-${probes.config}`);
-  if (probes.configStreamClis.includes(cli)) return back("config-stream-args");
   if (probes.exeDirConfig) return back("exe-dir-config");
   if (probes.cwdOccupied) return back("cwd-occupied");
   // The banner: only where banner.json measured this kind of stdout on this system.
@@ -799,14 +788,13 @@ export function launcherObjections(o: Oracle, cli: string | undefined): string[]
   const c = parse.config;
   if (c) {
     if (c.useRust !== true) out.push("useRust is not true");
-    for (const key of ["detach", "attach", "tray", "verbose", "stream"] as const)
+    for (const key of ["detach", "attach", "tray", "verbose"] as const)
       if (c[key]) out.push(`${key} is set`);
     if (c.showVersion) out.push("showVersion is set");
     if (c.appendPrompt !== undefined) out.push("appendPrompt is set");
     if (cli !== undefined && c.cli !== cli) out.push(`the parsed CLI is ${c.cli}, not ${cli}`);
   }
   if (!o.detachUnchanged) out.push("stripDetachFlag changes or refuses the arguments");
-  if (o.stream) out.push("planClaudeStream plans a stream launch");
   if (o.fork) out.push("shouldForkNested is true");
   return out;
 }

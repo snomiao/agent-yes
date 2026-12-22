@@ -218,6 +218,16 @@ function seconds(text, fallbackMs, what) {
   return value * 1000;
 }
 
+// End with `code` once the event loop drains, not with an immediate
+// process.exit(): on Windows that can abort node (libuv's
+// `!(handle->flags & UV_HANDLE_CLOSING)` assertion in src/win/async.c) while
+// fetch's sockets are still closing. The unref'd timer forces the exit only if
+// something still holds the loop open a few seconds later.
+function finish(code) {
+  process.exitCode = code;
+  setTimeout(() => process.exit(code), 3_000).unref();
+}
+
 async function main() {
   const [name, version, ...rest] = process.argv.slice(2);
   let options;
@@ -251,12 +261,12 @@ async function main() {
     console.log(
       `${name}@${version} is on npm after ${total}s (listed after ${Math.round(result.listedMs / 1000)}s)`,
     );
-    process.exit(0);
+    return finish(0);
   }
   console.error(
     `${name}@${version} is not on npm after ${Math.round(options.budgetMs / 1000)}s: ${result.stage}`,
   );
-  process.exit(1);
+  finish(1);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))

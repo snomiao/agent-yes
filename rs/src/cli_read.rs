@@ -688,8 +688,8 @@ pub(crate) fn resolve_one(
         return Ok(matches[0].clone());
     }
 
-    // On interactive Unix TTY, hand back to JS for the arrow-key picker.
-    if std::io::stderr().is_terminal() && !cfg!(windows) {
+    // On an interactive terminal, hand back to JS for the arrow-key picker.
+    if std::io::stderr().is_terminal() && (!cfg!(windows) || std::io::stdin().is_terminal()) {
         return Err(ResolveError::HandBack);
     }
 
@@ -892,17 +892,54 @@ struct LiveStateInfo {
     activity: Option<String>,
     log_mtime_ms: Option<i64>,
     screen_lines: Option<Vec<String>>,
+    cost_usd: Option<f64>,
+    pending_req: Option<crate::stream::types::PendingRequest>,
 }
 
 fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
     let alive = rec.record.status != "exited" && is_process_alive(rec.record.pid);
     if !alive {
+        let cost_usd = if crate::stream::state::is_stream_record(&rec.record) {
+            crate::stream::state::read_stream_snapshot(&rec.record).cost_usd
+        } else {
+            None
+        };
         return LiveStateInfo {
             state: "stopped",
             question: None,
             activity: None,
             log_mtime_ms: rec.record.log_file.as_deref().and_then(file_mtime_ms),
             screen_lines: None,
+            cost_usd,
+            pending_req: None,
+        };
+    }
+
+    if crate::stream::state::is_stream_record(&rec.record) {
+        let snap = crate::stream::state::read_stream_snapshot(&rec.record);
+        let events_path = crate::stream::state::event_file_for(
+            rec.record.log_file.as_deref(),
+            &rec.record.cwd,
+            rec.record.pid,
+        );
+        let events_mtime = events_path
+            .to_str()
+            .and_then(file_mtime_ms)
+            .or_else(|| rec.record.log_file.as_deref().and_then(file_mtime_ms));
+        let state: &'static str = match snap.state.as_str() {
+            "idle" => "idle",
+            "needs_input" => "needs_input",
+            "stuck" => "stuck",
+            _ => "active",
+        };
+        return LiveStateInfo {
+            state,
+            question: snap.question,
+            activity: snap.model.map(|m| format!("stream · {m}")),
+            log_mtime_ms: events_mtime,
+            screen_lines: None,
+            cost_usd: snap.cost_usd,
+            pending_req: snap.pending_req,
         };
     }
 
@@ -930,6 +967,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
             activity,
             log_mtime_ms,
             screen_lines,
+            cost_usd: None,
+            pending_req: None,
         };
     }
 
@@ -940,6 +979,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
             activity,
             log_mtime_ms,
             screen_lines,
+            cost_usd: None,
+            pending_req: None,
         };
     }
 
@@ -952,6 +993,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
                     activity,
                     log_mtime_ms,
                     screen_lines,
+                    cost_usd: None,
+                    pending_req: None,
                 };
             }
         }
@@ -963,6 +1006,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
         activity,
         log_mtime_ms,
         screen_lines,
+        cost_usd: None,
+        pending_req: None,
     }
 }
 
@@ -1294,6 +1339,12 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
                 obj.insert("workdir_at".into(), json!(r.workdir_at));
                 obj.insert("state".into(), json!(live.state));
                 obj.insert("question".into(), json!(live.question));
+                if let Some(c) = live.cost_usd {
+                    obj.insert("cost_usd".into(), json!(c));
+                }
+                if let Some(ref pr) = live.pending_req {
+                    obj.insert("pending_req".into(), json!(pr));
+                }
             }
             out_arr.push(val);
         }
@@ -1344,11 +1395,16 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
         let cwd_str = cwd_label(r);
         let pid_str = r.record.pid.to_string();
 
+        let cost_str = live
+            .cost_usd
+            .map(|c| format!("${c:.4}"))
+            .unwrap_or_else(|| "-".to_string());
+
         w_pid = w_pid.max(pid_str.len());
         w_cli = w_cli.max(r.record.cli.len());
         w_status = w_status.max(live.state.len());
         w_age = w_age.max(age.len());
-        w_cost = w_cost.max(1);
+        w_cost = w_cost.max(cost_str.len());
         w_cwd = w_cwd.max(cwd_str.chars().count());
 
         let (tasks, badges, git, typing) = if alive {
@@ -1439,7 +1495,7 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
             cli: r.record.cli.clone(),
             status: live.state.to_string(),
             age,
-            cost: "-".to_string(),
+            cost: cost_str,
             cwd: cwd_str,
             label,
             alive,
@@ -2090,9 +2146,10 @@ fn build_status_snapshot(rec: &EnrichedRecord) -> Value {
     let live = derive_live_state(rec);
     let notes = read_notes();
     let note = notes.get(&rec.record.pid).cloned();
-    json!({
+    let mut snap = json!({
         "pid": rec.record.pid,
         "cli": rec.record.cli,
+        "mode": rec.record.mode,
         "cwd": rec.record.cwd,
         "workdir": rec.workdir,
         "workdir_source": rec.workdir_source,
@@ -2106,7 +2163,16 @@ fn build_status_snapshot(rec: &EnrichedRecord) -> Value {
         "exit_code": rec.record.exit_code,
         "exit_reason": rec.record.exit_reason,
         "log_file": rec.record.log_file,
-    })
+    });
+    if let Some(obj) = snap.as_object_mut() {
+        if let Some(c) = live.cost_usd {
+            obj.insert("cost_usd".into(), json!(c));
+        }
+        if let Some(pr) = live.pending_req {
+            obj.insert("pending_req".into(), json!(pr));
+        }
+    }
+    snap
 }
 
 pub fn run_status(args: &[String]) -> CliOutcome {
