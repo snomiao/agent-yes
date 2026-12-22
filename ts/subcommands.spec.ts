@@ -6016,6 +6016,165 @@ describe("agy subagent focus and composer guard", () => {
 });
 
 describe("ay attach replay formatting", () => {
+  it("keeps TTY colors and resumes live echo inside the composer above the footer", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 20, rows: 6 };
+    const raw = "\x1b[?1049h\x1b[31mRED\x1b[0m\x1b[4;1H│ >        │\x1b[6;1HF\x1b[4;5H";
+    const replay = await renderAttachReplay(Buffer.from(raw), size, true);
+    const live = "x\x1b[38;2;1;2;3m界\x1b[0m";
+    async function screen(snapshot: string) {
+      const term = new Terminal({ ...size, allowProposedApi: true });
+      try {
+        await new Promise<void>((done) => term.write(snapshot + live, done));
+        const buffer = term.buffer.active;
+        return {
+          red: buffer.getLine(0)?.getCell(0)?.getFgColor(),
+          composer: buffer.getLine(3)?.translateToString(true),
+          rgb: buffer.getLine(3)?.getCell(5)?.getFgColor(),
+          footer: buffer.getLine(5)?.translateToString(true),
+          cursor: [buffer.cursorX, buffer.cursorY],
+        };
+      } finally {
+        term.dispose();
+      }
+    }
+    const original = await screen(raw);
+    expect(original).toMatchObject({
+      red: 1,
+      composer: "│ > x界    │",
+      rgb: 0x010203,
+      footer: "F",
+    });
+    expect(await screen(formatAttachReplayOutput(replay, true, true))).toEqual(original);
+  });
+
+  it("replays at the agent PTY geometry while clamping to a smaller attach viewport", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    // Normal-screen session with cursor on row 2 (0-based 1) and footer on row 8:
+    // rowOffset shifts to 1 so the cursor row stays visible at viewport row 0
+    // while rows/cols outside the 15x4 viewport are safely clamped.
+    const raw =
+      "\x1b[1;1H" + "X".repeat(30) + "\x1b[2;1H" + "Y".repeat(25) + "\x1b[8;1HFOOTER\x1b[2;4H";
+    const replay = await renderAttachReplay(Buffer.from(raw), { cols: 30, rows: 8 }, true, {
+      cols: 15,
+      rows: 4,
+    });
+    const term = new Terminal({ cols: 15, rows: 4, scrollback: 0, allowProposedApi: true });
+    try {
+      await new Promise<void>((done) =>
+        term.write(formatAttachReplayOutput(replay, true, false), done),
+      );
+      const buf = term.buffer.active;
+      expect(buf.getLine(0)?.translateToString(true)).toBe("Y".repeat(15));
+      expect(buf.getLine(1)?.translateToString(true)).toBe("");
+      expect(buf.getLine(2)?.translateToString(true)).toBe("");
+      expect(buf.getLine(3)?.translateToString(true)).toBe("");
+      expect([buf.cursorX, buf.cursorY]).toEqual([3, 0]);
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("preserves pending autowrap across the replay-to-live boundary for ASCII and wide glyphs", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 10, rows: 4 };
+
+    for (const raw of ["\x1b[32m1234567890\x1b[0m", "\x1b[32m12345678界\x1b[0m"]) {
+      const replay = await renderAttachReplay(Buffer.from(raw), size, true, size);
+      const live = "Z";
+
+      const run = async (stream: string) => {
+        const term = new Terminal({ ...size, scrollback: 0, allowProposedApi: true });
+        try {
+          await new Promise<void>((done) => term.write(stream, done));
+          const buf = term.buffer.active;
+          return {
+            row0: buf.getLine(0)?.translateToString(true),
+            row1: buf.getLine(1)?.translateToString(true),
+            fg0: buf.getLine(0)?.getCell(0)?.getFgColor(),
+            fg1: buf.getLine(1)?.getCell(0)?.getFgColor(),
+            cursor: [buf.cursorX, buf.cursorY],
+          };
+        } finally {
+          term.dispose();
+        }
+      };
+
+      const original = await run(raw + live);
+      expect(original.row1).toBe("Z");
+      expect(original.cursor).toEqual([1, 1]);
+      expect(await run(formatAttachReplayOutput(replay, true, false) + live)).toEqual(original);
+    }
+  });
+
+  it("stays top-anchored for truncated alt-screen logs when initialAltScreen is true", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    // Truncated tail slice does NOT contain `\x1b[?1049h` (it appeared only in headBuf).
+    const tailOnly = "\x1b[1;1HTUI-HEADER\x1b[8;1HSTATUS\x1b[8;7H";
+    const replay = await renderAttachReplay(
+      Buffer.from(tailOnly),
+      { cols: 20, rows: 8 },
+      true,
+      { cols: 20, rows: 4 },
+      true,
+    );
+    const term = new Terminal({ cols: 20, rows: 4, scrollback: 0, allowProposedApi: true });
+    try {
+      await new Promise<void>((done) =>
+        term.write(formatAttachReplayOutput(replay, true, true), done),
+      );
+      const buf = term.buffer.active;
+      // Top-anchored at row 0: preserves TUI header instead of shifting rowOffset to bottom rows.
+      expect(buf.getLine(0)?.translateToString(true)).toBe("TUI-HEADER");
+      expect(buf.getLine(3)?.translateToString(true)).toBe("");
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("preserves active SGR rendition across the replay-to-live boundary including pending-wrap", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 10, rows: 4 };
+
+    // Case 1: active red SGR without trailing reset, mid-row.
+    // Case 2: active red SGR set without printing a cell.
+    // Case 3: active red SGR ending exactly at right margin (pending-wrap path).
+    for (const raw of ["\x1b[31mred", "\x1b[31m", "\x1b[31m1234567890"]) {
+      const replay = await renderAttachReplay(Buffer.from(raw), size, true, size);
+      const live = "more";
+
+      const run = async (stream: string) => {
+        const term = new Terminal({ ...size, scrollback: 0, allowProposedApi: true });
+        try {
+          await new Promise<void>((done) => term.write(stream, done));
+          const buf = term.buffer.active;
+          const liveRow = raw.endsWith("1234567890") ? 1 : 0;
+          const liveCol = raw === "\x1b[31mred" ? 3 : 0;
+          const cell = buf.getLine(liveRow)?.getCell(liveCol);
+          return {
+            row0: buf.getLine(0)?.translateToString(true),
+            row1: buf.getLine(1)?.translateToString(true),
+            liveChar: cell?.getChars(),
+            liveFg: cell?.getFgColor(),
+            cursor: [buf.cursorX, buf.cursorY],
+          };
+        } finally {
+          term.dispose();
+        }
+      };
+
+      const original = await run(raw + live);
+      expect(original.liveChar).toBe("m");
+      expect(original.liveFg).toBe(1);
+      expect(await run(formatAttachReplayOutput(replay, true, false) + live)).toEqual(original);
+    }
+  });
+
   it("renders initial attach replay at the terminal's cols and rows", async () => {
     const { renderAttachReplay } = await loadModule();
     const longLine = "A".repeat(45);
