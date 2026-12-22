@@ -985,15 +985,35 @@ pub fn reveal_installed_console() -> Result<Option<String>> {
     let path = script_path()?;
     #[cfg(not(windows))]
     let path = unit_path()?;
-    let Ok(unit) = std::fs::read_to_string(&path) else {
-        return Ok(None);
-    };
-    let Some(room) = parse_unit_room_link(&unit) else {
+    let unit = std::fs::read_to_string(&path).ok();
+    // An oxmgr install keeps no native unit; its room link lives in a private file.
+    let saved = oxmgr_room_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok());
+    reveal_console_from(unit.as_deref(), saved.as_deref())
+}
+
+/// The reveal rule, over the already-read sources: the native unit's room link
+/// wins, then the one an oxmgr install saved.
+fn reveal_console_from(unit: Option<&str>, saved_room: Option<&str>) -> Result<Option<String>> {
+    let room = unit.and_then(parse_unit_room_link).or_else(|| {
+        saved_room
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+    });
+    let Some(room) = room else {
         return Ok(None);
     };
     let (_webrtc_url, browser_url) =
         super::share::resolve_share_urls(Some(&room), super::share::DEFAULT_SIGHOST)?;
     Ok(Some(browser_url))
+}
+
+/// Where an oxmgr install saves its explicit room link (owner-only), because an
+/// oxmgr registration carries it only as a process env var that nothing can
+/// read back. Removed with the service and by any native (re)install.
+fn oxmgr_room_path() -> Result<PathBuf> {
+    Ok(log_dir()?.join(".serve-room-link"))
 }
 
 fn format_install_console_line(browser_url: &str, show_secrets: bool) -> String {
@@ -1103,6 +1123,14 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
             // stray unit a prior systemd attempt may have left behind.
             let _ = std::fs::remove_file(&path);
             oxmgr_install(&oxmgr, &exe, &args, &env)?;
+            if let Ok(room_file) = oxmgr_room_path() {
+                match env.iter().find(|(k, _)| k == ROOM_LINK_ENV) {
+                    Some((_, room)) => crate::serve::write_private(&room_file, room)?,
+                    None => {
+                        let _ = std::fs::remove_file(&room_file);
+                    }
+                }
+            }
             println!("no systemd --user bus — registered with oxmgr as '{OXMGR_NAME}'");
             println!("installed {OXMGR_NAME} ({exe} {})", args.join(" "));
         } else {
@@ -1159,6 +1187,9 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
 }
 
 fn uninstall_quiet() -> Result<()> {
+    if let Ok(room_file) = oxmgr_room_path() {
+        let _ = std::fs::remove_file(room_file);
+    }
     #[cfg(target_os = "macos")]
     {
         let uid = crate::serve::current_uid();
@@ -1977,5 +2008,19 @@ mod tests {
         assert_eq!(parse_unit_room_link(&plist).as_deref(), Some("a&b"));
         let cmd = format!("@echo off\r\nset \"{ROOM_LINK_ENV}={ROOM}\"\r\n");
         assert_eq!(parse_unit_room_link(&cmd).as_deref(), Some(ROOM));
+    }
+    #[test]
+    fn oxmgr_install_room_link_is_revealed_when_no_native_unit_exists() {
+        let secret = "ab".repeat(32);
+        let room = format!("webrtc://r1:e1.{secret}@s.agent-yes.com");
+        // No native unit, but the saved oxmgr room link is revealed.
+        let got = reveal_console_from(None, Some(&format!("{room}\n"))).unwrap();
+        assert_eq!(
+            got.as_deref(),
+            Some(format!("https://agent-yes.com/w/#r1:e1.{secret}").as_str())
+        );
+        // Nothing saved and no unit: nothing to reveal.
+        assert_eq!(reveal_console_from(None, None).unwrap(), None);
+        assert_eq!(reveal_console_from(None, Some("  \n")).unwrap(), None);
     }
 }
