@@ -818,10 +818,16 @@ describe("recordWireSendInbox for remote stream deliveries", () => {
         record: { pid: 2222, cli: "claude", cwd, agent_id: "me000000aaaa" },
         from: { pid: 1111, cli: "claude", cwd: "/repo/alpha", agent_id: "pe000000bbbb" },
         msg: envelope,
+        stream: true,
       });
       const inbox = await readMailbox(cwd, "inbox");
       expect(inbox).toHaveLength(1);
-      expect(inbox[0]).toMatchObject({ remote: "wire", body: envelope });
+      expect(inbox[0]).toMatchObject({
+        remote: "wire",
+        body: envelope,
+        confirmed: false,
+        submission: "unchecked",
+      });
       const route = resolveReplyRoute(inbox, { agent_id: "me000000aaaa", pid: 2222 }, "3f9a1c2e");
       expect(route.ok).toBe(false);
       if (!route.ok) {

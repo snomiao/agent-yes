@@ -36,6 +36,11 @@ export type ReplyRoute =
   | { ok: true; target: string; remote: false; local: ExactLocalTarget }
   | { ok: false; error: string };
 
+/** Does this inbox record represent a remote/wire delivery? */
+function isWireRecord(rec: MessageRecord): boolean {
+  return Boolean(rec.remote || rec.origin === "wire");
+}
+
 /**
  * Resolve the reply target for `nonce` among `inbox` records delivered to `me`.
  *
@@ -52,7 +57,7 @@ export function resolveReplyRoute(
   const hits = inbox.filter((rec) => {
     if (!partyMatches(rec.to, me.agent_id, me.pid)) return false;
     if (rec.nonce) return rec.nonce.toLowerCase() === nonce.toLowerCase();
-    return Boolean(rec.remote) && bodyHasNonce(rec.body, nonce);
+    return isWireRecord(rec) && bodyHasNonce(rec.body, nonce);
   });
   if (hits.length === 0)
     return {
@@ -63,7 +68,7 @@ export function resolveReplyRoute(
   const targets = new Map<string, { target: string; remote: false; local: ExactLocalTarget }>();
   const unroutableErrors: string[] = [];
   for (const rec of hits) {
-    if (rec.remote) {
+    if (isWireRecord(rec)) {
       unroutableErrors.push(
         `message ${nonce} arrived via remote delivery without verified transport provenance — inspect the message and reply explicitly with \`ay send\``,
       );

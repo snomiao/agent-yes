@@ -142,6 +142,24 @@ describe("resolveReplyRoute", () => {
     if (!r.ok) expect(r.error).toMatch(/different senders/);
   });
 
+  it("includes unattributed wire deliveries (origin: 'wire') in provenance refusal and nonce collision checks", () => {
+    const unattributedWire = rec({
+      nonce: undefined,
+      remote: undefined,
+      origin: "wire",
+      from: null,
+      body: remoteBody('ay send fleet:pe000000bbbb "..."'),
+    });
+    const solo = resolveReplyRoute([unattributedWire], ME, "3f9a1c2e");
+    expect(solo.ok).toBe(false);
+    if (!solo.ok)
+      expect(solo.error).toMatch(/remote delivery without verified transport provenance/);
+
+    const collision = resolveReplyRoute([rec({}), unattributedWire], ME, "3f9a1c2e");
+    expect(collision.ok).toBe(false);
+    if (!collision.ok) expect(collision.error).toMatch(/different senders/);
+  });
+
   it("refuses a message with no agent sender", () => {
     const r = resolveReplyRoute([rec({ from: null, origin: "shell" })], ME, "3f9a1c2e");
     expect(r.ok).toBe(false);

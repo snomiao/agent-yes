@@ -2648,8 +2648,9 @@ export async function recordWireSendInbox(params: {
   msg: string;
   code?: string;
   raw?: boolean;
+  stream?: boolean;
 }): Promise<void> {
-  const { record, from, msg, code = "enter", raw = false } = params;
+  const { record, from, msg, code = "enter", raw = false, stream = false } = params;
   if (!msg) return;
   const senderParty: MailParty | null =
     from && typeof from === "object" && typeof from.pid === "number"
@@ -2676,7 +2677,10 @@ export async function recordWireSendInbox(params: {
     kind: raw === true ? "terminal" : undefined,
     body: msg,
     code: code.toLowerCase() === "enter" ? undefined : code.toLowerCase(),
-    confirmed: true,
+    // Stream deliveries write to the FIFO without waiting for a replay receipt,
+    // so do not mark them confirmed here.
+    confirmed: stream ? false : true,
+    submission: stream ? "unchecked" : undefined,
     wrapped: false,
     remote: senderParty ? "wire" : undefined,
   });
@@ -5134,7 +5138,15 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         const record = await resolveOne(keyword, defaultOpts());
         if (!record.fifo_file)
           return new Response(`pid ${record.pid}: no fifo_file`, { status: 409 });
-        const recordWireInbox = () => recordWireSendInbox({ record, from, msg, code, raw });
+        const recordWireInbox = () =>
+          recordWireSendInbox({
+            record,
+            from,
+            msg,
+            code,
+            raw,
+            stream: record.mode === "stream",
+          });
         if (record.mode === "stream") {
           const { randomUUID } = await import("node:crypto");
           const lines: string[] = [];
