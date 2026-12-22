@@ -6009,7 +6009,10 @@ async function cmdSpawn(rest: string[]): Promise<number> {
 export function assertSelfDelivery(
   sender: Pick<GlobalPidRecord, "pid" | "agent_id"> | null,
   target: Pick<GlobalPidRecord, "pid" | "agent_id">,
+  via?: SenderVia,
 ) {
+  if (via === "env-uncorroborated")
+    throw new Error("ay send: @myself refused for uncorroborated AGENT_YES_PID sender");
   if (!sender?.agent_id || sender.agent_id !== target.agent_id || sender.pid !== target.pid)
     throw new Error("ay send: @myself session changed; refusing delivery");
 }
@@ -6030,7 +6033,7 @@ async function enforceSendGuards(
   const sender = await senderContext();
   // An explicit self subscription is bound to the same live wrapper, never a fuzzy target.
   if (explicitSelf) {
-    assertSelfDelivery(sender.agent, record);
+    assertSelfDelivery(sender.agent, record, sender.via);
     return sender;
   }
 
@@ -6985,11 +6988,14 @@ async function cmdSend(
   };
   const selector = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   const self = selector === "@myself";
+  const selfSender = self ? await resolveSenderVia() : null;
+  if (selfSender?.via === "env-uncorroborated")
+    throw new Error("ay send: @myself refused for uncorroborated AGENT_YES_PID sender");
   const { keyword, lines } = resolveSendInput(
     self ? selector : (internal.target ?? selector),
     argv.stdin,
     argv.lines,
-    self ? await resolveSender() : null,
+    selfSender?.agent ?? null,
   );
   const positionalMessage = argv._.slice(1).map(String).join(" ");
   if (argv.stdin && positionalMessage && positionalMessage !== "-")
@@ -7314,7 +7320,7 @@ async function cmdSend(
   const framePaste = shouldFramePaste({
     supported: Boolean((await cliDefaults())[record.cli]?.bracketedPaste),
     body,
-    isSlashCommand: isSlashCommand(body),
+    isSlashCommand: !prefix && isSlashCommand(body),
   });
   // The cap applies to what is WRITTEN, and the envelope is part of that. The
   // pre-check above saw only the body, so a body just under the limit reaches

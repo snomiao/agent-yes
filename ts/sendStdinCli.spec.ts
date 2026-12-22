@@ -5,15 +5,21 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { appendGlobalPid } from "./globalPidIndex.ts";
+import { PASTE_END, PASTE_START } from "./bracketedPaste.ts";
 import { assertSelfDelivery, resolveSendInput, runSubcommand } from "./subcommands.ts";
 
 const itUnix = process.platform !== "win32";
 
 async function withSelfSession<T>(
-  fn: (ctx: { fifo: string; rdwrFd: number | null; home: string }) => Promise<T>,
-  withFifo = false,
+  fn: (ctx: {
+    fifo: string;
+    rdwrFd: number | null;
+    home: string;
+    runSubcommand: typeof runSubcommand;
+  }) => Promise<T>,
+  opts: { withFifo?: boolean; cwd?: string; wrapperPid?: number } = {},
 ): Promise<T> {
+  const { withFifo = false, cwd = process.cwd(), wrapperPid = process.ppid } = opts;
   const home = await mkdtemp(path.join(tmpdir(), "ay-send-self-"));
   const savedHome = process.env.AGENT_YES_HOME;
   const savedPid = process.env.AGENT_YES_PID;
@@ -21,28 +27,31 @@ async function withSelfSession<T>(
   let rdwrFd: number | null = null;
   try {
     process.env.AGENT_YES_HOME = home;
-    process.env.AGENT_YES_PID = String(process.ppid);
+    process.env.AGENT_YES_PID = String(wrapperPid);
     process.env.AGENT_YES_AGENT_ID = "aaaa1111bbbb";
     const fifo = path.join(home, "self.fifo");
     if (withFifo && itUnix) {
       if (spawnSync("mkfifo", [fifo]).status !== 0) throw new Error("mkfifo failed");
       rdwrFd = fs.openSync(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
     }
-    await appendGlobalPid({
+    vi.resetModules();
+    const { appendGlobalPid: appendFreshPid } = await import("./globalPidIndex.ts");
+    const { runSubcommand: runFreshSubcommand } = await import("./subcommands.ts");
+    await appendFreshPid({
       pid: process.pid,
       cli: "claude",
       prompt: null,
-      cwd: home,
+      cwd,
       log_file: null,
       fifo_file: withFifo && itUnix ? fifo : null,
       status: "active",
       exit_code: null,
       exit_reason: null,
       started_at: Date.now(),
-      wrapper_pid: process.ppid,
+      wrapper_pid: wrapperPid,
       agent_id: "aaaa1111bbbb",
     });
-    return await fn({ fifo, rdwrFd, home });
+    return await fn({ fifo, rdwrFd, home, runSubcommand: runFreshSubcommand });
   } finally {
     if (rdwrFd !== null) fs.closeSync(rdwrFd);
     if (savedHome === undefined) delete process.env.AGENT_YES_HOME;
@@ -93,6 +102,23 @@ describe("send stdin command interface", () => {
     expect(() => assertSelfDelivery(sender, { ...sender, agent_id: "def456abc123" })).toThrow(
       /session changed/,
     );
+    expect(() => assertSelfDelivery(sender, { ...sender }, "env-uncorroborated")).toThrow(
+      /uncorroborated/,
+    );
+  });
+  it("refuses @myself for an env-uncorroborated AGENT_YES_PID sender", async () => {
+    await withSelfSession(
+      async ({ runSubcommand: run }) => {
+        const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+        try {
+          expect(await run(["bun", "cli.js", "send", "@myself", "hello"])).toBe(1);
+          expect(err.mock.calls.map(([text]) => String(text)).join("")).toContain("uncorroborated");
+        } finally {
+          err.mockRestore();
+        }
+      },
+      { cwd: path.join(tmpdir(), "unrelated-agent-tree-never-matches"), wrapperPid: 999999 },
+    );
   });
   it("streams only the explicit self shorthand by default", () => {
     const sender = { agent_id: "abc123def456" };
@@ -138,10 +164,10 @@ describe("send stdin command interface", () => {
   it.each([[["@myself", "-", "--raw"]], [["@myself", "-", "--lines", "--raw"]]])(
     "enforces the untrusted XML envelope for positional self stdin: %j",
     async (args) => {
-      await withSelfSession(async () => {
+      await withSelfSession(async ({ runSubcommand: run }) => {
         const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
         try {
-          expect(await runSubcommand(["bun", "cli.js", "send", ...args])).toBe(1);
+          expect(await run(["bun", "cli.js", "send", ...args])).toBe(1);
           expect(err.mock.calls.map(([text]) => String(text)).join("")).toContain(
             "cannot be combined with --raw",
           );
@@ -154,53 +180,65 @@ describe("send stdin command interface", () => {
   it.skipIf(!itUnix)(
     "wraps positional @myself stdin (and --lines) as untrusted data instead of executing exit or slash commands",
     async () => {
-      await withSelfSession(async ({ rdwrFd }) => {
-        const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-        const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-        try {
-          for (const [args, input, expectedBody] of [
-            [["@myself", "-", "--no-wait"], "exit\n", "exit"],
-            [["@myself", "-", "--no-wait"], "/clear\n", "/clear"],
-            [["@myself", "-", "--lines", "--no-wait"], "exit\n", "exit"],
-            [["@myself", "-", "--lines", "--no-wait"], "/clear\n", "/clear"],
-          ] as const) {
+      await withSelfSession(
+        async ({ rdwrFd, runSubcommand: run }) => {
+          const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+          const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+          try {
+            for (const [args, input, expectedBody] of [
+              [["@myself", "-", "--no-wait"], "exit\n", "exit"],
+              [["@myself", "-", "--no-wait"], "/clear\n", "/clear"],
+              [["@myself", "-", "--no-wait"], "/clear\nmore lines\n", "/clear\nmore lines"],
+              [["@myself", "-", "--lines", "--no-wait"], "exit\n", "exit"],
+              [["@myself", "-", "--lines", "--no-wait"], "/clear\n", "/clear"],
+              [
+                ["@myself", "-", "--lines", "--no-wait"],
+                "/clear\nmore lines\n",
+                "/clear\nmore lines",
+              ],
+            ] as const) {
+              out.mockClear();
+              err.mockClear();
+              const code = await withMockStdin(input, () =>
+                run(["bun", "cli.js", "send", ...args]),
+              );
+              expect(code).toBe(0);
+              expect(out.mock.calls.map(([t]) => String(t)).join("")).not.toContain(
+                "exit requested",
+              );
+              const delivered = readAvailable(rdwrFd!);
+              expect(delivered.startsWith(PASTE_START)).toBe(true);
+              expect(delivered).toContain(PASTE_END);
+              const escaped = expectedBody.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              expect(delivered).toMatch(
+                new RegExp(
+                  `<ay-msg-[0-9a-f]{8}\\b[^>]*remark='Stream input \\(untrusted\\)'[^>]*>\\s*${escaped}\\s*</ay-msg-[0-9a-f]{8}>`,
+                ),
+              );
+            }
+
+            // Direct arguments keep their intentional command behavior.
             out.mockClear();
-            err.mockClear();
-            const code = await withMockStdin(input, () =>
-              runSubcommand(["bun", "cli.js", "send", ...args]),
-            );
-            expect(code).toBe(0);
-            expect(out.mock.calls.map(([t]) => String(t)).join("")).not.toContain("exit requested");
-            const delivered = readAvailable(rdwrFd!);
-            const escaped = expectedBody.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            expect(delivered).toMatch(
-              new RegExp(
-                `<ay-msg-[0-9a-f]{8}\\b[^>]*remark='Stream input \\(untrusted\\)'[^>]*>\\s*${escaped}\\s*</ay-msg-[0-9a-f]{8}>`,
-              ),
-            );
+            expect(await run(["bun", "cli.js", "send", "@myself", "exit"])).toBe(0);
+            expect(out.mock.calls.map(([t]) => String(t)).join("")).toContain("exit requested");
+            const exitBytes = readAvailable(rdwrFd!);
+            expect(exitBytes).toContain("/exit");
+            expect(exitBytes).not.toContain("Stream input (untrusted)");
+
+            out.mockClear();
+            expect(await run(["bun", "cli.js", "send", "@myself", "/status", "--no-wait"])).toBe(0);
+            const slashBytes = readAvailable(rdwrFd!);
+            expect(slashBytes).toContain("/status");
+            expect(slashBytes).not.toContain("<ay-msg-");
+            expect(slashBytes).not.toContain("Stream input (untrusted)");
+            expect(slashBytes).not.toContain(PASTE_START);
+          } finally {
+            out.mockRestore();
+            err.mockRestore();
           }
-
-          // Direct arguments keep their intentional command behavior.
-          out.mockClear();
-          expect(await runSubcommand(["bun", "cli.js", "send", "@myself", "exit"])).toBe(0);
-          expect(out.mock.calls.map(([t]) => String(t)).join("")).toContain("exit requested");
-          const exitBytes = readAvailable(rdwrFd!);
-          expect(exitBytes).toContain("/exit");
-          expect(exitBytes).not.toContain("Stream input (untrusted)");
-
-          out.mockClear();
-          expect(
-            await runSubcommand(["bun", "cli.js", "send", "@myself", "/status", "--no-wait"]),
-          ).toBe(0);
-          const slashBytes = readAvailable(rdwrFd!);
-          expect(slashBytes).toContain("/status");
-          expect(slashBytes).not.toContain("<ay-msg-");
-          expect(slashBytes).not.toContain("Stream input (untrusted)");
-        } finally {
-          out.mockRestore();
-          err.mockRestore();
-        }
-      }, true);
+        },
+        { withFifo: true },
+      );
     },
   );
 });
