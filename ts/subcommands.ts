@@ -9069,6 +9069,7 @@ export function launchFlagsFromArgv(
   let cliSelected = isCliBoundScript(script);
   let afterPositionalCli = false;
   let execSeen = false;
+  let sawBare = false;
   // `--stream` launches treat the first `--` as the wrapper separator and parse
   // what follows as native stream flags (see `parseCliArgs().nativeArgs`).
   const dashAt = rest.indexOf("--");
@@ -9195,17 +9196,21 @@ export function launchFlagsFromArgv(
     } else if (
       cli.startsWith("codex") &&
       cliSelected &&
-      native.length === 0 &&
-      (a === "exec" || (a === "resume" && execSeen))
+      !sawBare &&
+      (a === "exec" ? !execSeen : a === "resume" && execSeen)
     ) {
       // Codex `exec` defines the protocol (non-interactive / `--json` stream). Keep it
       // as the native head so a restart replays `exec [resume …] <flags>`; the
       // `resume` of an `exec resume` relaunch is re-supplied by restart itself.
       if (a === "exec") {
-        native.push("exec");
+        // Global flags may precede it (`codex --model m exec --json`): it still leads.
+        native.unshift("exec");
         execSeen = true;
       }
       afterPositionalCli = true;
+    } else {
+      // Any other bare word is prompt text; a later `exec` is part of it, not a subcommand.
+      sawBare = true;
     }
   }
   return { wrapper, native, passthrough };
@@ -9339,26 +9344,18 @@ export function buildRestartArgv(
     return ["--cli=" + cli, ...wrapper, ...execLead, ...resumeArgs, ...native, ...tail];
   }
   if (isFreshPrompt) {
-    if (native.length > 0 || passthrough.length > 0) {
-      const text = resumeArgs.join(" ");
-      // A dash-leading prompt must be attached with `=` or it parses as a flag.
-      const head = [
-        ...(text.startsWith("-") ? ["--prompt=" + text] : ["--prompt", text]),
-        ...wrapper,
-      ];
-      // Native flags need the positional CLI name to reach the wrapped CLI.
-      return native.length > 0
-        ? [...head, cli, ...native, ...tail]
-        : ["--cli=" + cli, ...head, ...tail];
-    }
-    // A dash-leading prompt, or one that reads as a Codex subcommand (`resume`,
-    // `exec`), must be literal prompt text: delimit it with `--`.
-    if (
-      resumeArgs[0]!.startsWith("-") ||
-      (cli.startsWith("codex") && (resumeArgs[0] === "resume" || resumeArgs[0] === "exec"))
-    ) {
-      return ["--cli=" + cli, ...wrapper, "--", ...resumeArgs];
-    }
+    // Always an explicit --prompt, never a bare positional or a `--` delimiter: the
+    // launch parsers would otherwise swallow the first word as the CLI selector or
+    // read a dash-leading / `resume` / `exec` prompt as a flag or subcommand.
+    const text = resumeArgs.join(" ");
+    const head = [
+      ...(text.startsWith("-") ? ["--prompt=" + text] : ["--prompt", text]),
+      ...wrapper,
+    ];
+    // Native flags need the positional CLI name to reach the wrapped CLI.
+    return native.length > 0
+      ? [...head, cli, ...native, ...tail]
+      : ["--cli=" + cli, ...head, ...tail];
   }
   // Native flags replay after the positional CLI name (flags after `--` are
   // prompt text to the launch parsers). A positional resume subcommand (e.g.

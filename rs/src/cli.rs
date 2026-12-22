@@ -1172,6 +1172,16 @@ mod tests {
     }
 
     #[test]
+    fn explicit_prompt_flag_round_trips_fresh_restart_prompts() {
+        let r = resolve(&["--cli=claude", "--prompt", "fix the bug"]);
+        assert_eq!(r.prompt, Some("fix the bug".into()));
+        assert!(r.cli_args.is_empty());
+        let r = resolve(&["--cli=claude", "--prompt=--model"]);
+        assert_eq!(r.prompt, Some("--model".into()));
+        assert!(r.cli_args.is_empty());
+    }
+
+    #[test]
     fn literal_resume_after_double_dash_is_prompt_text() {
         let r = resolve(&["--cli=codex", "--", "resume", "work"]);
         assert_eq!(r.cli, "codex");

@@ -2201,6 +2201,7 @@ pub fn launch_flags_from_argv_opts(
     let mut cli_selected = is_cli_bound_script(script);
     let mut after_positional_cli = false;
     let mut exec_seen = false;
+    let mut saw_bare = false;
     // `--stream` launches treat the first `--` as the wrapper separator and
     // parse what follows as native stream flags.
     let dash_at = rest.iter().position(|t| t == "--").unwrap_or(rest.len());
@@ -2345,17 +2346,25 @@ pub fn launch_flags_from_argv_opts(
             after_positional_cli = true;
         } else if cli.starts_with("codex")
             && cli_selected
-            && native.is_empty()
-            && (a == "exec" || (a == "resume" && exec_seen))
+            && !saw_bare
+            && (if a == "exec" {
+                !exec_seen
+            } else {
+                a == "resume" && exec_seen
+            })
         {
             // Codex `exec` defines the protocol (non-interactive / `--json`): keep
             // it as the native head; the `resume` of an `exec resume` relaunch is
             // re-supplied by restart itself.
             if a == "exec" {
-                native.push("exec".to_string());
+                // Global flags may precede it (`codex --model m exec --json`): it still leads.
+                native.insert(0, "exec".to_string());
                 exec_seen = true;
             }
             after_positional_cli = true;
+        } else {
+            // Any other bare word is prompt text; a later `exec` belongs to it.
+            saw_bare = true;
         }
         k += 1;
     }
@@ -2530,39 +2539,27 @@ pub fn build_restart_argv_opts(
     }
 
     if is_fresh_prompt {
-        if !native.is_empty() || !passthrough.is_empty() {
-            let text = resume_args.join(" ");
-            // A dash-leading prompt must be attached with `=` or it parses as a flag.
-            let mut head = if text.starts_with('-') {
-                vec![format!("--prompt={text}")]
-            } else {
-                vec!["--prompt".to_string(), text]
-            };
-            head.extend(wrapper);
-            // Native flags need the positional CLI name to reach the wrapped CLI.
-            let mut out = Vec::new();
-            if native.is_empty() {
-                out.push(cli_flag);
-                out.extend(head);
-            } else {
-                out.extend(head);
-                out.push(cli.to_string());
-                out.extend(native);
-            }
-            out.extend(tail);
-            return out;
+        // Always an explicit --prompt, never a bare positional or a `--` delimiter: the
+        // launch parsers would otherwise swallow the first word as the CLI selector or
+        // read a dash-leading / `resume` / `exec` prompt as a flag or subcommand.
+        let text = resume_args.join(" ");
+        let mut head = if text.starts_with('-') {
+            vec![format!("--prompt={text}")]
+        } else {
+            vec!["--prompt".to_string(), text]
+        };
+        head.extend(wrapper);
+        // Native flags need the positional CLI name to reach the wrapped CLI.
+        let mut out = Vec::new();
+        if native.is_empty() {
+            out.push(cli_flag);
+            out.extend(head);
+        } else {
+            out.extend(head);
+            out.push(cli.to_string());
+            out.extend(native);
         }
-        let mut out = vec![cli_flag];
-        out.extend(wrapper);
-        // A dash-leading prompt, or one that reads as a Codex subcommand, must be
-        // literal prompt text: delimit it with `--`.
-        if resume_args[0].starts_with('-')
-            || (cli.starts_with("codex")
-                && (resume_args[0] == "resume" || resume_args[0] == "exec"))
-        {
-            out.push("--".to_string());
-        }
-        out.extend(resume_args.iter().cloned());
+        out.extend(tail);
         return out;
     }
     // Native flags replay after the positional CLI name (flags after `--` are
@@ -3364,6 +3361,62 @@ mod tests {
 
     fn sv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn fresh_prompt_restart_is_always_an_explicit_prompt_flag() {
+        for prompt in ["fix the bug", "--model", "resume"] {
+            let argv =
+                build_restart_argv_opts("claude", None, None, &sv(&[prompt]), &[], true, false);
+            let want = if prompt.starts_with('-') {
+                format!("--prompt={prompt}")
+            } else {
+                "--prompt".to_string()
+            };
+            assert_eq!(argv[0], "--cli=claude");
+            assert_eq!(argv[1], want, "{argv:?}");
+            if !prompt.starts_with('-') {
+                assert_eq!(argv[2], prompt);
+            }
+        }
+    }
+
+    #[test]
+    fn codex_exec_after_global_flags_still_leads_the_restart() {
+        let live = sv(&[
+            "agent-yes",
+            "--stream",
+            "codex",
+            "--model",
+            "example",
+            "exec",
+            "--json",
+        ]);
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            None,
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            true,
+        );
+        assert_eq!(
+            argv,
+            sv(&[
+                "--cli=codex",
+                "exec",
+                "resume",
+                "--last",
+                "--model",
+                "example",
+                "--json"
+            ])
+        );
+        // A prompt word before `exec` makes it prompt text, not the subcommand.
+        let prompted = sv(&["agent-yes", "codex", "fix", "exec"]);
+        let flags = launch_flags_from_argv_opts(&prompted, "codex", None, false);
+        assert!(flags.native.is_empty());
     }
 
     #[test]
