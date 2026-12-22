@@ -209,6 +209,7 @@ export function composerFingerprintRows(texts: string[], cli?: string): string[]
   // not draft. Turn output (`•` bullets at column 0; a draft's own bullets sit
   // indented under the prompt), rules and chrome end the climb.
   let probe = top;
+  let ambiguous = false;
   for (;;) {
     let b = probe;
     while (b > 0 && blank(b - 1)) b--;
@@ -217,14 +218,18 @@ export function composerFingerprintRows(texts: string[], cli?: string): string[]
     const para = texts.slice(t, b);
     // Footer-like text inside a draft paragraph (an indented `  ? for shortcuts`
     // quoted in the draft) is content; only a paragraph made purely of chrome is.
-    const pureChrome = para.every((r) => FOOTER_RE.test(r));
+    // Genuine chrome starts in column 0; an indented footer-like line is ambiguous
+    // (quoted draft text), so it is climbed over and the bottom-8 window kept below.
+    const pureChrome = para.every((r) => /^\S/u.test(r) && FOOTER_RE.test(r));
     if (para.some((r) => /^[•◦]/u.test(r) || CHROME_RULE_RE.test(r)) || pureChrome) break;
+    if (para.some((r) => FOOTER_RE.test(r))) ambiguous = true;
     probe = t;
     if (isPromptRow(texts[t]!, cli)) top = t;
   }
   // The computed draft boundary itself: streaming status above a short draft near
   // the bottom must never be pulled into the fingerprint.
-  return texts.slice(top);
+  // ...except when the boundary was ambiguous: then keep the bottom-8 window too.
+  return texts.slice(ambiguous ? Math.min(top, Math.max(0, texts.length - 8)) : top);
 }
 
 /**

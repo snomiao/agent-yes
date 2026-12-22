@@ -599,7 +599,7 @@ describe("composerFingerprintRows", () => {
     expect(rows).not.toContain("• finished turn output");
   });
   it("still stops at a paragraph that is purely footer chrome", () => {
-    const texts = ["› old", "", "  ? for shortcuts", "", "› draft", ...pad];
+    const texts = ["› old", "", "? for shortcuts", "", "› draft", ...pad];
     expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
   });
   it("keeps a labelled indented rule line inside the draft fingerprint", () => {
@@ -619,5 +619,23 @@ describe("composerFingerprintRows", () => {
   it("still stops at an unindented full-width rule", () => {
     const texts = ["› old", "─".repeat(40), "› draft", ...pad];
     expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
+  });
+  it("keeps the opening paragraph when an indented footer-like paragraph sits inside a short draft", () => {
+    const texts = [
+      ...Array.from({ length: 12 }, () => ""),
+      "• streaming status",
+      "",
+      "› opening",
+      "",
+      "  ? for shortcuts",
+      "",
+      "  › continuation",
+      "",
+      "  gpt-x default · ~/repo",
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows).toContain("› opening");
+    expect(rows).toContain("  › continuation");
   });
 });

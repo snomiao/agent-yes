@@ -6304,6 +6304,13 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
   });
 
+  it("blocks a boxed selection dialog whose chrome sits inside the box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Continue", "  Exit", "  Enter to select", rule].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
   it("blocks an unnumbered boxed selection dialog identified by its dialog footer", async () => {
     const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
     const log =

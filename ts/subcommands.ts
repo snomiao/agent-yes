@@ -5691,7 +5691,11 @@ async function renderComposerRows(
       // Explicit dialog chrome under the box is positive evidence by itself, numbered
       // or not (`❯ Continue` / `  Exit` + `Enter to select`): such a dialog is never
       // submitted into. A composer footer under the box means the chrome is not one.
-      const footerDialog = afterBox.some((t) => DIALOG_FOOTER_RE.test(t));
+      // Chrome INSIDE the box (`❯ Continue` / `  Exit` / `  Enter to select` under one
+      // rule pair) counts as much as chrome under the closing rule.
+      const insideBox =
+        promptIdx >= 0 && boxBottom >= 0 ? texts.slice(promptIdx + 1, boxBottom) : [];
+      const footerDialog = [...insideBox, ...afterBox].some((t) => DIALOG_FOOTER_RE.test(t));
       // The cursor row of a valid box is skipped above, yet a SPECIFIC configured
       // dialog pattern on it (`❯ Yes, I trust this folder`) is still a live dialog.
       // Only the generic numbered-cursor pattern is exempt (an ordinary `1. ...` draft).
