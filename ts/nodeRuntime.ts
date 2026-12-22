@@ -34,7 +34,9 @@ export function liveEnv(): Record<string, string | undefined> {
  * Returns the shim path when the shim is in effect, null when unneeded/impossible.
  */
 export async function ensureNodeRuntime(
-  which: (cmd: string) => string | null = Bun.which,
+  // Without Bun (Node, Vitest) nothing is found, as `whichCommand` in ts/ayScript.ts.
+  which: (cmd: string) => string | null = (cmd) =>
+    typeof Bun !== "undefined" ? Bun.which(cmd) : null,
   { write = true }: { write?: boolean } = {},
 ): Promise<string | null> {
   if (process.platform === "win32") return null;

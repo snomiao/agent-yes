@@ -87,7 +87,7 @@ import { type MailParty, recordInbox } from "./messageLog.ts";
 import { updateGlobalPidStatus } from "./globalPidIndex.ts";
 import { spawnRejectionReason } from "./spawnGate.ts";
 import { findSpawnHiddenLauncher } from "./rustBinary.ts";
-import { ayScript, ayScriptOnPath } from "./ayScript.ts";
+import { ayScript, ayScriptOnPath, whichCommand } from "./ayScript.ts";
 import { spawnHiddenDetached } from "./spawnHiddenDetached.ts";
 import { launchTray } from "./trayApp.ts";
 import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
@@ -813,7 +813,7 @@ function oxmgrHasWindowsFix(bin: string): boolean {
 // absent. AGENT_YES_DAEMON_MANAGER=pm2|oxmgr forces a choice (bypasses the probe).
 function resolveDaemonManager(): DaemonManager | null {
   const oxmgrBin = resolveOxmgrBin();
-  const pm2Bin = Bun.which("pm2");
+  const pm2Bin = whichCommand("pm2");
   const override = process.env.AGENT_YES_DAEMON_MANAGER?.toLowerCase();
   if (override === "pm2") return pm2Bin ? { id: "pm2", bin: pm2Bin } : null;
   if (override === "oxmgr") return oxmgrBin ? { id: "oxmgr", bin: oxmgrBin } : null;
@@ -960,7 +960,7 @@ async function managerRunnable(mgr: DaemonManager, bootstrap = true): Promise<bo
 // else whatever resolveDaemonManager returns.
 async function resolveActiveManager({ bootstrap = true } = {}): Promise<DaemonManager | null> {
   const oxmgr = resolveOxmgrBin();
-  const pm2 = Bun.which("pm2");
+  const pm2 = whichCommand("pm2");
   const present: DaemonManager[] = [];
   if (oxmgr) present.push({ id: "oxmgr", bin: oxmgr });
   if (pm2) present.push({ id: "pm2", bin: pm2 });

@@ -322,17 +322,20 @@ describe("authCli", () => {
       expect(errLines.join("\n")).toContain("ay auth logout:");
       expect(outLines.join("\n")).not.toContain("No saved auth state");
 
-      // A home path under a regular file (ENOTDIR) is also surfaced.
-      const blocker = path.join(home, "blocker");
-      writeFileSync(blocker, "x");
-      errLines.length = 0;
-      expect(
-        await cmdAuth(["logout"], {
-          home: path.join(blocker, "sub"),
-          stdout: () => {},
-          stderr: (l) => errLines.push(l),
-        }),
-      ).toBe(1);
+      // A home path under a regular file (ENOTDIR) is also surfaced. Windows
+      // reports ENOENT for a path below a file, which is "no saved state" there.
+      if (process.platform !== "win32") {
+        const blocker = path.join(home, "blocker");
+        writeFileSync(blocker, "x");
+        errLines.length = 0;
+        expect(
+          await cmdAuth(["logout"], {
+            home: path.join(blocker, "sub"),
+            stdout: () => {},
+            stderr: (l) => errLines.push(l),
+          }),
+        ).toBe(1);
+      }
 
       // A genuinely missing home is still "no saved state".
       expect(
