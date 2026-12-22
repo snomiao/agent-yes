@@ -3,6 +3,7 @@ import {
   carryLineActed,
   currentFullScreenOwned,
   dropStaleRaw,
+  heartbeatPlan,
   claimLineTypingMatches,
   retainFullScreenRaw,
   updateFullScreenOwned,
@@ -1058,6 +1059,9 @@ export default async function agentYes({
   const rawTypingGuard = new RawTypingGuard();
   const fullScreenRawGuard = new RawTypingGuard();
   let lastHeartbeatVisible = "";
+  // A raw match was skipped as stale: re-check raw rules alone on the next tick, leaving
+  // the snapshots (and so the already-fired line actions) untouched.
+  let pendingRawRecheck = false;
   let lastLineAutoActed = false;
   // sendStrings of raw per-line rules active on the latest bottom rows (see heartbeatPrecedence).
   let lastLineRawSends: ReadonlySet<string> = new Set();
@@ -1098,7 +1102,10 @@ export default async function agentYes({
     const renderedChanged = autoTurnedOn || rendered !== lastHeartbeatRendered;
     const visibleAnyChanged = needsVisible && (autoTurnedOn || visible !== lastHeartbeatVisible);
     const visibleChanged = checkFullScreen && visibleAnyChanged;
-    if (!renderedChanged && !visibleAnyChanged) return;
+    const plan = heartbeatPlan({ renderedChanged, visibleAnyChanged, pendingRawRecheck });
+    if (!plan.run) return;
+    pendingRawRecheck = false;
+    const rawOnly = plan.rawOnly;
     lastHeartbeatRendered = rendered;
     lastHeartbeatVisible = visible;
 
@@ -1200,7 +1207,7 @@ export default async function agentYes({
       }
     }
 
-    if (checkRawLine && (renderedChanged || visibleAnyChanged)) {
+    if (checkRawLine && (renderedChanged || visibleAnyChanged || rawOnly)) {
       for (const row of visible.split("\n").filter((r) => r.trim())) {
         if (conf.enter?.some((rx: RegExp) => rx.test(row))) continue; // enter wins on its row
         const rawAll = matchLineTypingRespond(conf.typingRespond, row).filter((m) => m.raw);
@@ -1208,8 +1215,9 @@ export default async function agentYes({
         if (!rawAll.length || !autoResponseAllowed()) continue;
         const { send, skippedRaw } = dropStaleRaw(rawAll, snapshotStale);
         if (skippedRaw) {
-          lastHeartbeatRendered = ""; // re-read the real screen next tick instead of this snapshot
-          lastHeartbeatVisible = "";
+          // Re-check raw rules next tick on the real screen; the snapshots stay, so the
+          // line actions that already fired for them are not replayed.
+          pendingRawRecheck = true;
           continue;
         }
         for (const k of answeredLineRawSends(send, true, ownedNow)) lineRawSends.add(k);
@@ -1222,7 +1230,7 @@ export default async function agentYes({
         }
       }
     }
-    if (renderedChanged || (checkRawLine && visibleAnyChanged)) {
+    if (renderedChanged || (checkRawLine && (visibleAnyChanged || rawOnly))) {
       rawTypingGuard.retain(activeRawKeys);
       lastLineRawSends = lineRawSends;
     }

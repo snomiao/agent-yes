@@ -147,3 +147,19 @@ export function dropStaleRaw(
   const send = matches.filter((m) => !m.raw);
   return { send, skippedRaw: send.length !== matches.length };
 }
+
+/**
+ * What one heartbeat tick should evaluate. `pendingRawRecheck` is set when a raw match was
+ * skipped because an awaited line action outdated the snapshot: the next tick then
+ * re-evaluates the raw rules ONLY (`rawOnly`), on the unchanged screen, without replaying
+ * the bottom-line actions (`enter`, non-raw typing) that already fired for it.
+ */
+export function heartbeatPlan(input: {
+  renderedChanged: boolean;
+  visibleAnyChanged: boolean;
+  pendingRawRecheck: boolean;
+}): { run: boolean; rawOnly: boolean } {
+  const changed = input.renderedChanged || input.visibleAnyChanged;
+  if (changed) return { run: true, rawOnly: false };
+  return input.pendingRawRecheck ? { run: true, rawOnly: true } : { run: false, rawOnly: false };
+}

@@ -11,6 +11,7 @@ import {
   currentFullScreenOwned,
   claimLineTypingMatches,
   dropStaleRaw,
+  heartbeatPlan,
   retainFullScreenRaw,
   selectFullScreenSendsOwned,
   serializeTicks,
@@ -260,5 +261,49 @@ describe("dropStaleRaw", () => {
       skippedRaw: true,
     });
     expect(dropStaleRaw([{ sendString: "n", raw: false }], true).skippedRaw).toBe(false);
+  });
+});
+
+describe("heartbeatPlan", () => {
+  it("re-checks raw rules alone on an unchanged screen, never replaying the line actions", () => {
+    expect(
+      heartbeatPlan({ renderedChanged: false, visibleAnyChanged: false, pendingRawRecheck: false }),
+    ).toEqual({ run: false, rawOnly: false });
+    expect(
+      heartbeatPlan({ renderedChanged: false, visibleAnyChanged: false, pendingRawRecheck: true }),
+    ).toEqual({ run: true, rawOnly: true });
+    // A changed screen is a normal full evaluation, pending or not.
+    expect(
+      heartbeatPlan({ renderedChanged: true, visibleAnyChanged: false, pendingRawRecheck: true }),
+    ).toEqual({ run: true, rawOnly: false });
+  });
+
+  it("fires an awaited enter once and the raw match once the snapshot settles, with no loop", () => {
+    // A screen showing both an `enter` prompt and a raw prompt, unchanged across ticks.
+    const fired: string[] = [];
+    let pendingRawRecheck = false;
+    let lastScreen = "";
+    const screen = "enter-prompt\nraw-prompt";
+    const tick = () => {
+      const changed = screen !== lastScreen;
+      const plan = heartbeatPlan({
+        renderedChanged: changed,
+        visibleAnyChanged: false,
+        pendingRawRecheck,
+      });
+      if (!plan.run) return;
+      lastScreen = screen;
+      pendingRawRecheck = false;
+      let snapshotStale = false;
+      if (!plan.rawOnly) {
+        fired.push("enter"); // the awaited line action
+        snapshotStale = true;
+      }
+      const { send, skippedRaw } = dropStaleRaw([{ sendString: "k", raw: true }], snapshotStale);
+      if (skippedRaw) pendingRawRecheck = true; // keep the snapshot; re-check raw only
+      for (const m of send) fired.push(`raw:${m.sendString}`);
+    };
+    for (let i = 0; i < 10; i++) tick();
+    expect(fired).toEqual(["enter", "raw:k"]);
   });
 });
