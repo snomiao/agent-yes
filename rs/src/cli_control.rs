@@ -2207,9 +2207,25 @@ pub fn launch_flags_from_argv_opts(
     let dash_at = rest.iter().position(|t| t == "--").unwrap_or(rest.len());
     // Also stream when recorded as a stream session or when the native stream
     // flags (`--output-format stream-json`) make the launch an implicit stream.
-    let implicit_stream = rest.iter().enumerate().any(|(idx, t)| {
+    // The Rust handoff `--cli=<cli> … -- <native>` ends wrapper flags at `--`. With a
+    // positional CLI (`ay --stream claude -- explain --model x`) everything after `--`
+    // is literal prompt text: it neither promotes flags nor implies a stream.
+    let cli_flag_launch = rest[..dash_at]
+        .iter()
+        .any(|t| t == "--cli" || t.starts_with("--cli="));
+    let mut via_cli_flag = false;
+    // True once a native flag followed `--cli=<cli>`: the ambiguous short flags are native.
+    let mut native_started = false;
+    let implicit_scan: &[String] = if cli_flag_launch {
+        rest
+    } else {
+        &rest[..dash_at]
+    };
+    let implicit_stream = implicit_scan.iter().enumerate().any(|(idx, t)| {
         ((t == "--output-format" || t == "--input-format")
-            && rest.get(idx + 1).is_some_and(|v| v == "stream-json"))
+            && implicit_scan
+                .get(idx + 1)
+                .is_some_and(|v| v == "stream-json"))
             || t == "--output-format=stream-json"
             || t == "--input-format=stream-json"
     });
@@ -2223,7 +2239,7 @@ pub fn launch_flags_from_argv_opts(
     let mut k = 0usize;
     while k < rest.len() {
         let a = &rest[k];
-        if a == "--" && stream_launch && !stream_sep_seen {
+        if a == "--" && stream_launch && !stream_sep_seen && cli_flag_launch {
             stream_sep_seen = true;
             after_positional_cli = true;
             cli_selected = true;
@@ -2248,17 +2264,21 @@ pub fn launch_flags_from_argv_opts(
                         k += 1;
                     }
                     cli_selected = true;
+                    via_cli_flag = true;
                     k += 1;
                     continue;
                 }
-                if name == "--prompt" || name == "-p" {
+                // Past the first native flag, clap's trailing args are the wrapped CLI's
+                // own: `-c key=val` (config override) and `-p profile` are native there.
+                let ambiguous_short = native_started && (a == "-c" || a == "-p");
+                if !ambiguous_short && (name == "--prompt" || name == "-p") {
                     if !has_eq && k + 1 < rest.len() {
                         k += 1;
                     }
                     k += 1;
                     continue;
                 }
-                if name == "-c" || name == "--continue" {
+                if !ambiguous_short && (name == "-c" || name == "--continue") {
                     k += 1;
                     continue;
                 }
@@ -2269,7 +2289,7 @@ pub fn launch_flags_from_argv_opts(
                     k += 1;
                     continue;
                 }
-                if is_wrapper_bool_flag(name) {
+                if !ambiguous_short && is_wrapper_bool_flag(name) {
                     wrapper.push(a.clone());
                     // Keep an explicit `--yes false` / `--yes true` value paired with its flag.
                     if !has_eq && rest.get(k + 1).is_some_and(|v| v == "true" || v == "false") {
@@ -2292,7 +2312,7 @@ pub fn launch_flags_from_argv_opts(
                     k += 1;
                     continue;
                 }
-                if is_wrapper_value_flag(name) {
+                if !ambiguous_short && is_wrapper_value_flag(name) {
                     wrapper.push(a.clone());
                     if !has_eq && k + 1 < rest.len() {
                         k += 1;
@@ -2319,6 +2339,11 @@ pub fn launch_flags_from_argv_opts(
             }
             let target = &mut native;
             target.push(a.clone());
+            // Clap's trailing args start at the first non-wrapper flag after
+            // `--cli=<cli>`: from here on `-c` / `-p` are the wrapped CLI's own flags.
+            if via_cli_flag {
+                native_started = true;
+            }
             let stream_bool =
                 stream_launch && after_positional_cli && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
             // Claude's boolean flags never take a value, interactive launches included.
@@ -3510,6 +3535,60 @@ mod tests {
         );
         assert!(argv.contains(&"-r".to_string()), "{argv:?}");
         assert!(!argv.contains(&"old-session-id".to_string()), "{argv:?}");
+    }
+
+    #[test]
+    fn native_mode_starts_at_the_first_native_flag_after_cli_flag() {
+        let live = sv(&[
+            "agent-yes",
+            "--cli=codex",
+            "--model",
+            "example",
+            "-c",
+            "model_reasoning_effort=high",
+        ]);
+        let flags = launch_flags_from_argv_opts(&live, "codex", None, false);
+        assert_eq!(
+            flags.native,
+            sv(&["--model", "example", "-c", "model_reasoning_effort=high"])
+        );
+        assert!(flags.wrapper.is_empty(), "{:?}", flags.wrapper);
+    }
+
+    #[test]
+    fn escaped_stream_prompt_text_never_becomes_a_native_flag() {
+        let live = sv(&[
+            "agent-yes",
+            "--stream",
+            "claude",
+            "--",
+            "explain",
+            "--model",
+            "example",
+        ]);
+        let flags = launch_flags_from_argv_opts(&live, "claude", None, false);
+        assert!(flags.native.is_empty(), "{:?}", flags.native);
+        // Prompt-only `--output-format stream-json` text does not imply a stream either.
+        let text = sv(&[
+            "agent-yes",
+            "claude",
+            "--",
+            "--output-format",
+            "stream-json",
+        ]);
+        let flags = launch_flags_from_argv_opts(&text, "claude", None, false);
+        assert!(flags.native.is_empty(), "{:?}", flags.native);
+        // The Rust handoff form still carries native flags after `--`.
+        let handoff = sv(&[
+            "agent-yes",
+            "--cli=claude",
+            "--stream",
+            "--",
+            "--model",
+            "m",
+        ]);
+        let flags = launch_flags_from_argv_opts(&handoff, "claude", None, false);
+        assert_eq!(flags.native, sv(&["--model", "m"]));
     }
 
     #[test]

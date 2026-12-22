@@ -9189,9 +9189,17 @@ export function launchFlagsFromArgv(
   // `--stream` launches treat the first `--` as the wrapper separator and parse
   // what follows as native stream flags (see `parseCliArgs().nativeArgs`).
   const dashAt = rest.indexOf("--");
+  // The Rust handoff `--cli=<cli> … -- <native>` ends wrapper flags at `--`. With a
+  // positional CLI (`ay --stream claude -- explain --model x`) everything after `--`
+  // is literal prompt text instead, and must neither promote flags nor imply a stream.
+  const beforeDash = dashAt === -1 ? rest : rest.slice(0, dashAt);
+  const cliFlagLaunch = beforeDash.some((t) => t === "--cli" || t.startsWith("--cli="));
+  let viaCliFlag = false;
+  // True once a native flag followed `--cli=<cli>`: the ambiguous short flags are native.
+  let nativeStarted = false;
   // Also stream when recorded as a stream session or when the native stream
   // flags (`--output-format stream-json`) make the launch an implicit stream.
-  const implicitStream = rest.some(
+  const implicitStream = (cliFlagLaunch ? rest : beforeDash).some(
     (t, idx) =>
       (t === "--output-format" && rest[idx + 1] === "stream-json") ||
       t === "--output-format=stream-json" ||
@@ -9208,7 +9216,7 @@ export function launchFlagsFromArgv(
 
   for (let k = 0; k < rest.length; k++) {
     const a = rest[k]!;
-    if (a === "--" && streamLaunch && !streamSepSeen) {
+    if (a === "--" && streamLaunch && !streamSepSeen && cliFlagLaunch) {
       streamSepSeen = true;
       afterPositionalCli = true;
       cliSelected = true;
@@ -9230,22 +9238,26 @@ export function launchFlagsFromArgv(
         if (name === "--cli") {
           if (!hasEq && k + 1 < rest.length) k++;
           cliSelected = true;
+          viaCliFlag = true;
           continue;
         }
-        if (name === "--prompt" || name === "-p") {
+        // Past the first native flag, clap's trailing args are the wrapped CLI's own:
+        // `-c key=val` (config override) and `-p profile` are native there.
+        const ambiguousShort = nativeStarted && (a === "-c" || a === "-p");
+        if (!ambiguousShort && (name === "--prompt" || name === "-p")) {
           if (!hasEq && k + 1 < rest.length) k++;
           continue;
         }
         // Wrapper resume flags (`-c` / `--continue`): always dropped so
         // restart's own resumeArgs (or --fresh) decides without duplicates.
-        if (name === "-c" || name === "--continue") {
+        if (!ambiguousShort && (name === "-c" || name === "--continue")) {
           continue;
         }
         if (INTERNAL_DROP_VALUE_FLAGS.has(name)) {
           if (!hasEq && k + 1 < rest.length) k++;
           continue;
         }
-        if (isWrapperBoolFlag(name)) {
+        if (!ambiguousShort && isWrapperBoolFlag(name)) {
           wrapper.push(a);
           // Keep an explicit `--yes false` / `--yes true` value paired with its flag.
           if (!hasEq && (rest[k + 1] === "true" || rest[k + 1] === "false")) {
@@ -9260,7 +9272,7 @@ export function launchFlagsFromArgv(
           }
           continue;
         }
-        if (WRAPPER_VALUE_FLAGS.has(name)) {
+        if (!ambiguousShort && WRAPPER_VALUE_FLAGS.has(name)) {
           wrapper.push(a);
           if (!hasEq && k + 1 < rest.length) wrapper.push(rest[++k]!);
           continue;
@@ -9281,6 +9293,9 @@ export function launchFlagsFromArgv(
       // The `--last` of an `exec resume --last` relaunch is re-supplied by restart.
       if (execSeen && a === "--last" && rest[k - 1] === "resume") continue;
       target.push(a);
+      // Rust's clap trailing args start at the first non-wrapper flag after `--cli=<cli>`:
+      // from here on `-c` / `-p` are the wrapped CLI's own flags, not wrapper ones.
+      if (viaCliFlag) nativeStarted = true;
       const streamBool = streamLaunch && afterPositionalCli && STREAM_BOOLEAN_FLAGS.has(a);
       // Claude's boolean flags never take a value, interactive launches included:
       // `ay claude --dangerously-skip-permissions 'do it'` must not replay the prompt.

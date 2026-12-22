@@ -4614,6 +4614,37 @@ describe("subcommands.buildRestartArgv", () => {
       ),
     ).toEqual(["--cli=codex", "resume", "--last"]);
   });
+  it("keeps -c / -p native once native flags start after --cli=<cli>", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    const flags = launchFlagsFromArgv(
+      ["/x/agent-yes", "--cli=codex", "--model", "example", "-c", "model_reasoning_effort=high"],
+      "codex",
+    );
+    expect(flags.native).toEqual(["--model", "example", "-c", "model_reasoning_effort=high"]);
+    expect(flags.wrapper).toEqual([]);
+  });
+  it("keeps escaped stream prompt text out of recovered native flags", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--stream", "claude", "--", "explain", "--model", "example"],
+        "claude",
+      ).native,
+    ).toEqual([]);
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "claude", "--", "--output-format", "stream-json"],
+        "claude",
+      ).native,
+    ).toEqual([]);
+    // The Rust handoff form still carries native flags after `--`.
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--stream", "--", "--model", "m"],
+        "claude",
+      ).native,
+    ).toEqual(["--model", "m"]);
+  });
   it("strips Claude's --session-id <uuid> and --session-id=<uuid> on restart and --fresh", async () => {
     const { buildRestartArgv } = await loadModule();
     for (const live of [
@@ -4885,12 +4916,23 @@ describe("subcommands.buildRestartArgv", () => {
       ),
     ).toEqual(["--cli=claude", "--continue"]);
   });
-  it("keeps --stream native flags after -- and boolean flags do not eat the prompt", async () => {
+  it("keeps --stream native flags after the --cli handoff `--` and boolean flags do not eat the prompt", async () => {
     const { buildRestartArgv } = await loadModule();
+    // Positional CLI: everything after `--` is literal prompt text, not native flags.
     expect(
       buildRestartArgv(
         "claude",
         ["/x/ay", "--stream", "claude", "--", "--model", "model-a"],
+        undefined,
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--cli=claude", "--stream", "--continue"]);
+    // `--cli=<cli> … -- <native>` handoff: flags after `--` are native.
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "--cli=claude", "--stream", "--", "--model", "model-a"],
         undefined,
         ["--continue"],
         ["--continue"],
