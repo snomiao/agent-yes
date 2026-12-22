@@ -71,7 +71,11 @@ a{color:var(--acc)}
 .tabs button.dead span:first-of-type{text-decoration:line-through;opacity:.6}
 .tabs .plus{font-weight:700;color:var(--acc);padding:5px 9px}
 .adot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none}
-.out.term{max-height:300px;min-height:120px}
+.out.term{max-height:300px;min-height:120px;white-space:pre;word-break:normal;overflow:auto;margin-bottom:4px}
+.termin{display:flex;gap:6px}
+.termin input{flex:1;font:12px ui-monospace,Menlo,monospace}
+.panel.dropping{outline:3px dashed var(--acc);outline-offset:-3px}
+.fab.dropping{transform:scale(1.2);box-shadow:0 0 0 4px var(--acc)}
 .addmenu{border:1px solid var(--line);border-radius:8px;padding:6px;margin:6px 0;background:var(--bg);box-shadow:0 6px 18px rgba(0,0,0,.15)}
 .addmenu input{margin-bottom:4px}
 .addlist{max-height:240px;overflow:auto}

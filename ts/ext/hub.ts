@@ -259,14 +259,18 @@ export function startHub(opts: HubOpts = {}) {
   /** agentId → the pid the user picked, for ids that several processes report. */
   const pins = new Map<string, number>();
   /** Fire-and-forget `ay send` to each target; returns the ids that failed. */
-  const deliver = async (targets: string[], envelope: string) => {
+  /** The pid to address an agent by: `ay send/tail <agentId>` refuse when several processes report the id. */
+  const agentRef = async (id: string) => {
     const { rows, raw } = await listAgentsResult();
-    // By pid: `ay send <agentId>` refuses when several processes report the id.
-    const ref = (id: string) => {
-      const pin = pins.get(id);
-      if (pin && raw.some((r) => r.pid === pin && r.agent_id === id)) return String(pin);
-      return String(rows.find((r) => r.agent_id === id)?.pid ?? id);
-    };
+    const pin = pins.get(id);
+    if (pin && raw.some((r) => r.pid === pin && r.agent_id === id)) return String(pin);
+    return String(rows.find((r) => r.agent_id === id)?.pid ?? id);
+  };
+  const deliver = async (targets: string[], envelope: string) => {
+    const refs = new Map(
+      await Promise.all(targets.map(async (id) => [id, await agentRef(id)] as const)),
+    );
+    const ref = (id: string) => refs.get(id)!;
     const rs = await Promise.all(
       targets.map((id) =>
         runAy(["send", ref(id), "--stdin", "--raw", "--force", "--no-wait"], envelope),
@@ -683,12 +687,33 @@ export function startHub(opts: HubOpts = {}) {
           if (body.tabId) wake(body.tabId);
           return json({ revoked: n });
         }
+        case "term/send": {
+          // Type straight into a connected agent's terminal (the panel's agent tab).
+          const agentId = String(body.agentId ?? "");
+          const text = String(body.text ?? "");
+          if (!/^[0-9a-f]{6,}$/.test(agentId) || !text.trim())
+            return json({ error: "agentId and text required" }, 400);
+          let chs: Channel[] = [];
+          try {
+            chs = channelsFor(String(body.url ?? ""));
+          } catch {}
+          if (!chs.some((c) => store.members(c.id).includes(agentId)))
+            return json({ error: "that agent isn't connected to this page" }, 403);
+          const r = await runAy(
+            ["send", await agentRef(agentId), "--stdin", "--raw", "--force", "--no-wait"],
+            text,
+          );
+          console.log(`${new Date().toISOString()} term ${agentId.slice(0, 6)} ok=${r.code === 0}`);
+          return r.code === 0
+            ? json({ ok: true })
+            : json({ error: (r.err || r.out).trim().split("\n")[0] || "send failed" }, 502);
+        }
         case "tail": {
           const agentId = url.searchParams.get("agent") ?? "";
           if (!/^[0-9a-f]{6,}$/.test(agentId)) return json({ error: "agent required" }, 400);
           const r = await runAy([
             "tail",
-            agentId,
+            await agentRef(agentId),
             "--plain",
             "-n",
             url.searchParams.get("n") ?? "40",

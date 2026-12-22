@@ -13,7 +13,7 @@ import {
 } from "$";
 import { audience } from "../../ts/ext/envelope.ts";
 import { runJob } from "./runner";
-import { selectionToMd } from "./selection";
+import { nodeToMd, selectionToMd } from "./selection";
 import { css } from "./style";
 import { trustedHTML } from "./tt";
 import { rank } from "../../ts/ext/suggest.ts";
@@ -69,8 +69,17 @@ const devActive = () => Date.now() - GM_getValue<number>("devActiveAt", 0) < DEV
 const devPresent = () => document.documentElement.dataset.ayExtDev === "1";
 
 function start() {
-  const ORIGIN = () => (GM_getValue<string>("origin", "") || __AY_EXT_ORIGIN__).replace(/\/$/, "");
-  const API = () => `${ORIGIN()}${__AY_EXT_BASE__}/api/ext`;
+  /**
+   * The hub's base URL, e.g. https://host/agent-yes-ext (no trailing slash). The
+   * setting holds the whole URL; older installs stored only the origin.
+   */
+  const HUB = () => {
+    const hub = GM_getValue<string>("hub", "");
+    if (hub) return hub.replace(/\/+$/, "");
+    const origin = GM_getValue<string>("origin", "") || __AY_EXT_ORIGIN__;
+    return `${origin.replace(/\/+$/, "")}${__AY_EXT_BASE__}`;
+  };
+  const API = () => `${HUB()}/api/ext`;
   const token = () => GM_getValue<string>("token", "");
   const IS_LANDING = !!document.querySelector('meta[name="ay-ext-landing"]');
   const KIND_NAME = { url: "Page", origin: "Site", all: "All" } as const;
@@ -171,7 +180,7 @@ function start() {
       <button class="icon" data-k="close" title="Close (Esc)">✕</button>
     </header>
     <div class="settings" hidden>
-      <label>Hub <input data-k="origin" placeholder="https://host"></label>
+      <label>Hub <input data-k="origin" placeholder="https://host/agent-yes/"></label>
       <div class="row"><button data-k="save">Save</button><button data-k="unpair" class="ghost">Unpair</button><button data-k="pairbtn" class="ghost">Pair</button></div>
       <label class="chk"><input type="checkbox" data-k="keepw"> keep the agent-yes console open in a background tab</label>
     <p class="mut">Hotkey Alt+A. Unpair forgets the token in this browser.</p>
@@ -208,7 +217,10 @@ function start() {
         </div>
       </div>
       <div class="out log" data-p="log" hidden></div>
-      <pre class="out term" data-p="term" data-k="term" hidden></pre>
+      <div data-p="term" hidden>
+        <pre class="out term" data-k="term"></pre>
+        <form class="termin" data-k="termform"><input data-k="termin" autocomplete="off" placeholder="Type into this agent's terminal… (Enter)"><button class="sm">Send</button></form>
+      </div>
       <p class="status" data-k="status"></p>
     </div>
   </section>`);
@@ -283,7 +295,7 @@ function start() {
 
   const originKey = `evalAllowed:${location.origin}`;
   $<HTMLInputElement>("eval").checked = GM_getValue<boolean>(originKey, false);
-  $<HTMLAnchorElement>("landing").href = `${ORIGIN()}${__AY_EXT_BASE__}/ext/`;
+  $<HTMLAnchorElement>("landing").href = `${HUB()}/ext/`;
 
   const cur = () => chans.find((c) => c.kind === active);
   const seenKey = (id: string) => `seen:${id}`;
@@ -506,6 +518,26 @@ function start() {
       void refreshTerm();
     }
   }
+
+  $("termform").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = $<HTMLInputElement>("termin");
+    const text = input.value;
+    if (!isAgentTab() || !text.trim()) return;
+    input.disabled = true;
+    const r = await call<{ error?: string }>("term/send", {
+      agentId: tab,
+      url: location.href,
+      text,
+    });
+    input.disabled = false;
+    input.focus();
+    if (r.status !== 200)
+      return status(`Couldn't type into ${agentName(tab)}: ${r.data.error ?? r.status}`, "err");
+    input.value = "";
+    status(`Typed into ${agentName(tab)}.`, "ok");
+    setTimeout(() => void refreshTerm(), 600);
+  });
 
   const addMenu = () => $("addmenu");
   function toggleAddMenu(show = addMenu().hidden) {
@@ -774,12 +806,14 @@ function start() {
 
   // ---------- actions ------------------------------------------------------------------
 
-  async function send() {
+  /** `dropped`: context dragged onto the panel, sent on its own without the composer. */
+  async function send(dropped?: Ctx[]) {
     const c = cur();
-    const text = $<HTMLTextAreaElement>("text").value;
+    const text = dropped ? "" : $<HTMLTextAreaElement>("text").value;
+    const sendCtx = dropped ?? ctxs;
     const allowEval = $<HTMLInputElement>("eval").checked;
     if (!c) return status("Not connected.", "err");
-    if (!text.trim() && ctxs.length === 0)
+    if (!text.trim() && sendCtx.length === 0)
       return status("Nothing to send — type a message or add a selection.", "err");
     const btn = $<HTMLButtonElement>("send");
     btn.disabled = true;
@@ -787,7 +821,15 @@ function start() {
     await tabReady;
     const r = await call<{ entry: Entry; failed: string[]; grants: Grant[]; error?: string }>(
       "ch/send",
-      { tabId, url: location.href, title: document.title, chId: c.id, ctx: ctxs, text, allowEval },
+      {
+        tabId,
+        url: location.href,
+        title: document.title,
+        chId: c.id,
+        ctx: sendCtx,
+        text,
+        allowEval,
+      },
       45_000,
     );
     btn.disabled = false;
@@ -801,9 +843,11 @@ function start() {
         : "Saved to the channel — no agent is listening here yet.",
       to.length && !r.data.failed.length ? "ok" : "err",
     );
-    ctxs = [];
-    renderCtxs();
-    $<HTMLTextAreaElement>("text").value = "";
+    if (!dropped) {
+      ctxs = [];
+      renderCtxs();
+      $<HTMLTextAreaElement>("text").value = "";
+    }
     grants = r.data.grants;
     renderGrant();
     await loadHistory();
@@ -896,7 +940,7 @@ function start() {
     if (!captureSelection()) status("Select something on the page first.", "err");
   });
   $("close").addEventListener("click", close);
-  $("send").addEventListener("click", send);
+  $("send").addEventListener("click", () => void send());
   $("revoke").addEventListener("click", revoke);
   $<HTMLInputElement>("eval").addEventListener("change", (e) =>
     GM_setValue(originKey, (e.target as HTMLInputElement).checked),
@@ -911,10 +955,16 @@ function start() {
   $("gear").addEventListener("click", () => {
     const s = root.querySelector(".settings") as HTMLElement;
     s.hidden = !s.hidden;
-    $<HTMLInputElement>("origin").value = ORIGIN();
+    $<HTMLInputElement>("origin").value = `${HUB()}/`;
   });
   $("save").addEventListener("click", () => {
-    GM_setValue("origin", $<HTMLInputElement>("origin").value.trim());
+    const v = $<HTMLInputElement>("origin").value.trim().replace(/\/+$/, "");
+    try {
+      new URL(v);
+    } catch {
+      return status("Hub must be a URL like https://host/agent-yes/", "err");
+    }
+    GM_setValue("hub", v);
     status("Saved.", "ok");
     void refreshOpen();
   });
@@ -930,8 +980,7 @@ function start() {
       showPaired(true);
       void loadAgents().then(refreshOpen);
     } else
-      $("pairerr").textContent =
-        `Could not reach the hub at ${ORIGIN()} — is \`ay ext up\` running?`;
+      $("pairerr").textContent = `Could not reach the hub at ${HUB()}/ — is \`ay ext up\` running?`;
   };
   $("pair").addEventListener("click", doPair);
   $("pairbtn").addEventListener("click", doPair);
@@ -999,6 +1048,51 @@ function start() {
     },
     true,
   );
+  // ---------- drop page content (selection, image, link) onto the panel or button -----
+  // It goes to the current channel right away as context; no message needed.
+  const CONTENT = ["text/html", "text/plain", "text/uri-list"];
+  const isContentDrag = (e: DragEvent) =>
+    !isAgentDrag(e) && CONTENT.some((t) => e.dataTransfer?.types.includes(t));
+  function droppedMd(dt: DataTransfer): string {
+    const plain = dt.getData("text/plain").trim();
+    const sel = window.getSelection();
+    // Dragging the page's own selection: convert that, with absolute links.
+    if (plain && sel && !sel.isCollapsed && sel.toString().trim() === plain) {
+      const md = selectionToMd(sel);
+      if (md) return md;
+    }
+    const html = dt.getData("text/html");
+    if (html) {
+      const doc = new DOMParser().parseFromString(trustedHTML(html), "text/html");
+      const md = nodeToMd(doc.body).trim();
+      if (md) return md;
+    }
+    const uri = dt
+      .getData("text/uri-list")
+      .split("\n")
+      .find((l) => l && !l.startsWith("#"));
+    return plain || (uri ? `<${uri.trim()}>` : "");
+  }
+  for (const t of [panel, fab] as HTMLElement[]) {
+    t.addEventListener("dragover", (e) => {
+      if (!isContentDrag(e)) return;
+      e.preventDefault();
+      e.dataTransfer!.dropEffect = "copy";
+      t.classList.add("dropping");
+    });
+    t.addEventListener("dragleave", () => t.classList.remove("dropping"));
+    t.addEventListener("drop", (e) => {
+      t.classList.remove("dropping");
+      if (!isContentDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const md = droppedMd(e.dataTransfer!);
+      if (panel.hidden) open(false);
+      if (!md) return status("Nothing to send in that drop.", "err");
+      void send([{ src: location.href, title: document.title, md }]);
+    });
+  }
+
   async function connectDropped(a: { agentId?: string | null; pid?: number; cli?: string }) {
     open(false);
     if (!token()) return;
@@ -1105,7 +1199,7 @@ function start() {
   // can't, so one console tab is kept alive. It stamps a heartbeat in the shared
   // storage; a page that finds it stale opens it in the background, under a lock
   // so many tabs loading at once open only one.
-  const RELAY_PATH = `${__AY_EXT_BASE__}/w/`;
+  const relayUrl = () => new URL(`${HUB()}/w/`);
   const BEAT_MS = 5_000;
   const STALE_MS = 20_000;
   const keepW = () => GM_getValue<boolean>("keepW", true);
@@ -1113,16 +1207,20 @@ function start() {
   $<HTMLInputElement>("keepw").addEventListener("change", (e) =>
     GM_setValue("keepW", (e.target as HTMLInputElement).checked),
   );
-  const isRelay = () =>
-    location.origin === new URL(ORIGIN()).origin &&
-    [RELAY_PATH, `${RELAY_PATH}index.html`].includes(location.pathname);
+  const isRelay = () => {
+    const u = relayUrl();
+    return (
+      location.origin === u.origin &&
+      [u.pathname, `${u.pathname}index.html`].includes(location.pathname)
+    );
+  };
   function ensureRelay() {
     if (!keepW() || !token() || isRelay() || document.hidden) return;
     const now = Date.now();
     if (now - GM_getValue<number>("relayBeat", 0) < STALE_MS) return;
     if (now - GM_getValue<number>("relayOpening", 0) < 60_000) return;
     GM_setValue("relayOpening", now);
-    GM_openInTab(`${ORIGIN()}${RELAY_PATH}`, { active: false, insert: true, setParent: true });
+    GM_openInTab(relayUrl().href, { active: false, insert: true, setParent: true });
   }
   if (isRelay()) {
     const beat = () => GM_setValue("relayBeat", Date.now());

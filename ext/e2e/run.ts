@@ -243,7 +243,41 @@ check(
 await sh(".tabs button.agent").first().click();
 await waitShadow(`r.querySelector('[data-p="term"]').textContent.includes("terminal of")`);
 check("its tab shows the agent's terminal", await sh('[data-p="term"]').isVisible());
+check(
+  "the terminal doesn't wrap (scrolls sideways)",
+  (await page.evaluate(
+    `getComputedStyle(document.querySelector("ay-ext-root").shadowRoot.querySelector('[data-k="term"]')).whiteSpace`,
+  )) === "pre",
+);
+await sh('[data-k="termin"]').fill("ls -la");
+await sh('[data-k="termin"]').press("Enter");
+for (let i = 0; i < 30 && lastTo(AGENTS[0]!) !== "ls -la"; i++) await page.waitForTimeout(100);
+check(
+  "typing under the terminal goes straight to that agent",
+  lastTo(AGENTS[0]!) === "ls -la",
+  lastTo(AGENTS[0]!),
+);
 await sh('.tabs button[data-t="chat"]').click();
+
+// drop page content onto the panel: sent at once as context, no message needed
+const sentBefore = msgs(AGENTS[0]!).length;
+await page.evaluate(`(() => {
+  const dt = new DataTransfer();
+  dt.setData("text/html", '<p>Pears are <b>cheap</b>, see <a href="/fruit">fruit</a></p>');
+  dt.setData("text/plain", "Pears are cheap, see fruit");
+  const p = document.querySelector("ay-ext-root").shadowRoot.querySelector(".panel");
+  for (const t of ["dragover", "drop"]) p.dispatchEvent(new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true, composed: true }));
+})()`);
+for (let i = 0; i < 30 && msgs(AGENTS[0]!).length === sentBefore; i++)
+  await page.waitForTimeout(100);
+const dropEnv = lastTo(AGENTS[0]!);
+check(
+  "content dropped on the panel arrives as context, links absolutized",
+  dropEnv.includes("**cheap**") &&
+    dropEnv.includes("(https://shop.example/fruit)") &&
+    /<ay-ext-ctx-[0-9a-f]{8} src=/.test(dropEnv),
+  dropEnv,
+);
 check(
   "its avatar sits on the input box",
   (await sh(".av").count()) === 1 &&
@@ -262,7 +296,7 @@ await page.evaluate(() => {
 await sh(".fab").click();
 check(
   "selection captured as markdown",
-  ((await sh(".ctxmd").first().textContent()) ?? "").includes("| fruit | price |"),
+  ((await sh(".ctxs .ctxmd").first().textContent()) ?? "").includes("| fruit | price |"),
 );
 await sh('[data-k="text"]').fill("Change the price of Pears to 9.");
 await sh('[data-k="eval"]').check();
@@ -320,13 +354,14 @@ check(
 );
 
 // the agent replies into the channel
+const a1Before = msgs(AGENTS[0]!).length;
 r = await ayExt(["say", pageCh, "Done — Pears is 9 now."], asAgent(AGENTS[0]!));
 check("ay ext say", r.status === 0, r.stdout + r.stderr);
 await waitShadow(
   `[...r.querySelectorAll(".hist .m.agent .mt")].some(e => e.textContent.includes("Pears is 9"))`,
 );
 check("agent reply shows in the page history", true);
-check("sender doesn't get its own reply", msgs(AGENTS[0]!).length === 1);
+check("sender doesn't get its own reply", msgs(AGENTS[0]!).length === a1Before);
 
 // site channel: six listeners → "and 3 more"; avatars stack with +N
 for (const id of AGENTS) await ayExt(["ch", "join", "origin:https://shop.example", id]);
@@ -602,6 +637,16 @@ check(
 );
 await p4.close();
 check("Trusted Types page: no TT violations", ttErrors.length === 0, ttErrors);
+
+// settings show the hub as a full base URL, not just the host
+if (!(await sh(".panel").isVisible())) await sh(".fab").click();
+await sh('[data-k="gear"]').click();
+check(
+  "settings show the hub's full base URL",
+  (await sh('[data-k="origin"]').inputValue()) === `${base}/agent-yes/`,
+  await sh('[data-k="origin"]').inputValue(),
+);
+await sh('[data-k="gear"]').click();
 
 // unpair: token rotation drops the browser
 await ayExt(["unpair"]);
