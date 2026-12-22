@@ -5649,11 +5649,12 @@ async function renderComposerRows(
       const viewport = rowsFromXterm(term as never, 40, "viewport");
       if (hasBox(viewport)) {
         const cfg = (await cliDefaults())[record.cli];
-        // Only rows BELOW the box can hold a live dialog; stale menu text above a
+        // Only the prompt row and the rows below it can hold a live dialog (a boxed
+        // menu's cursor row `❯ 1. Yes` IS the prompt row); stale menu text above a
         // valid empty box (e.g. `❯ 1. Review`) must not discard the composer.
         const texts = viewport.map((r) => r.text);
         const promptIdx = composerPromptRow(texts, record.cli);
-        const below = promptIdx >= 0 ? texts.slice(promptIdx + 1) : texts;
+        const below = promptIdx >= 0 ? texts.slice(promptIdx) : texts;
         const dialog = cfg?.needsInput?.length
           ? classifyNeedsInput(below, { needsInput: cfg.needsInput, working: [] })
           : null;
@@ -6701,6 +6702,10 @@ export function drainerLauncher(
 }
 
 /** Start the per-target drainer unless one is already running. */
+export function drainerStartFailedNote(pid: number): string {
+  return `ay send: the drainer did not start; run: ay send-drain ${pid}\n`;
+}
+
 async function ensureSendDrainer(pid: number): Promise<number | null> {
   const existing = await liveDrainer(pid);
   if (existing) return existing;
@@ -7605,7 +7610,8 @@ async function cmdSend(
       ) + "\n",
     );
     if (dup.outcome === "queued" && (await listPending(record.pid)).length) {
-      await ensureSendDrainer(record.pid);
+      const dupDrainer = await ensureSendDrainer(record.pid);
+      if (!dupDrainer) process.stderr.write(drainerStartFailedNote(record.pid));
     }
     return dup.outcome === "queued" ? SEND_EXIT_QUEUED : 0;
   }
@@ -7616,9 +7622,7 @@ async function cmdSend(
     );
     process.stderr.write(
       queuedReceipt("parked", parkReason!) +
-        (drainer
-          ? ` (drainer pid ${drainer})\n`
-          : `\nay send: the drainer did not start; run: ay send-drain ${record.pid}\n`),
+        (drainer ? ` (drainer pid ${drainer})\n` : `\n${drainerStartFailedNote(record.pid)}`),
     );
     if (body)
       await recordMessage({

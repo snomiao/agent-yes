@@ -5936,6 +5936,14 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     expect(await stateOf(log)).toEqual({ kind: "empty", ghost: false });
   });
 
+  it("rejects the sparse viewport fallback for a boxed menu whose cursor row is the prompt row", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      [rule, "❯ 1. Yes", "  2. No", rule, "  > Yes, I trust this folder"].join("\r\n");
+    expect((await stateOf(log)).kind).not.toBe("empty");
+  });
+
   it("rejects the sparse viewport fallback when a permission dialog sits below an empty Claude box", async () => {
     const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
     const log =
@@ -6663,5 +6671,14 @@ describe("ay attach replay formatting", () => {
     expect(formatAttachReplayOutput("line1\nline2", false)).toBe("line1\nline2\n");
     expect(formatAttachReplayOutput("line1\n", false)).toBe("line1\n");
     expect(formatAttachReplayOutput("", false)).toBe("");
+  });
+});
+
+describe("drainerStartFailedNote", () => {
+  it("names the manual drain command", async () => {
+    const { drainerStartFailedNote } = await loadModule();
+    expect(drainerStartFailedNote(1111)).toBe(
+      "ay send: the drainer did not start; run: ay send-drain 1111\n",
+    );
   });
 });
