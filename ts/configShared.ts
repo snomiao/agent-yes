@@ -226,6 +226,23 @@ export class RawTypingGuard {
   }
 }
 
+/**
+ * Pick which full-screen matches to send this heartbeat. A `raw` match fires once when
+ * it goes unmatched -> matched, stays suppressed across unrelated repaints while it
+ * remains visible, and re-arms once it disappears (`guard.retain` always runs).
+ * Non-raw matches keep their per-evaluation behaviour.
+ */
+export function selectFullScreenSends(
+  guard: RawTypingGuard,
+  matches: TypingMatch[],
+): TypingMatch[] {
+  const active = new Set(
+    matches.filter((m) => m.raw).map((m) => RawTypingGuard.key(m.sendString, "")),
+  );
+  guard.retain(active);
+  return matches.filter((m) => !m.raw || guard.claim(m.sendString, ""));
+}
+
 /** Whether any regex matches `input`, safe for stateful regexes. */
 export function anyMatchFresh(rxs: RegExp[] | undefined, input: string): boolean {
   return Boolean(rxs?.some((rx) => testFresh(rx, input)));

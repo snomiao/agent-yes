@@ -11,6 +11,7 @@ import {
   isRegexSource,
   loadSharedCliDefaults,
   RawTypingGuard,
+  selectFullScreenSends,
   matchFullScreenTypingRespond,
   matchLineTypingRespond,
   matchesWorkingScreen,
@@ -425,5 +426,22 @@ describe("configShared", () => {
     ]);
     // A stale dialog above the live footer / prompt box is excluded.
     expect(excluded(dialog + "\n" + idle)).toBe(true);
+  });
+
+  it("sends a full-screen raw rule once per appearance, across unrelated repaints", () => {
+    const guard = new RawTypingGuard();
+    const hit = [{ sendString: "y", raw: true }];
+    // Dialog appears: fires once.
+    expect(selectFullScreenSends(guard, hit)).toEqual(hit);
+    // Unrelated status-row repaints while the dialog stays visible: suppressed.
+    expect(selectFullScreenSends(guard, hit)).toEqual([]);
+    expect(selectFullScreenSends(guard, hit)).toEqual([]);
+    // Dialog disappears, then reappears: re-armed.
+    expect(selectFullScreenSends(guard, [])).toEqual([]);
+    expect(selectFullScreenSends(guard, hit)).toEqual(hit);
+    // Non-raw matches are unaffected.
+    const plain = [{ sendString: "n", raw: false }];
+    expect(selectFullScreenSends(guard, plain)).toEqual(plain);
+    expect(selectFullScreenSends(guard, plain)).toEqual(plain);
   });
 });

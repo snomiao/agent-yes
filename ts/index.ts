@@ -60,6 +60,7 @@ import {
   hasFullScreenTypingRespond,
   anyMatchFresh,
   RawTypingGuard,
+  selectFullScreenSends,
   matchFullScreenTypingRespond,
   matchLineTypingRespond,
   matchesWorkingScreen,
@@ -1043,6 +1044,7 @@ export default async function agentYes({
   // Shared by the stream responder and the heartbeat so a raw typing response for one
   // prompt line is written once, not once per path.
   const rawTypingGuard = new RawTypingGuard();
+  const fullScreenRawGuard = new RawTypingGuard();
   let lastHeartbeatVisible = "";
   // Auto-retry backoff state (mirrors rs/src/context.rs). `streak` doubles the
   // backoff each consecutive failed retry; `startedAt` anchors the 8h give-up
@@ -1221,11 +1223,23 @@ export default async function agentYes({
       // dialog) run against the full visible screen only if no per-line action fired.
       // Rules marked `raw: true` write raw keys without sendMessage's automatic Enter
       // (matching Rust's send_text); other `s`-flag rules keep sendMessage semantics.
-      if (!autoActed && visibleChanged && autoResponseAllowed()) {
+      if (visibleChanged) {
         const fullScreenMatched = matchFullScreenTypingRespond(conf.typingRespond, visible);
-        for (const match of fullScreenMatched) {
-          if (!autoResponseAllowed()) break;
-          await sendTypingMatch(ctx.messageContext, match, { canSend: autoResponseAllowed });
+        // Always evaluated (re-arms raw rules whose dialog disappeared), but only
+        // claimed/sent while auto-response is allowed and no per-line action fired.
+        if (!autoActed && autoResponseAllowed()) {
+          for (const match of selectFullScreenSends(fullScreenRawGuard, fullScreenMatched)) {
+            if (!autoResponseAllowed()) break;
+            await sendTypingMatch(ctx.messageContext, match, { canSend: autoResponseAllowed });
+          }
+        } else {
+          fullScreenRawGuard.retain(
+            new Set(
+              fullScreenMatched
+                .filter((m) => m.raw)
+                .map((m) => RawTypingGuard.key(m.sendString, "")),
+            ),
+          );
         }
       }
     } catch (error) {
@@ -1597,13 +1611,12 @@ export default async function agentYes({
 
             // Per-line typingRespond matcher (excludes `fullScreen` rules, which are
             // handled once against the rendered screen).
-            // Claim raw responses only while auto-response is allowed, so a prompt seen
-            // with auto-yes off can still be answered once it is switched on.
-            const typeingRespondMatched = autoResponseAllowed()
-              ? matchLineTypingRespond(conf.typingRespond, line).filter(
-                  (m) => !m.raw || rawTypingGuard.claim(m.sendString, line),
-                )
-              : [];
+            // `raw: true` per-line rules are handled only by the rendered heartbeat: PTY
+            // chunks carry ANSI escapes and several rows, so matching them here would
+            // double-send what the heartbeat sees on the next tick.
+            const typeingRespondMatched = matchLineTypingRespond(conf.typingRespond, line).filter(
+              (m) => !m.raw,
+            );
             const typingResponded =
               autoResponseAllowed() &&
               typeingRespondMatched.length &&
