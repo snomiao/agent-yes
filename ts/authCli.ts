@@ -30,11 +30,24 @@ export function authFilePath(home = agentYesHome()): string {
   return path.join(home, "auth.json");
 }
 
+const EXPLICIT_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//;
+
 export function normalizeBaseUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (!trimmed) throw new Error("Deployment URL cannot be empty");
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const schemeMatch = EXPLICIT_SCHEME_RE.exec(trimmed);
+  if (schemeMatch && !/^https?$/i.test(schemeMatch[1]!)) {
+    throw new Error(
+      `Unsupported URL scheme '${schemeMatch[1]}://': only http:// and https:// are supported`,
+    );
+  }
+  const withScheme = schemeMatch ? trimmed : `https://${trimmed}`;
   const parsed = new URL(withScheme);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(
+      `Unsupported URL scheme '${parsed.protocol}': only http:// and https:// are supported`,
+    );
+  }
   return parsed.origin + parsed.pathname.replace(/\/+$/, "");
 }
 
@@ -366,14 +379,18 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
 
   if (sub === "login") {
     try {
-      const baseUrl = await resolveLoginTarget(opts, {
-        probe: deps.probe,
-        prompt: deps.prompt,
-        stdout: opts.json ? () => {} : out,
-        isTTY: deps.isTTY,
-      });
-      const loginUrl = `${baseUrl}/auth/`;
       const existing = readAuthState(home);
+      const hasExplicitTarget = Boolean(opts.official || opts.local || opts.url !== undefined);
+      const baseUrl =
+        opts.token && !hasExplicitTarget && existing?.url
+          ? normalizeBaseUrl(existing.url)
+          : await resolveLoginTarget(opts, {
+              probe: deps.probe,
+              prompt: deps.prompt,
+              stdout: opts.json ? () => {} : out,
+              isTTY: deps.isTTY,
+            });
+      const loginUrl = `${baseUrl}/auth/`;
       const now = new Date().toISOString();
 
       if (opts.token) {

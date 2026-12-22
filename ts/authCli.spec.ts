@@ -13,10 +13,16 @@ import {
 } from "./authCli.ts";
 
 describe("authCli", () => {
-  it("normalizes deployment URLs with or without scheme", () => {
+  it("normalizes deployment URLs with or without scheme and rejects unsupported schemes", () => {
     expect(normalizeBaseUrl("https://agent-yes.com/")).toBe("https://agent-yes.com");
     expect(normalizeBaseUrl("http://localhost:7432/")).toBe("http://localhost:7432");
     expect(normalizeBaseUrl("ay.example.com")).toBe("https://ay.example.com");
+    expect(normalizeBaseUrl("ay.example.com:8443/app/")).toBe("https://ay.example.com:8443/app");
+
+    expect(() => normalizeBaseUrl("ftp://example.com")).toThrow(/Unsupported URL scheme/);
+    expect(() => normalizeBaseUrl("ws://localhost:7432")).toThrow(/Unsupported URL scheme/);
+    expect(() => normalizeBaseUrl("file:///etc/passwd")).toThrow(/Unsupported URL scheme/);
+    expect(() => normalizeBaseUrl("")).toThrow(/cannot be empty/);
   });
 
   it("discovers only reachable local deployments", async () => {
@@ -339,6 +345,56 @@ describe("authCli", () => {
       // Saved credentials must remain completely intact after all invalid invocations
       expect(readAuthState(home)?.url).toBe(OFFICIAL_AUTH_URL);
       expect(readAuthState(home)?.token).toBe("tok-keep");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("reuses a previously saved deployment target when ay auth login --token is run without a target flag", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      // Step 1: user selects a custom deployment target without a token
+      expect(
+        await cmdAuth(["login", "--url", "https://fleet.example.com", "--no-open"], {
+          home,
+          stdout: () => {},
+        }),
+      ).toBe(0);
+      expect(readAuthState(home)?.url).toBe("https://fleet.example.com");
+      expect(readAuthState(home)?.token).toBeUndefined();
+
+      // Step 2: user follows up with `ay auth login --token <TOKEN>` (even in TTY or --json mode)
+      const promptSpy = vi.fn(async () => "1");
+      const probeSpy = vi.fn(async () => false);
+      const outLines: string[] = [];
+      expect(
+        await cmdAuth(["login", "--token", "tok-custom-1", "--json"], {
+          home,
+          isTTY: true,
+          prompt: promptSpy,
+          probe: probeSpy,
+          stdout: (l) => outLines.push(l),
+        }),
+      ).toBe(0);
+      expect(promptSpy).not.toHaveBeenCalled();
+      expect(probeSpy).not.toHaveBeenCalled();
+      expect(JSON.parse(outLines.join("\n"))).toMatchObject({
+        url: "https://fleet.example.com",
+        loginUrl: "https://fleet.example.com/auth/",
+        authenticated: true,
+      });
+      expect(readAuthState(home)?.url).toBe("https://fleet.example.com");
+      expect(readAuthState(home)?.token).toBe("tok-custom-1");
+
+      // Step 3: explicit --official overrides the saved deployment target
+      expect(
+        await cmdAuth(["login", "--official", "--token", "tok-official-2"], {
+          home,
+          stdout: () => {},
+        }),
+      ).toBe(0);
+      expect(readAuthState(home)?.url).toBe(OFFICIAL_AUTH_URL);
+      expect(readAuthState(home)?.token).toBe("tok-official-2");
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

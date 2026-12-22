@@ -908,6 +908,34 @@ fn oxmgr_install(oxmgr: &str, exe: &str, args: &[String], env: &[(String, String
     Ok(())
 }
 
+/// Redact the room secret from a browser share URL (`#room:e1.<secret>` or
+/// `#room:e1.<secret>@host` -> `#room:***` or `#room:***@host`), preserving
+/// the origin, path, room id, and custom signaling host while keeping the
+/// secret out of terminal and log output.
+fn redact_browser_url(url: &str) -> String {
+    let Some((base, frag)) = url.split_once('#') else {
+        return url.to_string();
+    };
+    let Some((room, rest)) = frag.split_once(':') else {
+        return format!("{base}#***");
+    };
+    match rest.rsplit_once('@') {
+        Some((_, host)) => format!("{base}#{room}:***@{host}"),
+        None => format!("{base}#{room}:***"),
+    }
+}
+
+fn format_install_console_line(browser_url: &str, show_secrets: bool) -> String {
+    if show_secrets {
+        format!("console: {browser_url}")
+    } else {
+        format!(
+            "console: {} (secret hidden; run `ay serve status --show` to reveal)",
+            redact_browser_url(browser_url)
+        )
+    }
+}
+
 pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
     let path = unit_path()?;
     let exe = exe()?;
@@ -1049,7 +1077,12 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
         }
     }
 
-    println!("console: {browser_url}");
+    let show_secrets = std::env::var("AY_SHOW_SECRETS").ok().as_deref() == Some("1")
+        && super::stdout_is_terminal();
+    println!(
+        "{}",
+        format_install_console_line(&browser_url, show_secrets)
+    );
     println!("logs: {}", out_log.display());
     Ok(())
 }
@@ -1805,6 +1838,39 @@ mod tests {
         assert!(
             u.contains("Environment=\"PATH=/home/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin\"\n"),
             "{u}"
+        );
+    }
+
+    #[test]
+    fn install_console_line_redacts_room_secret_by_default() {
+        let secret = format!("e1.{}", "ab".repeat(32));
+        let official = format!("https://agent-yes.com/w/#r123456:{secret}");
+        let custom = format!("http://localhost:7778/w/#r123456:{secret}@sig.example.test");
+        let query_frag = format!("https://agent-yes.com/room/#room=r123456&s={secret}");
+
+        let redacted_official = redact_browser_url(&official);
+        assert_eq!(redacted_official, "https://agent-yes.com/w/#r123456:***");
+        assert!(!redacted_official.contains(&secret));
+
+        let redacted_custom = redact_browser_url(&custom);
+        assert_eq!(
+            redacted_custom,
+            "http://localhost:7778/w/#r123456:***@sig.example.test"
+        );
+        assert!(!redacted_custom.contains(&secret));
+
+        let redacted_query = redact_browser_url(&query_frag);
+        assert_eq!(redacted_query, "https://agent-yes.com/room/#***");
+        assert!(!redacted_query.contains(&secret));
+
+        let line = format_install_console_line(&official, false);
+        assert!(line.contains("console: https://agent-yes.com/w/#r123456:***"));
+        assert!(line.contains("ay serve status --show"));
+        assert!(!line.contains(&secret));
+
+        assert_eq!(
+            format_install_console_line(&official, true),
+            format!("console: {official}")
         );
     }
 }
