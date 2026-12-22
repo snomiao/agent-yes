@@ -1,5 +1,7 @@
 import {
+  answeredLineRawSends,
   carryLineActed,
+  currentFullScreenOwned,
   claimLineTypingMatches,
   retainFullScreenRaw,
   updateFullScreenOwned,
@@ -1099,6 +1101,14 @@ export default async function agentYes({
     let autoActed = false;
     const activeRawKeys = new Set<string>();
     const lineRawSends = new Set<string>();
+    // Full-screen ownership that still holds on the CURRENT screen (a dialog that just
+    // vanished must not suppress a new bottom-line prompt with the same response).
+    const ownedNow = renderedChanged
+      ? currentFullScreenOwned(
+          fullScreenOwnedRaw,
+          checkFullScreen ? matchFullScreenTypingRespond(conf.typingRespond, visible) : [],
+        )
+      : fullScreenOwnedRaw;
 
     for (const line of lines) {
       // ready matcher: if matched, mark stdin ready
@@ -1125,16 +1135,14 @@ export default async function agentYes({
       // to preserve `^...$` anchoring and avoid replaying scrolled-up prompts.
       const lineTypingAll = matchLineTypingRespond(conf.typingRespond, line);
       for (const m of lineTypingAll)
-        if (m.raw) {
-          activeRawKeys.add(RawTypingGuard.key(m.sendString, line));
-          lineRawSends.add(m.sendString);
-        }
+        if (m.raw) activeRawKeys.add(RawTypingGuard.key(m.sendString, line));
       if (autoResponseAllowed() && lineTypingAll.length) {
+        for (const k of answeredLineRawSends(lineTypingAll, true, ownedNow)) lineRawSends.add(k);
         const lineTypingMatched = claimLineTypingMatches(
           rawTypingGuard,
           lineTypingAll,
           line,
-          fullScreenOwnedRaw,
+          ownedNow,
         );
         if (lineTypingMatched.length) {
           autoActed = true;

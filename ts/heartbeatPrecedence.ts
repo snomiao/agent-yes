@@ -101,3 +101,34 @@ export function retainFullScreenRaw(
     new Set(matches.filter((m) => m.raw).map((m) => RawTypingGuard.key(m.sendString, ""))),
   );
 }
+
+/**
+ * The full-screen ownership that is still valid NOW: owned responses narrowed to the
+ * raw rules matched on the current visible screen. Applied before the per-line claim,
+ * so a dialog that just disappeared and was replaced by a bottom-line prompt with the
+ * same raw response string does not suppress that new prompt.
+ */
+export function currentFullScreenOwned(
+  owned: ReadonlySet<string>,
+  matched: TypingMatch[],
+): ReadonlySet<string> {
+  const visibleRaw = new Set(matched.filter((m) => m.raw).map((m) => m.sendString));
+  return new Set([...owned].filter((k) => visibleRaw.has(k)));
+}
+
+/**
+ * Raw per-line responses that count as answered by the per-line path this tick: only
+ * while auto-response is allowed (a disabled or `enterExclude`-suppressed prompt was
+ * NOT answered, so re-enabling must still answer it), and not those the full-screen
+ * path owns.
+ */
+export function answeredLineRawSends(
+  matches: TypingMatch[],
+  autoAllowed: boolean,
+  ownedByFullScreen: ReadonlySet<string>,
+): string[] {
+  if (!autoAllowed) return [];
+  return matches
+    .filter((m) => m.raw && !ownedByFullScreen.has(m.sendString))
+    .map((m) => m.sendString);
+}

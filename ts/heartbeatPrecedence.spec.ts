@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { RawTypingGuard } from "./configShared.ts";
 import {
+  answeredLineRawSends,
   carryLineActed,
+  currentFullScreenOwned,
   claimLineTypingMatches,
   retainFullScreenRaw,
   selectFullScreenSendsOwned,
@@ -182,5 +184,37 @@ describe("dispatch single-flight leaves monitoring running", () => {
     await first;
     await tick();
     expect(dispatched).toBe(2);
+  });
+});
+
+describe("answeredLineRawSends", () => {
+  const rule = [{ sendString: "y", raw: true }];
+  it("counts nothing while auto-response is off, so re-enabling still answers the prompt", () => {
+    const line = new RawTypingGuard();
+    const full = new RawTypingGuard();
+    expect(answeredLineRawSends(rule, false, new Set())).toEqual([]);
+    // Nothing was claimed or owned while disabled: after re-enabling, the stationary
+    // prompt is answered by the line path...
+    expect(answeredLineRawSends(rule, true, new Set())).toEqual(["y"]);
+    expect(claimLineTypingMatches(line, rule, "Allow? (y/n)")).toEqual(rule);
+    // ...and the full-screen path (owning nothing yet) defers only now.
+    expect(selectFullScreenSendsOwned(full, rule, new Set(["y"]))).toEqual([]);
+  });
+  it("skips responses the full-screen path already owns", () => {
+    expect(answeredLineRawSends(rule, true, new Set(["y"]))).toEqual([]);
+  });
+});
+
+describe("currentFullScreenOwned", () => {
+  const rule = [{ sendString: "y", raw: true }];
+  it("drops ownership of a dialog that left the screen before the line claim", () => {
+    const line = new RawTypingGuard();
+    const owned = new Set(["y"]);
+    // Dialog still visible: the line path stays suppressed.
+    const still = currentFullScreenOwned(owned, rule);
+    expect(claimLineTypingMatches(line, rule, "Allow? (y/n)", still)).toEqual([]);
+    // Dialog gone, replaced by a different bottom-line prompt with the same response.
+    const gone = currentFullScreenOwned(owned, []);
+    expect(claimLineTypingMatches(line, rule, "Run it? (y/n)", gone)).toEqual(rule);
   });
 });
