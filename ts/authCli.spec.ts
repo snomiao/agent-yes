@@ -13,7 +13,7 @@ import {
 } from "./authCli.ts";
 
 describe("authCli", () => {
-  it("normalizes deployment URLs with or without scheme and rejects unsupported schemes", () => {
+  it("normalizes deployment URLs with or without scheme and rejects unsupported schemes or unsafe shell chars", () => {
     expect(normalizeBaseUrl("https://agent-yes.com/")).toBe("https://agent-yes.com");
     expect(normalizeBaseUrl("http://localhost:7432/")).toBe("http://localhost:7432");
     expect(normalizeBaseUrl("ay.example.com")).toBe("https://ay.example.com");
@@ -22,6 +22,10 @@ describe("authCli", () => {
     expect(() => normalizeBaseUrl("ftp://example.com")).toThrow(/Unsupported URL scheme/);
     expect(() => normalizeBaseUrl("ws://localhost:7432")).toThrow(/Unsupported URL scheme/);
     expect(() => normalizeBaseUrl("file:///etc/passwd")).toThrow(/Unsupported URL scheme/);
+    expect(() => normalizeBaseUrl("https://example.com/a&calc")).toThrow(/unsafe characters/i);
+    expect(() => normalizeBaseUrl("https://example.com/a|calc")).toThrow(/unsafe characters/i);
+    expect(() => normalizeBaseUrl("https://example.com/a%PATH%")).toThrow(/unsafe characters/i);
+    expect(() => normalizeBaseUrl("https://example.com/?next=x")).toThrow(/query string/i);
     expect(() => normalizeBaseUrl("")).toThrow(/cannot be empty/);
   });
 
@@ -386,7 +390,24 @@ describe("authCli", () => {
       expect(readAuthState(home)?.url).toBe("https://fleet.example.com");
       expect(readAuthState(home)?.token).toBe("tok-custom-1");
 
-      // Step 3: explicit --official overrides the saved deployment target
+      // Step 3: when credentials are ALREADY saved, running --token without an explicit
+      // target flag must refuse rather than silently binding the new token to existing.url
+      const errLines: string[] = [];
+      expect(
+        await cmdAuth(["login", "--token", "tok-ambiguous"], {
+          home,
+          isTTY: true,
+          prompt: promptSpy,
+          stdout: () => {},
+          stderr: (l) => errLines.push(l),
+        }),
+      ).toBe(1);
+      expect(errLines.join("\n")).toContain("https://fleet.example.com");
+      expect(errLines.join("\n")).toContain("--url");
+      expect(readAuthState(home)?.url).toBe("https://fleet.example.com");
+      expect(readAuthState(home)?.token).toBe("tok-custom-1");
+
+      // Step 4: explicit --official overrides the saved deployment target
       expect(
         await cmdAuth(["login", "--official", "--token", "tok-official-2"], {
           home,

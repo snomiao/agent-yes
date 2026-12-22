@@ -31,10 +31,25 @@ export function authFilePath(home = agentYesHome()): string {
 }
 
 const EXPLICIT_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//;
+// Reject whitespace, control characters, and shell metacharacters (including
+// Windows `cmd /c start` specials `& | ^ < > % " ' \` \ ; !`) at the URL boundary.
+const UNSAFE_URL_CHARS_RE = /[\s&|^<>%"'`\\;!]/;
+
+function hasUnsafeUrlChars(value: string): boolean {
+  if (UNSAFE_URL_CHARS_RE.test(value)) return true;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
 
 export function normalizeBaseUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (!trimmed) throw new Error("Deployment URL cannot be empty");
+  if (hasUnsafeUrlChars(trimmed)) {
+    throw new Error("Deployment URL contains unsupported or unsafe characters");
+  }
   const schemeMatch = EXPLICIT_SCHEME_RE.exec(trimmed);
   if (schemeMatch && !/^https?$/i.test(schemeMatch[1]!)) {
     throw new Error(
@@ -48,7 +63,14 @@ export function normalizeBaseUrl(raw: string): string {
       `Unsupported URL scheme '${parsed.protocol}': only http:// and https:// are supported`,
     );
   }
-  return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  if (parsed.search || parsed.hash) {
+    throw new Error("Deployment URL must not include a query string or fragment");
+  }
+  const normalized = parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  if (hasUnsafeUrlChars(normalized)) {
+    throw new Error("Deployment URL contains unsupported or unsafe characters");
+  }
+  return normalized;
 }
 
 export function isAuthenticated(state: AuthState | null | undefined): boolean {
@@ -381,8 +403,13 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
     try {
       const existing = readAuthState(home);
       const hasExplicitTarget = Boolean(opts.official || opts.local || opts.url !== undefined);
+      if (opts.token && !hasExplicitTarget && existing?.token) {
+        throw new Error(
+          `Existing credentials are saved for ${existing.url}. Pass --url <URL>, --official, or --local with --token to confirm the target deployment.`,
+        );
+      }
       const baseUrl =
-        opts.token && !hasExplicitTarget && existing?.url
+        opts.token && !hasExplicitTarget && existing?.url && !existing.token
           ? normalizeBaseUrl(existing.url)
           : await resolveLoginTarget(opts, {
               probe: deps.probe,
@@ -445,7 +472,7 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
           out(`Deployment: ${baseUrl}`);
           out(`Open in browser to finish login: ${loginUrl}`);
           out(
-            `Existing credentials for ${existing.url} were preserved until a new --token is saved.`,
+            `Existing credentials for ${existing.url} were preserved. Finish by running: ay auth login --url ${baseUrl} --token <TOKEN>`,
           );
         }
         return 0;
