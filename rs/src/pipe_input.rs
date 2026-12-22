@@ -1449,6 +1449,16 @@ fn start_message_mode(_compose: bool, _grace_ms: u64, _cap_units: usize) -> Opti
     None
 }
 
+/// A pipe nobody has written to yet: a grace timeout with nothing collected. Once
+/// any byte was consumed (batch or carry) fd 0 is no longer untouched, so what was
+/// read must be composed/pumped, never discarded by the standalone fallback.
+fn is_untouched_pipe(done: &Done, reader_eof: bool) -> bool {
+    done.reason == DoneReason::Grace
+        && !reader_eof
+        && done.batch.is_empty()
+        && done.carry.is_empty()
+}
+
 #[cfg(unix)]
 fn start_message_mode(compose: bool, grace_ms: u64, cap_units: usize) -> Option<PipeSession> {
     let launcher = match crate::cli::resolve_js_launcher("send") {
@@ -1485,7 +1495,7 @@ fn start_message_mode(compose: bool, grace_ms: u64, cap_units: usize) -> Option<
             reader_eof: false,
         }
     };
-    if launcher.is_none() && done.reason == DoneReason::Grace && !reader_eof {
+    if launcher.is_none() && is_untouched_pipe(&done, reader_eof) {
         // Nothing arrived in time and nothing can stream later: hand fd 0 back
         // untouched, so bytes written later are keystrokes as they used to be.
         // Joining the reader first guarantees it reads no more.
@@ -2324,6 +2334,35 @@ mod tests {
         assert_eq!(collected.done.carry, "partial without newline");
         reader.stop.store(true, Ordering::Relaxed);
         drop(pipe);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standalone_fallback_keeps_bytes_collected_at_zero_grace() {
+        // Zero grace + an initial line + a producer that stays open: the batch
+        // ends on Grace, yet fd 0 is no longer untouched.
+        let mut pipe = Pipe::new();
+        pipe.write("ready\npartial");
+        let reader = spawn_reader(pipe.read, false);
+        let mut decoder = TextDecoder::new();
+        let collected = collect_first_batch(&reader, &mut decoder, BatchConfig::new(0, 16384));
+        assert_eq!(collected.done.reason, DoneReason::Grace);
+        assert!(
+            collected.done.batch.contains("ready"),
+            "{:?}",
+            collected.done
+        );
+        assert!(!is_untouched_pipe(&collected.done, collected.reader_eof));
+        reader.stop.store(true, Ordering::Relaxed);
+        drop(pipe);
+
+        // A truly silent pipe is still untouched.
+        let silent = Pipe::new();
+        let reader = spawn_reader(silent.read, false);
+        let mut decoder = TextDecoder::new();
+        let collected = collect_first_batch(&reader, &mut decoder, BatchConfig::new(0, 16384));
+        assert!(is_untouched_pipe(&collected.done, collected.reader_eof));
+        reader.stop.store(true, Ordering::Relaxed);
     }
 
     // -- the pump -------------------------------------------------------------

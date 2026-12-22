@@ -99,6 +99,33 @@ describe.skipIf(process.platform === "win32")("polling a non-blocking FIFO", () 
     closeSync(keep);
   });
 
+  it("pauses FIFO reads while the consumer is not pulling (backpressure)", async () => {
+    const p = fifoPath();
+    const readFd = openSync(p, constants.O_RDONLY | constants.O_NONBLOCK);
+    const writeFd = openSync(p, constants.O_WRONLY | constants.O_NONBLOCK);
+    const { stream, stop } = pollFifoStream(readFd, 10);
+    const reader = stream.getReader();
+    try {
+      writeSync(writeFd, "a");
+      await sleep(60); // the first chunk fills the queue (desiredSize <= 0)
+      writeSync(writeFd, "b");
+      await sleep(60);
+      writeSync(writeFd, "c");
+      await sleep(60);
+      // Nobody pulled yet: b and c stayed in the FIFO instead of being queued
+      // as separate chunks, so they arrive together once the consumer reads.
+      const first = await reader.read();
+      expect(first.value).toBe("a");
+      const second = await reader.read();
+      expect(second.value).toBe("bc");
+    } finally {
+      reader.releaseLock();
+      stop();
+      closeSync(writeFd);
+      closeSync(readFd);
+    }
+  });
+
   it("a cancelled reader stops the poller", async () => {
     const p = fifoPath();
     const fd = openSync(p, constants.O_RDONLY | constants.O_NONBLOCK);

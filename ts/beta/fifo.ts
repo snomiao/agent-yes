@@ -144,9 +144,13 @@ export function pollFifoStream(
       const decoder = new StringDecoder("utf8");
       const buffer = Buffer.alloc(65536);
       let stopped = false;
+      // Downstream backpressure: while the stream's queue is full (nobody is pulling),
+      // leave the bytes in the FIFO instead of buffering without bound in memory.
+      const full = () => controller.desiredSize !== null && controller.desiredSize <= 0;
       const timer = setInterval(() => {
         try {
           for (;;) {
+            if (full()) return;
             const n = readSync(fd, buffer, 0, buffer.length, null);
             if (n === 0) return; // no writer at the moment: nothing yet
             const text = decoder.write(buffer.subarray(0, n));
