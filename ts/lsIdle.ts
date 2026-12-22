@@ -144,3 +144,27 @@ export function filterIdleOver<T>(
 export function latestOfIdle<T>(rows: T[], latest: boolean | undefined): T[] {
   return latest ? rows.slice(0, 1) : rows;
 }
+
+/**
+ * The rows a direct `ay ls <remote>` shows: `--idle-over` filtering first, then
+ * `--latest` keeps the newest qualifying row (local `ay ls` does the same).
+ */
+export function selectRemoteIdleRows<T extends { status?: string }>(
+  fetched: T[],
+  idleOverMs: number | null | undefined,
+  now: number,
+  latest: boolean | undefined,
+  lastActiveOf: (row: T) => number | null | undefined,
+  nowOf?: (row: T) => number,
+): T[] {
+  if (idleOverMs == null) return fetched;
+  const idle = filterIdleOver(
+    fetched,
+    idleOverMs,
+    now,
+    lastActiveOf,
+    (r) => r.status === "stopped" || r.status === "exited",
+    nowOf,
+  );
+  return latestOfIdle(idle, latest);
+}

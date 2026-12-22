@@ -4,6 +4,7 @@ import {
   filterIdleOver,
   idleFields,
   latestOfIdle,
+  selectRemoteIdleRows,
   parseIdleOver,
   pickLastActive,
   rowLastActiveAt,
@@ -2004,7 +2005,13 @@ async function remotePost(
 
 async function runRemoteLs(
   remote: ResolvedRemote,
-  opts: { all: boolean; active: boolean; idleOverMs?: number | null; json?: boolean },
+  opts: {
+    all: boolean;
+    active: boolean;
+    idleOverMs?: number | null;
+    json?: boolean;
+    latest?: boolean;
+  },
 ): Promise<number> {
   const params = new URLSearchParams();
   if (remote.keyword) params.set("keyword", remote.keyword);
@@ -2027,17 +2034,14 @@ async function runRemoteLs(
     ).catch(() => {});
   }
   const idleNow = Date.now();
-  const records =
-    opts.idleOverMs == null
-      ? fetched
-      : filterIdleOver(
-          fetched,
-          opts.idleOverMs,
-          idleNow,
-          (r) => rowLastActiveAt(r),
-          (r) => r.status === "stopped" || r.status === "exited",
-          (r) => rowNow(r, idleNow),
-        );
+  const records = selectRemoteIdleRows(
+    fetched,
+    opts.idleOverMs,
+    idleNow,
+    opts.latest,
+    (r) => rowLastActiveAt(r),
+    (r) => rowNow(r, idleNow),
+  );
   if (opts.json) {
     await writeStdoutFlushed(
       JSON.stringify(
@@ -3741,6 +3745,7 @@ async function cmdLs(rest: string[]): Promise<number> {
         active: argv.active,
         idleOverMs,
         json: argv.json,
+        latest: Boolean(argv.latest),
       });
   }
   const opts: CommonOpts = {

@@ -442,6 +442,13 @@ pub struct AgentContext {
     ndjson_bridge: Option<crate::stream::pty_bridge::NdjsonPtyBridge>,
 }
 
+/// Is this terminal-input chunk something a person typed? Pure terminal auto-replies
+/// (CPR / DA / DSR and OSC colour answers to the TUI's own periodic queries) are
+/// protocol noise: stamping them would keep an idle session looking active.
+fn is_human_input(chunk: &[u8]) -> bool {
+    !crate::serve::api::is_terminal_reply(&String::from_utf8_lossy(chunk))
+}
+
 impl AgentContext {
     pub fn new(
         cli: String,
@@ -928,7 +935,7 @@ impl AgentContext {
                         match stdin.read(&mut buf).await {
                             Ok(0) => break,
                             Ok(n) => {
-                                if is_tty {
+                                if is_tty && is_human_input(&buf[..n]) {
                                     // Throttle: the first keystroke after a pause
                                     // stamps immediately (badge lights at once); a
                                     // fast burst coalesces to one write per window.
@@ -3504,5 +3511,20 @@ mod tests {
         assert!(!tail.is_empty());
         // split_at should be on a char boundary (multiple of 3 for 门)
         assert_eq!(split_at % 3, 0);
+    }
+
+    #[test]
+    fn terminal_auto_replies_are_not_human_input() {
+        for reply in [
+            &b"\x1b[0n"[..],
+            b"\x1b[12;40R",
+            b"\x1b]11;rgb:ffff/ffff/ffff\x07",
+            b"\x1b]10;rgb:0/0/0\x1b\\",
+        ] {
+            assert!(!is_human_input(reply), "{reply:?}");
+        }
+        for typed in [&b"ls\r"[..], b"\x1b[A", b"y", b"\x1b]0;title\x07"] {
+            assert!(is_human_input(typed), "{typed:?}");
+        }
     }
 }

@@ -4,6 +4,7 @@ import {
   filterIdleOver,
   idleFields,
   latestOfIdle,
+  selectRemoteIdleRows,
   parseIdleOver,
   pickLastActive,
   rowLastActiveAt,
@@ -307,5 +308,24 @@ describe("latestOfIdle", () => {
     expect(latestOfIdle(idle, true)[0]!.pid).toBe(2);
     expect(latestOfIdle(idle, false)).toHaveLength(2);
     expect(latestOfIdle(idle, undefined)).toHaveLength(2);
+  });
+});
+
+describe("selectRemoteIdleRows", () => {
+  it("filters by idle time first, then --latest keeps one row", () => {
+    const now = 100 * H;
+    const rows = [
+      { pid: 3, status: "active", at: now - 10 * 60_000 }, // too fresh
+      { pid: 2, status: "active", at: now - 5 * H },
+      { pid: 1, status: "active", at: now - 9 * H },
+      { pid: 4, status: "exited", at: now - 20 * H }, // stopped never counts
+    ];
+    const run = (latest: boolean | undefined) =>
+      selectRemoteIdleRows(rows, 3 * H, now, latest, (r) => r.at).map((r) => r.pid);
+    expect(run(false)).toEqual([2, 1]);
+    expect(run(true)).toEqual([2]);
+    expect(run(undefined)).toEqual([2, 1]);
+    // No --idle-over: untouched, --latest is not applied here.
+    expect(selectRemoteIdleRows(rows, null, now, true, (r) => r.at)).toHaveLength(4);
   });
 });

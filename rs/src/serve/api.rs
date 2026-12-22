@@ -1353,7 +1353,7 @@ fn control_code(name: &str) -> &'static str {
 /// Attributes (`ESC[?..c` / `ESC[>..c`) or Device Status Reports (`ESC[<n>n`)?
 /// Mirrors `isTerminalReply` in `ts/terminalReply.ts`: such writes are protocol
 /// noise, not input, so they must not advance the input activity marker.
-pub(crate) fn is_terminal_reply(s: &str) -> bool {
+pub fn is_terminal_reply(s: &str) -> bool {
     let b = s.as_bytes();
     if b.is_empty() {
         return false;
