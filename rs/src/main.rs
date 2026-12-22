@@ -597,7 +597,13 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     if let Some(ref prompt) = delivered_prompt {
         match cli_config.prompt_arg.as_str() {
             "first-arg" => {
-                cmd_args.insert(0, prompt.clone());
+                // Codex subcommands (`exec`, `resume`) take the prompt AFTER them:
+                // `codex exec … <prompt>`, never `codex <prompt> exec …`.
+                if prompt_belongs_after_subcommand(&args.cli, &args.cli_args) {
+                    cmd_args.push(prompt.clone());
+                } else {
+                    cmd_args.insert(0, prompt.clone());
+                }
             }
             "last-arg" => {
                 cmd_args.push(prompt.clone());
@@ -1314,5 +1320,40 @@ mod cwd_passthrough_tests {
             build_cwd_migration("agent-yes", &args(&["claude", "--", "--cwd", "/ws/app"]))
                 .is_none()
         );
+    }
+}
+
+/// Does a leading Codex subcommand mean a first-arg prompt must go after the arguments?
+/// Mirrors `promptBelongsAfterSubcommand` in `ts/index.ts`.
+fn prompt_belongs_after_subcommand(cli: &str, cmd_args: &[String]) -> bool {
+    cli.starts_with("codex")
+        && cmd_args
+            .first()
+            .is_some_and(|a| a == "exec" || a == "resume")
+}
+
+#[cfg(test)]
+mod prompt_placement_tests {
+    use super::prompt_belongs_after_subcommand;
+
+    fn sv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn codex_exec_prompt_goes_after_the_subcommand() {
+        assert!(prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["exec", "--json"])
+        ));
+        assert!(prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["resume", "--last"])
+        ));
+        assert!(!prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["--model", "m"])
+        ));
+        assert!(!prompt_belongs_after_subcommand("claude", &sv(&["exec"])));
     }
 }

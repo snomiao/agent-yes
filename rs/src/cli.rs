@@ -530,7 +530,11 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
                 if remaining_args.get(1).is_some_and(|a| a == "resume") && 1 < escaped_at {
                     n = 2;
                 }
-            } else if remaining_args.first().is_some_and(|a| a == "resume") && 0 < escaped_at {
+            } else if remaining_args
+                .first()
+                .is_some_and(|a| a == "resume" || a == "app-server")
+                && 0 < escaped_at
+            {
                 n = 1;
             }
             // `resume <session-id>`: the id right after `resume` is part of the native
@@ -1179,6 +1183,13 @@ mod tests {
         let r = resolve(&["--cli=claude", "--prompt=--model"]);
         assert_eq!(r.prompt, Some("--model".into()));
         assert!(r.cli_args.is_empty());
+    }
+
+    #[test]
+    fn codex_app_server_stays_a_native_subcommand() {
+        let r = resolve(&["--cli=codex", "app-server", "--listen", "stdio://"]);
+        assert_eq!(r.cli_args, vec!["app-server", "--listen", "stdio://"]);
+        assert_eq!(r.prompt, None);
     }
 
     #[test]

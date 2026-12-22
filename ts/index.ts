@@ -205,6 +205,11 @@ export { config, CLIS_CONFIG };
  * });
  * ```
  */
+/** Does a leading Codex subcommand mean a first-arg prompt must go after the arguments? */
+export function promptBelongsAfterSubcommand(cli: string, cliArgs: readonly string[]): boolean {
+  return cli.startsWith("codex") && (cliArgs[0] === "exec" || cliArgs[0] === "resume");
+}
+
 export default async function agentYes({
   cli,
   cliArgs = [],
@@ -473,7 +478,9 @@ export default async function agentYes({
   // If possible pass prompt via cli args, its usually faster than stdin
   if (prompt && cliConf.promptArg) {
     if (cliConf.promptArg === "first-arg") {
-      cliArgs = [prompt, ...cliArgs];
+      // Codex subcommands (`exec`, `resume`) take the prompt AFTER them: `codex exec … <prompt>`,
+      // never `codex <prompt> exec …`.
+      cliArgs = promptBelongsAfterSubcommand(cli, cliArgs) ? [...cliArgs, prompt] : [prompt, ...cliArgs];
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg === "last-arg") {
       cliArgs = [...cliArgs, prompt];

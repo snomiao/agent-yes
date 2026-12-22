@@ -364,9 +364,10 @@ export function parseCliArgs(
     if (dashIndex !== undefined && (cliArgIndex ?? 0) > dashIndex) return 0;
     const at = cliArgIndex ?? 0;
     let count: number;
+    if (first === "app-server") return 1;
     if (first === "resume") count = 1;
-    else if (first !== "exec") return 0;
-    else count = rawArgs[at + 1] === "resume" ? 2 : 1;
+    else if (first === "exec") count = rawArgs[at + 1] === "resume" ? 2 : 1;
+    else return 0;
     // `resume <session-id>`: the id right after `resume` belongs to the native
     // subcommand, not to the prompt (`resume --last` has no id token).
     const id = rawArgs[at + count];

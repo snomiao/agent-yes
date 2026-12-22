@@ -9301,7 +9301,9 @@ export function launchFlagsFromArgv(
       // Rust's clap trailing args start at the first non-wrapper flag after `--cli=<cli>`:
       // from here on `-c` / `-p` are the wrapped CLI's own flags, not wrapper ones.
       if (viaCliFlag) nativeStarted = true;
-      const streamBool = streamLaunch && afterPositionalCli && STREAM_BOOLEAN_FLAGS.has(a);
+      // Claude's stream booleans only: `-c` / `-p` take values for Codex (`-c model=x`, `-p profile`).
+      const streamBool =
+        streamLaunch && afterPositionalCli && cli === "claude" && STREAM_BOOLEAN_FLAGS.has(a);
       // Claude's boolean flags never take a value, interactive launches included:
       // `ay claude --dangerously-skip-permissions 'do it'` must not replay the prompt.
       const claudeBool = cli === "claude" && STREAM_BOOLEAN_FLAGS.has(a);
@@ -9333,14 +9335,15 @@ export function launchFlagsFromArgv(
       cli.startsWith("codex") &&
       cliSelected &&
       !sawBare &&
-      (a === "exec" ? !execSeen : a === "resume" && execSeen)
+      ((a === "exec" || a === "app-server") ? !execSeen : a === "resume" && execSeen)
     ) {
       // Codex `exec` defines the protocol (non-interactive / `--json` stream). Keep it
       // as the native head so a restart replays `exec [resume …] <flags>`; the
       // `resume` of an `exec resume` relaunch is re-supplied by restart itself.
-      if (a === "exec") {
+      if (a === "exec" || a === "app-server") {
         // Global flags may precede it (`codex --model m exec --json`): it still leads.
-        native.unshift("exec");
+        // `app-server` is likewise protocol-defining (a JSON-RPC server, never resumed).
+        native.unshift(a);
         execSeen = true;
       }
       afterPositionalCli = true;
@@ -9487,13 +9490,20 @@ export function buildRestartArgv(
   const passthrough = withoutResumeFlags(launch.passthrough, resumeFlagArgs, restoreArgs);
   // Codex `exec` defines the protocol: it must lead the relaunch, before any
   // `resume` subcommand (`exec resume --last --json`), never be treated as prompt.
-  const execLead = cli.startsWith("codex") && allNative[0] === "exec" ? ["exec"] : [];
+  const execLead =
+    cli.startsWith("codex") && (allNative[0] === "exec" || allNative[0] === "app-server")
+      ? [allNative[0]!]
+      : [];
   const native = execLead.length ? allNative.slice(1) : allNative;
   // Only treat `resumeArgs` as a replayed prompt when explicitly `--fresh`
   // (never guess from `!startsWith("-")`, because CLIs like Codex resume with
   // positional subcommands such as `["resume", "--last"]`).
   const isFreshPrompt = opts.fresh === true && resumeArgs.length > 0;
   const tail = passthrough.length ? ["--", ...passthrough] : [];
+  // `app-server` is a protocol server: no resume, no prompt — just the subcommand and its flags.
+  if (execLead[0] === "app-server") {
+    return ["--cli=" + cli, ...wrapper, ...execLead, ...native, ...tail];
+  }
   if (execLead.length) {
     if (isFreshPrompt) {
       const text = resumeArgs.join(" ");

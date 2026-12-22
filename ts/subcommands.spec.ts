@@ -4642,6 +4642,42 @@ describe("subcommands.buildRestartArgv", () => {
     ).toEqual(["-r"]);
   });
 
+  it("keeps values of Codex -c / -p on a stream launch (Claude's boolean list is Claude-only)", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=codex", "--stream", "--", "exec", "--json", "-c", "model=x", "-p", "profile"],
+        "codex",
+        undefined,
+        { stream: true },
+      ).native,
+    ).toEqual(["exec", "--json", "-c", "model=x", "-p", "profile"]);
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "codex", "exec", "--json", "-c", "model=x", "-p", "profile"],
+        "codex",
+      ).native,
+    ).toEqual(["exec", "--json", "-c", "model=x", "-p", "profile"]);
+  });
+
+  it("restarts Codex app-server as itself, with no resume injected", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = buildRestartArgv(
+      "codex",
+      ["/x/agent-yes", "codex", "app-server", "--listen", "stdio://"],
+      undefined,
+      ["resume", "--last"],
+      ["resume", "--last"],
+    );
+    expect(argv).toEqual(["--cli=codex", "app-server", "--listen", "stdio://"]);
+    // A fresh restart of it carries no prompt either.
+    expect(
+      buildRestartArgv("codex", ["/x/agent-yes", "codex", "app-server"], "hi", ["hi"], [], {
+        fresh: true,
+      }),
+    ).toEqual(["--cli=codex", "app-server"]);
+  });
+
   it("keeps Codex exec leading when global flags precede it", async () => {
     const { buildRestartArgv } = await loadModule();
     const argv = buildRestartArgv(

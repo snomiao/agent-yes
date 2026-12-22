@@ -2349,8 +2349,11 @@ pub fn launch_flags_from_argv_opts(
             if via_cli_flag {
                 native_started = true;
             }
-            let stream_bool =
-                stream_launch && after_positional_cli && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
+            // Claude's stream booleans only: `-c` / `-p` take values for Codex.
+            let stream_bool = stream_launch
+                && after_positional_cli
+                && cli == "claude"
+                && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
             // Claude's boolean flags never take a value, interactive launches included.
             let claude_bool = cli == "claude" && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
             let codex_bool = cli.starts_with("codex") && CODEX_BOOLEAN_FLAGS.contains(&a.as_str());
@@ -2386,9 +2389,10 @@ pub fn launch_flags_from_argv_opts(
             // Codex `exec` defines the protocol (non-interactive / `--json`): keep
             // it as the native head; the `resume` of an `exec resume` relaunch is
             // re-supplied by restart itself.
-            if a == "exec" {
+            if a == "exec" || a == "app-server" {
                 // Global flags may precede it (`codex --model m exec --json`): it still leads.
-                native.insert(0, "exec".to_string());
+                // `app-server` is likewise protocol-defining (never resumed).
+                native.insert(0, a.clone());
                 exec_seen = true;
             }
             after_positional_cli = true;
@@ -2550,7 +2554,15 @@ pub fn build_restart_argv_opts(
     let passthrough = without_resume_flags(&launch.passthrough, resume_flag_args, restore_args);
     // Codex `exec` defines the protocol: it leads the relaunch, before any
     // `resume` subcommand (`exec resume --last --json`), never as prompt text.
-    let exec_lead = cli.starts_with("codex") && all_native.first().is_some_and(|a| a == "exec");
+    let proto_lead: Option<String> = if cli.starts_with("codex") {
+        all_native
+            .first()
+            .filter(|a| *a == "exec" || *a == "app-server")
+            .cloned()
+    } else {
+        None
+    };
+    let exec_lead = proto_lead.is_some();
     let native: Vec<String> = if exec_lead {
         all_native[1..].to_vec()
     } else {
@@ -2568,6 +2580,16 @@ pub fn build_restart_argv_opts(
             .collect()
     };
     let cli_flag = format!("--cli={cli}");
+
+    // `app-server` is a protocol server: no resume, no prompt, just the subcommand and flags.
+    if proto_lead.as_deref() == Some("app-server") {
+        let mut out = vec![cli_flag];
+        out.extend(wrapper);
+        out.push("app-server".to_string());
+        out.extend(native);
+        out.extend(tail);
+        return out;
+    }
 
     if exec_lead {
         let mut out = vec![cli_flag];
@@ -3474,6 +3496,43 @@ mod tests {
         let prompted = sv(&["agent-yes", "codex", "fix", "exec"]);
         let flags = launch_flags_from_argv_opts(&prompted, "codex", None, false);
         assert!(flags.native.is_empty());
+    }
+
+    #[test]
+    fn codex_value_flags_keep_their_values_and_app_server_is_never_resumed() {
+        // `-c` / `-p` are Claude stream booleans, but take values for Codex.
+        let live = sv(&[
+            "agent-yes",
+            "--cli=codex",
+            "--stream",
+            "--",
+            "exec",
+            "--json",
+            "-c",
+            "model=x",
+            "-p",
+            "profile",
+        ]);
+        let flags = launch_flags_from_argv_opts(&live, "codex", None, true);
+        assert_eq!(
+            flags.native,
+            sv(&["exec", "--json", "-c", "model=x", "-p", "profile"])
+        );
+
+        let live = sv(&["agent-yes", "codex", "app-server", "--listen", "stdio://"]);
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            None,
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            false,
+        );
+        assert_eq!(
+            argv,
+            sv(&["--cli=codex", "app-server", "--listen", "stdio://"])
+        );
     }
 
     #[test]
