@@ -2845,7 +2845,13 @@ fn labelled_codex_session_id(output: &str) -> Option<String> {
                 .iter()
                 .filter_map(|label| lower.find(label).map(|i| i + label.len()))
                 .min()?;
-            codex_sessions::extract_session_id(&line[after..])
+            // The id must follow the label directly (after optional separators), so a
+            // later unrelated UUID on the same line (`codex resume --last failed;
+            // request-id: <uuid>`) is never mistaken for the session.
+            let rest = line[after..].trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, ':' | '"' | '\'' | '`')
+            });
+            codex_sessions::extract_session_id(rest.get(..36)?)
         })
 }
 
@@ -3754,6 +3760,39 @@ mod tests {
         exec.ctx.record_output(UPDATE_TRANSCRIPT, &exec.tx).await;
         assert!(!exec.ctx.detect_codex_startup_update());
         assert!(!exec.ctx.codex_update_prompt_seen && !exec.ctx.codex_update_started);
+    }
+
+    #[tokio::test]
+    async fn explicit_codex_update_never_restarts() {
+        // Eligibility exactly as main.rs derives it for `codex update`.
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_startup_update_eligible =
+            !crate::is_noninteractive_codex_invocation("codex", &["update".to_string()]);
+        assert!(!h.ctx.codex_startup_update_eligible);
+        h.ctx.record_output(UPDATE_TRANSCRIPT, &h.tx).await;
+        assert!(!h.ctx.detect_codex_startup_update());
+        assert!(!h.ctx.completed_codex_startup_update());
+    }
+
+    #[test]
+    fn labelled_session_id_must_directly_follow_the_label() {
+        assert_eq!(
+            labelled_codex_session_id(
+                "codex resume --last failed; request-id: 12345678-1234-4123-8123-123456789abc"
+            ),
+            None
+        );
+        for line in [
+            "codex resume 12345678-1234-4123-8123-123456789abc",
+            "Session ID: 12345678-1234-4123-8123-123456789abc",
+            "session id: \"12345678-1234-4123-8123-123456789abc\"",
+        ] {
+            assert_eq!(
+                labelled_codex_session_id(line).as_deref(),
+                Some("12345678-1234-4123-8123-123456789abc"),
+                "{line}"
+            );
+        }
     }
 
     static STORED_UPDATER: Mutex<Vec<String>> = Mutex::new(Vec::new());

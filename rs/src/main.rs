@@ -1361,6 +1361,7 @@ fn is_noninteractive_codex_invocation(cli: &str, cli_args: &[String]) -> bool {
         "completion",
         "cloud",
         "sandbox",
+        "update",
     ];
     if !crate::cli::is_codex_family(cli) {
         return false;
@@ -1428,6 +1429,13 @@ mod noninteractive_codex_tests {
         assert!(check("codex-ds", &v(&["exec", "task"])));
         assert!(check("codex-ds-direct", &v(&["exec"])));
         assert!(!check("claude", &v(&["exec"])));
+    }
+
+    #[test]
+    fn explicit_update_is_noninteractive() {
+        assert!(check("codex", &v(&["update"])));
+        assert!(check("codex", &v(&["--search", "update"])));
+        assert!(!check("codex", &v(&["--model", "update"])));
     }
 
     #[test]
