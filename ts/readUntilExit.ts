@@ -9,7 +9,19 @@
  * lives — forever. `await new Response(p.stdout).text()` then hangs with no
  * output (see CLAUDE.md, "never join the reader"). Everything the child itself
  * wrote is already in the pipe when it exits, so stop at exit + `graceMs` and
- * abandon the stream; the daemon's later writes (normally none) are not ours.
+ * abandon the stream.
+ *
+ * Shared-pipe contract (what callers can and cannot trust):
+ * - Callers CAN trust that all bytes the direct child wrote before exiting are
+ *   drained and that the call returns within `graceMs` of child exit even when
+ *   a surviving grandchild keeps stdout open.
+ * - Callers CANNOT assume silence from a grandchild during `graceMs`: an OS
+ *   pipe does not attribute bytes to a writer PID, so any output a grandchild
+ *   writes to the inherited stdout before `graceMs` elapses is concatenated
+ *   into the returned string (bytes written after `graceMs` are dropped).
+ *   Callers parsing structured output (e.g. `JSON.parse` on `oxmgr list --json`
+ *   or `pm2 jlist`) must handle parse failure on contaminated output rather
+ *   than trusting trailing bytes from a shared pipe.
  */
 export async function readUntilExit(
   stream: ReadableStream<Uint8Array>,

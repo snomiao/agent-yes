@@ -313,6 +313,22 @@ describe("runManagerCmd", () => {
     expect(Date.now() - t0).toBeLessThan(5_000);
   });
 
+  it("concatenates grandchild output written during the grace window on a shared pipe", async () => {
+    // Shared-pipe limitation: if a daemon writes to the inherited stdout within
+    // readUntilExit's grace window, those bytes land in stdout and callers
+    // parsing JSON must handle the parse error instead of assuming isolation.
+    const t0 = Date.now();
+    const r = await runManagerCmd(
+      ["sh", "-c", "echo '[]'; (sleep 0.1; echo started; sleep 30) &"],
+      {
+        capture: true,
+      },
+    );
+    expect(r).toEqual({ code: 0, stdout: "[]\nstarted\n", timedOut: false });
+    expect(() => JSON.parse(r.stdout)).toThrow();
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
   it("reports a spawn failure as exit 1", async () => {
     const r = await runManagerCmd(["/nonexistent/oxmgr-binary", "status"]);
     expect(r).toEqual({ code: 1, stdout: "", timedOut: false });

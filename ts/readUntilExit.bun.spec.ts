@@ -18,4 +18,16 @@ describe("readUntilExit", () => {
     expect(await readUntilExit(p.stdout, p.exited, 200)).toBe("listed\n");
     expect(Date.now() - t0).toBeLessThan(5_000);
   });
+
+  it("includes grandchild output written during the grace period on a shared pipe", async () => {
+    // Pipes do not attribute bytes by PID: bytes a grandchild writes inside
+    // `graceMs` are concatenated into stdout (breaking strict JSON parsing),
+    // while writes after `graceMs` are dropped once the reader is abandoned.
+    const t0 = Date.now();
+    const p = run("echo '[]'; (sleep 0.05; echo started; sleep 0.5; echo late) &");
+    const out = await readUntilExit(p.stdout, p.exited, 250);
+    expect(out).toBe("[]\nstarted\n");
+    expect(() => JSON.parse(out)).toThrow();
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
 });
