@@ -30,3 +30,21 @@ describe("carryLineActed", () => {
     expect(carryLineActed(false, false, false)).toBe(false);
   });
 });
+
+describe("line action published before awaiting", () => {
+  it("an upper-screen repaint tick during sendEnter still sees the line action", async () => {
+    let lastLineAutoActed = false;
+    let release!: () => void;
+    const sendEnter = new Promise<void>((r) => (release = r));
+    // Tick 1: bottom rows changed and an `enter` rule matched. Publish, then await.
+    const tick1 = (async () => {
+      lastLineAutoActed = true; // published synchronously, as in the heartbeat
+      await sendEnter;
+    })();
+    // Tick 2 (100 ms later, still inside sendEnter): only the upper screen repainted.
+    const tick2Acted = carryLineActed(false, false, lastLineAutoActed);
+    expect(tick2Acted).toBe(true); // the full-screen rule must be suppressed
+    release();
+    await tick1;
+  });
+});

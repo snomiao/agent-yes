@@ -1167,6 +1167,9 @@ export default async function agentYes({
         if (autoResponseAllowed() && conf.enter?.some((rx: RegExp) => rx.test(line))) {
           logger.debug(`heartbeat|sendEnter matched|${line}`);
           autoActed = true;
+          // Publish before awaiting: heartbeat ticks (100 ms) overlap this ~400 ms wait,
+          // and an overlapping tick must already see the line action.
+          lastLineAutoActed = true;
           await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed);
           continue;
         }
@@ -1178,7 +1181,10 @@ export default async function agentYes({
           if (m.raw) activeRawKeys.add(RawTypingGuard.key(m.sendString, line));
         if (autoResponseAllowed() && lineTypingAll.length) {
           const lineTypingMatched = claimLineTypingMatches(rawTypingGuard, lineTypingAll, line);
-          if (lineTypingMatched.length) autoActed = true;
+          if (lineTypingMatched.length) {
+            autoActed = true;
+            lastLineAutoActed = true; // before any await, see sendEnter above
+          }
           await sflow(lineTypingMatched)
             .map(
               async (match) =>
