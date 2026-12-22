@@ -100,14 +100,14 @@ Shape the request so the mapping to AX stays trivial:
 
 ## Isolation, per provider
 
-| Concern                  | GKE                                                        | EKS                                                                                                                         | kind / other                   |
-| ------------------------ | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| Sandbox runtime          | GKE Sandbox (gVisor) node pool, `runtimeClassName: gvisor` | Install gVisor or Kata yourself (Kata needs bare-metal / nested-virt nodes); or **Fargate** (one microVM per pod, EFS only) | gVisor / Kata installed by you |
-| agent-sandbox controller | **Managed** GKE feature                                    | Open-source controller                                                                                                      | Open-source controller         |
-| Model auth without keys  | Claude on **Vertex AI** + Workload Identity                | Claude on **Bedrock** + EKS Pod Identity (EC2 nodes only; on **Fargate** use IRSA)                                          | API-key Secret                 |
-| Egress allowlist         | FQDN network policy (Dataplane V2)                         | Cilium FQDN policy, or an egress proxy                                                                                      | Cilium / egress proxy          |
-| Workspace volume         | PD / Filestore                                             | EBS / EFS (Fargate: EFS)                                                                                                    | local-path                     |
-| Idle suspend             | Agent Substrate (preview, see google-ax.md)                | not available → scale-to-zero by deleting idle pods                                                                         | same as EKS                    |
+| Concern                  | GKE                                                        | EKS                                                                                                                         | kind / other                                                |
+| ------------------------ | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Sandbox runtime          | GKE Sandbox (gVisor) node pool, `runtimeClassName: gvisor` | Install gVisor or Kata yourself (Kata needs bare-metal / nested-virt nodes); or **Fargate** (one microVM per pod, EFS only) | gVisor / Kata installed by you                              |
+| agent-sandbox controller | **Managed** GKE feature                                    | Open-source controller                                                                                                      | Open-source controller                                      |
+| Model auth without keys  | Claude on **Vertex AI** + Workload Identity                | Claude on **Bedrock** + EKS Pod Identity (EC2 nodes only; on **Fargate** use IRSA)                                          | API-key Secret                                              |
+| Egress allowlist         | FQDN network policy (Dataplane V2)                         | Cilium FQDN policy, or an egress proxy (only with a node/VPC rule that drops all other outbound traffic)                    | Cilium / egress proxy (with an enforced drop-all-else rule) |
+| Workspace volume         | PD / Filestore                                             | EBS / EFS (Fargate: EFS)                                                                                                    | local-path                                                  |
+| Idle suspend             | Agent Substrate (preview, see google-ax.md)                | not available → scale-to-zero by deleting idle pods                                                                         | same as EKS                                                 |
 
 ### Credentials
 
@@ -334,7 +334,10 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
   respawn with `--continue` on the next `send`. How to release depends on the owner:
   delete a bare Pod directly, but for a controller-managed Sandbox scale the Sandbox
   down (zero replicas) rather than deleting its Pod, since the controller would
-  recreate a deleted Pod; restore by scaling it back up against the retained PVC. This costs a cold start of a few
+  recreate a deleted Pod; restore by scaling it back up against the retained PVC. Because the hub finds
+  agents only through live pod labels, it must keep a durable workspace registry
+  (agent identity, workspace/PVC name, CLI and resume metadata) that outlives the pods,
+  so a `send` after a hub restart can still resolve the keyword and resume. This costs a cold start of a few
   seconds with a warm pool. Substrate (GKE) could make resume sub-second and keep
   in-memory state, but because suspend also drops open external connections, it
   requires both the quiescence check and an explicit reconnect contract
