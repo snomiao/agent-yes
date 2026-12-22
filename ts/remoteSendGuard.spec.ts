@@ -328,6 +328,18 @@ it("id-shaped selector verifies uniqueness via /api/ls when /api/status omits ag
   });
 });
 
+it("a unique exact agent_id beats a longer id sharing its prefix", async () => {
+  statusCode = 200;
+  statusBody = { pid: 1111, cli: "codex", cwd: "/repo/alpha", state: "idle" };
+  rows = [
+    { pid: 1111, cli: "codex", agent_id: "abcdef123456", status: "active" },
+    { pid: 2222, cli: "codex", agent_id: "abcdef1234567890", status: "active" },
+  ];
+  expect(await sendTo("abcdef123456")).toBe(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({ keyword: "1111", expectedPid: 1111 });
+});
+
 it("short 6-char hex agent_id pins delivery to the inspected PID instead of the fuzzy ID", async () => {
   statusCode = 200;
   statusBody = {

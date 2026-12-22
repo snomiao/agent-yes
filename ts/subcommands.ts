@@ -2437,6 +2437,12 @@ async function remoteSendTargetFromInventory(
       throw new Error("remote send: target agent has exited; nothing sent");
     throw new Error(`remote send: no live agent with PID ${keyword}; nothing sent`);
   }
+  // A unique exact agent_id beats prefix matches (abcdef123456 over abcdef1234567890).
+  const exactId = live.filter(
+    (r) =>
+      typeof r?.agent_id === "string" && r.agent_id.trim().toLowerCase() === keyword.toLowerCase(),
+  );
+  if (exactId.length === 1) return exactId[0];
   const byAgentId = live.filter((r) => matchesAgentIdSelector(r?.agent_id, keyword));
   if (byAgentId.length === 1) return byAgentId[0];
   if (

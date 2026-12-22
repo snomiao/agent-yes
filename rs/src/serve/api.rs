@@ -1424,6 +1424,24 @@ fn send_target_mismatch(rec: &PidRecord, req: &Value) -> Option<String> {
     None
 }
 
+/// Guarded delivery (any `expected*` field set) must not type into a record that
+/// has exited or whose process is gone: `resolve_one` falls back to a dead record
+/// when nothing live matches, and the identity guard alone would still pass it.
+fn send_target_gone(rec: &PidRecord, req: &Value) -> Option<String> {
+    let guarded = [
+        "expectedPid",
+        "expectedCli",
+        "expectedAgentId",
+        "expectedStartedAt",
+    ]
+    .iter()
+    .any(|k| req.get(*k).is_some_and(|v| !v.is_null()));
+    if guarded && (rec.status == "exited" || !is_process_alive(rec.pid)) {
+        return Some(format!("pid {}: target agent has exited", rec.pid));
+    }
+    None
+}
+
 async fn handle_send(body: &str) -> ApiResponse {
     let Ok(req) = serde_json::from_str::<Value>(body) else {
         return text(400, "invalid JSON body");
@@ -1457,6 +1475,9 @@ async fn handle_send(body: &str) -> ApiResponse {
         Err(e) => return text(404, e),
     };
     if let Some(reason) = send_target_mismatch(&rec, &req) {
+        return text(409, reason);
+    }
+    if let Some(reason) = send_target_gone(&rec, &req) {
         return text(409, reason);
     }
     let Some(fifo) = rec.fifo_file.clone() else {
@@ -2426,6 +2447,29 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(ping, b": ping\n\n");
+    }
+
+    #[test]
+    fn send_target_gone_rejects_exited_or_dead_records_only_when_guarded() {
+        let mut rec: PidRecord = serde_json::from_value(json!({
+            "pid": 2222,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "started_at": 1_700_000_000_000u64,
+            "status": "exited",
+        }))
+        .unwrap();
+        let guard = json!({"expectedPid": 2222});
+        assert!(send_target_gone(&rec, &guard).unwrap().contains("exited"));
+        assert_eq!(send_target_gone(&rec, &json!({})), None);
+        // Status says active but the process is gone (pid 0 is never a live process).
+        rec.status = "active".into();
+        rec.pid = 0;
+        assert!(send_target_gone(&rec, &guard).is_some());
+        assert_eq!(send_target_gone(&rec, &json!({})), None);
+        // A live process with a non-exited status passes.
+        rec.pid = std::process::id();
+        assert_eq!(send_target_gone(&rec, &guard), None);
     }
 
     #[test]
