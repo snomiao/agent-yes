@@ -265,6 +265,49 @@ describe("JsonlStore", () => {
     });
   });
 
+  describe("slim readFull after a same-inode rewrite", () => {
+    const slimOpts = { slim: { drop: ["body"] } };
+    const seed = async () => {
+      const writer = new JsonlStore(TEST_FILE, slimOpts);
+      await writer.load();
+      for (const name of ["a", "b", "c"])
+        await writer.append({ _id: name, body: `body-of-${name}-${"x".repeat(40)}` } as any);
+      const reader = new JsonlStore(TEST_FILE, slimOpts);
+      await reader.load();
+      const lines = (await readFile(TEST_FILE, "utf-8")).trim().split("\n");
+      return { reader, lines };
+    };
+
+    it("recovers when the file shrank in place (same inode) and the record shifted", async () => {
+      const { reader, lines } = await seed();
+      // writeFile truncates and rewrites the SAME inode: `c` moved up, its old offset is past EOF.
+      await writeFile(TEST_FILE, lines[2]! + "\n");
+      expect((await reader.readFull("c"))?.body).toContain("body-of-c");
+    });
+
+    it("reads a record pruned by a same-inode rewrite as null", async () => {
+      const { reader, lines } = await seed();
+      await writeFile(TEST_FILE, lines[2]! + "\n");
+      expect(await reader.readFull("a")).toBeNull();
+    });
+
+    it("treats unparseable bytes at the offset as stale and reloads", async () => {
+      const { reader, lines } = await seed();
+      // Same size, garbage where `b` was: the parse fails, so the index is rebuilt.
+      const garbled = [lines[0]!, "x".repeat(lines[1]!.length), lines[2]!].join("\n") + "\n";
+      await writeFile(TEST_FILE, garbled);
+      expect(await reader.readFull("b")).toBeNull(); // the garbled line is not a record
+      expect((await reader.readFull("c"))?._id).toBe("c");
+    });
+
+    it("fails closed when reloading cannot fix a same-inode shrink", async () => {
+      const { reader, lines } = await seed();
+      await writeFile(TEST_FILE, lines[2]! + "\n");
+      (reader as any).load = async () => (reader as any).docs;
+      await expect(reader.readFull("a")).rejects.toThrow(/offset/);
+    });
+  });
+
   describe("compact", () => {
     it("should deduplicate entries", async () => {
       await store.load();

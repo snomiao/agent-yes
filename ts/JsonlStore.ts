@@ -90,28 +90,35 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
       const handle = await open(this.filePath, "r");
       try {
         const st = await handle.stat();
-        if (this.fileId !== null && `${st.dev}:${st.ino}` !== this.fileId) {
-          // The file was replaced (compacted) since indexing: the offsets are stale.
-          if (attempt >= 2)
-            throw new Error(
-              `JsonlStore: ${this.filePath} kept being replaced; refusing a stale read`,
-            );
-          await handle.close().catch(() => undefined);
-          await this.load();
-          continue;
+        // Why the indexed offset cannot be trusted, if it cannot. A same-inode rewrite
+        // (compaction that reuses the inode, as on Linux ext4) leaves `dev:ino` equal
+        // while the file shrank or shifted, so size, unparseable (or short-read) bytes
+        // and another record's id all count as stale too.
+        let stale: "replaced" | "offset" | null = null;
+        let parsed: (T & JsonlDoc) | undefined;
+        if (this.fileId !== null && `${st.dev}:${st.ino}` !== this.fileId) stale = "replaced";
+        else if (st.size < off + len) stale = "offset";
+        else {
+          const buf = Buffer.alloc(len);
+          const { bytesRead } = await handle.read(buf, 0, len, off);
+          try {
+            // A short read leaves a truncated line, which fails to parse: stale too.
+            parsed = JSON.parse(buf.subarray(0, bytesRead).toString("utf8").trim()) as T & JsonlDoc;
+          } catch {
+            stale = "offset";
+          }
+          // Never hand back another record's bytes: confirm what the offset pointed at.
+          if (!stale && parsed!._id !== id) stale = "offset";
         }
-        const buf = Buffer.alloc(len);
-        const { bytesRead } = await handle.read(buf, 0, len, off);
-        const parsed = JSON.parse(buf.subarray(0, bytesRead).toString("utf8").trim()) as T &
-          JsonlDoc;
-        // Never hand back another record's bytes: confirm what the offset pointed at.
-        if (parsed._id !== id) {
-          if (attempt >= 2) throw new Error(`JsonlStore: record ${id} not at its indexed offset`);
-          await handle.close().catch(() => undefined);
-          await this.load();
-          continue;
-        }
-        return parsed;
+        if (!stale) return parsed!;
+        if (attempt >= 2)
+          throw new Error(
+            stale === "replaced"
+              ? `JsonlStore: ${this.filePath} kept being replaced; refusing a stale read`
+              : `JsonlStore: record ${id} not at its indexed offset`,
+          );
+        await handle.close().catch(() => undefined);
+        await this.load();
       } finally {
         await handle.close().catch(() => undefined);
       }
