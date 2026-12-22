@@ -34,6 +34,7 @@ import {
   authFilePath,
   cmdAuth,
   defaultProbe,
+  DEFAULT_LOCAL_CANDIDATES,
   discoverLocalDeployments,
   normalizeBaseUrl,
   readAuthState,
@@ -73,6 +74,37 @@ describe("authCli", () => {
     expect(found).toEqual([
       { url: "http://localhost:7432", label: "Local (http://localhost:7432)" },
     ]);
+  });
+
+  it("includes the local web console origin (7778) in the default candidates", async () => {
+    expect(DEFAULT_LOCAL_CANDIDATES).toContain("http://localhost:7778");
+    const found = await discoverLocalDeployments(
+      [...DEFAULT_LOCAL_CANDIDATES],
+      async (url) => url === "http://localhost:7778",
+    );
+    expect(found).toEqual([
+      { url: "http://localhost:7778", label: "Local (http://localhost:7778)" },
+    ]);
+  });
+
+  it("shell-quotes the deployment URL in the preserved-credentials hint", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      await cmdAuth(["login", "--official", "--token", "tok-original", "--no-open"], {
+        home,
+        stdout: () => {},
+      });
+      const lines: string[] = [];
+      await cmdAuth(["login", "--url", "https://example.com/$foo(bar)", "--no-open"], {
+        home,
+        stdout: (l) => lines.push(l),
+      });
+      expect(lines.join("\n")).toContain(
+        "ay auth login --url 'https://example.com/$foo(bar)' --token <TOKEN>",
+      );
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("probes /auth/ to verify authentication support (rejects 404, unrelated apps, and bare ay serve consoles)", async () => {

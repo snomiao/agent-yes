@@ -21,10 +21,17 @@ export const OFFICIAL_AUTH_URL = "https://agent-yes.com";
 export const DEFAULT_LOCAL_CANDIDATES = [
   "https://agent-yes.localhost",
   "http://localhost:7432",
+  // The local web console (`ay serve` / share) origin.
+  "http://localhost:7778",
   "http://localhost:3000",
   "http://localhost:3001",
   "http://localhost:8787",
 ] as const;
+
+/** POSIX single-quote a URL so `$`, backticks and parentheses stay literal when pasted. */
+function shellQuoteUrl(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
 
 export interface AuthState {
   url: string;
@@ -778,7 +785,7 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
           out(`Deployment: ${baseUrl}`);
           out(`Web sign-in URL (browser session only; does not return a CLI token): ${signInUrl}`);
           out(
-            `Existing stored token for ${writeResult.activeUrl} was preserved. To store a CLI token for ${baseUrl}, run: ay auth login --url ${baseUrl} --token <TOKEN> (or use \`ay share mcp login\` for device-code CLI auth).`,
+            `Existing stored token for ${writeResult.activeUrl} was preserved. To store a CLI token for ${baseUrl}, run: ay auth login --url ${shellQuoteUrl(baseUrl)} --token <TOKEN> (or use \`ay share mcp login\` for device-code CLI auth).`,
           );
         }
         return 0;
