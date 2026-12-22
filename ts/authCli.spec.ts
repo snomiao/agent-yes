@@ -1,15 +1,17 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   OFFICIAL_AUTH_URL,
+  authFilePath,
   cmdAuth,
   defaultProbe,
   discoverLocalDeployments,
   normalizeBaseUrl,
   readAuthState,
   resolveLoginTarget,
+  withAuthStateLock,
 } from "./authCli.ts";
 
 describe("authCli", () => {
@@ -535,6 +537,74 @@ describe("authCli", () => {
       ).toBe(0);
       expect(readAuthState(home)?.url).toBe(OFFICIAL_AUTH_URL);
       expect(readAuthState(home)?.token).toBe("tok-official-2");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("surfaces corrupt or unreadable auth.json as an error without overwriting the file", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      const file = authFilePath(home);
+      const corrupt = "{not valid json";
+      writeFileSync(file, corrupt, "utf8");
+
+      expect(() => readAuthState(home)).toThrow(/Invalid auth state JSON/);
+
+      const statusOut: string[] = [];
+      const statusErr: string[] = [];
+      expect(
+        await cmdAuth(["status"], {
+          home,
+          stdout: (l) => statusOut.push(l),
+          stderr: (l) => statusErr.push(l),
+        }),
+      ).toBe(1);
+      expect(statusOut).toEqual([]);
+      expect(statusErr.join("\n")).toContain("Invalid auth state JSON");
+
+      const loginOut: string[] = [];
+      const loginErr: string[] = [];
+      expect(
+        await cmdAuth(["login", "--official", "--no-open"], {
+          home,
+          stdout: (l) => loginOut.push(l),
+          stderr: (l) => loginErr.push(l),
+        }),
+      ).toBe(1);
+      expect(loginOut).toEqual([]);
+      expect(loginErr.join("\n")).toContain("Invalid auth state JSON");
+      // Corrupt file must remain untouched rather than being silently overwritten
+      expect(readFileSync(file, "utf8")).toBe(corrupt);
+
+      // Unreadable path (directory at auth.json -> EISDIR on all platforms)
+      rmSync(file, { force: true });
+      mkdirSync(file);
+      const dirErr: string[] = [];
+      expect(
+        await cmdAuth(["status", "--json"], {
+          home,
+          stdout: () => {},
+          stderr: (l) => dirErr.push(l),
+        }),
+      ).toBe(1);
+      expect(dirErr.join("\n")).toContain("Cannot read auth state");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("serializes auth state updates with withAuthStateLock and recovers stale locks", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      const lockPath = path.join(home, "auth.json.lock");
+      // Pre-create a stale lock file (>30s old) and verify recovery succeeds
+      writeFileSync(lockPath, "999999\n", "utf8");
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(lockPath, old, old);
+
+      const result = withAuthStateLock(home, () => "acquired");
+      expect(result).toBe("acquired");
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

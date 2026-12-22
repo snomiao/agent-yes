@@ -1,10 +1,13 @@
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -109,29 +112,98 @@ export function hasStoredToken(state: AuthState | null | undefined): boolean {
 
 export function readAuthState(home = agentYesHome()): AuthState | null {
   const file = authFilePath(home);
-  if (!existsSync(file)) return null;
+  let raw: string;
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<AuthState> & {
-      loggedInAt?: string;
-    };
-    if (typeof parsed.url !== "string" || !parsed.url) return null;
-    const token =
-      typeof parsed.token === "string" && parsed.token.trim() ? parsed.token : undefined;
-    const rawSavedAt =
-      typeof parsed.tokenSavedAt === "string"
-        ? parsed.tokenSavedAt
-        : typeof parsed.loggedInAt === "string"
-          ? parsed.loggedInAt
-          : undefined;
-    const rawUpdatedAt = typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined;
-    return {
-      url: parsed.url,
-      token,
-      tokenSavedAt: token ? (rawSavedAt ?? rawUpdatedAt ?? new Date().toISOString()) : undefined,
-      updatedAt: rawUpdatedAt ?? rawSavedAt,
-    };
-  } catch {
-    return null;
+    raw = readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new Error(
+      `Cannot read auth state (${file}): ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+
+  let parsedRaw: unknown;
+  try {
+    parsedRaw = JSON.parse(raw);
+  } catch (e) {
+    throw new Error(
+      `Invalid auth state JSON (${file}): ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+
+  if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
+    throw new Error(`Invalid auth state (${file}): expected a JSON object`);
+  }
+  const parsed = parsedRaw as Partial<AuthState> & { loggedInAt?: string };
+  if (typeof parsed.url !== "string" || !parsed.url.trim()) {
+    throw new Error(`Invalid auth state (${file}): missing or invalid "url"`);
+  }
+  const token = typeof parsed.token === "string" && parsed.token.trim() ? parsed.token : undefined;
+  const rawSavedAt =
+    typeof parsed.tokenSavedAt === "string"
+      ? parsed.tokenSavedAt
+      : typeof parsed.loggedInAt === "string"
+        ? parsed.loggedInAt
+        : undefined;
+  const rawUpdatedAt = typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined;
+  return {
+    url: parsed.url,
+    token,
+    tokenSavedAt: token ? (rawSavedAt ?? rawUpdatedAt ?? new Date().toISOString()) : undefined,
+    updatedAt: rawUpdatedAt ?? rawSavedAt,
+  };
+}
+
+const AUTH_LOCK_RETRY_MS = 10;
+const AUTH_LOCK_TIMEOUT_MS = 3_000;
+const AUTH_LOCK_STALE_MS = 30_000;
+
+function sleepSync(ms: number): void {
+  const buf = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(buf, 0, 0, ms);
+}
+
+export function withAuthStateLock<T>(home: string, fn: () => T): T {
+  mkdirSync(home, { recursive: true });
+  const lockPath = path.join(home, "auth.json.lock");
+  const deadline = Date.now() + AUTH_LOCK_TIMEOUT_MS;
+  let fd: number | null = null;
+
+  while (fd === null) {
+    try {
+      fd = openSync(lockPath, "wx", 0o600);
+      writeFileSync(fd, `${process.pid}\n`);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > AUTH_LOCK_STALE_MS) {
+          rmSync(lockPath, { force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for auth state lock (${lockPath})`);
+      }
+      sleepSync(AUTH_LOCK_RETRY_MS);
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore close errors on unlock
+    }
+    try {
+      rmSync(lockPath, { force: true });
+    } catch {
+      // ignore unlink errors on unlock
+    }
   }
 }
 
@@ -505,13 +577,21 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
       const now = new Date().toISOString();
 
       if (opts.token) {
-        const state: AuthState = {
-          url: baseUrl,
-          token: opts.token,
-          tokenSavedAt: now,
-          updatedAt: now,
-        };
-        const file = writeAuthState(state, home);
+        const file = withAuthStateLock(home, () => {
+          const latest = readAuthState(home);
+          if (!hasExplicitTarget && latest?.token) {
+            throw new Error(
+              `Existing credentials are saved for ${latest.url}. Pass --url <URL>, --official, or --local with --token to confirm the target deployment.`,
+            );
+          }
+          const state: AuthState = {
+            url: baseUrl,
+            token: opts.token,
+            tokenSavedAt: now,
+            updatedAt: now,
+          };
+          return writeAuthState(state, home);
+        });
         if (opts.json) {
           out(
             JSON.stringify({
@@ -545,10 +625,18 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
         }
       }
 
-      // Re-read saved state right before writing so a concurrent `--token` login
-      // that completed during discovery, prompting, or browser launch is never clobbered.
-      const latest = readAuthState(home);
-      if (latest?.token) {
+      // Hold the cross-process lock across the check-and-write critical section so
+      // a concurrent `--token` save can never be clobbered by a target-only write.
+      const writeResult = withAuthStateLock(home, () => {
+        const latest = readAuthState(home);
+        if (latest?.token) {
+          return { preserved: true as const, activeUrl: latest.url };
+        }
+        const file = writeAuthState({ url: baseUrl, updatedAt: new Date().toISOString() }, home);
+        return { preserved: false as const, file };
+      });
+
+      if (writeResult.preserved) {
         if (opts.json) {
           out(
             JSON.stringify({
@@ -560,20 +648,20 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
               tokenConfigured: false,
               verified: false,
               preservedCredentials: true,
-              activeUrl: latest.url,
+              activeUrl: writeResult.activeUrl,
             }),
           );
         } else {
           out(`Deployment: ${baseUrl}`);
           out(`Web sign-in URL (browser session only; does not return a CLI token): ${signInUrl}`);
           out(
-            `Existing stored token for ${latest.url} was preserved. To store a CLI token for ${baseUrl}, run: ay auth login --url ${baseUrl} --token <TOKEN> (or use \`ay share mcp login\` for device-code CLI auth).`,
+            `Existing stored token for ${writeResult.activeUrl} was preserved. To store a CLI token for ${baseUrl}, run: ay auth login --url ${baseUrl} --token <TOKEN> (or use \`ay share mcp login\` for device-code CLI auth).`,
           );
         }
         return 0;
       }
 
-      const file = writeAuthState({ url: baseUrl, updatedAt: new Date().toISOString() }, home);
+      const { file } = writeResult;
       if (opts.json) {
         out(
           JSON.stringify({
@@ -601,7 +689,13 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
   }
 
   if (sub === "status") {
-    const state = readAuthState(home);
+    let state: AuthState | null;
+    try {
+      state = readAuthState(home);
+    } catch (e) {
+      err(`ay auth status: ${e instanceof Error ? e.message : String(e)}`);
+      return 1;
+    }
     const tokenConfigured = hasStoredToken(state);
     if (opts.json) {
       out(
@@ -640,13 +734,20 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
   }
 
   if (sub === "logout") {
-    const removed = clearAuthState(home);
-    if (opts.json) {
-      out(JSON.stringify({ cleared: removed }));
-    } else {
-      out(removed ? "Cleared saved auth state." : "No saved auth state.");
+    try {
+      const removed = existsSync(home)
+        ? withAuthStateLock(home, () => clearAuthState(home))
+        : false;
+      if (opts.json) {
+        out(JSON.stringify({ cleared: removed }));
+      } else {
+        out(removed ? "Cleared saved auth state." : "No saved auth state.");
+      }
+      return 0;
+    } catch (e) {
+      err(`ay auth logout: ${e instanceof Error ? e.message : String(e)}`);
+      return 1;
     }
-    return 0;
   }
 
   err(`ay auth: unknown subcommand '${sub}'. Run 'ay auth --help'.`);
