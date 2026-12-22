@@ -5712,15 +5712,28 @@ export async function composerIsMenuCursor(record: GlobalPidRecord): Promise<boo
     const texts = rows.map((r) => r.text);
     const prompt = composerPromptRow(texts, record.cli);
     if (prompt < 0) return false;
-    if (/^\s*[❯›>]\s*\d+\.\s/u.test(texts[prompt]!)) return true;
+    // A lone `❯ 1. ...` inside a normal boxed composer is a draft that starts with a
+    // list number, not a menu cursor: it needs a following numbered option or a
+    // needsInput match to count (a boxless screen keeps the old reading).
+    const numberedRow = /^\s*[❯›>]\s*\d+\.\s/u.test(texts[prompt]!);
+    const patterns = (await cliDefaults())[record.cli]?.needsInput ?? [];
+    const matchesNeedsInput = (t: string) =>
+      patterns.some((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, "")).test(t));
+    if (numberedRow) {
+      const corroborated =
+        texts.slice(prompt + 1).some((t) => /^\s*(?:[❯›>]\s*)?\d+\.\s/u.test(t)) ||
+        texts.some((t, i) => i !== prompt && matchesNeedsInput(t)) ||
+        !composerBoxed(texts, record.cli, BOXED_COMPOSER_CLIS.has(record.cli));
+      // The row itself matches the generic `❯ N.` needsInput pattern, so it cannot
+      // vouch for itself below either.
+      return corroborated;
+    }
     // Unnumbered cursors (`❯ Yes, I trust this folder`, `❯ ✔ Dark mode`): the row taken
     // for the composer is part of the menu when it is on or above the last row that
     // matches the CLI's needsInput patterns; only a row strictly BELOW is a composer.
-    const patterns = (await cliDefaults())[record.cli]?.needsInput ?? [];
     let lastMenuRow = -1;
     texts.forEach((t, i) => {
-      if (patterns.some((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, "")).test(t)))
-        lastMenuRow = i;
+      if (matchesNeedsInput(t)) lastMenuRow = i;
     });
     return lastMenuRow >= 0 && prompt <= lastMenuRow;
   } catch {
@@ -5836,6 +5849,22 @@ async function readLogTailBytes(logPath: string): Promise<Uint8Array | null> {
     return null;
   }
   return buf;
+}
+
+/**
+ * Is an auto-answered dialog (an `enter` pattern, e.g. OpenCode's "Allow once /
+ * Allow always / Reject") on screen? It swallows pasted input like a needsInput
+ * menu does, so initial sends park at it the way `promptStillShown` holds a
+ * parked message.
+ */
+export async function enterDialogShown(logPath: string | undefined, cli: string): Promise<boolean> {
+  if (!logPath) return false;
+  const enter = (await cliDefaults())[cli]?.enter;
+  if (!enter?.length) return false;
+  const lines = await renderLogTailLines(logPath, 40);
+  if (!lines) return false;
+  const text = lines.join("\n");
+  return enter.some((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, "")).test(text));
 }
 
 /**
@@ -7612,6 +7641,15 @@ async function cmdSend(
             if ((kind === "empty" || kind === "draft") && !(await composerIsMenuCursor(record)))
               atPrompt = null;
           }
+          // An auto-answered dialog (OpenCode's permission prompt) is no needs_input
+          // state but swallows the paste just the same: park like promptStillShown.
+          // A live composer below a stale dialog line in the transcript is not blocked.
+          if (
+            !atPrompt &&
+            (await enterDialogShown(record.log_file ?? undefined, record.cli)) &&
+            !["empty", "draft"].includes((await readComposerState(record)).kind)
+          )
+            atPrompt = "it is showing a confirmation dialog that swallows input";
           if (atPrompt) {
             blockedAtPrompt = true;
             parkReason = atPrompt;

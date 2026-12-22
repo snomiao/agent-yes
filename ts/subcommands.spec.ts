@@ -5894,6 +5894,26 @@ describe("ay send: a target blocked at a prompt", () => {
     }
   });
 
+  it("does not read a lone boxed `❯ 1. ...` draft as a menu cursor, but keeps a real menu", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const rule = "\u2500".repeat(40);
+    const draft = await menuRecord("claude", [
+      "  done with the last step",
+      rule,
+      "\u276f 1. Review the changes",
+      rule,
+      "  ? for shortcuts",
+    ]);
+    expect(await composerIsMenuCursor(draft)).toBe(false);
+    const menu = await menuRecord("claude", [
+      "Do you want to proceed?",
+      "\u276f 1. Allow",
+      "  2. Deny",
+      "  Esc to cancel",
+    ]);
+    expect(await composerIsMenuCursor(menu)).toBe(true);
+  });
+
   it("never reads an inverse-highlighted numbered menu cursor as a free composer", async () => {
     const { composerIsMenuCursor, readComposerState } = await loadModule();
     const record = await menuRecord("claude", [
@@ -5929,6 +5949,65 @@ describe("ay send: a target blocked at a prompt", () => {
     expect(sent).toBe(false);
     expect(await readFile(fifo_file, "utf-8")).toBe("");
     await rm(dir, { recursive: true, force: true });
+  });
+
+  it("parks an initial send at an OpenCode permission dialog instead of pasting into it", async () => {
+    const { enterDialogShown } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-opencode-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Access external directory /repo/alpha\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      await writeFile(ready, "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents\r\n");
+      expect(await enterDialogShown(dialog, "opencode")).toBe(true);
+      expect(await enterDialogShown(ready, "opencode")).toBe(false);
+      expect(await enterDialogShown(undefined, "opencode")).toBe(false);
+
+      // End to end: `ay send` exits 6 (blocked at a prompt) and writes nothing.
+      const { spawnSync } = await import("child_process");
+      const fs = await import("fs");
+      const fifo = path.join(dir, "stdin.fifo");
+      if (process.platform === "win32" || spawnSync("mkfifo", [fifo]).status !== 0) return;
+      const readFd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+      try {
+        const { appendGlobalPid } = await import("./globalPidIndex.ts");
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "opencode",
+          prompt: "dialog-test",
+          cwd: process.cwd(),
+          log_file: dialog,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+        });
+        const mod = await loadModule();
+        const orig = process.stderr.write.bind(process.stderr);
+        (process.stderr as any).write = () => true;
+        let code: number | null;
+        try {
+          code = await mod.runSubcommand(["bun", "cli.js", "send", String(process.pid), "hello"]);
+        } finally {
+          process.stderr.write = orig;
+        }
+        expect(code).toBe(mod.SEND_EXIT_NEEDS_INPUT);
+        const buf = Buffer.alloc(64);
+        let got = 0;
+        try {
+          got = fs.readSync(readFd, buf, 0, 64, null);
+        } catch {}
+        expect(got).toBe(0);
+      } finally {
+        fs.closeSync(readFd);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("drains an OpenCode message once its confirm dialog gives way to the ready screen", async () => {
