@@ -3,7 +3,13 @@ import { addVersions } from "./agentVersions.ts";
 import { xmlAttribute, xmlText } from "./envelopeXml.ts";
 import { sendStdinLines } from "./sendStdin.ts";
 import { decodeStdin, flattenForTyping, sanitizeControls } from "./pipeText.ts";
-import { DRAFT_WAIT_MS, envNumber, waitWhileBusy, waitWhileDraft } from "./pipeInput.ts";
+import {
+  DRAFT_WAIT_MS,
+  envNumber,
+  lockTimeDeferral,
+  waitWhileBusy,
+  waitWhileDraft,
+} from "./pipeInput.ts";
 import { sendStream } from "./stream/send.ts";
 /**
  * `ay ls / read / cat / tail / head / send` subcommand implementations.
@@ -7610,6 +7616,15 @@ async function cmdSend(
   // paste-settle wait, the submit-confirm retries) is a window where another
   // writer's bytes would land mid-message. See ts/ipcLock.ts.
   try {
+    // Is the target mid-turn right now? (`--source` waits turns out, and re-checks
+    // under the input lock: another send may have started one while we waited.)
+    const targetWorkingNow = async () => {
+      if (noWait || !record.log_file || !isPidAlive(record.pid)) return false;
+      const cfg = (await cliDefaults())[record.cli];
+      if (!cfg?.working?.length) return false;
+      const lines = await renderLogTailLines(record.log_file, 40).catch(() => null);
+      return Boolean(lines && isWorkingScreen(lines, cfg.working));
+    };
     for (;;) {
       if (draftTimedOut) break; // the user kept typing for the whole budget
       let retryAfterDraft = false;
@@ -7620,11 +7635,7 @@ async function cmdSend(
             abort.abort();
             return false;
           }
-          if (noWait || !record.log_file) return false;
-          const cfg = (await cliDefaults())[record.cli];
-          if (!cfg?.working?.length) return false;
-          const lines = await renderLogTailLines(record.log_file, 40).catch(() => null);
-          return Boolean(lines && isWorkingScreen(lines, cfg.working));
+          return targetWorkingNow();
         };
         const targetHasDraftOrPending = async () => {
           if (!isPidAlive(record.pid)) {
@@ -7710,10 +7721,20 @@ async function cmdSend(
           if (fullBody) {
             // Re-check typing under the lock (the direct pump does too): it may have
             // started after the wait above, so defer instead of pasting into it.
-            if (sourceBackpressure && (await isUserTyping(record.pid))) {
-              if (draftWaited < draftWaitMs) retryAfterDraft = true;
-              else draftTimedOut = true;
-              return;
+            if (sourceBackpressure) {
+              const next = lockTimeDeferral({
+                working: await targetWorkingNow(),
+                typing: await isUserTyping(record.pid),
+                draftWaited,
+                draftWaitMs,
+              });
+              if (next === "timeout") draftTimedOut = true;
+              if (next !== "proceed") {
+                // Release the lock and loop: a new turn goes back to the busy wait
+                // without spending the draft budget.
+                if (next !== "timeout") retryAfterDraft = true;
+                return;
+              }
             }
             if (!parkReason && (await listPending(record.pid)).length)
               parkReason = "earlier messages to this agent are still queued";

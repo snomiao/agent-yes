@@ -107,6 +107,7 @@ import {
   openControllingTty,
   parseStdinEnv,
   runPipePump,
+  composerBlocksPipe,
   localKeystrokeActive,
   STDIN_REMARK_PLAIN,
   type PumpResult,
@@ -1625,6 +1626,8 @@ export default async function agentYes({
           : text;
         const isBusy = () => Boolean(isStillWorkingQ());
         const composerHasDraft = async () => {
+          // A menu on screen holds the pipe back even when the box cannot be read.
+          if (composerBlocksPipe(ctx.menuOnScreen.isReady, "")) return true;
           try {
             const mine = (await readGlobalPids({ liveOnly: true })).find(
               (r) => r.pid === shell.pid,
@@ -1633,7 +1636,7 @@ export default async function agentYes({
             const { readComposerState } = await import("./subcommands.ts");
             // Like `ay send`: a draft, or a box that holds one out of sight, parks it.
             const { kind } = await readComposerState(mine);
-            return kind === "draft" || kind === "hidden";
+            return composerBlocksPipe(ctx.menuOnScreen.isReady, kind);
           } catch {
             return false; // cannot see the box: deliver, as `ay send` does
           }

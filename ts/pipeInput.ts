@@ -724,6 +724,33 @@ export async function pipeBoxOccupied(probe: {
 }
 
 /**
+ * Does the screen hold the piped message back? A draft (or a box holding one out of
+ * sight) does, and so does an interactive menu on screen (login, trust, permission):
+ * with the composer reading `unknown` there, a paste plus Enter would answer the menu.
+ */
+export function composerBlocksPipe(menuOnScreen: boolean, composerKind: string): boolean {
+  return menuOnScreen || composerKind === "draft" || composerKind === "hidden";
+}
+
+/**
+ * What a `--source` delivery does once it holds the input lock, right before the paste.
+ * The target may have started a turn (another send won the lock first) or the user may
+ * have started typing since the wait. A new turn goes back to the busy wait and costs no
+ * draft-timeout budget (only time spent waiting on a draft counts); typing retries until
+ * the draft budget is spent, then gives up.
+ */
+export function lockTimeDeferral(o: {
+  working: boolean;
+  typing: boolean;
+  draftWaited: number;
+  draftWaitMs: number;
+}): "proceed" | "retry-busy" | "retry-draft" | "timeout" {
+  if (o.working) return "retry-busy";
+  if (o.typing) return o.draftWaited < o.draftWaitMs ? "retry-draft" : "timeout";
+  return "proceed";
+}
+
+/**
  * Did the local keyboard (this process's own stdin handler) deliver real input within
  * `windowMs`? `isUserTyping` only reads the activity file the Rust runtime stamps, so
  * the TypeScript runtime tracks its own keystrokes. `lastAt` is 0 when none yet.

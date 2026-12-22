@@ -24,7 +24,9 @@ import {
   openControllingTty,
   waitForTurnToSettle,
   PASTE_DEFERRED,
+  composerBlocksPipe,
   localKeystrokeActive,
+  lockTimeDeferral,
   pipeBoxOccupied,
   pasteAndSubmit,
   waitWhileBusy,
@@ -1024,5 +1026,41 @@ describe("local keyboard input defers the pipe pump", () => {
         isTyping: async () => localKeystrokeActive(lastAt, 20_000, 3000),
       }),
     ).toBe(false);
+  });
+});
+
+describe("composerBlocksPipe", () => {
+  it("holds the pipe back for a menu even when the composer reads unknown", () => {
+    expect(composerBlocksPipe(true, "unknown")).toBe(true);
+    expect(composerBlocksPipe(true, "empty")).toBe(true);
+  });
+  it("still blocks on a draft or hidden box, and frees an empty or unknown one", () => {
+    expect(composerBlocksPipe(false, "draft")).toBe(true);
+    expect(composerBlocksPipe(false, "hidden")).toBe(true);
+    expect(composerBlocksPipe(false, "empty")).toBe(false);
+    expect(composerBlocksPipe(false, "unknown")).toBe(false);
+  });
+  it("a menu makes the box occupied in pipeBoxOccupied, waiting and under the lock", async () => {
+    const probe = {
+      hasDraft: async () => composerBlocksPipe(true, "unknown"),
+      isTyping: async () => false,
+      pendingCount: async () => 0,
+    };
+    expect(await pipeBoxOccupied(probe)).toBe(true);
+  });
+});
+
+describe("lockTimeDeferral", () => {
+  const base = { working: false, typing: false, draftWaited: 0, draftWaitMs: 1000 };
+  it("proceeds when nothing changed under the lock", () => {
+    expect(lockTimeDeferral(base)).toBe("proceed");
+  });
+  it("sends a new turn back to the busy wait, even with the draft budget spent", () => {
+    expect(lockTimeDeferral({ ...base, working: true })).toBe("retry-busy");
+    expect(lockTimeDeferral({ ...base, working: true, draftWaited: 5000 })).toBe("retry-busy");
+  });
+  it("retries typing until the draft budget is spent, then times out", () => {
+    expect(lockTimeDeferral({ ...base, typing: true, draftWaited: 999 })).toBe("retry-draft");
+    expect(lockTimeDeferral({ ...base, typing: true, draftWaited: 1000 })).toBe("timeout");
   });
 });
