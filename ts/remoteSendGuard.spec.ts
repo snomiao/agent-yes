@@ -458,6 +458,22 @@ it("CLI substring match in /api/ls counts toward ambiguity alongside a cwd match
   ];
   expect(await sendTo("code")).toBe(1);
   expect(posts).toEqual([]);
+  // Fuzzy selectors fetch the unfiltered inventory: the host's `keyword` filter
+  // matches CLI names strictly and would hide the codex candidate.
+  expect(lsUrls.length).toBeGreaterThan(0);
+  for (const u of lsUrls) expect(new URL(u).searchParams.has("keyword")).toBe(false);
+});
+
+it("an exited exact agent_id is rejected before a live agent whose id merely extends it", async () => {
+  statusCode = 404;
+  statusBody = "Not Found";
+  rows = [
+    { pid: 1111, cli: "codex", agent_id: "abcdef123456", status: "exited" },
+    { pid: 2222, cli: "codex", agent_id: "abcdef1234567890", status: "active" },
+  ];
+  expect(await sendTo("abcdef123456")).toBe(1);
+  expect(posts).toEqual([]);
+  expect(stderr).toContain("target agent has exited");
 });
 
 it("retains started_at and agent_id from /api/status when /api/ls omits them", async () => {

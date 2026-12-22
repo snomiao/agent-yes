@@ -2424,11 +2424,11 @@ async function remoteSendTargetFromInventory(
   // rows client-side in case an older or custom host includes exited records.
   // `includeExited` asks for exited rows too, so a short hex selector that names an
   // exited agent is rejected instead of fuzzy-matching an unrelated live agent.
-  // A multi-token selector ("alpha codex") is matched client-side over the whole
-  // inventory: the host's whole-phrase `keyword` filter would hide an agent that
-  // matches token by token (cwd + cli) and with it any ambiguity.
+  // The inventory is fetched unfiltered and matched client-side: the host's
+  // `keyword` filter is stricter than the client's token matching (it matches CLI
+  // names exactly where the client accepts substrings, and a multi-token selector
+  // as one phrase), so it would hide candidates and with them any ambiguity.
   const params = new URLSearchParams();
-  if (!/\s/.test(keyword.trim())) params.set("keyword", keyword);
   if (includeExited) params.set("all", "1");
   const inventory = await remoteGet(remote, `/api/ls?${params}`);
   if (!inventory.ok)
@@ -2454,6 +2454,17 @@ async function remoteSendTargetFromInventory(
   // Two live processes sharing one injected agent_id: never pick one of them.
   if (exactId.length > 1)
     throw new Error("remote send: target is missing or ambiguous; nothing sent");
+  // An exited agent with exactly this id wins over live agents whose ids merely
+  // start with it: the selector names the exited one, never redirect it.
+  if (
+    rows.some(
+      (r) =>
+        isExitedRemoteTarget(r) &&
+        typeof r?.agent_id === "string" &&
+        r.agent_id.trim().toLowerCase() === keyword.toLowerCase(),
+    )
+  )
+    throw new Error("remote send: target agent has exited; nothing sent");
   const byAgentId = live.filter((r) => matchesAgentIdSelector(r?.agent_id, keyword));
   if (byAgentId.length === 1) return byAgentId[0];
   if (
