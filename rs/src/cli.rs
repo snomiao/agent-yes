@@ -521,35 +521,44 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
     // `--cli=codex resume ...` / `--cli=codex exec [resume] ...` (how `ay restart`
     // relaunches Codex): these are the wrapped CLI's own subcommands, not prompt
     // text, so keep them native. Tokens at or after an explicit `--` are literal.
-    let native_subcommands =
-        if trailing_cli.is_none() && (args.cli == "codex" || args.cli.starts_with("codex-")) {
-            let escaped_at = args.escape_at.unwrap_or(usize::MAX);
-            let mut n = 0usize;
-            if remaining_args.first().is_some_and(|a| a == "exec") && 0 < escaped_at {
-                n = 1;
-                if remaining_args.get(1).is_some_and(|a| a == "resume") && 1 < escaped_at {
-                    n = 2;
-                }
-            } else if remaining_args
-                .first()
-                .is_some_and(|a| a == "resume" || a == "app-server")
-                && 0 < escaped_at
+    // Decided on the RESOLVED cli, so `agent-yes codex exec …` (positional selector) and
+    // `--cli=codex exec …` behave the same. Removing the positional selector moved every
+    // token one place left, so the escape index moves with it.
+    let native_subcommands = if cli == "codex" || cli.starts_with("codex-") {
+        let escaped_at = args.escape_at.map_or(usize::MAX, |e| {
+            e.saturating_sub(usize::from(trailing_cli.is_some()))
+        });
+        let mut n = 0usize;
+        if remaining_args.first().is_some_and(|a| a == "exec") && 0 < escaped_at {
+            n = 1;
+            // `exec resume` / `exec review` are nested native subcommands.
+            if remaining_args
+                .get(1)
+                .is_some_and(|a| a == "resume" || a == "review")
+                && 1 < escaped_at
             {
-                n = 1;
+                n = 2;
             }
-            // `resume <session-id>`: the id right after `resume` is part of the native
-            // subcommand, not prompt text (`resume --last` has no id token).
-            if n > 0
-                && remaining_args[n - 1] == "resume"
-                && n < escaped_at
-                && remaining_args.get(n).is_some_and(|id| !id.starts_with('-'))
-            {
-                n += 1;
-            }
-            n
-        } else {
-            0
-        };
+        } else if remaining_args
+            .first()
+            .is_some_and(|a| a == "resume" || a == "app-server")
+            && 0 < escaped_at
+        {
+            n = 1;
+        }
+        // `resume <session-id>`: the id right after `resume` is part of the native
+        // subcommand, not prompt text (`resume --last` has no id token).
+        if n > 0
+            && remaining_args[n - 1] == "resume"
+            && n < escaped_at
+            && remaining_args.get(n).is_some_and(|id| !id.starts_with('-'))
+        {
+            n += 1;
+        }
+        n
+    } else {
+        0
+    };
     let (cli_args, prompt) = if native_subcommands > 0 {
         let (mut cli_args, prompt) = extract_prompt_from_args_for(
             &cli,
@@ -1218,6 +1227,49 @@ mod tests {
         // A value flag still keeps its value.
         let r = resolve(&["--cli=codex", "exec", "--model", "m", "do it"]);
         assert_eq!(r.cli_args, vec!["exec", "--model", "m"]);
+    }
+
+    #[test]
+    fn positional_codex_selector_keeps_native_subcommands() {
+        let r = resolve(&["codex", "exec", "--json", "fix", "it"]);
+        assert_eq!(r.cli, "codex");
+        assert_eq!(r.cli_args, vec!["exec", "--json"]);
+        assert_eq!(r.prompt, Some("fix it".into()));
+        let id = "019e4fa1-1111-7222-8333-444455556666";
+        let r = resolve(&["codex", "resume", id]);
+        assert_eq!(r.cli_args, vec!["resume", id]);
+        let r = resolve(&["codex", "exec", "resume", id]);
+        assert_eq!(r.cli_args, vec!["exec", "resume", id]);
+        let r = resolve(&["codex", "app-server", "--listen", "stdio://"]);
+        assert_eq!(r.cli_args, vec!["app-server", "--listen", "stdio://"]);
+        // Same as the `--cli=codex` form.
+        assert_eq!(
+            resolve(&["codex", "resume", "--last"]).cli_args,
+            resolve(&["--cli=codex", "resume", "--last"]).cli_args
+        );
+        // After an explicit `--` the words are literal prompt text, whichever way codex is named.
+        let r = resolve(&["codex", "--", "resume", "work"]);
+        assert!(r.cli_args.is_empty());
+        assert_eq!(r.prompt, Some("resume work".into()));
+        let r = resolve(&["codex", "exec", "--", "review"]);
+        assert_eq!(r.cli_args, vec!["exec"]);
+        assert_eq!(r.prompt, Some("review".into()));
+    }
+
+    #[test]
+    fn codex_exec_review_is_a_native_nested_subcommand() {
+        for argv in [
+            vec!["codex", "exec", "review", "--uncommitted"],
+            vec!["--cli=codex", "exec", "review", "--uncommitted"],
+        ] {
+            let r = resolve(&argv);
+            assert_eq!(r.cli_args[..2], ["exec", "review"], "{argv:?}");
+            assert!(
+                r.cli_args.contains(&"--uncommitted".to_string()),
+                "{argv:?}"
+            );
+            assert_eq!(r.prompt, None, "{argv:?}");
+        }
     }
 
     #[test]

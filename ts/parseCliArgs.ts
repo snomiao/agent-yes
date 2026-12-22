@@ -312,7 +312,13 @@ export function parseCliArgs(
   // A callback is what keeps yargs from printing and from exiting.
   const parseWith = (inst: typeof yargsInstance, args: string[]) =>
     quiet ? inst.parseSync(hideBin(args), {}, () => {}) : inst.parseSync(hideBin(args));
-  let parsedArgv = parseWith(yargsInstance, argv);
+  // The boundary search below needs a first look at the whole line, but that look must
+  // never print help or exit: `ay codex exec --help` is Codex's `--help`, not ours. It is
+  // always the quiet parser; the real (exit-capable) parse then runs on what is the
+  // wrapper's own part of the line.
+  let parsedArgv = quiet
+    ? parseWith(yargsInstance, argv)
+    : yargsInstance.parseSync(hideBin(argv), {}, () => {});
 
   // Wrapper options live only BEFORE a Codex subcommand (`resume` / `exec` / `app-server`):
   // after it, `-p profile` / `-c k=v` are Codex's own flags, never the wrapper's `--prompt`
@@ -337,13 +343,25 @@ export function parseCliArgs(
     ) {
       // positional selector: `ay codex <subcommand> …`
       const sel = findFirstPositional(raw, valueOpts, boolOpts);
-      const rest = sel === undefined ? undefined : findFirstPositional(raw.slice(sel + 1), valueOpts, boolOpts);
-      if (sel !== undefined && rest !== undefined && raw[sel + 1 + rest] === String(parsedArgv._[1]))
+      const rest =
+        sel === undefined
+          ? undefined
+          : findFirstPositional(raw.slice(sel + 1), valueOpts, boolOpts);
+      if (
+        sel !== undefined &&
+        rest !== undefined &&
+        raw[sel + 1 + rest] === String(parsedArgv._[1])
+      )
         cut = sel + 1 + rest;
     }
     if (cut !== undefined) {
       yargsInstance = buildParser(argv, supportedClis);
       parsedArgv = parseWith(yargsInstance, [...argv.slice(0, 2), ...raw.slice(0, cut + 1)]);
+    } else if (!quiet) {
+      // No Codex subcommand boundary: the whole line is the wrapper's. Parse it for real
+      // now, so `--help`, `--version` and rejected values behave as they always did.
+      yargsInstance = buildParser(argv, supportedClis);
+      parsedArgv = parseWith(yargsInstance, argv);
     }
   }
 
@@ -413,7 +431,10 @@ export function parseCliArgs(
     let count: number;
     if (first === "app-server") return 1;
     if (first === "resume") count = 1;
-    else if (first === "exec") count = rawArgs[at + 1] === "resume" ? 2 : 1;
+    else if (first === "exec")
+      // `exec resume` / `exec review` are nested native subcommands; an escaped
+      // `exec -- review` is not (the `--` is not `review`).
+      count = rawArgs[at + 1] === "resume" || rawArgs[at + 1] === "review" ? 2 : 1;
     else return 0;
     // `resume <session-id>`: the id right after `resume` belongs to the native
     // subcommand, not to the prompt (`resume --last` has no id token).

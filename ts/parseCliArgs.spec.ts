@@ -556,22 +556,55 @@ describe("stream transport", () => {
   });
 
   it("keeps Codex -p/-c after a subcommand native, out of the wrapper's --prompt", () => {
-    const r = parseCliArgs(["node", "agent-yes", "--cli=codex", "resume", "--last", "-p", "profile-a"]);
+    const r = parseCliArgs([
+      "node",
+      "agent-yes",
+      "--cli=codex",
+      "resume",
+      "--last",
+      "-p",
+      "profile-a",
+    ]);
     expect(r.prompt ?? "").toBe("");
     expect(r.cliArgs).toEqual(["resume", "--last", "-p", "profile-a"]);
     const e = parseCliArgs(["node", "agent-yes", "--cli=codex", "exec", "--json", "-c", "model=x"]);
     expect(e.prompt ?? "").toBe("");
     expect(e.cliArgs).toEqual(["exec", "--json", "-c", "model=x"]);
     // A wrapper flag BEFORE the subcommand is still the wrapper's.
-    const w = parseCliArgs(["node", "agent-yes", "--cli=codex", "--timeout", "5m", "resume", "--last"]);
+    const w = parseCliArgs([
+      "node",
+      "agent-yes",
+      "--cli=codex",
+      "--timeout",
+      "5m",
+      "resume",
+      "--last",
+    ]);
     expect(w.cliArgs).toEqual(["resume", "--last"]);
   });
 
   it("does not let a Codex boolean flag swallow the prompt after exec", () => {
-    const r = parseCliArgs(["node", "agent-yes", "--cli=codex", "exec", "--json", "fix", "the", "bug"]);
+    const r = parseCliArgs([
+      "node",
+      "agent-yes",
+      "--cli=codex",
+      "exec",
+      "--json",
+      "fix",
+      "the",
+      "bug",
+    ]);
     expect(r.cliArgs).toEqual(["exec", "--json"]);
     expect(r.prompt).toBe("fix the bug");
-    const s2 = parseCliArgs(["node", "agent-yes", "--cli=codex", "exec", "--full-auto", "--search", "do it"]);
+    const s2 = parseCliArgs([
+      "node",
+      "agent-yes",
+      "--cli=codex",
+      "exec",
+      "--full-auto",
+      "--search",
+      "do it",
+    ]);
     expect(s2.cliArgs).toEqual(["exec", "--full-auto", "--search"]);
     expect(s2.prompt).toBe("do it");
   });
@@ -582,11 +615,28 @@ describe("stream transport", () => {
     expect(exec.cliArgs).toEqual(["exec", "--json"]);
     expect(exec.prompt).toBe("fix it");
 
-    const resume = parseCliArgs(["node", "agent-yes", "codex", "resume", "abc-123", "-p", "profile-a"]);
+    const resume = parseCliArgs([
+      "node",
+      "agent-yes",
+      "codex",
+      "resume",
+      "abc-123",
+      "-p",
+      "profile-a",
+    ]);
     expect(resume.cliArgs).toEqual(["resume", "abc-123", "-p", "profile-a"]);
     expect(resume.prompt ?? "").toBe("");
 
-    const nested = parseCliArgs(["node", "agent-yes", "codex", "exec", "resume", "abc-123", "-c", "k=v"]);
+    const nested = parseCliArgs([
+      "node",
+      "agent-yes",
+      "codex",
+      "exec",
+      "resume",
+      "abc-123",
+      "-c",
+      "k=v",
+    ]);
     expect(nested.cliArgs).toEqual(["exec", "resume", "abc-123", "-c", "k=v"]);
     expect(nested.prompt ?? "").toBe("");
 
@@ -601,5 +651,41 @@ describe("stream transport", () => {
     const bool = parseCliArgs(["node", "agent-yes", "codex", "--json", "hello"]);
     expect(bool.cliArgs).toEqual(["--json"]);
     expect(bool.prompt).toBe("hello");
+  });
+
+  it("keeps `exec review` native (both selector forms) but `exec -- review` is prompt text", () => {
+    for (const head of [["codex"], ["--cli=codex"]]) {
+      const r = parseCliArgs(["node", "agent-yes", ...head, "exec", "review", "--uncommitted"]);
+      expect(r.cliArgs.slice(0, 2)).toEqual(["exec", "review"]);
+      expect(r.cliArgs).toContain("--uncommitted");
+      expect(r.prompt ?? "").toBe("");
+    }
+    const literal = parseCliArgs(["node", "agent-yes", "codex", "exec", "--", "review"]);
+    expect(literal.cliArgs).toEqual(["exec"]);
+    expect(literal.prompt).toBe("review");
+  });
+
+  it("passes `--help` after a Codex subcommand to Codex instead of exiting on the wrapper's help", () => {
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => {
+      throw new Error("wrapper help exited");
+    }) as never);
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      for (const argv of [
+        ["node", "agent-yes", "codex", "exec", "--help"],
+        ["node", "agent-yes", "--cli=codex", "exec", "--help"],
+      ]) {
+        const r = parseCliArgs(argv);
+        expect(r.cliArgs).toEqual(["exec", "--help"]);
+      }
+      expect(exit).not.toHaveBeenCalled();
+      // The wrapper's own `--help` (before any subcommand) still exits.
+      expect(() => parseCliArgs(["node", "agent-yes", "--help"])).toThrow("wrapper help exited");
+    } finally {
+      exit.mockRestore();
+      out.mockRestore();
+      err.mockRestore();
+    }
   });
 });
