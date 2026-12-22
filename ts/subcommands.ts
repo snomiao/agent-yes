@@ -124,6 +124,7 @@ import {
   type ResolvedRemote,
   readRemotes,
   resolveRemoteSpec,
+  resolveSavedRemoteAlias,
 } from "./remotes.ts";
 import {
   cacheAgeLabel,
@@ -7682,8 +7683,11 @@ async function cmdReply(rest: string[]): Promise<number> {
   if (route.remote) {
     const colon = route.target.indexOf(":");
     const alias = colon > 0 ? route.target.slice(0, colon) : "";
-    const remotes = await readRemotes();
-    const remote = alias && remotes.has(alias) ? await resolveRemoteSpec(route.target) : null;
+    const targetKeyword = colon > 0 ? route.target.slice(colon + 1) : undefined;
+    // Resolve strictly from the saved alias table — never through the
+    // general-purpose `resolveRemoteSpec` parser (which checks inline
+    // `token@host:port` before saved aliases).
+    const remote = alias ? await resolveSavedRemoteAlias(alias, targetKeyword) : null;
     if (!remote) {
       process.stderr.write(
         `ay reply: remote target '${displayTarget}' does not match any configured remote alias — use \`ay send\` explicitly\n`,

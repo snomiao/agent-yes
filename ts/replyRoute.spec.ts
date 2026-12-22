@@ -75,6 +75,7 @@ describe("replyTargetFromEnvelope", () => {
       "fleet:",
       ":1111",
       "s3cr3t@10.0.0.5:7432:pe000000bbbb",
+      "fleet:s3cr3t@10.0.0.5:7432:pe000000bbbb",
       "http://tok@10.0.0.5:7432",
       "https://host.example/ay/#k=topsecret",
       "webrtc://room1:s3cr3t",
@@ -200,6 +201,7 @@ describe("resolveReplyRoute", () => {
       "--force",
       "-i",
       "s3cr3t@10.0.0.5:7432:pe000000bbbb",
+      "fleet:s3cr3t@10.0.0.5:7432:pe000000bbbb",
       "https://host.example/ay/#k=topsecret",
       "webrtc://room1:s3cr3t",
     ]) {

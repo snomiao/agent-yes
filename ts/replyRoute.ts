@@ -67,10 +67,11 @@ function redactDiagnosticText(text: string): string {
 export function isRemoteReplyTarget(target: string): boolean {
   if (!target || target.startsWith("-")) return false;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) return false;
+  if (target.includes("@")) return false;
   const colon = target.indexOf(":");
   if (colon <= 0 || colon >= target.length - 1) return false;
   const alias = target.slice(0, colon);
-  if (alias.includes("@") || alias.includes("/")) return false;
+  if (alias.includes("/")) return false;
   return true;
 }
 

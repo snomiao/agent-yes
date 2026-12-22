@@ -210,6 +210,23 @@ export async function resolveRemoteSpec(spec: string): Promise<ResolvedRemote | 
 }
 
 /**
+ * Resolve ONLY a saved remote alias from `~/.agent-yes/remotes.yaml` (never
+ * inline URLs or direct `token@host:port` specs). Used by `ay reply` so an
+ * untrusted wire envelope can never redirect a reply to an arbitrary host.
+ */
+export async function resolveSavedRemoteAlias(
+  alias: string,
+  keyword?: string,
+): Promise<ResolvedRemote | null> {
+  if (!alias) return null;
+  const remotes = await readRemotes();
+  const cfg = remotes.get(alias);
+  if (!cfg) return null;
+  if (isWebrtcSpec(cfg.url)) return resolveWebrtc(cfg.url, keyword, alias);
+  return { url: cfg.url, token: cfg.token, keyword, label: alias };
+}
+
+/**
  * Start a local HTTP↔WebRTC bridge for a share link and present it as an
  * ordinary http remote, so every fetch-based remote command works unchanged.
  * The bridge lives for the rest of the process (torn down on `process.exit`).

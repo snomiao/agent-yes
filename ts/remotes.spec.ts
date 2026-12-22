@@ -8,6 +8,8 @@ import {
   MASK,
   maskRemoteUrl,
   readRemotes,
+  resolveRemoteSpec,
+  resolveSavedRemoteAlias,
   updateRemotes,
   writeRemoteAlias,
 } from "./remotes.ts";
@@ -200,5 +202,27 @@ describe("the remote store", () => {
     expect((await readdir(dir)).filter((name) => name.startsWith("remotes.yaml"))).toEqual([
       "remotes.yaml",
     ]);
+  });
+
+  it("resolveSavedRemoteAlias resolves only saved aliases and never inline token@host specs", async () => {
+    await writeRemoteAlias("fleet", {
+      url: "https://saved-fleet.example",
+      token: "tok-saved-fleet",
+    });
+    // General resolveRemoteSpec parses `fleet:tok@evil:7432:pe000000bbbb` as a
+    // direct remote because colons are allowed in the token before `@`.
+    const direct = await resolveRemoteSpec("fleet:s3cr3t@evil.example:7432:pe000000bbbb");
+    expect(direct?.url).toBe("http://evil.example:7432");
+
+    // resolveSavedRemoteAlias strictly uses the saved `fleet` entry and never
+    // routes to the inline host.
+    const saved = await resolveSavedRemoteAlias("fleet", "s3cr3t@evil.example:7432:pe000000bbbb");
+    expect(saved).toEqual({
+      url: "https://saved-fleet.example",
+      token: "tok-saved-fleet",
+      keyword: "s3cr3t@evil.example:7432:pe000000bbbb",
+      label: "fleet",
+    });
+    expect(await resolveSavedRemoteAlias("unknown-alias", "pe000000bbbb")).toBeNull();
   });
 });
