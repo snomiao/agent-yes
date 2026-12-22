@@ -112,6 +112,29 @@ it("counts supplementary Unicode code points up to 4000", async () => {
   });
   expect(request).toHaveBeenCalledTimes(2);
 });
+it("aborts oversized piped stdin early without consuming subsequent chunks", async () => {
+  for (const chunkText of ["x".repeat(8192), " ".repeat(8192)]) {
+    let chunksPulled = 0;
+    const stream = Object.assign(
+      Readable.from(
+        (async function* () {
+          while (chunksPulled < 100) {
+            chunksPulled++;
+            yield Buffer.from(chunkText, "utf8");
+          }
+        })(),
+      ),
+      { isTTY: false },
+    ) as typeof process.stdin;
+    expect(await cmdFeedback(["--json", "-"], stream)).toBe(1);
+    expect(JSON.parse(output.mock.lastCall![0])).toEqual({
+      ok: false,
+      error: "Message exceeds 4000 characters",
+    });
+    expect(chunksPulled).toBeLessThan(10);
+    expect(request).not.toHaveBeenCalled();
+  }
+});
 it("reports server, protocol and transport errors", async () => {
   request
     .mockResolvedValueOnce(Response.json({ ok: false, error: "invalid" }, { status: 400 }))

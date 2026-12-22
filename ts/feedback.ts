@@ -1,6 +1,31 @@
 import { parseArgs } from "node:util";
-import { text } from "node:stream/consumers";
 import pkg from "../package.json" with { type: "json" };
+
+const MAX_MESSAGE_CHARS = 4000;
+const MAX_STDIN_BYTES = 32768;
+
+async function readStdin(
+  stdin: AsyncIterable<Buffer | Uint8Array | string> & { destroy?: () => void },
+): Promise<string> {
+  const decoder = new TextDecoder("utf-8");
+  let totalBytes = 0;
+  let content = "";
+  for await (const chunk of stdin) {
+    const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+    totalBytes += bytes.byteLength;
+    if (totalBytes > MAX_STDIN_BYTES) {
+      stdin.destroy?.();
+      throw new Error(`Message exceeds ${MAX_MESSAGE_CHARS} characters`);
+    }
+    content += decoder.decode(bytes, { stream: true });
+    if ([...content.trim()].length > MAX_MESSAGE_CHARS) {
+      stdin.destroy?.();
+      throw new Error(`Message exceeds ${MAX_MESSAGE_CHARS} characters`);
+    }
+  }
+  content += decoder.decode();
+  return content;
+}
 
 const help = `Usage: ay feedback [options] <message...|->
        printf 'Example' | ay feedback
@@ -48,10 +73,15 @@ export async function cmdFeedback(args: string[], stdin = process.stdin): Promis
       throw new Error("Expected an HTTP or HTTPS endpoint");
     const pipe = !positionals.length || (positionals.length === 1 && positionals[0] === "-");
     const message = (
-      pipe ? (!positionals.length && stdin.isTTY ? "" : await text(stdin)) : positionals.join(" ")
+      pipe
+        ? !positionals.length && stdin.isTTY
+          ? ""
+          : await readStdin(stdin)
+        : positionals.join(" ")
     ).trim();
     if (!message) throw new Error("Message cannot be empty.\n" + help);
-    if ([...message].length > 4000) throw new Error("Message exceeds 4000 characters");
+    if ([...message].length > MAX_MESSAGE_CHARS)
+      throw new Error(`Message exceeds ${MAX_MESSAGE_CHARS} characters`);
     const payload = {
       message,
       category,
