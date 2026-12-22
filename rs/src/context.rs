@@ -370,6 +370,9 @@ pub struct AgentContext {
     // dump_scrollback() reconstructs only the normal buffer, so when this is
     // set the raw log must NOT be replaced by the rendered log on exit.
     used_alt_screen: bool,
+    /// The Codex startup picker was drawn with terminal escapes (inline, no alternate
+    /// screen, e.g. `--no-alt-screen`): evidence of an interactive TUI, unlike a plain echoed transcript.
+    codex_update_ui_styled: bool,
 
     // When false, stdout is not a TTY (or --no-tty was passed): suppress raw
     // PTY passthrough and emit plain rendered text on exit instead.
@@ -527,6 +530,7 @@ impl AgentContext {
             last_checked_screen_hash: None,
             last_output_check_at: None,
             used_alt_screen: false,
+            codex_update_ui_styled: false,
             pid,
             title_scanner: crate::title_scanner::TitleScanner::new(),
             latest_title: None,
@@ -1810,6 +1814,9 @@ impl AgentContext {
                         }
                     };
                 self.codex_update_prompt_seen = picker_on_screen || picker_in_buffer;
+                if self.codex_update_prompt_seen && !self.codex_update_ui_styled {
+                    self.codex_update_ui_styled = picker_drawn_with_escapes(&self.output_buffer);
+                }
             }
             if !self.codex_session_ui_seen {
                 self.codex_update_started |= self.codex_update_prompt_seen
@@ -1823,11 +1830,17 @@ impl AgentContext {
             && self.codex_restart.is_none()
             && self.resumed.is_none()
             && !self.codex_session_found
-            // Output while the startup updater runs (before any session UI) is package
-            // manager text; a UUID there (request id, temp path) is not a Codex session.
-            && !(self.codex_update_prompt_seen && !self.codex_session_ui_seen)
         {
-            if let Some(session_id) = codex_sessions::extract_session_id(output) {
+            // While the startup updater may be running (picker seen, no session UI yet),
+            // package-manager text can carry UUIDs (request ids, temp paths): accept only
+            // Codex's own labelled lines, so a skipped update still captures the session.
+            let updater_phase = self.codex_update_prompt_seen && !self.codex_session_ui_seen;
+            let found = if updater_phase {
+                labelled_codex_session_id(output)
+            } else {
+                codex_sessions::extract_session_id(output)
+            };
+            if let Some(session_id) = found {
                 (self.codex_session_store)(&self.cwd, &session_id);
                 self.codex_session_found = true;
                 debug!("Stored codex session ID: {}", session_id);
@@ -1858,10 +1871,10 @@ impl AgentContext {
     }
 
     fn detect_codex_startup_update(&self) -> bool {
-        // Only the interactive TUI (alternate screen) offers the startup
-        // updater; plain-text output can merely mention one.
+        // Only the interactive TUI (alternate screen, or an inline picker drawn with
+        // terminal escapes) offers the startup updater; plain-text output can merely mention one.
         if !self.codex_startup_update_eligible
-            || !self.used_alt_screen
+            || !(self.used_alt_screen || self.codex_update_ui_styled)
             || self.codex_session_ui_seen
             || !self.codex_update_started
             || self.codex_session_found
@@ -2804,6 +2817,34 @@ fn hash_str(s: &str) -> u64 {
 }
 
 /// Whether ANSI-stripped Codex output contains an existing-session exit summary.
+/// A session id on one of Codex's own lines (`codex resume <uuid>`, `Session ID: <uuid>`).
+fn labelled_codex_session_id(output: &str) -> Option<String> {
+    strip_ansi_escapes::strip_str(output)
+        .lines()
+        .find_map(|line| {
+            let lower = line.to_ascii_lowercase();
+            (lower.contains("codex resume ") || lower.contains("session id:"))
+                .then(|| codex_sessions::extract_session_id(line))
+                .flatten()
+        })
+}
+
+/// Whether the startup picker in the raw output was drawn with terminal escapes
+/// (an escape byte just before, or between, "Update available" and "Update now").
+fn picker_drawn_with_escapes(raw: &str) -> bool {
+    let Some(start) = raw.find("Update available") else {
+        return false;
+    };
+    let end = raw[start..]
+        .find("Update now")
+        .map_or(raw.len(), |i| start + i + "Update now".len());
+    let mut from = start.saturating_sub(8);
+    while !raw.is_char_boundary(from) {
+        from -= 1;
+    }
+    raw[from..end].contains('\x1b')
+}
+
 fn has_codex_session_summary(plain: &str) -> bool {
     plain.lines().map(str::trim).any(|line| {
         [
@@ -3689,5 +3730,51 @@ mod tests {
         assert!(STORED_UPDATER.lock().unwrap().is_empty());
         // The startup-update restart still triggers.
         assert!(h.ctx.detect_codex_startup_update());
+    }
+
+    static STORED_SKIP: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    fn record_store_skip(_cwd: &str, id: &str) {
+        STORED_SKIP.lock().unwrap().push(id.to_string());
+    }
+
+    #[tokio::test]
+    async fn inline_startup_update_picker_triggers_restart() {
+        let mut h = Harness::with_cli("codex");
+        // `--no-alt-screen`: styled picker, no \x1b[?1049h.
+        let transcript = "\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n\x1b[2K\r\nUpdating Codex via `test package manager`...\r\n\u{1f389} Update ran successfully! Please restart Codex.\r\n";
+        h.ctx.record_output(transcript, &h.tx).await;
+        assert!(!h.ctx.used_alt_screen);
+        assert!(h.ctx.detect_codex_startup_update());
+        // A plain echoed transcript (no escapes) is still rejected.
+        let mut plain = Harness::with_cli("codex");
+        plain
+            .ctx
+            .record_output(&strip_ansi_escapes::strip_str(transcript), &plain.tx)
+            .await;
+        assert!(!plain.ctx.detect_codex_startup_update());
+    }
+
+    #[tokio::test]
+    async fn skipped_update_still_captures_the_resume_session() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store_skip;
+        h.ctx
+            .record_output(
+                "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n",
+                &h.tx,
+            )
+            .await;
+        assert!(h.ctx.codex_update_prompt_seen);
+        // User skips; Codex exits with its resume hint before any session-UI string.
+        h.ctx
+            .record_output(
+                "\x1b[?1049l\r\nTo continue this session, run codex resume 123e4567-e89b-42d3-a456-426614174111\r\n",
+                &h.tx,
+            )
+            .await;
+        assert_eq!(
+            STORED_SKIP.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174111"]
+        );
     }
 }

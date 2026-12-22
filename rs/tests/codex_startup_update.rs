@@ -27,6 +27,10 @@ if [ "$AY_TEST_UPDATE" = plain_text ]; then
   printf 'Update available\n1. Update now\n2. Skip\nUpdating Codex via `test package manager`...\n\360\237\216\211 Update ran successfully! Please restart Codex.\n'
   exit 0
 fi
+if [ "$AY_TEST_UPDATE" = inline ]; then
+  printf '\033[1mUpdate available\033[0m\r\n1. Update now\r\n2. Skip\r\n\033[2K\r\nUpdating Codex via `test package manager`...\r\n\360\237\216\211 Update ran successfully! Please restart Codex.\r\n'
+  exit 0
+fi
 if [ "$AY_TEST_UPDATE" = single_write ]; then
   printf '\033[?1049h\033[1mUpdate available\033[0m\r\n1. Update now\r\n2. Skip\r\n\033[?1049l\r\nUpdating Codex via `test package manager`...\r\n\360\237\216\211 Update ran successfully! Please restart Codex.\r\n'
   exit 0
@@ -185,6 +189,7 @@ fn retries_only_once_and_only_for_a_successful_startup_update() {
         ("plain_text_exec", 0, false),
         ("single_write_exec", 0, false),
         ("single_write", 0, true),
+        ("inline", 0, true),
         ("repeat", 0, true),
     ] {
         let home = tempfile::tempdir().unwrap();
