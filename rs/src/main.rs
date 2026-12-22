@@ -173,6 +173,7 @@ fn warn_cwd_passthrough() {
 /// before). Decided before the tokio runtime exists, while the process has
 /// one thread.
 fn main() -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     use front_door_os::{Checked, Role};
     match front_door_os::role() {
         Role::Standalone => {

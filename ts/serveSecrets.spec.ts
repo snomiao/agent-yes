@@ -13,6 +13,32 @@ vi.mock("os", async () => ({
   ...(await vi.importActual("os")),
   homedir: () => home.value,
 }));
+const fakeAyrs = vi.hoisted(() => ({
+  path: undefined as string | undefined,
+  // What the fake binary prints for its args. A shell script would not run on Windows,
+  // so `execFile` is mocked (below) instead of writing one.
+  exec: undefined as undefined | ((args: string[]) => string),
+}));
+vi.mock("node:child_process", async () => {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  return {
+    ...actual,
+    execFile: ((file: string, ...rest: any[]) => {
+      if (file === fakeAyrs.path && fakeAyrs.exec) {
+        const cb = rest.at(-1) as (e: Error | null, out: string, err: string) => void;
+        const args = Array.isArray(rest[0]) ? (rest[0] as string[]) : [];
+        const out = fakeAyrs.exec(args);
+        queueMicrotask(() => cb(null, out, ""));
+        return {} as any;
+      }
+      return (actual.execFile as any)(file, ...rest);
+    }) as typeof actual.execFile,
+  };
+});
+vi.mock("./rustBinary.ts", async () => ({
+  ...(await vi.importActual("./rustBinary.ts")),
+  findAyrsBinary: () => fakeAyrs.path,
+}));
 vi.mock("./nodeRuntime.ts", async () => ({
   ...(await vi.importActual("./nodeRuntime.ts")),
   resolveOxmgrBin: () => null,
@@ -211,5 +237,77 @@ describe("ay serve status", () => {
     } finally {
       delete process.env.PORTLESS_URL;
     }
+  });
+});
+
+describe("ay serve status --json --show with a native service room", () => {
+  let dir: string;
+  let savedHome: string | undefined;
+  let writes: string[];
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), "ay-serve-native-"));
+    home.value = dir;
+    savedHome = process.env.AGENT_YES_HOME;
+    process.env.AGENT_YES_HOME = dir;
+    delete process.env.PORTLESS_URL;
+    await writeFile(path.join(dir, ".serve-token"), TOK);
+    if (globalThis.Bun) vi.spyOn(Bun, "which").mockReturnValue(null);
+    writes = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((c: any) => {
+      writes.push(String(c));
+      return true;
+    });
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    fakeAyrs.path = undefined;
+    fakeAyrs.exec = undefined;
+    if (savedHome === undefined) delete process.env.AGENT_YES_HOME;
+    else process.env.AGENT_YES_HOME = savedHome;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("keeps the full JSON schema and carries the exact link ayrs reveals", async () => {
+    fakeAyrs.path = path.join(dir, "fake-ayrs");
+    fakeAyrs.exec = (args) =>
+      args.join(" ") === "serve status --show --link-only" ? `${viewLink}\n` : "";
+    const { cmdServe } = await import("./serve.ts");
+    expect(await cmdServe(["status", "--json", "--show"])).toBe(0);
+    const j = JSON.parse(writes.join(""));
+    for (const k of ["running", "mode", "reachable", "args", "currentVersion", "hasToken"]) {
+      expect(j).toHaveProperty(k);
+    }
+    expect(j.shareLink).toBe(viewLink);
+    expect(j.shareLinkStale).toBe(false);
+  });
+
+  it("reports a native service as installed webrtc with its running state next to the link", async () => {
+    fakeAyrs.path = path.join(dir, "fake-ayrs");
+    fakeAyrs.exec = (args) => {
+      const a = args.join(" ");
+      if (a === "serve status --show --link-only") return `${viewLink}\n`;
+      if (a === "serve status") return "state = running\n";
+      return "";
+    };
+    const { cmdServe, parseNativeRunning } = await import("./serve.ts");
+    expect(await cmdServe(["status", "--json", "--show"])).toBe(0);
+    const j = JSON.parse(writes.join(""));
+    expect(j.shareLink).toBe(viewLink);
+    expect(j).toMatchObject({ installed: true, running: true, mode: "webrtc", port: null });
+    expect(parseNativeRunning("state = not loaded\n")).toBe(false);
+    expect(parseNativeRunning("Active: active (running) since x\n")).toBe(true);
+    expect(parseNativeRunning("| 2 | ayrs-serve | online |\n")).toBe(true);
+    expect(parseNativeRunning("| 2 | ayrs-serve | stopped |\n")).toBe(false);
+  });
+
+  it("does not ask ayrs without --show, and ignores output that is not a link", async () => {
+    const { parseRevealedLink } = await import("./serve.ts");
+    expect(parseRevealedLink("")).toBeNull();
+    expect(parseRevealedLink("state = running\n")).toBeNull();
+    expect(parseRevealedLink(`${viewLink}\n`)).toBe(viewLink);
+    fakeAyrs.path = path.join(dir, "missing-ayrs");
+    const { cmdServe } = await import("./serve.ts");
+    expect(await cmdServe(["status", "--json"])).toBe(0);
+    expect(JSON.parse(writes.join("")).shareLink).toBeNull();
   });
 });

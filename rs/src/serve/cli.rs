@@ -115,7 +115,15 @@ enum AyrsServeAction {
     /// the room and boot-autostart exactly as they are)
     Restart,
     /// Show whether the service is installed and running
-    Status,
+    Status {
+        /// Also print the installed service's console URL (its explicit room link)
+        #[arg(long)]
+        show: bool,
+        /// Internal: print only that URL (nothing when there is no explicit room),
+        /// for the TypeScript `ay serve status --json --show` to embed.
+        #[arg(long, hide = true, requires = "show")]
+        link_only: bool,
+    },
     /// Print what another host needs to join this room as a member: the
     /// room link and its join secret (minted on first use; the room requires
     /// it from the next hello on)
@@ -139,11 +147,29 @@ pub fn run_ayrs_main() -> anyhow::Result<()> {
         token,
         action,
     } = cli.command;
+    if let Some(AyrsServeAction::Status {
+        show: true,
+        link_only,
+    }) = action
+    {
+        let revealed = serve::service::reveal_installed_console();
+        if link_only {
+            if let Ok(Some(url)) = revealed {
+                println!("{url}");
+            }
+            return Ok(());
+        }
+        if let Ok(Some(url)) = revealed {
+            serve::service::status()?;
+            println!("console: {url}");
+            return Ok(());
+        }
+    }
     let action = action.map(|a| match a {
         AyrsServeAction::Install => ServeAction::Install,
         AyrsServeAction::Uninstall => ServeAction::Uninstall,
         AyrsServeAction::Restart => ServeAction::Restart,
-        AyrsServeAction::Status => ServeAction::Status,
+        AyrsServeAction::Status { .. } => ServeAction::Status,
         AyrsServeAction::JoinSecret { new } => ServeAction::JoinSecret { new },
     });
     run_serve_with_runtime(
@@ -433,6 +459,11 @@ pub fn parse_ay_serve(rest: &[String], no_rust_env: bool) -> ServeDispatch {
     })
 }
 
+/// True when `rest` is exactly `status --show`.
+fn is_status_show(rest: &[String]) -> bool {
+    matches!(rest, [a, b] if a == "status" && b == "--show")
+}
+
 /// Dispatch `ay serve <rest>` natively in Rust.
 ///
 /// MUST be called while the process is still single-threaded (before any tokio
@@ -441,6 +472,17 @@ pub fn parse_ay_serve(rest: &[String], no_rust_env: bool) -> ServeDispatch {
 /// `AGENT_YES_ICE_*` before launching the async serve runtime.
 pub fn dispatch_ay_serve(rest: &[String], ui_dir_hint: Option<&Path>) -> CliOutcome {
     let no_rust_env = std::env::var("AGENT_YES_NO_RUST").as_deref() == Ok("1");
+    // `status --show` is TypeScript's, except for a native service installed with
+    // an explicit room link, which only the installed unit knows: reveal it here.
+    // With no such room this falls through and hands back. (`--json` never comes
+    // here: TypeScript prints the full schema and asks `ayrs` for the link.)
+    if !no_rust_env && is_status_show(rest) {
+        if let Ok(Some(url)) = serve::service::reveal_installed_console() {
+            let _ = serve::service::status();
+            println!("console: {url}");
+            return CliOutcome::Exit(0);
+        }
+    }
     match parse_ay_serve(rest, no_rust_env) {
         ServeDispatch::Help => {
             print!("{}", format_serve_help());
@@ -701,6 +743,8 @@ mod tests {
             &["--webrtc", "--takeover"][..],
             &["status", "--json"][..],
             &["status", "--show"][..],
+            &["status", "--show", "--json"][..],
+            &["status", "--json", "--show"][..],
         ] {
             assert_eq!(
                 parse_ay_serve(&s(args), false),
@@ -708,6 +752,37 @@ mod tests {
                 "expected HandBack for {args:?}"
             );
         }
+    }
+
+    #[test]
+    fn status_show_is_only_the_plain_two_word_form() {
+        assert!(is_status_show(&s(&["status", "--show"])));
+        assert!(!is_status_show(&s(&["status", "--show", "--json"])));
+        assert!(!is_status_show(&s(&["status", "--json", "--show"])));
+        assert!(!is_status_show(&s(&["status", "--json"])));
+        assert!(!is_status_show(&s(&["status"])));
+    }
+
+    #[test]
+    fn ayrs_serve_status_accepts_show() {
+        let cli = AyrsCli::try_parse_from(["ayrs", "serve", "status", "--show"]).unwrap();
+        let AyrsCommand::Serve { action, .. } = cli.command;
+        assert!(matches!(
+            action,
+            Some(AyrsServeAction::Status {
+                show: true,
+                link_only: false
+            })
+        ));
+        let cli = AyrsCli::try_parse_from(["ayrs", "serve", "status"]).unwrap();
+        let AyrsCommand::Serve { action, .. } = cli.command;
+        assert!(matches!(
+            action,
+            Some(AyrsServeAction::Status {
+                show: false,
+                link_only: false
+            })
+        ));
     }
 
     #[test]
