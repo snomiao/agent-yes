@@ -174,6 +174,7 @@ import {
   type ComposerState,
   enqueuePending,
   listPending,
+  pendingParkedAtPrompt,
   PENDING_MAX_AGE_MS,
   readPending,
   retirePending,
@@ -5799,6 +5800,20 @@ async function readLogTailBytes(logPath: string): Promise<Uint8Array | null> {
   return buf;
 }
 
+/**
+ * Whether a blocking prompt may still be on screen, for releasing a prompt-parked
+ * message. An unreadable or empty log is NOT evidence the prompt cleared: it keeps
+ * waiting. Only a rendered screen that no longer classifies as needs-input releases.
+ */
+export async function promptStillShown(logPath: string | undefined, cli: string): Promise<boolean> {
+  if (!logPath) return true;
+  const lines = await renderLogTailLines(logPath, 40);
+  if (!lines) return true;
+  const cfg = (await cliDefaults())[cli];
+  if (!cfg?.needsInput?.length) return false;
+  return Boolean(classifyNeedsInput(lines, { needsInput: cfg.needsInput, working: cfg.working }));
+}
+
 export async function extractNeedsInput(logPath: string, cli: string): Promise<NeedsInput | null> {
   const cfg = (await cliDefaults())[cli];
   if (!cfg?.needsInput?.length) return null;
@@ -6826,11 +6841,11 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           // Only a positive reading releases a parked message: an unreadable
           // screen or one without a composer (a menu) waits for the next poll.
           const composer = await readComposerState(record);
-          const promptStillShown =
+          const stillShown =
             composer.kind === "unknown" && msg.parkedAtPrompt
-              ? Boolean(record.log_file && (await extractNeedsInput(record.log_file, record.cli)))
+              ? await promptStillShown(record.log_file, record.cli)
               : false;
-          if (!drainMayDeliver(composer.kind, msg.parkedAtPrompt, promptStillShown)) return;
+          if (!drainMayDeliver(composer.kind, msg.parkedAtPrompt, stillShown)) return;
           if (msg.interrupt) {
             await interruptSendTarget(record, msg.fifoPath);
             const after = (await readComposerState(record)).kind;
@@ -7436,6 +7451,7 @@ async function cmdSend(
   let lastScreen: string[] = [];
   let parked = false;
   let blockedAtPrompt = false;
+  let inheritPromptPark = false;
   let duplicateOf: RecentSend | null = null;
   // The mailbox fields known before delivery; a parked message carries them to
   // the drainer so its eventual record names the real sender, not the drainer.
@@ -7501,7 +7517,7 @@ async function cmdSend(
             identity,
             record: mailBase,
             ...(internal.stream ? { dedupe: false } : {}),
-            ...(blockedAtPrompt ? { parkedAtPrompt: true } : {}),
+            ...(blockedAtPrompt || inheritPromptPark ? { parkedAtPrompt: true } : {}),
           });
           parked = true;
         };
@@ -7529,8 +7545,11 @@ async function cmdSend(
             blockedAtPrompt = true;
             parkReason = atPrompt;
           }
-          if (!parkReason && (await listPending(record.pid)).length)
+          if (!parkReason && (await listPending(record.pid)).length) {
             parkReason = "earlier messages to this agent are still queued";
+            // Behind a prompt-parked message: drain on the same terms once it clears.
+            if (await pendingParkedAtPrompt(record.pid)) inheritPromptPark = true;
+          }
           if (!parkReason) {
             if (record.cli === "agy") await ensureAgyComposerFocus(record, fifoPath);
             const composer = await readComposerState(record);

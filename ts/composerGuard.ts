@@ -467,6 +467,15 @@ export function drainMayDeliver(
   return composerKind === "unknown" && Boolean(parkedAtPrompt) && !promptStillShown;
 }
 
+/** Whether any message already parked for `pid` was parked at a prompt. A send that
+ *  queues behind it inherits the flag, so it drains once the prompt clears too. */
+export async function pendingParkedAtPrompt(pid: number): Promise<boolean> {
+  for (const name of await listPending(pid)) {
+    if ((await readPending(pid, name))?.parkedAtPrompt) return true;
+  }
+  return false;
+}
+
 /** How long a parked message waits for the composer before it is given up. */
 export const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 

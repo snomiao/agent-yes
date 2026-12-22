@@ -6439,3 +6439,32 @@ describe("drainMayDeliver", () => {
     expect(drainMayDeliver("empty", undefined, false)).toBe(true);
   });
 });
+
+describe("prompt-parked drain safety", () => {
+  it("keeps a prompt-parked message queued when the log is unreadable", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    expect(await promptStillShown("/nonexistent/alpha/session.log", "claude")).toBe(true);
+    expect(await promptStillShown(undefined, "claude")).toBe(true);
+  });
+
+  it("lets a send queued behind a prompt-parked message inherit the flag", async () => {
+    const { enqueuePending, pendingParkedAtPrompt } = await import("./composerGuard.ts");
+    const pid = 987654;
+    const base = {
+      pid,
+      fifoPath: "/x/fifo",
+      fullBody: "b",
+      trailing: "\r",
+      identity: "b",
+      record: {},
+    };
+    expect(await pendingParkedAtPrompt(pid)).toBe(false);
+    await enqueuePending({ ...base, queuedAt: Date.now() });
+    expect(await pendingParkedAtPrompt(pid)).toBe(false);
+    await enqueuePending({ ...base, queuedAt: Date.now(), parkedAtPrompt: true });
+    expect(await pendingParkedAtPrompt(pid)).toBe(true);
+    const { rm } = await import("node:fs/promises");
+    const { pendingDir } = await import("./composerGuard.ts");
+    await rm(pendingDir(pid), { recursive: true, force: true });
+  });
+});
