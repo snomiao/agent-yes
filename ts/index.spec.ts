@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { promptBelongsAfterSubcommand } from "./index.ts";
+import { promptBelongsAfterSubcommand, withFirstArgPrompt } from "./index.ts";
 
 describe("first-arg prompt placement", () => {
   it("puts a fresh Codex prompt after `exec` / `resume`, never before the subcommand", () => {
@@ -18,5 +18,24 @@ describe("first-arg prompt placement", () => {
     expect(promptBelongsAfterSubcommand("codex", ["--model", "m"])).toBe(false);
     expect(promptBelongsAfterSubcommand("codex", [])).toBe(false);
     expect(promptBelongsAfterSubcommand("claude", ["exec"])).toBe(false);
+  });
+
+  it("guards a dash-leading prompt with `--` after a Codex subcommand", () => {
+    expect(withFirstArgPrompt("codex", ["exec", "--json"], "--help")).toEqual([
+      "exec",
+      "--json",
+      "--",
+      "--help",
+    ]);
+    expect(withFirstArgPrompt("codex", ["exec", "--json"], "fix it")).toEqual([
+      "exec",
+      "--json",
+      "fix it",
+    ]);
+    expect(withFirstArgPrompt("codex", ["--model", "m"], "--help")).toEqual([
+      "--help",
+      "--model",
+      "m",
+    ]);
   });
 });

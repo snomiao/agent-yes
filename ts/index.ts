@@ -237,6 +237,16 @@ export function promptBelongsAfterSubcommand(cli: string, cliArgs: readonly stri
   return cli.startsWith("codex") && (cliArgs[0] === "exec" || cliArgs[0] === "resume");
 }
 
+/**
+ * Where a `first-arg` prompt goes: first, except after a leading Codex subcommand, where it
+ * follows the arguments. A dash-leading prompt there gets a `--` so Codex never reads
+ * `--help` as a flag.
+ */
+export function withFirstArgPrompt(cli: string, cliArgs: string[], prompt: string): string[] {
+  if (!promptBelongsAfterSubcommand(cli, cliArgs)) return [prompt, ...cliArgs];
+  return prompt.startsWith("-") ? [...cliArgs, "--", prompt] : [...cliArgs, prompt];
+}
+
 export default async function agentYes({
   cli,
   cliArgs = [],
@@ -507,7 +517,7 @@ export default async function agentYes({
     if (cliConf.promptArg === "first-arg") {
       // Codex subcommands (`exec`, `resume`) take the prompt AFTER them: `codex exec … <prompt>`,
       // never `codex <prompt> exec …`.
-      cliArgs = promptBelongsAfterSubcommand(cli, cliArgs) ? [...cliArgs, prompt] : [prompt, ...cliArgs];
+      cliArgs = withFirstArgPrompt(cli, cliArgs, prompt);
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg === "last-arg") {
       cliArgs = [...cliArgs, prompt];

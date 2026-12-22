@@ -1,3 +1,4 @@
+import { CODEX_BOOLEAN_FLAGS } from "./codexFlags.ts";
 import ms from "ms";
 import yargs from "yargs";
 import { hideBin } from "yargs/helpers";
@@ -307,11 +308,34 @@ export function parseCliArgs(
   // or undefined for the generic ay/agent-yes manager entry.
   const cliName = invokedCliName(argv);
 
-  const yargsInstance = buildParser(argv, supportedClis);
+  let yargsInstance = buildParser(argv, supportedClis);
   // A callback is what keeps yargs from printing and from exiting.
-  const parsedArgv = quiet
-    ? yargsInstance.parseSync(hideBin(argv), {}, () => {})
-    : yargsInstance.parseSync();
+  const parseWith = (inst: typeof yargsInstance, args: string[]) =>
+    quiet ? inst.parseSync(hideBin(args), {}, () => {}) : inst.parseSync(hideBin(args));
+  let parsedArgv = parseWith(yargsInstance, argv);
+
+  // Wrapper options live only BEFORE a Codex subcommand (`resume` / `exec` / `app-server`):
+  // after it, `-p profile` / `-c k=v` are Codex's own flags, never the wrapper's `--prompt`
+  // / `--continue`. Re-parse just the prefix up to and including the subcommand.
+  {
+    const raw = argv.slice(2);
+    const cliValue = String(parsedArgv.cli ?? "");
+    const first = String(parsedArgv._[0] ?? "");
+    if (
+      (cliValue === "codex" || cliValue.startsWith("codex-")) &&
+      ["resume", "exec", "app-server"].includes(first)
+    ) {
+      const at = findFirstPositional(
+        raw,
+        valueOptionNames(yargsInstance),
+        booleanOptionNames(yargsInstance),
+      );
+      if (at !== undefined && raw[at] === first) {
+        yargsInstance = buildParser(argv, supportedClis);
+        parsedArgv = parseWith(yargsInstance, [...argv.slice(0, 2), ...raw.slice(0, at + 1)]);
+      }
+    }
+  }
 
   // Every option name agent-yes defines (canonical + aliases), as "--flag"
   // strings — used only for the misplaced-flag warning below. Unlike
@@ -382,6 +406,7 @@ export function parseCliArgs(
     return count;
   })();
   const resumeSubcommand = nativeSubcommandCount > 0;
+  const isCodexCli = parsedArgv.cli === "codex" || String(parsedArgv.cli ?? "").startsWith("codex-");
   const cliArgsForSpawn = (() => {
     if (parsedArgv._[0] && !cliName) {
       // Explicit CLI name provided as positional arg — separate flags from bare
@@ -417,7 +442,10 @@ export function parseCliArgs(
         } else if (arg.startsWith("-")) {
           result.push(arg);
           // Consume the next arg as the flag's value if separate (--flag value)
-          if (!arg.includes("=") && i + 1 < allAfterCli.length) {
+          // Codex booleans (`--json`, `--full-auto`, …) never take a value: the next bare
+          // word is the prompt, not that flag's argument.
+          const codexBool = isCodexCli && CODEX_BOOLEAN_FLAGS.has(arg);
+          if (!codexBool && !arg.includes("=") && i + 1 < allAfterCli.length) {
             const nextArg = allAfterCli[i + 1];
             if (nextArg && !nextArg.startsWith("-")) {
               result.push(nextArg);

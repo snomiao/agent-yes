@@ -597,13 +597,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     if let Some(ref prompt) = delivered_prompt {
         match cli_config.prompt_arg.as_str() {
             "first-arg" => {
-                // Codex subcommands (`exec`, `resume`) take the prompt AFTER them:
-                // `codex exec … <prompt>`, never `codex <prompt> exec …`.
-                if prompt_belongs_after_subcommand(&args.cli, &args.cli_args) {
-                    cmd_args.push(prompt.clone());
-                } else {
-                    cmd_args.insert(0, prompt.clone());
-                }
+                place_first_arg_prompt(&args.cli, &args.cli_args, &mut cmd_args, prompt);
             }
             "last-arg" => {
                 cmd_args.push(prompt.clone());
@@ -1348,6 +1342,25 @@ mod cwd_passthrough_tests {
     }
 }
 
+/// Where a `first-arg` prompt goes (mirrors `withFirstArgPrompt` in `ts/index.ts`): first, except
+/// after a leading Codex subcommand, where it follows the arguments. A dash-leading prompt there
+/// gets a `--` so Codex never reads it as a flag.
+fn place_first_arg_prompt(
+    cli: &str,
+    cli_args: &[String],
+    cmd_args: &mut Vec<String>,
+    prompt: &str,
+) {
+    if prompt_belongs_after_subcommand(cli, cli_args) {
+        if prompt.starts_with('-') {
+            cmd_args.push("--".to_string());
+        }
+        cmd_args.push(prompt.to_string());
+    } else {
+        cmd_args.insert(0, prompt.to_string());
+    }
+}
+
 /// Does a leading Codex subcommand mean a first-arg prompt must go after the arguments?
 /// Mirrors `promptBelongsAfterSubcommand` in `ts/index.ts`.
 fn prompt_belongs_after_subcommand(cli: &str, cmd_args: &[String]) -> bool {
@@ -1363,6 +1376,21 @@ mod prompt_placement_tests {
 
     fn sv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn dash_leading_codex_prompt_is_guarded_with_double_dash() {
+        let cli_args = sv(&["exec", "--json"]);
+        let mut cmd = cli_args.clone();
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "--help");
+        assert_eq!(cmd, sv(&["exec", "--json", "--", "--help"]));
+        let mut cmd = cli_args.clone();
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "fix it");
+        assert_eq!(cmd, sv(&["exec", "--json", "fix it"]));
+        let plain = sv(&["--model", "m"]);
+        let mut cmd = plain.clone();
+        super::place_first_arg_prompt("codex", &plain, &mut cmd, "hi");
+        assert_eq!(cmd, sv(&["hi", "--model", "m"]));
     }
 
     #[test]

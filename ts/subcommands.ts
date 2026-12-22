@@ -140,6 +140,7 @@ import {
   writeRemoteHealth,
 } from "./remoteHealth.ts";
 import { isWebrtcSpec } from "./webrtcLink.ts";
+import { CODEX_BOOLEAN_FLAGS } from "./codexFlags.ts";
 import { withIpcLock } from "./ipcLock.ts";
 import {
   isProcFdPath,
@@ -9500,24 +9501,6 @@ export function launchFlagsFromArgv(
   return { wrapper, native, passthrough };
 }
 
-/**
- * Codex's boolean flags: a bare word after one is the prompt (or a subcommand
- * argument), never its value. Mirrors CODEX_BOOLEAN_FLAGS in rs/src/cli_control.rs.
- */
-const CODEX_BOOLEAN_FLAGS = new Set([
-  "--json",
-  "--experimental-json",
-  "--full-auto",
-  "--oss",
-  "--skip-git-repo-check",
-  "--search",
-  "--yolo",
-  "--dangerously-bypass-approvals-and-sandbox",
-  "--ephemeral",
-  "--last",
-  "--all",
-  "--no-alt-screen",
-]);
 
 /**
  * Drop session-resume flags from carried launch flags so a relaunch does not

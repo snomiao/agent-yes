@@ -551,14 +551,17 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
             0
         };
     let (cli_args, prompt) = if native_subcommands > 0 {
-        let (mut cli_args, prompt) =
-            extract_prompt_from_args(remaining_args[native_subcommands..].to_vec(), args.prompt);
+        let (mut cli_args, prompt) = extract_prompt_from_args_for(
+            &cli,
+            remaining_args[native_subcommands..].to_vec(),
+            args.prompt,
+        );
         for (i, token) in remaining_args[..native_subcommands].iter().enumerate() {
             cli_args.insert(i, token.clone());
         }
         (cli_args, prompt)
     } else {
-        extract_prompt_from_args(remaining_args, args.prompt)
+        extract_prompt_from_args_for(&cli, remaining_args, args.prompt)
     };
 
     // Handle swarm mode: new --swarm flag takes precedence over deprecated flags
@@ -645,6 +648,16 @@ fn extract_prompt_from_args(
     args: Vec<String>,
     explicit_prompt: Option<String>,
 ) -> (Vec<String>, Option<String>) {
+    extract_prompt_from_args_for("", args, explicit_prompt)
+}
+
+/// Same, knowing the wrapped CLI: Codex's boolean flags (`--json`, `--full-auto`, ...) never
+/// take a value, so the bare word after one is prompt text.
+fn extract_prompt_from_args_for(
+    cli: &str,
+    args: Vec<String>,
+    explicit_prompt: Option<String>,
+) -> (Vec<String>, Option<String>) {
     if let Some(prompt) = explicit_prompt {
         return (args, Some(prompt));
     }
@@ -675,7 +688,9 @@ fn extract_prompt_from_args(
         if arg.starts_with('-') {
             cli_args.push(arg.clone());
             // If it's a flag like --foo bar (not --foo=bar), consume next arg as its value
-            if !arg.contains('=') {
+            let codex_bool = cli.starts_with("codex")
+                && agent_yes::cli_control::CODEX_BOOLEAN_FLAGS.contains(&arg.as_str());
+            if !arg.contains('=') && !codex_bool {
                 if let Some(next) = args.get(i + 1) {
                     if !next.starts_with('-') {
                         cli_args.push(next.clone());
@@ -1190,6 +1205,19 @@ mod tests {
         let r = resolve(&["--cli=codex", "app-server", "--listen", "stdio://"]);
         assert_eq!(r.cli_args, vec!["app-server", "--listen", "stdio://"]);
         assert_eq!(r.prompt, None);
+    }
+
+    #[test]
+    fn codex_boolean_flags_do_not_swallow_the_exec_prompt() {
+        let r = resolve(&["--cli=codex", "exec", "--json", "fix", "the", "bug"]);
+        assert_eq!(r.cli_args, vec!["exec", "--json"]);
+        assert_eq!(r.prompt, Some("fix the bug".into()));
+        let r = resolve(&["--cli=codex", "exec", "--full-auto", "--search", "do it"]);
+        assert_eq!(r.cli_args, vec!["exec", "--full-auto", "--search"]);
+        assert_eq!(r.prompt, Some("do it".into()));
+        // A value flag still keeps its value.
+        let r = resolve(&["--cli=codex", "exec", "--model", "m", "do it"]);
+        assert_eq!(r.cli_args, vec!["exec", "--model", "m"]);
     }
 
     #[test]

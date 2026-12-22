@@ -554,4 +554,25 @@ describe("stream transport", () => {
     expect(config.cli).toBe("claude");
     expect(config.cliArgs).toEqual(["--model", "m"]);
   });
+
+  it("keeps Codex -p/-c after a subcommand native, out of the wrapper's --prompt", () => {
+    const r = parseCliArgs(["node", "agent-yes", "--cli=codex", "resume", "--last", "-p", "profile-a"]);
+    expect(r.prompt ?? "").toBe("");
+    expect(r.cliArgs).toEqual(["resume", "--last", "-p", "profile-a"]);
+    const e = parseCliArgs(["node", "agent-yes", "--cli=codex", "exec", "--json", "-c", "model=x"]);
+    expect(e.prompt ?? "").toBe("");
+    expect(e.cliArgs).toEqual(["exec", "--json", "-c", "model=x"]);
+    // A wrapper flag BEFORE the subcommand is still the wrapper's.
+    const w = parseCliArgs(["node", "agent-yes", "--cli=codex", "--timeout", "5m", "resume", "--last"]);
+    expect(w.cliArgs).toEqual(["resume", "--last"]);
+  });
+
+  it("does not let a Codex boolean flag swallow the prompt after exec", () => {
+    const r = parseCliArgs(["node", "agent-yes", "--cli=codex", "exec", "--json", "fix", "the", "bug"]);
+    expect(r.cliArgs).toEqual(["exec", "--json"]);
+    expect(r.prompt).toBe("fix the bug");
+    const s2 = parseCliArgs(["node", "agent-yes", "--cli=codex", "exec", "--full-auto", "--search", "do it"]);
+    expect(s2.cliArgs).toEqual(["exec", "--full-auto", "--search"]);
+    expect(s2.prompt).toBe("do it");
+  });
 });

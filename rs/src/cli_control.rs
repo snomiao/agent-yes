@@ -2158,7 +2158,7 @@ const STREAM_BOOLEAN_FLAGS: &[&str] = &[
 
 /// Codex's boolean flags: a bare word after one is the prompt (or a subcommand
 /// argument), never its value. Mirrors `CODEX_BOOLEAN_FLAGS` in `ts/subcommands.ts`.
-const CODEX_BOOLEAN_FLAGS: &[&str] = &[
+pub const CODEX_BOOLEAN_FLAGS: &[&str] = &[
     "--json",
     "--experimental-json",
     "--full-auto",
