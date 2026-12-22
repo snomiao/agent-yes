@@ -2380,7 +2380,7 @@ pub fn launch_flags_from_argv_opts(
         } else if cli.starts_with("codex")
             && cli_selected
             && !saw_bare
-            && (if a == "exec" {
+            && (if a == "exec" || a == "app-server" {
                 !exec_seen
             } else {
                 a == "resume" && exec_seen
@@ -3484,6 +3484,7 @@ mod tests {
             argv,
             sv(&[
                 "--cli=codex",
+                "--stream",
                 "exec",
                 "resume",
                 "--last",
@@ -3784,7 +3785,7 @@ mod tests {
                 true,
                 false,
             );
-            assert_eq!(argv, sv(&["--cli=codex", "--", word]), "{word}");
+            assert_eq!(argv, sv(&["--cli=codex", "--prompt", word]), "{word}");
         }
     }
 
@@ -4191,7 +4192,7 @@ mod tests {
                 &sv(&["--continue"]),
                 true,
             ),
-            sv(&["--cli=claude", "hello world"])
+            sv(&["--cli=claude", "--prompt", "hello world"])
         );
         assert_eq!(
             build_restart_argv(
@@ -4233,7 +4234,7 @@ mod tests {
                 &sv(&["--continue"]),
                 true,
             ),
-            sv(&["--cli=claude", "hello"])
+            sv(&["--cli=claude", "--prompt", "hello"])
         );
 
         // Every option after the first native flag is native (not pulled back into the wrapper).
@@ -4400,7 +4401,12 @@ mod tests {
             build_restart_argv(
                 "claude",
                 Some(&sv(&[
-                    "/x/ay", "--stream", "claude", "--", "--model", "model-a"
+                    "/x/ay",
+                    "--cli=claude",
+                    "--stream",
+                    "--",
+                    "--model",
+                    "model-a"
                 ])),
                 None,
                 &sv(&["--continue"]),
