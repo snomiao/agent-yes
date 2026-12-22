@@ -477,6 +477,14 @@ pub struct AgentContext {
 /// The most input held back before the agent is ready.
 const QUEUED_INPUT_MAX: usize = 1 << 20;
 
+/// What to write when `data` is forwarded: anything held back earlier comes first, so
+/// raw input is never reordered across the not-ready -> ready transition.
+fn forward_bytes(queued: &mut Vec<u8>, data: &[u8]) -> Vec<u8> {
+    let mut out = std::mem::take(queued);
+    out.extend_from_slice(data);
+    out
+}
+
 impl AgentContext {
     pub fn new(
         cli: String,
@@ -1289,6 +1297,10 @@ impl AgentContext {
                 .ok();
 
         loop {
+            // Raw-mode input held back before readiness is bounded: while it is full,
+            // stop reading the keyboard (the channel applies backpressure) instead of
+            // silently dropping what arrives.
+            let queue_full = self.queue_until_ready && self.queued_input.len() >= QUEUED_INPUT_MAX;
             tokio::select! {
                 // SIGUSR2: in-place hot-upgrade
                 Some(()) = async {
@@ -1387,7 +1399,7 @@ impl AgentContext {
                 // Stdin data
                 Some((data, local)) = async {
                     tokio::select! {
-                        Some(data) = keyboard.recv() => Some((data, true)),
+                        Some(data) = keyboard.recv(), if !queue_full => Some((data, true)),
                         Some(data) = fifo_rx.recv() => Some((data, false)),
                         else => None,
                     }
@@ -1566,8 +1578,10 @@ impl AgentContext {
                             self.menu_on_screen,
                         ) {
                             {
+                                // Held-back raw input goes first: arrival order is kept.
+                                let out = forward_bytes(&mut self.queued_input, &data);
                                 let mut w = writer.lock().map_err(|e| anyhow::anyhow!("Lock: {}", e))?;
-                                w.write_all(&data)?;
+                                w.write_all(&out)?;
                                 w.flush()?;
                             }
                             if self.cli_config.quota_wait {
@@ -1575,9 +1589,9 @@ impl AgentContext {
                             }
                             self.idle_waiter.ping();
                             self.mark_stdin_sent();
-                        } else if self.queue_until_ready
-                            && self.queued_input.len() + data.len() <= QUEUED_INPUT_MAX
-                        {
+                        } else if self.queue_until_ready {
+                            // Never discarded: once the queue reaches its cap the keyboard
+                            // arm stops reading (`queue_full`), so at most this one chunk overshoots.
                             self.queued_input.extend_from_slice(&data);
                         }
                     }
@@ -3477,6 +3491,17 @@ mod tests {
             downs += h.out.take().matches(DOWN).count();
         }
         assert_eq!(downs, 1 + TYPING_RESPOND_MAX_RESENDS as usize);
+    }
+
+    #[test]
+    fn raw_input_order_is_kept_across_the_readiness_transition() {
+        let mut queued = b"first ".to_vec();
+        // The agent became ready between heartbeats; a new chunk arrives first.
+        let out = forward_bytes(&mut queued, b"second");
+        assert_eq!(out, b"first second");
+        assert!(queued.is_empty());
+        // Nothing held back: the chunk passes through unchanged.
+        assert_eq!(forward_bytes(&mut queued, b"third"), b"third");
     }
 
     #[test]
