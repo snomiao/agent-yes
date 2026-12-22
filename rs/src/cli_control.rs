@@ -2199,7 +2199,6 @@ pub fn launch_flags_from_argv_opts(
         || rest[..dash_at]
             .iter()
             .any(|t| t == "--stream" || t == "--stream=true");
-    let cli_bound = is_cli_bound_script(script);
     let mut stream_sep_seen = false;
 
     let mut k = 0usize;
@@ -2253,6 +2252,11 @@ pub fn launch_flags_from_argv_opts(
                 }
                 if is_wrapper_bool_flag(name) {
                     wrapper.push(a.clone());
+                    // Keep an explicit `--yes false` / `--yes true` value paired with its flag.
+                    if !has_eq && rest.get(k + 1).is_some_and(|v| v == "true" || v == "false") {
+                        k += 1;
+                        wrapper.push(rest[k].clone());
+                    }
                     k += 1;
                     continue;
                 }
@@ -2282,16 +2286,14 @@ pub fn launch_flags_from_argv_opts(
 
             // Native flags replay after the positional CLI name, never after
             // `--` (the launch parsers treat everything after `--` as prompt).
-            // Unknown flags of a CLI-bound launcher (`cy --model m`) are the
-            // wrapped CLI's too: the generic `--cli=` relaunch would drop them.
-            let to_native = after_positional_cli || cli_bound;
-            // `-c` is Claude's continue shorthand (the resume args supply it);
-            // other CLIs use it for config overrides (`codex -c key=val`).
-            if to_native && cli == "claude" && a == "-c" {
+            // Every other flag reaches the wrapped CLI: it must replay after the
+            // CLI selector, never among wrapper flags (`--cli=claude --model m`
+            // misparses).
+            if cli == "claude" && a == "-c" {
                 k += 1;
                 continue;
             }
-            let target = if to_native { &mut native } else { &mut wrapper };
+            let target = &mut native;
             target.push(a.clone());
             let stream_bool =
                 stream_launch && after_positional_cli && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
@@ -3608,7 +3610,7 @@ mod tests {
                 &sv(&["--continue"]),
                 false,
             ),
-            sv(&["--cli=claude", "--model", "hello", "--continue"])
+            sv(&["--continue", "claude", "--model", "hello"])
         );
         assert_eq!(
             build_restart_argv(
@@ -3625,7 +3627,7 @@ mod tests {
                 &sv(&["--continue"]),
                 false,
             ),
-            sv(&["--cli=claude", "--model", "hello", "--continue"])
+            sv(&["--continue", "claude", "--model", "hello"])
         );
 
         // Passthrough flags + printed resume replacement + --fresh replay
@@ -3683,7 +3685,7 @@ mod tests {
                 &sv(&["--continue"]),
                 true,
             ),
-            sv(&["--cli=claude", "--model", "m-low", "hello world"])
+            sv(&["--prompt", "hello world", "claude", "--model", "m-low"])
         );
 
         // Wrapper `-c` alias is stripped on both normal and --fresh restarts
@@ -3956,6 +3958,31 @@ mod tests {
                 "claude",
                 Some(&sv(&["/x/cy", "--model", "m", "--", "hello"])),
                 Some("hello"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--continue", "claude", "--model", "m"])
+        );
+
+        // Explicit boolean values stay paired with their wrapper flag
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/ay", "--yes", "false", "claude"])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--cli=claude", "--yes", "false", "--continue"])
+        );
+        // Recovered model flags replay after the CLI selector, not among wrapper flags
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["agent-yes", "--cli=claude", "--model", "m"])),
+                None,
                 &sv(&["--continue"]),
                 &sv(&["--continue"]),
                 false,

@@ -9086,7 +9086,6 @@ export function launchFlagsFromArgv(
     rest
       .slice(0, dashAt === -1 ? rest.length : dashAt)
       .some((t) => t === "--stream" || t === "--stream=true");
-  const cliBound = isCliBoundScript(script);
   let streamSepSeen = false;
 
   for (let k = 0; k < rest.length; k++) {
@@ -9130,6 +9129,10 @@ export function launchFlagsFromArgv(
         }
         if (isWrapperBoolFlag(name)) {
           wrapper.push(a);
+          // Keep an explicit `--yes false` / `--yes true` value paired with its flag.
+          if (!hasEq && (rest[k + 1] === "true" || rest[k + 1] === "false")) {
+            wrapper.push(rest[++k]!);
+          }
           continue;
         }
         if (name === "-r" || name === "--robust") {
@@ -9151,9 +9154,9 @@ export function launchFlagsFromArgv(
       // re-parses them (e.g. `-p` as `--prompt`) on relaunch. They replay after
       // the positional CLI name, NOT after `--` (the launch parsers treat
       // everything after `--` as prompt text).
-      // Unknown flags of a CLI-bound launcher (`cy --model m`) are the wrapped
-      // CLI's too: the generic `--cli=` relaunch would otherwise drop them.
-      const target = afterPositionalCli || cliBound ? native : wrapper;
+      // Every other flag reaches the wrapped CLI: it must replay after the CLI
+      // selector, never among wrapper flags (`--cli=claude --model m` misparses).
+      const target = native;
       // `-c` is Claude's continue shorthand (the resume args supply it); other
       // CLIs use it for config overrides (`codex -c key=val`), which stay.
       if (target === native && cli === "claude" && a === "-c") continue;

@@ -4176,7 +4176,7 @@ describe("subcommands.launchFlagsFromArgv", () => {
         "agy",
         "do the thing",
       ),
-    ).toEqual({ wrapper: ["--model", "m-low"], native: [], passthrough: [] });
+    ).toEqual({ wrapper: [], native: ["--model", "m-low"], passthrough: [] });
   });
   it("treats everything after -- as prompt text and skips the bun script", async () => {
     const { launchFlagsFromArgv } = await loadModule();
@@ -4229,7 +4229,7 @@ describe("subcommands.launchFlagsFromArgv", () => {
         "claude",
         "-leading-dash",
       ),
-    ).toEqual({ wrapper: ["--model", "m"], native: [], passthrough: [] });
+    ).toEqual({ wrapper: [], native: ["--model", "m"], passthrough: [] });
   });
   it("strips multiword positional prompts before and after -- while keeping boolean flags", async () => {
     const { launchFlagsFromArgv } = await loadModule();
@@ -4270,14 +4270,14 @@ describe("subcommands.launchFlagsFromArgv", () => {
         "claude",
         "hello",
       ),
-    ).toEqual({ wrapper: ["--model", "hello"], native: [], passthrough: [] });
+    ).toEqual({ wrapper: [], native: ["--model", "hello"], passthrough: [] });
     expect(
       launchFlagsFromArgv(
         ["/x/agent-yes", "--cli=claude", "--model", "hello", "hello"],
         "claude",
         "hello",
       ),
-    ).toEqual({ wrapper: ["--model", "hello"], native: [], passthrough: [] });
+    ).toEqual({ wrapper: [], native: ["--model", "hello"], passthrough: [] });
     expect(
       launchFlagsFromArgv(
         ["/x/agent-yes", "--cli=claude", "--idle-action", "hello", "hello"],
@@ -4351,7 +4351,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["--continue"],
         ["--continue"],
       ),
-    ).toEqual(["--cli=alpha", "--model", "m-low", "--continue"]);
+    ).toEqual(["--continue", "alpha", "--model", "m-low"]);
   });
   it("does not repeat --continue for an agent that was itself restarted", async () => {
     const { buildRestartArgv } = await loadModule();
@@ -4363,7 +4363,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["--continue"],
         ["--continue"],
       ),
-    ).toEqual(["--cli=alpha", "--model", "m", "--continue"]);
+    ).toEqual(["--continue", "alpha", "--model", "m"]);
   });
   it("drops args after -- (prompt text) and replaces an old printed resume id", async () => {
     const { buildRestartArgv } = await loadModule();
@@ -4422,7 +4422,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["--continue"],
         ["--continue"],
       ),
-    ).toEqual(["--cli=claude", "--model", "hello", "--continue"]);
+    ).toEqual(["--continue", "claude", "--model", "hello"]);
   });
   it("replays the prompt once without duplicating explicit or positional prompts on --fresh", async () => {
     const { buildRestartArgv } = await loadModule();
@@ -4435,7 +4435,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["--continue"],
         { fresh: true },
       ),
-    ).toEqual(["--cli=claude", "--model", "m-low", "hello world"]);
+    ).toEqual(["--prompt", "hello world", "claude", "--model", "m-low"]);
     expect(
       buildRestartArgv(
         "claude",
@@ -4465,7 +4465,7 @@ describe("subcommands.buildRestartArgv", () => {
         ["--continue"],
         { fresh: true },
       ),
-    ).toEqual(["--cli=claude", "--model", "m-low", "--", "-dash prompt"]);
+    ).toEqual(["--prompt=-dash prompt", "claude", "--model", "m-low"]);
   });
   it("keeps native flags across two successive Codex restarts", async () => {
     const { buildRestartArgv } = await loadModule();
@@ -4581,6 +4581,32 @@ describe("subcommands.buildRestartArgv", () => {
     expect(
       buildRestartArgv("claude", ["/x/cy", "--model", "m", "--", "hello"], "hello", ["--continue"]),
     ).toEqual(["--continue", "claude", "--model", "m"]);
+  });
+  it("keeps explicit boolean values and forwards recovered model flags natively", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const { parseCliArgs } = await import("./parseCliArgs.ts");
+    const parse = (a: string[]) =>
+      parseCliArgs(["bun", "agent-yes", ...a], undefined, { quiet: true });
+    const yes = buildRestartArgv(
+      "claude",
+      ["/x/ay", "--yes", "false", "claude"],
+      undefined,
+      ["--continue"],
+      ["--continue"],
+    );
+    expect(yes).toEqual(["--cli=claude", "--yes", "false", "--continue"]);
+    expect(parse(yes).skipPermissions).toBe(false);
+    const model = buildRestartArgv(
+      "claude",
+      ["agent-yes", "--cli=claude", "--model", "m"],
+      undefined,
+      ["--continue"],
+      ["--continue"],
+    );
+    const parsed = parse(model);
+    expect(parsed.cliArgs).toEqual(["--model", "m"]);
+    expect(parsed.prompt).toBeUndefined();
+    expect(parsed.resume).toBe(true);
   });
   it("strips wrapper -c on both normal and --fresh restarts", async () => {
     const { buildRestartArgv } = await loadModule();

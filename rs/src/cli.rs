@@ -506,7 +506,7 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
     // `--cli=<cli> resume ...` (how `ay restart` relaunches Codex): `resume` is
     // the wrapped CLI's own subcommand, not prompt text, so keep it native.
     let resume_subcommand = trailing_cli.is_none()
-        && args.cli != "claude"
+        && (args.cli == "codex" || args.cli.starts_with("codex-"))
         && remaining_args.first().is_some_and(|a| a == "resume");
     let (cli_args, prompt) = if resume_subcommand {
         let (mut cli_args, prompt) =
@@ -923,6 +923,14 @@ mod tests {
         assert_eq!(result.cli, "codex");
         assert_eq!(result.cli_args, vec!["resume", "--last", "-p", "profile-a"]);
         assert_eq!(result.prompt, None);
+
+        // Non-Codex CLIs keep `resume work` as prompt text.
+        let mut args = default_args();
+        args.cli = "opencode".into();
+        args.args = vec!["resume".into(), "work".into()];
+        let result = resolve_args(args, "agent-yes").unwrap();
+        assert!(result.cli_args.is_empty());
+        assert_eq!(result.prompt, Some("resume work".into()));
     }
 
     #[test]

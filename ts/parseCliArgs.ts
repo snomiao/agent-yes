@@ -295,7 +295,10 @@ export function parseCliArgs(
   // `--cli=<cli> resume …` (how `ay restart` relaunches Codex): `resume` is the
   // wrapped CLI's own subcommand, not the positional CLI selector, so keep it.
   const resumeSubcommand =
-    !cliName && Boolean(parsedArgv.cli) && String(parsedArgv._[0]) === "resume";
+    !cliName &&
+    Boolean(parsedArgv.cli) &&
+    (parsedArgv.cli === "codex" || String(parsedArgv.cli).startsWith("codex-")) &&
+    String(parsedArgv._[0]) === "resume";
   const cliArgsForSpawn = (() => {
     if (parsedArgv._[0] && !cliName) {
       // Explicit CLI name provided as positional arg — separate flags from bare
