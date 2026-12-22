@@ -17,6 +17,7 @@ import {
   type Report,
   failuresOf,
   nativeFailuresOf,
+  compareRuns,
 } from "../../tests/front-door/e2e.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -25,6 +26,39 @@ const SCRIPT = path.join(REPO, "tests", "front-door", "e2e.ts");
 const BUILT = existsSync(path.join(REPO, "dist", "agent-yes.js"));
 const hasRunner = existsSync(RUNNER);
 const runs = process.platform !== "win32" && BUILT && (hasRunner || process.platform === "linux");
+
+it("compares timestamped sessions without hiding missing archives or extra sessions", () => {
+  const layout = { T: "/tmp/fixture" } as Parameters<typeof compareRuns>[0];
+  const leg = (name: string, stamp: string) =>
+    ({
+      leg: {
+        name,
+        home: `/tmp/fixture/${name}/home`,
+        work: `/tmp/fixture/${name}/work`,
+        bin: `/tmp/fixture/${name}/bin`,
+      },
+      r: {
+        started: 1111,
+        probe: null,
+        code: 0,
+        stdout: "",
+        stderr: "",
+        homeFiles: [],
+        workFiles: [`.agent-yes/${stamp}.log`, `.agent-yes/${stamp}.session.json`],
+        updateCache: null,
+        updateCacheBefore: null,
+        pids: [{ pid: 1111, log_file: `/tmp/fixture/${name}/work/.agent-yes/${stamp}.log` }],
+      },
+    }) as Parameters<typeof compareRuns>[1];
+  const a = leg("a", "20220202.020202.000Z"),
+    b = leg("b", "20220202.020203.000Z");
+  expect(compareRuns(layout, a, b)).toEqual([]);
+  b.r.workFiles.push(".agent-yes/20220202.020204.000Z.log");
+  expect(compareRuns(layout, a, b).map((d) => d.item)).toContain("4 work files");
+  b.r.workFiles.pop();
+  b.r.workFiles[0] = ".agent-yes/20220202.020203.000Z.raw.log";
+  expect(compareRuns(layout, a, b).map((d) => d.item)).toContain("4 work files");
+});
 
 describe.skipIf(!runs)("front door: end to end, JavaScript against JavaScript", () => {
   it("passes: the comparison with its control, and the entry check", () => {

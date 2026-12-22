@@ -63,6 +63,10 @@ export interface ChannelPeerOpts {
   /** Called when the confirmed-peer count changes (presence). */
   onPeers?: (count: number) => void;
   log?: (msg: string) => void;
+  /** This agent-yes's version, said in the hello (Node; lab/ui/cf/roomRouting.ts). */
+  ver?: string;
+  /** A web page (the browser widget): the room's minimum version does not apply. */
+  web?: boolean;
 }
 
 interface Conn {
@@ -158,6 +162,8 @@ export class ChannelPeer {
             v: 2,
             mesh: true,
             token: this.authToken,
+            ...(this.opts.ver ? { ver: this.opts.ver } : {}),
+            ...(this.opts.web ? { web: true } : {}),
           }),
         );
         this.heartbeat = setInterval(() => {

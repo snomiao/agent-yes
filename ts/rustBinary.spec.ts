@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import YAML from "yaml";
 import {
   _setPlatformPackageFromForTesting,
   _setRunFromCopyForTesting,
@@ -25,6 +26,7 @@ import {
   gcOldBinaryDirs,
   getBinaryName,
   getBinDir,
+  getDownloadUrl,
   getPlatformPackageBinDir,
   hasValidMacSignature,
   NATIVE_RUNNER,
@@ -510,16 +512,17 @@ describe("npm platform package", () => {
 
     // `ay --version` crashed on such a platform from 1.320.0 on: getBinaryName
     // throws there, and the version fast path called it unguarded. A launch
-    // there runs the TypeScript loop, so that is the answer.
+    // there runs the TypeScript loop, so that is the answer. (Windows arm64 was
+    // such a platform until its build was added.)
     it("is ts, and does not throw, on a platform no runner is built for", () => {
       const real = { platform: process.platform, arch: process.arch };
-      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-      Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
+      Object.defineProperty(process, "platform", { value: "freebsd", configurable: true });
+      Object.defineProperty(process, "arch", { value: "x64", configurable: true });
       try {
-        expect(() => getBinaryName()).toThrow("Unsupported platform: win32-arm64");
+        expect(() => getBinaryName()).toThrow("Unsupported platform: freebsd-x64");
         expect(() => findRustBinary(false, { lookOnly: true })).toThrow("Unsupported platform");
-        expect(agentRuntime()).toBe("ts (no rust build for win32-arm64)");
-        expect(agentRuntime("rust")).toBe("ts (no rust build for win32-arm64)");
+        expect(agentRuntime()).toBe("ts (no rust build for freebsd-x64)");
+        expect(agentRuntime("rust")).toBe("ts (no rust build for freebsd-x64)");
       } finally {
         Object.defineProperty(process, "platform", { value: real.platform, configurable: true });
         Object.defineProperty(process, "arch", { value: real.arch, configurable: true });
@@ -608,5 +611,65 @@ describe("runnerOrNothing", () => {
       errors.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// The platforms the npm package is packed for (package.json rustify.platforms)
+// are built by rust-build.yml, one leg each, which stages the binaries for the
+// packer (`npm: <key>`) and names the GitHub release archive (`artifact`). The
+// JavaScript starts a runner only on a platform PLATFORM_MAP names, and
+// downloads it from the archive of that name. Windows arm64 was packed for by
+// rustify but in none of these: its `ay` ran the TypeScript loop.
+describe("the platforms agent-yes is built and packed for", () => {
+  type Leg = { target: string; os: string; artifact: string; ext: string; npm?: string };
+  const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+  const packed: string[] = pkg.rustify.platforms;
+  const legs: Leg[] = YAML.parse(readFileSync(".github/workflows/rust-build.yml", "utf8")).jobs
+    .build.strategy.matrix.include;
+  const on = (key: string, fn: () => void) => {
+    const real = { platform: process.platform, arch: process.arch };
+    const [platform, arch] = key.split("-");
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+    Object.defineProperty(process, "arch", { value: arch, configurable: true });
+    try {
+      fn();
+    } finally {
+      Object.defineProperty(process, "platform", { value: real.platform, configurable: true });
+      Object.defineProperty(process, "arch", { value: real.arch, configurable: true });
+    }
+  };
+
+  it("has a build leg for every packed platform, and for none other", () => {
+    expect(packed).toContain("win32-arm64");
+    const keys = legs.flatMap((leg) => (leg.npm ? [leg.npm] : []));
+    expect([...keys].sort()).toEqual([...packed].sort());
+  });
+
+  it("builds each for its own target, and names its archive as the launcher downloads it", () => {
+    const cpu: Record<string, string> = { x64: "x86_64", arm64: "aarch64" };
+    const system: Record<string, string> = {
+      linux: "unknown-linux-musl",
+      darwin: "apple-darwin",
+      win32: "pc-windows-msvc",
+    };
+    for (const key of packed) {
+      const leg = legs.find((l) => l.npm === key)!;
+      const [platform, arch] = key.split("-") as [string, string];
+      expect(leg.target, key).toBe(`${cpu[arch]}-${system[platform]}`);
+      expect(leg.ext, key).toBe(platform === "win32" ? ".exe" : "");
+      on(key, () => {
+        expect(platformKey()).toBe(key);
+        expect(getBinaryName()).toBe(leg.artifact + leg.ext);
+        expect(getDownloadUrl("1.2.3")).toBe(
+          `https://github.com/snomiao/agent-yes/releases/download/v1.2.3/${leg.artifact}${platform === "win32" ? ".zip" : ".tar.gz"}`,
+        );
+      });
+    }
+  });
+
+  it("ships ay-spawn-hidden on every Windows platform, and on Windows only", () => {
+    expect([...pkg.rustify.extraPlatforms["ay-spawn-hidden"]].sort()).toEqual(
+      packed.filter((key) => key.startsWith("win32-")).sort(),
+    );
   });
 });

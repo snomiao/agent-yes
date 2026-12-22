@@ -24,6 +24,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "ls-refresh",
     "list",
     "ps",
+    "usage",
     "status",
     "whoami",
     "result",
@@ -74,8 +75,11 @@ pub const SUBCOMMANDS: &[&str] = &[
 /// on the manager entry). Mirrors `MANAGER_SUBCOMMANDS` in ts/subcommands.ts.
 pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     // manage this host
+    "box",
     "fleet",
     "setup",
+    "worktree",
+    "prune",
     "ws",
     "schedules",
     "sched",
@@ -120,6 +124,16 @@ fn invoked_cli_name(exe_base: &str) -> Option<String> {
     }
 }
 
+/// Whether the current executable was invoked as a generic manager entry
+/// (`ay`/`agent-yes`/etc.) rather than a CLI-bound alias (`cy`/`claude-yes`).
+pub fn is_manager_invocation() -> bool {
+    let exe_base = env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_default();
+    invoked_cli_name(&exe_base).is_none()
+}
+
 /// Pure decision: should an invocation named `exe_base` with leading user arg
 /// `first_arg` delegate to the JS launcher? Split out from
 /// [`maybe_delegate_subcommand`] (which reads process globals) so it's testable.
@@ -156,6 +170,12 @@ pub fn maybe_delegate_subcommand() -> Option<i32> {
         return is_bare_manager_invocation(false, &exe_base)
             .then(|| delegate_to_js(&["help".to_string()]));
     };
+    if Args::try_parse_from(&raw)
+        .ok()
+        .is_some_and(|a| a.worktree.is_some())
+    {
+        return Some(delegate_to_js(&raw[1..]));
+    }
     if !should_delegate(first, &exe_base) {
         return None;
     }
@@ -272,6 +292,12 @@ pub use crate::supported_clis::SUPPORTED_CLIS;
 pub struct CliArgs {
     pub cli: String,
     pub cli_args: Vec<String>,
+    /// Unsplit args after the CLI name (preserving `--` and native flags after `--`
+    /// for stream-mode planning).
+    pub raw_cli_args: Vec<String>,
+    /// Prompt explicitly passed via `-p` / `--prompt` (excludes positional words
+    /// already present in `raw_cli_args`).
+    pub explicit_prompt: Option<String>,
     pub prompt: Option<String>,
     pub timeout_ms: Option<u64>,
     pub idle_action: Option<String>,
@@ -287,6 +313,8 @@ pub struct CliArgs {
     pub force_tty: bool,
     /// Force plain rendered text output even when stdout is a TTY.
     pub no_tty: bool,
+    /// Enable NDJSON / JSON-stream mode with inline human-interactive TUI.
+    pub stream: bool,
     /// Swarm mode: None = disabled, Some(value) = enabled with optional config
     /// Value can be: topic name, room code (XXX-XXX), ay:// URL, or multiaddr
     pub swarm: Option<String>,
@@ -298,6 +326,10 @@ pub struct CliArgs {
     pub swarm_topic: String,
     /// Deprecated: use --swarm ay://...?peer=... instead
     pub swarm_bootstrap: Vec<String>,
+    /// Internal hot-upgrade adopt flags (Unix only).
+    pub adopt_pty_fd: Option<i32>,
+    pub child_pid: Option<u32>,
+    pub handoff_state: Option<std::path::PathBuf>,
 }
 
 #[derive(Parser, Debug)]
@@ -308,6 +340,10 @@ pub(crate) struct Args {
     /// CLI tool to use (claude, codex, copilot, cursor, grok, qwen, auggie)
     #[arg(long, default_value = "claude")]
     cli: String,
+
+    /// Run in a managed git worktree (handled by the JS launcher).
+    #[arg(long)]
+    worktree: Option<String>,
 
     /// Initial prompt text
     #[arg(short, long)]
@@ -369,6 +405,10 @@ pub(crate) struct Args {
     #[arg(long = "no-tty", default_value = "false")]
     no_tty: bool,
 
+    /// Run in NDJSON / JSON-stream pipe mode with inline human-interactive TUI
+    #[arg(long = "stream", default_value = "false")]
+    stream: bool,
+
     /// Enable swarm mode for multi-agent P2P networking
     ///
     /// Value formats:
@@ -394,6 +434,18 @@ pub(crate) struct Args {
     /// Deprecated: use --swarm ay://...?peer=... instead
     #[arg(long, hide = true)]
     swarm_bootstrap: Vec<String>,
+
+    /// Internal: adopt an inherited PTY master fd across hot-upgrade execve()
+    #[arg(long = "adopt-pty-fd", hide = true)]
+    adopt_pty_fd: Option<i32>,
+
+    /// Internal: adopted child PID across hot-upgrade execve()
+    #[arg(long = "child-pid", hide = true)]
+    child_pid: Option<u32>,
+
+    /// Internal: path to HandoffState JSON across hot-upgrade execve()
+    #[arg(long = "handoff-state", hide = true)]
+    handoff_state: Option<std::path::PathBuf>,
 
     /// Additional arguments for the CLI tool
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -448,6 +500,8 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
     let timeout_ms = timeout_str.map(|s| parse_duration(&s)).transpose()?;
 
     // Parse prompt from remaining args (after --)
+    let raw_cli_args = remaining_args.clone();
+    let explicit_prompt = args.prompt.clone();
     let (cli_args, prompt) = extract_prompt_from_args(remaining_args, args.prompt);
 
     // Handle swarm mode: new --swarm flag takes precedence over deprecated flags
@@ -463,6 +517,8 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
     Ok(CliArgs {
         cli,
         cli_args,
+        raw_cli_args,
+        explicit_prompt,
         prompt,
         timeout_ms,
         idle_action: args.idle_action,
@@ -476,11 +532,15 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
         skip_permissions: args.yes,
         force_tty: args.force_tty,
         no_tty: args.no_tty,
+        stream: args.stream,
         swarm,
         experimental_swarm: args.experimental_swarm,
         swarm_listen: args.swarm_listen,
         swarm_topic: args.swarm_topic,
         swarm_bootstrap: args.swarm_bootstrap,
+        adopt_pty_fd: args.adopt_pty_fd,
+        child_pid: args.child_pid,
+        handoff_state: args.handoff_state,
     })
 }
 
@@ -583,6 +643,18 @@ fn extract_prompt_from_args(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_option_is_only_a_wrapper_option_before_positionals() {
+        let a = Args::try_parse_from(["agent-yes", "--worktree=admin", "claude"]).unwrap();
+        assert_eq!(a.worktree.as_deref(), Some("admin"));
+        let a = Args::try_parse_from(["agent-yes", "claude", "--worktree=inner"]).unwrap();
+        assert!(a.worktree.is_none());
+        assert!(is_subcommand("worktree", true));
+        assert!(!is_subcommand("worktree", false));
+        assert!(is_subcommand("prune", true));
+        assert!(!is_subcommand("prune", false));
+    }
 
     #[test]
     fn test_is_subcommand() {
@@ -844,6 +916,7 @@ mod tests {
 
     fn default_args() -> Args {
         Args {
+            worktree: None,
             cli: "claude".into(),
             prompt: None,
             timeout: None,
@@ -860,11 +933,15 @@ mod tests {
             yes: false,
             force_tty: false,
             no_tty: false,
+            stream: false,
             swarm: None,
             experimental_swarm: false,
             swarm_listen: None,
             swarm_topic: "agent-yes-swarm".into(),
             swarm_bootstrap: vec![],
+            adopt_pty_fd: None,
+            child_pid: None,
+            handoff_state: None,
             args: vec![],
         }
     }

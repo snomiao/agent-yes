@@ -26,8 +26,15 @@ import {
 
 describe("portlessConsoleUrl", () => {
   it("uses the stable local HTTPS hostname and keeps auth in the fragment", () => {
-    expect(portlessConsoleUrl()).toBe("https://agent-yes.localhost/");
-    expect(portlessConsoleUrl("a b")).toBe("https://agent-yes.localhost/#k=a%20b");
+    const savedPortlessUrl = process.env.PORTLESS_URL;
+    delete process.env.PORTLESS_URL;
+    try {
+      expect(portlessConsoleUrl()).toBe("https://agent-yes.localhost/");
+      expect(portlessConsoleUrl("a b")).toBe("https://agent-yes.localhost/#k=a%20b");
+    } finally {
+      if (savedPortlessUrl === undefined) delete process.env.PORTLESS_URL;
+      else process.env.PORTLESS_URL = savedPortlessUrl;
+    }
   });
 });
 
@@ -717,6 +724,25 @@ describe("oxmgrStatePath", () => {
     );
     expect(oxmgrStatePath({}, "darwin", "/Users/alice")).toBe(
       path.join("/Users/alice", "Library", "Application Support", "oxmgr", "state.json"),
+    );
+  });
+  it("reads %LOCALAPPDATA%\\oxmgr on Windows, where oxmgr keeps its state", () => {
+    const env = { LOCALAPPDATA: "/u/Local", APPDATA: "/u/Roaming" };
+    const local = path.join("/u/Local", "oxmgr", "state.json");
+    const roaming = path.join("/u/Roaming", "oxmgr", "state.json");
+    const none = () => false;
+    expect(oxmgrStatePath(env, "win32", "/u", none)).toBe(local);
+    expect(oxmgrStatePath(env, "win32", "/u", (p) => p === local || p === roaming)).toBe(local);
+    expect(oxmgrStatePath({}, "win32", "/u", none)).toBe(
+      path.join("/u", "AppData", "Local", "oxmgr", "state.json"),
+    );
+  });
+  it("falls back to %APPDATA%\\oxmgr when only that file exists", () => {
+    const env = { LOCALAPPDATA: "/u/Local", APPDATA: "/u/Roaming" };
+    const roaming = path.join("/u/Roaming", "oxmgr", "state.json");
+    expect(oxmgrStatePath(env, "win32", "/u", (p) => p === roaming)).toBe(roaming);
+    expect(oxmgrStatePath({ OXMGR_HOME: "/x/ox", ...env }, "win32", "/u", () => true)).toBe(
+      path.join("/x/ox", "state.json"),
     );
   });
 });

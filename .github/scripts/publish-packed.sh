@@ -10,7 +10,9 @@
 # <run id> is a run of rust-build.yml that packed the npm packages (artifact
 # `npm-dist`); it must have been made from <commit> and packed <version>.
 # Needs GH_TOKEN and GITHUB_REPOSITORY; a real publish also needs a job with
-# `id-token: write`, node set up with the registry URL, and NODE_AUTH_TOKEN.
+# `id-token: write`, node set up with the registry URL, and NODE_AUTH_TOKEN,
+# in a run whose own commit (GITHUB_SHA) is <commit>: npm provenance names the
+# commit of the run that publishes, and it must be the one that was packed.
 # Works in the current directory: npm-dist/ and .rustify/ are made there.
 set -euo pipefail
 
@@ -39,6 +41,13 @@ done
 : "${GITHUB_REPOSITORY:?publish-packed: GITHUB_REPOSITORY is not set}"
 OUTPUT=${GITHUB_OUTPUT:-/dev/null}
 REGISTRY=https://registry.npmjs.org
+
+# 0. A real publish only from a run of the packed commit: provenance names the
+# run's commit (1.326.0, published from the run of a push, named a commit two
+# before the tag it was built from).
+if ((!DRY)) && [[ ${GITHUB_SHA:-} != "$SHA" ]]; then
+  fail "this run is at '${GITHUB_SHA:-}', not $SHA: npm provenance would name a commit that was not packed"
+fi
 
 # 1. What the run packed.
 [[ ! -e npm-dist ]] || fail "npm-dist already exists here"
@@ -98,7 +107,10 @@ fi
 
 # 7. With the guard, in three moves, so that the check stands directly before
 # the package users install: the packer publishes it with `--tag latest`, and
-# an older pipeline finishing last must not take `latest` back.
+# an older pipeline finishing last must not take `latest` back. A check before
+# an act still leaves a window: an older pipeline that passed its check before
+# a newer one published publishes after it. release.yml's job settle-latest
+# closes it (.github/scripts/settle-latest.mjs).
 cp "$PLAN" npm-dist/publish.full.json
 jq '.publish |= map(select(.dir != "main"))' npm-dist/publish.full.json >"$PLAN"
 pack --provenance --await-platforms 0
@@ -111,6 +123,8 @@ if [[ $(printf '%s\n%s\n' "$LATEST" "$VERSION" | sort -V | tail -n 1) != "$VERSI
   exit 0
 fi
 pack --provenance --await-platforms 0
-
-# 8.
 echo "published=true" >>"$OUTPUT"
+
+# 8. Until the registry lists it: the job settle-latest that follows reads the
+# versions npm lists, and must find this one there.
+node .rustify/templates/npm/await-registry.mjs --dist npm-dist --registry "$REGISTRY" --only main --timeout 1800

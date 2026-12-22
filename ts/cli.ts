@@ -6,6 +6,7 @@
 import "./cwdGuard.ts";
 import { argv } from "process";
 import { spawn } from "child_process";
+import { resolve } from "node:path";
 import { parseCliArgs } from "./parseCliArgs.ts";
 import { invokedCliName, legacyAliasNotice } from "./invokedCli.ts";
 import { logger } from "./logger.ts";
@@ -32,6 +33,59 @@ const runtimeNote = () => {
   if (rawArgs[0] === "-v" || rawArgs.includes("--version")) {
     console.log(versionString(runtimeNote()));
     process.exit(0);
+  }
+}
+
+// `ay box …`: management verbs exit here; `ay box <cli> …` is rewritten into a
+// normal `ay <cli> …` launch with the box shim on PATH, so the boxed agent is
+// tracked like any other (see ts/box/launch.ts). The shim itself runs
+// dist/box-exec.js, never this file. Before the worktree/subcommand blocks,
+// which would otherwise see `box` as the first word.
+if (process.argv[2] === "box" && !invokedCliName(process.argv)) {
+  if (process.platform === "win32") {
+    console.error("ay box: not supported on Windows yet — run it under WSL, macOS or Linux.");
+    process.exit(1);
+  }
+  const { classifyBoxArgs, prepareBoxLaunch } = await import("./box/launch.ts");
+  const kind = classifyBoxArgs(process.argv.slice(3));
+  if (kind.kind === "error") {
+    console.error(kind.message);
+    process.exit(1);
+  }
+  if (kind.kind === "manage") {
+    const { cmdBox } = await import("./box/cmd.ts");
+    process.exit(await cmdBox(process.argv.slice(3)));
+  }
+  try {
+    await prepareBoxLaunch(process.argv, kind);
+  } catch (e) {
+    console.error(`ay box: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+}
+
+// Enter the worktree before config/subcommand modules inspect the cwd. The
+// shared parser owns option boundaries: flags after a CLI name or `--` stay
+// with that CLI/prompt. The option is stripped before any Rust dispatch.
+if (process.argv.slice(2).some((a) => a === "--worktree" || a.startsWith("--worktree="))) {
+  try {
+    const parsed = parseCliArgs(process.argv);
+    if (parsed.worktree !== undefined) {
+      if (parsed.appendPrompt || parsed.tray || parsed.install || process.argv.includes("--help")) {
+        throw new Error("--worktree is only supported for agent launches");
+      }
+      const { prepareManagedWorktree, takeWorktreeOption } = await import("./managedWorktree.ts");
+      const launch = takeWorktreeOption(process.argv.slice(2), parsed.worktree);
+      // Do not import SUPPORTED_CLIS here: it eagerly loads cwd-specific config.
+      // Normal CLI validation runs after entering the requested worktree.
+      if (!parsed.cli) throw new Error("--worktree requires an agent CLI");
+      const dir = await prepareManagedWorktree(process.cwd(), launch.name);
+      process.chdir(dir);
+      process.argv.splice(2, process.argv.length - 2, ...launch.args);
+    }
+  } catch (e) {
+    console.error(`ay --worktree: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
   }
 }
 
@@ -124,8 +178,8 @@ const config = parseCliArgs(process.argv);
 const { loadCascadingConfig } = await import("./configLoader.ts");
 const { planClaudeStream } = await import("./stream/launch.ts");
 const streamCliConfig = (await loadCascadingConfig()).clis?.[config.cli];
-if (config.stream && config.cli !== "claude")
-  throw new Error("--stream currently supports claude only");
+if (config.stream && !config.useRust && config.cli !== "claude")
+  throw new Error("--stream currently supports claude only in the TypeScript fallback runtime");
 const streamLaunch = planClaudeStream(
   config.cli,
   [...(streamCliConfig?.defaultArgs ?? []), ...config.nativeArgs],
@@ -199,35 +253,9 @@ if (!config.showVersion && !config.appendPrompt && !config.tray) {
   await warnIfCwdOccupied(process.argv);
 }
 
-// Native stream launches bypass PTY prompt/envelope construction entirely.
-if (streamLaunch) {
-  const { runStream } = await import("./stream/runner.ts");
-  const args = [...streamLaunch.args];
-  if (config.skipPermissions) args.push("--dangerously-skip-permissions");
-  if (config.resume) args.push("--continue");
-  if (config.detach) {
-    const { detachStream } = await import("./stream/detach.ts");
-    const record = await detachStream({
-      entry: process.argv[1]!,
-      args: process.argv.slice(2),
-      cwd: config.cwd,
-    });
-    console.log(`Spawned ${record.cli} stream session as pid ${record.pid}.`);
-    console.log(`  ay tail ${record.pid}\n  ay send ${record.pid} "message"`);
-    process.exit(0);
-  }
-  process.exit(
-    await runStream({
-      ...config,
-      ...streamLaunch,
-      cliArgs: args,
-      binary: streamCliConfig?.binary,
-      input: process.stdin.isTTY ? undefined : process.stdin,
-    }),
-  );
-}
-
-// Handle --rust: spawn the Rust binary instead, fall back to TypeScript if unavailable
+// Handle --rust (Rust-first): spawn the Rust binary first (including --stream
+// and NDJSON auto-detect sessions), falling back to TypeScript only when
+// --no-rust is passed or the Rust binary is unavailable.
 if (config.useRust) {
   let rustBinary: string | undefined;
 
@@ -251,12 +279,51 @@ if (config.useRust) {
   }
 
   if (rustBinary) {
+    process.env.AGENT_YES_USAGE_RUNTIME = process.execPath;
+    if (process.argv[1]) process.env.AGENT_YES_USAGE_ENTRY = resolve(process.argv[1]);
     const { SUPPORTED_CLIS } = await import("./SUPPORTED_CLIS.ts");
-    const rustArgs = buildRustArgs(process.argv, config.cli, SUPPORTED_CLIS);
+    // For unseparated native stream invocations (`ay claude -p --output-format stream-json ...`),
+    // insert `--` before native CLI flags so flags like `-p` or `--verbose` are not consumed by
+    // clap. Preserve exact `buildRustArgs` output for `--stream` and already-separated `--` forms
+    // so front-door native dispatch and JS fallback stay byte-identical.
+    const argvTail = process.argv.slice(2);
+    const sepIdx = argvTail.indexOf("--");
+    const preSep = sepIdx === -1 ? argvTail : argvTail.slice(0, sepIdx);
+    const needsStreamSep =
+      Boolean(streamLaunch) &&
+      preSep.some((a) => a === "--output-format" || a.startsWith("--output-format="));
+    const rustArgs =
+      streamLaunch && needsStreamSep
+        ? [
+            `--cli=${config.cli}`,
+            ...(config.skipPermissions ? ["-y"] : []),
+            ...(config.resume ? ["-c"] : []),
+            "--",
+            ...streamLaunch.args,
+            ...(streamLaunch.prompt ? ["--", streamLaunch.prompt] : []),
+          ]
+        : buildRustArgs(process.argv, config.cli, SUPPORTED_CLIS);
 
     if (config.verbose) {
       console.log(`[rust] Using binary: ${rustBinary}`);
       console.log(`[rust] Args: ${rustArgs.join(" ")}`);
+    }
+
+    // Detach stream sessions cleanly via `detachStream` (which prints the
+    // registered CLI pid, not the wrapper pid) when `--detach` is explicitly
+    // requested. Never auto-detach non-TTY stream sessions when `AGENT_YES_PID`
+    // is set — callers piping JSON/text stdin need stdio intact.
+    if (streamLaunch && config.detach) {
+      const { detachStream } = await import("./stream/detach.ts");
+      const record = await detachStream({
+        entry: rustBinary,
+        args: rustArgs,
+        cwd: config.cwd,
+        isBinary: true,
+      });
+      console.log(`Spawned ${record.cli} stream session as pid ${record.pid}.`);
+      console.log(`  ay tail ${record.pid}\n  ay send ${record.pid} "message"`);
+      process.exit(0);
     }
 
     // Nested + non-tty (e.g. an agent ran this via its Bash tool): detach the
@@ -272,6 +339,7 @@ if (config.useRust) {
       detachedChildEnv,
     } = await import("./forkNested.ts");
     if (
+      !streamLaunch &&
       shouldForkNested({
         isTTY: Boolean(process.stdout.isTTY),
         ayPid: process.env.AGENT_YES_PID,
@@ -372,6 +440,35 @@ if (config.useRust) {
   }
 }
 
+// TypeScript stream fallback (when --no-rust is set or Rust binary is unavailable).
+if (streamLaunch) {
+  const { runStream } = await import("./stream/runner.ts");
+  const args = [...streamLaunch.args];
+  if (config.skipPermissions) args.push("--dangerously-skip-permissions");
+  if (config.resume) args.push("--continue");
+  if (config.detach) {
+    const { detachStream } = await import("./stream/detach.ts");
+    const record = await detachStream({
+      entry: process.argv[1]!,
+      args: process.argv.slice(2),
+      cwd: config.cwd,
+    });
+    console.log(`Spawned ${record.cli} stream session as pid ${record.pid}.`);
+    console.log(`  ay tail ${record.pid}\n  ay send ${record.pid} "message"`);
+    process.exit(0);
+  }
+  await (await import("./usageCli.ts")).prepareUsage(config.cwd, config.cli);
+  process.exit(
+    await runStream({
+      ...config,
+      ...streamLaunch,
+      cliArgs: args,
+      binary: streamCliConfig?.binary,
+      input: process.stdin.isTTY ? undefined : process.stdin,
+    }),
+  );
+}
+
 // Handle --version: display version and exit (also reached when --version comes after other flags)
 if (config.showVersion) {
   await displayVersion(runtimeNote());
@@ -439,6 +536,7 @@ if (config.verbose) {
 }
 
 const { default: cliYes } = await import("./index.ts");
+await (await import("./usageCli.ts")).prepareUsage(config.cwd, config.cli);
 const { exitCode } = await cliYes({ ...config, autoYes: config.autoYes });
 
 console.log("exiting process");

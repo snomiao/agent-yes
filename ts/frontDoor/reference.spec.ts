@@ -127,7 +127,6 @@ describe("front door: the decisions fixture", () => {
     [["--timeout", "\n5s", "claude"], "an exception from ms"],
     [["--exit-on-idle", "5s", "claude"], "a deprecation warning"],
     [["--no-rust", "claude"], "useRust false"],
-    [["claude", "--output-format", "stream-json"], "a stream launch"],
     [["ls"], "a subcommand"],
     [["nosuchcli"], "an unknown word"],
     [["claude", "--cwd", "/x"], "the --cwd hint"],
@@ -234,7 +233,7 @@ const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
     ["patterns", "config-patterns"],
   ],
   configStreamClis: [
-    [["claude"], "config-stream-args"],
+    [["claude"], NATIVE],
     [["codex", "qwen"], NATIVE],
   ],
   exeDirConfig: [[true, "exe-dir-config"]],
@@ -271,7 +270,7 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude"], { homeDir: false, migrated: false }, "home-dir-missing"],
   [["claude"], { migrated: false, config: "schema" }, "migration-due"],
   [["claude"], { config: "patterns", configStreamClis: ["claude"] }, "config-patterns"],
-  [["claude"], { configStreamClis: ["claude"], exeDirConfig: true }, "config-stream-args"],
+  [["claude"], { configStreamClis: ["claude"], exeDirConfig: true }, "exe-dir-config"],
   [["claude"], { exeDirConfig: true, cwdOccupied: true }, "exe-dir-config"],
   [["claude"], { cwdOccupied: true, stdoutKind: "other" }, "cwd-occupied"],
   [["claude"], { stdoutKind: "other", colourEnv: true }, "banner-stdout"],
@@ -282,7 +281,7 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude"], { killSwitch: true, homeKnown: false, pkg: "git" }, "kill-switch"],
   [["--help"], { update: "check-due" }, "help"],
   [["-h"], {}, "help"],
-  [["ls"], { homeKnown: false }, "subcommand"],
+  [["spawn"], { homeKnown: false }, "subcommand"],
   [["--verbose", "claude"], { envUtf8: false }, "grammar-no-cli"],
   // A version request: the guards and A1's side condition, and no state rule.
   [["--version"], {}, ANSWER],
@@ -349,8 +348,8 @@ describe("front door: the tables", () => {
     expect(TABLES.clis).toHaveLength(20);
   });
 
-  it("T6 has the 43 names of docs/front-door.md", () => {
-    expect(TABLES.knownFlagNames).toHaveLength(43);
+  it("T6 has the 44 names of docs/front-door.md", () => {
+    expect(TABLES.knownFlagNames).toHaveLength(44);
   });
 
   const frontDoorRs = path.join(REPO_ROOT, "rs/src/front_door.rs");

@@ -4,6 +4,7 @@ import path from "path";
 import { agentYesHome } from "./agentYesHome.ts";
 import { humanizeAge } from "./remoteCache.ts";
 import { MASK, maskRemoteUrl, type RemoteConfig } from "./remotes.ts";
+import { compareVersions } from "./versionChecker.ts";
 import { isWebrtcSpec, parseWebrtcLink } from "./webrtcLink.ts";
 import type { MemberProbe, RoomProbe } from "./webrtcRemote.ts";
 
@@ -43,8 +44,13 @@ export interface HostRow {
   state: HostState;
   /** Agents its /api/ls lists (running ones, as `ay ls` shows). */
   agents: number | null;
-  /** agent-yes version, from GET /api/version. */
+  /**
+   * agent-yes version, from GET /api/version; for a room member that did not
+   * answer, the version it reported to the room.
+   */
   version: string | null;
+  /** Its agent-yes is older than this machine's. */
+  older: boolean;
   /** From GET /api/host. */
   hostname: string | null;
   platform: string | null;
@@ -125,6 +131,7 @@ const emptyRow = (host: string, kind: HostKind, remote: string | null): HostRow 
   state: "offline",
   agents: null,
   version: null,
+  older: false,
   hostname: null,
   platform: null,
   arch: null,
@@ -298,11 +305,14 @@ export function webrtcRows(
   const anyOnline = probe.members.some((m) => m.connected);
   room.state = anyOnline ? "online" : probe.phase === "rejected" ? "error" : "offline";
   room.error = anyOnline ? null : scrub(probe.error);
+  // What a member told the room it runs: its version when it does not answer.
+  const said = (p: MemberProbe) => p.member.ver ?? null;
 
   if (isSingleHostRoom(probe)) {
     const m = probe.members[0]!;
     if (m.connected) Object.assign(room, hostInfo(m.ls, m.version, m.host));
     else room.error = scrub(m.error ?? probe.error);
+    room.version ??= said(m);
     return [room];
   }
 
@@ -327,13 +337,16 @@ export function webrtcRows(
       peer: p.member.peer,
       self: p.self,
     };
-    if (p.connected) return { ...base, state: "online", ...hostInfo(p.ls, p.version, p.host) };
+    if (p.connected) {
+      const info = hostInfo(p.ls, p.version, p.host);
+      return { ...base, state: "online", ...info, version: info.version ?? said(p) };
+    }
     if (!p.dialed) {
       // This machine's own member: in the room, never dialed. Its agents are `local`.
       const { agents, version, hostname, platform, arch } = local;
       return { ...base, state: "self", agents, version, hostname, platform, arch };
     }
-    return { ...base, state: "offline", error: scrub(p.error) };
+    return { ...base, state: "offline", version: said(p), error: scrub(p.error) };
   };
   const present = new Set(probe.members.map((m) => memberKey(m.member)));
   const gone = remembered
@@ -385,7 +398,7 @@ export function formatHostsTable(rows: HostRow[], termWidth: number | null = nul
     ["KIND", (r) => r.kind],
     ["STATE", (r) => r.state],
     ["AGENTS", (r) => (r.agents === null ? "-" : String(r.agents))],
-    ["VERSION", (r) => r.version ?? "-"],
+    ["VERSION", (r) => (r.version ? (r.older ? `${r.version} (older)` : r.version) : "-")],
     ["OS", os],
     ["HOSTNAME", (r) => r.hostname ?? "-"],
     ["PEER", (r) => r.peer ?? "-"],
@@ -552,5 +565,14 @@ export async function collectHostRows(opts: LsHostsOpts, deps: LsHostsDeps): Pro
       return webrtcRows(alias, cfg, probe, next, local, t);
     }),
   );
-  return [...(opts.only === undefined ? [local] : []), ...sections.flat()];
+  const rows = [...(opts.only === undefined ? [local] : []), ...sections.flat()];
+  return markOlder(rows, deps.localVersion);
+}
+
+/** Mark each row whose agent-yes is older than this machine's (`localVersion`). */
+export function markOlder(rows: HostRow[], localVersion: string | null): HostRow[] {
+  return rows.map((r) => ({
+    ...r,
+    older: !!r.version && !!localVersion && compareVersions(r.version, localVersion) < 0,
+  }));
 }
