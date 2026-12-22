@@ -631,7 +631,11 @@ fn mint_nonce(body: &str) -> String {
 #[derive(Debug)]
 pub enum Chunk {
     Data(Vec<u8>),
+    /// The writer closed the pipe: a clean end of input.
     Eof,
+    /// Reading failed (a `poll`/`read` error other than EINTR): NOT a clean end,
+    /// so what was read so far must not be reported as the whole input.
+    Err(String),
 }
 
 /// How many 8 KiB chunks may wait unread before the reader blocks (and, with it,
@@ -689,7 +693,10 @@ fn reader_loop(fd: i32, tx: &SyncSender<Chunk>, stop: &AtomicBool) {
             if last_error_interrupted() {
                 continue;
             }
-            let _ = tx.send(Chunk::Eof);
+            let _ = tx.send(Chunk::Err(format!(
+                "poll failed: {}",
+                std::io::Error::last_os_error()
+            )));
             return;
         }
         // SAFETY: reads at most buf.len() bytes into buf.
@@ -698,7 +705,10 @@ fn reader_loop(fd: i32, tx: &SyncSender<Chunk>, stop: &AtomicBool) {
             if last_error_interrupted() {
                 continue;
             }
-            let _ = tx.send(Chunk::Eof);
+            let _ = tx.send(Chunk::Err(format!(
+                "read failed: {}",
+                std::io::Error::last_os_error()
+            )));
             return;
         }
         if n == 0 {
@@ -756,6 +766,9 @@ pub fn release_stdin() {}
 pub struct Collected {
     pub done: Done,
     pub reader_eof: bool,
+    /// Reading stdin failed (not a clean EOF): the collected text may be only
+    /// part of what was piped.
+    pub read_error: Option<String>,
 }
 
 /// Run the first-batch machine against a reader. The decoder keeps its state
@@ -781,6 +794,7 @@ pub fn collect_first_batch(
         }
         first_poll = false;
         let mut reader_eof = false;
+        let mut read_error: Option<String> = None;
         let done = match reader.rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(Chunk::Data(bytes)) => {
                 let text = decoder.push(&bytes);
@@ -801,10 +815,28 @@ pub fn collect_first_batch(
                     .feed(clock(), Event::Chunk(tail))
                     .or_else(|| machine.feed(clock(), Event::Eof))
             }
+            Ok(Chunk::Err(why)) => {
+                // Nothing more will arrive, but this was not a clean end: end the
+                // batch like an EOF, then say so (see `Collected::read_error`).
+                reader_eof = true;
+                read_error = Some(why);
+                let tail = decoder.finish();
+                machine
+                    .feed(clock(), Event::Chunk(tail))
+                    .or_else(|| machine.feed(clock(), Event::Eof))
+            }
             Err(RecvTimeoutError::Timeout) => machine.feed(clock(), Event::Tick),
         };
-        if let Some(done) = done {
-            return Collected { done, reader_eof };
+        if let Some(mut done) = done {
+            if read_error.is_some() {
+                // Never claim the batch is the complete input.
+                done.eof = false;
+            }
+            return Collected {
+                done,
+                reader_eof,
+                read_error,
+            };
         }
     }
 }
@@ -1123,6 +1155,17 @@ pub fn run_pump(
                             continue;
                         }
                         Some(text)
+                    }
+                    Ok(Chunk::Err(why)) => {
+                        // A failed read is not the end of the input: let the child
+                        // finish what it already has, then report the failure
+                        // instead of a complete delivery.
+                        drop(stdin.take());
+                        let _ = child.wait();
+                        shared.child_pid.store(0, Ordering::Relaxed);
+                        let reason = format!("reading the piped input failed: {why}");
+                        shared.fail(reason.clone());
+                        break 'attempt PumpResult::Failed(reason);
                     }
                     Ok(Chunk::Eof) | Err(RecvTimeoutError::Disconnected) => {
                         eof = true;
@@ -1459,6 +1502,34 @@ fn is_untouched_pipe(done: &Done, reader_eof: bool) -> bool {
         && done.carry.is_empty()
 }
 
+/// The session used when piped stdin cannot be handled because the JS launcher
+/// is missing: no first batch, no pump, and fd 0 released. The pipe is never
+/// handed back as raw keystrokes; the user keeps typing through the tty.
+fn fail_closed_session(cap_units: usize, tty: Option<TtyHandle>) -> PipeSession {
+    PipeSession {
+        first_batch: None,
+        cap_units,
+        tty,
+        pump: None,
+    }
+}
+
+#[cfg(unix)]
+fn fail_closed_without_launcher(
+    cap_units: usize,
+    reader: Option<std::thread::JoinHandle<()>>,
+) -> PipeSession {
+    eprintln!(
+        "agent-yes: piped input needs the ay JS launcher (install `ay`, or set AGENT_YES_JS_CLI); the pipe is ignored. Set AGENT_YES_STDIN=raw to forward it as keystrokes on purpose"
+    );
+    if reader.is_some() {
+        release_fd_when_stopped(reader);
+    } else {
+        release_stdin();
+    }
+    fail_closed_session(cap_units, open_controlling_tty())
+}
+
 #[cfg(unix)]
 fn start_message_mode(compose: bool, grace_ms: u64, cap_units: usize) -> Option<PipeSession> {
     let launcher = match crate::cli::resolve_js_launcher("send") {
@@ -1468,19 +1539,20 @@ fn start_message_mode(compose: bool, grace_ms: u64, cap_units: usize) -> Option<
             None
         }
     };
-    // Composing the first batch is native, but streaming what follows needs the
-    // JS launcher (`ay send`). Without it, a harness whose prompt is not composed
-    // has nothing to do here at all: leave fd 0 to the old raw-bytes behaviour
-    // instead of reading text that could only be dropped.
+    // Without the JS launcher nothing can stream, and the Rust runtime must NEVER
+    // fall back to forwarding the pipe as raw keystrokes on its own: untrusted
+    // producer output would become terminal commands and control keys. Only an
+    // explicit `AGENT_YES_STDIN=raw` gets that (`decide` handles it before this
+    // point). So fail closed: say so, and release fd 0.
     if launcher.is_none() && !compose {
-        debug!("piped stdin: legacy (no JS launcher, nothing to compose)");
-        return None;
+        return Some(fail_closed_without_launcher(cap_units, None));
     }
     let mut reader = spawn_reader(0, launcher.is_some());
     let mut decoder = TextDecoder::new();
     let Collected {
-        mut done,
-        mut reader_eof,
+        done,
+        reader_eof,
+        read_error,
     } = if compose {
         collect_first_batch(&reader, &mut decoder, BatchConfig::new(grace_ms, cap_units))
     } else {
@@ -1493,34 +1565,23 @@ fn start_message_mode(compose: bool, grace_ms: u64, cap_units: usize) -> Option<
                 eof: false,
             },
             reader_eof: false,
+            read_error: None,
         }
     };
     if launcher.is_none() && is_untouched_pipe(&done, reader_eof) {
-        // Nothing arrived in time and nothing can stream later: hand fd 0 back
-        // untouched, so bytes written later are keystrokes as they used to be.
-        // Joining the reader first guarantees it reads no more.
+        // Nothing arrived in time and nothing can stream later. Do NOT hand fd 0
+        // back as keystrokes (bytes written later would be typed into the agent):
+        // stop the reader and release the pipe, failing closed.
         reader.stop.store(true, Ordering::Relaxed);
-        if let Some(handle) = reader.handle.take() {
-            let _ = handle.join();
-        }
-        let mut late = String::new();
-        while let Ok(chunk) = reader.rx.try_recv() {
-            match chunk {
-                Chunk::Data(bytes) => late.push_str(&decoder.push(&bytes)),
-                Chunk::Eof => reader_eof = true,
-            }
-        }
-        if late.is_empty() && !reader_eof {
-            debug!("piped stdin: legacy (no JS launcher, silent pipe)");
-            return None;
-        }
-        // A straggler: it is the first batch after all (composing truncates it).
-        done = Done {
-            reason: DoneReason::Cap,
-            batch: late,
-            carry: String::new(),
-            eof: reader_eof,
-        };
+        return Some(fail_closed_without_launcher(
+            cap_units,
+            reader.handle.take(),
+        ));
+    }
+    if let Some(why) = &read_error {
+        eprintln!(
+            "agent-yes: reading the piped input failed ({why}); what was read may be only part of it"
+        );
     }
     info!(
         "piped stdin: first batch {} chars ({:?}), carry {} chars, eof {}",
@@ -2250,6 +2311,7 @@ mod tests {
             match reader.rx.recv_timeout(Duration::from_secs(5)).unwrap() {
                 Chunk::Data(bytes) => rest.push_str(&decoder.push(&bytes)),
                 Chunk::Eof => break,
+                Chunk::Err(why) => panic!("unexpected read error: {why}"),
             }
         }
         assert_eq!(rest, "three\n");
@@ -2578,6 +2640,58 @@ mod tests {
         let started = std::time::Instant::now();
         let _ = tail.reason();
         assert!(started.elapsed() < Duration::from_millis(2000));
+    }
+
+    #[test]
+    fn missing_launcher_fails_closed_instead_of_raw_stdin() {
+        let session = fail_closed_session(INITIAL_CAP, None);
+        assert!(session.first_batch.is_none());
+        assert!(session.pump.is_none());
+        assert_eq!(session.cap_units, INITIAL_CAP);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_error_is_not_a_clean_eof() {
+        // A descriptor number that is not open: poll reports POLLNVAL and read
+        // fails with EBADF, which must surface as an error, not as end of input.
+        let reader = spawn_reader(987_654, false);
+        let chunk = reader
+            .rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the reader reports the failure");
+        match chunk {
+            Chunk::Err(why) => assert!(why.contains("failed"), "{why}"),
+            other => panic!("expected an error, got {other:?}"),
+        }
+        let mut decoder = TextDecoder::new();
+        let reader = spawn_reader(987_654, false);
+        let collected = collect_first_batch(&reader, &mut decoder, BatchConfig::new(2000, 16384));
+        assert!(collected.read_error.is_some());
+        assert!(collected.reader_eof);
+        assert!(
+            !collected.done.complete(),
+            "a failed read is not a complete input"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pump_reports_a_read_error_instead_of_finishing() {
+        let rig = pump_rig("", false);
+        let shared = PumpShared::new();
+        rig.tx.send(Chunk::Err("read failed: test".into())).unwrap();
+        let result = run_pump(
+            rig.input,
+            &mut script_child("cat > /dev/null"),
+            &shared,
+            Duration::from_millis(5),
+        );
+        let PumpResult::Failed(reason) = result else {
+            panic!("expected a failure, got {result:?}");
+        };
+        assert!(reason.contains("read failed: test"), "{reason}");
+        assert!(shared.failure().is_some());
     }
 
     #[cfg(unix)]
