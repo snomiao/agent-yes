@@ -166,6 +166,10 @@ self.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return; // CDN / signaling pass through
+  // Userscript installs: Tampermonkey / ScriptCat catch a *.user.js navigation
+  // from its network response. Answered by this worker, the manager never sees
+  // it and the page shows raw JS — so leave those to the network.
+  if (/\.user(\.bg|\.sub)?\.js$/i.test(url.pathname)) return;
   // Preview proxy (any method): a request is a preview request if its own path
   // is under <base>p/<src>/<port>/ (the iframe navigation + relative URLs), OR
   // it comes from a preview-iframe CLIENT (an app's absolute-path subresource
@@ -211,7 +215,10 @@ async function shellFetch(req, url) {
   const p = url.pathname;
   // Pass through non-GET, the API (SSE/POST — never cache), and anything off the
   // shell. Only cache the static console shell for offline launch.
-  const isApi = p === "/api" || p.startsWith("/api/");
+  // Base-relative too: behind a path prefix (tailscale serve at /ay/) the API is
+  // <base>api/…, and a long-lived SSE response held here keeps an updated
+  // worker from activating.
+  const isApi = p === "/api" || p.startsWith("/api/") || p.startsWith(BASE + "api/");
   if (req.method !== "GET" || isApi || !p.startsWith(BASE)) return fetch(req);
   // Network-first for the same-origin shell; cache is the offline fallback.
   try {
