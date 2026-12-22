@@ -2541,14 +2541,24 @@ async function remoteSendTargetFromInventory(
   );
   if (idTokens.length > 0 && allTokens.length > 1) {
     const others = allTokens.filter((t) => !idTokens.includes(t));
+    // A live agent with EXACTLY this id binds the token on its own: never fall
+    // through to a longer id that merely starts with it when the exact agent
+    // fails the remaining tokens.
+    const idBinds = (r: any, tok: string) => {
+      const id = typeof r?.agent_id === "string" ? r.agent_id.trim().toLowerCase() : "";
+      const lower = tok.toLowerCase();
+      const exactLive = live.some(
+        (x) => typeof x?.agent_id === "string" && x.agent_id.trim().toLowerCase() === lower,
+      );
+      return exactLive ? id === lower : id.startsWith(lower);
+    };
     const bound = live.filter(
       (r) =>
-        idTokens.every(
-          (tok) =>
-            typeof r?.agent_id === "string" &&
-            r.agent_id.toLowerCase().startsWith(tok.toLowerCase()),
-        ) &&
-        (others.length === 0 || matchesRemoteInventoryKeyword(r, others.join(" "))),
+        idTokens.every((tok) => idBinds(r, tok)) &&
+        (others.length === 0 ||
+          (matchesRemoteInventoryKeyword(r, others.join(" ")) &&
+            // After a host 404 the other tokens authorize by the host's own rules too.
+            (!strictAuthorize || matchesHostKeyword(r, others.join(" "))))),
     );
     if (bound.length !== 1)
       throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");

@@ -646,3 +646,24 @@ it("a host 404 for a CLI substring does not authorize delivery through a broader
   expect(await sendTo("claud")).toBe(1);
   expect(posts).toEqual([]);
 });
+
+it("an exact live id binds its compound token even when it fails the other token", async () => {
+  statusCode = 404;
+  statusBody = 'no agent matches "abcdef123456 codex"';
+  rows = [
+    { pid: 1111, cli: "claude", cwd: "/repo/beta", agent_id: "abcdef123456", status: "active" },
+    { pid: 2222, cli: "codex", cwd: "/repo/alpha", agent_id: "abcdef1234567890", status: "active" },
+  ];
+  expect(await sendTo("abcdef123456 codex")).toBe(1);
+  expect(posts).toEqual([]);
+});
+
+it("a compound selector's non-id tokens are strict after a host 404 (`abcdef claud`)", async () => {
+  statusCode = 404;
+  statusBody = 'no agent matches "abcdef claud"';
+  rows = [
+    { pid: 1111, cli: "claude", cwd: "/repo/beta", agent_id: "abcdef123456", status: "active" },
+  ];
+  expect(await sendTo("abcdef claud")).toBe(1);
+  expect(posts).toEqual([]);
+});
