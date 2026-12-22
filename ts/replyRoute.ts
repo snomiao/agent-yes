@@ -39,6 +39,25 @@ function bodyHasNonce(body: string, nonce: string): boolean {
 }
 
 /**
+ * Redact inline credentials (`token@host:port…`, URL `#secret` fragments, or
+ * `webrtc://<room>:<secret>`) before printing a reply target in diagnostics.
+ */
+export function redactReplyTarget(target: string): string {
+  return target
+    .replace(/^([^/@\s]+)@/, "***@")
+    .replace(/(:\/\/)([^/@\s]+)@/, "$1***@")
+    .replace(/^(webrtc:\/\/[^/?#:]+):[^/?#]+/i, "$1:***")
+    .replace(/#.*$/, "#***");
+}
+
+function redactDiagnosticText(text: string): string {
+  return text
+    .replace(/(^|\s|:\/\/)([^/@\s'"]+)@/g, "$1***@")
+    .replace(/(webrtc:\/\/[^/?#:\s'"]+):[^/?#\s'"]+/gi, "$1:***")
+    .replace(/#[^\s'"]*/g, "#***");
+}
+
+/**
  * Whether `target` has the shape of a remote `ay send` target (and never a CLI
  * flag or a bare local PID / agent_id / keyword):
  *   - `<alias>:<keyword>` or `<alias>:<member>:<keyword>`
@@ -66,17 +85,21 @@ export function replyTargetFromEnvelope(
   if (!attr) return { ok: false, error: "its envelope carries no reply route" };
   const cmd = decodeXml(attr[1]!).trim();
   const m = /^ay send (\S+) "\.\.\."$/.exec(cmd);
-  if (!m) return { ok: false, error: `its reply route is not an \`ay send\` command: ${cmd}` };
+  if (!m)
+    return {
+      ok: false,
+      error: `its reply route is not an \`ay send\` command: ${redactDiagnosticText(cmd)}`,
+    };
   const target = m[1]!;
   if (/[<>]/.test(target))
     return {
       ok: false,
-      error: `its reply route still has a placeholder (${target}) — this host has no alias for the sender's host/room; add one, or reply with a full \`ay send\` target`,
+      error: `its reply route still has a placeholder (${redactReplyTarget(target)}) — this host has no alias for the sender's host/room; add one, or reply with a full \`ay send\` target`,
     };
   if (!isRemoteReplyTarget(target))
     return {
       ok: false,
-      error: `its reply route (${target}) is not a valid remote target — refusing to route a remote message locally or as a CLI flag`,
+      error: `its reply route (${redactReplyTarget(target)}) is not a valid remote target — refusing to route a remote message locally or as a CLI flag`,
     };
   return { ok: true, target };
 }
@@ -113,8 +136,21 @@ export function resolveReplyRoute(
   for (const rec of hits) {
     if (rec.remote) {
       const r = replyTargetFromEnvelope(rec.body, nonce);
-      if (r.ok) targets.set(`remote:${r.target}`, { target: r.target, remote: true });
-      else unroutableErrors.push(r.error);
+      if (!r.ok) {
+        unroutableErrors.push(r.error);
+        continue;
+      }
+      const fromId = rec.from?.agent_id || (rec.from?.pid ? String(rec.from.pid) : "");
+      if (fromId) {
+        const trailing = r.target.slice(r.target.lastIndexOf(":") + 1);
+        if (trailing !== fromId) {
+          unroutableErrors.push(
+            `its reply target (${redactReplyTarget(r.target)}) does not match recorded sender ${fromId}`,
+          );
+          continue;
+        }
+      }
+      targets.set(`remote:${fromId}:${r.target}`, { target: r.target, remote: true });
       continue;
     }
     const from = rec.from;
@@ -128,7 +164,7 @@ export function resolveReplyRoute(
     return { ok: false, error: `cannot reply to ${nonce}: ${unroutableErrors.at(-1)}` };
   if (targets.size > 1 || unroutableErrors.length > 0) {
     const names = [
-      ...[...targets.values()].map((t) => t.target),
+      ...[...targets.values()].map((t) => redactReplyTarget(t.target)),
       ...(unroutableErrors.length > 0 ? ["unroutable sender"] : []),
     ];
     return {

@@ -58,7 +58,7 @@ import {
   senderLabel,
   type ObservedSender,
 } from "./messageLog.ts";
-import { isNonce, resolveReplyRoute } from "./replyRoute.ts";
+import { isNonce, redactReplyTarget, resolveReplyRoute } from "./replyRoute.ts";
 import { badgeLabel, matchBadges, TYPING_BADGE } from "./badges.ts";
 import {
   classifyNeedsInput,
@@ -6980,9 +6980,9 @@ async function cmdSend(
       throw new Error("ay send: refusing to send an empty message (stdin was empty).");
     return body;
   };
-  const streamInput = async (target: string): Promise<number> => {
+  const streamInput = async (target: string, pinnedRemote?: ResolvedRemote): Promise<number> => {
     const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
-    const remote = await resolveRemoteSpec(target);
+    const remote = pinnedRemote ?? (await resolveRemoteSpec(target));
     const overhead = await envelopeCostFor("\n", rawFlag, remote || undefined, remark);
     const fits = (body: string) => {
       const text = body;
@@ -6994,7 +6994,11 @@ async function cmdSend(
     const args = [...rest];
     const index = args.indexOf(keyword!);
     if (index !== -1) args[index] = target;
-    return streamSendBatches(process.stdin, (body) => cmdSend(args, body, { stream: true }), fits);
+    return streamSendBatches(
+      process.stdin,
+      (body) => cmdSend(args, body, { stream: true, resolvedRemote: remote || undefined }),
+      fits,
+    );
   };
 
   if (!keyword)
@@ -7023,7 +7027,7 @@ async function cmdSend(
         "ay send: --interrupt requires a local target; run ay send --interrupt on the target host",
       );
     if (remote && rawMessage === "-" && inputBody === undefined && argv.lines)
-      return streamInput(keyword);
+      return streamInput(keyword, remote);
     if (remote)
       return runRemoteSend(
         remote,
@@ -7642,18 +7646,19 @@ async function cmdReply(rest: string[]): Promise<number> {
     process.stderr.write(`ay reply: ${route.error}\n`);
     return 1;
   }
+  const displayTarget = redactReplyTarget(route.target);
   let resolvedRemote: ResolvedRemote | undefined;
   if (route.remote) {
     const remote = await resolveRemoteSpec(route.target);
     if (!remote) {
       process.stderr.write(
-        `ay reply: remote target '${route.target}' does not match any configured remote — refusing to fall back to a local agent\n`,
+        `ay reply: remote target '${displayTarget}' does not match any configured remote — refusing to fall back to a local agent\n`,
       );
       return 1;
     }
     resolvedRemote = remote;
   }
-  process.stderr.write(`ay reply: answering message ${nonce} → ${route.target}\n`);
+  process.stderr.write(`ay reply: answering message ${nonce} → ${displayTarget}\n`);
   return await cmdSend([route.target, ...rest.slice(1)], undefined, { resolvedRemote });
 }
 

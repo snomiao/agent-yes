@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { MessageRecord } from "./messageLog";
-import { isNonce, replyTargetFromEnvelope, resolveReplyRoute } from "./replyRoute";
+import {
+  isNonce,
+  redactReplyTarget,
+  replyTargetFromEnvelope,
+  resolveReplyRoute,
+} from "./replyRoute";
 
 const ME = { agent_id: "me000000aaaa", pid: 2222 };
 const mine = { pid: 2222, cli: "codex", cwd: "/repo/beta", agent_id: "me000000aaaa" };
@@ -187,6 +192,95 @@ describe("resolveReplyRoute", () => {
       );
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.error).toMatch(/not a valid remote target/);
+    }
+  });
+  it("rejects a remote reply target whose trailing keyword disagrees with rec.from", () => {
+    const spoofed = rec({
+      nonce: undefined,
+      remote: "wire",
+      from: peer,
+      body: remoteBody('ay send fleet:zz999999xxxx "..."'),
+    });
+    const r = resolveReplyRoute([spoofed], ME, "3f9a1c2e");
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/does not match recorded sender pe000000bbbb/);
+
+    // A legacy remote sender with no agent_id must match its recorded pid.
+    const legacyOk = rec({
+      nonce: undefined,
+      remote: "wire",
+      from: { ...peer, agent_id: null },
+      body: remoteBody('ay send fleet:worker:1111 "..."'),
+    });
+    expect(resolveReplyRoute([legacyOk], ME, "3f9a1c2e")).toEqual({
+      ok: true,
+      target: "fleet:worker:1111",
+      remote: true,
+    });
+  });
+  it("detects collisions when different senders advertise the same remote target", () => {
+    const attributed = rec({
+      nonce: undefined,
+      remote: "wire",
+      from: peer,
+      body: remoteBody('ay send fleet:pe000000bbbb "..."'),
+    });
+    const unattributed = rec({
+      nonce: undefined,
+      remote: "wire",
+      from: null,
+      body: remoteBody('ay send fleet:pe000000bbbb "..."'),
+    });
+    const r = resolveReplyRoute([attributed, unattributed], ME, "3f9a1c2e");
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/different senders/);
+  });
+  it("redacts inline credentials from reply targets and diagnostics", () => {
+    expect(redactReplyTarget("s3cr3t@10.0.0.5:7432:pe000000bbbb")).toBe(
+      "***@10.0.0.5:7432:pe000000bbbb",
+    );
+    expect(redactReplyTarget("https://host.example/ay/#k=topsecret")).toBe(
+      "https://host.example/ay/#***",
+    );
+    expect(redactReplyTarget("http://tok@10.0.0.5:7432")).toBe("http://***@10.0.0.5:7432");
+    expect(redactReplyTarget("webrtc://room1:s3cr3t")).toBe("webrtc://room1:***");
+    expect(redactReplyTarget("fleet:pe000000bbbb")).toBe("fleet:pe000000bbbb");
+
+    const mismatch = resolveReplyRoute(
+      [
+        rec({
+          nonce: undefined,
+          remote: "wire",
+          from: peer,
+          body: remoteBody('ay send s3cr3t@10.0.0.5:7432:other999 "..."'),
+        }),
+      ],
+      ME,
+      "3f9a1c2e",
+    );
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) {
+      expect(mismatch.error).not.toContain("s3cr3t");
+      expect(mismatch.error).toContain("***@10.0.0.5:7432:other999");
+    }
+
+    const collision = resolveReplyRoute(
+      [
+        rec({}),
+        rec({
+          nonce: undefined,
+          remote: "wire",
+          from: null,
+          body: remoteBody('ay send https://host.example/ay/#k=topsecret "..."'),
+        }),
+      ],
+      ME,
+      "3f9a1c2e",
+    );
+    expect(collision.ok).toBe(false);
+    if (!collision.ok) {
+      expect(collision.error).not.toContain("topsecret");
+      expect(collision.error).toContain("https://host.example/ay/#***");
     }
   });
   it("refuses a message with no agent sender", () => {
