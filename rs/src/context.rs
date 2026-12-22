@@ -356,6 +356,8 @@ pub struct AgentContext {
 
     // Stop scanning for codex session ID after first one is found
     codex_session_found: bool,
+    /// Last bytes of the previous PTY chunk, so a session label split across reads still matches.
+    codex_label_overlap: String,
     /// Persists a captured Codex session id (swapped out in tests).
     codex_session_store: fn(&str, &str),
     /// False for noninteractive Codex invocations (`codex exec`, `review`, ...), which
@@ -518,6 +520,7 @@ impl AgentContext {
             cwd,
             stdin_line_buffer: String::new(),
             codex_session_found: false,
+            codex_label_overlap: String::new(),
             codex_session_store: codex_sessions::store_session,
             codex_startup_update_eligible: true,
             codex_restart: None,
@@ -1839,13 +1842,17 @@ impl AgentContext {
             // included: only Codex's own labelled lines may name its session there too.
             let labelled_only = updater_phase || !self.codex_startup_update_eligible;
             let found = if labelled_only {
-                // Match over a bounded tail of the accumulated output, not just this
-                // chunk: `codex resume ` and its UUID can arrive in separate PTY reads.
-                let mut from = self.output_buffer.len().saturating_sub(1024);
-                while !self.output_buffer.is_char_boundary(from) {
+                // Scan the previous chunk's small overlap plus this whole chunk: the
+                // label and its UUID can arrive in separate PTY reads, and a large
+                // chunk must not push an early `session id:` out of a fixed tail.
+                let window = format!("{}{}", self.codex_label_overlap, output);
+                let hit = labelled_codex_session_id(&window);
+                let mut from = window.len().saturating_sub(128);
+                while !window.is_char_boundary(from) {
                     from += 1;
                 }
-                labelled_codex_session_id(&self.output_buffer[from..])
+                self.codex_label_overlap = window[from..].to_string();
+                hit
             } else {
                 codex_sessions::extract_session_id(output)
             };
@@ -3756,6 +3763,7 @@ mod tests {
     }
     store_probe!(STORED_RESUME, record_store_resume);
     store_probe!(STORED_SPLIT, record_store_split);
+    store_probe!(STORED_LARGE, record_store_large);
     store_probe!(STORED_REQUEST, record_store_request);
     store_probe!(STORED_EXEC, record_store_exec);
 
@@ -3870,6 +3878,26 @@ mod tests {
         assert_eq!(
             STORED_EXEC.lock().unwrap().as_slice(),
             ["123e4567-e89b-42d3-a456-426614174444"]
+        );
+    }
+    #[tokio::test]
+    async fn labelled_session_id_at_the_start_of_a_large_chunk_is_captured() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store_large;
+        h.ctx
+            .record_output(
+                "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n",
+                &h.tx,
+            )
+            .await;
+        let chunk = format!(
+            "\x1b[?1049l\r\nsession id: 123e4567-e89b-42d3-a456-426614174333\r\n{}",
+            "x".repeat(2000)
+        );
+        h.ctx.record_output(&chunk, &h.tx).await;
+        assert_eq!(
+            STORED_LARGE.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174333"]
         );
     }
 }
