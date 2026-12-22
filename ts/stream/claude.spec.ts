@@ -61,4 +61,29 @@ describe("Claude stream protocol", () => {
     expect(adapter.parse("garbled")[0]?.type).toBe("error");
     expect(adapter.parse("null")).toEqual([]);
   });
+  it("reports an interrupted turn as meta but keeps genuine failures as errors", () => {
+    const diagnostic = "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null";
+    const result = (extra: object) =>
+      JSON.stringify({ type: "result", is_error: true, errors: [diagnostic], ...extra });
+    const meta = { type: "meta", kind: "interrupt", summary: diagnostic };
+    const error = { type: "error", message: diagnostic, fatal: false };
+    const adapter = new ClaudeAdapter();
+    expect(adapter.parse(result({ terminal_reason: "aborted_streaming" })).at(-1)).toEqual(meta);
+    adapter.parse(
+      JSON.stringify({
+        type: "user",
+        uuid: "u1",
+        message: { content: [{ type: "text", text: "[Request interrupted by user]" }] },
+      }),
+    );
+    expect(adapter.parse(result({})).at(-1)).toEqual(meta);
+    expect(adapter.parse(result({})).at(-1)).toEqual(error);
+    expect(
+      adapter
+        .parse(
+          result({ terminal_reason: "aborted_streaming", errors: [diagnostic, "API Error: 500"] }),
+        )
+        .at(-1),
+    ).toMatchObject({ type: "error" });
+  });
 });
