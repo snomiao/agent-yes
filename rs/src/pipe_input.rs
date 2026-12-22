@@ -927,13 +927,18 @@ fn pump_send_command(launcher: &crate::cli::JsLauncher, args: &[String]) -> std:
 /// Keeps the last lines an `ay send` child wrote to stderr, for the reason
 /// shown when it fails.
 #[derive(Clone, Default)]
-struct StderrTail(Arc<Mutex<VecDeque<String>>>);
+struct StderrTail(Arc<Mutex<VecDeque<String>>>, Arc<AtomicBool>);
+
+/// How long [`StderrTail::reason`] waits for the reader to finish draining after
+/// the child exited. Bounded because a grandchild may keep the pipe open.
+const STDERR_DRAIN_MS: u64 = 500;
 
 impl StderrTail {
     fn capture(stderr: Option<std::process::ChildStderr>) -> Self {
         let tail = Self::default();
         if let Some(stderr) = stderr {
             let sink = tail.0.clone();
+            let finished = tail.1.clone();
             // Detached on purpose: a grandchild may keep the pipe open.
             let _ = std::thread::Builder::new()
                 .name("ay-pump-stderr".into())
@@ -948,13 +953,27 @@ impl StderrTail {
                             }
                         }
                     }
+                    finished.store(true, Ordering::Release);
                 });
+        } else {
+            tail.1.store(true, Ordering::Release);
         }
         tail
     }
 
+    /// Give the reader a bounded moment to drain what the exited child wrote, so
+    /// an exit status is never classified before its stderr line was read. Never
+    /// joins: a grandchild holding the pipe open would block it.
+    fn wait_drained(&self) {
+        let until = std::time::Instant::now() + Duration::from_millis(STDERR_DRAIN_MS);
+        while !self.1.load(Ordering::Acquire) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// The last line that says something (not the `ay send → pid …` banner).
     fn reason(&self) -> String {
+        self.wait_drained();
         let line = self
             .0
             .lock()
@@ -2465,6 +2484,29 @@ mod tests {
             removed.contains(&"AGENT_YES_SEND_RAW".to_string()),
             "{removed:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stderr_tail_is_drained_before_the_reason_is_read() {
+        // The line is written just before exit; the reason must still see it.
+        for _ in 0..20 {
+            let mut child = script_child("echo 'late diagnostic' >&2; exit 4")().unwrap();
+            let tail = StderrTail::capture(child.stderr.take());
+            child.wait().unwrap();
+            assert_eq!(tail.reason(), "late diagnostic");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stderr_tail_does_not_hang_on_a_grandchild_holding_the_pipe() {
+        let mut child = script_child("sleep 3 & exit 4")().unwrap();
+        let tail = StderrTail::capture(child.stderr.take());
+        child.wait().unwrap();
+        let started = std::time::Instant::now();
+        let _ = tail.reason();
+        assert!(started.elapsed() < Duration::from_millis(2000));
     }
 
     #[cfg(unix)]

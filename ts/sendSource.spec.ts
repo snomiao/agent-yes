@@ -134,6 +134,117 @@ describe("ay send --source (text piped in by `producer | ay <cli>`)", () => {
   }
 
   it.skipIf(!unix)(
+    "waits out a new turn that starts after the user's draft clears (draft -> working -> idle)",
+    async () => {
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const fifo = path.join(testHome, "agent-turn.fifo");
+      if (spawnSync("mkfifo", [fifo]).status !== 0) return;
+      const reader = fs.openSync(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+      heldFds.push(reader);
+      const logFile = path.join(testHome, "agent-turn.raw.log");
+      const foot = "\r\n\r\n  ⏎ send   ⌃J newline   ⌃T transcript\r\n  90% context left\r\n";
+      const screen = (rows: string) => `\x1b[2J\x1b[36;1H${rows}`;
+      fs.writeFileSync(logFile, screen(`› my half-typed draft${foot}`));
+      await appendGlobalPid({
+        pid: process.pid,
+        cli: "codex",
+        prompt: null,
+        cwd: process.cwd(),
+        log_file: logFile,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now() - 60_000,
+      });
+      const saved = process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+      process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = "20000";
+      const stdin = new PassThrough();
+      const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
+      Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+      const err = capture(process.stderr);
+      const out = capture(process.stdout);
+      let idleAt = Infinity;
+      try {
+        const sent = run([String(process.pid), "--stdin", "--lines", "--source", "stdin"]);
+        stdin.write("after the turn\n");
+        stdin.end();
+        // The user submits their draft, which starts a turn; later the turn ends.
+        setTimeout(() => {
+          fs.writeFileSync(logFile, screen(`• Working (2s • esc to interrupt)\r\n\r\n› ${foot}`));
+        }, 400);
+        setTimeout(() => {
+          idleAt = Date.now();
+          fs.writeFileSync(logFile, screen(`› ${foot}`));
+        }, 2400);
+        await sent;
+        const deliveredAt = Date.now();
+        const buf = Buffer.alloc(1 << 16);
+        let received = "";
+        for (;;) {
+          let n = 0;
+          try {
+            n = fs.readSync(reader, buf, 0, buf.length, null);
+          } catch {
+            break;
+          }
+          if (!n) break;
+          received += buf.subarray(0, n).toString();
+        }
+        expect(received, err.text()).toContain("after the turn");
+        expect(deliveredAt).toBeGreaterThanOrEqual(idleAt);
+      } finally {
+        Object.defineProperty(process, "stdin", original);
+        err.restore();
+        out.restore();
+        if (saved === undefined) delete process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+        else process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = saved;
+      }
+    },
+    40000,
+  );
+
+  it.skipIf(!unix)(
+    "--source still backs off while the user is typing (it does not imply --force)",
+    async () => {
+      const { stdinActivityPath } = await import("./subcommands.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const fifo = path.join(testHome, "agent-typing.fifo");
+      if (spawnSync("mkfifo", [fifo]).status !== 0) return;
+      const reader = fs.openSync(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+      heldFds.push(reader);
+      await appendGlobalPid({
+        pid: process.pid,
+        cli: "claude",
+        prompt: null,
+        cwd: process.cwd(),
+        log_file: null,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now() - 60_000,
+      });
+      fs.mkdirSync(path.dirname(stdinActivityPath(process.pid)), { recursive: true });
+      fs.writeFileSync(stdinActivityPath(process.pid), String(Date.now())); // typing right now
+      const err = capture(process.stderr);
+      const out = capture(process.stdout);
+      try {
+        // The delivery's own outcome is not under test (there is no real agent
+        // here), only that it waited for the typing to stop first.
+        await run([String(process.pid), "piped text", "--source", "stdin"]);
+        // A send that ignored the typing window would not have waited at all.
+        expect(err.text()).toContain("for the user to pause typing");
+      } finally {
+        err.restore();
+        out.restore();
+        fs.rmSync(stdinActivityPath(process.pid), { force: true });
+      }
+    },
+    40000,
+  );
+
+  it.skipIf(!unix)(
     "sanitises a positional --source message like piped text (CR, control and bidi characters)",
     async () => {
       const got = await sendScript(

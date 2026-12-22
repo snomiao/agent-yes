@@ -7254,8 +7254,10 @@ async function cmdSend(
   }
 
   // Who's sending, and have they actually looked at this target recently?
-  const force =
-    Boolean(argv.force) || process.env.AGENT_YES_FORCE_SEND === "1" || source !== undefined;
+  // `--source` bypasses the recency/dedupe guards, but NOT the human typing
+  // back-off: only an explicit --force skips that.
+  const explicitForce = Boolean(argv.force) || process.env.AGENT_YES_FORCE_SEND === "1";
+  const force = explicitForce || source !== undefined;
   const raw = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
   const sender = await enforceSendGuards(record, force, self);
 
@@ -7413,12 +7415,12 @@ async function cmdSend(
 
   // Back off while the user is typing at the target's terminal — injecting our
   // body mid-line fuses into their text and submits a mangled line. Only for a
-  // real text body; skipped for --force (caller means it), --no-wait
+  // real text body; skipped for an explicit --force (caller means it; --source does not skip it), --no-wait
   // (fire-and-forget), and empty bodies (a bare esc/ctrl-c interrupt is usually
   // intentional and time-sensitive). If they are still typing at the deadline
   // the message is parked (see the composer guard below) instead of interleaved.
   let parkReason: string | null = null;
-  if (fullBody && !noWait && !force) {
+  if (fullBody && !noWait && !explicitForce) {
     const { clear, waitedMs } = await backoffWhileTyping(record.pid, SEND_TYPING_MAX_WAIT_MS);
     if (!clear) {
       parkReason = `user still typing after ${Math.round(waitedMs / 1000)}s`;
@@ -7515,8 +7517,11 @@ async function cmdSend(
           const { kind } = await readComposerState(record);
           return kind === "draft" || kind === "hidden";
         };
-        await waitWhileBusy({ isBusy: targetWorking, signal: abort.signal, pollMs: 200 });
-        if (!abort.signal.aborted) {
+        // Wait out a running turn, then a draft; if the draft's owner submitted
+        // it and the target started a new turn meanwhile, wait that turn out too.
+        while (!abort.signal.aborted) {
+          await waitWhileBusy({ isBusy: targetWorking, signal: abort.signal, pollMs: 200 });
+          if (abort.signal.aborted) break;
           // Only time spent waiting on a draft counts toward the timeout, not
           // time the agent spent busy on a turn before the draft appeared.
           const remaining = Math.max(0, draftWaitMs - draftWaited);
@@ -7532,7 +7537,9 @@ async function cmdSend(
             draftTimedOut = true;
             break;
           }
+          if (abort.signal.aborted || !(await targetWorking())) break;
         }
+        if (draftTimedOut) break;
       }
       parkReason = sourceBackpressure ? null : parkReason;
       await withIpcLock(
