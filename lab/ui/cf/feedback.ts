@@ -118,8 +118,11 @@ export async function feedback(req: Request, env: Env) {
   try {
     const response = await fetch("https://slack.com/api/chat.postMessage", {
       method: "POST",
-      redirect: "error",
-      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      redirect: "manual",
+      headers: {
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/json; charset=utf-8",
+      },
       body: JSON.stringify({
         channel,
         text,

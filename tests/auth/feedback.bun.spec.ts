@@ -100,7 +100,7 @@ it("sends only escaped feedback and explicitly selected fields", async () => {
   expect(request.method).toBe("POST");
   expect(Object.fromEntries(request.headers)).toEqual({
     authorization: "Bearer test-secret",
-    "content-type": "application/json",
+    "content-type": "application/json; charset=utf-8",
   });
   expect(await request.json()).toEqual({
     channel: "test-target",
