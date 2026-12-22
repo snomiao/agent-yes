@@ -8474,7 +8474,14 @@ describe("prompt-parked drain safety", () => {
     const { rm } = await import("node:fs/promises");
     const { drainReleaseOk } = await loadModule();
     const pid = 987655;
-    const base = { pid, fifoPath: "/x/fifo", fullBody: "b", trailing: "\r", identity: "b", record: {} };
+    const base = {
+      pid,
+      fifoPath: "/x/fifo",
+      fullBody: "b",
+      trailing: "\r",
+      identity: "b",
+      record: {},
+    };
     try {
       // An earlier head parked behind someone's draft; a later send parked at a prompt.
       await enqueuePending({ ...base, queuedAt: 1_000 });
@@ -8515,9 +8522,15 @@ describe("prompt-parked drain safety", () => {
       );
       await writeFile(ready, "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents\r\n");
       // OpenCode's permission dialog is an `enter` pattern, not a needsInput one.
-      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: dialog } as never)).toBe(true);
-      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: ready } as never)).toBe(false);
-      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: null } as never)).toBe(false);
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: dialog } as never)).toBe(
+        true,
+      );
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: ready } as never)).toBe(
+        false,
+      );
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: null } as never)).toBe(
+        false,
+      );
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -8534,12 +8547,25 @@ describe("prompt-parked drain safety", () => {
         const fifo = path.join(dir, `${name}.fifo`);
         await writeFile(log, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
         await writeFile(fifo, "");
-        return { record: { pid: 4343, cli: "claude", log_file: log, fifo_file: fifo } as never, fifo };
+        return {
+          record: { pid: 4343, cli: "claude", log_file: log, fifo_file: fifo } as never,
+          fifo,
+        };
       };
-      // Control: a plain stable draft is submitted (Enter written).
-      const plain = await make("plain", ["  done", rule, "\u276f half typed", rule, "  ? for shortcuts"]);
-      await submitStableDraft(plain.record, [1], async () => {});
-      expect(await readFile(plain.fifo, "utf-8")).toContain("\r");
+      // Control: a plain stable draft is submitted (Enter written). Writing the Enter needs
+      // a real FIFO, which Windows cannot fake with a regular file, so only the refusal
+      // below (which never writes) runs there.
+      if (process.platform !== "win32") {
+        const plain = await make("plain", [
+          "  done",
+          rule,
+          "\u276f half typed",
+          rule,
+          "  ? for shortcuts",
+        ]);
+        await submitStableDraft(plain.record, [1], async () => {});
+        expect(await readFile(plain.fifo, "utf-8")).toContain("\r");
+      }
       // The same draft with Claude's confirmation dialog (an `enter` pattern) on screen is not.
       const dialog = await make("dialog", [
         " > 1. Yes, I trust this folder",
