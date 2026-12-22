@@ -2424,7 +2424,11 @@ async function remoteSendTargetFromInventory(
   // rows client-side in case an older or custom host includes exited records.
   // `includeExited` asks for exited rows too, so a short hex selector that names an
   // exited agent is rejected instead of fuzzy-matching an unrelated live agent.
-  const params = new URLSearchParams({ keyword });
+  // A multi-token selector ("alpha codex") is matched client-side over the whole
+  // inventory: the host's whole-phrase `keyword` filter would hide an agent that
+  // matches token by token (cwd + cli) and with it any ambiguity.
+  const params = new URLSearchParams();
+  if (!/\s/.test(keyword.trim())) params.set("keyword", keyword);
   if (includeExited) params.set("all", "1");
   const inventory = await remoteGet(remote, `/api/ls?${params}`);
   if (!inventory.ok)
@@ -2518,7 +2522,15 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
       // `agent_id` from its payload. Always verify uniqueness and exact agent-id
       // binding via live-only `/api/ls`,
       // and fail closed if the target changed between the two inspection calls.
-      const verified = await remoteSendTargetFromInventory(remote, keyword);
+      // A short hex selector may also name an exited agent whose id it prefixes,
+      // even though the host answered 200 with a live fuzzy (prompt/cwd) match:
+      // include exited rows so that case is refused instead of redirected.
+      const verified = await remoteSendTargetFromInventory(
+        remote,
+        keyword,
+        undefined,
+        /^[0-9a-f]+$/i.test(keyword),
+      );
       if (!sameInspectedRemoteTarget(target, verified))
         throw new Error("remote send: target changed between inspection requests; nothing sent");
       target = {
