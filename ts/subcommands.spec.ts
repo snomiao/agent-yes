@@ -7682,6 +7682,93 @@ describe("prompt-parked drain safety", () => {
     expect(await promptStillShown(undefined, "claude")).toBe(true);
   });
 
+  it("marks earlier queued heads as prompt-parked so they wait for the prompt too", async () => {
+    const { enqueuePending, markPendingParkedAtPrompt, listPending, readPending, pendingDir } =
+      await import("./composerGuard.ts");
+    const { rm } = await import("node:fs/promises");
+    const { drainReleaseOk } = await loadModule();
+    const pid = 987655;
+    const base = { pid, fifoPath: "/x/fifo", fullBody: "b", trailing: "\r", identity: "b", record: {} };
+    try {
+      // An earlier head parked behind someone's draft; a later send parked at a prompt.
+      await enqueuePending({ ...base, queuedAt: 1_000 });
+      await enqueuePending({ ...base, queuedAt: 2_000, parkedAtPrompt: true });
+      await markPendingParkedAtPrompt(pid);
+      const names = await listPending(pid);
+      expect(names).toHaveLength(2);
+      for (const name of names) expect((await readPending(pid, name))?.parkedAtPrompt).toBe(true);
+      // Idempotent, and the rewrite leaves no stray files behind.
+      await markPendingParkedAtPrompt(pid);
+      expect(await listPending(pid)).toEqual(names);
+
+      // The flagged head no longer drains into a still-open prompt on a composerless CLI.
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-head-prompt-"));
+      const log = path.join(dir, "dialog.log");
+      await writeFile(
+        log,
+        "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      const opencode = { pid, cli: "opencode", log_file: log } as never;
+      expect(await drainReleaseOk(opencode, "empty", undefined)).toBe(true); // before: delivered into it
+      expect(await drainReleaseOk(opencode, "empty", true)).toBe(false); // after marking: waits
+      await rm(dir, { recursive: true, force: true });
+    } finally {
+      await rm(pendingDir(pid), { recursive: true, force: true });
+    }
+  });
+
+  it("blockingDialogOpen sees an auto-answered confirmation dialog, not only needs_input prompts", async () => {
+    const { blockingDialogOpen } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-blocking-dialog-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      await writeFile(ready, "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents\r\n");
+      // OpenCode's permission dialog is an `enter` pattern, not a needsInput one.
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: dialog } as never)).toBe(true);
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: ready } as never)).toBe(false);
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: null } as never)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never submits a stable draft next to an open confirmation dialog", async () => {
+    const { submitStableDraft } = await loadModule();
+    const { readFile } = await import("node:fs/promises");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-stable-dialog-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const make = async (name: string, rows: string[]) => {
+        const log = path.join(dir, `${name}.raw.log`);
+        const fifo = path.join(dir, `${name}.fifo`);
+        await writeFile(log, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        await writeFile(fifo, "");
+        return { record: { pid: 4343, cli: "claude", log_file: log, fifo_file: fifo } as never, fifo };
+      };
+      // Control: a plain stable draft is submitted (Enter written).
+      const plain = await make("plain", ["  done", rule, "\u276f half typed", rule, "  ? for shortcuts"]);
+      await submitStableDraft(plain.record, [1], async () => {});
+      expect(await readFile(plain.fifo, "utf-8")).toContain("\r");
+      // The same draft with Claude's confirmation dialog (an `enter` pattern) on screen is not.
+      const dialog = await make("dialog", [
+        " > 1. Yes, I trust this folder",
+        rule,
+        "\u276f half typed",
+        rule,
+        "  ? for shortcuts",
+      ]);
+      expect(await submitStableDraft(dialog.record, [1], async () => {})).toBe(false);
+      expect(await readFile(dialog.fifo, "utf-8")).toBe("");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("lets a send queued behind a prompt-parked message inherit the flag", async () => {
     const { enqueuePending, pendingParkedAtPrompt } = await import("./composerGuard.ts");
     const pid = 987654;

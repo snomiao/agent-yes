@@ -182,6 +182,7 @@ import {
   type ComposerState,
   enqueuePending,
   listPending,
+  markPendingParkedAtPrompt,
   pendingParkedAtPrompt,
   PENDING_MAX_AGE_MS,
   readPending,
@@ -6429,6 +6430,17 @@ async function composerFingerprint(record: GlobalPidRecord): Promise<string | nu
  * "hidden" box (a draft taller than the box check allows) after twice the wait,
  * unless the screen shows a menu or dialog.
  */
+/**
+ * Is a needs_input prompt or an auto-answered confirmation dialog (an `enter` pattern)
+ * on screen? Either swallows Enter, so a "draft" read next to one is never submitted.
+ */
+export async function blockingDialogOpen(record: GlobalPidRecord): Promise<boolean> {
+  if (!record.log_file) return false;
+  const expected = liveLogExpectedPath(record);
+  if (await extractNeedsInput(record.log_file, record.cli, expected)) return true;
+  return enterDialogShown(record.log_file, record.cli, expected);
+}
+
 export async function submitStableDraft(
   record: GlobalPidRecord,
   waits: number[] = DRAFT_STABLE_WAITS_MS,
@@ -6443,13 +6455,10 @@ export async function submitStableDraft(
   if (state.kind === "draft" && (await composerIsMenuCursor(record))) return false;
   // A draft too tall for the box to read as on screen is "hidden": give it twice
   // the wait (~30 s by default), and never press Enter on a menu or dialog.
-  if (state.kind === "hidden") {
-    if (
-      !record.log_file ||
-      (await extractNeedsInput(record.log_file, record.cli, liveLogExpectedPath(record)))
-    )
-      return false;
-  }
+  if (state.kind === "hidden" && !record.log_file) return false;
+  // A needs_input prompt or an auto-answered confirmation dialog (OpenCode's permission
+  // prompt) can show a stray prompt glyph that reads as a draft: Enter would answer it.
+  if (await blockingDialogOpen(record)) return false;
   const base = await composerFingerprint(record);
   if (base === null) return false;
   const total = waits.reduce((a, b) => a + b, 0);
@@ -6463,8 +6472,9 @@ export async function submitStableDraft(
   if (!record.fifo_file) return false;
   let pressed = false;
   await withIpcLock(record.pid, async () => {
-    // A menu may have opened during the waits: re-check right before Enter.
+    // A menu or dialog may have opened during the waits: re-check right before Enter.
     if (await composerIsMenuCursor(record)) return;
+    if (await blockingDialogOpen(record)) return;
     if (record.cli === "agy") await ensureAgyComposerFocus(record, record.fifo_file!);
     await writeToIpc(record.fifo_file!, "\r");
     pressed = true;
@@ -8486,6 +8496,9 @@ async function cmdSend(
           // independently of parkReason (the typing guard may already have set one).
           const queuedBehind = (await listPending(record.pid)).length > 0;
           if (queuedBehind && (await pendingParkedAtPrompt(record.pid))) inheritPromptPark = true;
+          // This send parks at a prompt behind an earlier head that parked for another reason:
+          // the head waits for the prompt too, or it would drain into it once the box reads empty.
+          if (queuedBehind && blockedAtPrompt) await markPendingParkedAtPrompt(record.pid);
           if (!parkReason && queuedBehind)
             parkReason = "earlier messages to this agent are still queued";
           if (!parkReason) {

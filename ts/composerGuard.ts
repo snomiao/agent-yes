@@ -565,6 +565,24 @@ export async function pendingParkedAtPrompt(pid: number): Promise<boolean> {
   return false;
 }
 
+/**
+ * A message parked at a prompt makes every message queued before it wait for that prompt
+ * too: an earlier head parked for another reason (a draft) must not drain into the prompt
+ * once the composer reads empty. Marks them `parkedAtPrompt`, so they release on the same
+ * terms. Call under the input lock (the drainer claims files under it), so a rewrite can
+ * never resurrect a message that was just taken.
+ */
+export async function markPendingParkedAtPrompt(pid: number): Promise<void> {
+  for (const name of await listPending(pid)) {
+    const msg = await readPending(pid, name);
+    if (!msg || msg.parkedAtPrompt) continue;
+    const dir = pendingDir(pid);
+    const tmp = path.join(dir, `.${name}.tmp`);
+    await writeFile(tmp, JSON.stringify({ ...msg, parkedAtPrompt: true }), { mode: 0o600 });
+    await rename(tmp, path.join(dir, name));
+  }
+}
+
 /** How long a parked message waits for the composer before it is given up. */
 export const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
