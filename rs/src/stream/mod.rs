@@ -18,3 +18,4 @@ pub mod state;
 pub mod transcript;
 pub mod tui;
 pub mod types;
+pub mod wasm_adapter;

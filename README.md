@@ -951,6 +951,21 @@ descendants that inherited the output pipes.
 including permission requests. Output-only native stream invocations forward piped
 stdin unchanged and preserve EOF; they do not convert text input into JSON messages.
 
+### Universal NDJSON auto-detect & precompiled Wasm adapters (`wasmi`)
+
+The Rust runtime handles `--stream` and native NDJSON invocations (`claude`, `codex`,
+`opencode`, `pi`, `cursor`, `amp`, `qwen`, `gemini`) directly, and also auto-detects
+NDJSON on line 1 for any PTY-launched agent — promoting the session to `mode: "stream"`
+and rendering an inline interactive TUI (preserving native scrollback) plus a structured
+chat/tool/permission view in the WebUI (`GET /api/events/:kw`).
+
+To add or override NDJSON parsing and interactive stdin encoding for any custom agent
+without recompiling `ay` or bundling a JS engine, drop a precompiled `.wasm` adapter
+(ABI v1, executed in a fuel-metered `wasmi` sandbox) into `~/.agent-yes/adapters/` or
+`<repo>/.agent-yes/adapters/` (or set `AGENT_YES_ADAPTERS_DIR`). See
+[docs/wasm-adapters.md](docs/wasm-adapters.md) and
+[examples/wasm-adapter/](examples/wasm-adapter/).
+
 ### Run in a separate Git worktree
 
 ```sh

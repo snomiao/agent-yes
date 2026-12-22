@@ -5,6 +5,7 @@
 //! and arbitrary generic NDJSON agents into `AyEvent`s.
 
 use super::types::{AyEvent, StreamProtocol, Usage};
+use super::wasm_adapter::WasmAdapter;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,6 +24,10 @@ fn now_ms() -> i64 {
 #[derive(Debug)]
 pub struct NdjsonParser {
     protocol: StreamProtocol,
+    cli_hint: Option<String>,
+    cwd_hint: Option<String>,
+    wasm_probed: bool,
+    wasm_adapter: Option<WasmAdapter>,
     turn: u64,
     active: bool,
     receipts: HashSet<String>,
@@ -34,6 +39,10 @@ impl NdjsonParser {
     pub fn new(protocol: StreamProtocol) -> Self {
         Self {
             protocol,
+            cli_hint: None,
+            cwd_hint: None,
+            wasm_probed: true,
+            wasm_adapter: None,
             turn: 0,
             active: false,
             receipts: HashSet::new(),
@@ -42,8 +51,66 @@ impl NdjsonParser {
         }
     }
 
+    /// Create a parser that automatically discovers and probes precompiled
+    /// `.wasm` stream adapters (`AGENT_YES_ADAPTERS_DIR`, `<cwd>/.agent-yes/adapters/`,
+    /// `~/.agent-yes/adapters/`) on the first NDJSON line.
+    pub fn new_with_context(
+        protocol: StreamProtocol,
+        cli: impl Into<String>,
+        cwd: impl Into<String>,
+    ) -> Self {
+        Self {
+            protocol,
+            cli_hint: Some(cli.into()),
+            cwd_hint: Some(cwd.into()),
+            wasm_probed: false,
+            wasm_adapter: None,
+            turn: 0,
+            active: false,
+            receipts: HashSet::new(),
+            pending_requests: HashMap::new(),
+            cumulative_cost: None,
+        }
+    }
+
+    /// Attach an explicitly loaded [`WasmAdapter`] (useful in tests or embedded callers).
+    pub fn with_wasm_adapter(mut self, adapter: WasmAdapter) -> Self {
+        self.wasm_probed = true;
+        self.wasm_adapter = Some(adapter);
+        self
+    }
+
+    pub fn wasm_adapter_name(&self) -> Option<&str> {
+        self.wasm_adapter.as_ref().map(WasmAdapter::name)
+    }
+
     pub fn protocol(&self) -> StreamProtocol {
         self.protocol
+    }
+
+    /// Encode a user message using the active Wasm adapter (if it exports
+    /// `ay_encode_user`), falling back to the built-in protocol encoder.
+    pub fn encode_user_msg(&mut self, text: &str, id: Option<&str>) -> (String, String) {
+        let msg_id = id
+            .map(String::from)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        if let Some(ref mut wasm) = self.wasm_adapter {
+            if let Some(wire) = wasm.encode_user(&msg_id, text) {
+                return (msg_id, wire);
+            }
+        }
+        Self::encode_user_message(self.protocol, text, Some(&msg_id))
+    }
+
+    /// Encode an interrupt using the active Wasm adapter (if exported), falling
+    /// back to the built-in protocol encoder.
+    pub fn encode_interrupt_msg(&mut self) -> Option<String> {
+        if let Some(ref mut wasm) = self.wasm_adapter {
+            if let Some(wire) = wasm.encode_interrupt() {
+                return Some(wire);
+            }
+        }
+        Self::encode_interrupt(self.protocol)
     }
 
     pub fn take_pending_request(&mut self, req_id: &str) -> Option<Value> {
@@ -103,6 +170,11 @@ impl NdjsonParser {
 
     /// Encode a permission or question response for `req_id`.
     pub fn encode_answer(&mut self, req_id: &str, choice: &str) -> Option<String> {
+        if let Some(ref mut wasm) = self.wasm_adapter {
+            if let Some(wire) = wasm.encode_answer(req_id, choice) {
+                return Some(wire);
+            }
+        }
         match self.protocol {
             StreamProtocol::Claude => {
                 let input = self
@@ -150,6 +222,23 @@ impl NdjsonParser {
         if line.is_empty() {
             return Vec::new();
         }
+
+        // Probe precompiled `.wasm` adapters once on the very first NDJSON line.
+        if !self.wasm_probed {
+            self.wasm_probed = true;
+            let cli = self.cli_hint.as_deref().unwrap_or("");
+            self.wasm_adapter = WasmAdapter::probe_for_session(cli, line, self.cwd_hint.as_deref());
+        }
+        if let Some(ref mut wasm) = self.wasm_adapter {
+            return match wasm.parse_line(line) {
+                Ok(events) => events,
+                Err(err) => vec![AyEvent::Error {
+                    message: err.to_string(),
+                    fatal: false,
+                }],
+            };
+        }
+
         let Ok(d) = serde_json::from_str::<Value>(line) else {
             return vec![AyEvent::Error {
                 message: format!("Invalid stream JSON: {}", truncate(line, 120)),

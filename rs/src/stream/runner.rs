@@ -128,7 +128,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
         cfg.permissions.clone(),
     );
 
-    let mut parser = NdjsonParser::new(cfg.plan.protocol);
+    let mut parser = NdjsonParser::new_with_context(cfg.plan.protocol, &cfg.plan.cli, &cfg.cwd);
 
     // If bidirectional JSON stdin is active and we have an initial prompt, send it now.
     if cfg.plan.caps.json_stdin {
@@ -325,11 +325,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                                     .and_then(Value::as_str);
                                 let uuid = v.get("uuid").and_then(Value::as_str);
                                 if let Some(text) = content {
-                                    let (_id, wire) = NdjsonParser::encode_user_message(
-                                        parser.protocol(),
-                                        text,
-                                        uuid,
-                                    );
+                                    let (_id, wire) = parser.encode_user_msg(text, uuid);
                                     write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
                                 }
                             }
@@ -338,7 +334,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                                 write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
                             }
                             "ay_interrupt" => {
-                                if let Some(wire) = NdjsonParser::encode_interrupt(parser.protocol()) {
+                                if let Some(wire) = parser.encode_interrupt_msg() {
                                     write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
                                 } else {
                                     signal_child(pid, false);
@@ -383,11 +379,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                         Ok(TuiAction::None) => {}
                         Ok(TuiAction::SendMessage(text)) => {
                             fifo::touch_stdin_activity(pid);
-                            let (_id, wire) = NdjsonParser::encode_user_message(
-                                parser.protocol(),
-                                &text,
-                                None,
-                            );
+                            let (_id, wire) = parser.encode_user_msg(&text, None);
                             write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
                         }
                         Ok(TuiAction::Answer { req_id, choice }) => {
@@ -400,7 +392,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                             }
                         }
                         Ok(TuiAction::Interrupt) => {
-                            if let Some(wire) = NdjsonParser::encode_interrupt(parser.protocol()) {
+                            if let Some(wire) = parser.encode_interrupt_msg() {
                                 write_child_stdin(&mut child_stdin, wire.as_bytes()).await;
                             } else {
                                 signal_child(pid, false);

@@ -73,7 +73,7 @@ impl NdjsonPtyBridge {
 
         Self {
             pid,
-            parser: NdjsonParser::new(protocol),
+            parser: NdjsonParser::new_with_context(protocol, cli, cwd),
             tui,
             events_file,
             native_file,
@@ -177,8 +177,7 @@ impl NdjsonPtyBridge {
             match tui.handle_key(&mut ansi, key) {
                 Ok(TuiAction::None) => {}
                 Ok(TuiAction::SendMessage(text)) => {
-                    let (_id, wire) =
-                        NdjsonParser::encode_user_message(self.parser.protocol(), &text, None);
+                    let (_id, wire) = self.parser.encode_user_msg(&text, None);
                     pty_out.extend_from_slice(wire.as_bytes());
                 }
                 Ok(TuiAction::Answer { req_id, choice }) => {
@@ -189,8 +188,7 @@ impl NdjsonPtyBridge {
                     }
                 }
                 Ok(TuiAction::Interrupt) => {
-                    let wire = NdjsonParser::encode_interrupt(self.parser.protocol())
-                        .map(|w| w.into_bytes());
+                    let wire = self.parser.encode_interrupt_msg().map(|w| w.into_bytes());
                     return BridgeInputEffect::Interrupt {
                         pty_bytes: wire,
                         display_ansi: to_opt_string(ansi),
@@ -234,11 +232,7 @@ impl NdjsonPtyBridge {
                             .and_then(Value::as_str)
                         {
                             let uuid = v.get("uuid").and_then(Value::as_str);
-                            let (_id, wire) = NdjsonParser::encode_user_message(
-                                self.parser.protocol(),
-                                text,
-                                uuid,
-                            );
+                            let (_id, wire) = self.parser.encode_user_msg(text, uuid);
                             pty_out.extend_from_slice(wire.as_bytes());
                         }
                     }
@@ -246,8 +240,7 @@ impl NdjsonPtyBridge {
                         pty_out.extend_from_slice(format!("{line}\n").as_bytes());
                     }
                     "ay_interrupt" => {
-                        let wire = NdjsonParser::encode_interrupt(self.parser.protocol())
-                            .map(|w| w.into_bytes());
+                        let wire = self.parser.encode_interrupt_msg().map(|w| w.into_bytes());
                         return BridgeInputEffect::Interrupt {
                             pty_bytes: wire,
                             display_ansi: None,
