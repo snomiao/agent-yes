@@ -156,6 +156,24 @@ Only share an invite (or embed the widget) with an audience you mean to admit, a
 **never put a live invite into a committed or deploy-bound file** — use `ay ch embed
 --from-url` (no secret in the file) or a random-secret channel you can abandon.
 
+## Browser messages (`<ay-msg-ID>` from `ay ext`)
+
+A message wrapped in `<ay-msg-ID>` came from the user's in-page ay console.
+`<ay-ext-ctx-ID src="…">` blocks hold what they selected on that page, as
+Markdown. If the ctx tag has an `eval="ay ext eval ID <js>"` attribute, the user
+granted you JavaScript in that tab:
+
+```bash
+ay ext eval ID 'document.title'                   # bare expression → value
+ay ext eval ID - <<'JS'
+$('#q').value = 'hello'; return $$('a').length    # async function body
+JS
+```
+
+Helpers: `$ $$ sleep waitFor md log`. It works only for the agent the message was
+sent to, only in that tab, and stops when the user revokes it, sends without the
+box ticked, or leaves the origin. No `eval` attribute means you have no browser access.
+
 ## Configuration Options
 
 - `--cli=<tool>`: Specify AI CLI tool (claude, codex, copilot, cursor, grok, qwen)

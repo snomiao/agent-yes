@@ -84,6 +84,7 @@ pub const MANAGER_SUBCOMMANDS: &[&str] = &[
     "schedules",
     "sched",
     "cron",
+    "ext",
     // prompt-word verbs
     "read",
     "share",

@@ -776,6 +776,7 @@ const MANAGER_SUBCOMMANDS = new Set([
   "schedules",
   "sched",
   "cron",
+  "ext",
   // prompt-word verbs
   "read",
   "share",
@@ -1283,6 +1284,10 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         // argv before the launch path); this covers direct runSubcommand calls.
         const { cmdBox } = await import("./box/cmd.ts");
         return cmdBox(rest);
+      }
+      case "ext": {
+        const { cmdExt } = await import("./ext/cmd.ts");
+        return cmdExt(rest);
       }
       case "setup": {
         const { cmdSetup } = await import("./setup.ts");
