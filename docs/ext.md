@@ -22,8 +22,7 @@ runs beside main's: with `AY_EXT_BASE=/agent-yes-ext` the hub answers under
 `/agent-yes-ext/ext/` and `/agent-yes-ext/api/ext/`, and `ay ext build` bakes the
 base into the userscript, which then installs as a separate script
 (`ay ext — agent console [agent-yes-ext]`) with its own storage. The console a
-page keeps open (see below) is `<base>/`, where a self-hosted `ay serve`
-mounted at that base serves it.
+page keeps open (see below) is `<base>/w/`, as on agent-yes.com.
 
 ## Goal
 
@@ -186,6 +185,43 @@ Every page belongs to three channels (`ts/ext/channels.ts`):
 - Eval grants apply per recipient: a message sent with "allow eval" grants it
   to each agent that received it, in that tab only.
 
+## Drag an agent onto a page
+
+Agent rows in the console (`<base>/w/`) are draggable. The drag carries
+`application/x-agent-yes-agent` (JSON: `agentId`, `pid`, `cli`, `name`, `title`,
+`cwd`) plus a `text/plain` fallback. The userscript watches `dragenter` /
+`dragover` on every page; when that type is in the drag it shows a full-page
+drop zone. A drop calls `ch/join` for the page's url channel with
+`announce: true`: the hub joins the agent (by id, or by pid when the row had no
+id), delivers it an `<ay-msg-…>` saying it is now connected to the page, and
+logs that in the channel history. Agents that don't run on the hub's host are
+refused ("not running on this host").
+
+## Trusted Types pages
+
+Some pages (gemini.google.com) send `require-trusted-types-for 'script'`, and
+the manager runs userscripts under it: a string into `innerHTML`, `eval` or
+`Function` throws. The bundle routes every such sink through one policy,
+`ay-ext` (`ext/src/tt.ts`); the dev loader evals the fetched build through its
+own `ay-ext-dev` policy. turndown's import-time `DOMParser` probe is removed at
+build time (it only ever gets DOM nodes). A page that also restricts policy
+names (`trusted-types` without ours) still refuses the console.
+
+## Self-hosted layout
+
+With `AY_EXT_GUIDE=1` and `AY_EXT_CONSOLE=<url>`, `ay ext up` mounts a whole
+deployment under one base:
+
+| Path | Served by |
+| --- | --- |
+| `<base>/` | the hub: a self-hosted guide (CSP `default-src 'none'`) |
+| `<base>/w/` | `ay serve --port N`: the console |
+| `<base>/ext/`, `<base>/api/ext/` | the hub |
+
+The console sits at `/w/` so its service worker's scope stays out of `/ext/`:
+a worker re-fetching `*.user.js` hides the response from the userscript
+manager, which then shows raw JS instead of its install dialog.
+
 ## Dev and prod side by side
 
 The dev loader defines `AY_EXT_DEV` before evaluating the build. A dev console
@@ -200,8 +236,7 @@ background context at all — it lives in pages. The options:
 
 1. **Hub over HTTPS (current).** Works with no page open; reaches the agents
    this host's `ay` can address.
-2. **A relay page.** One long-lived tab (the web console: `/w/` on agent-yes.com,
-   `<base>/` on a self-hosted `ay serve`) holds the WebRTC
+2. **A relay page.** One long-lived tab (the web console at `<base>/w/`) holds the WebRTC
    rooms; page consoles forward through it. Works with a userscript; the tab
    must stay open.
 3. **A real MV3 extension with `chrome.offscreen`.** The only fully background

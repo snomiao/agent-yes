@@ -16,8 +16,18 @@ const version = process.env.AY_EXT_VERSION || `0.2.${stamp}`;
 
 export default defineConfig({
   define: { __AY_EXT_ORIGIN__: JSON.stringify(origin), __AY_EXT_BASE__: JSON.stringify(base) },
-  build: { outDir: "dist", emptyOutDir: false, minify: false },
+  build: { outDir: process.env.AY_EXT_OUT || "dist", emptyOutDir: false, minify: false },
   plugins: [
+    {
+      // turndown probes DOMParser with a string at import. On Trusted Types pages
+      // (require-trusted-types-for 'script') that is a blocked, reported sink; we
+      // only ever hand it DOM nodes, so skip the probe.
+      name: "turndown-no-probe",
+      transform(code, id) {
+        if (!/[\\/]turndown[\\/]/.test(id)) return;
+        return code.replace("new Parser().parseFromString('', 'text/html')", "true");
+      },
+    },
     monkey({
       entry: "src/main.ts",
       userscript: {

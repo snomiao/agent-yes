@@ -4,7 +4,7 @@
 // avatars → eval grant → `ay ext eval` → agent replies with `ay ext say` → hash
 // change moves the page channel → revoke → dev build supersedes prod → unpair.
 //
-//   bun ext/e2e/run.ts        (after `ay ext build`)
+//   bun ext/e2e/run.ts        (builds its own bundle)
 //
 // Uses an isolated AGENT_YES_HOME and port; touches no real agent.
 
@@ -42,6 +42,19 @@ else if (cmd === "tail") process.stdout.write("terminal of " + rest[0] + "\\n");
 );
 chmodSync(stub, 0o755);
 
+// Build our own bundle: ext/dist belongs to whatever `ay ext dev` is serving.
+const dist = path.join(home, "dist");
+const vb = Bun.spawnSync(["bun", "x", "vite", "build", "--bypass-lock"], {
+  cwd: path.join(repo, "ext"),
+  env: {
+    ...process.env,
+    AY_EXT_OUT: dist,
+    AY_EXT_ORIGIN: `http://127.0.0.1:${port}`,
+    AY_EXT_BASE: "",
+  },
+});
+if (vb.exitCode !== 0) throw new Error(`vite build failed:\n${vb.stderr}`);
+
 // A hub left over from a crashed run would answer instead of ours, with its data.
 Bun.spawnSync(["sh", "-c", `lsof -tiTCP:${port} -sTCP:LISTEN | xargs kill 2>/dev/null; true`]);
 const env = {
@@ -49,6 +62,8 @@ const env = {
   AGENT_YES_HOME: home,
   AY_EXT_PORT: String(port),
   AY_EXT_AY_BIN: stub,
+  AY_EXT_DIST: dist,
+  AY_EXT_BASE: "",
   AY_EXT_ORIGIN: `http://127.0.0.1:${port}`,
   AGENT_YES_PID: "",
 };
@@ -97,7 +112,7 @@ function check(name: string, ok: boolean, info?: unknown) {
   if (!ok) failures++;
 }
 
-const built = readFileSync(path.join(repo, "ext/dist/agent-yes.user.js"), "utf8").replace(
+const built = readFileSync(path.join(dist, "agent-yes.user.js"), "utf8").replace(
   /\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==/,
   "",
 );
@@ -189,7 +204,7 @@ await page.waitForTimeout(3_300);
 const opened = await page.evaluate(() => (window as any).__opened.map((x: any) => x.url));
 check(
   "no console heartbeat → opens the console in a background tab, once",
-  opened.length === 1 && opened[0] === `${base}/agent-yes/`,
+  opened.length === 1 && opened[0] === `${base}/agent-yes/w/`,
   opened,
 );
 check("no avatars while nobody is connected", !(await sh('[data-k="avatars"]').isVisible()));
@@ -381,6 +396,56 @@ check("revoked grant refuses eval", r.status === 1 && r.stdout.includes("revoked
 r = await ayExt(["ch", "leave", pageCh, AGENTS[0]!]);
 check("ay ext ch leave", r.status === 0 && r.stdout.includes("no agents"), r.stdout);
 
+// drag an agent row out of the agent-yes console and drop it on the page
+const dragAgent = (type: string, data: string, events: string[]) =>
+  page.evaluate(
+    ([type, data, events]) => {
+      const dt = new DataTransfer();
+      dt.setData(type as string, data as string);
+      for (const t of events as string[])
+        document.body.dispatchEvent(
+          new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true }),
+        );
+    },
+    [type, data, events] as const,
+  );
+await dragAgent("text/plain", "just text", ["dragenter", "dragover"]);
+check("a plain-text drag shows no drop zone", !(await sh(".drop").isVisible()));
+const AGENT_MIME = "application/x-agent-yes-agent";
+const dropped = JSON.stringify({
+  v: 1,
+  agentId: null,
+  pid: Number(pidOf(AGENTS[5]!)),
+  cli: "claude",
+});
+await dragAgent(AGENT_MIME, dropped, ["dragenter", "dragover"]);
+check("dragging an agent over the page shows the drop zone", await sh(".drop").isVisible());
+await page.waitForTimeout(400);
+check("the drop zone goes away when the drag leaves", !(await sh(".drop").isVisible()));
+await dragAgent(AGENT_MIME, dropped, ["dragenter", "dragover", "drop"]);
+for (let i = 0; i < 30 && !lastTo(AGENTS[5]!).includes("You were connected"); i++)
+  await page.waitForTimeout(100);
+check(
+  "dropped agent (pid only) is told it was connected to this page",
+  lastTo(AGENTS[5]!).includes("You were connected") && lastTo(AGENTS[5]!).includes('ch="url '),
+  lastTo(AGENTS[5]!),
+);
+r = await ayExt(["ch", "ls", "--json"]);
+check(
+  "dropped agent joined the page channel",
+  (JSON.parse(r.stdout) as { id: string; agents: string[] }[]).some(
+    (c) => c.id === pageCh && c.agents.includes(AGENTS[5]!),
+  ),
+  r.stdout,
+);
+await page.waitForTimeout(300);
+check(
+  "console shows the drop result",
+  /is now connected to this page/.test((await sh('[data-k="status"]').textContent()) ?? ""),
+  await sh('[data-k="status"]').textContent(),
+);
+await ayExt(["ch", "leave", pageCh, AGENTS[5]!]);
+
 // a web page cannot call the API
 const evil = await fetch(`${base}/agent-yes/api/ext/pair`, {
   method: "POST",
@@ -422,6 +487,60 @@ check(
   (await p2.locator("ay-ext-root").count()) === 0,
 );
 await p2.close();
+
+// Trusted Types pages (gemini.google.com sends require-trusted-types-for
+// 'script'): a string into innerHTML / eval / Function throws there.
+await ctx.route("https://tt.example/**", (r) =>
+  r.fulfill({
+    contentType: "text/html",
+    headers: { "content-security-policy": "require-trusted-types-for 'script'" },
+    body: `<!doctype html><title>TT</title><p>strict page</p>`,
+  }),
+);
+const ttErrors: string[] = [];
+const loadTT = async () => {
+  const p = await ctx.newPage();
+  p.on(
+    "console",
+    (m) =>
+      /Trusted|eval failed/i.test(m.text()) &&
+      ttErrors.push(`${m.text()} @${m.location().url}:${m.location().lineNumber}`),
+  );
+  p.on("pageerror", (e) => ttErrors.push(String(e)));
+  await p.goto("https://tt.example/app");
+  return p;
+};
+const p3 = await loadTT();
+await p3.evaluate(`localStorage.clear()`);
+await p3.evaluate(prod);
+await p3.waitForTimeout(300);
+check(
+  "Trusted Types page: the console still mounts",
+  (await p3.locator("ay-ext-root").count()) === 1,
+  ttErrors,
+);
+await p3.keyboard.press("Alt+KeyA");
+await p3.waitForTimeout(200);
+check(
+  "Trusted Types page: the panel opens",
+  await p3.locator("ay-ext-root >> .panel").isVisible(),
+  ttErrors,
+);
+await p3.close();
+// The dev loader evals the fetched bundle; on these pages that needs a TrustedScript.
+const loader = await (await fetch(`${base}/agent-yes/ext/dev.user.js`)).text();
+const p4 = await loadTT();
+await p4.evaluate(loader);
+await p4
+  .waitForSelector('ay-ext-root[data-build="dev"]', { state: "attached", timeout: 5_000 })
+  .catch(() => {});
+check(
+  "Trusted Types page: the dev loader runs the build",
+  (await p4.locator('ay-ext-root[data-build="dev"]').count()) === 1,
+  ttErrors,
+);
+await p4.close();
+check("Trusted Types page: no TT violations", ttErrors.length === 0, ttErrors);
 
 // unpair: token rotation drops the browser
 await ayExt(["unpair"]);

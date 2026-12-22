@@ -49,6 +49,12 @@ eval:
   It works only while the user's grant is live, and only for the agent the
   message was sent to.
 
+Environment:
+  AY_EXT_BASE=/path     mount base (default /agent-yes): <base>/ext/, <base>/api/ext/
+  AY_EXT_GUIDE=1        also serve the self-hosted guide at <base>/
+  AY_EXT_CONSOLE=<url>  also mount that \`ay serve\` console at <base>/w/
+  AY_EXT_PORT=N         hub port (default ${DEFAULT_PORT})
+
 Examples:
   ay ext eval 7f3a91c2 'document.title'
   ay ext eval 7f3a91c2 - <<'JS'
@@ -121,11 +127,24 @@ function build(watch = false): number {
   return r.status ?? 1;
 }
 
+/**
+ * tailscale serve mounts. The page + API always; with AY_EXT_GUIDE=1 the hub also
+ * takes <base>/ (the self-hosted guide), and AY_EXT_CONSOLE=<url> puts that
+ * `ay serve` console at <base>/w/ — a whole self-hosted deployment under one base.
+ */
+function mounts(): [string, string][] {
+  const hub = (p: string): [string, string] => [p, `http://127.0.0.1:${port()}${p}`];
+  const m = [hub(PAGE_PREFIX), hub(API_PREFIX)];
+  if (process.env.AY_EXT_GUIDE === "1") m.push(hub(ROOT_PREFIX));
+  if (process.env.AY_EXT_CONSOLE) m.push([`${ROOT_PREFIX}/w`, process.env.AY_EXT_CONSOLE]);
+  return m;
+}
+
 function mount(on: boolean): boolean {
   let ok = true;
-  for (const prefix of [PAGE_PREFIX, API_PREFIX]) {
+  for (const [prefix, target] of mounts()) {
     const args = on
-      ? ["serve", "--bg", "--set-path", prefix, `http://127.0.0.1:${port()}${prefix}`]
+      ? ["serve", "--bg", "--set-path", prefix, target]
       : ["serve", "--https=443", "--set-path", prefix, "off"];
     const r = spawnSync("tailscale", args, { encoding: "utf8" });
     if (r.status !== 0) {

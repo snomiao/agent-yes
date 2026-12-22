@@ -21,6 +21,7 @@ import {
   type Channel,
 } from "./channels.ts";
 import { formatEnvelope, newMsgId, type ExtCtx } from "./envelope.ts";
+import { GUIDE_CSP, guideHtml } from "./guide.ts";
 import { landingHtml } from "./landing.ts";
 import { ExtState } from "./state.ts";
 
@@ -150,7 +151,13 @@ export function devLoader(built: string, scriptUrl: string, versionUrl: string):
       if (r.status !== 200) return console.warn("[ay ext dev] build fetch", r.status);
       const body = r.responseText.replace(/\\/\\/ ==UserScript==[\\s\\S]*?\\/\\/ ==\\/UserScript==/, "");
       const AY_EXT_DEV = true; // read by the bundle: dev badge, prod stands down
-      try { eval(body); } catch (e) { console.error("[ay ext dev] eval failed", e); }
+      // Trusted Types pages (require-trusted-types-for 'script') refuse a string eval.
+      let src = body;
+      try {
+        const tt = globalThis.trustedTypes?.createPolicy?.("ay-ext-dev", { createScript: (s) => s });
+        if (tt) src = tt.createScript(body);
+      } catch {}
+      try { eval(src); } catch (e) { console.error("[ay ext dev] eval failed", e); }
     },
     onerror(e) { console.warn("[ay ext dev] hub unreachable", e); },
   });
@@ -226,6 +233,8 @@ export function startHub(opts: HubOpts = {}) {
     return existsSync(f) ? readFileSync(f, "utf8") : null;
   };
 
+  // Shown on the guide; set once Bun has bound the (possibly ephemeral) port.
+  let hubPort = opts.port ?? DEFAULT_PORT;
   const server = Bun.serve({
     port,
     hostname: opts.host ?? "127.0.0.1",
@@ -273,8 +282,17 @@ export function startHub(opts: HubOpts = {}) {
       }
 
       // ---- API ---------------------------------------------------------------
-      if (p === ROOT_PREFIX || p === `${ROOT_PREFIX}/`)
-        return Response.redirect(`${PAGE_PREFIX}/`, 302);
+      if (p === ROOT_PREFIX) return Response.redirect(`${ROOT_PREFIX}/`, 302);
+      if (p === `${ROOT_PREFIX}/`) {
+        if (process.env.AY_EXT_GUIDE !== "1") return Response.redirect(`${PAGE_PREFIX}/`, 302);
+        return new Response(guideHtml({ base: ROOT_PREFIX, origin: pub, port: hubPort }), {
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "content-security-policy": GUIDE_CSP,
+            "cache-control": "no-store",
+          },
+        });
+      }
       if (!p.startsWith(`${API_PREFIX}/`)) return new Response("not found", { status: 404 });
       const route = p.slice(API_PREFIX.length + 1);
       if (!originAllowed(req.headers.get("origin")))
@@ -342,13 +360,51 @@ export function startHub(opts: HubOpts = {}) {
         case "ch/leave": {
           const c = body.ref ? store.resolve(String(body.ref)) : pageChannel(body.url, body.chId);
           if (!c) return json({ error: "unknown channel" }, 404);
-          const caller = body.agentId ? null : await callerAgent(body.callerPid);
-          const agentId = String(body.agentId ?? caller?.agent_id ?? "");
+          const alive = await aliveAgents();
+          // A console drag carries the agent id, or only its pid for older hosts.
+          const byPid =
+            !body.agentId && body.pid ? alive.find((a) => a.pid === Number(body.pid)) : null;
+          const caller = body.agentId || byPid ? null : await callerAgent(body.callerPid);
+          const agentId = String(body.agentId ?? byPid?.agent_id ?? caller?.agent_id ?? "");
           if (!agentId) return json({ error: "agentId required (or run inside an agent)" }, 400);
-          if (route === "ch/join" && !(await aliveAgents()).some((a) => a.agent_id === agentId))
-            return json({ error: `agent ${agentId} is not running` }, 404);
+          const agent = alive.find((a) => a.agent_id === agentId);
+          if (route === "ch/join" && !agent)
+            return json({ error: `agent ${agentId} is not running on this host` }, 404);
           const changed = route === "ch/join" ? store.join(c, agentId) : store.leave(c, agentId);
+          if (route === "ch/join" && body.announce && agent) {
+            // Dropped onto a page: tell the agent where it now listens.
+            const mid = newMsgId();
+            const text =
+              "You were connected to this page (dragged in from the agent-yes console). " +
+              "Messages in this channel now reach you; answer with the reply command.";
+            const src = String(body.url ?? "");
+            const title = body.title ? String(body.title) : undefined;
+            const failed = await deliver(
+              [agentId],
+              formatEnvelope({
+                id: mid,
+                from: "you (browser)",
+                ch: chLabel(c),
+                to: store.members(c.id),
+                reply: replyCmd(c),
+                ctx: [],
+                src: src || undefined,
+                title,
+                text,
+                evalAllowed: false,
+              }),
+            );
+            store.append(c, {
+              mid,
+              t: Date.now(),
+              from: { kind: "user", label: "you" },
+              text: `Connected ${agent.cli} ${agentId.slice(0, 6)} by drag and drop.`,
+              src: src || undefined,
+              to: failed.length ? [] : [agentId],
+            });
+          }
           return json({
+            agentId,
             ok: true,
             changed,
             channel: { ...c, label: chLabel(c) },
@@ -589,5 +645,6 @@ export function startHub(opts: HubOpts = {}) {
       return json({ error: `no route ${route}` }, 404);
     },
   });
+  hubPort = server.port ?? hubPort;
   return { server, state, port: server.port };
 }

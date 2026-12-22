@@ -1,4 +1,5 @@
 import { nodeToMd } from "./selection";
+import { trustedScript } from "./tt";
 
 export type RunResult = { ok: boolean; value?: unknown; error?: string; logs: string[] };
 
@@ -52,9 +53,9 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
 /** Compile `code` as an expression if it is one, else as an async function body. */
 function compile(code: string, names: string[]) {
   try {
-    return new AsyncFunction(...names, `return (${code}\n);`);
+    return new AsyncFunction(...names.map(trustedScript), trustedScript(`return (${code}\n);`));
   } catch {
-    return new AsyncFunction(...names, code);
+    return new AsyncFunction(...names.map(trustedScript), trustedScript(code));
   }
 }
 

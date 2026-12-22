@@ -2,25 +2,8 @@
 // recognises it by <meta name="ay-ext-landing"> and fills in the live parts
 // (pair status, connected tabs, grants) because only it holds the token.
 
-export function landingHtml(o: {
-  pageBase: string;
-  version: string | null;
-  origin: string;
-}): string {
-  // Managers watch these pages for `#url=` and open their own install dialog,
-  // which works even when navigation interception of *.user.js does not.
-  const via = (f: string) =>
-    `https://www.tampermonkey.net/script_installation.php#url=${o.origin}${o.pageBase}/${f}`;
-  const v = o.version ? `v${o.version}` : "not built";
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="ay-ext-landing" content="1">
-<title>ay ext</title>
-<style>
-:root{--bg:#f7f7f5;--fg:#1c1c1a;--mut:#6b6b66;--card:#fff;--line:#e3e2dc;--acc:#2f6f4f;--acc-fg:#fff;--warn:#9a5b00;--bad:#a33;--code:#efeee9}
+/** Shared by the ext page and the self-hosted guide. */
+export const PAGE_CSS = `:root{--bg:#f7f7f5;--fg:#1c1c1a;--mut:#6b6b66;--card:#fff;--line:#e3e2dc;--acc:#2f6f4f;--acc-fg:#fff;--warn:#9a5b00;--bad:#a33;--code:#efeee9}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151514;--fg:#ecebe6;--mut:#9a9993;--card:#1f1f1d;--line:#33322f;--acc:#5fb48a;--acc-fg:#0d1a13;--warn:#e0a54a;--bad:#e07070;--code:#2a2a27}}
 :root[data-theme="dark"]{--bg:#151514;--fg:#ecebe6;--mut:#9a9993;--card:#1f1f1d;--line:#33322f;--acc:#5fb48a;--acc-fg:#0d1a13;--warn:#e0a54a;--bad:#e07070;--code:#2a2a27}
 *{box-sizing:border-box}
@@ -45,7 +28,27 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
 th{color:var(--mut);font-weight:500}
 .try{border-left:3px solid var(--acc);padding:4px 14px}
 .mut{color:var(--mut)}
-</style>
+`;
+
+export function landingHtml(o: {
+  pageBase: string;
+  version: string | null;
+  origin: string;
+}): string {
+  // Managers watch these pages for `#url=` and open their own install dialog,
+  // which works even when navigation interception of *.user.js does not.
+  const via = (f: string) =>
+    `https://www.tampermonkey.net/script_installation.php#url=${o.origin}${o.pageBase}/${f}`;
+  const v = o.version ? `v${o.version}` : "not built";
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ay-ext-landing" content="1">
+<title>ay ext</title>
+<style>
+${PAGE_CSS}</style>
 </head>
 <body>
 <main>

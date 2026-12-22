@@ -15,6 +15,7 @@ import { audience } from "../../ts/ext/envelope.ts";
 import { runJob } from "./runner";
 import { selectionToMd } from "./selection";
 import { css } from "./style";
+import { trustedHTML } from "./tt";
 
 declare const __AY_EXT_ORIGIN__: string;
 declare const __AY_EXT_BASE__: string;
@@ -157,8 +158,9 @@ function start() {
   host.dataset.build = IS_DEV ? "dev" : "prod";
   host.style.cssText = "all:initial;position:fixed;z-index:2147483647;inset:auto 0 0 auto;";
   const root = host.attachShadow({ mode: "closed" });
-  root.innerHTML = `<style>${css}</style>
+  root.innerHTML = trustedHTML(`<style>${css}</style>
   <button class="fab${IS_DEV ? " dev" : ""}" title="ay console${IS_DEV ? " (dev build)" : ""} (Alt+A)">ay<span class="dot"></span><span class="unread"></span>${IS_DEV ? '<span class="devtag">dev</span>' : ""}</button>
+  <div class="drop" hidden><div class="dropcard"><div class="dropic">⇣</div><b data-k="droptitle">Drop to connect this agent to this page</b><div class="mut sm" data-k="dropsub"></div></div></div>
   <section class="panel" hidden>
     <header>
       <strong>ay console</strong>${IS_DEV ? '<span class="pill dev">dev</span>' : ""}
@@ -203,7 +205,7 @@ function start() {
       <div class="out log" data-p="log"></div>
       <div data-p="term" hidden><select data-k="termagent"></select><pre class="out" data-k="term"></pre></div>
     </div>
-  </section>`;
+  </section>`);
 
   const $ = <T extends Element = HTMLElement>(k: string) =>
     root.querySelector(`[data-k="${k}"]`) as unknown as T;
@@ -326,7 +328,7 @@ function start() {
   }
 
   function renderCtxs() {
-    ctxBox.innerHTML = "";
+    ctxBox.replaceChildren();
     ctxs.forEach((c, i) => {
       const d = el("div", "ctx");
       const x = el("button", "icon sm", "✕");
@@ -357,7 +359,7 @@ function start() {
     if (sig === chansSig) return;
     chansSig = sig;
     const nav = $("chs");
-    nav.innerHTML = "";
+    nav.replaceChildren();
     for (const c of chans) {
       const b = el("button", c.kind === active ? "on" : "");
       b.append(el("span", "", KIND_NAME[c.kind]), el("span", "n", String(c.members.length)));
@@ -392,7 +394,7 @@ function start() {
   /** Every agent connected to this page (any of its three channels), stacked. */
   function renderAvatars() {
     const box = $("avatars");
-    box.innerHTML = "";
+    box.replaceChildren();
     const where = new Map<string, { m: Member; kinds: Chan["kind"][] }>();
     for (const c of chans)
       for (const m of c.members) {
@@ -434,7 +436,7 @@ function start() {
 
   function renderMembers() {
     const box = $("members");
-    box.innerHTML = "";
+    box.replaceChildren();
     const c = cur();
     if (!c) return;
     for (const m of c.members) {
@@ -534,14 +536,14 @@ function start() {
     if (reset || histFor !== c.id) {
       hist = [];
       histFor = c.id;
-      $("hist").innerHTML = "";
+      $("hist").replaceChildren();
     }
     const since = hist.length ? hist[hist.length - 1]!.t : 0;
     const r = await call<Entry[]>(`ch/history?id=${c.id}&since=${since}`);
     if (r.status !== 200 || histFor !== c.id) return;
     const box = $("hist");
     if (!hist.length && !r.data.length) {
-      box.innerHTML = "";
+      box.replaceChildren();
       box.append(
         el(
           "p",
@@ -602,7 +604,7 @@ function start() {
       .filter((e) => e.kind !== "msg")
       .slice()
       .reverse();
-    box.innerHTML = "";
+    box.replaceChildren();
     if (!rows.length) box.append(el("p", "mut", "No eval activity in this tab yet."));
     for (const e of rows)
       box.append(
@@ -619,7 +621,7 @@ function start() {
   function renderTermSelect() {
     const sel = $<HTMLSelectElement>("termagent");
     const prev = sel.value;
-    sel.innerHTML = "";
+    sel.replaceChildren();
     const ids = cur()?.members.map((m) => m.agentId) ?? [];
     if (!ids.length) sel.append(new Option("no agents in this channel", ""));
     for (const id of ids) sel.append(new Option(agentName(id), id));
@@ -824,6 +826,80 @@ function start() {
     },
     true,
   );
+  // ---------- drop an agent from the agent-yes console ------------------------------
+  // The console's agent rows drag out with AGENT_MIME. While one hovers the page we
+  // show a drop zone; dropping joins that agent to this page's channel and tells it.
+  const AGENT_MIME = "application/x-agent-yes-agent";
+  const dropEl = root.querySelector(".drop") as HTMLElement;
+  let dropHide = 0;
+  const isAgentDrag = (e: DragEvent) => !!e.dataTransfer?.types.includes(AGENT_MIME);
+  function showDrop(on: boolean) {
+    clearTimeout(dropHide);
+    if (!on) return void (dropEl.hidden = true);
+    if (dropEl.hidden) {
+      dropEl.hidden = false;
+      $("droptitle").textContent = token()
+        ? "Drop to connect this agent to this page"
+        : "Pair ay ext first, then drop again";
+      $("dropsub").textContent = location.host + location.pathname;
+    }
+    // dragleave fires for every child crossed; hide only once dragover stops.
+    dropHide = window.setTimeout(() => (dropEl.hidden = true), 250);
+  }
+  for (const type of ["dragenter", "dragover"])
+    listen(
+      window,
+      type,
+      (e: DragEvent) => {
+        if (retired || !isAgentDrag(e)) return;
+        e.preventDefault();
+        e.dataTransfer!.dropEffect = "link";
+        showDrop(true);
+      },
+      true,
+    );
+  listen(
+    window,
+    "drop",
+    (e: DragEvent) => {
+      if (retired || !isAgentDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      showDrop(false);
+      let a: { agentId?: string | null; pid?: number; cli?: string } = {};
+      try {
+        a = JSON.parse(e.dataTransfer!.getData(AGENT_MIME) || "{}");
+      } catch {}
+      void connectDropped(a);
+    },
+    true,
+  );
+  async function connectDropped(a: { agentId?: string | null; pid?: number; cli?: string }) {
+    open(false);
+    if (!token()) return;
+    if (!chans.length) await loadChans();
+    const page = chans.find((c) => c.kind === "url");
+    if (!page) return status("This page has no channel yet; try again.", "err");
+    const r = await call<{ agentId: string; changed: boolean; error?: string }>("ch/join", {
+      url: location.href,
+      chId: page.id,
+      agentId: a.agentId || undefined,
+      pid: a.pid,
+      title: document.title,
+      announce: true,
+    });
+    if (r.status !== 200) return status(`Couldn't connect: ${r.data.error ?? r.status}`, "err");
+    active = "url";
+    GM_setValue("chKind", active);
+    await loadAgents();
+    await loadChans();
+    await loadHistory(true);
+    status(
+      `${agentName(r.data.agentId)} ${r.data.changed ? "is now connected to" : "was already on"} this page.`,
+      "ok",
+    );
+  }
+
   every(() => grants.length && renderGrant(), 30_000);
   // Closed console: a light check for agent replies, shown as a dot on the button.
   every(() => panel.hidden && token() && !document.hidden && void loadChans(), 20_000);
@@ -886,22 +962,23 @@ function start() {
           }</td></tr>`;
         })
         .join("");
-      live.innerHTML = `<table><tr><th>channel</th><th>where</th><th>listening</th><th>msgs</th></tr>${
-        chRows || `<tr><td colspan="4" class="mut">No channels yet.</td></tr>`
-      }</table><table style="margin-top:12px"><tr><th>tab</th><th>page</th><th>eval grant</th></tr>${
-        tabRows ||
-        `<tr><td colspan="3" class="mut">No tabs connected. A tab connects when you send from it.</td></tr>`
-      }</table>`;
+      live.innerHTML = trustedHTML(
+        `<table><tr><th>channel</th><th>where</th><th>listening</th><th>msgs</th></tr>${
+          chRows || `<tr><td colspan="4" class="mut">No channels yet.</td></tr>`
+        }</table><table style="margin-top:12px"><tr><th>tab</th><th>page</th><th>eval grant</th></tr>${
+          tabRows ||
+          `<tr><td colspan="3" class="mut">No tabs connected. A tab connects when you send from it.</td></tr>`
+        }</table>`,
+      );
     }
   }
 
   // ---------- keep the console open -------------------------------------------------------
-  // The web console (agent-yes.com/w/; a self-hosted `ay serve` serves it at its
-  // mount root) holds the WebRTC rooms to agents; userscripts and MV3 workers
+  // The web console (<base>/w/, as on agent-yes.com) holds the WebRTC rooms to agents; userscripts and MV3 workers
   // can't, so one console tab is kept alive. It stamps a heartbeat in the shared
   // storage; a page that finds it stale opens it in the background, under a lock
   // so many tabs loading at once open only one.
-  const RELAY_PATH = `${__AY_EXT_BASE__}/`;
+  const RELAY_PATH = `${__AY_EXT_BASE__}/w/`;
   const BEAT_MS = 5_000;
   const STALE_MS = 20_000;
   const keepW = () => GM_getValue<boolean>("keepW", true);
