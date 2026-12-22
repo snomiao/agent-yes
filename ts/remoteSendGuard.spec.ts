@@ -6,7 +6,7 @@ let home: string;
 let cli: string;
 let statusCode: number;
 let statusBody: unknown;
-let rows: unknown[];
+let rows: unknown[] | null;
 let lsUrls: string[];
 let posts: Record<string, unknown>[];
 let stderr: string;
@@ -20,7 +20,7 @@ beforeEach(async () => {
   cli = "bash";
   statusCode = 200;
   statusBody = null;
-  rows = [];
+  rows = null;
   lsUrls = [];
   posts = [];
   stderr = "";
@@ -44,7 +44,12 @@ beforeEach(async () => {
       }
       if (url.pathname === "/api/ls") {
         lsUrls.push(url.toString());
-        return Response.json(rows);
+        return Response.json(
+          rows ??
+            (statusCode === 200
+              ? [statusBody ?? { pid: 1111, cli, cwd: "/repo/alpha", status: "active" }]
+              : []),
+        );
       }
       throw new Error("unexpected read-only remote request");
     }),
@@ -241,4 +246,47 @@ it("numeric PID status lookup returning a different PID (agent_id prefix match) 
   expect(await sendTo("1111")).toBe(1);
   expect(posts).toEqual([]);
   expect(stderr).toContain("1111");
+});
+
+it("all-digit 12-char agent_id selectors succeed on status and inventory paths", async () => {
+  statusBody = {
+    pid: 1111,
+    cli: "codex",
+    agent_id: "123456789012",
+    cwd: "/repo/alpha",
+    state: "idle",
+  };
+  expect(await sendTo("123456789012")).toBe(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({
+    keyword: "123456789012",
+    expectedPid: 1111,
+    expectedCli: "codex",
+  });
+
+  // Also succeeds when /api/status/ is missing and /api/ls resolves the all-digit agent_id.
+  posts = [];
+  statusCode = 404;
+  rows = [
+    { pid: 1111, cli: "codex", agent_id: "123456789012", cwd: "/repo/alpha", status: "active" },
+  ];
+  expect(await sendTo("123456789012")).toBe(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({
+    keyword: "123456789012",
+    expectedPid: 1111,
+    expectedCli: "codex",
+  });
+});
+
+it("fuzzy keyword matching multiple live agents on /api/ls is rejected even if /api/status returns 200", async () => {
+  statusCode = 200;
+  statusBody = { pid: 2222, cli: "codex", cwd: "/repo/beta", state: "idle" };
+  rows = [
+    { pid: 1111, cli: "codex", cwd: "/repo/alpha", status: "active" },
+    { pid: 2222, cli: "codex", cwd: "/repo/beta", status: "active" },
+  ];
+  expect(await send()).toBe(1);
+  expect(posts).toEqual([]);
+  expect(lsUrls).toHaveLength(1);
 });

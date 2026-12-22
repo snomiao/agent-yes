@@ -2328,6 +2328,17 @@ function isExactIdentityMatch(target: unknown, keyword: string): boolean {
   return typeof agent_id === "string" && agent_id.toLowerCase() === keyword.toLowerCase();
 }
 
+function isNumericPidSelector(keyword: string): boolean {
+  return /^\d+$/.test(keyword) && !isAgentIdShaped(keyword);
+}
+
+function matchesAgentIdSelector(agentId: unknown, keyword: string): boolean {
+  if (typeof agentId !== "string" || !agentId.trim()) return false;
+  const id = agentId.trim().toLowerCase();
+  const kw = keyword.toLowerCase();
+  return id === kw || (isAgentIdShaped(keyword) && id.startsWith(kw));
+}
+
 async function remoteSendTargetFromInventory(
   remote: ResolvedRemote,
   keyword: string,
@@ -2346,17 +2357,23 @@ async function remoteSendTargetFromInventory(
   if (byPid.length === 1) return byPid[0];
   // A numeric PID names one process; never let a missing/exited PID match
   // a different live agent's agent_id or prompt.
-  if (/^\d+$/.test(keyword)) {
+  if (isNumericPidSelector(keyword)) {
     if (rows.some((r) => isExitedRemoteTarget(r) && String(r?.pid) === keyword))
       throw new Error("remote send: target agent has exited; nothing sent");
     throw new Error(`remote send: no live agent with PID ${keyword}; nothing sent`);
   }
-  const byAgentId = live.filter(
-    (r) => typeof r?.agent_id === "string" && r.agent_id.toLowerCase() === keyword.toLowerCase(),
-  );
+  const byAgentId = live.filter((r) => matchesAgentIdSelector(r?.agent_id, keyword));
   if (byAgentId.length === 1) return byAgentId[0];
-  if (rows.some((r) => isExitedRemoteTarget(r) && isExactIdentityMatch(r, keyword)))
+  if (
+    rows.some(
+      (r) =>
+        isExitedRemoteTarget(r) &&
+        (isExactIdentityMatch(r, keyword) || matchesAgentIdSelector(r?.agent_id, keyword)),
+    )
+  )
     throw new Error("remote send: target agent has exited; nothing sent");
+  if (isAgentIdShaped(keyword))
+    throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
   if (live.length === 0)
     throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
   if (live.length > 1) throw new Error("remote send: target is missing or ambiguous; nothing sent");
@@ -2369,16 +2386,34 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
   let target: any;
   if (res.ok) {
     target = await res.json();
-    if (/^\d+$/.test(keyword) && target?.pid !== Number(keyword))
+    if (isAgentIdShaped(keyword)) {
+      if (
+        typeof target?.agent_id === "string" &&
+        target.agent_id.trim() &&
+        target?.pid !== Number(keyword) &&
+        !matchesAgentIdSelector(target.agent_id, keyword)
+      )
+        throw new Error("remote send: target is missing or ambiguous; nothing sent");
+    } else if (isNumericPidSelector(keyword) && target?.pid !== Number(keyword)) {
       throw new Error(`remote send: no live agent with PID ${keyword}; nothing sent`);
+    }
     if (isExitedRemoteTarget(target)) {
-      if (isExactIdentityMatch(target, keyword) || /^\d+$/.test(keyword))
+      if (
+        isExactIdentityMatch(target, keyword) ||
+        isNumericPidSelector(keyword) ||
+        isAgentIdShaped(keyword)
+      )
         throw new Error("remote send: target agent has exited; nothing sent");
       target = await remoteSendTargetFromInventory(
         remote,
         keyword,
         "remote send: target agent has exited; nothing sent",
       );
+    } else if (!isNumericPidSelector(keyword) && !isAgentIdShaped(keyword)) {
+      // `/api/status/:keyword` picks the newest match when multiple live agents
+      // match a fuzzy keyword (e.g. Rust `resolve_one`). Verify uniqueness
+      // against live-only `/api/ls` before authorizing the write.
+      target = await remoteSendTargetFromInventory(remote, keyword);
     }
   } else {
     const detail = (await res.text()).trim();
