@@ -4,6 +4,8 @@ import {
   isRedundantViewerReply,
   isTerminalQueryOnly,
   isTerminalReply,
+  isTerminalReplyChatter,
+  StdinReplyTracker,
   isUnpromptedTerminalReply,
 } from "./terminalReply.ts";
 
@@ -191,5 +193,47 @@ describe("isMeaningfulSendInput", () => {
     expect(isMeaningfulSendInput("hello")).toBe(true);
     expect(isMeaningfulSendInput("\x1b[A")).toBe(true);
     expect(isMeaningfulSendInput("")).toBe(true);
+  });
+});
+
+describe("mixed CSI + OSC reply chunks", () => {
+  const mixed = "\x1b[12;40R\x1b]11;rgb:ffff/ffff/ffff\x07";
+  it("recognizes any concatenation of both reply families", () => {
+    expect(isTerminalReplyChatter(mixed)).toBe(true);
+    expect(isTerminalReplyChatter("\x1b]11;rgb:0/0/0\x1b\\\x1b[?6;1R\x1b[0n")).toBe(true);
+    expect(isTerminalReplyChatter(`${mixed}ls`)).toBe(false);
+    expect(isTerminalReplyChatter("\x1b[A")).toBe(false);
+  });
+  it("is not meaningful send input", () => {
+    expect(isMeaningfulSendInput(mixed)).toBe(false);
+    expect(isMeaningfulSendInput(`${mixed}y`)).toBe(true);
+  });
+});
+
+describe("StdinReplyTracker (replies split across reads)", () => {
+  it("treats ESC[12; + 40R as one reply, not typing", () => {
+    const t = new StdinReplyTracker();
+    expect(t.isHuman("\x1b[12;")).toBe(false);
+    expect(t.isHuman("40R")).toBe(false);
+    expect(t.isHuman("a")).toBe(true); // nothing is left over afterwards
+  });
+  it("handles a split OSC reply and a mixed chunk", () => {
+    const t = new StdinReplyTracker();
+    expect(t.isHuman("\x1b[12;40R\x1b]11;rgb:ff")).toBe(false);
+    expect(t.isHuman("ff/ffff/ffff\x07")).toBe(false);
+  });
+  it("flushes a held prefix as typing when normal text follows", () => {
+    const t = new StdinReplyTracker();
+    expect(t.isHuman("\x1b[12;")).toBe(false);
+    expect(t.isHuman("hello")).toBe(true);
+  });
+  it("never holds a bare Escape key or a complete key sequence", () => {
+    const t = new StdinReplyTracker();
+    expect(t.isHuman("\x1b")).toBe(true);
+    expect(t.isHuman("\x1b[A")).toBe(true);
+  });
+  it("bounds the held prefix", () => {
+    const t = new StdinReplyTracker();
+    expect(t.isHuman(`\x1b]11;${"a".repeat(200)}`)).toBe(true);
   });
 });

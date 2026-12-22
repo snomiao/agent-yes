@@ -26,7 +26,7 @@ import { acquireLock, releaseLock, shouldUseLock } from "./runningLock.ts";
 import { logger } from "./logger.ts";
 import { createFifoStream } from "./beta/fifo.ts";
 import { PidStore } from "./pidStore.ts";
-import { isTerminalReply, isUnpromptedTerminalReply } from "./terminalReply.ts";
+import { StdinReplyTracker } from "./terminalReply.ts";
 import { TitlePublisher, TitleScanner } from "./titleScanner.ts";
 import { sendEnter, sendMessage, shouldHandleRobustExit, shutdownAgent } from "./core/messaging.ts";
 import {
@@ -1242,11 +1242,12 @@ export default async function agentYes({
   // Stamp activity/<pid>.stdin on real terminal keystrokes (throttled), so
   // `ay ls` IDLE / --idle-over see typing like they do for Rust-run agents.
   let lastStdinStampAt = 0;
+  const replyTracker = new StdinReplyTracker();
   const stampStdinActivity = (chunk: Buffer) => {
     if (!process.stdin.isTTY) return;
     // Terminal auto-replies (cursor-position / attribute reports) are not typing.
     const text = chunk.toString("latin1");
-    if (isTerminalReply(text) || isUnpromptedTerminalReply(text)) return;
+    if (!replyTracker.isHuman(text)) return;
     const now = Date.now();
     if (now - lastStdinStampAt < 1000) return;
     lastStdinStampAt = now;
