@@ -156,9 +156,10 @@ spec:
           image: docker.io/snomiao/agent-yes:latest
           securityContext: { runAsUser: 1000, runAsNonRoot: true }
           # Override the image's default CMD (`ay serve --webrtc`) so this container
-          # runs the coding CLI, not a second control server; the cwd is the
-          # provisioned workspace. `claude` / the prompt come from the spawn request.
-          workingDir: /ws
+          # runs the coding CLI, not a second control server; `claude` / the prompt come from the spawn request.
+          # The hub sets `workingDir` to the provisioned checkout, e.g.
+          # /ws/<owner>/<repo>/tree/<branch> (the destination the init step reports).
+          workingDir: /ws/<owner>/<repo>/tree/<branch>
           command: ["ay"]
           args: ["claude", "--", "<prompt from spawn request>"]
           env:
@@ -265,7 +266,10 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
    establish an authorization boundary against an agent able to tamper with shared
    control-state files in `/agent-yes-home` (`pids.jsonl`, FIFOs, logs); the sidecar
    must validate and treat all shared state as untrusted input.
-5. **Egress allowlist.** Allow only the model endpoint, GitHub and package registries.
+5. **Egress allowlist.** Allow only the model endpoint, GitHub and package registries,
+   plus the infrastructure a default-deny policy would otherwise break: DNS (UDP/TCP 53
+   to cluster DNS) and the cloud credential endpoints (GKE Workload Identity: the
+   metadata server; EKS Pod Identity: the node-local agent at `169.254.170.23`).
    Agents run auto-approved, so this is the main thing that limits prompt injection.
 6. **Gate on the hub.** The `provisionAllowlist` / `provisionHook` check runs on the
    hub before any pod exists. The pod's own `ay serve` should refuse `/api/spawn`
