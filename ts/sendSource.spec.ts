@@ -245,6 +245,60 @@ describe("ay send --source (text piped in by `producer | ay <cli>`)", () => {
   );
 
   it.skipIf(!unix)(
+    "--source never pastes while the user keeps typing: it stops with exit 4 when the budget runs out",
+    async () => {
+      const { stdinActivityPath } = await import("./subcommands.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const fifo = path.join(testHome, "agent-typing2.fifo");
+      if (spawnSync("mkfifo", [fifo]).status !== 0) return;
+      const reader = fs.openSync(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+      heldFds.push(reader);
+      await appendGlobalPid({
+        pid: process.pid,
+        cli: "claude",
+        prompt: null,
+        cwd: process.cwd(),
+        log_file: null, // unknown composer: nothing else would stop the paste
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now() - 60_000,
+      });
+      const marker = stdinActivityPath(process.pid);
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      const keepTyping = () => fs.writeFileSync(marker, String(Date.now()));
+      keepTyping();
+      const typing = setInterval(keepTyping, 100);
+      const saved = process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+      process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = "1500";
+      const err = capture(process.stderr);
+      const out = capture(process.stdout);
+      try {
+        const code = await run([String(process.pid), "piped text", "--source", "stdin"]);
+        expect(code, err.text()).toBe(4);
+        expect(err.text()).toContain("held text for too long");
+        const buf = Buffer.alloc(4096);
+        let n = 0;
+        try {
+          n = fs.readSync(reader, buf, 0, buf.length, null);
+        } catch {
+          n = 0;
+        }
+        expect(n).toBe(0); // nothing was pasted into the user's typing
+      } finally {
+        clearInterval(typing);
+        err.restore();
+        out.restore();
+        fs.rmSync(marker, { force: true });
+        if (saved === undefined) delete process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+        else process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = saved;
+      }
+    },
+    40000,
+  );
+
+  it.skipIf(!unix)(
     "sanitises a positional --source message like piped text (CR, control and bidi characters)",
     async () => {
       const got = await sendScript(

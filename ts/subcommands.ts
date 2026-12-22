@@ -7420,11 +7420,40 @@ async function cmdSend(
   // intentional and time-sensitive). If they are still typing at the deadline
   // the message is parked (see the composer guard below) instead of interleaved.
   let parkReason: string | null = null;
+  // For piped stdin (`--source`), apply backpressure while the target is busy
+  // or its input box holds a draft (up to DRAFT_WAIT_MS = 1 minute) instead of
+  // parking batches into an unbounded pending queue. While waiting, stdin is
+  // not read so the OS pipe fills and blocks the producer. Human typing counts
+  // against the same budget: it is never parked-then-discarded.
+  const sourceBackpressure = Boolean(source && fullBody);
+  const draftWaitMs = envNumber(process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS) ?? DRAFT_WAIT_MS;
+  let draftWaited = 0;
+  const draftPollMs = Math.min(500, Math.max(20, Math.floor(draftWaitMs / 4)));
+  let draftTimedOut = false;
   if (fullBody && !noWait && !explicitForce) {
-    const { clear, waitedMs } = await backoffWhileTyping(record.pid, SEND_TYPING_MAX_WAIT_MS);
-    if (!clear) {
+    let { clear, waitedMs } = await backoffWhileTyping(
+      record.pid,
+      sourceBackpressure ? Math.min(SEND_TYPING_MAX_WAIT_MS, draftWaitMs) : SEND_TYPING_MAX_WAIT_MS,
+    );
+    if (!clear && sourceBackpressure) {
+      // Keep waiting for the typing to stop, within the shared budget.
+      let total = waitedMs;
+      draftWaited += waitedMs;
+      while (!clear && draftWaited < draftWaitMs) {
+        const step = await backoffWhileTyping(
+          record.pid,
+          Math.min(SEND_TYPING_MAX_WAIT_MS, draftWaitMs - draftWaited),
+        );
+        draftWaited += step.waitedMs;
+        total += step.waitedMs;
+        clear = step.clear;
+      }
+      waitedMs = total;
+      if (!clear) draftTimedOut = true; // still typing when the budget ran out: stop, never paste
+    } else if (!clear) {
       parkReason = `user still typing after ${Math.round(waitedMs / 1000)}s`;
-    } else if (waitedMs > 0) {
+    }
+    if (clear && waitedMs > 0) {
       process.stderr.write(
         `waited ${Math.round(waitedMs / 1000)}s for the user to pause typing before sending.\n`,
       );
@@ -7482,17 +7511,13 @@ async function cmdSend(
   // or its input box holds a draft (up to DRAFT_WAIT_MS = 1 minute) instead of
   // parking batches into an unbounded pending queue. While waiting, stdin is
   // not read so the OS pipe fills and blocks the producer.
-  const sourceBackpressure = Boolean(source && fullBody);
-  const draftWaitMs = envNumber(process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS) ?? DRAFT_WAIT_MS;
-  let draftWaited = 0;
-  const draftPollMs = Math.min(500, Math.max(20, Math.floor(draftWaitMs / 4)));
-  let draftTimedOut = false;
 
   // The body and its Enter are ONE transaction: every gap between them (the
   // paste-settle wait, the submit-confirm retries) is a window where another
   // writer's bytes would land mid-message. See ts/ipcLock.ts.
   try {
     for (;;) {
+      if (draftTimedOut) break; // the user kept typing for the whole budget
       let retryAfterDraft = false;
       if (sourceBackpressure) {
         const abort = new AbortController();

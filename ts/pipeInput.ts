@@ -683,6 +683,46 @@ export async function waitForTurnToSettle(opts: {
   return false;
 }
 
+/**
+ * One piped batch as a single input transaction: paste, a settle wait, then
+ * the Enter that submits it. `lock` serialises the whole transaction with every
+ * other writer to the same agent (the per-agent send lock `ay send` takes), so
+ * a piped batch can never interleave with an `ay send` between its paste and
+ * its Enter. `focus` (agy only) runs before the paste and before the Enter, so
+ * the Enter submits the composer instead of opening a focused subagent row.
+ * `begin`/`end` run inside the lock, around the writes only. Returns 0, or 1
+ * when `signal` aborted before the Enter.
+ */
+export async function pasteAndSubmit(opts: {
+  payload: string;
+  write: (data: string) => void;
+  signal: AbortSignal;
+  lock?: <T>(fn: () => Promise<T>) => Promise<T>;
+  focus?: () => Promise<unknown>;
+  begin?: () => void;
+  end?: () => void;
+  settleMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<number> {
+  const lock = opts.lock ?? (<T>(fn: () => Promise<T>) => fn());
+  const sleep = opts.sleep ?? ((ms: number) => abortableSleep(ms, opts.signal));
+  return lock(async () => {
+    opts.begin?.();
+    try {
+      await opts.focus?.();
+      if (opts.signal.aborted) return 1;
+      opts.write(opts.payload);
+      await sleep(opts.settleMs ?? 150); // let the paste land before the Enter that submits it
+      if (opts.signal.aborted) return 1;
+      await opts.focus?.();
+      opts.write("\r"); // the Enter goes after the paste end marker, never inside it
+      return 0;
+    } finally {
+      opts.end?.();
+    }
+  });
+}
+
 export interface PumpResult {
   /** 0 when the pipe ended or the agent exited; non-zero when delivery failed. */
   code: number;

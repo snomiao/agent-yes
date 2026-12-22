@@ -25,6 +25,7 @@ import { stripClaudeSessionPin } from "./sessionEnv.ts";
 import { acquireLock, releaseLock, shouldUseLock } from "./runningLock.ts";
 import { logger } from "./logger.ts";
 import { createFifoStream } from "./beta/fifo.ts";
+import { withIpcLock } from "./ipcLock.ts";
 import { PidStore } from "./pidStore.ts";
 import { TitlePublisher, TitleScanner } from "./titleScanner.ts";
 import { sendEnter, sendMessage, shouldHandleRobustExit, shutdownAgent } from "./core/messaging.ts";
@@ -64,6 +65,7 @@ import {
   PUMP_EXIT_QUEUED,
   releaseStdinToDevNull,
   waitForTurnToSettle,
+  pasteAndSubmit,
   waitWhileBusy,
   waitWhileDraft,
   isInteractive,
@@ -1472,24 +1474,45 @@ export default async function agentYes({
           if (!isBusy()) break;
         }
         if (pumpStop.signal.aborted) return 1;
-        // The paste, its settle wait and the Enter are one transaction: keyboard
-        // and FIFO input is held (see the shell writable below) until it ends, so
-        // it can never land between the paste and its Enter.
-        let endTx!: () => void;
-        pipeTx = new Promise<void>((resolve) => (endTx = resolve));
-        try {
-          ctx.nextStdout.unready();
-          shell.write(payload);
-          ctx.idleWaiter.ping();
-          await sleep(150); // let the paste land before the Enter that submits it
-          if (pumpStop.signal.aborted) return 1;
-          ctx.nextStdout.unready();
-          shell.write("\r"); // the Enter goes after the paste end marker, never inside it
-          ctx.idleWaiter.ping();
-        } finally {
-          pipeTx = undefined;
-          endTx();
-        }
+        // The paste, its settle wait and the Enter are one transaction, held
+        // under the same per-agent lock `ay send` takes: neither a keyboard/FIFO
+        // write (held by `pipeTx`) nor another `ay send` can land between them.
+        let endTx: () => void = () => {};
+        const focus =
+          cli === "agy"
+            ? async () => {
+                const mine = (await readGlobalPids({ liveOnly: true })).find(
+                  (r) => r.pid === shell.pid,
+                );
+                if (!mine) return;
+                const { ensureAgyComposerFocus } = await import("./subcommands.ts");
+                // Straight to the PTY: the FIFO path would wait behind `pipeTx`.
+                await ensureAgyComposerFocus(mine, pidStore.getFifoPath(shell.pid), {
+                  write: async (data) => {
+                    shell.write(data);
+                  },
+                }).catch(() => false);
+              }
+            : undefined;
+        const code = await pasteAndSubmit({
+          payload,
+          signal: pumpStop.signal,
+          lock: (fn) => withIpcLock(shell.pid, fn),
+          focus,
+          begin: () => {
+            pipeTx = new Promise<void>((resolve) => (endTx = resolve));
+          },
+          end: () => {
+            pipeTx = undefined;
+            endTx();
+          },
+          write: (data) => {
+            ctx.nextStdout.unready();
+            shell.write(data);
+            ctx.idleWaiter.ping();
+          },
+        });
+        if (code) return code;
         // Give the agent a moment to start its turn and wait until it finishes
         // before accepting the next piped batch.
         if (!(await waitForTurnToSettle({ isBusy, signal: pumpStop.signal }))) return 1;

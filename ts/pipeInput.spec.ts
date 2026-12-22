@@ -23,6 +23,7 @@ import {
   isNestedPid,
   openControllingTty,
   waitForTurnToSettle,
+  pasteAndSubmit,
   waitWhileBusy,
   waitWhileDraft,
   parseStdinEnv,
@@ -847,5 +848,65 @@ describe.skipIf(process.platform === "win32")("AGENT_YES_STDIN=off", () => {
     expect(out.error).toBeUndefined();
     expect(out.status, out.stderr).toBe(0);
     expect(JSON.parse(out.stdout.trim())).toEqual({ fd: 0, device: true });
+  });
+});
+
+describe("pasteAndSubmit", () => {
+  const run = async (opts: { focus?: () => Promise<unknown> }) => {
+    const log: string[] = [];
+    const code = await pasteAndSubmit({
+      payload: "PASTE",
+      signal: new AbortController().signal,
+      lock: async (fn) => {
+        log.push("lock+");
+        try {
+          return await fn();
+        } finally {
+          log.push("lock-");
+        }
+      },
+      focus: opts.focus && (async () => (log.push("focus"), opts.focus!())),
+      begin: () => log.push("begin"),
+      end: () => log.push("end"),
+      write: (data) => log.push(data === "\r" ? "ENTER" : "paste"),
+      sleep: async () => {
+        log.push("settle");
+      },
+    });
+    return { code, log };
+  };
+
+  it("restores agy composer focus before the paste and before the Enter", async () => {
+    const { code, log } = await run({ focus: async () => {} });
+    expect(code).toBe(0);
+    expect(log).toEqual([
+      "lock+",
+      "begin",
+      "focus",
+      "paste",
+      "settle",
+      "focus",
+      "ENTER",
+      "end",
+      "lock-",
+    ]);
+  });
+
+  it("holds the per-agent lock across the whole paste -> Enter transaction", async () => {
+    const { log } = await run({});
+    expect(log).toEqual(["lock+", "begin", "paste", "settle", "ENTER", "end", "lock-"]);
+  });
+
+  it("does not send the Enter when the agent exited during the settle wait", async () => {
+    const ac = new AbortController();
+    const log: string[] = [];
+    const code = await pasteAndSubmit({
+      payload: "PASTE",
+      signal: ac.signal,
+      write: (d) => log.push(d),
+      sleep: async () => ac.abort(),
+    });
+    expect(code).toBe(1);
+    expect(log).toEqual(["PASTE"]);
   });
 });
