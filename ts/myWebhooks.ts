@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import yargs from "yargs";
 import {
   WebhookRouteStore,
+  type WebhookRouteBatch,
   acquireWebhookRouteLock,
   assertWebhookRouteId,
   webhookPointer,
@@ -66,7 +67,21 @@ export interface MyWebhooksDeps {
 type StreamFilters = WebhookRouteFilters & { all: true };
 
 const API_DEFAULT = "https://agent-yes.com";
-const SEND_EXIT_UNREACHABLE = 3;
+const SEND_EXIT_QUEUED = 4;
+
+/** Commit a delivered batch; a failed, unparked send is abandoned so it retries promptly. */
+export async function settleSend(
+  store: WebhookRouteStore,
+  batch: WebhookRouteBatch,
+  code: number,
+  retentionDays: number,
+): Promise<void> {
+  if (await store.commitReceipt(batch)) {
+    await store.pruneDelivered(retentionDays);
+  } else if (code !== 0 && code !== SEND_EXIT_QUEUED) {
+    await store.abandonDelivery(batch);
+  }
+}
 
 class WebhookApiError extends Error {
   constructor(
@@ -610,13 +625,7 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
         });
         return;
       }
-      if (code === SEND_EXIT_UNREACHABLE) {
-        await serial.run(() => store.abandonDelivery(batch));
-        return;
-      }
-      await serial.run(async () => {
-        if (await store.commitReceipt(batch)) await store.pruneDelivered(retentionDays);
-      });
+      await serial.run(() => settleSend(store, batch, code, retentionDays));
     } finally {
       delivering = false;
     }
@@ -663,7 +672,7 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
     // Let every stream task (and its queued frame callbacks) settle first, then
     // never release the consumer lock while a delivery can still rewrite state.json.
     await Promise.allSettled(tasks);
-    await Promise.allSettled([...active]);
+    await Promise.allSettled(active);
     await serial.run(async () => undefined).catch(() => undefined);
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);

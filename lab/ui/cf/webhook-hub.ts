@@ -398,8 +398,10 @@ export class WebhookHub {
     for (const socket of this.state.getWebSockets()) {
       const attachment = socket.deserializeAttachment() as SocketAttachment;
       if (attachment.authed) continue;
+      // Sockets already closing need no further alarm; overdue open ones do (cleaned up at now + 1).
+      if (typeof socket.readyState === "number" && socket.readyState >= 2) continue;
       const timeout = attachment.at + 5_000;
-      if (timeout > now) next = next === undefined ? timeout : Math.min(next, timeout);
+      next = next === undefined ? timeout : Math.min(next, timeout);
     }
     const oldest = this.state.storage.sql
       .exec<{ at: number | null }>("SELECT MIN(at) AS at FROM events")

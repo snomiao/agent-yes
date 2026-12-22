@@ -274,6 +274,34 @@ describe("durable webhook route spool", () => {
     expect(store.events()).toEqual([]);
   });
 
+  it("compacts a large spool by streaming records and keeps every surviving row", async () => {
+    const store = await open();
+    await store.spool("wh_endpoint", 1, { kind: "custom", action: "received", body: "old" }, 1);
+    const { batch } = await store.prepareDelivery("test-lane");
+    await writeWebhookRouteReceipt(store.receiptRef(batch!));
+    await store.commitReceipt(batch, 0);
+    for (let i = 2; i <= 300; i++) {
+      await store.spool("wh_endpoint", i, { kind: "custom", action: "received", body: `b${i}` }, i);
+    }
+    expect(await store.pruneDelivered(1, 3 * 86_400_000)).toBe(1);
+    const reopened = await open();
+    expect(reopened.events().length).toBe(299);
+    expect((await readdir(store.dir)).some((name) => name.endsWith("~"))).toBe(false);
+  });
+
+  it("prunes many delivered rows against ordered boundaries", async () => {
+    const store = await open();
+    for (let i = 1; i <= 50; i++) {
+      await store.spool("wh_endpoint", i, { kind: "custom", action: "received", body: `b${i}` }, 1);
+      const { batch } = await store.prepareDelivery("test-lane");
+      await writeWebhookRouteReceipt(store.receiptRef(batch!));
+      await store.commitReceipt(batch, i === 50 ? 3 * 86_400_000 : 0);
+    }
+    // Rows 1-49 were delivered at t=0 (expired); row 50 was delivered recently.
+    expect(await store.pruneDelivered(1, 3 * 86_400_000 + 1)).toBe(49);
+    expect(store.events().map((row) => row.seq)).toEqual([50]);
+  });
+
   it("uses a stable route id independent of filter ordering", () => {
     expect(
       webhookRouteId({

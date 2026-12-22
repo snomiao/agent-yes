@@ -377,12 +377,17 @@ export class WebhookRouteStore {
     // Retention of a delivered row starts when its pointer was delivered (never
     // earlier than it was received), so a backlog that sat while the agent was
     // offline stays usable after the pointer arrives.
-    const deliveredAt = (seq: number): number =>
-      (this.state.deliveries ?? []).find((entry) => entry.toSeq >= seq)?.at ?? 0;
-    const removable = this.events().filter(
-      (row) =>
-        row.seq <= this.state.delivered && Math.max(row.receivedAt, deliveredAt(row.seq)) < cutoff,
-    );
+    // Rows and boundaries are both ordered by seq: one linear two-pointer walk.
+    const boundaries = [...(this.state.deliveries ?? [])].sort((a, b) => a.toSeq - b.toSeq);
+    let at = 0;
+    const removable = this.events()
+      .slice()
+      .sort((a, b) => a.seq - b.seq)
+      .filter((row) => {
+        while (at < boundaries.length && boundaries[at]!.toSeq < row.seq) at++;
+        const deliveredAt = boundaries[at]?.at ?? 0;
+        return row.seq <= this.state.delivered && Math.max(row.receivedAt, deliveredAt) < cutoff;
+      });
     for (const row of removable) await this.jsonl.deleteById(row._id);
     if (removable.length) await this.jsonl.compact();
     // Delivery boundaries live until their rows are pruned; drop those entirely

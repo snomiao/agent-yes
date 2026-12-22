@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cmdMy,
+  settleSend,
   streamOnce,
   type Endpoint,
   type MyWebhooksDeps,
@@ -457,5 +458,47 @@ describe("gh-live-compatible stream client", () => {
       streamOnce(streamOptions(stoppedSocket, { signal: controller.signal })),
     ).resolves.toEqual({ since: 0, reconnect: false });
     expect(stoppedSocket.closed).toEqual({ code: 1000, reason: "stopped" });
+  });
+});
+
+describe("settleSend", () => {
+  let root: string;
+  let saved: string | undefined;
+  beforeEach(async () => {
+    const { mkdtemp } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const path = await import("node:path");
+    root = await mkdtemp(path.join(tmpdir(), "ay-settle-"));
+    saved = process.env.AGENT_YES_HOME;
+    process.env.AGENT_YES_HOME = root;
+  });
+  afterEach(async () => {
+    const { rm } = await import("node:fs/promises");
+    if (saved === undefined) delete process.env.AGENT_YES_HOME;
+    else process.env.AGENT_YES_HOME = saved;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  async function prepared() {
+    const { WebhookRouteStore } = await import("./webhookRouteStore.ts");
+    const store = await WebhookRouteStore.open("route_0123456789abcdef");
+    await store.spool("wh_e", 1, { kind: "custom", action: "received", body: "x" }, 1);
+    const { batch } = await store.prepareDelivery("lane");
+    return { store, batch: batch! };
+  }
+
+  it("abandons an unreceipted batch after a failed send so it retries promptly", async () => {
+    const { store, batch } = await prepared();
+    await settleSend(store, batch, 1, 7);
+    const retry = await store.prepareDelivery("lane");
+    expect(retry.send).toBe(true);
+  });
+
+  it("keeps a queued (parked) batch in flight", async () => {
+    const { store, batch } = await prepared();
+    await settleSend(store, batch, 4, 7);
+    const retry = await store.prepareDelivery("lane");
+    expect(retry.send).toBe(false);
+    expect(retry.batch?.batchId).toBe(batch.batchId);
   });
 });

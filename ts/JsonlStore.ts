@@ -1,7 +1,6 @@
-import { appendFile, mkdir, rename, unlink, writeFile } from "fs/promises";
+import { appendFile, mkdir, open, rename, unlink } from "fs/promises";
 import { createReadStream, existsSync } from "fs";
 import { createInterface } from "readline";
-import { fsyncSync, openSync, closeSync } from "fs";
 import path from "path";
 import { lock } from "proper-lockfile";
 import { logger } from "./logger.ts";
@@ -167,34 +166,28 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
    * Acquires lock.
    */
   async compact(): Promise<void> {
-    const lines = Array.from(this.docs.values())
-      .map((doc) => {
-        const { _id, $$deleted: _$$deleted, ...rest } = doc;
-        return JSON.stringify({ _id, ...rest });
-      })
-      .join("\n");
-    const content = lines ? lines + "\n" : "";
+    // Stream one record per write so a large spool never becomes one giant string.
+    const writeTo = async (target: string, sync: boolean): Promise<void> => {
+      const handle = await open(target, "w");
+      try {
+        for (const doc of this.docs.values()) {
+          const { _id, $$deleted: _$$deleted, ...rest } = doc;
+          await handle.write(JSON.stringify({ _id, ...rest }) + "\n");
+        }
+        if (sync) await handle.sync();
+      } finally {
+        await handle.close();
+      }
+    };
 
     try {
       await this.withLock(async () => {
-        // Write to temp file
-        await writeFile(this.tempPath, content);
-        // fsync temp file
-        // Windows requires a writable handle for FlushFileBuffers. More
-        // importantly, close in finally: Node can throw from fsyncSync there,
-        // and leaking this descriptor pins the route directory forever.
-        const fd = openSync(this.tempPath, "r+");
-        try {
-          fsyncSync(fd);
-        } finally {
-          closeSync(fd);
-        }
-        // Atomic rename
+        await writeTo(this.tempPath, true);
         await rename(this.tempPath, this.filePath);
       });
     } catch {
       // Fallback: direct overwrite (e.g. rename fails on Windows, or lock unavailable)
-      await writeFile(this.filePath, content);
+      await writeTo(this.filePath, false);
       await unlink(this.tempPath).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       });

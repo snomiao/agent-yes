@@ -594,6 +594,21 @@ describe("account webhook backend", () => {
     expect(stale.closed).toEqual({ code: 4008, reason: "auth timeout" });
   });
 
+  it("keeps an alarm armed for an overdue unauthenticated socket", async () => {
+    const f = await fixture();
+    const owner = await addAccount(f, "overdue-owner");
+    const endpoint = await createEndpoint(f, owner);
+    await deliver(f, endpoint, pingPayload(), { delivery: "overdue-1" });
+    const { hub, state } = f.hubs.get(endpoint.id)!;
+    state.sockets.push(
+      new FakeSocket({ endpointId: endpoint.id, authed: false, at: Date.now() - 60_000 }),
+    );
+    state.alarms.length = 0;
+    await (hub as any).scheduleNextAlarm();
+    expect(state.alarms.length).toBe(1);
+    expect(state.alarms[0]!).toBeLessThanOrEqual(Date.now() + 5);
+  });
+
   it("never restarts a hub sequence and never reuses a deleted endpoint id", async () => {
     const f = await fixture();
     const token = await addAccount(f, "sequence");
