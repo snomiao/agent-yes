@@ -141,7 +141,12 @@ import {
 } from "./remoteHealth.ts";
 import { isWebrtcSpec } from "./webrtcLink.ts";
 import { withIpcLock } from "./ipcLock.ts";
-import { revalidateLiveLogPath, withLiveLogPath } from "./liveLogPath.ts";
+import {
+  isProcFdPath,
+  liveLogExpectedPath,
+  openVerifiedLiveLog,
+  withLiveLogPath,
+} from "./liveLogPath.ts";
 import {
   clearRestartRequest,
   isDescendantOf,
@@ -5409,7 +5414,14 @@ export async function renderLogTailLines(
   logPath: string,
   n = 40,
   geom?: RenderGeom,
+  expectedLogPath?: string,
 ): Promise<string[] | null> {
+  // Never reuse pathname-keyed caches for a mutable `/proc/<pid>/fd/<n>` path:
+  // open and verify the descriptor's target + inode first, then read from that
+  // pinned handle directly.
+  if (isProcFdPath(logPath)) {
+    return renderLogTailLinesUncached(logPath, n, geom, expectedLogPath);
+  }
   // One render per log state per process: an `ay ls` row asks for the same tail up to four times (needs_input
   // twice, stuck, activity), each a fresh xterm replay — that was most of `ay ls`'s time. Keyed by the file's
   // size + mtime, so a long-running caller (serve) never gets a stale screen; the size cap bounds the memory.
@@ -5509,8 +5521,9 @@ async function renderLogTailLinesUncached(
   logPath: string,
   n: number,
   geom?: RenderGeom,
+  expectedLogPath?: string,
 ): Promise<string[] | null> {
-  const buf = await readLogTailBytes(logPath);
+  const buf = await readLogTailBytes(logPath, expectedLogPath);
   if (!buf) return null;
   try {
     // Render at the agent's REAL PTY geometry when provided — the raw log is full
@@ -5570,24 +5583,36 @@ async function renderComposerRows(
   record: GlobalPidRecord & { log_file: string },
   windows = COMPOSER_WINDOWS,
   fromContent = false,
+  expectedLogPath?: string,
 ): Promise<ReturnType<typeof rowsFromXterm> | null> {
   const logPath = record.log_file;
+  const expected = expectedLogPath ?? liveLogExpectedPath(record);
+  const procFd = isProcFdPath(logPath);
   const geom = (await readAgentPtysize(record)) ?? undefined;
-  const key = `${geom?.cols}x${geom?.rows}:${record.cli}:${windows.join()}`;
   const ruled = BOXED_COMPOSER_CLIS.has(record.cli);
+  const fh = await openVerifiedLiveLog(logPath, expected);
+  if (!fh) {
+    dropComposerTerm(logPath);
+    throw new Error(
+      procFd ? "recovered log descriptor changed or closed" : `cannot open ${logPath}`,
+    );
+  }
   try {
-    const { size } = await stat(logPath);
+    const st = await fh.stat();
+    const { size } = st;
     if (size === 0) return null;
+    const idKey = procFd ? `${st.dev}:${st.ino}:` : "";
+    const key = `${idKey}${geom?.cols}x${geom?.rows}:${record.cli}:${windows.join()}`;
     let ct = composerTerms.get(logPath);
     if (ct && (ct.key !== key || size < ct.offset)) {
-      dropComposerTerm(logPath); // resized, or the log was truncated
+      dropComposerTerm(logPath); // resized, inode changed, or the log was truncated
       ct = undefined;
     }
     let rows: ReturnType<typeof rowsFromXterm> | undefined;
     let next = 0;
     if (ct) {
       if (size > ct.offset) {
-        const delta = await readLogRange(logPath, ct.offset, size);
+        const delta = await readHandleRange(fh, ct.offset, size);
         await new Promise<void>((resolve) => ct!.term.write(delta, resolve));
         ct.offset += delta.length;
       }
@@ -5604,7 +5629,7 @@ async function renderComposerRows(
     }
     for (let w = next; w < windows.length; w++) {
       const from = Math.max(0, size - windows[w]!);
-      const buf = await readLogRange(logPath, from, size);
+      const buf = await readHandleRange(fh, from, size);
       const Terminal = await loadXtermTerminal();
       const term = new Terminal({
         cols: geom?.cols && geom.cols > 0 ? geom.cols : 200,
@@ -5638,6 +5663,8 @@ async function renderComposerRows(
   } catch (e) {
     dropComposerTerm(logPath);
     throw e;
+  } finally {
+    await fh.close().catch(() => null);
   }
 }
 
@@ -5652,11 +5679,14 @@ export async function readComposerState(
   windows = COMPOSER_WINDOWS,
 ): Promise<ComposerState> {
   if (!record.log_file) return { kind: "unknown", reason: "no log file recorded" };
-  const logPath = await revalidateLiveLogPath(record.log_file);
-  if (!logPath) return { kind: "unknown", reason: "recovered log descriptor changed or closed" };
   const ruled = BOXED_COMPOSER_CLIS.has(record.cli);
   try {
-    const rows = await renderComposerRows({ ...record, log_file: logPath }, windows);
+    const rows = await renderComposerRows(
+      record as GlobalPidRecord & { log_file: string },
+      windows,
+      false,
+      liveLogExpectedPath(record),
+    );
     if (!rows) return { kind: "unknown", reason: "log unreadable or empty" };
     const state = classifyComposer(rows, record.cli);
     const own =
@@ -5696,10 +5726,14 @@ export const DRAFT_STABLE_WAITS_MS = [1000, 2000, 4000, 8000];
 
 /** The bottom of the screen as plain text, to tell "unchanged" from "changed". */
 async function composerFingerprint(record: GlobalPidRecord): Promise<string | null> {
-  const logPath = await revalidateLiveLogPath(record.log_file);
-  if (!logPath) return null;
+  if (!record.log_file) return null;
   try {
-    const rows = await renderComposerRows({ ...record, log_file: logPath });
+    const rows = await renderComposerRows(
+      record as GlobalPidRecord & { log_file: string },
+      COMPOSER_WINDOWS,
+      false,
+      liveLogExpectedPath(record),
+    );
     return rows
       ? rows
           .slice(-8)
@@ -5758,23 +5792,26 @@ export async function submitStableDraft(
   return false;
 }
 
-/** Bytes `[from, to)` of a log file. */
-async function readLogRange(logPath: string, from: number, to: number): Promise<Uint8Array> {
-  const fh = await open(logPath, "r");
-  try {
-    const buf = Buffer.alloc(Math.max(0, to - from));
-    const { bytesRead } = await fh.read(buf, 0, buf.length, from);
-    return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
-  } finally {
-    await fh.close();
-  }
+/** Bytes `[from, to)` from an already-opened FileHandle. */
+async function readHandleRange(
+  fh: Awaited<ReturnType<typeof open>>,
+  from: number,
+  to: number,
+): Promise<Uint8Array> {
+  const buf = Buffer.alloc(Math.max(0, to - from));
+  const { bytesRead } = await fh.read(buf, 0, buf.length, from);
+  return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
 }
 
-async function readLogTailBytes(logPath: string): Promise<Uint8Array | null> {
+async function readLogTailBytes(
+  logPath: string,
+  expectedLogPath?: string,
+): Promise<Uint8Array | null> {
   const TAIL_BYTES = 32 * 1024;
   let buf: Uint8Array;
   try {
-    const fh = await open(logPath, "r");
+    const fh = await openVerifiedLiveLog(logPath, expectedLogPath);
+    if (!fh) return null;
     try {
       const { size } = await fh.stat();
       if (size === 0) return null;
@@ -6361,17 +6398,14 @@ async function renderSendScreen(
   record: GlobalPidRecord & { log_file: string },
   geometry?: RenderGeom,
 ): Promise<string[] | null> {
-  const logPath = await revalidateLiveLogPath(record.log_file);
-  if (!logPath) return null;
+  const expected = liveLogExpectedPath(record);
   if (record.cli === "claude") {
-    const rows = await renderComposerRows(
-      { ...record, log_file: logPath },
-      COMPOSER_WINDOWS,
-      true,
-    ).catch(() => undefined);
+    const rows = await renderComposerRows(record, COMPOSER_WINDOWS, true, expected).catch(
+      () => undefined,
+    );
     if (rows !== undefined) return rows ? rows.map((r) => r.text) : null;
   }
-  return await renderLogTailLines(logPath, 40, geometry);
+  return await renderLogTailLines(record.log_file, 40, geometry, expected);
 }
 
 export const SEND_EXIT_QUEUED = 4;
@@ -6415,9 +6449,12 @@ export async function ensureAgyComposerFocus(
     opts.readRows ??
     (async () => {
       if (!record.log_file) return null;
-      const rows = await renderComposerRows({ ...record, log_file: record.log_file }).catch(
-        () => null,
-      );
+      const rows = await renderComposerRows(
+        record as GlobalPidRecord & { log_file: string },
+        COMPOSER_WINDOWS,
+        false,
+        liveLogExpectedPath(record),
+      ).catch(() => null);
       return rows ? rows.map((r) => r.text) : null;
     });
   const write = opts.write ?? ((data: string) => writeToIpc(fifoPath, data));
@@ -6464,7 +6501,7 @@ export async function submitAndConfirm(
   evidenceAvailable: boolean;
 }> {
   const logFile = record.log_file!;
-  const target = { ...record, log_file: logFile };
+  const target = record as GlobalPidRecord & { log_file: string };
   const geometry = (await readAgentPtysize(record)) ?? undefined;
   const cfg = (await cliDefaults())[record.cli];
   let screenRead = await renderSendScreen(target, geometry);
@@ -6570,7 +6607,7 @@ async function deliverBody(
     const beforePaste =
       canConfirm && record.log_file
         ? await renderSendScreen(
-            { ...record, log_file: record.log_file },
+            record as GlobalPidRecord & { log_file: string },
             (await readAgentPtysize(record)) ?? undefined,
           )
         : null;
@@ -6610,7 +6647,7 @@ export async function interruptSendTarget(
   const result = await interruptBeforeSend(record.cli, {
     readState: async () => {
       if (!record.log_file) return "unknown";
-      const screen = await renderSendScreen({ ...record, log_file: record.log_file });
+      const screen = await renderSendScreen(record as GlobalPidRecord & { log_file: string });
       return screen ? interruptScreenState(record.cli, screen, cfg) : "unknown";
     },
     write: (code) => writeToIpc(fifoPath, code),
@@ -6629,7 +6666,7 @@ export async function interruptSendTarget(
 async function interruptPermissionPrompt(record: GlobalPidRecord): Promise<boolean> {
   if (!record.log_file) return false;
   const cfg = (await cliDefaults())[record.cli] ?? {};
-  const screen = await renderSendScreen({ ...record, log_file: record.log_file });
+  const screen = await renderSendScreen(record as GlobalPidRecord & { log_file: string });
   return screen ? interruptScreenState(record.cli, screen, cfg) === "permission" : false;
 }
 
@@ -7605,10 +7642,10 @@ async function cmdSend(
   // message landed and how the agent reacted — no separate `ay tail` round-trip.
   // Rendered fresh from the log after the settle/confirm wait above, so it
   // reflects the post-submit state. Best-effort: a missing/empty log just skips.
-  const tailLogPath = await revalidateLiveLogPath(record.log_file);
-  if (tailLogPath) {
+  if (record.log_file) {
     const geom = (await readAgentPtysize(record)) ?? undefined;
-    const tail = (await renderLogTailLines(tailLogPath, 10, geom)) ?? [];
+    const tail =
+      (await renderLogTailLines(record.log_file, 10, geom, liveLogExpectedPath(record))) ?? [];
     let end = tail.length;
     while (end > 0 && tail[end - 1]!.trim() === "") end--; // drop trailing blanks
     const trimmed = tail.slice(0, end);

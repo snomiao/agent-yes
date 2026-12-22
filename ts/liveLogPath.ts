@@ -12,8 +12,21 @@
  * fails with ENOENT and a message that DID land is reported as not confirmed.
  */
 import { existsSync } from "node:fs";
-import { readdir, readlink } from "node:fs/promises";
+import { open, readdir, readlink, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
+
+const PROC_FD_RE = /(?:^|\/)proc\/\d+\/fd\/\d+$/;
+
+/** Per-record expected original log path for records whose log_file was recovered via /proc fd. */
+const liveLogExpected = new WeakMap<object, string>();
+
+export function isProcFdPath(filePath: string | null | undefined): boolean {
+  return Boolean(filePath) && PROC_FD_RE.test(filePath!);
+}
+
+export function liveLogExpectedPath(record: object | null | undefined): string | undefined {
+  return record ? liveLogExpected.get(record) : undefined;
+}
 
 export async function resolveLiveLogPath(
   logFile: string | null | undefined,
@@ -35,33 +48,46 @@ export async function resolveLiveLogPath(
   return null;
 }
 
-const PROC_FD_RE = /(?:^|\/)proc\/\d+\/fd\/\d+$/;
-const RECOVERED_FD_CACHE_MAX = 256;
-
-/** Last expected original log path recorded for a recovered proc fd path. */
-const recoveredFdExpected = new Map<string, string>();
-
 /**
- * Re-check a recovered `/proc/<pid>/fd/<n>` path before reading from it.
- *
- * `/proc/<pid>/fd/<n>` follows the descriptor number, not the inode: if the
- * writer closes fd `<n>` and reuses the number for another file, reading the
- * cached path would silently read an unrelated file. Returns `livePath` when
- * it is a regular path or its symlink still targets `expectedLogPath` (or
- * `${expectedLogPath} (deleted)`), and `null` if the descriptor vanished or
- * now points somewhere else.
+ * Open `livePath` for reading and, when it is a `/proc/<pid>/fd/<n>` path,
+ * verify AFTER opening that the descriptor still links to `expectedLogPath`
+ * (or `${expectedLogPath} (deleted)`) and that `stat(livePath)` matches
+ * `fstat()` on `(dev, ino)`. Fails closed (`null`) if `expectedLogPath` is
+ * missing, the link target changed, or the inode no longer matches — avoiding
+ * any TOCTOU reopen of a reused fd number.
  */
-export async function revalidateLiveLogPath(
+export async function openVerifiedLiveLog(
   livePath: string | null | undefined,
   expectedLogPath?: string | null,
-): Promise<string | null> {
+): Promise<FileHandle | null> {
   if (!livePath) return null;
-  const expected = expectedLogPath ?? recoveredFdExpected.get(livePath);
-  if (!expected || livePath === expected) return livePath;
-  if (!PROC_FD_RE.test(livePath)) return livePath;
-  const target = await readlink(livePath).catch(() => null);
-  if (target === expected || target === `${expected} (deleted)`) return livePath;
-  return null;
+  const procFd = isProcFdPath(livePath);
+  if (procFd && !expectedLogPath) return null;
+  let fh: FileHandle;
+  try {
+    fh = await open(livePath, "r");
+  } catch {
+    return null;
+  }
+  if (!procFd) return fh;
+  try {
+    const [fdStat, linkTarget, pathStat] = await Promise.all([
+      fh.stat(),
+      readlink(livePath).catch(() => null),
+      stat(livePath).catch(() => null),
+    ]);
+    const expectedOk =
+      linkTarget === expectedLogPath || linkTarget === `${expectedLogPath} (deleted)`;
+    const inodeOk = pathStat !== null && pathStat.dev === fdStat.dev && pathStat.ino === fdStat.ino;
+    if (!expectedOk || !inodeOk) {
+      await fh.close().catch(() => null);
+      return null;
+    }
+    return fh;
+  } catch {
+    await fh.close().catch(() => null);
+    return null;
+  }
 }
 
 /**
@@ -80,11 +106,9 @@ export async function withLiveLogPath<
     procRoot,
   );
   if (live && live !== record.log_file) {
-    if (recoveredFdExpected.size >= RECOVERED_FD_CACHE_MAX) {
-      recoveredFdExpected.delete(recoveredFdExpected.keys().next().value!);
-    }
-    recoveredFdExpected.set(live, record.log_file!);
-    return { ...record, log_file: live };
+    const updated = { ...record, log_file: live };
+    liveLogExpected.set(updated, record.log_file!);
+    return updated;
   }
   return record;
 }
