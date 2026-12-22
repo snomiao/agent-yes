@@ -161,6 +161,7 @@ import {
   bodyHash,
   classifyComposer,
   BOXED_COMPOSER_CLIS,
+  composerFingerprintRows,
   composerBoxed,
   composerPromptRow,
   hasAgyFocusedSubagentRow,
@@ -5579,6 +5580,16 @@ function dropComposerTerm(logPath: string) {
   composerTerms.delete(logPath);
 }
 
+const SEPARATOR_ROW_RE = /^\s*[─━]{3,}/u;
+/** Chrome only Claude's own composer draws under its input box (never under a modal). */
+const COMPOSER_FOOTER_RE =
+  /\? for shortcuts|shift\+tab|bypass permissions|accept edits|plan mode/iu;
+/** Chrome of a selection / permission dialog. */
+const DIALOG_FOOTER_RE = /esc to cancel|enter to select|tab to amend|to navigate/iu;
+
+/** Row sets from a sparse viewport that positively shows a live dialog. */
+const liveDialogRows = new WeakSet<object>();
+
 /**
  * The bottom 40 rows of a log as the composer check sees them: rendered from
  * the 32 KB tail and, for Claude and agy, from further back until its composer box is
@@ -5596,6 +5607,12 @@ async function renderComposerRows(
   const procFd = isProcFdPath(logPath);
   const geom = (await readAgentPtysize(record)) ?? undefined;
   const ruled = BOXED_COMPOSER_CLIS.has(record.cli);
+  const hasBox = (rows: ReturnType<typeof rowsFromXterm>) =>
+    composerBoxed(
+      rows.map((row) => row.text),
+      record.cli,
+      ruled,
+    );
   const fh = await openVerifiedLiveLog(logPath, expected);
   if (!fh) {
     dropComposerTerm(logPath);
@@ -5615,6 +5632,7 @@ async function renderComposerRows(
       ct = undefined;
     }
     let rows: ReturnType<typeof rowsFromXterm> | undefined;
+    let term: ComposerTerm["term"] | undefined;
     let next = 0;
     if (ct) {
       if (size > ct.offset) {
@@ -5622,31 +5640,25 @@ async function renderComposerRows(
         await new Promise<void>((resolve) => ct!.term.write(delta, resolve));
         ct.offset += delta.length;
       }
+      term = ct.term;
       rows = rowsFromXterm(ct.term as never, 40, fromContent);
       next = ct.whole ? windows.length : ct.window + 1;
-      if (
-        composerBoxed(
-          rows.map((r) => r.text),
-          record.cli,
-          ruled,
-        )
-      )
-        next = windows.length;
+      if (hasBox(rows)) next = windows.length;
     }
     for (let w = next; w < windows.length; w++) {
       const from = Math.max(0, size - windows[w]!);
       const buf = await readHandleRange(fh, from, size);
       const Terminal = await loadXtermTerminal();
-      const term = new Terminal({
+      const fresh = new Terminal({
         cols: geom?.cols && geom.cols > 0 ? geom.cols : 200,
         rows: geom?.rows && geom.rows > 0 ? geom.rows : 50,
         scrollback: 1000,
         allowProposedApi: true,
       });
-      await new Promise<void>((resolve) => term.write(buf, resolve));
+      await new Promise<void>((resolve) => fresh.write(buf, resolve));
       dropComposerTerm(logPath);
       composerTerms.set(logPath, {
-        term,
+        term: fresh,
         key,
         window: w,
         offset: from + buf.length,
@@ -5654,16 +5666,91 @@ async function renderComposerRows(
       });
       if (composerTerms.size > COMPOSER_TERMS_MAX)
         dropComposerTerm(composerTerms.keys().next().value!); // oldest first
-      rows = rowsFromXterm(term as never, 40, fromContent);
-      if (
-        from === 0 ||
-        composerBoxed(
-          rows.map((r) => r.text),
-          record.cli,
-          ruled,
-        )
-      )
-        break;
+      term = fresh;
+      rows = rowsFromXterm(fresh as never, 40, fromContent);
+      if (from === 0 || hasBox(rows)) break;
+    }
+    if (
+      !fromContent &&
+      ruled &&
+      term &&
+      rows &&
+      !hasBox(rows) &&
+      composerTerms.get(logPath)?.whole
+    ) {
+      // An otherwise blank viewport can put the real box above the usual tail.
+      // Only fall back after a complete replay (from byte 0) lacked a box in
+      // the tail, so a real bottom composer from earlier in the log still wins,
+      // and reject a viewport that shows a live permission/menu dialog below
+      // the box (ignoring stale working lines above it).
+      const viewport = rowsFromXterm(term as never, 40, "viewport");
+      const boxed = hasBox(viewport);
+      const cfg = (await cliDefaults())[record.cli];
+      // Only the prompt row and the rows below it can hold a live dialog (a boxed
+      // menu's cursor row `❯ 1. Yes` IS the prompt row); stale menu text above a
+      // valid empty box (e.g. `❯ 1. Review`) must not discard the composer.
+      const texts = viewport.map((r) => r.text);
+      const promptIdx = composerPromptRow(texts, record.cli);
+      // In a valid box the prompt row is the composer's own: a draft that reads
+      // `1. Review the changes` matches the numbered-menu pattern without being
+      // one, so only the rows under it can show a dialog. Without a valid box
+      // the prompt row may itself be the menu's cursor row.
+      const below = promptIdx >= 0 ? texts.slice(boxed ? promptIdx + 1 : promptIdx) : texts;
+      // Checked even when the viewport has no valid box: a menu's own `❯ 1. Allow`
+      // row under an empty composer makes composerBoxed reject the box, and the
+      // dialog must still be seen.
+      // Structural, wording-free rule, confined to the box and the rows below it
+      // (history above the box never counts): a cursor on option 1 followed by an
+      // option 2 is a choice menu and fails closed, unless Claude's composer footer
+      // sits under the box and no dialog footer does (a real two-item typed draft).
+      const boxBottom = texts.findIndex((t, i) => i > promptIdx && SEPARATOR_ROW_RE.test(t));
+      const afterBox = promptIdx >= 0 && boxBottom >= 0 ? texts.slice(boxBottom + 1) : [];
+      const inBoxAndBelow = promptIdx >= 0 ? texts.slice(promptIdx + 1) : [];
+      const numberedMenu =
+        promptIdx >= 0 &&
+        /^\s*[❯›>]\s*1\.\s+\S/u.test(texts[promptIdx]!) &&
+        inBoxAndBelow.some((t) => /^\s*2\.\s+\S/u.test(t)) &&
+        !(
+          afterBox.some((t) => COMPOSER_FOOTER_RE.test(t)) &&
+          !inBoxAndBelow.some((t) => DIALOG_FOOTER_RE.test(t))
+        );
+      // Explicit dialog chrome under the box is positive evidence by itself, numbered
+      // or not (`❯ Continue` / `  Exit` + `Enter to select`): such a dialog is never
+      // submitted into. A composer footer under the box means the chrome is not one.
+      // Chrome INSIDE the box (`❯ Continue` / `  Exit` / `  Enter to select` under one
+      // rule pair) counts as much as chrome under the closing rule.
+      const insideBox =
+        promptIdx >= 0 && boxBottom >= 0 ? texts.slice(promptIdx + 1, boxBottom) : [];
+      const footerDialog = [...insideBox, ...afterBox].some((t) => DIALOG_FOOTER_RE.test(t));
+      // The cursor row of a valid box is skipped above, yet a SPECIFIC configured
+      // dialog pattern on it (`❯ Yes, I trust this folder`) is still a live dialog.
+      // Only the generic numbered-cursor pattern is exempt (an ordinary `1. ...` draft).
+      const cursorRowDialog =
+        boxed &&
+        promptIdx >= 0 &&
+        !!cfg?.needsInput?.length &&
+        !!classifyNeedsInput([texts[promptIdx]!], {
+          needsInput: cfg.needsInput.filter((rx: RegExp) => {
+            rx.lastIndex = 0;
+            const generic = rx.test("❯ 1. Review the changes");
+            rx.lastIndex = 0;
+            return !generic;
+          }),
+          working: [],
+        });
+      const dialog =
+        numberedMenu ||
+        footerDialog ||
+        cursorRowDialog ||
+        (cfg?.needsInput?.length
+          ? classifyNeedsInput(below, { needsInput: cfg.needsInput, working: [] })
+          : null);
+      if (boxed || dialog) {
+        // A live dialog stays visible (never the blank tail): readComposerState
+        // reads it as hidden, so a send parks instead of typing into the dialog.
+        rows = viewport;
+        if (dialog) liveDialogRows.add(rows);
+      }
     }
     return rows ?? [];
   } catch (e) {
@@ -5694,6 +5781,13 @@ export async function readComposerState(
       liveLogExpectedPath(record),
     );
     if (!rows) return { kind: "unknown", reason: "log unreadable or empty" };
+    if (liveDialogRows.has(rows))
+      return {
+        kind: "hidden",
+        reason: "a permission or selection dialog is open on screen",
+        // Non-submittable: Enter would answer the dialog, never submit a draft.
+        picker: true,
+      };
     const state = classifyComposer(rows, record.cli);
     const own =
       state.kind === "draft"
@@ -5730,7 +5824,7 @@ export async function readComposerState(
 /** Waits between re-reads of a draft before it counts as abandoned (~15 s in all). */
 export const DRAFT_STABLE_WAITS_MS = [1000, 2000, 4000, 8000];
 
-/** The bottom of the screen as plain text, to tell "unchanged" from "changed". */
+/** The active composer rows as plain text, to tell "unchanged" from "changed". */
 async function composerFingerprint(record: GlobalPidRecord): Promise<string | null> {
   if (!record.log_file) return null;
   try {
@@ -5741,10 +5835,10 @@ async function composerFingerprint(record: GlobalPidRecord): Promise<string | nu
       liveLogExpectedPath(record),
     );
     return rows
-      ? rows
-          .slice(-8)
-          .map((r) => r.text)
-          .join("\n")
+      ? composerFingerprintRows(
+          rows.map((r) => r.text),
+          record.cli,
+        ).join("\n")
       : null;
   } catch {
     return null;
@@ -6715,8 +6809,11 @@ async function interruptPermissionPrompt(record: GlobalPidRecord): Promise<boole
 
 // Drainer pacing: poll the parked target with a φ backoff from 500 ms up to 5 s,
 // reset after every delivery. Worst case a message waits PENDING_MAX_AGE_MS.
+// Periodically drop the cached composer renderer while waiting without progress
+// so a stale incremental xterm state recovers without exiting the drainer.
 const DRAIN_POLL_BASE_MS = 500;
 const DRAIN_POLL_CAP_MS = 5000;
+const DRAIN_RENDERER_RESET_MS = 2 * 60_000;
 
 function drainerLockPath(pid: number): string {
   return path.join(agentYesHome(), "pending", `${pid}.drainer`);
@@ -6756,6 +6853,10 @@ export function drainerLauncher(
 }
 
 /** Start the per-target drainer unless one is already running. */
+export function drainerStartFailedNote(pid: number): string {
+  return `ay send: the drainer did not start; run: ay send-drain ${pid}\n`;
+}
+
 async function ensureSendDrainer(pid: number): Promise<number | null> {
   const existing = await liveDrainer(pid);
   if (existing) return existing;
@@ -6787,9 +6888,20 @@ function pidAlive(pid: number): boolean {
  * exits, or every message expired. One drainer per target (a pid file under
  * pending/); a second one exits at once. Normally started by `ay send` itself.
  */
-async function cmdSendDrain(rest: string[]): Promise<number> {
+export async function cmdSendDrain(
+  rest: string[],
+  opts?: {
+    pollBaseMs?: number;
+    pollCapMs?: number;
+    rendererResetMs?: number;
+    onRendererReset?: (logPath: string) => void;
+  },
+): Promise<number> {
   const pid = Number(rest[0]);
   if (!Number.isInteger(pid) || pid <= 0) throw new Error("usage: ay send-drain <pid>");
+  const pollBaseMs = opts?.pollBaseMs ?? DRAIN_POLL_BASE_MS;
+  const pollCapMs = opts?.pollCapMs ?? DRAIN_POLL_CAP_MS;
+  const rendererResetMs = opts?.rendererResetMs ?? DRAIN_RENDERER_RESET_MS;
   const lockFile = drainerLockPath(pid);
   await mkdir(path.dirname(lockFile), { recursive: true });
   const other = await liveDrainer(pid);
@@ -6802,6 +6914,10 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
   if ((await liveDrainer(pid)) !== process.pid) return 0;
   try {
     let attempt = 0;
+    let resetDeadline = performance.now() + rendererResetMs;
+    // Track the log state at the last renderer reset so an unchanged large log
+    // is not dropped and replayed from scratch on every idle interval.
+    let lastResetLog: { path: string; size: number; mtimeMs: number } | null = null;
     // sender + body hash → when this drainer delivered it: a second parked copy
     // of the same message from the same agent within the window is dropped.
     const delivered = new Map<string, number>();
@@ -6857,6 +6973,31 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
       }
       const found = (await readGlobalPids()).find((r) => r.pid === pid);
       const record = found && (found.mode === "stream" ? found : await withLiveLogPath(found));
+      if (performance.now() >= resetDeadline) {
+        if (record?.log_file && !(await isUserTyping(pid))) {
+          const st = await stat(record.log_file).catch(() => null);
+          const changed =
+            !lastResetLog ||
+            lastResetLog.path !== record.log_file ||
+            !st ||
+            lastResetLog.size !== st.size ||
+            lastResetLog.mtimeMs !== st.mtimeMs;
+          if (changed) {
+            // Feed any newly appended bytes into the cached renderer before
+            // deciding to drop it, so an active draft (or live empty prompt)
+            // that arrived since the previous poll is never discarded.
+            const current = await readComposerState(record);
+            if (current.kind === "unknown") {
+              dropComposerTerm(record.log_file);
+              opts?.onRendererReset?.(record.log_file);
+              lastResetLog = st
+                ? { path: record.log_file, size: st.size, mtimeMs: st.mtimeMs }
+                : null;
+            }
+          }
+        }
+        resetDeadline = performance.now() + rendererResetMs;
+      }
       if (record && !isSlashCommand(msgBody) && !isExitRequest(msgBody)) {
         const { waitForUsagePace } = await import("./usagePace.ts");
         await waitForUsagePace(record.cwd, record.cli, () => pidAlive(pid));
@@ -6899,11 +7040,13 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
           submission: d.submission,
         } as MessageRecord);
         attempt = 0;
+        resetDeadline = performance.now() + rendererResetMs;
+        lastResetLog = null;
         continue;
       }
       attempt++;
       await new Promise((r) =>
-        setTimeout(r, Math.min(DRAIN_POLL_CAP_MS, DRAIN_POLL_BASE_MS * 1.618 ** (attempt - 1))),
+        setTimeout(r, Math.min(pollCapMs, pollBaseMs * 1.618 ** (attempt - 1))),
       );
     }
   } finally {
@@ -7638,6 +7781,10 @@ async function cmdSend(
         `you sent this exact message to pid ${record.pid} ${ago}s ago and it was ${dup.outcome}`,
       ) + "\n",
     );
+    if (dup.outcome === "queued" && (await listPending(record.pid)).length) {
+      const dupDrainer = await ensureSendDrainer(record.pid);
+      if (!dupDrainer) process.stderr.write(drainerStartFailedNote(record.pid));
+    }
     return dup.outcome === "queued"
       ? SEND_EXIT_QUEUED
       : dup.outcome === "unconfirmed"
@@ -7651,9 +7798,7 @@ async function cmdSend(
     );
     process.stderr.write(
       queuedReceipt("parked", parkReason!) +
-        (drainer
-          ? ` (drainer pid ${drainer})\n`
-          : `\nay send: the drainer did not start; run: ay send-drain ${record.pid}\n`),
+        (drainer ? ` (drainer pid ${drainer})\n` : `\n${drainerStartFailedNote(record.pid)}`),
     );
     if (body)
       await recordMessage({

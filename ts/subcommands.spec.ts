@@ -5406,6 +5406,142 @@ describe("subcommands.cmdSend unreachable exit status", () => {
     }
   });
 
+  it.skipIf(!itUnix)(
+    "parks a send, end to end, when the sparse viewport shows a live permission dialog",
+    async () => {
+      const fs = await import("fs");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { listPending, pendingDir } = await import("./composerGuard.ts");
+      const fifo = await liveFifo(process.pid);
+      if (!fifo) return;
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-dialog-send-"));
+      const savedForce = process.env.AGENT_YES_FORCE_SEND;
+      const savedAyPid = process.env.AGENT_YES_PID;
+      delete process.env.AGENT_YES_FORCE_SEND;
+      delete process.env.AGENT_YES_PID;
+      const cap = captureStderr();
+      try {
+        const rule = `\x1b[90m${"─".repeat(200)}\x1b[0m`;
+        const menus = [
+          ["  > Yes, I trust this folder", "    No, exit"],
+          // A numbered menu's own prompt-looking row makes the box invalid.
+          ["❯ 1. Allow", "  2. Deny"],
+        ];
+        for (const [i, menu] of menus.entries()) {
+          const log_file = path.join(dir, `dialog${i}.raw.log`);
+          await writeFile(
+            log_file,
+            "\x1b[2J\x1b[H" +
+              ["  Running tool… (esc to interrupt)", rule, "❯ ", rule, ...menu].join("\r\n"),
+          );
+          await appendGlobalPid({
+            pid: process.pid,
+            cli: "claude",
+            prompt: "dialog-test",
+            cwd: process.cwd(),
+            log_file,
+            fifo_file: fifo,
+            status: "active",
+            exit_code: null,
+            exit_reason: null,
+            started_at: Date.now(),
+          });
+          const mod = await loadModule();
+          await mod.runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            `hello-dialog-${i}`,
+            "--no-wait",
+          ]);
+          // Nothing may reach the dialog's stdin; the message waits in the queue.
+          const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+          const buf = Buffer.alloc(4096);
+          let got = 0;
+          try {
+            got = fs.readSync(fd, buf, 0, buf.length, null);
+          } catch (err: any) {
+            if (err?.code !== "EAGAIN") throw err;
+          } finally {
+            fs.closeSync(fd);
+          }
+          expect(got).toBe(0);
+          expect((await listPending(process.pid)).length).toBe(1);
+          // A queued message would park the next send by itself; start each fresh.
+          await rm(pendingDir(process.pid), { recursive: true, force: true });
+        }
+      } finally {
+        cap.restore();
+        if (savedForce !== undefined) process.env.AGENT_YES_FORCE_SEND = savedForce;
+        if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
+        await rm(dir, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
+  it.skipIf(!itUnix)(
+    "ay submit writes nothing when the sparse viewport shows a live permission dialog",
+    async () => {
+      const fs = await import("fs");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const fifo = await liveFifo(process.pid);
+      if (!fifo) return;
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-dialog-submit-"));
+      const savedForce = process.env.AGENT_YES_FORCE_SEND;
+      const savedAyPid = process.env.AGENT_YES_PID;
+      delete process.env.AGENT_YES_FORCE_SEND;
+      delete process.env.AGENT_YES_PID;
+      const cap = captureStderr();
+      try {
+        const rule = `\x1b[90m${"─".repeat(200)}\x1b[0m`;
+        const log_file = path.join(dir, "dialog.raw.log");
+        await writeFile(
+          log_file,
+          "\x1b[2J\x1b[H" +
+            [
+              "  Running tool… (esc to interrupt)",
+              rule,
+              "❯ ",
+              rule,
+              "  > Yes, I trust this folder",
+              "    No, exit",
+            ].join("\r\n"),
+        );
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "claude",
+          prompt: "dialog-test",
+          cwd: process.cwd(),
+          log_file,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+        });
+        const mod = await loadModule();
+        await mod.runSubcommand(["bun", "cli.js", "submit", String(process.pid)]);
+        const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+        const buf = Buffer.alloc(64);
+        let got = 0;
+        try {
+          got = fs.readSync(fd, buf, 0, buf.length, null);
+        } catch (err: any) {
+          if (err?.code !== "EAGAIN") throw err;
+        } finally {
+          fs.closeSync(fd);
+        }
+        expect(got).toBe(0);
+      } finally {
+        cap.restore();
+        if (savedForce !== undefined) process.env.AGENT_YES_FORCE_SEND = savedForce;
+        if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
+        await rm(dir, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
   it.skipIf(!itUnix)("exits the same way when the reader dies MID-SEND, end to end", async () => {
     // The window the preflight probe cannot cover, driven through cmdSend rather
     // than asserted on a predicate: reachable when the send starts, gone before
@@ -5605,6 +5741,294 @@ describe("drainerLauncher", () => {
   });
 });
 
+describe("send-drain recovery", () => {
+  it.skipIf(process.platform === "win32")(
+    "recovers a stale cached renderer after the reset deadline and delivers with no second send",
+    async () => {
+      const { cmdSendDrain, readComposerState } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-stale.raw.log");
+      await writeFile(fifo, "");
+      const padTo = (s: string, bytes: number) => {
+        const len = Buffer.byteLength(s, "utf-8");
+        return s + " ".repeat(Math.max(0, bytes - len));
+      };
+      const fixedBytes = 128;
+      // Start with a partial redraw showing only the background-agent footer.
+      await writeFile(log, padTo("  ← 2 agents · ↓ to manage", fixedBytes));
+      const record = {
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      };
+      await appendGlobalPid(record);
+      // Deterministically populate the incremental composer cache at fixedBytes,
+      // then overwrite the log in place at the exact same byte length so the
+      // cached renderer stays stale until the reset deadline drops it.
+      expect((await readComposerState(record)).kind).toBe("unknown");
+      await writeFile(
+        log,
+        padTo("\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage", fixedBytes),
+      );
+      expect((await readComposerState(record)).kind).toBe("unknown");
+
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const drain = cmdSendDrain([String(pid)], {
+        pollBaseMs: 20,
+        pollCapMs: 40,
+        rendererResetMs: 80,
+        onRendererReset: () => {
+          resets++;
+        },
+      });
+
+      // Crossing the reset deadline drops the stale cache, replays the log
+      // fresh, and delivers with no second send or manual restart.
+      expect(await drain).toBe(0);
+      expect(resets).toBeGreaterThanOrEqual(1);
+      expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+      expect(await listPending(pid)).toEqual([]);
+      await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps polling past the reset deadline without repeatedly resetting an unchanged log",
+    async () => {
+      const { cmdSendDrain } = await loadModule();
+      const { enqueuePending, listPending, readPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer.raw.log");
+      await writeFile(fifo, "");
+      // A partial redraw shows the background-agent footer but no composer.
+      await writeFile(log, "  ← 2 agents · ↓ to manage");
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      });
+      const message = await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const name = `${message.id}.json`;
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let settled = false;
+      let resets = 0;
+      let resolveFirstReset!: () => void;
+      const firstReset = new Promise<void>((r) => (resolveFirstReset = r));
+      const drain = cmdSendDrain([String(pid)], {
+        pollBaseMs: 20,
+        pollCapMs: 40,
+        rendererResetMs: 50,
+        onRendererReset: () => {
+          resets++;
+          if (resets === 1) resolveFirstReset();
+        },
+      }).finally(() => {
+        settled = true;
+      });
+
+      // Wait for the first reset, then across several more reset intervals
+      // while the log is unchanged: the drainer must stay alive and reset at most once.
+      await firstReset;
+      await new Promise((r) => setTimeout(r, 180));
+      expect(settled).toBe(false);
+      expect(resets).toBe(1);
+      expect((await readFile(lock, "utf-8")).trim()).toBe(String(pid));
+      expect(await listPending(pid)).toEqual([name]);
+      expect(await readPending(pid, name)).toEqual(message);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+
+      // Once a sparse visible empty prompt appears, the same drainer delivers
+      // the queued message with no second send and no manual restart.
+      appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      expect(await drain).toBe(0);
+      expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+      expect(await listPending(pid)).toEqual([]);
+      await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not reset a cached renderer while it sees an active draft",
+    async () => {
+      const { cmdSendDrain } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-draft.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(
+        log,
+        "\x1b[2J\x1b[H─────\r\n❯ keep typing\r\n─────\r\n  ← 2 agents · ↓ to manage",
+      );
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        interrupt: true,
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        const drain = cmdSendDrain([String(pid)], {
+          pollBaseMs: 20,
+          pollCapMs: 40,
+          rendererResetMs: 60,
+          onRendererReset: () => {
+            resets++;
+          },
+        });
+
+        // Append partial redraws while the draft stays active across multiple
+        // reset deadlines: the cached renderer must not be dropped.
+        await new Promise((r) => setTimeout(r, 100));
+        appendFileSync(log, "\x1b[2;3Hkeep typing more");
+        await new Promise((r) => setTimeout(r, 140));
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("");
+
+        // Once the draft clears to an empty prompt, the drainer delivers.
+        appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+        expect(await drain).toBe(0);
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+        expect(await listPending(pid)).toEqual([]);
+        await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refreshes the cached renderer before resetting when a draft appears after an unknown poll",
+    async () => {
+      const { cmdSendDrain, readComposerState } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-unknown-to-draft.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "  ← 2 agents · ↓ to manage");
+      const record = {
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      };
+      await appendGlobalPid(record);
+      // Pre-warm the cache on the initial unknown screen so poll 1 completes immediately.
+      expect((await readComposerState(record)).kind).toBe("unknown");
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        interrupt: true,
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        const drain = cmdSendDrain([String(pid)], {
+          pollBaseMs: 180,
+          pollCapMs: 180,
+          rendererResetMs: 100,
+          onRendererReset: () => {
+            resets++;
+          },
+        });
+
+        // Wait for the drainer lock + poll 1 (unknown) to enter the 180ms backoff,
+        // then append a draft before poll 2 crosses rendererResetMs (100ms).
+        await new Promise((r) => setTimeout(r, 90));
+        appendFileSync(
+          log,
+          "\x1b[2J\x1b[H─────\r\n❯ draft arrived before reset\r\n─────\r\n  ← 2 agents · ↓ to manage",
+        );
+        // Let poll 2 cross the reset deadline and refresh the cached renderer.
+        await new Promise((r) => setTimeout(r, 220));
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("");
+
+        // Once the draft clears, the drainer delivers with zero renderer resets.
+        appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+        expect(await drain).toBe(0);
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+        expect(await listPending(pid)).toEqual([]);
+        await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
+});
+
 describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () => {
   // A renderer that addresses rows absolutely and re-emits only the rows that
   // changed: the full frame (both rules, the empty prompt) is drawn once, then
@@ -5710,7 +6134,207 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       expect(await readFile(fifo_file, "utf-8")).toBe("");
     });
 
+    it("leaves a tall draft alone when an upper line above the last 8 rows changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+      const tallDraft = (firstLine: string) =>
+        [
+          "\x1b[2J\x1b[H",
+          rule,
+          `❯ ${firstLine}`,
+          ...Array.from({ length: 8 }, (_, i) => `  line ${i + 1}`),
+          rule,
+          `${GRAY}  ? for shortcuts\x1b[0m`,
+        ].join("\r\n");
+      await writeFile(log_file, tallDraft("draft head v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "claude", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, tallDraft("draft head v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("leaves a tall Codex draft alone when a line >8 rows up above a ›-prefixed continuation changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const codexDraft = (firstLine: string) =>
+        "\x1b[2J" +
+        [
+          at(37, "• done: ready"),
+          at(39, `› ${firstLine}`),
+          ...Array.from({ length: 6 }, (_, i) => at(40 + i, `  line ${i + 1}`)),
+          at(46, "› quoted continuation"),
+          at(49, "  gpt-x default · ~/repo"),
+          at(50, "  ? for shortcuts"),
+        ].join("");
+      await writeFile(log_file, codexDraft("first line v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, codexDraft("first line v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("leaves a blank-separated tall Codex draft alone when its first paragraph changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const codexDraft = (head: string) =>
+        "\x1b[2J" +
+        [
+          at(30, "• finished turn output"),
+          at(32, `› ${head}`),
+          ...Array.from({ length: 4 }, (_, i) => at(33 + i, `  first ${i + 1}`)),
+          at(38, "› second paragraph"),
+          ...Array.from({ length: 6 }, (_, i) => at(39 + i, `  second ${i + 1}`)),
+          at(49, "  gpt-x default · ~/repo"),
+          at(50, "  ? for shortcuts"),
+        ].join("");
+      await writeFile(log_file, codexDraft("head v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, codexDraft("head v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("leaves a three-paragraph tall Codex draft alone when its first or middle paragraph changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      for (const edited of ["first", "middle"]) {
+        const id = 2000 + logs++;
+        const log_file = path.join(testHome, `${id}.raw.log`);
+        const fifo_file = path.join(testHome, `${id}.fifo`);
+        const codexDraft = (v: string) =>
+          "\x1b[2J" +
+          [
+            at(20, "• finished turn output"),
+            at(22, `› first ${edited === "first" ? v : "v1"}`),
+            at(24, `plain middle ${edited === "middle" ? v : "v1"}`),
+            at(26, "› quoted paragraph"),
+            ...Array.from({ length: 8 }, (_, i) => at(27 + i, `  quoted ${i + 1}`)),
+            at(49, "  gpt-x default · ~/repo"),
+            at(50, "  ? for shortcuts"),
+          ].join("");
+        await writeFile(log_file, codexDraft("v1"));
+        await writeFile(fifo_file, "");
+        const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+        expect((await readComposerState(record)).kind).toBe("draft");
+        let n = 0;
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+          if (++n === 2) appendFileSync(log_file, codexDraft("v2"));
+        });
+        expect(sent).toBe(false);
+        expect(await readFile(fifo_file, "utf-8")).toBe("");
+      }
+    });
+
+    it("leaves a tall Codex draft alone when its opening paragraph above a bulleted paragraph changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const codexDraft = (v: string) =>
+        "\x1b[2J" +
+        [
+          at(20, "• finished turn output"),
+          at(22, `› opening ${v}`),
+          at(24, "  • bulleted draft item"),
+          at(26, "› continuation"),
+          ...Array.from({ length: 8 }, (_, i) => at(27 + i, `  more ${i + 1}`)),
+          at(49, "  gpt-x default · ~/repo"),
+          at(50, "  ? for shortcuts"),
+        ].join("");
+      await writeFile(log_file, codexDraft("v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, codexDraft("v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("never presses Enter on a permission dialog found on a sparse viewport", async () => {
+      const { submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+      await writeFile(
+        log_file,
+        "\x1b[2J\x1b[H" +
+          [
+            "  Running tool… (esc to interrupt)",
+            rule,
+            "❯ ",
+            rule,
+            "  > Yes, I trust this folder",
+            "    No, exit",
+          ].join("\r\n"),
+      );
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "claude", log_file, fifo_file } as never;
+      const waits: number[] = [];
+      expect(
+        await submitStableDraft(record, [1, 2, 4, 8], async (ms) => {
+          waits.push(ms);
+        }),
+      ).toBe(false);
+      expect(waits).toEqual([]);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
     // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
+    it.skipIf(process.platform === "win32")(
+      "submits a stable Codex draft although unrelated output changes above a blank separator",
+      async () => {
+        const { submitStableDraft } = await loadModule();
+        const id = 2000 + logs++;
+        const log_file = path.join(testHome, `${id}.raw.log`);
+        const fifo_file = path.join(testHome, `${id}.fifo`);
+        const codexScreen = (stream: string, draft = true) =>
+          "\x1b[2J" +
+          [
+            at(10, stream),
+            at(37, `• streaming ${stream}`),
+            ...(draft ? [at(39, "› stable draft"), at(40, "  second line")] : [at(39, "›")]),
+            at(49, "  gpt-x default · ~/repo"),
+            at(50, "  ? for shortcuts"),
+          ].join("");
+        await writeFile(log_file, codexScreen("tick 0"));
+        await writeFile(fifo_file, "");
+        const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+        let n = 0;
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+          if ((await readFile(fifo_file, "utf-8")).includes("\r"))
+            await writeFile(log_file, codexScreen("tick 9", false));
+          else await writeFile(log_file, codexScreen(`tick ${++n}`));
+        });
+        expect(sent).toBe(true);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      },
+    );
+
     it.skipIf(process.platform === "win32")(
       "submits ay's own envelope left in a codex box at once, without the stability waits",
       async () => {
@@ -5786,6 +6410,140 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
 
   it("still reads a typed draft in that composer", async () => {
     expect(await stateOf(idleLog("btw how"))).toEqual({ kind: "draft", chars: 6 });
+  });
+
+  it("widens past a top-of-viewport box in the 32 KB tail to find a real draft at the bottom", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    // Real draft at rows 47–49 drawn before the last 32 KB, followed by >32 KB
+    // of absolute-position redraws of an empty box at rows 1–3.
+    let log =
+      "\x1b[2J" +
+      at(47, rule) +
+      at(48, "❯ btw how") +
+      at(49, rule) +
+      at(50, `${GRAY}  ? for shortcuts\x1b[0m`);
+    for (let k = 0; log.length < 48 * 1024; k++) {
+      log += at(1, rule) + at(2, "❯ ") + at(3, rule) + at(4, `${GRAY}  status ${k % 10}\x1b[0m`);
+    }
+    expect(await stateOf(log)).toEqual({ kind: "draft", chars: 6 });
+  });
+
+  it("keeps the sparse viewport fallback when stale menu text sits above an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      ["  > Yes, I trust this folder", "  ❯ 1. Review", rule, "❯ ", rule].join("\r\n");
+    expect(await stateOf(log)).toEqual({ kind: "empty", ghost: false });
+  });
+
+  it("rejects the sparse viewport fallback for a boxed menu whose cursor row is the prompt row", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      [rule, "❯ 1. Yes", "  2. No", rule, "  > Yes, I trust this folder"].join("\r\n");
+    expect((await stateOf(log)).kind).not.toBe("empty");
+  });
+
+  it("rejects the sparse viewport fallback when a permission dialog sits below an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      [
+        "  Running tool… (esc to interrupt)",
+        rule,
+        "❯ ",
+        rule,
+        "  > Yes, I trust this folder",
+        "    No, exit",
+      ].join("\r\n");
+    expect((await stateOf(log)).kind).not.toBe("empty");
+  });
+
+  it("reads an ordinary boxed draft starting with `1. ` as a draft, not a dialog", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      ["  Running tool… (esc to interrupt)", rule, "❯ 1. Review the changes", rule].join("\r\n");
+    const state = await stateOf(log);
+    expect(state.kind).toBe("draft");
+    expect(state).not.toHaveProperty("picker");
+  });
+
+  it("blocks a boxed numbered permission menu with no trust banner, but not a lone `1.` draft", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const menu = "\x1b[2J\x1b[H" + [rule, "❯ 1. Allow", "  2. Deny", rule].join("\r\n");
+    expect(await stateOf(menu)).toMatchObject({ kind: "hidden", picker: true });
+    const lone = "\x1b[2J\x1b[H" + [rule, "❯ 1. Review the changes", rule].join("\r\n");
+    expect((await stateOf(lone)).kind).toBe("draft");
+  });
+
+  it("reads a two-item numbered boxed draft as a draft, a boxed Allow/Deny menu as blocked", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const draft =
+      "\x1b[2J\x1b[H" +
+      [rule, "❯ 1. Review the changes", "  2. Run the tests", rule, "  ? for shortcuts"].join(
+        "\r\n",
+      );
+    const st = await stateOf(draft);
+    expect(st.kind).toBe("draft");
+    expect(st).not.toHaveProperty("picker");
+    const menu =
+      "\x1b[2J\x1b[H" + [rule, "❯ 1. Allow", "  2. Deny", rule, "  Esc to cancel"].join("\r\n");
+    expect(await stateOf(menu)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("fails closed on an unrecognised boxed choice menu, whatever its wording", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const menu = "\x1b[2J\x1b[H" + [rule, "❯ 1. Continue", "  2. Exit", rule].join("\r\n");
+    expect(await stateOf(menu)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("ignores history above the box: an earlier 'permission' mention never blocks a real draft", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      [
+        "  The permission model works like this",
+        rule,
+        "❯ 1. Review the changes",
+        "  2. Run the tests",
+        rule,
+        "  ? for shortcuts",
+      ].join("\r\n");
+    const state = await stateOf(log);
+    expect(state.kind).toBe("draft");
+    expect(state).not.toHaveProperty("picker");
+  });
+
+  it("blocks a boxed trust dialog whose cursor row matches a configured pattern", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Yes, I trust this folder", "  No, exit", rule].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("blocks a boxed selection dialog whose chrome sits inside the box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Continue", "  Exit", "  Enter to select", rule].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("blocks an unnumbered boxed selection dialog identified by its dialog footer", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Continue", "  Exit", rule, "  Enter to select"].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("parks behind a sparse numbered permission menu drawn under an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      ["  Running tool… (esc to interrupt)", rule, "❯ ", rule, "❯ 1. Allow", "  2. Deny"].join(
+        "\r\n",
+      );
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
   });
 
   it("reads a Claude screen that never shows its box as hidden, not as a draft", async () => {
@@ -6500,5 +7258,14 @@ describe("ay attach replay formatting", () => {
     expect(formatAttachReplayOutput("line1\nline2", false)).toBe("line1\nline2\n");
     expect(formatAttachReplayOutput("line1\n", false)).toBe("line1\n");
     expect(formatAttachReplayOutput("", false)).toBe("");
+  });
+});
+
+describe("drainerStartFailedNote", () => {
+  it("names the manual drain command", async () => {
+    const { drainerStartFailedNote } = await loadModule();
+    expect(drainerStartFailedNote(1111)).toBe(
+      "ay send: the drainer did not start; run: ay send-drain 1111\n",
+    );
   });
 });
