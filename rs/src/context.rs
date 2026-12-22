@@ -1835,7 +1835,10 @@ impl AgentContext {
             // package-manager text can carry UUIDs (request ids, temp paths): accept only
             // Codex's own labelled lines, so a skipped update still captures the session.
             let updater_phase = self.codex_update_prompt_seen && !self.codex_session_ui_seen;
-            let found = if updater_phase {
+            // A noninteractive run (`codex exec`, `review`, ...) prints arbitrary text, UUIDs
+            // included: only Codex's own labelled lines may name its session there too.
+            let labelled_only = updater_phase || !self.codex_startup_update_eligible;
+            let found = if labelled_only {
                 // Match over a bounded tail of the accumulated output, not just this
                 // chunk: `codex resume ` and its UUID can arrive in separate PTY reads.
                 let mut from = self.output_buffer.len().saturating_sub(1024);
@@ -3754,6 +3757,7 @@ mod tests {
     store_probe!(STORED_RESUME, record_store_resume);
     store_probe!(STORED_SPLIT, record_store_split);
     store_probe!(STORED_REQUEST, record_store_request);
+    store_probe!(STORED_EXEC, record_store_exec);
 
     #[tokio::test]
     async fn a_request_uuid_before_the_label_is_not_the_session() {
@@ -3842,6 +3846,30 @@ mod tests {
         assert_eq!(
             STORED_SPLIT.lock().unwrap().as_slice(),
             ["123e4567-e89b-42d3-a456-426614174222"]
+        );
+    }
+
+    #[tokio::test]
+    async fn noninteractive_runs_only_persist_labelled_session_ids() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_startup_update_eligible = false;
+        h.ctx.codex_session_store = record_store_exec;
+        // The final (post-exit drained) plain text carries an unrelated bare UUID.
+        h.ctx
+            .record_output("result: 12345678-1234-4123-8123-123456789abc\r\n", &h.tx)
+            .await;
+        assert!(!h.ctx.codex_session_found);
+        assert!(STORED_EXEC.lock().unwrap().is_empty());
+        // Codex's own resume hint still counts.
+        h.ctx
+            .record_output(
+                "codex resume 123e4567-e89b-42d3-a456-426614174444\r\n",
+                &h.tx,
+            )
+            .await;
+        assert_eq!(
+            STORED_EXEC.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174444"]
         );
     }
 }
