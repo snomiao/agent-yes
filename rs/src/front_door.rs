@@ -148,6 +148,7 @@ pub const PATTERN_KEYS: &[&str] = &[
     "updateAvailable",
     "autoRetry",
     "needsInput",
+    "scrolledUp",
     "resumeCommand",
 ];
 
