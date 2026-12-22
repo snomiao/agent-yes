@@ -164,7 +164,7 @@ it("legacy exact agent identities win over additional fuzzy matches", async () =
   ];
   cli = "codex";
   expect(await send()).toBe(0);
-  expect(posts[0]).toMatchObject({ keyword: "target", expectedPid: 1111, expectedCli: "codex" });
+  expect(posts[0]).toMatchObject({ keyword: "1111", expectedPid: 1111, expectedCli: "codex" });
 });
 
 it("legacy fuzzy matches stay ambiguous instead of picking an arbitrary target", async () => {
@@ -259,7 +259,7 @@ it("all-digit 12-char agent_id selectors succeed on status and inventory paths",
   expect(await sendTo("123456789012")).toBe(0);
   expect(posts).toHaveLength(1);
   expect(posts[0]).toMatchObject({
-    keyword: "123456789012",
+    keyword: "1111",
     expectedPid: 1111,
     expectedCli: "codex",
   });
@@ -273,7 +273,7 @@ it("all-digit 12-char agent_id selectors succeed on status and inventory paths",
   expect(await sendTo("123456789012")).toBe(0);
   expect(posts).toHaveLength(1);
   expect(posts[0]).toMatchObject({
-    keyword: "123456789012",
+    keyword: "1111",
     expectedPid: 1111,
     expectedCli: "codex",
   });
@@ -308,12 +308,25 @@ it("id-shaped selector verifies uniqueness via /api/ls when /api/status omits ag
   expect(await sendTo("abcdef012345")).toBe(1);
   expect(posts).toEqual([]);
 
-  // Unique matching agent_id succeeds and pins the live agent's identity.
+  // Unique matching agent_id succeeds and pins the live agent's PID.
   rows = [{ pid: 1111, cli: "codex", agent_id: "abcdef012345", status: "active" }];
   expect(await sendTo("abcdef012345")).toBe(0);
   expect(posts).toHaveLength(1);
   expect(posts[0]).toMatchObject({
-    keyword: "abcdef012345",
+    keyword: "1111",
+    expectedPid: 1111,
+    expectedCli: "codex",
+  });
+});
+
+it("short 6-char hex agent_id pins delivery to the inspected PID instead of the fuzzy ID", async () => {
+  statusCode = 200;
+  statusBody = { pid: 1111, cli: "codex", agent_id: "abcdef", cwd: "/repo/alpha", state: "idle" };
+  rows = [{ pid: 1111, cli: "codex", agent_id: "abcdef", cwd: "/repo/alpha", status: "active" }];
+  expect(await sendTo("abcdef")).toBe(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({
+    keyword: "1111",
     expectedPid: 1111,
     expectedCli: "codex",
   });

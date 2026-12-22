@@ -2454,16 +2454,11 @@ async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys
   } else {
     target.cli = reportedCli;
   }
-  const agentId =
-    typeof target.agent_id === "string" && target.agent_id.trim()
-      ? target.agent_id.trim()
-      : undefined;
   return {
     pid: target.pid as number,
     cli: target.cli as string,
     reportedCli,
     cwd: typeof target.cwd === "string" ? target.cwd : undefined,
-    agent_id: agentId,
   };
 }
 
@@ -2547,7 +2542,7 @@ async function runRemoteSend(
     if (error) throw new Error(error);
   }
   const res = await remotePost(remote, "/api/send", {
-    keyword: target.agent_id ?? String(target.pid),
+    keyword: String(target.pid),
     expectedPid: target.pid,
     ...(target.reportedCli ? { expectedCli: target.reportedCli } : {}),
     msg: wire,
