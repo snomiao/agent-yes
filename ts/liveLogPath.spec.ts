@@ -55,6 +55,22 @@ describe("resolveLiveLogPath", () => {
     );
   });
 
+  it.skipIf(!canSymlink)(
+    "prefers the deleted writer descriptor over a recreated pathname",
+    async () => {
+      const d = await tmp();
+      const log = path.join(d, "123.raw.log");
+      const fdDir = path.join(d, "proc", "123", "fd");
+      await mkdir(fdDir, { recursive: true });
+      await writeFile(log, "replacement");
+      await symlink(`${log} (deleted)`, path.join(fdDir, "12"));
+      expect(await resolveLiveLogPath(log, [123], path.join(d, "proc"))).toBe(
+        path.join(fdDir, "12"),
+      );
+      expect(await resolveLiveLogPath(log, [124], path.join(d, "proc"))).toBe(log);
+    },
+  );
+
   it("returns null when neither the path nor a descriptor exists", async () => {
     const d = await tmp();
     expect(await resolveLiveLogPath(path.join(d, "9.raw.log"), [9], path.join(d, "proc"))).toBe(

@@ -34,8 +34,10 @@ export async function resolveLiveLogPath(
   procRoot = "/proc",
 ): Promise<string | null> {
   if (!logFile) return null;
-  if (existsSync(logFile)) return logFile;
-  const wanted = new Set([logFile, `${logFile} (deleted)`]);
+  // A recreated pathname must not shadow a live writer still appending to the
+  // unlinked inode, so look for a "(deleted)" descriptor even when the path exists.
+  const exists = existsSync(logFile);
+  const wanted = new Set(exists ? [`${logFile} (deleted)`] : [logFile, `${logFile} (deleted)`]);
   for (const pid of new Set(pids)) {
     if (!pid || !Number.isInteger(pid) || pid <= 0) continue;
     const fdDir = path.join(procRoot, String(pid), "fd");
@@ -45,7 +47,7 @@ export async function resolveLiveLogPath(
       if (target && wanted.has(target)) return path.join(fdDir, fd);
     }
   }
-  return null;
+  return exists ? logFile : null;
 }
 
 /**
