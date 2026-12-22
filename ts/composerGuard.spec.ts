@@ -7,6 +7,8 @@ import {
   claimPending,
   classifyComposer,
   composerBoxed,
+  composerPromptRow,
+  isKnownComposerHint,
   ownEnvelopeNonce,
   DUPLICATE_WINDOW_MS,
   enqueuePending,
@@ -33,6 +35,24 @@ async function classify(frame: string, cols = 60, cli?: string) {
 const box = (inner: string) => `history\r\n${RULE}\r\n❯ ${inner}\x1b[0m\r\n${RULE}\r\n${FOOTER}`;
 
 describe("ownEnvelopeNonce", () => {
+  it("recognizes XML envelopes only with their matching end id and closing tag", () => {
+    for (const tag of ["ay-msg", "ay-remote-msg"]) {
+      const rows = [
+        `› <${tag}-deadbeef from="alice" reply='ay send 1111 "..."'>`,
+        "  body",
+        `  </${tag}-deadbeef>`,
+        "",
+        "  ? for shortcuts",
+      ];
+      expect(ownEnvelopeNonce(rows, "codex")).toBe("deadbeef");
+      expect(
+        ownEnvelopeNonce(
+          rows.map((t) => t.replace(`</${tag}-deadbeef>`, `</${tag}-00000000>`)),
+          "codex",
+        ),
+      ).toBeNull();
+    }
+  });
   const head =
     '› <ay-msg 1a2b3c4d from claude alice@box:/repo/alpha:main#1111 — reply: ay send 1111 "...">';
   const lines = Array.from({ length: 20 }, (_, i) => `  - note ${i}`);
@@ -228,6 +248,21 @@ describe("agy's ASCII `>` prompt", () => {
     const notice = " \x1b[90mAuto mode: edits & safe commands auto-approved\x1b[0m";
     expect(await classify(agyBox(notice), 60, "agy")).toEqual({ kind: "empty", ghost: true });
   });
+  it("reads agy's mode hint as ghost text when the screen has no colour (TERM=dumb)", async () => {
+    const hint = " Auto mode: edits & safe commands auto-approved (shift+tab to cycle)";
+    expect(await classify(agyBox(hint), 100, "agy")).toEqual({ kind: "empty", ghost: true });
+  });
+  it("still reads a draft that merely contains the hint text as a draft", async () => {
+    const typed = " Auto mode: edits & safe commands auto-approved (shift+tab to cycle) please";
+    expect((await classify(agyBox(typed), 120, "agy")).kind).toBe("draft");
+  });
+  it("only applies a CLI's known hints to that CLI", () => {
+    const hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)";
+    expect(isKnownComposerHint(hint, "agy")).toBe(true);
+    expect(isKnownComposerHint(hint, "claude")).toBe(false);
+    expect(isKnownComposerHint(hint)).toBe(false);
+    expect(isKnownComposerHint("", "agy")).toBe(false);
+  });
   it("reads typed text in agy's box as a draft", async () => {
     expect(await classify(agyBox(" hi"), 60, "agy")).toEqual({ kind: "draft", chars: 2 });
   });
@@ -257,6 +292,20 @@ describe("agy's ASCII `>` prompt", () => {
   it("does not take a past agy turn for the box when the box is off screen", () => {
     // A partial redraw left only the transcript, the task list and the footer.
     expect(composerBoxed([...turn, "", ...TASKS.filter((t) => t !== RULE)], "agy")).toBe(false);
+  });
+
+  it("ignores a focused agy subagent row below the composer box", () => {
+    const focused = [
+      RULE,
+      ">",
+      RULE,
+      "> ● Agent(self: Worker) running",
+      "  ● [12:00:00] task",
+      RULE,
+      "? for shortcuts",
+    ];
+    expect(composerPromptRow(focused, "agy")).toBe(1);
+    expect(composerBoxed(focused, "agy")).toBe(true);
   });
 });
 
@@ -289,6 +338,19 @@ describe("pending queue", () => {
     const names = await listPending(4242);
     expect(names).toHaveLength(2);
     expect((await readPending(4242, names[0]!))?.fullBody).toBe("first");
+  });
+
+  it("keeps send order for messages parked in the same millisecond", async () => {
+    const bodies = ["b1", "b2", "b3", "b4", "b5", "b6"];
+    for (const b of bodies) await enqueuePending(msg(5000, b));
+    const names = await listPending(4242);
+    const got = await Promise.all(names.map(async (n) => (await readPending(4242, n))?.fullBody));
+    expect(got).toEqual(bodies);
+    // A claimed head does not let a later message jump ahead of the rest.
+    await claimPending(4242, names[0]!);
+    await enqueuePending(msg(5000, "b7"));
+    const after = await listPending(4242);
+    expect((await readPending(4242, after.at(-1)!))?.fullBody).toBe("b7");
   });
 
   it("claims a message exactly once", async () => {

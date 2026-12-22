@@ -27,6 +27,12 @@ import { logger } from "./logger.ts";
  * reader always merges by `pid`, last-line wins.
  */
 
+export interface QuotaWaitRecord {
+  until: number;
+  next_at: number;
+  attempt: number;
+}
+
 export interface GlobalPidRecord {
   mode?: "pty" | "stream";
   pid: number;
@@ -41,6 +47,11 @@ export interface GlobalPidRecord {
   // wedged. Orthogonal to `status` (which stays "active"); cleared on recovery
   // and on exit. The ls/status live-state derivation surfaces it as `stuck`.
   unresponsive?: boolean;
+  // Set by the Rust supervisor while the agent waits out an account quota cap
+  // (rs/src/quota_wait.rs): when the quota is expected back, when the
+  // interrupted input is next resent (unix ms), and how many resends failed.
+  // Cleared on recovery and on exit. Surfaced as the `quota-wait` live state.
+  quota_wait?: QuotaWaitRecord | null;
   exit_code: number | null;
   exit_reason: string | null;
   started_at: number;
@@ -201,7 +212,9 @@ export async function readGlobalPids(
         return record;
       // Older Rust wrappers rewrite the shared index and drop unknown fields.
       // The session's event file survives that rewrite and identifies its transport.
-      const events = path.join(record.cwd, ".agent-yes", `${record.pid}.events.jsonl`);
+      const events =
+        record.log_file?.replace(/\.(?:raw\.)?log$/, ".events.jsonl") ??
+        path.join(record.cwd, ".agent-yes", `${record.pid}.events.jsonl`);
       const info = await stat(events).catch(() => null);
       if (info?.isFile() && info.mtimeMs >= record.started_at - 1000)
         return { ...record, mode: "stream" as const };
@@ -272,7 +285,13 @@ function logSiblings(logFile: string | null): string[] {
   if (!logFile) return [];
   // logFile may point at either `<pid>.raw.log` or `<pid>.log`; derive the rest.
   const base = logFile.replace(/\.raw\.log$|\.log$/, "");
-  return [`${base}.raw.log`, `${base}.log`, `${base}.lines.log`, `${base}.debug.log`];
+  return [
+    `${base}.raw.log`,
+    `${base}.raw.log.gz`,
+    `${base}.log`,
+    `${base}.lines.log`,
+    `${base}.debug.log`,
+  ];
 }
 
 export interface LogGcResult {
@@ -342,7 +361,8 @@ async function pruneOldLogsDetailed(maxAgeMs: number = retentionMs()): Promise<L
 }
 
 /** `<pid>.log`, `<pid>.raw.log`, `<pid>.lines.log`, `<pid>.debug.log` — nothing else. */
-const PID_LOG_FILE = /^(\d+)\.(?:raw\.log|lines\.log|debug\.log|log)$/;
+const PID_LOG_FILE =
+  /^(\d+|\d{8}\.\d{6}\.\d{3}Z)\.(?:raw\.log(?:\.gz)?|lines\.log|debug\.log|log)$/;
 
 /**
  * Every `.agent-yes/` dir that might hold logs: this process's cwd plus the
@@ -406,8 +426,9 @@ export async function sweepOrphanLogs(maxAgeMs: number = retentionMs()): Promise
       if (!entry.isFile()) continue;
       const match = PID_LOG_FILE.exec(entry.name);
       if (!match) continue;
-      const pid = Number(match[1]);
-      if (!Number.isInteger(pid) || pid <= 0 || isProcessAlive(pid)) continue;
+      const { logOwner } = await import("./logArchive.ts");
+      const pid = await logOwner(path.join(dir, entry.name));
+      if (!pid || !Number.isInteger(pid) || pid <= 0 || isProcessAlive(pid)) continue;
 
       const file = path.join(dir, entry.name);
       let mtimeMs: number;

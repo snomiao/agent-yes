@@ -41,6 +41,10 @@
       // am I actually running?" — including an offline-cached PWA shell —
       // from the devtools console or the left-panel header.
       window.AY_BUILD = /^__/.test("__AY_BUILD__") ? "dev" : "__AY_BUILD__";
+      // The agent-yes release this deploy was built from (package.json, also
+      // stamped by build-assets.sh); "" when served raw, i.e. unknown. rtc.js
+      // sends it in the room hello, and hosts older than it are marked.
+      window.AY_VERSION = /^__/.test("__AY_VERSION__") ? "" : "__AY_VERSION__";
       console.log("agent-yes console build:", window.AY_BUILD);
       if ("serviceWorker" in navigator) {
         addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
@@ -696,6 +700,19 @@
         border: 1px solid currentColor;
         opacity: 0.85;
       }
+      /* A share-room machine's agent-yes version on its peer header; amber when
+         it is older than the room's newest or this console's build. */
+      .ghead .gver {
+        font-family: var(--mono);
+        font-size: 10px;
+        opacity: 0.6;
+        flex: none;
+      }
+      .ghead .gver.old {
+        color: var(--amber);
+        opacity: 1;
+        cursor: help;
+      }
       .sub {
         color: var(--muted);
         font-size: 12.5px;
@@ -864,6 +881,18 @@
       }
       .rooms .res.warn {
         color: var(--amber);
+      }
+      /* The room's agent-yes version(s), amber when a machine in it is old. */
+      .rooms .ver {
+        font-family: var(--mono);
+        font-size: 10.5px;
+        color: var(--muted);
+        white-space: nowrap;
+        flex: none;
+      }
+      .rooms .ver.old {
+        color: var(--amber);
+        cursor: help;
       }
       .rooms .rx {
         color: var(--muted);
@@ -1217,10 +1246,28 @@
         min-width: 150px;
         box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
       }
-      #sync-dialog { max-width: min(32rem, 90vw); max-height: 80vh; overflow: auto; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; }
-      #sync-dialog button { cursor: pointer; margin-block: 4px; }
-      #sync-dialog::backdrop { background: #0008; }
-      #device-sync[hidden], .viewmenupanel[hidden] {
+      #sync-dialog {
+        max-width: min(32rem, 90vw);
+        max-height: 80vh;
+        overflow: auto;
+        background: var(--panel);
+        color: var(--fg);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      #sync-dialog button {
+        cursor: pointer;
+        margin-block: 4px;
+      }
+      #sync-dialog .checklist label {
+        display: block;
+        margin-block: 6px;
+      }
+      #sync-dialog::backdrop {
+        background: #0008;
+      }
+      #device-sync[hidden],
+      .viewmenupanel[hidden] {
         display: none;
       }
       .viewmenuitem {
@@ -2221,10 +2268,14 @@
   <body>
     <dialog id="sync-dialog" aria-labelledby="sync-title">
       <h2 id="sync-title">Sync devices</h2>
-      <p>Open this on two devices signed in to the same account. Sync now exchanges saved room access tokens, agent status and schedule times directly between them. Use devices you trust.</p>
-      <p>Copies stay on each device for offline use. Jobs run on their original host.</p>
-      <button class="pair">Sync now</button> <button class="forget">Clear saved copies</button> <button class="close">Close</button>
-      <p role="status"></p><div class="copies"></div>
+      <p>
+        Choose rooms to sync with other browsers signed in to this account. Keep the console open on
+        both devices. Room access, agent status and schedule times travel directly between them.
+      </p>
+      <div class="checklist"></div>
+      <button class="forget">Clear offline snapshots</button> <button class="close">Close</button>
+      <p role="status"></p>
+      <div class="copies"></div>
     </dialog>
     <div class="app">
       <div class="left">
@@ -2649,6 +2700,8 @@
         memPct,
         resLabel,
         roomFailHint,
+        hostVersionMark,
+        roomVersionMark,
         badgesFor,
         advanceStdinFlashes,
         focusSummary,
@@ -2667,9 +2720,12 @@
       // /r/ rgui viewer reuses the exact same WebRTC + e2e wire (rtc.js imports
       // e2e.js internally). The console only needs the client class.
       import { RTCClient, sendRtcInput } from "./rtc.js";
+      import { mountStreamView } from "./stream-view.js";
 
       let entries = [];
       let sel = null; // selected agent's composite key (room#pid)
+      let streamView = null;
+      const streamRawKeys = new Set();
       // Collaborative presence, fleet-wide: focusByKey maps an agent's _key ->
       // how many OTHER human peers are watching it (yellow bars + per-row chip);
       // peerTotal is the distinct-peer count for the header badge. stdinSeen +
@@ -2817,7 +2873,13 @@
             // deep links). p.h re-lands the console on the current agent.
             let dest = "https://" + host + "/w/" + location.hash;
             try {
-              const json = JSON.stringify({ r: loadRooms(), h: location.hash.slice(1) });
+              const rooms = Object.fromEntries(
+                Object.entries(loadRooms()).map(([name, { token, host, ts }]) => [
+                  name,
+                  { token, host, ts },
+                ]),
+              );
+              const json = JSON.stringify({ r: rooms, h: location.hash.slice(1) });
               const b64 = btoa(unescape(encodeURIComponent(json)))
                 .replace(/\+/g, "-")
                 .replace(/\//g, "_")
@@ -5634,6 +5696,20 @@ my.translate = async (text, lang) => {
         const e = sel ? entries.find((x) => x._key === sel) : null;
         if (!e || data == null) return;
         perfNote("in", typeof data === "string" ? data.length : (data?.byteLength ?? 0));
+        if (e.mode === "stream" && !streamRawKeys.has(e._key) && typeof data === "string") {
+          if (data === "\x03" || data === "\x1b") {
+            txFor(e)
+              .post("/api/send", { keyword: String(e.pid), interrupt: true })
+              .catch(() => {});
+            return;
+          }
+          const cleaned = data.replace(/[\r\n]+$/, "");
+          if (!cleaned) return;
+          txFor(e)
+            .post("/api/send", { keyword: String(e.pid), msg: cleaned, code: "enter" })
+            .catch(() => {});
+          return;
+        }
         txFor(e)
           .post("/api/send", { keyword: String(e.pid), msg: data, code: "none", raw: true })
           .catch(() => {});
@@ -5861,7 +5937,7 @@ my.translate = async (text, lang) => {
         const isPublicOrigin =
           location.hostname === "agent-yes.com" || location.hostname.endsWith(".agent-yes.com");
         const enabled =
-          isLocalhost || hasToken || (!isPublicOrigin && Object.keys(loadRooms()).length === 0);
+          !isPublicOrigin && (isLocalhost || hasToken || Object.keys(loadRooms()).length === 0);
         if (enabled && !sources.has(LOCAL)) {
           const s = {
             id: LOCAL,
@@ -6161,13 +6237,33 @@ my.translate = async (text, lang) => {
         return bytes + "B";
       }
 
+      // A share-room machine's agent-yes version: its own /api/version once
+      // connected, else what it reported to the room (the roster). "" if neither.
+      function sourceVersion(s) {
+        if (s?.version) return s.version;
+        const root = s?.parent ? sources.get(s.parent) : s;
+        const peer = s?.member || s?.client?.member;
+        return root?.client?.roster?.find((h) => h.peer === peer)?.ver || "";
+      }
+      // The version on a share-room machine's header, amber when it is older
+      // than the newest machine in its room or than this console's own build.
+      function verTagHtml(src) {
+        const s = sources.get(src);
+        if (!s || s.kind !== "rtc") return "";
+        const room = roomSources(s.room || s.id).map(sourceVersion);
+        const m = hostVersionMark(sourceVersion(s), room, window.AY_VERSION || "");
+        return m
+          ? `<span class="gver${m.old ? " old" : ""}" title="${esc(m.tip)}">v${esc(m.label)}</span>`
+          : "";
+      }
+
       function headerHtml(r) {
         const icon = r.kind === "room" ? "▤" : "▣";
         // Peer headers carry their host's connection type (lan/wan/relay), so a
         // mixed room shows at a glance which hosts are local vs reached over WAN.
         const ctag =
           r.kind === "peer"
-            ? connTagHtml(hostKinds.get((r.room || "") + " " + (r.host || "")))
+            ? connTagHtml(hostKinds.get((r.room || "") + " " + (r.host || ""))) + verTagHtml(r.src)
             : "";
         const resSuffix = r.kind === "room" ? resLineHtml() : "";
         return `<div class="ghead g-${r.kind}">${r.branch ? `<span class="tbranch">${esc(r.branch)}</span>` : ""}<span class="gicon">${icon}</span><span class="glabel">${esc(r.label || "")}${resSuffix}</span>${ctag}<span class="gkind">${r.kind}</span></div>`;
@@ -6575,12 +6671,83 @@ my.translate = async (text, lang) => {
         if (es) es.close();
         replayTail = null;
         clearTimeout(replayTailTimer);
+        if (streamView) {
+          streamView.destroy();
+          streamView = null;
+        }
         if (term) {
           term.dispose();
           term = null;
         }
         const logEl = $("log");
         logEl.innerHTML = "";
+
+        if (e.mode === "stream" && !streamRawKeys.has(e._key)) {
+          const selKey = e._key;
+          const gen = ++tailGen;
+          streamView = mountStreamView(logEl, {
+            entry: e,
+            readonly: isReadonlyEnt(e),
+            onAnswer(reqId, choice) {
+              tx.post("/api/send", {
+                keyword: String(pid),
+                answer: { reqId, choice },
+              }).catch(() => {});
+            },
+            onInterrupt() {
+              tx.post("/api/send", {
+                keyword: String(pid),
+                interrupt: true,
+              }).catch(() => {});
+            },
+            onToggleRaw() {
+              streamRawKeys.add(selKey);
+              select(selKey);
+            },
+          });
+          const close = tx.subscribe(
+            "/api/events/" + encodeURIComponent(pid),
+            (ev) => {
+              if (streamView && sel === selKey && gen === tailGen) {
+                streamView.pushEvent(ev);
+              }
+            },
+            () => {
+              if (gen !== tailGen) return;
+              $("livedot").className = "dot active";
+              $("livetxt").textContent = "live";
+            },
+            () => {
+              if (gen !== tailGen) return;
+              $("livedot").className = "dot stopped";
+              $("livetxt").textContent = "disconnected";
+            },
+          );
+          es = { close };
+          return;
+        }
+
+        if (e.mode === "stream" && streamRawKeys.has(e._key)) {
+          const backBar = document.createElement("div");
+          backBar.style.cssText =
+            "display:flex;align-items:center;justify-content:space-between;padding:4px 10px;font-size:11.5px;border-bottom:1px solid var(--border,rgba(255,255,255,0.1));background:var(--bg2,rgba(255,255,255,0.03));";
+          const lbl = document.createElement("span");
+          lbl.textContent = "Raw transcript (stream session)";
+          lbl.style.color = "var(--muted,#8b949e)";
+          const backBtn = document.createElement("button");
+          backBtn.type = "button";
+          backBtn.textContent = "Structured stream view";
+          backBtn.style.cssText =
+            "border:1px solid var(--border,rgba(255,255,255,0.2));background:transparent;color:var(--fg,#e6edf3);border-radius:6px;padding:2px 8px;font-size:11.5px;cursor:pointer;";
+          const selKey = e._key;
+          backBtn.onclick = () => {
+            streamRawKeys.delete(selKey);
+            select(selKey);
+          };
+          backBar.append(lbl, backBtn);
+          logEl.append(backBar);
+        }
+
         renderFontSize = 0; // fresh terminal starts at the desired font (no fit override)
         term = new Terminal({
           convertEol: false,
@@ -8249,6 +8416,10 @@ my.translate = async (text, lang) => {
           const now = Date.now();
           let changed = false;
           for (const k of Object.keys(r)) {
+            if (r[k] && typeof r[k].sync !== "boolean") {
+              r[k].sync = false;
+              changed = true;
+            }
             if (r[k]?.ts && now - r[k].ts > ROOM_TTL_MS) {
               delete r[k];
               changed = true;
@@ -8268,9 +8439,19 @@ my.translate = async (text, lang) => {
           return {};
         }
       };
+      let deviceSync,
+        syncSignedIn = false;
       const saveRoom = (room, token, host) => {
         const r = loadRooms();
-        r[room] = { token, host: host || SIG_DEFAULT, ts: Date.now() };
+        const old = r[room];
+        const same = old?.token === token && old.host === (host || SIG_DEFAULT);
+        if (!same && old?.sync) deviceSync?.uncheck(room);
+        r[room] = {
+          ...(same ? old : { sync: false }),
+          token,
+          host: host || SIG_DEFAULT,
+          ts: Date.now(),
+        };
         // Bound at write time too: loadRooms() trims on read, but a fresh add can
         // push to MAX_ROOMS+1 until the next read. The just-added room has the
         // newest ts, so the trim drops the oldest OTHER room, never this one.
@@ -8280,45 +8461,72 @@ my.translate = async (text, lang) => {
           for (const k of keys.slice(MAX_ROOMS)) delete r[k];
         }
         localStorage.setItem(ROOMS_KEY, JSON.stringify(r));
+        if (!same) deviceSync?.render();
       };
       if (location.pathname.startsWith("/w/")) {
-        const btn = $("device-sync");
-        btn.hidden = false;
-        let openSync;
-        btn.onclick = async () => {
-          const { mountDeviceSync } = await import("./device-sync.js");
-          openSync ??= mountDeviceSync({
-            dialog: $("sync-dialog"),
-            connect: async (r) => {
-              const existing = loadRooms()[r.name];
-              if (existing && (existing.token !== r.token || existing.host !== r.host)) return false;
-              await addRoomSource(r.name, r.token, r.host);
-              return true;
-            },
-            getLocal: async () => {
-              const rooms = Object.entries(loadRooms()).map(([name, r]) => ({
-                name, token: r.token, host: r.host || SIG_DEFAULT, ts: r.ts || Date.now(),
-              }));
-              const agents = entries.map(e => ({ room: e._src, pid: e.pid, status: e.status || "unknown" }));
-              const schedules = [], unavailable = [];
-              await Promise.all([...sources.values()].filter(s => !s.readonly).map(async s => {
-                try {
-                  if (!s.live || !s.tx) throw Error();
-                  const jobs = await s.tx.fetchJSON("/api/schedule-summary");
-                  if (!Array.isArray(jobs)) throw Error();
-                  for (const j of jobs) schedules.push({ host:s.id, name:j.name, cron:j.cron, tz:j.tz, enabled:j.enabled });
-                } catch { unavailable.push(s.id); }
-              }));
-              return { rooms, agents, schedules, unavailable };
-            },
-          });
-          await openSync();
-        };
+        import("./device-sync.js")
+          .then(({ mountDeviceSync }) => {
+            deviceSync = mountDeviceSync({
+              dialog: $("sync-dialog"),
+              loadRooms,
+              changed(signed) {
+                syncSignedIn = signed;
+                $("device-sync").hidden = !signed && !localStorage.getItem("ay.peerOwner");
+                renderRoomsIfOpen();
+              },
+              disconnect: removeRoom,
+              compatible(r) {
+                const current = sources.get(r.name) || chRooms.get(r.name);
+                return (
+                  !current || (current.token === r.token && (current.host || CH_HOST) === r.host)
+                );
+              },
+              connect(r) {
+                if (!sources.has(r.name) && !chRooms.has(r.name))
+                  void addRoomSource(r.name, r.token, r.host);
+              },
+              async collect(name) {
+                const members = roomSources(name).filter((s) => s.room === name);
+                const ids = new Set(members.map((s) => s.id));
+                const agents = entries
+                  .filter((e) => ids.has(e._src))
+                  .map((e) => ({ pid: e.pid, status: e.status || "unknown" }));
+                const schedules = [],
+                  unavailable = [];
+                await Promise.all(
+                  members
+                    .filter((s) => !s.readonly)
+                    .map(async (s) => {
+                      try {
+                        if (!s.live || !s.tx) throw Error();
+                        const jobs = await s.tx.fetchJSON("/api/schedule-summary");
+                        if (!Array.isArray(jobs)) throw Error();
+                        for (const j of jobs)
+                          schedules.push({
+                            host: s.id,
+                            name: j.name,
+                            cron: j.cron,
+                            tz: j.tz,
+                            enabled: j.enabled,
+                          });
+                      } catch {
+                        unavailable.push(s.id);
+                      }
+                    }),
+                );
+                return { agents, schedules, unavailable };
+              },
+            });
+            $("device-sync").onclick = () => deviceSync.open();
+          })
+          .catch(() => {}); // Local console access works without the account module.
       }
       const dropRoom = (room) => {
+        deviceSync?.uncheck(room);
         const r = loadRooms();
         delete r[room];
         localStorage.setItem(ROOMS_KEY, JSON.stringify(r));
+        deviceSync?.render();
       };
       function setConn(text, color) {
         $("conn").textContent = text;
@@ -8437,8 +8645,10 @@ my.translate = async (text, lang) => {
           // there would look successful while silently dropping every key. Keep
           // the legacy request/response path until the host advertises support.
           c.fastInput = false;
+          s.version = ""; // this member's own, read below (the roster's until then)
           try {
             const version = await s.tx.fetchJSON("/api/version");
+            if (typeof version?.version === "string") s.version = version.version;
             c.fastInput = Array.isArray(version?.features)
               ? version.features.includes("rtc-stdin-v1")
               : false;
@@ -8776,6 +8986,20 @@ my.translate = async (text, lang) => {
         return `<span class="res${warn ? " warn" : ""}" title="${esc(tip + multi)}">${esc(label)}</span>`;
       }
 
+      // The room row's agent-yes version chip: one version, or the range when
+      // its machines differ; amber when one is older than the newest machine
+      // in the room or than this console's build (console-logic.js).
+      function verChipHtml(name) {
+        const hosts = roomSources(name).map((s) => ({
+          name: hostStats.get(s.id)?.host || s.deviceLabel || s.member || s.id,
+          ver: sourceVersion(s),
+        }));
+        const m = roomVersionMark(hosts, window.AY_VERSION || "");
+        return m
+          ? `<span class="ver${m.old ? " old" : ""}" title="${esc(m.tip)}">v${esc(m.label)}</span>`
+          : "";
+      }
+
       function renderRooms() {
         const r = loadRooms();
         const names = Object.keys(r).sort((a, b) => r[b].ts - r[a].ts);
@@ -8784,9 +9008,19 @@ my.translate = async (text, lang) => {
               .map(
                 (n) => `<div class="ritem ${roomLive(n) ? "cur" : ""}">
           ${roomStatus(n)}
-          <span class="rname" data-room="${esc(n)}" title="${esc(n)}">${esc([...new Set(roomSources(n).map((s) => hostStats.get(s.id)?.host).filter(Boolean))].join(", ") || n)}</span>
+          <span class="rname" data-room="${esc(n)}" title="${esc(n)}">${esc(
+            [
+              ...new Set(
+                roomSources(n)
+                  .map((s) => hostStats.get(s.id)?.host)
+                  .filter(Boolean),
+              ),
+            ].join(", ") || n,
+          )}</span>
           <span class="rhost">${esc(r[n].host)}</span>
+          ${verChipHtml(n)}
           ${resChipHtml(n)}
+          ${syncSignedIn ? `<label><input type="checkbox" data-sync="${esc(n)}" ${r[n].sync === true ? "checked" : ""}> Sync</label>` : ""}
           <span class="rx" data-del="${esc(n)}" title="forget">✕</span></div>`,
               )
               .join("")
@@ -8814,6 +9048,10 @@ my.translate = async (text, lang) => {
           el.style.display = "none";
           stopHostPoll();
         }
+      });
+      $("rooms").addEventListener("change", (ev) => {
+        const box = ev.target.closest("input[data-sync]");
+        if (box) deviceSync?.toggle(box.dataset.sync, box.checked);
       });
       $("rooms").addEventListener("click", (ev) => {
         const name = ev.target.closest(".rname");
@@ -9437,7 +9675,8 @@ my.translate = async (text, lang) => {
             let changed = false;
             for (const [room, v] of Object.entries(p.r || {})) {
               if (v && v.token && (!mine[room] || (v.ts || 0) > (mine[room].ts || 0))) {
-                mine[room] = v;
+                const same = mine[room]?.token === v.token && mine[room]?.host === v.host;
+                mine[room] = { ...(same ? mine[room] : {sync:false}), token:v.token, host:v.host, ts:v.ts };
                 changed = true;
               }
             }

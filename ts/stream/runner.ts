@@ -46,7 +46,10 @@ export async function runStream(options: StreamRunOptions): Promise<number> {
   const args = [...options.cliArgs];
   if (!jsonInput && options.prompt) args.push(options.prompt);
   const adapter = new ClaudeAdapter();
-  const { AGENT_YES_AGENT_ID: injectedId, ...childEnv } = { ...process.env, ...options.env };
+  const { AGENT_YES_AGENT_ID: injectedId, ...childEnv } = {
+    ...process.env,
+    ...options.env,
+  };
   const agentId =
     injectedId && /^[a-f0-9]{6,32}$/i.test(injectedId)
       ? injectedId.toLowerCase()
@@ -69,7 +72,8 @@ export async function runStream(options: StreamRunOptions): Promise<number> {
   const pid = child.pid;
   if (!pid) return exited;
   const dir = path.join(options.cwd, ".agent-yes");
-  const base = path.join(dir, String(pid));
+  const { createSessionLogBase } = await import("../logArchive.ts");
+  const base = createSessionLogBase(dir, pid);
   const fifo = path.join(agentYesHome(), "fifo", `${pid}.stdin`);
   let fd: number | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -160,14 +164,27 @@ export async function runStream(options: StreamRunOptions): Promise<number> {
                 adapter.send(d.message.content, d.uuid);
               else if (d.type === "control_request" && d.request?.subtype === "interrupt")
                 child.stdin.write(line + "\n");
-              else emit({ type: "error", message: "Unsupported stream input", fatal: false });
+              else
+                emit({
+                  type: "error",
+                  message: "Unsupported stream input",
+                  fatal: false,
+                });
             } catch {
-              emit({ type: "error", message: "Invalid stream input JSON", fatal: false });
+              emit({
+                type: "error",
+                message: "Invalid stream input JSON",
+                fatal: false,
+              });
             }
           }
           if (input.length > 1024 * 1024) {
             input = "";
-            emit({ type: "error", message: "Stream input exceeds limit", fatal: false });
+            emit({
+              type: "error",
+              message: "Stream input exceeds limit",
+              fatal: false,
+            });
           }
         }
       } catch (error: any) {
@@ -179,7 +196,10 @@ export async function runStream(options: StreamRunOptions): Promise<number> {
       pid,
       cli: options.cli,
       mode: "stream",
-      permissions: derivePermissions({ cliArgs: options.cliArgs, robust: false }),
+      permissions: derivePermissions({
+        cliArgs: options.cliArgs,
+        robust: false,
+      }),
       prompt: options.prompt ?? null,
       cwd: options.cwd,
       log_file: `${base}.raw.log`,
@@ -244,5 +264,14 @@ export async function runStream(options: StreamRunOptions): Promise<number> {
         if (!log.closed) await once(log, "close").catch(() => {});
       }),
     );
+    try {
+      // Stream events are already rendered as text; preserve the complete text.
+      const { rename } = await import("node:fs/promises");
+      const rendered = `${base}.log`;
+      await rename(`${base}.raw.log`, rendered);
+      if (registered) await updateGlobalPidStatus(pid, { log_file: rendered });
+    } catch {
+      /* Preserve raw on any archive failure. */
+    }
   }
 }

@@ -15,13 +15,25 @@ const OPEN: &str = "<alias-for-room-";
 /// first line, and only when it is an <ay-msg …> header: the body is the
 /// sender's text and is never rewritten.
 pub fn fill_room_alias(msg: &str, alias_for: impl Fn(&str) -> Option<String>) -> String {
-    if !msg.starts_with("<ay-msg ") {
+    if !regex::Regex::new(r"^<ay-(?:remote-)?msg(?:-[0-9a-f]{8})? ")
+        .unwrap()
+        .is_match(msg)
+    {
         return msg.to_string();
     }
     let (head, rest) = match msg.find('\n') {
         Some(i) => msg.split_at(i),
         None => (msg, ""),
     };
+    if head.contains("&lt;alias-for-room-") {
+        let re = regex::Regex::new(r"&lt;alias-for-room-([A-Za-z0-9_-]{1,64})&gt;").unwrap();
+        let filled = re.replace_all(head, |caps: &regex::Captures| {
+            alias_for(&caps[1])
+                .map(|alias| crate::pid_store::xml_attribute(&alias))
+                .unwrap_or_else(|| caps[0].to_owned())
+        });
+        return format!("{filled}{rest}");
+    }
     let mut out = String::with_capacity(msg.len());
     let mut tail = head;
     while let Some(i) = tail.find(OPEN) {
@@ -103,6 +115,14 @@ mod tests {
 
     fn fleet(room: &str) -> Option<String> {
         (room == "r1").then(|| "fleet".to_string())
+    }
+
+    #[test]
+    fn xml_reply_alias_is_escaped_and_body_is_untouched() {
+        let msg = "<ay-remote-msg-deadbeef reply='ay send &lt;alias-for-room-r1&gt;:worker:1111 \"...\"'>\n&lt;alias-for-room-r1&gt;\n</ay-remote-msg-deadbeef>";
+        let out = fill_room_alias(msg, |_| Some("a'b&c".into()));
+        assert!(out.contains("reply='ay send a&apos;b&amp;c:worker:1111"));
+        assert!(out.contains("\n&lt;alias-for-room-r1&gt;\n"));
     }
 
     #[test]

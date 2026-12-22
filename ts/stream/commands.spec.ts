@@ -20,7 +20,15 @@ it("drives stream status, tail, ls cost and send through the existing commands",
     stdout.push(String(chunk));
     return true;
   });
-  const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  let whenFollowing: (() => void) | undefined;
+  const err = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    if (whenFollowing && String(chunk).includes('waiting for "DONE"')) {
+      const ready = whenFollowing;
+      whenFollowing = undefined;
+      ready();
+    }
+    return true;
+  });
   try {
     const fifo = path.join(cwd, "stdin");
     expect(spawnSync("mkfifo", [fifo]).status).toBe(0);
@@ -105,7 +113,13 @@ it("drives stream status, tail, ls cost and send through the existing commands",
     expect(stdout.join("")).toContain("replay receipt");
     stdout.length = 0;
     const doneLine = "assistant: " + "long ".repeat(100) + "DONE";
-    const append = setTimeout(() => void appendFile(log, doneLine + "\n"), 40);
+    // Append only after the follower has captured its byte frontier. A fixed
+    // delay can fire during setup on a busy host and turn new output into
+    // deliberately ignored backlog, so the live predicate never sees it.
+    let append: Promise<void> | undefined;
+    whenFollowing = () => {
+      append = appendFile(log, doneLine + "\n");
+    };
     try {
       expect(
         await runSubcommand([
@@ -122,7 +136,8 @@ it("drives stream status, tail, ls cost and send through the existing commands",
       ).toBe(0);
       expect(stdout.join("")).toBe(doneLine + "\n");
     } finally {
-      clearTimeout(append);
+      whenFollowing = undefined;
+      await append;
     }
   } finally {
     if (polling) clearInterval(polling);

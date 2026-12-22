@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -100,4 +100,26 @@ it("matches local PID-only registrations by start time and resolved cwd", () => 
   expect(
     reconcile(legacy, [{ ...live, cwd: "/private/tmp/alpha", started_at: 10_500 }]),
   ).toMatchObject({ status: "live", row: { cwd: "/private/tmp/alpha" } });
+});
+
+it("stores where a role runs but never the destination itself", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "fleet-state-"));
+  const file = path.join(dir, "alpha.json");
+  try {
+    const link = "https://host-b.example/#k=tok-synthetic-4f1d";
+    const row = { ...base, remoteSpec: link, hostKey: "share-b", file: "/repo/alpha/fleet.yaml" };
+    await saveState(file, new Map([["worker", { ...row, unresolved: "why" }]]));
+    const text = await readFile(file, "utf8");
+    expect(text).not.toContain("tok-synthetic-4f1d");
+    expect(text).not.toContain("unresolved");
+    expect((await readState(file)).get("worker")).toMatchObject({
+      hostKey: "share-b",
+      file: row.file,
+    });
+    await expect(saveState(file, new Map([["worker", { ...row, hostKey: link }]]))).rejects.toThrow(
+      /Refusing to store a remote credential/,
+    );
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
 });

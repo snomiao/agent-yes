@@ -1,4 +1,7 @@
 import { eventFile, readStreamSnapshot } from "./stream/state.ts";
+import { addVersions } from "./agentVersions.ts";
+import { xmlAttribute, xmlText } from "./envelopeXml.ts";
+import { sendStdinLines } from "./sendStdin.ts";
 import { sendStream } from "./stream/send.ts";
 /**
  * `ay ls / read / cat / tail / head / send` subcommand implementations.
@@ -34,6 +37,7 @@ import path from "path";
 import {
   getGlobalPidIndexPath,
   type GlobalPidRecord,
+  type QuotaWaitRecord,
   readGlobalPids,
   updateGlobalPidStatus,
 } from "./globalPidIndex.ts";
@@ -42,6 +46,7 @@ import { hostedRoomMember, roomAliasPlaceholder } from "./roomReplyAlias.ts";
 import { buildAgentForest, flattenForest } from "./agentTree.ts";
 import { mayHoldTaskBlock, parseTaskCounts, type TaskCounts } from "./todoParse.ts";
 import { agentYesHome } from "./agentYesHome.ts";
+import { ayScriptOnPath } from "./ayScript.ts";
 import { PidStore } from "./pidStore.ts";
 import {
   type MailParty,
@@ -96,6 +101,7 @@ import {
   type StoredResult,
 } from "./resultEnvelope.ts";
 import { loadSharedCliDefaults } from "./configShared.ts";
+import { readWindowsAgentProcesses, recoveredWindowsCli } from "./recoverWindowsAgent.ts";
 import { invokedCliName } from "./invokedCli.ts";
 import type { AgentCliConfig } from "./index.ts";
 import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
@@ -135,6 +141,15 @@ import {
 } from "./remoteHealth.ts";
 import { isWebrtcSpec } from "./webrtcLink.ts";
 import { withIpcLock } from "./ipcLock.ts";
+import {
+  clearRestartRequest,
+  isDescendantOf,
+  readRestartRequest,
+  restartLaunchEnv,
+  supportsInPlaceRestart,
+  waitForInPlaceRestart,
+  writeRestartRequest,
+} from "./restartRequest.ts";
 import { isWithin, resolveWorkDir } from "./workDir.ts";
 import {
   bodyHash,
@@ -142,7 +157,10 @@ import {
   BOXED_COMPOSER_CLIS,
   composerBoxed,
   composerPromptRow,
+  hasAgyFocusedSubagentRow,
+  isAgySubagentViewer,
   ownEnvelopeNonce,
+  promptRe,
   stripPromptGlyph,
   DUPLICATE_WINDOW_MS,
   findRecentDuplicate,
@@ -597,6 +615,13 @@ async function cmdWhoami(rest: string[]): Promise<number> {
     return 0;
   }
   const ageMin = Math.max(0, Math.round((Date.now() - self.started_at) / 60_000));
+  const envelope = buildEnvelope({
+    nonce: "00000000",
+    cli: self.cli,
+    identity: formatIdentity({ cwd: self.cwd, pid: self.pid }),
+    replyTarget: replyKw,
+    via: "env",
+  });
   const lines = [
     `agent     ${self.cli} #${self.pid}${self.agent_id ? `  (agent_id ${self.agent_id})` : ""}`,
     `identity  ${formatIdentity({ cwd: self.cwd, pid: self.pid })}`,
@@ -608,7 +633,7 @@ async function cmdWhoami(rest: string[]): Promise<number> {
     `log       ${self.log_file ?? "-"}`,
     `fifo      ${self.fifo_file ?? "-"}`,
     `reply     ${reply} "..."`,
-    `envelope  <ay-msg from ${self.cli} ${formatIdentity({ cwd: self.cwd, pid: self.pid })} — reply: ${reply} "...">…</ay-msg>`,
+    `envelope  ${envelope.prefix}…${envelope.suffix}`,
   ];
   process.stdout.write(lines.join("\n") + "\n");
   return 0;
@@ -684,6 +709,7 @@ const SUBCOMMANDS = new Set([
   "ls-refresh",
   "list",
   "ps",
+  "usage",
   "status",
   "whoami",
   "result",
@@ -741,8 +767,11 @@ const SUBCOMMANDS = new Set([
 // Kept one name per line so both runtimes' copies stay easy to keep in sync.
 const MANAGER_SUBCOMMANDS = new Set([
   // manage this host
+  "box",
   "fleet",
   "setup",
+  "worktree",
+  "prune",
   "ws",
   "schedules",
   "sched",
@@ -842,6 +871,13 @@ export const SEND_BODY_MAX_CHARS = 1024;
  * Shared by the real construction and by `envelopeCostFor` so the two cannot
  * drift — a marker in one and not the other would under-count the cap.
  */
+/** Format an instant as UTC ISO-8601 seconds (`YYYY-MM-DDTHH:MM:SSZ`) for `<ay-msg t="...">`. */
+export function formatEnvelopeTime(at: Date | number | string = new Date()): string {
+  if (typeof at === "string") return at;
+  const d = at instanceof Date ? at : new Date(at);
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
 /**
  * Build the `<ay-msg …>` envelope for one send.
  *
@@ -860,11 +896,14 @@ export const SEND_BODY_MAX_CHARS = 1024;
  * token appears here; the receiver's route back is its own to hold.
  */
 export function buildEnvelope(opts: {
+  remark?: string;
+  inline?: boolean;
   nonce: string;
   cli: string;
   identity: string;
   replyTarget: string | number;
   via: SenderVia;
+  at?: Date | number | string;
   /** Set when the message crossed a host boundary; the sender's own label for
    * the far side is deliberately NOT used — it is meaningless to the receiver.
    * `room`: the message went through a shared room this machine hosts in, as
@@ -872,16 +911,23 @@ export function buildEnvelope(opts: {
   remote?: { senderHost: string; room?: { id: string; member: string } } | null;
 }): { prefix: string; suffix: string } {
   const attrib = envelopeAttribution(opts.via);
-  const via = opts.remote ? " via remote" : "";
+  const tag = `${opts.remote ? "ay-remote-msg" : "ay-msg"}-${opts.nonce}`;
   const room = opts.remote?.room;
-  const reply = room
-    ? `reply: ay send ${roomAliasPlaceholder(room.id)}:${room.member}:${opts.replyTarget} "..."`
-    : opts.remote
-      ? `reply: ay send <your-remote-alias-for-${opts.remote.senderHost}>:${opts.replyTarget} "..."`
-      : `reply: ay send ${opts.replyTarget} "..."`;
+  const reply = !opts.replyTarget
+    ? ""
+    : room
+      ? `ay send ${roomAliasPlaceholder(room.id)}:${room.member}:${opts.replyTarget} "..."`
+      : opts.remote
+        ? `ay send <your-remote-alias-for-${opts.remote.senderHost}>:${opts.replyTarget} "..."`
+        : `ay send ${opts.replyTarget} "..."`;
+  if (!/^[0-9a-f]{8}$/.test(opts.nonce)) throw new Error("Invalid envelope nonce");
+  const from = room
+    ? `https://agent-yes.com/w/#${encodeURIComponent(room.id)}:${encodeURIComponent(String(opts.replyTarget))}`
+    : `${opts.cli} ${opts.identity}`;
+  const t = formatEnvelopeTime(opts.at);
   return {
-    prefix: `<ay-msg ${opts.nonce} from ${opts.cli}${attrib}${via} ${opts.identity} — ${reply}>\n`,
-    suffix: `\n</ay-msg ${opts.nonce}>`,
+    prefix: `<${tag} from="${xmlAttribute(from)}" t="${xmlAttribute(t)}" reply='${xmlAttribute(reply, "'")}'${opts.remark !== undefined ? ` remark='${xmlAttribute(opts.remark, "'")}'` : ""}${attrib ? ` attribution="${xmlAttribute(attrib.trim())}"` : ""}>${opts.inline ? "" : "\n"}`,
+    suffix: `${opts.inline ? "" : "\n"}</${tag}>`,
   };
 }
 
@@ -910,22 +956,28 @@ export async function envelopeCostFor(
   body: string,
   raw: boolean,
   remote?: ResolvedRemote,
+  remark?: string,
 ): Promise<number> {
-  if (raw || isSlashCommand(body) || (remote && body === "-")) return 0;
+  if (raw || (remark === undefined && isSlashCommand(body)) || (remote && body === "-")) return 0;
   const sender = await senderContext();
-  if (!sender.agent) return 0;
+  if (!sender.agent && remark === undefined) return 0;
   const nonce = "00000000"; // 4 random bytes as hex — fixed width, so any value sizes alike
-  const identity = formatIdentity({ cwd: sender.agent.cwd, pid: sender.agent.pid });
-  const replyTarget = sender.agent.agent_id || sender.agent.pid;
+  const identity = formatIdentity({
+    cwd: sender.agent?.cwd || process.cwd(),
+    pid: sender.agent?.pid || process.pid,
+  });
+  const replyTarget = sender.agent?.agent_id || sender.agent?.pid || "";
   const { prefix, suffix } = buildEnvelope({
     nonce,
-    cli: sender.agent.cli,
+    cli: sender.agent?.cli || "shell",
     identity,
     replyTarget,
     via: sender.via,
     remote: remote && (await remoteEnvelopeRoute(remote)),
+    remark,
+    inline: !/[\r\n]/.test(body),
   });
-  return prefix.length + suffix.length;
+  return prefix.length + suffix.length + xmlText(body).length - body.length;
 }
 
 export function sendPayloadCapError(bodyLen: number, envelopeLen: number): string | null {
@@ -1094,6 +1146,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
       // rolled up per process tree with box vitals. See ts/cmdPs.ts.
       case "ps":
         return await (await import("./cmdPs.ts")).cmdPs(rest);
+      case "usage":
+        return await (await import("./usageCli.ts")).cmdUsage(rest);
       case "status":
         return await cmdStatus(rest);
       case "whoami":
@@ -1208,6 +1262,28 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         const { cmdTray } = await import("./trayApp.ts");
         return cmdTray(rest);
       }
+      case "worktree":
+        return (await import("./managedWorktree.ts")).cmdWorktree(rest);
+      case "prune": {
+        // `ay prune --worktrees`: kept `ay box` clones whose work is already fetched.
+        if (rest.length !== 1 || rest[0] !== "--worktrees") {
+          process.stderr.write(
+            "usage: ay prune --worktrees   (remove handed-back ay box clones)\n",
+          );
+          return 1;
+        }
+        const { gcBoxFull } = await import("./box/run.ts");
+        const { loadPrefs } = await import("./box/prefs.ts");
+        const lines = await gcBoxFull(loadPrefs().prefs, { leftovers: false });
+        process.stdout.write(lines.length ? `${lines.join("\n")}\n` : "nothing to prune\n");
+        return 0;
+      }
+      case "box": {
+        // Normally intercepted earlier in cli.ts (a boxed launch must rewrite
+        // argv before the launch path); this covers direct runSubcommand calls.
+        const { cmdBox } = await import("./box/cmd.ts");
+        return cmdBox(rest);
+      }
       case "setup": {
         const { cmdSetup } = await import("./setup.ts");
         return cmdSetup(rest);
@@ -1259,6 +1335,14 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         return await cmdDsh(rest);
       }
       case "gc": {
+        if (rest.includes("--compact-logs")) {
+          const { compactWorkspaceLogs } = await import("./logArchive.ts");
+          const result = await compactWorkspaceLogs(process.cwd());
+          process.stdout.write(
+            `compacted ${result.files} orphan log(s); saved ${result.savedBytes} bytes\n`,
+          );
+          return 0;
+        }
         const { gcOldBinaryDirs } = await import("./rustBinary.ts");
         const { gcLogs } = await import("./globalPidIndex.ts");
         const bins = gcOldBinaryDirs();
@@ -1382,7 +1466,11 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
   // `setup` is manager-only — hide it when invoked through a cli-bound alias
   // (cy/claude-yes/…), where `cy setup` runs the agent instead of managing the host.
   const setupLine = managerCommands
-    ? `  ay setup                            guided setup: pick a workspace, share to agent-yes.com\n`
+    ? `  ay --worktree=<name> <cli> -- <prompt>  launch in an isolated git worktree\n` +
+      `  ay worktree rm <name>               remove a clean, merged, idle worktree\n` +
+      `  ay setup                            guided setup: pick a workspace, share to agent-yes.com\n` +
+      `  ay box <cli> [args…]                run claude/codex with full permission in an isolated container\n` +
+      `  ay box setup|config|doctor|gc       configure and verify the box (ay box help)\n`
     : ``;
   // `ws` is manager-only for the same reason as `setup`.
   const wsLines = managerCommands
@@ -1413,16 +1501,19 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
   const agentSection = self ? await buildAgentContextSection(self) : "";
   process.stdout.write(
     agentSection +
-      `ay - agent-yes CLI\n` +
+      `ay - agent-yes CLI: a meta-harness for agent harnesses\n` +
       `\n` +
       `Management:\n` +
       `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
       `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
       `  ay ls --hosts [--json]              list machines instead: local, each remote, each room\n` +
+      `  ay ls --versions                    add WRAP (agent-yes build each wrapper runs) and VER (CLI version)\n` +
       `                                        member — online/offline, agents, version, OS\n` +
       `  ay ps [keyword]                     per-agent CPU/RSS, rolled up over each\n` +
       `                                        agent's whole process tree, + box vitals\n` +
-      `  ay tail [-f] [-n N] <keyword>       last N lines (96), -f to follow\n` +
+      `  ay usage [--json]                   workspace token/quota observations\n` +
+      `  ay usage pace [adaptive|manual|off]  control admission pacing in this workspace\n` +
+      `  ay tail [-f] [-n N] <keyword> [--latest]       smart tail, -f to follow\n  ay tail --all [keyword]             snapshots of matching live agents\n` +
       `  ay tail <keyword> --until TEXT      block until TEXT is printed, then exit 0\n` +
       `      [--timeout 10m] [-q] [--regex]    (1 = agent exited without it, 2 = no match,\n` +
       `      [--fail-on TEXT] [--count N]       3 = --fail-on hit first)\n` +
@@ -1443,10 +1534,11 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay key <keyword> <key...>           send raw keystrokes (down/up/enter/esc/…) — drives menus\n` +
       `  ay submit <keyword>                 press Enter on text left in its input box\n` +
       `  ay select <keyword> <N>             pick option N of a needs_input selection menu\n` +
-      `  ay attach <keyword>                 interactive attach (detach: Ctrl-\\)\n` +
+      `  ay attach <keyword...>              interactive attach (detach: Ctrl-\\)\n` +
       `  ay stop <keyword>                   graceful shutdown (/exit for claude/codex)\n` +
       `  ay exit <keyword> [reason]          graceful shutdown, recording who/why (= 'ay send <kw> exit')\n` +
       `  ay restart <keyword> [--fresh]      stop (if live) + relaunch resuming the session; --fresh replays the prompt\n` +
+      `  ay restart <keyword> --foreground   restart in place: same pid, FIFO and terminal (Rust wrapper)\n` +
       `  ay kill <pid> [--dry-run]           SIGKILL an agent + its process group, like the console's\n` +
       `                                        Kill (exact pid from ay ls; never the calling shell)\n` +
       killAliasNote +
@@ -1457,12 +1549,20 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay result set '<json>'              (inside an agent) deposit your result envelope\n` +
       `  ay reap                             kill process groups leaked by dead agents\n` +
       `  ay gc                               reclaim old-version binary cache dirs + stale session logs\n` +
+      `  ay gc --compact-logs                losslessly compress orphan logs in this workspace\n` +
       `  ay dsh-legacy [args...]              launch the DeepSeek Harness terminal client (dsh-tui)\n` +
       wsLines +
       `\n` +
       `Remote:\n` +
       setupLine +
-      `  ay share [local|lan|tailscale|webrtc]  share this machine: one URL for web console + CLI\n` +
+      `  ay share                            how this machine is shared (+ ay share help)\n` +
+      `  ay share ls [--json]                every way this machine is shared: daemon, HTTP, each URL\n` +
+      `  ay share new <mode>                 share this machine: one URL for web console + CLI\n` +
+      `                                        (local|portless|lan|tailscale|webrtc)\n` +
+      `  ay share invite [--member]          write this machine's room link to a 0600 file\n` +
+      `  ay share join <file|link> --name N  host in another machine's room as a member\n` +
+      `  ay share rotate [--room|--join]     new serve token (or room), restart, verify\n` +
+      `  ay share members | edit | rm <mode> the room's member hosts; change or stop a share\n` +
       `  ay connect <share-url> [alias]      save another machine's share URL as a remote\n` +
       shareAliasNote +
       `  ay schedule <when> <cli> -- <msg>   run an agent on a schedule (HH:MM or cron)\n` +
@@ -1471,17 +1571,19 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `  ay remote add <alias> http://<token>@<host>:<port>\n` +
       `  ay remote ls / rm <alias>           manage saved remotes\n` +
       `  ay expose <port>                    share localhost:<port> at https://<id>.agent-yes.com (private link)\n` +
+      `  ay share mcp login                  sign this machine in for remote MCP (agent-yes.com/mcp)\n` +
+      `  ay serve --mcp                      relay this machine's agents to cloud MCP clients\n` +
       `  ay callback --expires 7d           mint an embeddable message-me widget for one agent\n` +
       `  ay ls   <token>@<host>:<port>       connect inline (no alias needed)\n` +
       `  ay send <token>@<host>:<port>:<kw> <msg>\n` +
       `\n` +
-      `Run an agent (naming a CLI is what launches one — bare 'ay' shows this help):\n` +
-      `  ay <claude|codex|...> [options] -- [prompt]\n` +
+      `Drive a harness (bare 'ay' shows this help):\n` +
+      `  ay [agent-yes options] <claude|codex|...> [harness options] -- [prompt]\n` +
       `  ay claude -- "fix the bug in auth.ts"\n` +
       `  ay --stream claude "task"           use the Claude stream JSON protocol\n` +
       `  ay --detach claude -- "…"           start it in the background and return at once\n` +
       `                                        (e.g. over ssh); prints its pid + how to drive it\n` +
-      `  cy [options] -- [prompt]            shortcut for 'ay claude' (bare 'cy' starts claude)\n` +
+      `  Legacy cy / <harness>-yes aliases are deprecated; use ay <harness>.\n` +
       `  ay claude --help                    full agent-runner options\n` +
       `\n` +
       `Labs (examples at https://github.com/snomiao/agent-yes/tree/main/lab):\n` +
@@ -1509,8 +1611,21 @@ export function isAgentIdShaped(keyword: string): boolean {
   return /^[0-9a-f]{12,32}$/i.test(keyword);
 }
 
+/**
+ * Match a record against a single- or multi-token keyword, as the native
+ * `match_keyword` does (rs/src/cli_read.rs): the whole phrase as one token, or —
+ * when it splits into several whitespace-separated tokens — EVERY token matching
+ * some field. `ay attach . opencode` is the agent in this dir that runs opencode.
+ */
 export function matchKeyword(record: GlobalPidRecord, keyword: string): boolean {
-  if (!keyword) return true;
+  const phrase = keyword.trim();
+  if (!phrase) return true;
+  if (matchKeywordToken(record, phrase)) return true;
+  const tokens = phrase.split(/\s+/);
+  return tokens.length > 1 && tokens.every((token) => matchKeywordToken(record, token));
+}
+
+function matchKeywordToken(record: GlobalPidRecord, keyword: string): boolean {
   const kw = keyword.toLowerCase();
   // 1. A purely-numeric keyword is an IDENTITY selector — exact pid, or an
   // agent_id prefix (ids are 12 random hex, so they can be all-digits). Return
@@ -1573,6 +1688,26 @@ export async function listRecords(
   }
   if (opts.active) {
     records = records.filter((r) => isPidAlive(r.pid));
+  }
+  if (process.platform === "win32") {
+    const candidates = records.filter(
+      (r) => r.cli === "unknown" && r.status !== "exited" && r.log_file && !r.wrapper_pid,
+    );
+    if (candidates.length) {
+      const processes = await readWindowsAgentProcesses(candidates.map((r) => r.pid));
+      const defaults = await cliDefaults();
+      for (const record of candidates) {
+        const cli = recoveredWindowsCli(
+          record,
+          processes,
+          (name) => Object.hasOwn(defaults, name) && isAgentSendTarget(name, defaults),
+        );
+        if (cli) {
+          record.cli = cli;
+          record.fifo_file ??= defaultFifoPath(record.pid);
+        }
+      }
+    }
   }
   records = await withWorkDirs(records);
   if (opts.cwdScope) {
@@ -1637,19 +1772,19 @@ async function pickInteractive(matches: GlobalPidRecord[]): Promise<GlobalPidRec
   process.stderr.write(`Multiple matches — select with ↑↓ Enter (or type 1-${list.length}):\n`);
   render();
 
-  // Open /dev/tty directly so the picker works even when stdin is piped
-  // (e.g. `! ay tail foo` in Claude Code, or `ay tail foo | head`).
-  const { openSync } = await import("fs");
-  const { ReadStream } = await import("tty");
-  const fd = openSync("/dev/tty", "r+");
-  const tty = new ReadStream(fd);
-
+  // Unix can read the controlling terminal even with piped stdin. Windows
+  // borrows console stdin, which attach needs again after selection.
+  const borrowed = process.platform === "win32";
+  const tty = borrowed
+    ? process.stdin
+    : new (await import("tty")).ReadStream((await import("fs")).openSync("/dev/tty", "r+"));
+  const wasRaw = !!tty.isRaw;
+  const wasFlowing = tty.readableFlowing === true;
   const write = (s: string) => process.stderr.write(s);
 
   return new Promise((resolve) => {
     tty.setRawMode(true);
     tty.resume();
-    tty.setEncoding("utf8");
 
     const redraw = () => {
       write(`\x1b[${list.length}A\x1b[0J`);
@@ -1659,11 +1794,12 @@ async function pickInteractive(matches: GlobalPidRecord[]): Promise<GlobalPidRec
     const cleanup = () => {
       tty.off("data", onData);
       try {
-        tty.setRawMode(false);
+        tty.setRawMode(wasRaw);
       } catch {
         /* ignore */
       }
-      tty.destroy();
+      if (!borrowed) tty.destroy();
+      else if (!wasFlowing) tty.pause();
     };
 
     // Buffer partial escape sequences — arrow keys (\x1b[A/B) can arrive split
@@ -1782,7 +1918,9 @@ export async function resolveOne(
       `no agent matched "${keyword}"` +
         (near.length
           ? ` — closest live agents:\n` +
-            near.map((r) => `  ${r.pid}  ${r.agent_id ?? ""}  ${shortenPath(r.cwd)}`).join("\n")
+            near
+              .map((r) => `  ${r.pid}  ${r.cli}  ${r.agent_id ?? ""}  ${shortenPath(r.cwd)}`)
+              .join("\n")
           : ""),
     );
   }
@@ -1801,7 +1939,7 @@ export async function resolveOne(
   if (byAgentId.length === 1) return byAgentId[0]!;
   if (matches.length === 1) return matches[0]!;
   if (opts.latest) return matches[0]!; // already sorted newest-first
-  if (process.stderr.isTTY && process.platform !== "win32") {
+  if (process.stderr.isTTY && (process.platform !== "win32" || process.stdin.isTTY)) {
     try {
       const chosen = await pickInteractive(matches);
       if (chosen) return chosen;
@@ -1921,6 +2059,7 @@ async function runRemoteRead(
   reconnectTimeoutMs = 120_000,
   _plain = false,
   until?: UntilWait,
+  smartDefaultTail = false,
 ): Promise<number> {
   const keyword = remote.keyword ?? "";
   if (!keyword) {
@@ -2155,6 +2294,10 @@ async function runRemoteRead(
     }
     text = await renderRawLog(new TextEncoder().encode(raw), { mode, n });
   }
+  if (smartDefaultTail && mode === "tail") {
+    const lines = text.replace(/\n$/, "").split("\n");
+    text = defaultTailSlice(lines).lines.join("\n");
+  }
   process.stderr.write(`[remote ${remote.label}  ${keyword}]\n`);
   process.stdout.write(text);
   if (!text.endsWith("\n")) process.stdout.write("\n");
@@ -2171,6 +2314,7 @@ async function runRemoteSend(
   code: string,
   raw = false,
   fleetDelivery = false,
+  remark?: string,
 ): Promise<number> {
   const keyword = remote.keyword ?? "";
   if (!keyword) {
@@ -2201,18 +2345,28 @@ async function runRemoteSend(
   // put in the header.
   let wire = msg;
   let nonce: string | undefined;
-  if (sender.agent && msg && msg !== "-" && !isSlashCommand(msg) && !raw) {
+  if (
+    (sender.agent || remark !== undefined) &&
+    msg &&
+    (remark !== undefined || !isSlashCommand(msg)) &&
+    !raw
+  ) {
     nonce = randomBytes(4).toString("hex");
     const { prefix, suffix } = buildEnvelope({
       nonce,
-      cli: sender.agent.cli,
-      identity: formatIdentity({ cwd: sender.agent.cwd, pid: sender.agent.pid }),
-      replyTarget: sender.agent.agent_id || sender.agent.pid,
+      cli: sender.agent?.cli || "shell",
+      identity: formatIdentity({
+        cwd: sender.agent?.cwd || process.cwd(),
+        pid: sender.agent?.pid || process.pid,
+      }),
+      replyTarget: sender.agent?.agent_id || sender.agent?.pid || "",
       via: sender.via,
       // The receiver needs a route back to OUR host, not our label for theirs.
       remote: await remoteEnvelopeRoute(remote),
+      remark,
+      inline: !/[\r\n]/.test(msg),
     });
-    wire = prefix + msg + suffix;
+    wire = prefix + xmlText(msg) + suffix;
   }
   if (fleetDelivery) {
     const error = sendPayloadCapError(msg.length, wire.length - msg.length);
@@ -2546,18 +2700,32 @@ async function refreshRemoteSnapshot(
   return { snap, ok };
 }
 
-/** Run `ay <args…>` detached from this process (same launcher as the send drainer). */
-function spawnDetachedAy(args: string[]): number | null {
-  const launcher = drainerLauncher(process.execPath, process.argv[1], globalThis.Bun?.which("ay"));
+/**
+ * Run `ay <args…>` detached from this process (same launcher as the send
+ * drainer): its own session (setsid on unix), so it outlives this process and
+ * its process group. stdout/stderr go to `logFile` when given.
+ */
+function spawnDetachedAy(args: string[], logFile?: string): number | null {
+  const launcher = drainerLauncher(process.execPath, process.argv[1], ayScriptOnPath());
   if (!launcher) return null;
   const [cmd, ...pre] = launcher;
+  let fd: number | null = null;
   try {
-    const child = spawnChild(cmd!, [...pre, ...args], { detached: true, stdio: "ignore" });
+    if (logFile) {
+      mkdirSync(path.dirname(logFile), { recursive: true });
+      fd = openSync(logFile, "a");
+    }
+    const child = spawnChild(cmd!, [...pre, ...args], {
+      detached: true,
+      stdio: fd === null ? "ignore" : ["ignore", fd, fd],
+    });
     child.on("error", () => {});
     child.unref();
     return child.pid ?? null;
   } catch {
     return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
 }
 
@@ -2615,6 +2783,7 @@ async function runAllRemotesLs(opts: {
   /** Per-remote budget for a foreground refresh. */
   timeoutMs: number;
   json: boolean;
+  versions?: boolean;
 }): Promise<number> {
   const remotes = await readRemotes();
   const localOpts: CommonOpts = {
@@ -2749,7 +2918,10 @@ async function runAllRemotesLs(opts: {
         };
       }),
     );
-    byHost.push({ host: "local", records: enriched });
+    byHost.push({
+      host: "local",
+      records: opts.versions ? await addVersions(enriched) : enriched,
+    });
   }
   for (const s of sections)
     byHost.push({ host: s.alias, records: s.snap?.records ?? [], cached: !s.live });
@@ -2824,13 +2996,26 @@ async function runAllRemotesLs(opts: {
   const hostW = Math.max(4, ...rows.map((r) => r.host.length));
   const pidW = Math.max(3, ...rows.map((r) => String(r.rec.pid).length));
   const cliW = Math.max(3, ...rows.map((r) => String(r.rec.cli).length));
+  const wrapOf = (rec: any) => String(rec.wrapper_version ?? "-");
+  const verOf = (rec: any) => String(rec.cli_version ?? "-");
+  const wrapW = opts.versions ? Math.max(4, ...rows.map((r) => wrapOf(r.rec).length)) : 0;
+  const verW = opts.versions ? Math.max(3, ...rows.map((r) => verOf(r.rec).length)) : 0;
   const statusOf = (r: HostedRow) => String(r.rec.status) + (r.cached ? "*" : "");
   const statusW = Math.max(6, ...rows.map((r) => statusOf(r).length));
   const ageW = Math.max(3, ...rows.map((r) => ageOf(r.rec).length));
   const cwdW = Math.max(3, ...rows.map((r) => cwdLabel(r.rec).length));
   const promptBudget = Math.max(
     20,
-    termWidth - hostW - pidW - cliW - statusW - ageW - cwdW - 6 * 2 - 1,
+    termWidth -
+      hostW -
+      pidW -
+      cliW -
+      statusW -
+      ageW -
+      cwdW -
+      6 * 2 -
+      1 -
+      (opts.versions ? wrapW + verW + 4 : 0),
   );
 
   process.stdout.write(
@@ -2838,6 +3023,7 @@ async function runAllRemotesLs(opts: {
       "HOST".padEnd(hostW),
       "PID".padEnd(pidW),
       "CLI".padEnd(cliW),
+      ...(opts.versions ? ["WRAP".padEnd(wrapW), "VER".padEnd(verW)] : []),
       "STATUS".padEnd(statusW),
       "AGE".padEnd(ageW),
       "CWD".padEnd(cwdW),
@@ -2865,6 +3051,7 @@ async function runAllRemotesLs(opts: {
         host.padEnd(hostW),
         String(rec.pid).padEnd(pidW),
         String(rec.cli).padEnd(cliW),
+        ...(opts.versions ? [wrapOf(rec).padEnd(wrapW), verOf(rec).padEnd(verW)] : []),
         statusOf(row).padEnd(statusW),
         ageOf(rec).padEnd(ageW),
         cwdLabel(rec).padEnd(cwdW),
@@ -3120,6 +3307,10 @@ export async function deriveLiveState(
   // so its row ages into the probe on its own.
   if (reachabilityProbeApplies(r, base) && (await confirmStdinUnreachable(r)))
     return { state: "unreachable", question: null };
+  // Waiting out an account quota cap (the Rust supervisor resends the
+  // interrupted input on its own). Quiet on purpose — not stuck, not idle, and
+  // not free for new work.
+  if (r.quota_wait) return { state: "quota-wait", question: null };
   // The Rust supervisor flagged this agent unresponsive (no PTY output after a
   // poke / a frozen "working" spinner) — an authoritative wedge signal, so it
   // wins over the log-tail heuristics (needs_input / stuck) below.
@@ -3334,6 +3525,14 @@ async function cmdLs(rest: string[]): Promise<number> {
       default: false,
       description:
         "Only this machine's agents — skip configured remotes (the pre-default behaviour)",
+    })
+    .option("versions", {
+      type: "boolean",
+      default: false,
+      description:
+        "Add WRAP (the agent-yes build each wrapper is running) and VER (the agent CLI's own " +
+        "version) columns; --json gets wrapper_version / cli_version. Read from the running " +
+        "process and the session banner, so a wrapper older than your current ay shows up",
     })
     .option("waitFor", {
       type: "string",
@@ -3558,6 +3757,7 @@ async function cmdLs(rest: string[]): Promise<number> {
         waitFor,
         timeoutMs: Math.max(1, Number(argv.timeout) || 30) * 1000,
         json: opts.json,
+        versions: argv.versions === true,
       });
     }
   }
@@ -3576,7 +3776,10 @@ async function cmdLs(rest: string[]): Promise<number> {
         ...(r.mode === "stream" ? { cost_usd: (await readStreamSnapshot(r)).costUsd ?? null } : {}),
       })),
     );
-    await writeStdoutFlushed(JSON.stringify(enriched, null, 2) + "\n");
+    await writeStdoutFlushed(
+      JSON.stringify(argv.versions === true ? await addVersions(enriched) : enriched, null, 2) +
+        "\n",
+    );
     return 0;
   }
 
@@ -3612,7 +3815,15 @@ async function cmdLs(rest: string[]): Promise<number> {
   );
   const costOf = (r: GlobalPidRecord) =>
     costs.get(r.pid) === undefined ? "-" : `$${costs.get(r.pid)!.toFixed(4)}`;
+  const showVersions = argv.versions === true;
+  const versionsByPid = new Map(
+    showVersions ? (await addVersions(records)).map((r) => [r.pid, r] as const) : [],
+  );
+  const wrapOf = (r: GlobalPidRecord) => versionsByPid.get(r.pid)?.wrapper_version ?? "-";
+  const verOf = (r: GlobalPidRecord) => versionsByPid.get(r.pid)?.cli_version ?? "-";
   const widths = {
+    wrap: showVersions ? Math.max(4, ...records.map((r) => wrapOf(r).length)) : 0,
+    ver: showVersions ? Math.max(3, ...records.map((r) => verOf(r).length)) : 0,
     cost: Math.max(4, ...records.map((r) => costOf(r).length)),
     pid: Math.max(3, ...records.map((r) => String(r.pid).length)),
     cli: Math.max(3, ...records.map((r) => r.cli.length)),
@@ -3621,7 +3832,14 @@ async function cmdLs(rest: string[]): Promise<number> {
     cwd: Math.max(3, ...rawCwds.map((c) => c.length)),
   };
   const fixedWidth =
-    widths.pid + widths.cli + widths.status + widths.age + widths.cwd + widths.cost + 6 * 2; // 6 separators of "  "
+    widths.pid +
+    widths.cli +
+    widths.status +
+    widths.age +
+    widths.cwd +
+    widths.cost +
+    6 * 2 + // 6 separators of "  "
+    (showVersions ? widths.wrap + widths.ver + 4 : 0);
   const promptBudget = Math.max(20, termWidth - fixedWidth - 1);
 
   // Reorder into the agent>subagent forest: a nested `ay` launched from inside
@@ -3672,6 +3890,8 @@ async function cmdLs(rest: string[]): Promise<number> {
       if (note) {
         label = truncate(note, budget);
         hasNote = true;
+      } else if (displayStatus === "quota-wait" && r.quota_wait) {
+        label = truncate(quotaWaitLabel(r.quota_wait), budget);
       } else if (r.log_file && alive) {
         const activity = await extractActivity(r.log_file);
         label = truncate(activity ?? (r.prompt ? `→ ${r.prompt}` : ""), budget);
@@ -3683,6 +3903,8 @@ async function cmdLs(rest: string[]): Promise<number> {
       return {
         pid: String(r.pid),
         cli: r.cli,
+        wrap: wrapOf(r),
+        ver: verOf(r),
         status: displayStatus,
         age: ageOf(r),
         cost: costOf(r),
@@ -3694,10 +3916,14 @@ async function cmdLs(rest: string[]): Promise<number> {
     }),
   );
 
+  // The live state ("needs_input", "quota-wait") can be wider than any stored
+  // status the width pass above measured.
+  widths.status = Math.max(widths.status, ...rows.map((r) => r.status.length));
   const header =
     [
       "PID".padEnd(widths.pid),
       "CLI".padEnd(widths.cli),
+      ...(showVersions ? ["WRAP".padEnd(widths.wrap), "VER".padEnd(widths.ver)] : []),
       "STATUS".padEnd(widths.status),
       "AGE".padEnd(widths.age),
       "COST".padEnd(widths.cost),
@@ -3711,6 +3937,7 @@ async function cmdLs(rest: string[]): Promise<number> {
       [
         r.pid.padEnd(widths.pid),
         r.cli.padEnd(widths.cli),
+        ...(showVersions ? [r.wrap.padEnd(widths.wrap), r.ver.padEnd(widths.ver)] : []),
         r.status.padEnd(widths.status),
         r.age.padEnd(widths.age),
         r.cost.padEnd(widths.cost),
@@ -3750,6 +3977,21 @@ async function cmdLs(rest: string[]): Promise<number> {
   }
 
   return 0;
+}
+
+/** "HH:MM" in local time. */
+function localHhmm(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/**
+ * The `ay ls` prompt column for an agent waiting out a quota cap: when it is
+ * expected back, and when the interrupted input is next resent.
+ */
+export function quotaWaitLabel(w: QuotaWaitRecord): string {
+  const tries = w.attempt > 0 ? `, ${w.attempt} failed` : "";
+  return `⏳ quota cap, back ~${localHhmm(w.until)} (next resend ${localHhmm(w.next_at)}${tries})`;
 }
 
 function shortenPath(p: string): string {
@@ -3850,7 +4092,10 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
       default: false,
       description: "With --until, print only the matching line (no streamed output)",
     })
-    .option("n", { type: "number", description: "Number of lines (default: 96 for tail/head)" })
+    .option("n", {
+      type: "number",
+      description: "Number of lines (tail default: 16, or 10 above input box; head default: 96)",
+    })
     .option("last", { type: "number", description: "Show the last N rendered lines" })
     .option("head", { type: "number", description: "Show the first N rendered lines" })
     .option("range", {
@@ -3869,7 +4114,11 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
         "Line-buffered plain text for pipes/scripts (no ANSI redraws or spinner). " +
         "Auto-enabled when stdout is not a TTY.",
     })
-    .option("all", { type: "boolean", default: false, description: "Include exited agents" })
+    .option("all", {
+      type: "boolean",
+      default: false,
+      description: mode === "tail" ? "Show all matching live agents" : "Include exited agents",
+    })
     .option("latest", {
       type: "boolean",
       default: false,
@@ -3931,26 +4180,35 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
     if (untilTimeoutMs === null) throw new Error(`invalid --timeout value: ${argv.timeout}`);
   }
   const opts: CommonOpts = {
-    all: argv.all,
-    active: false,
+    all: mode !== "tail" && argv.all,
+    active: mode === "tail",
     json: false,
     latest: argv.latest,
     cwdScope: typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null,
   };
   const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
+  const multi = mode === "tail" && argv.all;
+  if (multi && (argv.latest || argv.follow || until !== null))
+    throw new Error("--all shows snapshots only and conflicts with --latest, --follow and --until");
   if (keyword) {
     const remote = await resolveRemoteSpec(keyword);
     const nFlag2 = argv.n;
-    const n2 =
-      nFlag2 !== undefined && Number.isFinite(nFlag2) && nFlag2 > 0
-        ? Math.floor(nFlag2)
-        : mode === "cat"
-          ? 0
-          : 96;
+    const explicitN2 = nFlag2 !== undefined && Number.isFinite(nFlag2) && nFlag2 > 0;
+    const n2 = explicitN2 ? Math.floor(nFlag2) : mode === "cat" ? 0 : 96;
     const reconnectTimeoutMs = ((argv["reconnect-timeout"] as number) ?? 120) * 1000;
     if (remote) {
+      if (multi) throw new Error("--all requires a local target");
       if (untilMatch === null)
-        return runRemoteRead(remote, mode, argv.follow, n2, reconnectTimeoutMs, plain);
+        return runRemoteRead(
+          remote,
+          mode,
+          argv.follow,
+          n2,
+          reconnectTimeoutMs,
+          plain,
+          undefined,
+          mode === "tail" && !argv.follow && !explicitN2,
+        );
       // A remote wait follows the server's SSE stream instead of a local log, but
       // reports the same exit codes. `--until` implies -f here too.
       return runRemoteRead(remote, mode, true, n2, reconnectTimeoutMs, plain, {
@@ -3973,95 +4231,91 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
         ? 0
         : 96;
 
-  const record = await resolveOne(keyword, opts);
-  const logPath = record.log_file;
-  if (!logPath) {
-    throw new Error(`pid ${record.pid}: no log_file recorded`);
-  }
-
-  // Mark that we've looked at this agent. `ay send` uses this to refuse firing
-  // at an agent the sender hasn't read recently (the wrong-target guard).
-  const reader = await senderContext();
-  await recordRead(reader.key, record.pid);
-
-  let stats;
-  try {
-    stats = await stat(logPath);
-  } catch {
-    throw new Error(`pid ${record.pid}: log file not found at ${logPath}`);
-  }
-  if (!stats.isFile()) {
-    throw new Error(`pid ${record.pid}: log path is not a file: ${logPath}`);
-  }
-
-  const buf = await readLogForRender(logPath);
-  const size = await readAgentPtysize(record);
-  const notes = await readNotes();
-  const noteLabel = notes.get(record.pid);
-  const header = noteLabel
-    ? `[pid ${record.pid}  ${shortenPath(record.cwd)}  * ${noteLabel}]`
-    : `[pid ${record.pid}  ${shortenPath(record.cwd)}]`;
-
-  if (follow) {
-    // Follow mode ignores pagination: print the initial context, then stream deltas.
-    const rendered =
-      record.mode === "stream"
-        ? n
-          ? Buffer.from(buf).toString("utf8").trimEnd().split("\n").slice(-n).join("\n")
-          : Buffer.from(buf).toString("utf8")
-        : await renderRawLog(buf, { mode, n, cols: size?.cols, rows: size?.rows });
-    process.stderr.write(header + "\n");
-    // `--until -q` is a predicate, not a reader: no context window, no stream —
-    // only the matching line, so a caller can capture it without filtering.
-    const streaming = !(untilMatch && argv.quiet);
-    if (streaming) {
-      process.stdout.write(rendered);
-      if (!rendered.endsWith("\n")) process.stdout.write("\n");
+  if (!multi) return readRecord(await resolveOne(keyword, opts));
+  const matches = await listRecords(keyword, opts);
+  if (!matches.length) throw new Error("no matching live agents");
+  let code = 0;
+  for (const record of matches) {
+    try {
+      await readRecord(record);
+    } catch (error) {
+      process.stderr.write(`ay tail: ${String(error)}\n`);
+      code = 1;
     }
-    // The tallies outlive the backlog scan: under --match-backlog a `--count 3`
-    // wait that already saw 2 hits in the context window needs only 1 more from
-    // the live stream, so the counts must carry into the follow.
-    const tally = untilMatch ? makeTally(untilMatch, untilCount) : null;
-    const failTally = failMatch ? makeTally(failMatch, 1) : null;
-    // --match-backlog: test the context window we just printed. Off by default,
-    // because a hit left over from a PREVIOUS run of the same task would exit 0
-    // immediately — the silent-wrong-answer failure, versus a loud --timeout.
-    if (tally && argv["match-backlog"]) {
-      const lines = rendered.split("\n");
-      // --fail-on first: if both already sit in the backlog, the failure is the
-      // honest verdict — reporting the success pattern would hide it.
-      if (failTally?.feedAll(lines))
-        return reportUntil("failed", failTally.last, Boolean(argv.quiet), failOn);
-      if (tally.feedAll(lines)) return reportUntil("match", tally.last, Boolean(argv.quiet));
+  }
+  return code;
+
+  async function readRecord(record: GlobalPidRecord): Promise<number> {
+    const logPath = record.log_file;
+    if (!logPath) {
+      throw new Error(`pid ${record.pid}: no log_file recorded`);
     }
-    // Keep the read marker fresh while actively following, so a long-running
-    // `ay tail -f` doesn't "expire" past the send window mid-watch.
-    const refresh = setInterval(() => void recordRead(reader.key, record.pid), 30_000);
-    refresh.unref?.();
-    // Seed the follow from the log's REAL byte frontier (`stats.size`), not
-    // `buf.length` — `buf` may be a capped tail window, so its length is not the
-    // file offset. `buf` still seeds the terminal render (identical final state).
-    if (record.mode === "stream")
-      return followTranscriptLocal(
-        logPath,
-        stats.size,
-        tally
-          ? {
-              tally,
-              failTally,
-              pattern: until as string,
-              failPattern: failOn,
-              quiet: Boolean(argv.quiet),
-              timeoutMs: untilTimeoutMs,
-              matchBacklog: Boolean(argv["match-backlog"]),
-              pid: record.pid,
-            }
-          : undefined,
-      );
-    return plain
-      ? followPlainLocal(
+
+    // Mark that we've looked at this agent. `ay send` uses this to refuse firing
+    // at an agent the sender hasn't read recently (the wrong-target guard).
+    const reader = await senderContext();
+    await recordRead(reader.key, record.pid);
+
+    let stats;
+    try {
+      stats = await stat(logPath);
+    } catch {
+      throw new Error(`pid ${record.pid}: log file not found at ${logPath}`);
+    }
+    if (!stats.isFile()) {
+      throw new Error(`pid ${record.pid}: log path is not a file: ${logPath}`);
+    }
+
+    const buf = await readLogForRender(logPath);
+    const size = await readAgentPtysize(record);
+    const notes = await readNotes();
+    const noteLabel = notes.get(record.pid);
+    const header = noteLabel
+      ? `[pid ${record.pid}  ${shortenPath(record.cwd)}  * ${noteLabel}]`
+      : `[pid ${record.pid}  ${shortenPath(record.cwd)}]`;
+
+    if (follow) {
+      // Follow mode ignores pagination: print the initial context, then stream deltas.
+      const rendered =
+        record.mode === "stream"
+          ? n
+            ? Buffer.from(buf).toString("utf8").trimEnd().split("\n").slice(-n).join("\n")
+            : Buffer.from(buf).toString("utf8")
+          : await renderRawLog(buf, { mode, n, cols: size?.cols, rows: size?.rows });
+      process.stderr.write(header + "\n");
+      // `--until -q` is a predicate, not a reader: no context window, no stream —
+      // only the matching line, so a caller can capture it without filtering.
+      const streaming = !(untilMatch && argv.quiet);
+      if (streaming) {
+        process.stdout.write(rendered);
+        if (!rendered.endsWith("\n")) process.stdout.write("\n");
+      }
+      // The tallies outlive the backlog scan: under --match-backlog a `--count 3`
+      // wait that already saw 2 hits in the context window needs only 1 more from
+      // the live stream, so the counts must carry into the follow.
+      const tally = untilMatch ? makeTally(untilMatch, untilCount) : null;
+      const failTally = failMatch ? makeTally(failMatch, 1) : null;
+      // --match-backlog: test the context window we just printed. Off by default,
+      // because a hit left over from a PREVIOUS run of the same task would exit 0
+      // immediately — the silent-wrong-answer failure, versus a loud --timeout.
+      if (tally && argv["match-backlog"]) {
+        const lines = rendered.split("\n");
+        // --fail-on first: if both already sit in the backlog, the failure is the
+        // honest verdict — reporting the success pattern would hide it.
+        if (failTally?.feedAll(lines))
+          return reportUntil("failed", failTally.last, Boolean(argv.quiet), failOn);
+        if (tally.feedAll(lines)) return reportUntil("match", tally.last, Boolean(argv.quiet));
+      }
+      // Keep the read marker fresh while actively following, so a long-running
+      // `ay tail -f` doesn't "expire" past the send window mid-watch.
+      const refresh = setInterval(() => void recordRead(reader.key, record.pid), 30_000);
+      refresh.unref?.();
+      // Seed the follow from the log's REAL byte frontier (`stats.size`), not
+      // `buf.length` — `buf` may be a capped tail window, so its length is not the
+      // file offset. `buf` still seeds the terminal render (identical final state).
+      if (record.mode === "stream")
+        return followTranscriptLocal(
           logPath,
-          buf,
           stats.size,
           tally
             ? {
@@ -4075,53 +4329,75 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
                 pid: record.pid,
               }
             : undefined,
-          // Same geometry the static window above was rendered at, so the follow
-          // doesn't reflow mid-stream — and so `--until`'s lines are wrapped the
-          // way the runtime wraps them in the log it leaves behind on exit.
-          { cols: size?.cols, rows: size?.rows },
-        )
-      : followRawLocal(logPath, buf, stats.size);
-  }
+        );
+      return plain
+        ? followPlainLocal(
+            logPath,
+            buf,
+            stats.size,
+            tally
+              ? {
+                  tally,
+                  failTally,
+                  pattern: until as string,
+                  failPattern: failOn,
+                  quiet: Boolean(argv.quiet),
+                  timeoutMs: untilTimeoutMs,
+                  matchBacklog: Boolean(argv["match-backlog"]),
+                  pid: record.pid,
+                }
+              : undefined,
+            // Same geometry the static window above was rendered at, so the follow
+            // doesn't reflow mid-stream — and so `--until`'s lines are wrapped the
+            // way the runtime wraps them in the log it leaves behind on exit.
+            { cols: size?.cols, rows: size?.rows },
+          )
+        : followRawLocal(logPath, buf, stats.size);
+    }
 
-  // Static read: render the full log once, then window into the rendered lines
-  // so line numbers (and the pagination cursor in the footer) are exact.
-  const allLines =
-    record.mode === "stream"
-      ? Buffer.from(buf).toString("utf8").trimEnd().split("\n")
-      : await renderRawLogLines(buf, { cols: size?.cols, rows: size?.rows });
-  const total = allLines.length;
-  const win = resolveReadWindow({
-    total,
-    mode,
-    n: argv.n,
-    last: argv.last,
-    head: argv.head,
-    range: argv.range,
-    beforeLine: argv["before-line"] as number | undefined,
-    limit: argv.limit,
-  });
-  const rendered = allLines.slice(win.start, win.end).join("\n");
-  process.stderr.write(header + "\n");
-  process.stdout.write(rendered);
-  if (!rendered.endsWith("\n")) process.stdout.write("\n");
+    // Static read: render the full log once, then window into the rendered lines
+    // so line numbers (and the pagination cursor in the footer) are exact.
+    const allLines =
+      record.mode === "stream"
+        ? Buffer.from(buf).toString("utf8").trimEnd().split("\n")
+        : await renderRawLogLines(buf, { cols: size?.cols, rows: size?.rows });
+    const total = allLines.length;
+    const win = resolveReadWindow({
+      total,
+      lines: allLines,
+      mode,
+      n: argv.n,
+      last: argv.last,
+      head: argv.head,
+      range: argv.range,
+      beforeLine: argv["before-line"] as number | undefined,
+      limit: argv.limit,
+    });
+    const rendered = allLines.slice(win.start, win.end).join("\n");
+    if (multi) process.stdout.write(header + "\n");
+    else process.stderr.write(header + "\n");
+    process.stdout.write(rendered);
+    if (!rendered.endsWith("\n")) process.stdout.write("\n");
 
-  // Footer. When older lines exist above the view, print the exact "page up"
-  // cursor: `--before-line <first-visible>` round-trips to the page just above.
-  const firstVisible = win.start + 1; // 1-indexed
-  const shown = win.end - win.start;
-  const hints = [`\n`, `  ay ls                                 # list all agents\n`];
-  if (win.start > 0) {
+    if (multi) return 0;
+    // Footer. When older lines exist above the view, print the exact "page up"
+    // cursor: `--before-line <first-visible>` round-trips to the page just above.
+    const firstVisible = win.start + 1; // 1-indexed
+    const shown = win.end - win.start;
+    const hints = [`\n`, `  ay ls                                 # list all agents\n`];
+    if (win.start > 0) {
+      hints.push(
+        `  ay read ${record.pid} --before-line ${firstVisible} --limit ${shown || READ_PAGE_DEFAULT}   # older lines (page up)\n`,
+      );
+    }
     hints.push(
-      `  ay read ${record.pid} --before-line ${firstVisible} --limit ${shown || READ_PAGE_DEFAULT}   # older lines (page up)\n`,
+      `  ay read ${record.pid} --range A:B            # lines A..B of ${total}\n`,
+      `  ay tail -f ${record.pid}              # follow live output\n`,
+      `  ay send ${record.pid} "next: ..."      # send a prompt\n`,
     );
+    process.stderr.write(hints.join(""));
+    return 0;
   }
-  hints.push(
-    `  ay read ${record.pid} --range A:B            # lines A..B of ${total}\n`,
-    `  ay tail -f ${record.pid}              # follow live output\n`,
-    `  ay send ${record.pid} "next: ..."      # send a prompt\n`,
-  );
-  process.stderr.write(hints.join(""));
-  return 0;
 }
 
 /**
@@ -4879,6 +5155,71 @@ export interface ReadWindow {
 }
 
 export const READ_PAGE_DEFAULT = 96;
+export const TAIL_DEFAULT_LINES = 16;
+export const TAIL_CONTEXT_ABOVE_COMPOSER = 10;
+const TAIL_BOXED_SEARCH_ROWS = 40;
+const TAIL_PROMPT_SEARCH_ROWS = 20;
+
+const COMPOSER_TOP_RULE_RE = /^\s*(?:[╭┌])?[─━]{3,}/u;
+const COMPOSER_PROMPT_ROW_RE = /^\s*(?:│\s*)?[❯›>](?:$|\s(.*)$)/u;
+const SUBAGENT_BULLET_RE = /^[●○◉◎✓✔✗✘✕✖◐◑◒◓◆◇▪▫\u2800-\u28FF]/u;
+
+function isComposerTopRule(line: string): boolean {
+  return COMPOSER_TOP_RULE_RE.test(line);
+}
+
+function isComposerPromptRow(line: string): boolean {
+  const m = COMPOSER_PROMPT_ROW_RE.exec(line);
+  if (!m) return false;
+  const after = (m[1] ?? "").trimStart();
+  if (!after) return true;
+  return !SUBAGENT_BULLET_RE.test(after);
+}
+
+function findInputBoxTop(lines: readonly string[]): number | null {
+  let bottom = lines.length;
+  while (bottom > 0 && lines[bottom - 1]!.trim() === "") bottom--;
+  if (bottom === 0) return null;
+
+  // 1. Boxed composer (agy / claude / gemini): last top-border rule directly
+  //    above a prompt row (`>` / `❯` / `›`, excluding subagent rows like `> ● ...`).
+  if (bottom >= 2) {
+    const searchStart = Math.max(0, bottom - TAIL_BOXED_SEARCH_ROWS);
+    for (let i = bottom - 2; i >= searchStart; i--) {
+      if (isComposerTopRule(lines[i]!) && isComposerPromptRow(lines[i + 1]!)) {
+        return i;
+      }
+    }
+  }
+
+  // 2. Standalone unboxed prompt row (e.g. codex `›` or plain `❯`/`>`)
+  //    in the bottom region.
+  const searchStart = Math.max(0, bottom - TAIL_PROMPT_SEARCH_ROWS);
+  for (let i = bottom - 1; i >= searchStart; i--) {
+    if (isComposerPromptRow(lines[i]!)) {
+      return i;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Compute the smart default slice for `ay tail` when no explicit window flag
+ * (`-n` / `--last` / `--head` / `--range` / `--before-line`) is provided:
+ * - If an input box / composer is detected near the bottom, start 10 lines
+ *   above its top row through the very last line (preserving all subagent and
+ *   footer rows below the composer).
+ * - Otherwise, return the last 16 lines.
+ */
+export function defaultTailSlice(lines: readonly string[]): { start: number; lines: string[] } {
+  const top = findInputBoxTop(lines);
+  const start =
+    top !== null
+      ? Math.max(0, top - TAIL_CONTEXT_ABOVE_COMPOSER)
+      : Math.max(0, lines.length - TAIL_DEFAULT_LINES);
+  return { start, lines: lines.slice(start) };
+}
 
 /**
  * Resolve which rendered lines to show. Precedence (first match wins):
@@ -4886,11 +5227,13 @@ export const READ_PAGE_DEFAULT = 96;
  *   2. `beforeLine` (+limit)— the page of `limit` lines ending just ABOVE line L
  *                             (the pagination cursor `ay read` prints in its footer)
  *   3. `head` / `last`      — explicit first/last N rendered lines
- *   4. mode preset + `-n`   — tail/head default to the last/first N (96); cat = all
+ *   4. mode preset + `-n`   — tail defaults to smart window (16 lines, or 10 above input box);
+ *                             head defaults to first 96; cat = all
  * Indices are clamped to `[0, total]`; an empty / non-matching `range` falls through.
  */
 export function resolveReadWindow(opts: {
   total: number;
+  lines?: readonly string[];
   mode: "cat" | "tail" | "head";
   n?: number;
   last?: number;
@@ -4927,7 +5270,13 @@ export function resolveReadWindow(opts: {
 
   const n = pos(opts.n);
   if (opts.mode === "head") return { start: 0, end: clamp(n ?? READ_PAGE_DEFAULT) };
-  if (opts.mode === "tail") return { start: clamp(total - (n ?? READ_PAGE_DEFAULT)), end: total };
+  if (opts.mode === "tail") {
+    if (n != null) return { start: clamp(total - n), end: total };
+    const start = opts.lines
+      ? defaultTailSlice(opts.lines).start
+      : clamp(total - TAIL_DEFAULT_LINES);
+    return { start: clamp(start), end: total };
+  }
   return { start: 0, end: total }; // cat / read: whole log
 }
 
@@ -5326,7 +5675,11 @@ export async function readComposerState(
         ruled,
       )
     )
-      return { kind: "hidden", reason: "its input box is not on screen" };
+      return {
+        kind: "hidden",
+        reason: "its input box is not on screen",
+        ...(state.picker && { picker: state.picker }),
+      };
     return state;
   } catch (e) {
     return {
@@ -5372,6 +5725,9 @@ export async function submitStableDraft(
 ): Promise<boolean> {
   const state = await readComposerState(record);
   if (state.kind !== "draft" && state.kind !== "hidden") return false;
+  // Enter on an open agy picker picks its highlighted item (a model, a setting)
+  // instead of submitting anything: leave the picker to whoever opened it.
+  if (state.picker) return false;
   // A draft too tall for the box to read as on screen is "hidden": give it twice
   // the wait (~30 s by default), and never press Enter on a menu or dialog.
   if (state.kind === "hidden") {
@@ -5388,7 +5744,10 @@ export async function submitStableDraft(
     if ((await composerFingerprint(record)) !== base) return false;
   }
   if (!record.fifo_file) return false;
-  await withIpcLock(record.pid, () => writeToIpc(record.fifo_file!, "\r"));
+  await withIpcLock(record.pid, async () => {
+    if (record.cli === "agy") await ensureAgyComposerFocus(record, record.fifo_file!);
+    await writeToIpc(record.fifo_file!, "\r");
+  });
   for (let i = 0; i < 5; i++) {
     await sleep(500);
     if ((await readComposerState(record)).kind === "empty") return true;
@@ -5820,12 +6179,20 @@ export function inspectSubmission(
   // Strip whitespace to tolerate terminal wrapping of the nonce/header or body.
   const compact = (text: string) => text.replace(/\s+/gu, "");
   const needle = compact(identity);
-  const wrapped = identity.startsWith("<ay-msg ");
+  const xmlTag = /^<(ay-(?:remote-)?msg-[0-9a-f]{8})(?:\s|$)/.exec(identity)?.[1];
+  const xmlNonce = /^<ay-(?:remote-)?msg id="([0-9a-f]{8})"/.exec(identity)?.[1];
+  const wrapped = Boolean(xmlTag || xmlNonce) || identity.startsWith("<ay-msg ");
   // A wrapped message also ends with `</ay-msg NONCE>`. A long body pushes its
   // header out of the rendered window (Claude echoes a queued message in full
   // above the composer), so the closing tag, which sits right above the
   // composer, is often the only copy of the nonce left on screen.
-  const closer = wrapped ? compact(`</ay-msg ${identity.slice("<ay-msg ".length)}>`) : null;
+  const closer = xmlTag
+    ? compact(`</${xmlTag}>`)
+    : xmlNonce
+      ? compact(`<!-- ay-end id="${xmlNonce}" -->`)
+      : wrapped
+        ? compact(`</ay-msg ${identity.slice("<ay-msg ".length)}>`)
+        : null;
   const occurrences = (text: string) =>
     Math.max(text.split(needle).length - 1, closer ? text.split(closer).length - 1 : 0);
   // The same boundary the draft check uses: a quoted `› line` inside our own
@@ -5875,6 +6242,7 @@ export function inspectSubmission(
         }
       }
     }
+    transcriptMatches += slashCommandEchoes(transcriptLines, identity, cli);
   }
   const input: string[] = [stripPromptGlyph(screen[prompt]!, cli)];
   for (const line of screen.slice(prompt + 1)) {
@@ -5887,6 +6255,28 @@ export function inspectSubmission(
     return {
       submission: "not-submitted",
       retry: true,
+      transcriptMatches,
+      composerVisible: true,
+      inComposer: true,
+    };
+  }
+  // agy draws a slash command a character at a time while it recomputes its
+  // completion list, and can pause long enough for the paste-settle wait to end
+  // mid-command (`> /mod` for `/model`). The draft check saw the box empty right
+  // before we wrote, under the input lock, so the leading part of our command in
+  // it is ours, still rendering. It is evidence only, never a reason to press
+  // Enter again: a slow first Enter may have opened the command's dialog, which
+  // a second Enter would answer.
+  if (
+    cli === "agy" &&
+    !wrapped &&
+    isSlashCommand(identity) &&
+    composer &&
+    needle.startsWith(composer)
+  ) {
+    return {
+      submission: "not-submitted",
+      retry: false,
       transcriptMatches,
       composerVisible: true,
       inComposer: true,
@@ -5907,6 +6297,30 @@ export function inspectSubmission(
     };
   }
   return { ...unknown, composerVisible: true };
+}
+
+/**
+ * Copies of a slash command with arguments that the CLI ran in place. agy runs
+ * `/model <id>` without starting a turn: it echoes the command NAME alone
+ * (`> /model`, the arguments dropped) with its result on a `⎿` row right under
+ * it (`  ⎿  Model set to …`). That row pair is the command's transcript copy;
+ * the name alone with no result row under it is not counted. A bare command
+ * (no arguments) needs no help here: its echo is the whole identity, which the
+ * whole-line match in inspectSubmission already counts.
+ */
+function slashCommandEchoes(transcript: string[], identity: string, cli?: string): number {
+  const body = identity.trimEnd();
+  if (!isSlashCommand(body)) return 0;
+  const name = /^\/\S+/u.exec(body)![0];
+  if (name === body) return 0;
+  let echoes = 0;
+  for (let i = 0; i < transcript.length; i++) {
+    const line = transcript[i]!;
+    if (!promptRe(cli).test(line) || stripPromptGlyph(line, cli).trim() !== name) continue;
+    const next = transcript.slice(i + 1).find((l) => l.trim());
+    if (next !== undefined && /^\s*⎿/u.test(next)) echoes++;
+  }
+  return echoes;
 }
 
 export function submissionState(screen: string[], identity = "", cli?: string): SubmissionState {
@@ -5984,6 +6398,70 @@ export function blockedPromptHint(pid: number): string {
   );
 }
 
+export { hasAgyFocusedSubagentRow, isAgySubagentViewer };
+
+const AGY_UNFOCUS_MAX_UP_PRESSES = 12;
+const AGY_UNFOCUS_SETTLE_MS = 100;
+const AGY_VIEWER_EXIT_SETTLE_MS = 120;
+
+/**
+ * Ensure an `agy` target has focus in its composer input box rather than in
+ * the subagent/background-task list below the composer or inside the subagent
+ * detail overlay. Otherwise pressing Enter opens/peeks the focused subagent
+ * instead of submitting the prompt.
+ */
+export async function ensureAgyComposerFocus(
+  record: GlobalPidRecord,
+  fifoPath: string,
+  opts: {
+    readRows?: () => Promise<string[] | null>;
+    write?: (data: string) => Promise<void>;
+    sleep?: (ms: number) => Promise<void>;
+    maxUpPresses?: number;
+    upSettleMs?: number;
+    escSettleMs?: number;
+  } = {},
+): Promise<boolean> {
+  if (record.cli !== "agy") return false;
+  const readRows =
+    opts.readRows ??
+    (async () => {
+      if (!record.log_file) return null;
+      const rows = await renderComposerRows({ ...record, log_file: record.log_file }).catch(
+        () => null,
+      );
+      return rows ? rows.map((r) => r.text) : null;
+    });
+  const write = opts.write ?? ((data: string) => writeToIpc(fifoPath, data));
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const maxUpPresses = opts.maxUpPresses ?? AGY_UNFOCUS_MAX_UP_PRESSES;
+  const upSettleMs = opts.upSettleMs ?? AGY_UNFOCUS_SETTLE_MS;
+  const escSettleMs = opts.escSettleMs ?? AGY_VIEWER_EXIT_SETTLE_MS;
+
+  let rows = await readRows();
+  if (!rows || rows.length === 0) return false;
+
+  let changed = false;
+  if (isAgySubagentViewer(rows)) {
+    // Safe: `esc back` is captured by the subagent detail viewer, not generation cancel.
+    await write("\x1b");
+    changed = true;
+    await sleep(escSettleMs);
+    rows = await readRows();
+    if (!rows || rows.length === 0) return changed;
+  }
+
+  for (let i = 0; i < maxUpPresses && hasAgyFocusedSubagentRow(rows); i++) {
+    await write("\x1b[A");
+    changed = true;
+    await sleep(upSettleMs);
+    rows = await readRows();
+    if (!rows || rows.length === 0) break;
+  }
+
+  return changed;
+}
+
 /** Retry only Enter, never the body. Three attempts, phi delay capped at 400ms. */
 export async function submitAndConfirm(
   record: GlobalPidRecord,
@@ -6036,6 +6514,9 @@ export async function submitAndConfirm(
       )
         break;
     }
+    if (record.cli === "agy" && isSubmitCode(trailing)) {
+      await ensureAgyComposerFocus(record, fifoPath);
+    }
     await writeToIpc(fifoPath, trailing);
     await waitForLogQuiet(logFile, SEND_CONFIRM_QUIET_MS, SEND_CONFIRM_MAX_MS);
     screen = await renderSendScreen(target, geometry);
@@ -6079,6 +6560,9 @@ async function deliverBody(
   submission: "submitted" | "queued" | "not-submitted" | "unchecked";
 }> {
   if (fullBody && trailing) {
+    if (record.cli === "agy") {
+      await ensureAgyComposerFocus(record, fifoPath);
+    }
     const beforePaste =
       canConfirm && record.log_file
         ? await renderSendScreen(
@@ -6092,9 +6576,15 @@ async function deliverBody(
       // can take longer than any fixed guess, and sending Enter mid-paste gets
       // swallowed by the CLI's bracketed-paste handling instead of submitting.
       await waitForLogQuiet(record.log_file, SEND_SETTLE_QUIET_MS, SEND_SETTLE_MAX_MS);
+      if (record.cli === "agy" && isSubmitCode(trailing)) {
+        await ensureAgyComposerFocus(record, fifoPath);
+      }
       return submitAndConfirm(record, fifoPath, trailing, identity, beforePaste);
     }
     await new Promise((r) => setTimeout(r, 200));
+    if (record.cli === "agy" && isSubmitCode(trailing)) {
+      await ensureAgyComposerFocus(record, fifoPath);
+    }
     await writeToIpc(fifoPath, trailing);
   } else {
     await writeToIpc(fifoPath, fullBody + trailing);
@@ -6190,7 +6680,7 @@ async function ensureSendDrainer(pid: number): Promise<number | null> {
   const existing = await liveDrainer(pid);
   if (existing) return existing;
   const { spawn } = await import("node:child_process");
-  const launcher = drainerLauncher(process.execPath, process.argv[1], globalThis.Bun?.which("ay"));
+  const launcher = drainerLauncher(process.execPath, process.argv[1], ayScriptOnPath());
   if (!launcher) return null;
   const [cmd, ...pre] = launcher;
   const child = spawn(cmd!, [...pre, "send-drain", String(pid)], {
@@ -6274,7 +6764,8 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         (msg.record as { from?: { agent_id?: string; pid?: number } | null }).from,
       );
       const msgBody = (msg.record as { body?: string }).body ?? "";
-      const dupKey = from && msgBody ? `${from}|${bodyHash(msgBody)}` : null;
+      const dupKey =
+        from && msgBody && msg.dedupe !== false ? `${from}|${bodyHash(msgBody)}` : null;
       const prev = dupKey ? delivered.get(dupKey) : undefined;
       if (prev !== undefined && msg.queuedAt - prev <= DUPLICATE_WINDOW_MS) {
         await retirePending(
@@ -6285,6 +6776,10 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         continue;
       }
       const record = (await readGlobalPids()).find((r) => r.pid === pid);
+      if (record && !isSlashCommand(msgBody) && !isExitRequest(msgBody)) {
+        const { waitForUsagePace } = await import("./usagePace.ts");
+        await waitForUsagePace(record.cwd, record.cli, () => pidAlive(pid));
+      }
       let result: Awaited<ReturnType<typeof deliverBody>> | null = null;
       // A draft nobody touches (unchanged at 1/2/4/8 s) is submitted for its
       // owner here too, so a message parked behind it is not stuck forever.
@@ -6293,6 +6788,7 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         await withIpcLock(pid, async () => {
           // Re-check under the lock, right before the write.
           if (await isUserTyping(pid)) return;
+          if (record.cli === "agy") await ensureAgyComposerFocus(record, msg.fifoPath);
           // Only a positive reading releases a parked message: an unreadable
           // screen or one without a composer (a menu) waits for the next poll.
           const composer = await readComposerState(record);
@@ -6334,7 +6830,49 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
   }
 }
 
-async function cmdSend(rest: string[]): Promise<number> {
+/**
+ * Deliver an `ay send --lines` stream batch by batch. A parked or CLI-queued
+ * batch (exit 4) is accepted, not a failure: it waits in the target's pending
+ * queue and every later batch parks behind it, so the stream keeps going and
+ * order is kept. Anything else nonzero (unreachable, error) stops the stream,
+ * and the nonzero exit lets the producer see SIGPIPE.
+ */
+export async function streamSendBatches(
+  source: AsyncIterable<Uint8Array | string>,
+  send: (body: string) => Promise<number>,
+  fits: (body: string) => boolean,
+  timing?: { debounceMs?: number; maxWaitMs?: number },
+): Promise<number> {
+  let queued = 0;
+  const code = await sendStdinLines(
+    source,
+    async (body) => {
+      const rc = await send(body);
+      if (rc !== SEND_EXIT_QUEUED) return rc;
+      queued++;
+      return 0;
+    },
+    fits,
+    timing,
+  );
+  if (code) {
+    process.stderr.write(
+      `ay send: stdin streaming stopped: a batch failed (exit ${code}); remaining input was not sent.` +
+        (queued
+          ? ` ${queued} earlier batch(es) were queued and will still be delivered; do not resend them.`
+          : "") +
+        "\n",
+    );
+    return code;
+  }
+  return queued ? SEND_EXIT_QUEUED : 0;
+}
+
+async function cmdSend(
+  rest: string[],
+  inputBody?: string,
+  internal: { stream?: boolean } = {},
+): Promise<number> {
   const y = yargs(rest)
     .help(false)
     // Disable yargs' `--no-<flag>` negation: without this, `--no-wait` is parsed
@@ -6355,7 +6893,11 @@ async function cmdSend(rest: string[]): Promise<number> {
         "an identical resend from the same agent within 60s is dropped as a DUPLICATE),\n" +
         "6 QUEUED because the target is waiting at a prompt (needs_input): parked like 4\n" +
         "and delivered once the prompt is answered — answer it with ay select <pid> <N>,\n" +
-        "1 everything else.",
+        "1 everything else.\n\n" +
+        "`-`/--stdin waits for EOF. For a producer that never ends (a tail, a watcher,\n" +
+        "an event subscription) add --lines: batches stream as they arrive, a busy\n" +
+        "target parks them in order (exit 4 does not stop the stream), and only a\n" +
+        "failed delivery stops it.",
     )
     .option("code", {
       type: "string",
@@ -6371,6 +6913,28 @@ async function cmdSend(rest: string[]): Promise<number> {
         "Stop a local target's current turn, wait for idle, then deliver; never cancel a permission/confirmation prompt",
     })
     .option("help", { alias: "h", type: "boolean", description: "Show send options" })
+    .option("stdin", {
+      type: "boolean",
+      description: "Read the body from stdin (alias for positional -); send once at EOF",
+    })
+    .option("lines", {
+      type: "boolean",
+      description:
+        "Stream stdin lines in batches (300ms idle debounce, 2s maximum wait) for never-ending producers; busy targets queue batches in order; stop only on failed delivery",
+    })
+    .option("remark", {
+      type: "string",
+      description: "Attach a source remark as an escaped XML attribute on every message/batch",
+    })
+    .example("printf 'hello' | ay send agent-id -", "Send stdin once at EOF")
+    .example(
+      "producer | ay send agent-id --stdin --lines --remark 'Source: https://example.com/thread/123'",
+      "Stream complete lines with a source remark; flush remaining text at EOF",
+    )
+    .example(
+      "ghwh tail --repo owner/name --text | ay send . --stdin --lines --remark 'Source: GitHub events'",
+      "Subscribe an agent to a never-ending event stream",
+    )
     .option("all", { type: "boolean", default: false, description: "Include exited agents" })
     .option("latest", { type: "boolean", default: false, description: "Use most recent match" })
     .option("cwd", { type: "string", description: "Restrict to agents under this dir" })
@@ -6425,7 +6989,41 @@ async function cmdSend(rest: string[]): Promise<number> {
     cwdScope: typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null,
   };
   const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
-  const rawMessage = argv._.slice(1).map(String).join(" ");
+  const positionalMessage = argv._.slice(1).map(String).join(" ");
+  if (argv.stdin && positionalMessage && positionalMessage !== "-")
+    throw new Error("ay send: --stdin cannot be combined with a message argument");
+  if (argv.lines && !argv.stdin && positionalMessage !== "-")
+    throw new Error("ay send: --lines requires --stdin or positional -");
+  const remark = argv.remark;
+  if (remark !== undefined && (argv.raw || process.env.AGENT_YES_SEND_RAW === "1"))
+    throw new Error("ay send: --remark requires an XML envelope and cannot be combined with --raw");
+  const sourceMessage = argv.stdin ? "-" : positionalMessage;
+  const rawMessage =
+    inputBody !== undefined ? inputBody : sourceMessage === "-" ? "-" : sourceMessage;
+  const readInput = async (): Promise<string> => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+    const body = Buffer.concat(chunks).toString("utf8").trimEnd();
+    if (!body.trim())
+      throw new Error("ay send: refusing to send an empty message (stdin was empty).");
+    return body;
+  };
+  const streamInput = async (target: string): Promise<number> => {
+    const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
+    const remote = await resolveRemoteSpec(target);
+    const overhead = await envelopeCostFor("\n", rawFlag, remote || undefined, remark);
+    const fits = (body: string) => {
+      const text = body;
+      return (rawFlag ? text.length : xmlText(text).length) + overhead <= SEND_BODY_MAX_CHARS;
+    };
+    if (!fits(""))
+      throw new Error("ay send: --remark leaves no room for stdin within the message limit");
+    // Preserve options but pin a local fuzzy match to the resolved session.
+    const args = [...rest];
+    const index = args.indexOf(keyword!);
+    if (index !== -1) args[index] = target;
+    return streamSendBatches(process.stdin, (body) => cmdSend(args, body, { stream: true }), fits);
+  };
 
   if (!keyword)
     throw new Error(
@@ -6452,12 +7050,16 @@ async function cmdSend(rest: string[]): Promise<number> {
       throw new Error(
         "ay send: --interrupt requires a local target; run ay send --interrupt on the target host",
       );
+    if (remote && rawMessage === "-" && inputBody === undefined && argv.lines)
+      return streamInput(keyword);
     if (remote)
       return runRemoteSend(
         remote,
-        rawMessage,
+        rawMessage === "-" && inputBody === undefined ? await readInput() : rawMessage,
         codeName,
         Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1",
+        false,
+        remark,
       );
   }
   const trailing = controlCodeFromName(codeName);
@@ -6506,7 +7108,10 @@ async function cmdSend(rest: string[]): Promise<number> {
   // the reachability gate first and pays its cap check afterwards.
   if (rawMessage !== "-" && record.mode !== "stream") {
     const rawFlag = Boolean(argv.raw) || process.env.AGENT_YES_SEND_RAW === "1";
-    const err = sendPayloadCapError(rawMessage.length, await envelopeCostFor(rawMessage, rawFlag));
+    const err = sendPayloadCapError(
+      rawMessage.length,
+      await envelopeCostFor(rawMessage, rawFlag, undefined, remark),
+    );
     if (err) throw new Error(err);
   }
 
@@ -6533,13 +7138,9 @@ async function cmdSend(rest: string[]): Promise<number> {
   }
 
   let body: string;
-  if (rawMessage === "-") {
-    const chunks: Buffer[] = [];
-    for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-    body = Buffer.concat(chunks).toString("utf-8").trimEnd();
-    if (body.trim() === "") {
-      throw new Error("ay send: refusing to send an empty message (stdin was empty).");
-    }
+  if (rawMessage === "-" && inputBody === undefined) {
+    if (argv.lines) return streamInput(record.agent_id || String(record.pid));
+    body = await readInput();
   } else {
     body = rawMessage;
   }
@@ -6577,7 +7178,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   // literal `/exit` command, so `ay send <pid> exit` lands as plain text and the
   // model just replies "Exiting…" while the process keeps running. Route an exact
   // exit request to a real graceful shutdown instead, recording who asked.
-  if (record.mode !== "stream" && isExitRequest(body)) {
+  if (remark === undefined && record.mode !== "stream" && isExitRequest(body)) {
     const reason = sender.agent
       ? `requested by ${sender.agent.cli} #${sender.agent.pid} @ ${shortenPath(sender.agent.cwd)}`
       : `requested via 'ay send ${keyword} exit'`;
@@ -6586,6 +7187,11 @@ async function cmdSend(rest: string[]): Promise<number> {
       `pid ${record.pid} (${record.cli}): exit requested — sent ${strategy} (${reason})\n`,
     );
     return 0;
+  }
+
+  if (!isSlashCommand(body) && !isExitRequest(body)) {
+    const { waitForUsagePace } = await import("./usagePace.ts");
+    await waitForUsagePace(record.cwd, record.cli, () => pidAlive(record.pid));
   }
 
   // When an agent sends, prefix one line so the recipient knows who pinged it
@@ -6612,22 +7218,32 @@ async function cmdSend(rest: string[]): Promise<number> {
   let prefix = "";
   let suffix = "";
   let nonce: string | undefined;
-  if (record.mode !== "stream" && sender.agent && !isSlashCommand(body) && !raw) {
+  if (
+    (sender.agent || remark !== undefined) &&
+    (remark !== undefined || !isSlashCommand(body)) &&
+    !raw &&
+    (record.mode !== "stream" || remark !== undefined)
+  ) {
     nonce = randomBytes(4).toString("hex");
     // The standardized identity (<user>@<host>:<path>:<branch>#<pid>) names the
     // sender in one token: the branch usually carries the lane name for free
     // (worktree checkouts name their purpose), so recipients don't translate
     // cwd/pid into a role by hand. Every segment is clamped to a header-safe
     // charset in identity.ts — the open tag is not nonce-protected.
-    const identity = formatIdentity({ cwd: sender.agent.cwd, pid: sender.agent.pid });
+    const identity = formatIdentity({
+      cwd: sender.agent?.cwd || process.cwd(),
+      pid: sender.agent?.pid || process.pid,
+    });
     // How strong this attribution is, stated IN the envelope — see
     // envelopeAttribution for why the mailbox file is not enough.
     ({ prefix, suffix } = buildEnvelope({
       nonce,
-      cli: sender.agent.cli,
+      cli: sender.agent?.cli || "shell",
       identity,
-      replyTarget: replyTarget!,
+      replyTarget: replyTarget || "",
       via: sender.via,
+      remark,
+      inline: !/[\r\n]/.test(body),
     }));
     // A body that itself starts with an <ay-msg …> header is usually an agent
     // hand-wrapping what this send is about to wrap again — the recipient then
@@ -6635,7 +7251,7 @@ async function cmdSend(rest: string[]): Promise<number> {
     // Warn but still wrap: the transport stamp is the authoritative identity
     // (skipping it on a pre-wrapped body would let a sender forge attribution),
     // and a quoted envelope is legitimate when deliberately forwarding.
-    if (/^\s*<ay-msg\s/.test(body)) {
+    if (/^\s*<ay-(?:remote-)?msg(?:-[0-9a-f]{8})?\s/.test(body)) {
       process.stderr.write(
         `warning: body already starts with an <ay-msg …> header — ay send adds the envelope automatically, so the recipient will see a DOUBLE wrapper. ` +
           `Send the bare body instead (or pass --raw if you really mean to deliver a pre-built envelope verbatim; forwarding a quoted message inside a plain body is fine).\n`,
@@ -6648,7 +7264,7 @@ async function cmdSend(rest: string[]): Promise<number> {
       throw new Error("ay send: --code is not supported for stream sessions; use --interrupt");
     if (argv.noWait || process.env.AGENT_YES_SEND_NO_WAIT === "1")
       throw new Error("ay send: stream sessions require a replay receipt; omit --no-wait");
-    const receipt = await sendStream(record, body, {
+    const receipt = await sendStream(record, prefix ? prefix + xmlText(body) + suffix : body, {
       interrupt: Boolean(argv.interrupt),
       write: (payload) =>
         withIpcLock(
@@ -6697,10 +7313,16 @@ async function cmdSend(rest: string[]): Promise<number> {
   // here and is over it once wrapped — which is exactly the case that used to
   // transmit silently. Framing markers are excluded: the terminal consumes them.
   {
-    const err = sendPayloadCapError(body.length, prefix.length + suffix.length);
+    const err = sendPayloadCapError(
+      prefix ? xmlText(body).length : body.length,
+      prefix.length + suffix.length,
+    );
     if (err) throw new Error(err);
   }
-  const fullBody = framePaste ? frameAsPaste(prefix + body + suffix) : prefix + body + suffix;
+  const wireBody = prefix ? xmlText(body) : body;
+  const fullBody = framePaste
+    ? frameAsPaste(prefix + wireBody + suffix)
+    : prefix + wireBody + suffix;
   const noWait = Boolean(argv.noWait) || process.env.AGENT_YES_SEND_NO_WAIT === "1";
   let interrupt = argv.interrupt;
 
@@ -6727,7 +7349,7 @@ async function cmdSend(rest: string[]): Promise<number> {
   // double-interrupt. Checked against the resolved byte, not the code NAME, so
   // every submit alias is covered. Alt+M is never automatically retried.
   const canConfirm = isSubmitCode(trailing) && Boolean(fullBody) && !noWait;
-  const identity = nonce ? `<ay-msg ${nonce}` : body;
+  const identity = nonce ? `<ay-msg-${nonce}` : body;
   let confirmed = !canConfirm;
   const receipt: { submission: "submitted" | "queued" | "not-submitted" | "unchecked" } = {
     submission: canConfirm ? "not-submitted" : "unchecked",
@@ -6782,7 +7404,8 @@ async function cmdSend(rest: string[]): Promise<number> {
         // Dedupe at the sink: the same agent re-sending the same body within a
         // minute (it read rc=4 QUEUED as a failure) is dropped, not typed or
         // parked twice. --force and human (shell) senders are exempt.
-        const dedupeKey = force || !body ? null : senderKey(mailBase.from);
+        // A --lines stream is exempt too: identical batches are separate events.
+        const dedupeKey = force || !body || internal.stream ? null : senderKey(mailBase.from);
         if (dedupeKey) {
           duplicateOf = await findRecentDuplicate(record.pid, dedupeKey, body);
           if (duplicateOf) return;
@@ -6798,6 +7421,7 @@ async function cmdSend(rest: string[]): Promise<number> {
             interrupt,
             identity,
             record: mailBase,
+            ...(internal.stream ? { dedupe: false } : {}),
           });
           parked = true;
         };
@@ -6820,10 +7444,14 @@ async function cmdSend(rest: string[]): Promise<number> {
           if (!parkReason && (await listPending(record.pid)).length)
             parkReason = "earlier messages to this agent are still queued";
           if (!parkReason) {
+            if (record.cli === "agy") await ensureAgyComposerFocus(record, fifoPath);
             const composer = await readComposerState(record);
             if (composer.kind === "draft")
               parkReason = `its input box holds a draft (${composer.chars} chars)`;
-            else if (composer.kind === "hidden") parkReason = composer.reason;
+            else if (composer.kind === "hidden")
+              parkReason = composer.picker
+                ? `${composer.reason}; close it with: ay key ${record.pid} esc`
+                : composer.reason;
             else if (composer.kind === "unknown")
               process.stderr.write(
                 `warning: ay send could not see pid ${record.pid}'s input box (${composer.reason}) — sending without the draft check.\n`,
@@ -7207,6 +7835,13 @@ async function cmdSubmit(rest: string[]): Promise<number> {
   const force = Boolean(argv.force) || process.env.AGENT_YES_FORCE_SEND === "1";
   const sender = await enforceSendGuards(record, force);
   const before = await readComposerState(record);
+  // An agy dialog over an empty box holds no draft: Enter would only pick its item.
+  if (before.kind === "hidden" && before.picker) {
+    process.stdout.write(
+      `nothing to submit in pid ${record.pid} (${record.cli}): ${before.reason} — Enter would pick from it; close it with: ay key ${record.pid} esc\n`,
+    );
+    return 0;
+  }
   if (before.kind !== "draft" && before.kind !== "hidden") {
     process.stdout.write(
       `nothing to submit in pid ${record.pid} (${record.cli}): ${
@@ -7796,31 +8431,99 @@ async function cmdExit(rest: string[]): Promise<number> {
 // ay attach
 // ---------------------------------------------------------------------------
 
+/**
+ * Render the initial screen snapshot for `ay attach`.
+ *
+ * On a TTY (`isTTY = true`), reconstructs the styled viewport and parks the
+ * cursor at the application's exact `(cursorY, cursorX)` so live relative-cursor
+ * updates resume cleanly. `size` should reflect the geometry at which `buf` was
+ * produced (e.g. the agent's recorded PTY size), while `viewport` optionally
+ * clamps output to the attaching terminal's bounds.
+ */
+export async function renderAttachReplay(
+  buf: Uint8Array,
+  size: { cols?: number; rows?: number },
+  isTTY = false,
+  viewport?: { cols?: number; rows?: number },
+  initialAltScreen = false,
+): Promise<string> {
+  const cols = size.cols && size.cols > 0 ? Math.floor(size.cols) : undefined;
+  const rows = size.rows && size.rows > 0 ? Math.floor(size.rows) : 50;
+  if (isTTY) {
+    const { formatAttachViewport } = await import("./attachOutput.ts");
+    const Terminal = await loadXtermTerminal();
+    const term = new Terminal({ cols: cols ?? 200, rows, scrollback: 0, allowProposedApi: true });
+    try {
+      if (initialAltScreen) {
+        term.write("\x1b[?1049h");
+      }
+      await new Promise<void>((resolve) => term.write(buf, resolve));
+      return formatAttachViewport(term, viewport);
+    } finally {
+      term.dispose();
+    }
+  }
+  return await renderRawLog(buf, { mode: "tail", n: rows, cols, rows });
+}
+
+/**
+ * Format the initial attach replay payload for stdout. On a TTY, clear the
+ * screen and home the cursor before writing so prior scrollback and attach
+ * banners never bleed into TUI rows, and omit the trailing newline that would
+ * scroll the top line off or desync relative cursor diffs.
+ */
+export function formatAttachReplayOutput(
+  replay: string,
+  isTTY: boolean,
+  altScreen = false,
+): string {
+  if (isTTY) {
+    const prefix = altScreen ? "\x1b[?1049h\x1b[2J\x1b[H" : "\x1b[2J\x1b[H";
+    return `${prefix}${replay}`;
+  }
+  if (!replay) return "";
+  return replay.endsWith("\n") ? replay : `${replay}\n`;
+}
+
 async function cmdAttach(rest: string[]): Promise<number> {
+  const {
+    ATTACH_KITTY_KEYBOARD_PUSH,
+    createKittyKeyboardTracker,
+    detectAltScreenActive,
+    disableStdoutOpost,
+    followAttachOutput,
+    formatAttachDetachReset,
+  } = await import("./attachOutput.ts");
   const y = yargs(rest)
-    .usage("Usage: ay attach <keyword> [--escape ctrl-\\]")
+    .usage("Usage: ay attach <keyword...> [--escape ctrl-\\]")
     .option("escape", {
       type: "string",
       default: "ctrl-\\",
       description: "Detach key name (see --code list; default: ctrl-\\)",
     })
-    .option("all", { type: "boolean", default: false, description: "Include exited agents" })
     .option("latest", { type: "boolean", default: false, description: "Use most recent match" })
     .option("cwd", { type: "string", description: "Restrict to agents under this dir" })
+    .option("verbose", {
+      type: "boolean",
+      default: false,
+      description: "Log attach resize diagnostics to stderr",
+    })
     .help(false)
     .version(false)
     .exitProcess(false);
 
   const argv = await y.parseAsync();
+  const verbose = Boolean(argv.verbose) || Boolean(process.env.VERBOSE);
   const opts: CommonOpts = {
-    all: argv.all,
-    active: false,
+    all: false,
+    active: true,
     json: false,
     latest: argv.latest,
     cwdScope: typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null,
   };
-  const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
-  if (!keyword) throw new Error("usage: ay attach <keyword> [--escape ctrl-\\]");
+  // Every positional is part of the keyword, ANDed: `ay attach . opencode`.
+  const keyword = argv._.map(String).join(" ").trim() || undefined;
+  if (!keyword) throw new Error("usage: ay attach <keyword...> [--escape ctrl-\\]");
 
   const escapeName = String(argv.escape).toLowerCase();
   const detachSeq = controlCodeFromName(escapeName);
@@ -7843,12 +8546,24 @@ async function cmdAttach(rest: string[]): Promise<number> {
   const fifoPath = record.fifo_file;
   const logPath = record.log_file;
 
+  // Some ptys report 0×0 for a beat after allocation and — because the size was
+  // correct from creation — never fire a 'resize', so a single initial send would
+  // skip on 0×0 and then never retry. Poll briefly for a real size before replay
+  // and the first resize report.
+  if (process.stdout.isTTY) {
+    for (let i = 0; i < 15 && (!process.stdout.columns || !process.stdout.rows); i++)
+      await new Promise((r) => setTimeout(r, 100));
+  }
+
   // 1. Replay the current screen via @xterm/headless so the user sees a
   //    coherent snapshot instead of half-frame ANSI garbage. Cap input bytes
   //    so multi-MB logs don't stall the attach.
   const REPLAY_CAP_BYTES = 1024 * 1024;
+  const HEAD_PROBE_BYTES = 4096;
+  const stdoutIsTty = Boolean(process.stdout.isTTY);
   let initialOffset = 0;
   let replay = "";
+  let altScreenActive = false;
   try {
     const st = await stat(logPath);
     initialOffset = Number(st.size);
@@ -7856,10 +8571,31 @@ async function cmdAttach(rest: string[]): Promise<number> {
       const readStart = Math.max(0, initialOffset - REPLAY_CAP_BYTES);
       const fh = await open(logPath, "r");
       try {
+        let headBuf: Buffer | undefined;
+        if (readStart > 0) {
+          const probeLen = Math.min(HEAD_PROBE_BYTES, readStart);
+          const hb = Buffer.alloc(probeLen);
+          const { bytesRead: headRead } = await fh.read(hb, 0, probeLen, 0);
+          headBuf = hb.subarray(0, headRead);
+        }
         const buf = Buffer.alloc(initialOffset - readStart);
-        await fh.read(buf, 0, buf.length, readStart);
-        const rows = process.stdout.rows ?? 50;
-        replay = await renderRawLog(buf, { mode: "tail", n: rows });
+        const { bytesRead } = await fh.read(buf, 0, buf.length, readStart);
+        initialOffset = readStart + bytesRead;
+        const tailSlice = buf.subarray(0, bytesRead);
+        const initialAltScreen = headBuf ? detectAltScreenActive(headBuf) : false;
+        altScreenActive = detectAltScreenActive(tailSlice, headBuf);
+        const stdoutSize = {
+          cols: process.stdout.columns,
+          rows: process.stdout.rows,
+        };
+        const agentPtysize = stdoutIsTty ? await readAgentPtysize(record).catch(() => null) : null;
+        replay = await renderAttachReplay(
+          tailSlice,
+          stdoutIsTty ? (agentPtysize ?? stdoutSize) : stdoutSize,
+          stdoutIsTty,
+          stdoutSize,
+          initialAltScreen,
+        );
       } finally {
         await fh.close();
       }
@@ -7868,179 +8604,59 @@ async function cmdAttach(rest: string[]): Promise<number> {
     /* log unreadable — show nothing */
   }
 
-  process.stderr.write(
-    `[attaching to pid ${record.pid}: ${record.cli} in ${shortenPath(record.cwd)}]\n` +
-      `[detach: ${escapeName}]\n`,
-  );
-  if (replay) {
-    process.stdout.write(replay);
-    if (!replay.endsWith("\n")) process.stdout.write("\n");
-  }
-
-  // 2. Push local winsize → ~/.agent-yes/winsize/<pid>, signal SIGWINCH so
-  //    the agent resizes its inner PTY before we start forwarding bytes.
+  // 2. Prepare winsize reporting before printing replay so verbose diagnostics
+  //    never interleave with the replayed terminal screen.
   const ayHome = process.env.AGENT_YES_HOME ?? path.join(homedir(), ".agent-yes");
   const winsizeDir = path.join(ayHome, "winsize");
   await mkdir(winsizeDir, { recursive: true });
   const winsizePath = path.join(winsizeDir, String(record.pid));
 
-  // Prefer reporting our terminal as a size CAP to the local `ay serve` daemon (3d):
-  // it negotiates the shared PTY as the min across ALL viewers (this attach + web
-  // console + widgets), so attaching a wide terminal no longer raw-clobbers a phone
-  // viewer's small grid (last-writer-wins). Falls back to a direct winsize write when
-  // no daemon is running — then this attach is the sole authority and drives it itself.
   const { resolveDaemonHttpBase, loadTokenReadOnly } = await import("./serve.ts");
   const daemonBase = await resolveDaemonHttpBase().catch(() => null);
-  // The token may legitimately be "" — a localhost daemon started without a
-  // .serve-token accepts an empty token as master. Gate cap mode on the BASE alone,
-  // exactly like `ay widget ls` (which discovers the same daemon and works with ""):
-  // requiring a non-null token here is what wrongly dropped attach to the direct path.
   const daemonToken = daemonBase ? ((await loadTokenReadOnly().catch(() => null)) ?? "") : "";
-  const capViewer = `attach:${process.pid}`;
-  let capMode = !!daemonBase;
-  // Announce the resolved path up front so a "nothing happened" run is diagnosable
-  // (grocy: attach silently did nothing — the discovery/branch was invisible).
-  process.stderr.write(
-    `[ay-attach] pid=${record.pid} daemon=${daemonBase ?? "none"} ` +
-      `token=${daemonToken ? "yes" : "empty"} mode=${capMode ? "cap" : "direct"}\n`,
-  );
+  const { createAttachResizeController } = await import("./attachResize.ts");
+  const resizeCtrl = createAttachResizeController({
+    pid: record.pid,
+    winsizePath,
+    daemonBase,
+    daemonToken,
+    capViewer: `attach:${process.pid}`,
+    verbose,
+    getSize: () => ({
+      cols: process.stdout.columns ?? 0,
+      rows: process.stdout.rows ?? 0,
+    }),
+  });
 
-  const writeWinsizeDirect = async (cols: number, rows: number) => {
-    try {
-      await writeFile(winsizePath, `${cols} ${rows} ${Date.now()}\n`);
-      process.stderr.write(`[api/resize] pid=${record.pid} ${cols}x${rows} src=ay-attach-direct\n`);
-      try {
-        process.kill(record.pid, "SIGWINCH");
-      } catch {
-        /* agent died — handled by alive check */
-      }
-    } catch {
-      /* ignore */
-    }
-  };
-  let sizeWarned = false;
-  const sendResize = async () => {
-    const cols = process.stdout.columns ?? 0;
-    const rows = process.stdout.rows ?? 0;
-    // Size not ready yet (a freshly-allocated pty — e.g. under script(1) — reports
-    // 0×0 for a beat): skip rather than drive the agent to 0×0. Trace it ONCE so a
-    // genuinely size-less terminal reads as "skipped: no size", not silence.
-    if (cols < 1 || rows < 1) {
-      if (!sizeWarned) {
-        sizeWarned = true;
-        process.stderr.write(
-          `[ay-attach] pid=${record.pid} terminal size unavailable (${cols}x${rows}) — not reporting yet\n`,
-        );
-      }
-      return;
-    }
-    // Cap path: POST /api/resize (cap-report; the daemon publishCap+scheduleNego's it).
-    // "" is a valid token (a localhost daemon without .serve-token accepts it as
-    // master) — gate on the daemon BASE, not the token, or a tokenless daemon wrongly
-    // falls to the direct path (the token was the reason cap mode never fired).
-    if (capMode && daemonBase) {
-      try {
-        const res = await fetch(
-          `${daemonBase}/api/resize/${encodeURIComponent(String(record.pid))}?token=${encodeURIComponent(daemonToken)}`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ cols, rows, viewer: capViewer }),
-          },
-        );
-        if (res.ok) {
-          process.stderr.write(
-            `[api/resize] pid=${record.pid} ${cols}x${rows} src=ay-attach-cap\n`,
-          );
-          return;
-        }
-      } catch {
-        /* daemon vanished mid-session — fall through to the direct write */
-      }
-      capMode = false; // stop retrying the daemon; drive the winsize ourselves
-    }
-    await writeWinsizeDirect(cols, rows);
-  };
-  // Some ptys report 0×0 for a beat after allocation and — because the size was
-  // correct from creation — never fire a 'resize', so a single initial send would
-  // skip on 0×0 and then never retry (grocy: attach silently did nothing, winsize
-  // untouched). Poll briefly for a real size before the first report.
-  for (let i = 0; i < 15 && (!process.stdout.columns || !process.stdout.rows); i++)
-    await new Promise((r) => setTimeout(r, 100));
-  // Windows: ConPTY only ever emits DIFFS against its own model of the screen,
-  // so our terminal must hold exactly that screen before we start relaying
-  // bytes — the text snapshot printed above is not it. A size CHANGE makes
-  // ConPTY repaint the whole viewport with absolute addressing, which is the
-  // one way to get in sync; a same-size report repaints nothing. So nudge the
-  // PTY one row short, let the 250 ms poll apply it, then report the real
-  // size. (Observed without this: typed characters doubled, the remote prompt
-  // repeated down the screen.)
-  if (process.platform === "win32" && !capMode) {
-    const cols = process.stdout.columns ?? 0;
-    const rows = process.stdout.rows ?? 0;
-    if (cols > 0 && rows > 1) {
-      await writeWinsizeDirect(cols, rows - 1);
-      await new Promise((r) => setTimeout(r, 400));
-    }
+  process.stderr.write(
+    `[attaching to pid ${record.pid}: ${record.cli} in ${shortenPath(record.cwd)}]\n` +
+      `[detach: ${escapeName}]\n`,
+  );
+  resizeCtrl.logMode();
+  const kittyTracker = createKittyKeyboardTracker();
+  if (stdoutIsTty) {
+    // Push an attach-owned baseline on the normal screen before replay (and
+    // before entering alt-screen when active) so both screens' Kitty stacks
+    // stay isolated from the invoking terminal.
+    process.stdout.write(ATTACH_KITTY_KEYBOARD_PUSH);
+    kittyTracker.feed(ATTACH_KITTY_KEYBOARD_PUSH);
   }
-  await sendResize();
-  // A one-shot cap fades on the daemon's ~12s TTL, so renew it while attached (cap
-  // mode only — a direct winsize write persists and needs no heartbeat).
-  const capHeartbeat = capMode
-    ? setInterval(() => {
-        if (capMode) void sendResize();
-      }, 5000)
-    : null;
-  // The direct winsize file is ignored by the agent once it is 30 s old
-  // (rs/src/pty_spawner.rs WINSIZE_STALE_MS — so a dead attach cannot pin the
-  // size forever). On Windows the agent polls that file every 250 ms, so a
-  // one-shot write meant the PTY silently snapped back to the agent's own
-  // console size 30 s into every session: the remote shell got a resize, redrew
-  // its prompt, and from then on every ConPTY diff targeted a geometry this
-  // terminal did not have. Keep the file fresh while attached — timestamp only,
-  // no SIGWINCH, so an unchanged size never triggers a redraw.
-  const directHeartbeat = !capMode
-    ? setInterval(() => {
-        const cols = process.stdout.columns ?? 0;
-        const rows = process.stdout.rows ?? 0;
-        if (cols > 0 && rows > 0)
-          void writeFile(winsizePath, `${cols} ${rows} ${Date.now()}\n`).catch(() => {});
-      }, 10_000)
-    : null;
-  // Release the cap promptly on detach (don't wait out the TTL) so the agent
-  // re-negotiates back to the remaining viewers / its real tty immediately.
-  const withdrawAttachCap = async () => {
-    if (capHeartbeat) clearInterval(capHeartbeat);
-    if (directHeartbeat) clearInterval(directHeartbeat);
-    // Direct mode: drop our size override now rather than letting it age out,
-    // so the agent returns to its own console size at once.
-    if (!capMode) {
-      await rm(winsizePath, { force: true }).catch(() => {});
-      try {
-        process.kill(record.pid, "SIGWINCH");
-      } catch {
-        /* agent gone, or no SIGWINCH on this platform — the poll/TTL handles it */
-      }
-    }
-    if (!daemonBase) return; // "" token is valid — gate on the base, not the token
-    try {
-      // Withdraw by reporting presence for THIS pid with NO cap: the daemon then
-      // withdrawCap()s our entry and re-negotiates. `agent:null` does NOT work here —
-      // the daemon keys that withdraw off an in-memory presence entry we never created
-      // (our cap was published via /api/resize, not /api/presence), so it'd no-op and
-      // the cap would linger a full TTL.
-      await fetch(`${daemonBase}/api/presence?token=${encodeURIComponent(daemonToken)}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ viewer: capViewer, agent: record.pid }),
-      });
-    } catch {
-      /* daemon gone — its TTL will prune our cap */
-    }
-  };
+  const replayOutput = formatAttachReplayOutput(replay, stdoutIsTty, altScreenActive);
+  if (replayOutput) {
+    process.stdout.write(replayOutput);
+  }
+  if (stdoutIsTty && altScreenActive) {
+    kittyTracker.feed("\x1b[?1049h");
+  }
+
+  await resizeCtrl.nudgeForRedraw();
+  await resizeCtrl.sendResize();
+  resizeCtrl.startHeartbeat();
   await new Promise((r) => setTimeout(r, 50)); // let agent redraw
 
-  // 3. Raw TTY so per-keystroke bytes flow through unchanged.
+  // 3. Raw TTY so per-keystroke bytes flow through unchanged, and `-opost` on
+  //    stdout so raw PTY master bytes (including bare `\n` cursor-down from
+  //    `-opost` TUIs) pass through without kernel `\n` -> `\r\n` rewriting.
   const stdinIsTty = !!process.stdin.isTTY;
   if (stdinIsTty) {
     try {
@@ -8049,72 +8665,67 @@ async function cmdAttach(rest: string[]): Promise<number> {
       /* ignore */
     }
   }
+  const restoreOpost = disableStdoutOpost({
+    isTTY: stdoutIsTty,
+    stdinIsTTY: stdinIsTty,
+  });
+  process.once("exit", restoreOpost);
   process.stdin.resume();
 
   const onResize = () => {
-    void sendResize();
+    void resizeCtrl.sendResize();
   };
   process.stdout.on("resize", onResize);
 
   // 4. Keep FIFO open across keystrokes so we don't pay open(2) per byte.
   //    Agent's RDWR keepalive means O_WRONLY does not block here.
-  const { openSync, writeSync, closeSync, watch } = await import("fs");
+  const { openSync, writeSync, closeSync } = await import("fs");
   let fifoFd: number | null = null;
   try {
     fifoFd = openSync(fifoPath, "w");
   } catch (err) {
+    void resizeCtrl.withdraw();
+    process.stdout.removeListener("resize", onResize);
+    process.off("exit", restoreOpost);
+    restoreOpost();
+    if (stdinIsTty) {
+      try {
+        process.stdin.setRawMode(false);
+      } catch {
+        /* ignore */
+      }
+    }
+    process.stdin.pause();
+    if (stdoutIsTty) {
+      const kitty = kittyTracker.depths();
+      process.stdout.write(formatAttachDetachReset(kitty.altScreen, kitty));
+    }
     throw new Error(`failed to open FIFO ${fifoPath}: ${(err as Error).message}`);
   }
 
-  // 5. Stream new log bytes → stdout. fs.watch may coalesce on macOS, so
-  //    poll every 100ms as a safety net.
-  let offset = initialOffset;
   let detached = false;
-  let pollTimer: NodeJS.Timeout | undefined;
+  let stopOutput: (() => void) | undefined;
   let aliveCheck: NodeJS.Timeout | undefined;
-
-  const flushNew = async () => {
-    if (detached) return;
-    try {
-      const st = await stat(logPath);
-      if (st.size < offset) offset = 0; // truncated
-      if (st.size > offset) {
-        const fh = await open(logPath, "r");
-        try {
-          const buf = Buffer.alloc(st.size - offset);
-          await fh.read(buf, 0, buf.length, offset);
-          process.stdout.write(buf);
-          offset = st.size;
-        } finally {
-          await fh.close();
-        }
-      }
-    } catch {
-      /* transient — retry */
-    }
-  };
-
-  const watcher = watch(logPath, () => {
-    void flushNew();
-  });
-  // Race fix: bytes can land between stat() above and watch() install.
-  await flushNew();
-  pollTimer = setInterval(() => {
-    void flushNew();
-  }, 100);
+  if (stdoutIsTty && altScreenActive) {
+    // Also push an attach-owned baseline on the alternate screen so TUI
+    // `CSI = ... u` updates on alt-screen are isolated too.
+    process.stdout.write(ATTACH_KITTY_KEYBOARD_PUSH);
+    kittyTracker.feed(ATTACH_KITTY_KEYBOARD_PUSH);
+  }
 
   // 6. Stdin → FIFO, watching for detach byte.
   const triggerDetach = () => {
     if (detached) return;
     detached = true;
-    if (pollTimer) clearInterval(pollTimer);
+    stopOutput?.();
     if (aliveCheck) clearInterval(aliveCheck);
     process.off("SIGTERM", onSignalExit);
     process.off("SIGHUP", onSignalExit);
-    void withdrawAttachCap(); // release our size cap so the PTY re-negotiates without us
-    watcher.close();
+    void resizeCtrl.withdraw(); // release our size cap so the PTY re-negotiates without us
     process.stdout.removeListener("resize", onResize);
     process.stdin.removeListener("data", onStdinData);
+    process.off("exit", restoreOpost);
+    restoreOpost();
     if (stdinIsTty) {
       try {
         process.stdin.setRawMode(false);
@@ -8130,6 +8741,10 @@ async function cmdAttach(rest: string[]): Promise<number> {
         /* ignore */
       }
       fifoFd = null;
+    }
+    if (stdoutIsTty) {
+      const kitty = kittyTracker.depths();
+      process.stdout.write(formatAttachDetachReset(kitty.altScreen, kitty));
     }
     process.stderr.write(`\n[detached from pid ${record.pid} — agent still running]\n`);
   };
@@ -8171,6 +8786,25 @@ async function cmdAttach(rest: string[]): Promise<number> {
   process.on("SIGTERM", onSignalExit);
   process.on("SIGHUP", onSignalExit);
 
+  try {
+    stopOutput = followAttachOutput(
+      logPath,
+      initialOffset,
+      (chunk) =>
+        new Promise<void>((resolve, reject) => {
+          if (stdoutIsTty) kittyTracker.feed(chunk);
+          process.stdout.write(chunk, (error) => (error ? reject(error) : resolve()));
+        }),
+      (error) => {
+        process.stderr.write(`\n[attach output failed: ${(error as Error).message}]\n`);
+        triggerDetach();
+      },
+    );
+  } catch (error) {
+    triggerDetach();
+    throw error;
+  }
+
   // 7. Detach automatically if the agent exits.
   aliveCheck = setInterval(() => {
     if (!isPidAlive(record.pid)) {
@@ -8208,11 +8842,11 @@ export function resolveResumeArgs(
   conf: AgentCliConfig | undefined,
   logText: string,
   opts: { fresh: boolean; prompt?: string },
-): { args: string[]; strategy: string } {
+): { args: string[]; strategy: string; kind: "fresh" | "printed" | "restore" } {
   if (opts.fresh) {
     return opts.prompt
-      ? { args: [opts.prompt], strategy: "fresh (replay original prompt)" }
-      : { args: [], strategy: "fresh (no prompt)" };
+      ? { args: [opts.prompt], strategy: "fresh (replay original prompt)", kind: "fresh" }
+      : { args: [], strategy: "fresh (no prompt)", kind: "fresh" };
   }
   const re = conf?.resumeCommand;
   if (re) {
@@ -8222,14 +8856,15 @@ export function resolveResumeArgs(
     const captured = m?.[1]?.trim();
     if (captured) {
       const parts = captured.split(/\s+/).filter(Boolean);
-      if (parts.length) return { args: parts, strategy: `printed resume command: ${captured}` };
+      if (parts.length)
+        return { args: parts, strategy: `printed resume command: ${captured}`, kind: "printed" };
     }
   }
   const restore = conf?.restoreArgs;
   if (restore && restore.length) {
-    return { args: [...restore], strategy: `restoreArgs (${restore.join(" ")})` };
+    return { args: [...restore], strategy: `restoreArgs (${restore.join(" ")})`, kind: "restore" };
   }
-  return { args: ["--continue"], strategy: "--continue (fallback)" };
+  return { args: ["--continue"], strategy: "--continue (fallback)", kind: "restore" };
 }
 
 /**
@@ -8250,19 +8885,34 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
   return !isPidAlive(pid);
 }
 
-// Post-restart hint. The resumed agent's pid is NOT knowable synchronously here:
-// `proc.pid` is the `agent-yes` launcher we just spawned (a wrapper/bin shim
-// whose pid differs from the registered agent), and the resume itself bootstraps
-// through a throwaway pid that dies before the real TUI re-registers under yet
-// another pid seconds later — with a window where nothing is registered at all.
-// So any pid we print here would race and usually resolve to "no agent matched"
-// (the reported "restart not working"). The cwd is the one stable handle, and
-// `ay tail`/`ay ls` already accept a cwd substring, so we key the hint on cwd.
+// Post-restart hint. For the detached relaunch the resumed agent's pid is NOT
+// knowable synchronously here: `proc.pid` is the `agent-yes` launcher we just
+// spawned (a wrapper/bin shim whose pid differs from the registered agent), and
+// the resume itself bootstraps through a throwaway pid that dies before the
+// real TUI re-registers under yet another pid seconds later — with a window
+// where nothing is registered at all. So any pid we print there would race and
+// usually resolve to "no agent matched" (the reported "restart not working").
+// The cwd is the one stable handle, and `ay tail`/`ay ls` already accept a cwd
+// substring, so that hint keys on cwd.
+//
+// An in-place restart (`--foreground`) is different: the wrapper survives and
+// only its CLI child is respawned, so the pid is stable and is the best handle.
 export function restartHintLines(
   cli: string,
   cwd: string,
   strategy: string,
+  stablePid?: number,
 ): { out: string; err: string } {
+  if (stablePid) {
+    return {
+      out: `restarted ${cli} in place in ${shortenPath(cwd)} via ${strategy} (pid ${stablePid} unchanged)\n`,
+      err:
+        `\n` +
+        `same pid, FIFO, agent id and terminal:\n` +
+        `  ay tail -f ${stablePid}   # follow the resumed agent\n` +
+        `  ay ls                 # list all agents\n`,
+    };
+  }
   return {
     out: `restarted ${cli} in ${shortenPath(cwd)} via ${strategy}\n`,
     err:
@@ -8273,9 +8923,154 @@ export function restartHintLines(
   };
 }
 
+/**
+ * Whether `ay restart` must detach before doing anything. When the caller runs
+ * inside the target agent's own process tree (an agent restarting itself from
+ * its shell tool), the exit command typed into the agent queues behind the very
+ * tool call that is waiting for the agent to exit: a deadlock that ended in a
+ * SIGKILL after 30s. Detaching lets that tool call return first.
+ */
+export function shouldScheduleRestart(o: {
+  scheduled: boolean;
+  alive: boolean;
+  callerIsDescendant: boolean;
+}): boolean {
+  return !o.scheduled && o.alive && o.callerIsDescendant;
+}
+
+/**
+ * Wait until a live agent looks idle (its turn finished) so an exit command
+ * lands at a prompt instead of queueing behind work. Idle = the screen shows
+ * the CLI's idle prompt and no working marker, with the log quiet for a beat;
+ * for a CLI whose prompt this can't recognise, a longer quiet log. Two
+ * consecutive idle reads are required. Returns false on timeout or exit.
+ */
+async function waitForAgentIdle(record: GlobalPidRecord, timeoutMs: number): Promise<boolean> {
+  const sleep = (n: number) => new Promise((r) => setTimeout(r, n));
+  const logFile = record.log_file;
+  // Let the caller's tool call return and the CLI pick its turn back up.
+  await sleep(1500);
+  if (!logFile) {
+    await sleep(3000);
+    return isPidAlive(record.pid);
+  }
+  const cfg = (await cliDefaults())[record.cli] ?? {};
+  const start = Date.now();
+  let streak = 0;
+  while (Date.now() - start < timeoutMs) {
+    if (!isPidAlive(record.pid)) return false;
+    const mtime = await stat(logFile)
+      .then((st) => st.mtimeMs)
+      .catch(() => null);
+    const quietMs = mtime === null ? Number.POSITIVE_INFINITY : Date.now() - mtime;
+    const screen = await renderSendScreen({ ...record, log_file: logFile }).catch(() => []);
+    const state = interruptScreenState(record.cli, screen, cfg);
+    const idle = (state === "idle" && quietMs >= 1000) || (state === "unknown" && quietMs >= 5000);
+    streak = idle ? streak + 1 : 0;
+    if (streak >= 2) return true;
+    await sleep(1000);
+  }
+  return false;
+}
+
+/**
+ * `ay restart --foreground`: ask the agent's wrapper to respawn its CLI in
+ * place (see ts/restartRequest.ts), send the graceful exit, and wait for the
+ * respawned CLI to be ready. Returns "fallback" when the wrapper exited instead
+ * (it doesn't support in-place restarts), so the caller relaunches detached.
+ */
+async function restartInPlace(
+  record: GlobalPidRecord,
+  fresh: boolean,
+): Promise<number | "fallback"> {
+  const conf = (await cliDefaults())[record.cli];
+  const logText =
+    !fresh && record.log_file ? await readFile(record.log_file, "utf8").catch(() => "") : "";
+  const { args, strategy, kind } = resolveResumeArgs(conf, logText, {
+    fresh,
+    prompt: record.prompt ?? undefined,
+  });
+  const wpid = record.wrapper_pid ?? record.pid;
+  const now = Date.now();
+  await writeRestartRequest(wpid, {
+    state: "requested",
+    requested_at: now,
+    expires_at: now + 5 * 60_000,
+    fresh,
+    // A printed resume command is only knowable here (it is scraped from the
+    // log); for restoreArgs the wrapper picks its own, which for codex is the
+    // stored session id of this cwd.
+    args: kind === "printed" ? args : null,
+    requested_by: process.pid,
+  });
+  try {
+    await gracefulExitAgent(record, "restart --foreground");
+  } catch (err) {
+    await clearRestartRequest(wpid);
+    throw err;
+  }
+  process.stdout.write(`restarting pid ${record.pid} (${record.cli}) in place…\n`);
+
+  const outcome = await waitForInPlaceRestart({
+    read: () => readRestartRequest(wpid),
+    wrapperAlive: () => isPidAlive(wpid),
+    sleep: (n) => new Promise((r) => setTimeout(r, n)),
+    now: () => Date.now(),
+    // The graceful exit didn't take: kill the CLI's process group, never the
+    // wrapper — it must survive to respawn. The CLI is a session leader, so
+    // the reaper registry's pgid for this wrapper is the CLI's pid.
+    forceExit: async () => {
+      const { pgidForWrapper } = await import("./reaper.ts");
+      const pgid = await pgidForWrapper(wpid);
+      if (!pgid || pgid === wpid) return;
+      process.stderr.write(
+        `pid ${record.pid}: ${record.cli} did not exit within 30s — killing its process group ${pgid}\n`,
+      );
+      try {
+        process.kill(-pgid, "SIGKILL");
+      } catch {
+        /* already gone / not permitted */
+      }
+    },
+    consumeTimeoutMs: 30_000,
+    forceGraceMs: 5_000,
+    readyTimeoutMs: 60_000,
+  });
+  await clearRestartRequest(wpid);
+  switch (outcome) {
+    case "ready": {
+      // For a restore the wrapper chose the args (restoreArgs, or codex's stored
+      // session), so name that rather than what a detached relaunch would pass.
+      const how = kind === "restore" ? "the wrapper's resume args" : strategy;
+      const { out, err } = restartHintLines(record.cli, record.cwd, how, record.pid);
+      process.stdout.write(out);
+      process.stderr.write(err);
+      return 0;
+    }
+    case "not-ready":
+      process.stderr.write(
+        `pid ${record.pid}: ${record.cli} was respawned in place but showed no ready prompt within 60s.\n` +
+          `  check it with: ay tail ${record.pid}\n`,
+      );
+      return 1;
+    case "not-consumed":
+      process.stderr.write(
+        `pid ${record.pid}: ${record.cli} did not exit, so it was not restarted in place.\n` +
+          `  try: ay restart ${record.pid}   (stops the whole agent and relaunches it detached)\n`,
+      );
+      return 1;
+    case "wrapper-exited":
+      process.stderr.write(
+        `warning: pid ${record.pid}'s wrapper exited instead of restarting in place ` +
+          `(an agent-yes binary without --foreground support?) — relaunching detached instead\n`,
+      );
+      return "fallback";
+  }
+}
+
 async function cmdRestart(rest: string[]): Promise<number> {
   const y = yargs(rest)
-    .usage("Usage: ay restart <keyword> [--fresh]")
+    .usage("Usage: ay restart <keyword> [--fresh] [--foreground]")
     .option("latest", { type: "boolean", default: false, description: "Use most recent match" })
     .option("cwd", { type: "string", description: "Restrict to agents under this dir" })
     .option("fresh", {
@@ -8283,6 +9078,15 @@ async function cmdRestart(rest: string[]): Promise<number> {
       default: false,
       description: "Replay the original prompt instead of resuming the session",
     })
+    .option("foreground", {
+      alias: "in-place",
+      type: "boolean",
+      default: false,
+      description:
+        "Restart in place: respawn the CLI inside the same wrapper, keeping the pid, FIFO, agent id and terminal",
+    })
+    // Internal: set on the detached copy a self-restart re-spawns (see below).
+    .option("scheduled", { type: "boolean", default: false, hidden: true })
     .help(false)
     .version(false)
     .exitProcess(false);
@@ -8298,6 +9102,71 @@ async function cmdRestart(rest: string[]): Promise<number> {
   const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
   const record = await resolveOne(keyword, opts);
   const fresh = Boolean(argv.fresh);
+  const foreground = Boolean(argv.foreground);
+  const scheduled = Boolean(argv.scheduled);
+  const alive = isPidAlive(record.pid);
+
+  // Restarting the agent we run inside (its own shell tool called us): detach
+  // and return now, so the tool call finishes and the agent goes idle before
+  // the detached copy types the exit command. Waiting here instead deadlocks.
+  if (alive && !scheduled) {
+    const table = await readAncestryTable();
+    const callerIsDescendant = table
+      ? await isDescendantOf(process.pid, [record.pid, record.wrapper_pid], async () => table)
+      : false;
+    if (shouldScheduleRestart({ scheduled, alive, callerIsDescendant })) {
+      const logFile = path.join(agentYesHome(), "restart", `${record.pid}.log`);
+      const child = spawnDetachedAy(
+        [
+          "restart",
+          String(record.pid),
+          "--scheduled",
+          ...(fresh ? ["--fresh"] : []),
+          ...(foreground ? ["--foreground"] : []),
+        ],
+        logFile,
+      );
+      if (!child) {
+        process.stderr.write(
+          `pid ${record.pid} is this shell's own agent, and ay restart could not detach to restart it.\n` +
+            `  run it from another terminal instead: ay restart ${record.pid}\n`,
+        );
+        return 1;
+      }
+      process.stdout.write(
+        `restart of pid ${record.pid} (${record.cli}) scheduled: this shell runs inside that agent, ` +
+          `so ay restart detached (pid ${child}) and will send the exit once the agent is idle.\n` +
+          `  progress: ${logFile}\n`,
+      );
+      return 0;
+    }
+  }
+  if (scheduled && alive) {
+    process.stdout.write(
+      `[${new Date().toISOString()}] waiting for pid ${record.pid} to go idle before restarting…\n`,
+    );
+    if (!(await waitForAgentIdle(record, 10 * 60_000)) && isPidAlive(record.pid)) {
+      process.stderr.write(
+        `pid ${record.pid} did not go idle within 10 minutes — restarting anyway\n`,
+      );
+    }
+  }
+
+  if (foreground) {
+    if (!isPidAlive(record.pid)) {
+      process.stderr.write(
+        `pid ${record.pid} is not running — nothing to restart in place; relaunching it detached\n`,
+      );
+    } else if (!supportsInPlaceRestart(record)) {
+      process.stderr.write(
+        `warning: pid ${record.pid} runs under a wrapper without in-place restart ` +
+          `(the TypeScript runtime or a stream agent) — relaunching it detached instead\n`,
+      );
+    } else {
+      const res = await restartInPlace(record, fresh);
+      if (res !== "fallback") return res;
+    }
+  }
 
   // Live agent: gracefully stop it (claude /exit / double-Ctrl+C via FIFO), then
   // wait for it to actually exit before relaunching.
@@ -8377,7 +9246,8 @@ async function cmdRestart(rest: string[]): Promise<number> {
     cwd: record.cwd,
     detached: true,
     stdio: ["ignore", "ignore", "ignore"],
-    env: record.agent_id ? { ...process.env, AGENT_YES_AGENT_ID: record.agent_id } : process.env,
+    // Not the caller's env as-is: see restartLaunchEnv (parent self-link).
+    env: restartLaunchEnv(process.env, record, isPidAlive),
   });
 
   const { out, err } = restartHintLines(record.cli, record.cwd, strategy);
@@ -8501,6 +9371,8 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   // it overrides the log-tail heuristics above (but never a dead agent, which
   // Rust clears the flag on anyway).
   if (alive && record.mode !== "stream" && record.unresponsive) state = "stuck";
+  // Waiting out a quota cap: quiet by design, see deriveLiveState.
+  if (alive && record.quota_wait) state = "quota-wait";
   // Alive but undeliverable outranks all of the above, exactly as in
   // deriveLiveState — `ay status` and `ay ls` must not disagree about whether a
   // row can be given work. Same grace period, from the same helper.

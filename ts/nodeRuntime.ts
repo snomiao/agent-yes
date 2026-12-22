@@ -28,11 +28,14 @@ export function liveEnv(): Record<string, string | undefined> {
  * npm .cmd shims invoke node.exe directly and an sh script can't stand in.
  * Read-only paths (`ay serve status`) also reach this via the manager probes:
  * an up-to-date shim is left untouched there (a read, not a write), so only the
- * very first run on a node-less box materializes the file.
+ * very first run on a node-less box materializes the file. `write: false`
+ * (`ay share`, `ay share ls`) never creates or rewrites it: an up-to-date shim
+ * is still put on PATH, anything else is left alone and null returned.
  * Returns the shim path when the shim is in effect, null when unneeded/impossible.
  */
 export async function ensureNodeRuntime(
   which: (cmd: string) => string | null = Bun.which,
+  { write = true }: { write?: boolean } = {},
 ): Promise<string | null> {
   if (process.platform === "win32") return null;
   if (which("node")) return null;
@@ -45,6 +48,7 @@ export async function ensureNodeRuntime(
   const body = `#!/bin/sh\nexec '${bun.replace(/'/g, `'\\''`)}' "$@"\n`;
   try {
     if ((await readFile(shim, "utf-8").catch(() => null)) !== body) {
+      if (!write) return null;
       await mkdir(binDir, { recursive: true });
       await writeFile(shim, body);
       await chmod(shim, 0o755);
@@ -121,6 +125,9 @@ const DAEMON_ENV_EXCLUDE = new Set([
   "AGENT_YES_CLI",
   "AGENT_YES_ATTACH",
   "AGENT_YES_UPDATED",
+  // The package directory rustify's launcher names to the native `ay` it
+  // starts: it describes one start of one command, not the host.
+  "AGENT_YES_PACKAGE_ROOT",
   "AGENT_YES_PORTLESS_CHILD",
   "AGENT_YES_REPORT_PARENT",
   "AGENT_YES_DAEMON_MANAGER",

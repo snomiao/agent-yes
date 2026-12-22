@@ -3,8 +3,8 @@ import { homedir, hostname } from "node:os";
 import path from "node:path";
 import YAML from "yaml";
 import z from "zod";
-import { parseDirectRemoteSpec, parseShareUrl, readRemotes } from "./remotes.ts";
-import { parseWebrtcLink } from "./webrtcLink.ts";
+import { alias, expandEnv, hostLabel, isHostRef, literalSecrets } from "./fleetRemote.ts";
+import { readRemotes } from "./remotes.ts";
 import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
 
 import { efforts, spawnOptionArgs } from "./spawnOptions.ts";
@@ -13,17 +13,7 @@ export const fleetSlug = z
   .string()
   .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/, "Expected a fleet slug");
 const text = z.string().min(1);
-const alias = /^[\w.-]+(?::[\w.-]+)?$/;
-export function hostLabel(spec: string): string {
-  if (alias.test(spec)) return spec;
-  const room = parseWebrtcLink(spec);
-  if (room) return `room:${room.room}`;
-  const shared = parseShareUrl(spec);
-  if (shared) return new URL(shared.url).host;
-  const direct = parseDirectRemoteSpec(spec);
-  if (direct && !direct.keyword) return new URL(direct.baseUrl).host;
-  throw new Error("Expected a host alias, share link, or room member");
-}
+export { hostLabel };
 const host = text.refine((value) => {
   try {
     hostLabel(value);
@@ -92,7 +82,12 @@ export type FleetRole = FleetAgentSpec & {
   name: string;
   cwd: string;
   host: string;
+  /** The destination as parsed, credentials included. Never stored. */
   remoteSpec?: string;
+  /** What the registry stores instead: the host as written, a `hosts:` key, alias or template. */
+  hostKey?: string;
+  /** The host is a link with its own secret written on the role itself; read it from the file again. */
+  inlineHost?: true;
   mode: "resident" | "on-demand";
   yes: boolean;
 };
@@ -139,24 +134,34 @@ export function sharedCwdGroups(
   return [...groups.values()].filter((g) => g.roles.length > 1);
 }
 
+type RawDoc = {
+  defaults?: { host?: unknown };
+  agents?: Record<
+    string,
+    { host?: unknown; cwd?: unknown; prompt_file?: unknown; fork?: { fromCwd?: unknown } }
+  >;
+};
+
 export function parseFleet(source: string, file: string, overrides?: FleetOverrides) {
   const doc = schema.parse(
-    YAML.parse(source, (_key, value) =>
-      typeof value === "string"
-        ? value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, key: string) => {
-            if (process.env[key] === undefined)
-              throw new Error(`Missing environment variable ${key}`);
-            return process.env[key]!;
-          })
-        : value,
-    ),
+    YAML.parse(source, (_key, value) => (typeof value === "string" ? expandEnv(value) : value)),
   );
+  // The document as written, with its `${NAME}` references unexpanded.
+  const raw = YAML.parse(source) as RawDoc;
   const fleetPath = path.resolve(file);
   const dir = path.dirname(fleetPath);
   const roles = new Map<string, FleetRole>();
   for (const [name, spec] of Object.entries(doc.agents)) {
+    let written = spec.host === undefined ? raw.defaults?.host : raw.agents?.[name]?.host;
     if (overrides?.name === name) {
-      if (overrides.host !== undefined) spec.host = host.parse(overrides.host);
+      if (overrides.host !== undefined) {
+        // An override appears in no file, so the registry could only keep it by copying it.
+        if (!isHostRef(overrides.host))
+          throw new Error(
+            "--host names a link with its own credential; save it with `ay remote add <alias> <link>` and pass the alias",
+          );
+        spec.host = written = host.parse(overrides.host);
+      }
       if (overrides.cwd !== undefined) {
         spec.cwd = overrides.cwd;
         delete spec.from;
@@ -200,11 +205,19 @@ export function parseFleet(source: string, file: string, overrides?: FleetOverri
       spec.prompt = [spec.prompt, content].filter(Boolean).join("\n");
       spec.prompt_file = undefined;
     }
+    // The registry keeps the host as written when that holds no credential.
+    // Otherwise it reads the role's host from this file again when needed.
+    const reference = !remoteSpec
+      ? {}
+      : typeof written === "string" && isHostRef(written)
+        ? { hostKey: written }
+        : { inlineHost: true as const };
     roles.set(name, {
       ...spec,
       name,
       host: hostLabel(hostName),
       remoteSpec,
+      ...reference,
       cwd,
       mode: spec.mode ?? doc.defaults.mode,
       yes: spec.yes ?? doc.defaults.yes,
@@ -238,7 +251,47 @@ export function parseFleet(source: string, file: string, overrides?: FleetOverri
   const groups = sharedCwdGroups(roles.values());
   if (doc.defaults.shared_cwd === "isolated" && groups.length)
     throw new Error(`Isolated workspaces required: ${groups[0]!.roles.join(", ")} share a cwd`);
-  return { doc, fleetPath, dir, roles, parents, order, sharedCwdGroups: groups };
+  return { doc, raw, fleetPath, dir, roles, parents, order, sharedCwdGroups: groups };
+}
+
+/**
+ * Where the document holds a credential written literally, as YAML paths
+ * (`hosts.room-b.remote`), which a stdin start refuses to save.
+ */
+export function fleetCredentials(fleet: Fleet) {
+  const found: string[] = [];
+  const walk = (value: unknown, at: string[]) => {
+    if (typeof value === "string") {
+      if (literalSecrets(value).length) found.push(at.join("."));
+    } else if (value && typeof value === "object")
+      for (const [key, child] of Object.entries(value)) walk(child, [...at, key]);
+  };
+  walk(fleet.raw, []);
+  return found;
+}
+
+const resolvedPath = (value: string) =>
+  path.isAbsolute(value) ||
+  path.win32.isAbsolute(value) ||
+  /^~(?=$|[/\\])/.test(value) ||
+  value.includes("${");
+
+/**
+ * The document as written for a stdin start, `${NAME}` references unexpanded.
+ * Only relative paths change: the copy lives in the registry directory, so they
+ * are made absolute against the directory the input was read in.
+ */
+export function stdinSnapshot(fleet: Fleet) {
+  const doc = structuredClone(fleet.raw);
+  const absolute = (value: unknown) =>
+    typeof value === "string" && !resolvedPath(value) ? path.resolve(fleet.dir, value) : value;
+  // The schema has checked the shape: every agent is a mapping, and so is a fork.
+  for (const agent of Object.values(doc.agents!)) {
+    agent.cwd = agent.cwd === undefined ? fleet.dir : absolute(agent.cwd);
+    if (agent.prompt_file !== undefined) agent.prompt_file = absolute(agent.prompt_file);
+    if (agent.fork) agent.fork.fromCwd = absolute(agent.fork.fromCwd);
+  }
+  return YAML.stringify(doc);
 }
 
 export function loadFleet(file?: string, overrides?: FleetOverrides) {

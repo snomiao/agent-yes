@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isExecutableFile, resolveOnPath, resolveProgram } from "./resolveBinary.ts";
+import {
+  isExecutableFile,
+  resolveOnPath,
+  resolveOnWindowsPath,
+  splitWindowsPath,
+  resolveProgram,
+} from "./resolveBinary.ts";
 
 // Issue #138: a cwd entry named like the agent CLI used to shadow the real
 // binary inside portable-pty (reached via bun-pty), killing the forked child
@@ -97,10 +103,11 @@ describe("resolveProgram", () => {
     }
   }
 
-  it("passes the name through on Windows", () => {
-    // cmd.exe / ConPTY do their own PATH+PATHEXT resolution there.
+  it("passes a name it cannot find through on Windows", () => {
     withPlatform("win32", () => {
-      expect(resolveProgram("cmd", `C:${path.sep}nonexistent`)).toBe("cmd");
+      expect(resolveProgram("ay-definitely-missing", `C:\\nonexistent`)).toBe(
+        "ay-definitely-missing",
+      );
     });
   });
 
@@ -129,5 +136,77 @@ describe("resolveProgram", () => {
       if (original === undefined) delete process.env.PATH;
       else process.env.PATH = original;
     }
+  });
+});
+
+// The win32-arm64 hand check: npm's bin directory holds an extensionless sh
+// shim `claude` next to `claude.cmd` (and a test's bin held `claude` next to
+// `claude.exe`). portable-pty took the extensionless file and every agent start
+// failed with "PTY spawn failed"; the lookup must skip it, as cmd.exe does.
+describe("resolveOnWindowsPath", () => {
+  const files =
+    (...names: string[]) =>
+    (candidate: string) =>
+      names.includes(candidate);
+
+  it("skips an extensionless file for the program next to it", () => {
+    const exists = files("C:\\bin\\claude", "C:\\bin\\claude.exe");
+    expect(resolveOnWindowsPath("claude", "C:\\bin", undefined, exists)).toBe(
+      "C:\\bin\\claude.exe",
+    );
+  });
+
+  it("takes npm's .cmd shim over its sh shim", () => {
+    const exists = files("C:\\npm\\claude", "C:\\npm\\claude.cmd", "C:\\npm\\claude.ps1");
+    expect(resolveOnWindowsPath("claude", "C:\\npm", ".COM;.EXE;.BAT;.CMD", exists)).toBe(
+      "C:\\npm\\claude.cmd",
+    );
+  });
+
+  it("goes by PATH order first, then PATHEXT order", () => {
+    const exists = files("C:\\a\\claude.cmd", "C:\\b\\claude.exe", "C:\\a\\claude.exe");
+    expect(resolveOnWindowsPath("claude", ";C:\\a;C:\\b", ".COM;.EXE;.BAT;.CMD", exists)).toBe(
+      "C:\\a\\claude.exe",
+    );
+  });
+
+  it("takes a name spelled with its extension as it is", () => {
+    const exists = files("C:\\bin\\claude.exe");
+    expect(resolveOnWindowsPath("claude.exe", "C:\\bin", undefined, exists)).toBe(
+      "C:\\bin\\claude.exe",
+    );
+  });
+
+  it("reads a quoted PATH directory, spaces and semicolons included, as Rust does", () => {
+    const exists = files("C:\\Program Files\\tools\\claude.cmd", "C:\\odd;dir\\claude.exe");
+    expect(resolveOnWindowsPath("claude", '"C:\\Program Files\\tools"', undefined, exists)).toBe(
+      "C:\\Program Files\\tools\\claude.cmd",
+    );
+    expect(resolveOnWindowsPath("claude", 'C:\\x;"C:\\odd;dir";C:\\y', undefined, exists)).toBe(
+      "C:\\odd;dir\\claude.exe",
+    );
+    // PATH before PATHEXT, and the extensionless file skipped, inside quotes too.
+    const both = files("C:\\q d\\claude", "C:\\q d\\claude.cmd", "C:\\later\\claude.exe");
+    expect(resolveOnWindowsPath("claude", '"C:\\q d";C:\\later', undefined, both)).toBe(
+      "C:\\q d\\claude.cmd",
+    );
+  });
+
+  it("splits PATH on semicolons outside quotes and drops the quotes", () => {
+    expect(splitWindowsPath('C:\\a;"C:\\b c";"C:\\d;e";;C:\\f')).toEqual([
+      "C:\\a",
+      "C:\\b c",
+      "C:\\d;e",
+      "",
+      "C:\\f",
+    ]);
+    expect(splitWindowsPath("")).toEqual([""]);
+  });
+
+  it("passes a path through and finds nothing for a missing name", () => {
+    expect(resolveOnWindowsPath("C:\\x\\claude", "C:\\bin", undefined, () => false)).toBe(
+      "C:\\x\\claude",
+    );
+    expect(resolveOnWindowsPath("claude", "C:\\bin", undefined, () => false)).toBeUndefined();
   });
 });

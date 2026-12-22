@@ -36,6 +36,14 @@ test("sweep keeps live wrappers and drops dead ones", async () => {
   expect(lines[0]).toContain(String(process.pid));
 });
 
+test("registration after sweep preserves both JSONL records", async () => {
+  await register(process.pid, 222_222);
+  await sweep();
+  await register(process.pid, 333_333);
+
+  expect(liveLines().map((line) => JSON.parse(line).pgid)).toEqual([222_222, 333_333]);
+});
+
 test("sweep prunes activity markers of dead pids and keeps live ones", async () => {
   const activityDir = path.join(process.env.AGENT_YES_HOME!, "activity");
   mkdirSync(activityDir, { recursive: true });

@@ -15,7 +15,7 @@ jobs:
         runtime: [node, bun]
         include:
           - runtime: node
-            runtime-version: "20"
+            runtime-version: "22"
           - runtime: bun
             runtime-version: "latest"
 
@@ -23,7 +23,9 @@ jobs:
     # Cap runaways: with no timeout, a hung test ran GitHub's 6h default and
     # burned ~2,176 macOS minutes ($134.91) in a single day (Jul 3), which
     # billing-locked the account. Fail fast instead of paying for 6h of a hang.
-    timeout-minutes: 20
+    # 30, not 20: the Linux legs also build and run the front door's Rust tests
+    # in release mode (the release build's dependencies are reused).
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -40,13 +42,7 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Install dependencies (Node)
-        if: matrix.runtime == 'node'
-        # npm 10 (bundled with node 20/22) crashes on some freshly-published
-        # peer metadata ("Cannot read properties of null (reading 'edgesOut')"
-        # in arborist's #loadPeerSet — hit live 2026-07-21 via a dep's peer
-        # set; npm 11 and bun resolve the same tree fine). Pin npm ≥11.
-        #
+      - name: Install dependencies
         # Run under bash, not the Windows default pwsh: oxmgr's postinstall
         # (pulled in via codehost) extracts its zip by spawning Windows
         # PowerShell 5.1 (`powershell Expand-Archive`). Launched from pwsh 7 it
@@ -57,12 +53,7 @@ jobs:
         shell: bash
         run: |
           unset PSModulePath
-          npm install -g npm@^11
-          npm install
-
-      - name: Install dependencies (Bun)
-        if: matrix.runtime == 'bun'
-        run: bun install
+          bun install --frozen-lockfile
 
       - name: Install Rust toolchain
         if: runner.os != 'Windows'
@@ -74,22 +65,47 @@ jobs:
         with:
           workspaces: rs
 
+      # --locked: rs/Cargo.lock is committed, and a change to the dependencies
+      # must come with it. Only here: the release builds stamp a version into
+      # rs/Cargo.toml (rust-build.yml), which changes the lock's own entry,
+      # and the release commit brings the lock up to date itself
+      # (.releaserc.json, cargo update --workspace).
       - name: Build Rust binary (for [rs] e2e tests)
         if: runner.os != 'Windows'
         working-directory: rs
-        run: cargo build --release
+        run: cargo build --release --locked
 
-      - name: Build (Node)
-        if: matrix.runtime == 'node'
-        run: npm run build
+      # The native front door (docs/front-door.md): its decisions against
+      # tests/fixtures/front-door/decisions.jsonl, the probe vectors, the role
+      # on built layouts, the clap check, the self-check, and the built binary
+      # at a command's place without its package; with the hand-back helper's
+      # own tests. Its end-to-end comparison runs in the vitest suite below
+      # (ts/tests/front-door-e2e.spec.ts) with the release build above.
+      - name: Test the native front door (Rust)
+        if: runner.os != 'Windows'
+        working-directory: rs
+        run: |
+          cargo test --release --bin agent-yes front_door
+          cargo test --release --bin agent-yes js_fallback
+          cargo test --release --test front_door_orphan
 
-      - name: Build (Bun)
-        if: matrix.runtime == 'bun'
+      # The agent starts at its absolute nice (rs/src/pty_spawner.rs
+      # nice_prefix; ts/agentNice.ts niceCommand, and ts/core/spawner.ts
+      # spawnAgent under bun-pty). Reuses the release build above. The macOS
+      # runs are in rust-build.yml (the npm job's parity legs).
+      - name: Test the agent's nice (Rust and TypeScript)
+        if: runner.os != 'Windows'
+        run: |
+          # --exact and the count: a filter that matches nothing would pass.
+          (cd rs && cargo test --release --bin agent-yes -- --exact pty_spawner::tests::nice_prefix_starts_the_agent_at_its_nice 2>&1 | tee /dev/stderr | grep -F 'test result: ok. 1 passed' >/dev/null)
+          bun test --timeout 30000 ts/agentNice.bun.spec.ts
+
+      - name: Build
         run: bun run build
 
       - name: Run tests (Node)
         if: matrix.runtime == 'node'
-        run: npm test
+        run: node node_modules/vitest/vitest.mjs run
 
       - name: Run tests (Bun)
         if: matrix.runtime == 'bun'

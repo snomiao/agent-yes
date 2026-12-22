@@ -12,7 +12,8 @@ import { logger } from "./logger.ts";
  * environments or when the real terminal is backgrounded.
  */
 export class XtermProxy {
-  private term: Terminal;
+  hasUsedAltScreen = false;
+  private term: InstanceType<typeof Terminal>;
   private writeToPty: (data: string) => void;
   private readableController: ReadableStreamDefaultController<string> | null = null;
 
@@ -29,6 +30,9 @@ export class XtermProxy {
       rows,
       allowProposedApi: true,
       scrollback: 10000,
+    });
+    this.term.buffer.onBufferChange((buffer) => {
+      this.hasUsedAltScreen ||= buffer.type === "alternate";
     });
 
     // xterm internally generates responses to terminal queries (DSR, DA, etc.)
@@ -90,6 +94,10 @@ export class XtermProxy {
       lines.pop();
     }
     return lines.join("\n");
+  }
+
+  visibleScreen(): string {
+    return this.tail(this.term.rows);
   }
 
   /**
