@@ -557,7 +557,18 @@ Tasks move through a lifecycle per `--kind`, and gated transitions require
 
 ### Ask another agent a question (`ay ask`)
 
-`ay send` の送信確認では、今回のメッセージ識別子が入力欄から履歴へ移ったことを調べます。終了コードは `0` = 送信確認済み、`1` = `NOT SUBMITTED`（宛先を確認してから再送）、`3` = 宛先到達不能、`4` = `QUEUED`（受付済み・処理待ち）です。`4` は失敗として本文を再送せず、宛先の処理を待ってください。確認できない画面や入力候補・ダイアログには Enter を追加しません。`--no-wait` は従来どおり確認を省略するため、終了コード `0` でも送信確認を意味しません。
+`ay send` confirms delivery by checking that the message identifier moved from
+the input box into the transcript. Exit codes: `0` = confirmed sent, `1` =
+`NOT SUBMITTED` (inspect the target before resending), `3` = target unreachable,
+`4` = `QUEUED` (accepted and waiting to run — do not resend as a failure; wait
+for the target to process it), `5` = `UNCONFIRMED` (written to the input, but no
+readable PTY log was available to verify submission — inspect the target
+terminal directly rather than blindly resending, because the original write may
+already have landed). Even if the raw log path was unlinked, `ay send` reads
+through the agent's open file descriptor (on Linux via `/proc/<pid>/fd`) to
+confirm delivery. It never sends extra Enter keys to unreadable screens, completion
+menus, or dialogs. `--no-wait` skips confirmation as before, so exit `0` with
+`--no-wait` does not mean submission was verified.
 
 `ay send` delivers a question but leaves no trace of it: if the asker moves on
 and the other agent dies, wedges, or simply never replies, nothing records that

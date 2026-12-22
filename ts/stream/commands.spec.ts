@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, openSync, readSync } from "node:fs";
-import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, open, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it as test, vi } from "vitest";
@@ -141,6 +141,88 @@ it("drives stream status, tail, ls cost and send through the existing commands",
     }
   } finally {
     if (polling) clearInterval(polling);
+    if (fd !== undefined) closeSync(fd);
+    out.mockRestore();
+    err.mockRestore();
+    if (oldHome === undefined) delete process.env.AGENT_YES_HOME;
+    else process.env.AGENT_YES_HOME = oldHome;
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it("keeps stream receipts working after the raw log is unlinked with an open fd", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "ay-stream-unlinked-"));
+  const oldHome = process.env.AGENT_YES_HOME;
+  process.env.AGENT_YES_HOME = path.join(cwd, "home");
+  let fd: number | undefined;
+  let logHandle: Awaited<ReturnType<typeof open>> | undefined;
+  let polling: ReturnType<typeof setInterval> | undefined;
+  const stdout: string[] = [];
+  const out = vi.spyOn(process.stdout, "write").mockImplementation((chunk: any) => {
+    stdout.push(String(chunk));
+    return true;
+  });
+  const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    const fifo = path.join(cwd, "stdin");
+    expect(spawnSync("mkfifo", [fifo]).status).toBe(0);
+    fd = openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);
+    const log = path.join(cwd, `${process.pid}.raw.log`);
+    const events = log.replace(".raw.log", ".events.jsonl");
+    await writeFile(events, JSON.stringify({ type: "turn_end", turn: 1 }) + "\n");
+    logHandle = await open(log, "a");
+    await logHandle.write("user: hello\n");
+    await unlink(log);
+    const record: GlobalPidRecord = {
+      pid: process.pid,
+      cli: "claude",
+      mode: "stream",
+      cwd,
+      prompt: "hello",
+      log_file: log,
+      fifo_file: fifo,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+    };
+    await appendGlobalPid(record);
+    let pending = "";
+    polling = setInterval(() => {
+      try {
+        const buffer = Buffer.alloc(8192);
+        const count = readSync(fd!, buffer, 0, buffer.length, null);
+        pending += buffer.subarray(0, count).toString();
+        let end: number;
+        while ((end = pending.indexOf("\n")) !== -1) {
+          const message = JSON.parse(pending.slice(0, end));
+          pending = pending.slice(end + 1);
+          if (message.type === "user")
+            void appendFile(
+              events,
+              JSON.stringify({ type: "user", id: message.uuid, text: message.message.content }) +
+                "\n",
+            );
+        }
+      } catch (e: any) {
+        if (e.code !== "EAGAIN") throw e;
+      }
+    }, 10);
+    expect(
+      await runSubcommand([
+        "bun",
+        "cli",
+        "send",
+        String(process.pid),
+        "after-unlink",
+        "--force",
+        "--raw",
+      ]),
+    ).toBe(0);
+    expect(stdout.join("")).toContain("replay receipt");
+  } finally {
+    if (polling) clearInterval(polling);
+    if (logHandle) await logHandle.close();
     if (fd !== undefined) closeSync(fd);
     out.mockRestore();
     err.mockRestore();

@@ -142,6 +142,12 @@ import {
 import { isWebrtcSpec } from "./webrtcLink.ts";
 import { withIpcLock } from "./ipcLock.ts";
 import {
+  isProcFdPath,
+  liveLogExpectedPath,
+  openVerifiedLiveLog,
+  withLiveLogPath,
+} from "./liveLogPath.ts";
+import {
   clearRestartRequest,
   isDescendantOf,
   readRestartRequest,
@@ -2919,7 +2925,7 @@ async function runAllRemotesLs(opts: {
         const [tasks, badges, git, typing] = alive
           ? await Promise.all([
               r.log_file ? extractTaskCounts(r.log_file) : Promise.resolve(null),
-              r.log_file ? extractBadges(r.log_file) : Promise.resolve([]),
+              r.log_file ? extractBadges(r.log_file, liveLogExpectedPath(r)) : Promise.resolve([]),
               gitStatusOnce(r.workdir ?? r.cwd, gitRootCache, gitInfoCache),
               isUserTyping(r.pid),
             ])
@@ -3334,7 +3340,7 @@ export async function deriveLiveState(
   if (r.unresponsive) return { state: "stuck", question: null };
   // A blocked menu overrides active/idle (alive + quiet, but waiting for an answer).
   if (r.log_file) {
-    const ni = await extractNeedsInput(r.log_file, r.cli);
+    const ni = await extractNeedsInput(r.log_file, r.cli, liveLogExpectedPath(r));
     if (ni) return { state: "needs_input", question: ni.question };
     // Quiet long enough to read "idle", but the screen still shows a busy marker
     // => wedged mid-stream, not finished. Surface as `stuck`, not `idle`.
@@ -5425,7 +5431,14 @@ export async function renderLogTailLines(
   logPath: string,
   n = 40,
   geom?: RenderGeom,
+  expectedLogPath?: string,
 ): Promise<string[] | null> {
+  // Never reuse pathname-keyed caches for a mutable `/proc/<pid>/fd/<n>` path:
+  // open and verify the descriptor's target + inode first, then read from that
+  // pinned handle directly.
+  if (isProcFdPath(logPath)) {
+    return renderLogTailLinesUncached(logPath, n, geom, expectedLogPath);
+  }
   // One render per log state per process: an `ay ls` row asks for the same tail up to four times (needs_input
   // twice, stuck, activity), each a fresh xterm replay — that was most of `ay ls`'s time. Keyed by the file's
   // size + mtime, so a long-running caller (serve) never gets a stale screen; the size cap bounds the memory.
@@ -5525,8 +5538,9 @@ async function renderLogTailLinesUncached(
   logPath: string,
   n: number,
   geom?: RenderGeom,
+  expectedLogPath?: string,
 ): Promise<string[] | null> {
-  const buf = await readLogTailBytes(logPath);
+  const buf = await readLogTailBytes(logPath, expectedLogPath);
   if (!buf) return null;
   try {
     // Render at the agent's REAL PTY geometry when provided — the raw log is full
@@ -5586,24 +5600,36 @@ async function renderComposerRows(
   record: GlobalPidRecord & { log_file: string },
   windows = COMPOSER_WINDOWS,
   fromContent = false,
+  expectedLogPath?: string,
 ): Promise<ReturnType<typeof rowsFromXterm> | null> {
   const logPath = record.log_file;
+  const expected = expectedLogPath ?? liveLogExpectedPath(record);
+  const procFd = isProcFdPath(logPath);
   const geom = (await readAgentPtysize(record)) ?? undefined;
-  const key = `${geom?.cols}x${geom?.rows}:${record.cli}:${windows.join()}`;
   const ruled = BOXED_COMPOSER_CLIS.has(record.cli);
+  const fh = await openVerifiedLiveLog(logPath, expected);
+  if (!fh) {
+    dropComposerTerm(logPath);
+    throw new Error(
+      procFd ? "recovered log descriptor changed or closed" : `cannot open ${logPath}`,
+    );
+  }
   try {
-    const { size } = await stat(logPath);
+    const st = await fh.stat();
+    const { size } = st;
     if (size === 0) return null;
+    const idKey = procFd ? `${st.dev}:${st.ino}:` : "";
+    const key = `${idKey}${geom?.cols}x${geom?.rows}:${record.cli}:${windows.join()}`;
     let ct = composerTerms.get(logPath);
     if (ct && (ct.key !== key || size < ct.offset)) {
-      dropComposerTerm(logPath); // resized, or the log was truncated
+      dropComposerTerm(logPath); // resized, inode changed, or the log was truncated
       ct = undefined;
     }
     let rows: ReturnType<typeof rowsFromXterm> | undefined;
     let next = 0;
     if (ct) {
       if (size > ct.offset) {
-        const delta = await readLogRange(logPath, ct.offset, size);
+        const delta = await readHandleRange(fh, ct.offset, size);
         await new Promise<void>((resolve) => ct!.term.write(delta, resolve));
         ct.offset += delta.length;
       }
@@ -5620,7 +5646,7 @@ async function renderComposerRows(
     }
     for (let w = next; w < windows.length; w++) {
       const from = Math.max(0, size - windows[w]!);
-      const buf = await readLogRange(logPath, from, size);
+      const buf = await readHandleRange(fh, from, size);
       const Terminal = await loadXtermTerminal();
       const term = new Terminal({
         cols: geom?.cols && geom.cols > 0 ? geom.cols : 200,
@@ -5654,6 +5680,8 @@ async function renderComposerRows(
   } catch (e) {
     dropComposerTerm(logPath);
     throw e;
+  } finally {
+    await fh.close().catch(() => null);
   }
 }
 
@@ -5667,11 +5695,15 @@ export async function readComposerState(
   record: GlobalPidRecord,
   windows = COMPOSER_WINDOWS,
 ): Promise<ComposerState> {
-  const logPath = record.log_file;
-  if (!logPath) return { kind: "unknown", reason: "no log file recorded" };
+  if (!record.log_file) return { kind: "unknown", reason: "no log file recorded" };
   const ruled = BOXED_COMPOSER_CLIS.has(record.cli);
   try {
-    const rows = await renderComposerRows({ ...record, log_file: logPath }, windows);
+    const rows = await renderComposerRows(
+      record as GlobalPidRecord & { log_file: string },
+      windows,
+      false,
+      liveLogExpectedPath(record),
+    );
     if (!rows) return { kind: "unknown", reason: "log unreadable or empty" };
     const state = classifyComposer(rows, record.cli);
     const own =
@@ -5713,7 +5745,12 @@ export const DRAFT_STABLE_WAITS_MS = [1000, 2000, 4000, 8000];
 async function composerFingerprint(record: GlobalPidRecord): Promise<string | null> {
   if (!record.log_file) return null;
   try {
-    const rows = await renderComposerRows({ ...record, log_file: record.log_file });
+    const rows = await renderComposerRows(
+      record as GlobalPidRecord & { log_file: string },
+      COMPOSER_WINDOWS,
+      false,
+      liveLogExpectedPath(record),
+    );
     return rows
       ? rows
           .slice(-8)
@@ -5748,7 +5785,11 @@ export async function submitStableDraft(
   // A draft too tall for the box to read as on screen is "hidden": give it twice
   // the wait (~30 s by default), and never press Enter on a menu or dialog.
   if (state.kind === "hidden") {
-    if (!record.log_file || (await extractNeedsInput(record.log_file, record.cli))) return false;
+    if (
+      !record.log_file ||
+      (await extractNeedsInput(record.log_file, record.cli, liveLogExpectedPath(record)))
+    )
+      return false;
   }
   const base = await composerFingerprint(record);
   if (base === null) return false;
@@ -5772,23 +5813,26 @@ export async function submitStableDraft(
   return false;
 }
 
-/** Bytes `[from, to)` of a log file. */
-async function readLogRange(logPath: string, from: number, to: number): Promise<Uint8Array> {
-  const fh = await open(logPath, "r");
-  try {
-    const buf = Buffer.alloc(Math.max(0, to - from));
-    const { bytesRead } = await fh.read(buf, 0, buf.length, from);
-    return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
-  } finally {
-    await fh.close();
-  }
+/** Bytes `[from, to)` from an already-opened FileHandle. */
+async function readHandleRange(
+  fh: Awaited<ReturnType<typeof open>>,
+  from: number,
+  to: number,
+): Promise<Uint8Array> {
+  const buf = Buffer.alloc(Math.max(0, to - from));
+  const { bytesRead } = await fh.read(buf, 0, buf.length, from);
+  return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
 }
 
-async function readLogTailBytes(logPath: string): Promise<Uint8Array | null> {
+async function readLogTailBytes(
+  logPath: string,
+  expectedLogPath?: string,
+): Promise<Uint8Array | null> {
   const TAIL_BYTES = 32 * 1024;
   let buf: Uint8Array;
   try {
-    const fh = await open(logPath, "r");
+    const fh = await openVerifiedLiveLog(logPath, expectedLogPath);
+    if (!fh) return null;
     try {
       const { size } = await fh.stat();
       if (size === 0) return null;
@@ -5809,10 +5853,14 @@ async function readLogTailBytes(logPath: string): Promise<Uint8Array | null> {
   return buf;
 }
 
-export async function extractNeedsInput(logPath: string, cli: string): Promise<NeedsInput | null> {
+export async function extractNeedsInput(
+  logPath: string,
+  cli: string,
+  expectedLogPath?: string,
+): Promise<NeedsInput | null> {
   const cfg = (await cliDefaults())[cli];
   if (!cfg?.needsInput?.length) return null;
-  const lines = await renderLogTailLines(logPath, 40);
+  const lines = await renderLogTailLines(logPath, 40, undefined, expectedLogPath);
   if (!lines) return null;
   return classifyNeedsInput(lines, { needsInput: cfg.needsInput, working: cfg.working });
 }
@@ -5822,8 +5870,8 @@ export async function extractNeedsInput(logPath: string, cli: string): Promise<N
  * tail window `ay tail` renders, no CLI-specific config needed. Returns [] on
  * any read/render error or an empty log, same failure shape as extractNeedsInput.
  */
-export async function extractBadges(logPath: string): Promise<string[]> {
-  const lines = await renderLogTailLines(logPath, 40);
+export async function extractBadges(logPath: string, expectedLogPath?: string): Promise<string[]> {
+  const lines = await renderLogTailLines(logPath, 40, undefined, expectedLogPath);
   if (!lines) return [];
   return matchBadges(lines);
 }
@@ -5878,7 +5926,12 @@ export async function isAgentStuck(
       .then((s) => s.mtimeMs)
       .catch(() => null));
   if (mtime === null || Date.now() - mtime < STUCK_THRESHOLD_MS) return false;
-  const lines = await renderLogTailLines(record.log_file, 40);
+  const lines = await renderLogTailLines(
+    record.log_file,
+    40,
+    undefined,
+    liveLogExpectedPath(record),
+  );
   if (!lines) return false;
   return isWorkingScreen(lines, cfg.working);
 }
@@ -6398,15 +6451,28 @@ export function ownedCollapsedPaste(
 async function renderSendScreen(
   record: GlobalPidRecord & { log_file: string },
   geometry?: RenderGeom,
-): Promise<string[]> {
+): Promise<string[] | null> {
+  const expected = liveLogExpectedPath(record);
   if (record.cli === "claude") {
-    const rows = await renderComposerRows(record, COMPOSER_WINDOWS, true).catch(() => undefined);
-    if (rows !== undefined) return (rows ?? []).map((r) => r.text);
+    const rows = await renderComposerRows(record, COMPOSER_WINDOWS, true, expected).catch(
+      () => undefined,
+    );
+    if (rows !== undefined) return rows ? rows.map((r) => r.text) : null;
   }
-  return (await renderLogTailLines(record.log_file, 40, geometry)) ?? [];
+  return await renderLogTailLines(record.log_file, 40, geometry, expected);
 }
 
 export const SEND_EXIT_QUEUED = 4;
+
+/**
+ * `ay send` exit status when the body was written to the target's input but
+ * there is no readable screen to confirm it was submitted (no log recorded,
+ * the log is unreadable/empty, or it was unlinked with no live descriptor).
+ * Distinct from 1 (evidence says our text may still sit in the input box, or
+ * the send failed) so callers inspect the target terminal directly before
+ * deciding whether to resend — the original write may already have landed.
+ */
+export const SEND_EXIT_UNCONFIRMED = 5;
 
 export { hasAgyFocusedSubagentRow, isAgySubagentViewer };
 
@@ -6437,9 +6503,12 @@ export async function ensureAgyComposerFocus(
     opts.readRows ??
     (async () => {
       if (!record.log_file) return null;
-      const rows = await renderComposerRows({ ...record, log_file: record.log_file }).catch(
-        () => null,
-      );
+      const rows = await renderComposerRows(
+        record as GlobalPidRecord & { log_file: string },
+        COMPOSER_WINDOWS,
+        false,
+        liveLogExpectedPath(record),
+      ).catch(() => null);
       return rows ? rows.map((r) => r.text) : null;
     });
   const write = opts.write ?? ((data: string) => writeToIpc(fifoPath, data));
@@ -6479,12 +6548,18 @@ export async function submitAndConfirm(
   trailing: string,
   identity: string,
   beforePaste?: string[] | null,
-): Promise<{ confirmed: boolean; screen: string[]; submission: SubmissionState }> {
+): Promise<{
+  confirmed: boolean;
+  screen: string[];
+  submission: SubmissionState | "unconfirmed";
+  evidenceAvailable: boolean;
+}> {
   const logFile = record.log_file!;
-  const target = { ...record, log_file: logFile };
+  const target = record as GlobalPidRecord & { log_file: string };
   const geometry = (await readAgentPtysize(record)) ?? undefined;
   const cfg = (await cliDefaults())[record.cli];
-  let screen = await renderSendScreen(target, geometry);
+  let screenRead = await renderSendScreen(target, geometry);
+  let screen = screenRead ?? [];
   const before = inspectSubmission(screen, identity, record.cli);
   const baseline = before.transcriptMatches;
   // Delivered = a NEW copy in the transcript, or — what a count in a rolling
@@ -6502,6 +6577,7 @@ export async function submitAndConfirm(
       confirmed: !queued,
       screen: current,
       submission: (queued ? "queued" : "submitted") as SubmissionState,
+      evidenceAvailable: true,
     };
   };
   const ownPaste = ownedCollapsedPaste(record.cli, beforePaste, screen);
@@ -6514,7 +6590,8 @@ export async function submitAndConfirm(
     if (attempt) {
       await new Promise((r) => setTimeout(r, Math.min(400, 150 * 1.618 ** (attempt - 1))));
       // Recheck after the delay: the target could have accepted the earlier Enter.
-      screen = await renderSendScreen(target, geometry);
+      screenRead = await renderSendScreen(target, geometry);
+      screen = screenRead ?? [];
       const settled = inspectSubmission(screen, identity, record.cli);
       if (delivered(settled)) return outcome(settled, screen);
       if (
@@ -6529,12 +6606,19 @@ export async function submitAndConfirm(
     }
     await writeToIpc(fifoPath, trailing);
     await waitForLogQuiet(logFile, SEND_CONFIRM_QUIET_MS, SEND_CONFIRM_MAX_MS);
-    screen = await renderSendScreen(target, geometry);
+    screenRead = await renderSendScreen(target, geometry);
+    screen = screenRead ?? [];
     const evidence = inspectSubmission(screen, identity, record.cli);
     if (delivered(evidence)) return outcome(evidence, screen);
     if (!canRetry(evidence, screen)) break;
   }
-  return { confirmed: false, screen, submission: "not-submitted" };
+  const evidenceAvailable = screenRead !== null;
+  return {
+    confirmed: false,
+    screen,
+    submission: evidenceAvailable ? "not-submitted" : "unconfirmed",
+    evidenceAvailable,
+  };
 }
 
 /** Poll until the agent is no longer parked on a menu (selection accepted → it
@@ -6567,7 +6651,8 @@ async function deliverBody(
 ): Promise<{
   confirmed: boolean;
   screen: string[];
-  submission: "submitted" | "queued" | "not-submitted" | "unchecked";
+  submission: "submitted" | "queued" | "not-submitted" | "unconfirmed" | "unchecked";
+  evidenceAvailable: boolean;
 }> {
   if (fullBody && trailing) {
     if (record.cli === "agy") {
@@ -6576,7 +6661,7 @@ async function deliverBody(
     const beforePaste =
       canConfirm && record.log_file
         ? await renderSendScreen(
-            { ...record, log_file: record.log_file },
+            record as GlobalPidRecord & { log_file: string },
             (await readAgentPtysize(record)) ?? undefined,
           )
         : null;
@@ -6602,7 +6687,8 @@ async function deliverBody(
   return {
     confirmed: !canConfirm,
     screen: [],
-    submission: canConfirm ? "not-submitted" : "unchecked",
+    submission: canConfirm ? "unconfirmed" : "unchecked",
+    evidenceAvailable: false,
   };
 }
 
@@ -6615,8 +6701,8 @@ export async function interruptSendTarget(
   const result = await interruptBeforeSend(record.cli, {
     readState: async () => {
       if (!record.log_file) return "unknown";
-      const screen = await renderSendScreen({ ...record, log_file: record.log_file });
-      return interruptScreenState(record.cli, screen, cfg);
+      const screen = await renderSendScreen(record as GlobalPidRecord & { log_file: string });
+      return screen ? interruptScreenState(record.cli, screen, cfg) : "unknown";
     },
     write: (code) => writeToIpc(fifoPath, code),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -6634,13 +6720,8 @@ export async function interruptSendTarget(
 async function interruptPermissionPrompt(record: GlobalPidRecord): Promise<boolean> {
   if (!record.log_file) return false;
   const cfg = (await cliDefaults())[record.cli] ?? {};
-  return (
-    interruptScreenState(
-      record.cli,
-      await renderSendScreen({ ...record, log_file: record.log_file }),
-      cfg,
-    ) === "permission"
-  );
+  const screen = await renderSendScreen(record as GlobalPidRecord & { log_file: string });
+  return screen ? interruptScreenState(record.cli, screen, cfg) === "permission" : false;
 }
 
 // Drainer pacing: poll the parked target with a φ backoff from 500 ms up to 5 s,
@@ -6785,7 +6866,8 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         );
         continue;
       }
-      const record = (await readGlobalPids()).find((r) => r.pid === pid);
+      const found = (await readGlobalPids()).find((r) => r.pid === pid);
+      const record = found && (found.mode === "stream" ? found : await withLiveLogPath(found));
       if (record && !isSlashCommand(msgBody) && !isExitRequest(msgBody)) {
         const { waitForUsagePace } = await import("./usagePace.ts");
         await waitForUsagePace(record.cwd, record.cli, () => pidAlive(pid));
@@ -6916,7 +6998,9 @@ async function cmdSend(
         "submitted: either the CLI queued it, or its input box held someone's draft and\n" +
         "the message was parked for delivery once the box is empty — do not resend;\n" +
         "an identical resend from the same agent within 60s is dropped as a DUPLICATE),\n" +
-        "1 everything else.\n\n" +
+        "5 UNCONFIRMED (written to the input, but no readable log to verify the submit;\n" +
+        "inspect the target terminal directly before deciding whether to resend — the\n" +
+        "write may already have landed), 1 everything else.\n\n" +
         "Stdin normally waits for EOF. For a producer that never ends (a tail, a watcher,\n" +
         "an event subscription) add --lines: batches stream as they arrive, a busy\n" +
         "target parks them in order (exit 4 does not stop the stream), and only a\n" +
@@ -7119,7 +7203,7 @@ async function cmdSend(
   const trailing = controlCodeFromName(codeName);
 
   // Recheck the pinned sender against live records for every batch, even with --all.
-  const record = await resolveOne(keyword, self ? { ...opts, all: false } : opts);
+  let record = await resolveOne(keyword, self ? { ...opts, all: false } : opts);
   if (self && (record.agent_id !== keyword || (internal.target && internal.target !== keyword)))
     throw new Error("ay send: @myself session changed; refusing delivery");
 
@@ -7358,6 +7442,12 @@ async function cmdSend(
     return 0;
   }
 
+  // Read the PTY log through the writer's open descriptor when its path was
+  // unlinked under a long-running agent; otherwise the draft check and the
+  // submit confirmation see nothing and report a delivered message as failed.
+  // Done after the stream branch so `eventFile()` keeps the original suffix.
+  record = await withLiveLogPath(record);
+
   // Deliver as ONE paste when the target CLI supports it, instead of a burst it
   // has to segment by arrival timing — which silently eats the head of a long
   // body. See ts/bracketedPaste.ts for the measurement and why no length or
@@ -7410,8 +7500,11 @@ async function cmdSend(
   const canConfirm = isSubmitCode(trailing) && Boolean(fullBody) && !noWait;
   const identity = nonce ? `<ay-msg-${nonce}` : body;
   let confirmed = !canConfirm;
-  const receipt: { submission: "submitted" | "queued" | "not-submitted" | "unchecked" } = {
-    submission: canConfirm ? "not-submitted" : "unchecked",
+  let evidenceAvailable = !canConfirm;
+  const receipt: {
+    submission: "submitted" | "queued" | "not-submitted" | "unconfirmed" | "unchecked";
+  } = {
+    submission: canConfirm ? "unconfirmed" : "unchecked",
   };
   let lastScreen: string[] = [];
   let parked = false;
@@ -7527,10 +7620,19 @@ async function cmdSend(
           confirmed,
           screen: lastScreen,
           submission: receipt.submission,
+          evidenceAvailable,
         } = await deliverBody(record, fifoPath, fullBody, trailing, identity, canConfirm));
         if (webhookRouteReceipt && receipt.submission !== "not-submitted")
           await writeWebhookRouteReceipt(webhookRouteReceipt);
-        if (dedupeKey) await noteRecentSend(record.pid, dedupeKey, body, "sent");
+        if (dedupeKey) {
+          const recentOutcome =
+            receipt.submission === "queued"
+              ? "queued"
+              : !confirmed && !evidenceAvailable
+                ? "unconfirmed"
+                : "sent";
+          await noteRecentSend(record.pid, dedupeKey, body, recentOutcome);
+        }
       },
       (why) =>
         process.stderr.write(
@@ -7564,7 +7666,11 @@ async function cmdSend(
         `you sent this exact message to pid ${record.pid} ${ago}s ago and it was ${dup.outcome}`,
       ) + "\n",
     );
-    return dup.outcome === "queued" ? SEND_EXIT_QUEUED : 0;
+    return dup.outcome === "queued"
+      ? SEND_EXIT_QUEUED
+      : dup.outcome === "unconfirmed"
+        ? SEND_EXIT_UNCONFIRMED
+        : 0;
   }
   if (parked) {
     const drainer = await ensureSendDrainer(record.pid);
@@ -7588,12 +7694,15 @@ async function cmdSend(
   }
   const { submission } = receipt;
   const payload = body + trailing;
+  const unverifiable = !confirmed && submission !== "queued" && !evidenceAvailable;
   const status =
     submission === "queued"
       ? "QUEUED"
       : confirmed
         ? "sent"
-        : "NOT SUBMITTED (NOT confirmed: our message remains in input or destination evidence is unavailable)";
+        : unverifiable
+          ? `UNCONFIRMED (written to input, but no readable log for pid ${record.pid} to verify the submit; exit ${SEND_EXIT_UNCONFIRMED})`
+          : "NOT SUBMITTED (NOT confirmed: our message may remain in input)";
   process.stdout.write(
     `${status} to pid ${record.pid} (${record.cli}): ${truncate(payload, 80)}\n`,
   );
@@ -7655,7 +7764,8 @@ async function cmdSend(
   // reflects the post-submit state. Best-effort: a missing/empty log just skips.
   if (record.log_file) {
     const geom = (await readAgentPtysize(record)) ?? undefined;
-    const tail = (await renderLogTailLines(record.log_file, 10, geom)) ?? [];
+    const tail =
+      (await renderLogTailLines(record.log_file, 10, geom, liveLogExpectedPath(record))) ?? [];
     let end = tail.length;
     while (end > 0 && tail[end - 1]!.trim() === "") end--; // drop trailing blanks
     const trimmed = tail.slice(0, end);
@@ -7681,7 +7791,13 @@ async function cmdSend(
     const tip = stopTipForCli(record.cli, record.pid);
     if (tip) process.stderr.write(tip);
   }
-  return submission === "queued" ? SEND_EXIT_QUEUED : confirmed ? 0 : 1;
+  return submission === "queued"
+    ? SEND_EXIT_QUEUED
+    : confirmed
+      ? 0
+      : unverifiable
+        ? SEND_EXIT_UNCONFIRMED
+        : 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -9011,7 +9127,8 @@ async function waitForAgentIdle(record: GlobalPidRecord, timeoutMs: number): Pro
       .then((st) => st.mtimeMs)
       .catch(() => null);
     const quietMs = mtime === null ? Number.POSITIVE_INFINITY : Date.now() - mtime;
-    const screen = await renderSendScreen({ ...record, log_file: logFile }).catch(() => []);
+    const screen =
+      (await renderSendScreen({ ...record, log_file: logFile }).catch(() => null)) ?? [];
     const state = interruptScreenState(record.cli, screen, cfg);
     const idle = (state === "idle" && quietMs >= 1000) || (state === "unknown" && quietMs >= 5000);
     streak = idle ? streak + 1 : 0;
@@ -9406,7 +9523,7 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   // A blocked interactive menu overrides active/idle — the agent is alive and
   // quiet, but quiet because it's waiting for an answer, not because it's done.
   if (record.mode !== "stream" && state !== "stopped" && record.log_file) {
-    const ni = await extractNeedsInput(record.log_file, record.cli);
+    const ni = await extractNeedsInput(record.log_file, record.cli, liveLogExpectedPath(record));
     if (ni) {
       state = "needs_input";
       question = ni.question;

@@ -533,7 +533,7 @@ export interface RecentSend {
   at: number;
   sender: string;
   hash: string;
-  outcome: "sent" | "queued";
+  outcome: "sent" | "queued" | "unconfirmed";
 }
 
 export function recentSendsPath(pid: number): string {
