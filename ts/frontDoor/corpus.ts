@@ -383,6 +383,7 @@ export const PROBE_VALUES: { [K in keyof Probes]: Probes[K][] } = {
   configStreamClis: [["claude"], ["codex", "qwen"]],
   exeDirConfig: [true],
   cwdOccupied: [true],
+  parentInferable: [true],
   stdoutKind: ["fifo", "socket", "other"],
   colourEnv: [true],
 };
@@ -1254,6 +1255,7 @@ export const MIRRORED_SOURCES = [
   "ts/nativeMigration.ts",
   "ts/postbuild.ts",
   "ts/spawnGate.ts",
+  "ts/spawnerAncestry.ts",
   "ts/tray.ts",
   "ts/versionChecker.ts",
   "ts/workspaceConfig.ts",
