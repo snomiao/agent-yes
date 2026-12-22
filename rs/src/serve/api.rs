@@ -1360,6 +1360,17 @@ pub(crate) fn is_terminal_reply(s: &str) -> bool {
     }
     let mut i = 0;
     while i < b.len() {
+        // OSC colour / palette replies (`ESC]10|11|12;rgb:..` / `ESC]4;N;rgb:..`),
+        // ended by BEL or ST: mirrors `isUnpromptedTerminalReply` in ts/terminalReply.ts.
+        if b[i] == 0x1b && b.get(i + 1) == Some(&b']') {
+            match osc_color_reply_len(&b[i..]) {
+                Some(n) => {
+                    i += n;
+                    continue;
+                }
+                None => return false,
+            }
+        }
         if !(b[i] == 0x1b && b.get(i + 1) == Some(&b'[')) {
             return false;
         }
@@ -1414,6 +1425,54 @@ pub(crate) fn is_terminal_reply(s: &str) -> bool {
         i += 1;
     }
     true
+}
+
+/// Length of a leading `ESC ] (10|11|12 | 4;<n>) ; rgb:<h>[/<h>..] (BEL | ESC \\)` reply.
+fn osc_color_reply_len(b: &[u8]) -> Option<usize> {
+    let mut i = 2; // past ESC ]
+    let digits = |i: &mut usize| {
+        let s = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        &b[s..*i]
+    };
+    match digits(&mut i) {
+        b"10" | b"11" | b"12" => {}
+        b"4" => {
+            if b.get(i) != Some(&b';') {
+                return None;
+            }
+            i += 1;
+            if digits(&mut i).is_empty() {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    if !b[i..].starts_with(b";rgb:") {
+        return None;
+    }
+    i += 5;
+    loop {
+        let s = i;
+        while i < b.len() && b[i].is_ascii_hexdigit() {
+            i += 1;
+        }
+        if !(1..=4).contains(&(i - s)) {
+            return None;
+        }
+        if b.get(i) == Some(&b'/') {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    match b.get(i) {
+        Some(0x07) => Some(i + 1),
+        Some(0x1b) if b.get(i + 1) == Some(&b'\\') => Some(i + 2),
+        _ => None,
+    }
 }
 
 fn write_fifo(path: &str, data: &[u8]) -> std::io::Result<()> {
@@ -2471,6 +2530,11 @@ mod tests {
             "\x1b[>0;276;0c",
             "\x1b[0n",
             "\x1b[12;40R\x1b[?62;1c",
+            "\x1b]11;rgb:ffff/ffff/ffff\x07",
+            "\x1b]10;rgb:0/0/0\x1b\\",
+            "\x1b]12;rgb:ff/00/aa\x07",
+            "\x1b]4;1;rgb:cc00/0000/0000\x07",
+            "\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[12;40R",
         ] {
             assert!(is_terminal_reply(reply), "{reply:?} is an auto-reply");
         }
@@ -2482,6 +2546,11 @@ mod tests {
             "\x1b[12;40Rx",
             "x\x1b[0n",
             "\x1b[;R",
+            "\x1b]11;rgb:ffff/ffff/ffff",
+            "\x1b]11;?\x07",
+            "\x1b]11;rgb:fffff/0/0\x07",
+            "\x1b]0;title\x07",
+            "\x1b]11;rgb:ffff/ffff/ffff\x07x",
         ] {
             assert!(!is_terminal_reply(typed), "{typed:?} is real input");
         }
