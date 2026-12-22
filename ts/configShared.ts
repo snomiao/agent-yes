@@ -4,9 +4,15 @@ import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import type { AgentCliConfig, AgentYesConfig } from "./index.ts";
 
-export type RegexSource = string | { pattern: string; flags?: string; raw?: boolean };
+export type RegexSource =
+  | string
+  | { pattern: string; flags?: string; raw?: boolean; fullScreen?: boolean };
 
 const rawTypingPatterns = new WeakSet<RegExp>();
+const fullScreenTypingPatterns = new WeakSet<RegExp>();
+
+/** A `typingRespond` match: what to send and whether to write it as raw keys. */
+export type TypingMatch = { sendString: string; raw: boolean };
 
 type RawCliConfig = Omit<
   AgentCliConfig,
@@ -46,14 +52,16 @@ type RawAgentYesConfig = {
 
 function isRegexSourceObject(
   value: unknown,
-): value is { pattern: string; flags?: string; raw?: boolean } {
+): value is { pattern: string; flags?: string; raw?: boolean; fullScreen?: boolean } {
   return (
     !!value &&
     typeof value === "object" &&
     "pattern" in value &&
     typeof (value as { pattern?: unknown }).pattern === "string" &&
     (!("flags" in value) || typeof (value as { flags?: unknown }).flags === "string") &&
-    (!("raw" in value) || typeof (value as { raw?: unknown }).raw === "boolean")
+    (!("raw" in value) || typeof (value as { raw?: unknown }).raw === "boolean") &&
+    (!("fullScreen" in value) ||
+      typeof (value as { fullScreen?: unknown }).fullScreen === "boolean")
   );
 }
 
@@ -62,6 +70,7 @@ export function compileRegexSource(source: RegexSource | RegExp): RegExp {
   if (typeof source === "string") return new RegExp(source);
   const compiled = new RegExp(source.pattern, source.flags ?? "");
   if (source.raw) rawTypingPatterns.add(compiled);
+  if (source.fullScreen) fullScreenTypingPatterns.add(compiled);
   return compiled;
 }
 
@@ -178,27 +187,30 @@ export function isRegexSource(value: unknown): value is RegexSource {
 
 /**
  * Whether any `typingRespond` pattern explicitly opts into multi-line / full-screen
- * matching via the `s` (`dotAll`) regex flag. Note: `m` alone is used on single-line
- * patterns (such as Claude's `❯ ?No, exit`), so it does NOT opt into full-screen scans.
+ * matching via `fullScreen: true` (such as Grok's welcome trust dialog). Regex flags
+ * never opt in, so user rules using `s` / `m` keep their per-line semantics.
  */
 export function hasFullScreenTypingRespond(typingRespond?: Record<string, RegExp[]>): boolean {
   if (!typingRespond) return false;
-  return Object.values(typingRespond).some((patterns) => patterns.some((rx) => rx.dotAll));
+  return Object.values(typingRespond).some((patterns) =>
+    patterns.some((rx) => fullScreenTypingPatterns.has(rx)),
+  );
 }
 
 /**
- * Match single-line `typingRespond` rules (patterns without `s` / `dotAll`) against
+ * Match per-line `typingRespond` rules (every pattern not marked `fullScreen`) against
  * a single rendered bottom line. Preserves `^...$` line-anchored patterns and avoids
- * replaying scrolled-up prompts higher on the screen.
+ * replaying scrolled-up prompts higher on the screen. `raw` follows the matching rule.
  */
 export function matchLineTypingRespond(
   typingRespond: Record<string, RegExp[]> | undefined,
   line: string,
-): string[] {
+): TypingMatch[] {
   if (!typingRespond) return [];
-  const matched: string[] = [];
+  const matched: TypingMatch[] = [];
   for (const [sendString, patterns] of Object.entries(typingRespond)) {
-    if (patterns.some((rx) => !rx.dotAll && rx.test(line))) matched.push(sendString);
+    const hit = patterns.find((rx) => !fullScreenTypingPatterns.has(rx) && rx.test(line));
+    if (hit) matched.push({ sendString, raw: rawTypingPatterns.has(hit) });
   }
   return matched;
 }
@@ -216,19 +228,18 @@ export function matchesWorkingScreen(working: RegExp[] | undefined, tail: string
 }
 
 /**
- * Match full-screen `typingRespond` rules (patterns explicitly carrying the `s` /
- * `dotAll` flag, such as Grok's multi-line welcome trust dialog) against `visibleScreen`.
- * Returns `raw: true` only when the matching pattern opted into raw key writes
- * (`raw: true` in config) so custom `s`-flag rules continue sending via `sendMessage`.
+ * Match full-screen `typingRespond` rules (patterns marked `fullScreen: true`, such as
+ * Grok's multi-line welcome trust dialog) against `visibleScreen`. `raw` is true only
+ * when the matching pattern opted into raw key writes (`raw: true` in config).
  */
 export function matchFullScreenTypingRespond(
   typingRespond: Record<string, RegExp[]> | undefined,
   visibleScreen: string,
-): { sendString: string; raw: boolean }[] {
+): TypingMatch[] {
   if (!typingRespond) return [];
-  const matched: { sendString: string; raw: boolean }[] = [];
+  const matched: TypingMatch[] = [];
   for (const [sendString, patterns] of Object.entries(typingRespond)) {
-    const hit = patterns.find((rx) => rx.dotAll && rx.test(visibleScreen));
+    const hit = patterns.find((rx) => fullScreenTypingPatterns.has(rx) && rx.test(visibleScreen));
     if (hit) matched.push({ sendString, raw: rawTypingPatterns.has(hit) });
   }
   return matched;

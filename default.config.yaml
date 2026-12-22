@@ -630,11 +630,13 @@ clis:
       # it again. In the dialog itself Backspace is a no-op.
       "y\x7f":
         - pattern: '^[ \t]*Do you trust the contents of this directory\?[ \t]*\r?\n[\s\S]{0,1200}?\n[ \t]*Yes, proceed[ \t]{2,}y[ \t]*\r?\n[ \t]*No, quit[ \t]{2,}n[ \t]*$'
-          flags: ms
+          flags: m
           raw: true
+          fullScreen: true
         - pattern: '^[ \t]*Do you trust the contents of this directory\?[ \t]*\r?\n[\s\S]{0,1200}?\n[ \t]*y[ \t]{2,}Yes, proceed[ \t]*\r?\n[ \t]*n[ \t]{2,}No, quit[ \t]*$'
-          flags: ms
+          flags: m
           raw: true
+          fullScreen: true
     enterExclude:
       # The trust dialog only renders on the welcome screen, before the session
       # prompt box and footer exist. If an active session's footer or prompt

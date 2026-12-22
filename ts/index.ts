@@ -27,7 +27,13 @@ import { logger } from "./logger.ts";
 import { createFifoStream } from "./beta/fifo.ts";
 import { PidStore } from "./pidStore.ts";
 import { TitlePublisher, TitleScanner } from "./titleScanner.ts";
-import { sendEnter, sendMessage, shouldHandleRobustExit, shutdownAgent } from "./core/messaging.ts";
+import {
+  sendEnter,
+  sendMessage,
+  sendTypingMatch,
+  shouldHandleRobustExit,
+  shutdownAgent,
+} from "./core/messaging.ts";
 import {
   AUTO_RETRY_GIVE_UP_MS,
   AUTO_RETRY_MIN_IDLE_MS,
@@ -1145,16 +1151,15 @@ export default async function agentYes({
           continue;
         }
 
-        // Single-line typingRespond matchers (no `s` flag): checked per bottom line
+        // Per-line typingRespond matchers (not `fullScreen`): checked per bottom line
         // to preserve `^...$` anchoring and avoid replaying scrolled-up prompts.
         const lineTypingMatched = matchLineTypingRespond(conf.typingRespond, line);
         if (autoResponseAllowed() && lineTypingMatched.length) {
           autoActed = true;
           await sflow(lineTypingMatched)
             .map(
-              async (sendString) =>
-                await sendMessage(ctx.messageContext, sendString, {
-                  waitForReady: false,
+              async (match) =>
+                await sendTypingMatch(ctx.messageContext, match, {
                   canSend: autoResponseAllowed,
                 }),
             )
@@ -1189,24 +1194,15 @@ export default async function agentYes({
         }
       }
 
-      // Multi-line (`s` flag) typingRespond matchers (such as Grok's folder-trust
+      // Full-screen (`fullScreen: true`) typingRespond matchers (such as Grok's folder-trust
       // dialog) run against the full visible screen only if no per-line action fired.
       // Rules marked `raw: true` write raw keys without sendMessage's automatic Enter
       // (matching Rust's send_text); other `s`-flag rules keep sendMessage semantics.
       if (!autoActed && checkFullScreen && autoResponseAllowed()) {
         const fullScreenMatched = matchFullScreenTypingRespond(conf.typingRespond, visible);
-        for (const { sendString, raw } of fullScreenMatched) {
+        for (const match of fullScreenMatched) {
           if (!autoResponseAllowed()) break;
-          if (raw) {
-            ctx.nextStdout.unready();
-            shell.write(sendString);
-            ctx.idleWaiter.ping();
-          } else {
-            await sendMessage(ctx.messageContext, sendString, {
-              waitForReady: false,
-              canSend: autoResponseAllowed,
-            });
-          }
+          await sendTypingMatch(ctx.messageContext, match, { canSend: autoResponseAllowed });
         }
       }
     } catch (error) {
@@ -1576,17 +1572,16 @@ export default async function agentYes({
               return await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed); // wait for idle for a short while and then send Enter
             }
 
-            // Single-line typingRespond matcher (excludes `s`-flag full-screen rules,
-            // which are handled once against the rendered screen via raw key writes).
+            // Per-line typingRespond matcher (excludes `fullScreen` rules, which are
+            // handled once against the rendered screen).
             const typeingRespondMatched = matchLineTypingRespond(conf.typingRespond, line);
             const typingResponded =
               autoResponseAllowed() &&
               typeingRespondMatched.length &&
               (await sflow(typeingRespondMatched)
                 .map(
-                  async (sendString) =>
-                    await sendMessage(ctx.messageContext, sendString, {
-                      waitForReady: false,
+                  async (match) =>
+                    await sendTypingMatch(ctx.messageContext, match, {
                       canSend: autoResponseAllowed,
                     }),
                 )

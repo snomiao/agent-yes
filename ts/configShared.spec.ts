@@ -290,9 +290,11 @@ describe("configShared", () => {
     expect(isRegexSource({ pattern: 123 })).toBe(false);
     expect(isRegexSource({ pattern: "^ready$", flags: 1 })).toBe(false);
     expect(isRegexSource({ pattern: "^ready$", raw: "yes" })).toBe(false);
+    expect(isRegexSource({ pattern: "^ready$", fullScreen: true })).toBe(true);
+    expect(isRegexSource({ pattern: "^ready$", fullScreen: "yes" })).toBe(false);
   });
 
-  it("keeps single-line and m-only typingRespond per bottom line, and scopes full-screen matching to s-flag patterns", async () => {
+  it("keeps single-line and m-only typingRespond per bottom line, and scopes full-screen matching to fullScreen patterns", async () => {
     const clis = await loadSharedCliDefaults(import.meta.url);
     expect(hasFullScreenTypingRespond(undefined)).toBe(false);
     expect(hasFullScreenTypingRespond({ "y\n": [/^Confirm\?$/] })).toBe(false);
@@ -302,7 +304,9 @@ describe("configShared", () => {
     expect(hasFullScreenTypingRespond(clis.grok?.typingRespond)).toBe(true);
 
     // Claude's `❯ ?No, exit` matches on an active bottom line, NOT when scrolled up.
-    expect(matchLineTypingRespond(clis.claude?.typingRespond, "❯ No, exit")).toEqual(["\u001b[B"]);
+    expect(matchLineTypingRespond(clis.claude?.typingRespond, "❯ No, exit")).toEqual([
+      { sendString: "\u001b[B", raw: false },
+    ]);
     expect(
       matchFullScreenTypingRespond(
         clis.claude?.typingRespond,
@@ -312,7 +316,9 @@ describe("configShared", () => {
 
     // Line-anchored pattern without `s` matches an active bottom line...
     const singleLine = { "y\n": [/^Confirm\?$/], "1\n": [/1\. yes/] };
-    expect(matchLineTypingRespond(singleLine, "Confirm?")).toEqual(["y\n"]);
+    expect(matchLineTypingRespond(singleLine, "Confirm?")).toEqual([
+      { sendString: "y\n", raw: false },
+    ]);
     // ...and never matches via full-screen scan when scrolled up.
     expect(matchFullScreenTypingRespond(singleLine, "1. yes\nConfirm?\nline3\nDone.\n❯ ")).toEqual(
       [],
@@ -320,8 +326,8 @@ describe("configShared", () => {
     expect(matchLineTypingRespond(undefined, "Confirm?")).toEqual([]);
     expect(matchFullScreenTypingRespond(undefined, "Confirm?")).toEqual([]);
 
-    // Multi-line (`ms` flag + `raw: true`) Grok trust dialog matches against visibleScreen
-    // with `raw: true`, while ordinary custom `s`-flag rules default to `raw: false`.
+    // Multi-line (`fullScreen: true` + `raw: true`) Grok trust dialog matches against visibleScreen
+    // with `raw: true`, while ordinary custom rules default to `raw: false`.
     const fullDialog = [
       "          Do you trust the contents of this directory?",
       "                      /tmp/sample-project",
@@ -337,16 +343,22 @@ describe("configShared", () => {
       { sendString: "y\x7f", raw: true },
     ]);
 
-    const customFullScreen = normalizeCliConfig({
+    const custom = normalizeCliConfig({
       typingRespond: {
         confirm: [{ pattern: "Approve.*continue", flags: "s" }],
-        k: [{ pattern: "Hotkey.*now", flags: "s", raw: true }],
+        k: [{ pattern: "Hotkey", raw: true }],
+        f: [{ pattern: "Approve\\nto continue", flags: "m", fullScreen: true }],
       },
     });
-    expect(
-      matchFullScreenTypingRespond(customFullScreen.typingRespond, "Approve\nto continue"),
-    ).toEqual([{ sendString: "confirm", raw: false }]);
-    expect(matchFullScreenTypingRespond(customFullScreen.typingRespond, "Hotkey\nnow")).toEqual([
+    // The `s` flag alone never opts into full-screen matching: it stays per-line.
+    expect(matchLineTypingRespond(custom.typingRespond, "Approve.*continue")).toEqual([
+      { sendString: "confirm", raw: false },
+    ]);
+    expect(matchFullScreenTypingRespond(custom.typingRespond, "Approve\nto continue")).toEqual([
+      { sendString: "f", raw: false },
+    ]);
+    // `raw: true` is honored for per-line matches too.
+    expect(matchLineTypingRespond(custom.typingRespond, "Hotkey")).toEqual([
       { sendString: "k", raw: true },
     ]);
   });

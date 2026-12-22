@@ -1,6 +1,7 @@
 import sflow from "sflow";
 import { logger } from "../logger.ts";
-import { sendEnter, sendMessage } from "./messaging.ts";
+import { sendEnter, sendTypingMatch } from "./messaging.ts";
+import { matchLineTypingRespond } from "../configShared.ts";
 import type { AgentContext } from "./context.ts";
 import type { AgentCliConfig } from "../index.ts";
 import type { SUPPORTED_CLIS } from "../SUPPORTED_CLIS.ts";
@@ -87,12 +88,8 @@ export async function createAutoResponseHandler(
 
   // typingRespond matcher: if matched, send the specified message (unless excluded)
   const typingResponded = !matchesExclude
-    ? await sflow(Object.entries(conf.typingRespond ?? {}))
-        .filter(([_sendString, onThePatterns]) => onThePatterns.some((rx) => line.match(rx)))
-        .map(
-          async ([sendString]) =>
-            await sendMessage(ctx.messageContext, sendString, { waitForReady: false }),
-        )
+    ? await sflow(matchLineTypingRespond(conf.typingRespond, line))
+        .map(async (match) => await sendTypingMatch(ctx.messageContext, match))
         .toCount()
     : 0;
   if (typingResponded) return;

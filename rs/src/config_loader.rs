@@ -24,6 +24,9 @@ pub enum RegexSource {
         flags: Option<String>,
         #[serde(default)]
         raw: bool,
+        /// Full-screen matching opt-in (consumed by the TypeScript runtime).
+        #[serde(default, rename = "fullScreen")]
+        full_screen: bool,
     },
 }
 
@@ -494,6 +497,7 @@ mod tests {
             pattern: pattern.to_string(),
             flags: Some(flags.to_string()),
             raw: false,
+            full_screen: false,
         }
     }
 

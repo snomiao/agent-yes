@@ -62,6 +62,10 @@
             "raw": {
               "type": "boolean",
               "description": "If true on typingRespond, write the response bytes raw without appending an automatic Enter in the TypeScript runtime"
+            },
+            "fullScreen": {
+              "type": "boolean",
+              "description": "If true on typingRespond, match the pattern against the whole rendered screen instead of each bottom line (TypeScript runtime). Regex flags never opt in."
             }
           },
           "required": ["pattern"],
