@@ -9980,7 +9980,7 @@ export function launchFlagsFromArgv(
       cli.startsWith("codex") &&
       cliSelected &&
       !sawBare &&
-      ((a === "exec" || a === "app-server") ? !execSeen : a === "resume" && execSeen)
+      (a === "exec" || a === "app-server" ? !execSeen : a === "resume" && execSeen)
     ) {
       // Codex `exec` defines the protocol (non-interactive / `--json` stream). Keep it
       // as the native head so a restart replays `exec [resume …] <flags>`; the
@@ -9992,6 +9992,18 @@ export function launchFlagsFromArgv(
         execSeen = true;
       }
       afterPositionalCli = true;
+    } else if (
+      cli.startsWith("codex") &&
+      cliSelected &&
+      !sawBare &&
+      execSeen &&
+      a === "review" &&
+      rest[k - 1] === "exec"
+    ) {
+      // `exec review` is the nested native review subcommand, not prompt text: it stays
+      // right behind `exec` (global flags that led `exec` stay after the pair).
+      native.splice(1, 0, "review");
+      afterPositionalCli = true;
     } else {
       // Any other bare word is prompt text; a later `exec` is part of it, not a subcommand.
       sawBare = true;
@@ -9999,7 +10011,6 @@ export function launchFlagsFromArgv(
   }
   return { wrapper, native, passthrough };
 }
-
 
 /**
  * Drop session-resume flags from carried launch flags so a relaunch does not
@@ -10133,6 +10144,12 @@ export function buildRestartArgv(
       ? [allNative[0]!]
       : [];
   const native = execLead.length ? allNative.slice(1) : allNative;
+  // `exec review` is one-shot and never resumed: relaunch it as it was, with no `resume`
+  // in its place and no replayed prompt.
+  if (execLead[0] === "exec" && native[0] === "review") {
+    const tailReview = passthrough.length ? ["--", ...passthrough] : [];
+    return ["--cli=" + cli, ...wrapper, "exec", ...native, ...tailReview];
+  }
   // Only treat `resumeArgs` as a replayed prompt when explicitly `--fresh`
   // (never guess from `!startsWith("-")`, because CLIs like Codex resume with
   // positional subcommands such as `["resume", "--last"]`).

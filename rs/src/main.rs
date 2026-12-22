@@ -1376,9 +1376,11 @@ fn place_first_arg_prompt(
     }
     // After `exec` / `resume`: a dash-leading prompt, or `resume` / `review` after `exec` (which would be
     // the nested subcommand), gets `--`.
+    let sub = agent_yes::cli_control::codex_subcommand_index(cli_args);
     let needs_separator = prompt.starts_with('-')
-        || (cli_args.first().is_some_and(|a| a == "exec")
+        || (sub.is_some_and(|at| cli_args[at] == "exec")
             && (prompt == "resume" || prompt == "review"));
+
     if needs_separator && !has_separator {
         cmd_args.push("--".to_string());
     }
@@ -1407,10 +1409,7 @@ const CODEX_SUBCOMMAND_WORDS: &[&str] = &[
 /// Does a leading Codex subcommand mean a first-arg prompt must go after the arguments?
 /// Mirrors `promptBelongsAfterSubcommand` in `ts/index.ts`.
 fn prompt_belongs_after_subcommand(cli: &str, cmd_args: &[String]) -> bool {
-    cli.starts_with("codex")
-        && cmd_args
-            .first()
-            .is_some_and(|a| a == "exec" || a == "resume")
+    cli.starts_with("codex") && agent_yes::cli_control::codex_subcommand_index(cmd_args).is_some()
 }
 
 #[cfg(test)]
@@ -1475,6 +1474,35 @@ mod prompt_placement_tests {
                 "--help"
             ])
         );
+    }
+
+    #[test]
+    fn subcommand_behind_global_options_takes_the_prompt_after_it() {
+        let args = sv(&["--model", "m", "exec", "--json"]);
+        assert!(super::prompt_belongs_after_subcommand("codex", &args));
+        assert!(!super::prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["--model", "exec"])
+        ));
+        assert!(!super::prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["--", "exec"])
+        ));
+        let place = |prompt: &str| {
+            let mut cmd = args.clone();
+            super::place_first_arg_prompt("codex", &args, &mut cmd, prompt);
+            cmd
+        };
+        assert_eq!(
+            place("fix it"),
+            sv(&["--model", "m", "exec", "--json", "fix it"])
+        );
+        for word in ["resume", "review", "--help"] {
+            assert_eq!(
+                place(word),
+                sv(&["--model", "m", "exec", "--json", "--", word])
+            );
+        }
     }
 
     #[test]

@@ -2173,6 +2173,30 @@ pub const CODEX_BOOLEAN_FLAGS: &[&str] = &[
     "--no-alt-screen",
 ];
 
+/// Index of the `exec` / `resume` subcommand in Codex's own args, past any global options in
+/// front of it (`["--model", "m", "exec", "--json"]` -> 2), or `None` when the first bare word
+/// is not one of them (or `--` comes first). A flag takes the next bare word as its value unless
+/// it is `--flag=value` or a Codex boolean. Mirrors `codexSubcommandIndex` in `ts/codexFlags.ts`.
+pub fn codex_subcommand_index(args: &[String]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            return None;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            return (arg == "exec" || arg == "resume").then_some(i);
+        }
+        if !arg.contains('=') && !CODEX_BOOLEAN_FLAGS.contains(&arg.as_str()) {
+            if args.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 pub fn launch_flags_from_argv(argv: &[String], cli: &str, prompt: Option<&str>) -> LaunchFlags {
     launch_flags_from_argv_opts(argv, cli, prompt, false)
 }
@@ -2396,6 +2420,18 @@ pub fn launch_flags_from_argv_opts(
                 exec_seen = true;
             }
             after_positional_cli = true;
+        } else if cli.starts_with("codex")
+            && cli_selected
+            && !saw_bare
+            && exec_seen
+            && a == "review"
+            && k > 0
+            && rest[k - 1] == "exec"
+        {
+            // `exec review` is the nested native review subcommand, not prompt text: it stays
+            // right behind `exec` (global flags that led `exec` stay after the pair).
+            native.insert(1, a.clone());
+            after_positional_cli = true;
         } else {
             // Any other bare word is prompt text; a later `exec` belongs to it.
             saw_bare = true;
@@ -2583,6 +2619,19 @@ pub fn build_restart_argv_opts(
     } else {
         all_native
     };
+    // `exec review` is one-shot and never resumed: relaunch it as it was, with no `resume`
+    // in its place and no replayed prompt.
+    if proto_lead.as_deref() == Some("exec") && native.first().is_some_and(|a| a == "review") {
+        let mut out = vec![format!("--cli={cli}")];
+        out.extend(wrapper);
+        out.push("exec".to_string());
+        out.extend(native);
+        if !passthrough.is_empty() {
+            out.push("--".to_string());
+            out.extend(passthrough);
+        }
+        return out;
+    }
     // Only treat `resume_args` as a replayed prompt when explicitly `fresh`
     // (never guess from `!starts_with('-')`, because CLIs like Codex resume
     // with positional subcommands such as `["resume", "--last"]`).
@@ -3557,6 +3606,51 @@ mod tests {
             argv,
             sv(&["--cli=codex", "app-server", "--listen", "stdio://"])
         );
+    }
+
+    #[test]
+    fn codex_exec_review_restarts_as_itself_never_resumed() {
+        let live = sv(&["agent-yes", "codex", "exec", "review", "--uncommitted"]);
+        assert_eq!(
+            launch_flags_from_argv(&live, "codex", None).native,
+            sv(&["exec", "review", "--uncommitted"])
+        );
+        // Global flags that led `exec` follow the `exec review` pair.
+        let led = sv(&["agent-yes", "codex", "--model", "m", "exec", "review"]);
+        assert_eq!(
+            launch_flags_from_argv(&led, "codex", None).native,
+            sv(&["exec", "review", "--model", "m"])
+        );
+        let expected = sv(&["--cli=codex", "exec", "review", "--uncommitted"]);
+        for (prompt, resume, fresh) in [
+            (None, sv(&["resume", "--last"]), false),
+            (Some("hi"), sv(&["hi"]), true),
+        ] {
+            let argv =
+                build_restart_argv_opts("codex", Some(&live), prompt, &resume, &[], fresh, false);
+            assert_eq!(argv, expected);
+        }
+        // A literal `review` after `exec --` is prompt text, not the subcommand.
+        let escaped = sv(&["agent-yes", "codex", "exec", "--", "review"]);
+        assert_eq!(
+            launch_flags_from_argv(&escaped, "codex", None).native,
+            sv(&["exec"])
+        );
+    }
+
+    #[test]
+    fn codex_subcommand_index_skips_global_options() {
+        assert_eq!(
+            codex_subcommand_index(&sv(&["--model", "m", "exec", "--json"])),
+            Some(2)
+        );
+        assert_eq!(codex_subcommand_index(&sv(&["--json", "resume"])), Some(1));
+        assert_eq!(codex_subcommand_index(&sv(&["-c=k=v", "exec"])), Some(1));
+        assert_eq!(codex_subcommand_index(&sv(&["exec"])), Some(0));
+        // `exec` as a flag's value, a prompt word first, or an escaped `--` is not a subcommand.
+        assert_eq!(codex_subcommand_index(&sv(&["--model", "exec"])), None);
+        assert_eq!(codex_subcommand_index(&sv(&["fix", "exec"])), None);
+        assert_eq!(codex_subcommand_index(&sv(&["--", "exec"])), None);
     }
 
     #[test]

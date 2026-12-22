@@ -13,6 +13,7 @@ import {
 import { homedir as codexUserHome } from "node:os";
 import { CodexRestart, RestartKeys } from "./resume/codexRestart.ts";
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
+import { codexSubcommandIndex } from "./codexFlags.ts";
 import { randomBytes } from "node:crypto";
 import { QueuedImmediate } from "./queuedImmediate.ts";
 import { SubagentApproval } from "./subagentApproval.ts";
@@ -253,7 +254,7 @@ const CODEX_SUBCOMMAND_WORDS: ReadonlySet<string> = new Set([
 
 /** Does a leading Codex subcommand mean a first-arg prompt must go after the arguments? */
 export function promptBelongsAfterSubcommand(cli: string, cliArgs: readonly string[]): boolean {
-  return cli.startsWith("codex") && (cliArgs[0] === "exec" || cliArgs[0] === "resume");
+  return cli.startsWith("codex") && codexSubcommandIndex(cliArgs) !== undefined;
 }
 
 /**
@@ -272,9 +273,10 @@ export function withFirstArgPrompt(cli: string, cliArgs: string[], prompt: strin
   }
   // After `exec` / `resume`: a dash-leading prompt, or `resume` / `review` after `exec` (which would be
   // the nested subcommand), gets `--`.
+  const sub = codexSubcommandIndex(cliArgs);
   const needsSeparator =
     prompt.startsWith("-") ||
-    (cliArgs[0] === "exec" && (prompt === "resume" || prompt === "review"));
+    (sub !== undefined && cliArgs[sub] === "exec" && (prompt === "resume" || prompt === "review"));
   return needsSeparator && !hasSeparator ? [...cliArgs, "--", prompt] : [...cliArgs, prompt];
 }
 

@@ -528,22 +528,23 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
         let escaped_at = args.escape_at.map_or(usize::MAX, |e| {
             e.saturating_sub(usize::from(trailing_cli.is_some()))
         });
+        // Codex's global options may sit in front of the subcommand
+        // (`codex --model m exec --json …`): find it past them, never past an escaped `--`.
+        let scan_to = escaped_at.min(remaining_args.len());
+        let at = crate::cli_control::codex_subcommand_index(&remaining_args[..scan_to]);
         let mut n = 0usize;
-        if remaining_args.first().is_some_and(|a| a == "exec") && 0 < escaped_at {
-            n = 1;
+        if let Some(at) = at {
+            n = at + 1;
             // `exec resume` / `exec review` are nested native subcommands.
-            if remaining_args
-                .get(1)
-                .is_some_and(|a| a == "resume" || a == "review")
-                && 1 < escaped_at
+            if remaining_args[at] == "exec"
+                && remaining_args
+                    .get(at + 1)
+                    .is_some_and(|a| a == "resume" || a == "review")
+                && at + 1 < escaped_at
             {
-                n = 2;
+                n = at + 2;
             }
-        } else if remaining_args
-            .first()
-            .is_some_and(|a| a == "resume" || a == "app-server")
-            && 0 < escaped_at
-        {
+        } else if remaining_args.first().is_some_and(|a| a == "app-server") && 0 < escaped_at {
             n = 1;
         }
         // `resume <session-id>`: the id right after `resume` is part of the native
@@ -1254,6 +1255,44 @@ mod tests {
         let r = resolve(&["codex", "exec", "--", "review"]);
         assert_eq!(r.cli_args, vec!["exec"]);
         assert_eq!(r.prompt, Some("review".into()));
+    }
+
+    #[test]
+    fn codex_subcommand_stays_native_behind_global_options() {
+        for argv in [
+            vec!["codex", "--model", "m", "exec", "--json", "do", "work"],
+            vec![
+                "--cli=codex",
+                "--model",
+                "m",
+                "exec",
+                "--json",
+                "do",
+                "work",
+            ],
+        ] {
+            let r = resolve(&argv);
+            assert_eq!(
+                r.cli_args,
+                vec!["--model", "m", "exec", "--json"],
+                "{argv:?}"
+            );
+            assert_eq!(r.prompt, Some("do work".into()), "{argv:?}");
+        }
+        let r = resolve(&["codex", "--json", "exec", "resume", "abc-123", "-c", "k=v"]);
+        assert_eq!(
+            r.cli_args,
+            vec!["--json", "exec", "resume", "abc-123", "-c", "k=v"]
+        );
+        let r = resolve(&["codex", "-m", "x", "exec", "review", "--uncommitted"]);
+        assert_eq!(r.cli_args[..4], ["-m", "x", "exec", "review"]);
+        // `exec` as a flag value, or after an escaped `--`, is prompt text.
+        let r = resolve(&["codex", "--model", "exec", "go"]);
+        assert_eq!(r.cli_args, vec!["--model", "exec"]);
+        assert_eq!(r.prompt, Some("go".into()));
+        let r = resolve(&["codex", "--model", "m", "--", "exec", "go"]);
+        assert_eq!(r.cli_args, vec!["--model", "m"]);
+        assert_eq!(r.prompt, Some("exec go".into()));
     }
 
     #[test]

@@ -64,6 +64,19 @@ describe("first-arg prompt placement", () => {
     ]);
   });
 
+  it("finds the subcommand behind Codex global options, and guards resume/review after exec there too", () => {
+    const args = ["--model", "m", "exec", "--json"];
+    expect(promptBelongsAfterSubcommand("codex", args)).toBe(true);
+    expect(promptBelongsAfterSubcommand("codex", ["--json", "resume"])).toBe(true);
+    // `exec` as a flag's value is not the subcommand; a bare prompt-ish first word is not either.
+    expect(promptBelongsAfterSubcommand("codex", ["--model", "exec"])).toBe(false);
+    expect(promptBelongsAfterSubcommand("codex", ["--model", "m"])).toBe(false);
+    expect(promptBelongsAfterSubcommand("codex", ["--", "exec"])).toBe(false);
+    expect(withFirstArgPrompt("codex", args, "fix it")).toEqual([...args, "fix it"]);
+    for (const word of ["resume", "review", "--help"])
+      expect(withFirstArgPrompt("codex", args, word)).toEqual([...args, "--", word]);
+  });
+
   it("escapes literal Codex prompts at the spawn boundary", () => {
     // Plain launch: dash-leading or subcommand-looking prompts go last, behind `--`.
     expect(withFirstArgPrompt("codex", ["--model", "m"], "--help")).toEqual([

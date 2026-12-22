@@ -4401,7 +4401,10 @@ describe("subcommands.launchFlagsFromArgv", () => {
     const { launchFlagsFromArgv } = await loadModule();
     // `--verbose` is also a wrapper flag, but after `--model opus` it is claude's own.
     expect(
-      launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "--model", "opus", "--verbose"], "claude"),
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--model", "opus", "--verbose"],
+        "claude",
+      ),
     ).toEqual({ wrapper: [], native: ["--model", "opus", "--verbose"], passthrough: [] });
     expect(
       launchFlagsFromArgv(
@@ -4415,8 +4418,10 @@ describe("subcommands.launchFlagsFromArgv", () => {
     });
     // Before any native flag the wrapper flag is still the wrapper's.
     expect(
-      launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "--verbose", "--model", "opus"], "claude")
-        .wrapper,
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--verbose", "--model", "opus"],
+        "claude",
+      ).wrapper,
     ).toEqual(["--verbose"]);
   });
   it("keeps model flags and drops binary, --cli and the prompt", async () => {
@@ -4657,7 +4662,18 @@ describe("subcommands.buildRestartArgv", () => {
     const { launchFlagsFromArgv } = await loadModule();
     expect(
       launchFlagsFromArgv(
-        ["/x/agent-yes", "--cli=codex", "--stream", "--", "exec", "--json", "-c", "model=x", "-p", "profile"],
+        [
+          "/x/agent-yes",
+          "--cli=codex",
+          "--stream",
+          "--",
+          "exec",
+          "--json",
+          "-c",
+          "model=x",
+          "-p",
+          "profile",
+        ],
         "codex",
         undefined,
         { stream: true },
@@ -4687,6 +4703,26 @@ describe("subcommands.buildRestartArgv", () => {
         fresh: true,
       }),
     ).toEqual(["--cli=codex", "app-server"]);
+  });
+
+  it("restarts `exec review` as itself: kept native, never resumed or re-prompted", async () => {
+    const { buildRestartArgv, launchFlagsFromArgv } = await loadModule();
+    const live = ["/x/agent-yes", "codex", "exec", "review", "--uncommitted"];
+    expect(launchFlagsFromArgv(live, "codex").native).toEqual(["exec", "review", "--uncommitted"]);
+    // Global flags that led `exec` follow the `exec review` pair.
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "codex", "--model", "m", "exec", "review"], "codex")
+        .native,
+    ).toEqual(["exec", "review", "--model", "m"]);
+    const expected = ["--cli=codex", "exec", "review", "--uncommitted"];
+    expect(
+      buildRestartArgv("codex", live, undefined, ["resume", "--last"], ["resume", "--last"]),
+    ).toEqual(expected);
+    expect(buildRestartArgv("codex", live, "hi", ["hi"], [], { fresh: true })).toEqual(expected);
+    // A literal `review` prompt word after `exec --` is still prompt text, not the subcommand.
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "codex", "exec", "--", "review"], "codex").native,
+    ).toEqual(["exec"]);
   });
 
   it("a fresh Codex restart with -p survives both launch parsers (yargs and clap)", async () => {

@@ -688,4 +688,52 @@ describe("stream transport", () => {
       err.mockRestore();
     }
   });
+
+  it("keeps a Codex subcommand native behind global options (positional and --cli forms)", () => {
+    for (const head of [["codex"], ["--cli=codex"], ["--timeout", "5m", "--cli", "codex"]]) {
+      const r = parseCliArgs([
+        "node",
+        "agent-yes",
+        ...head,
+        "--model",
+        "m",
+        "exec",
+        "--json",
+        "do work",
+      ]);
+      expect(r.cliArgs, head.join(" ")).toEqual(["--model", "m", "exec", "--json"]);
+      expect(r.prompt, head.join(" ")).toBe("do work");
+    }
+    const nested = parseCliArgs([
+      "node",
+      "agent-yes",
+      "codex",
+      "--json",
+      "exec",
+      "resume",
+      "abc-123",
+      "-c",
+      "k=v",
+    ]);
+    expect(nested.cliArgs).toEqual(["--json", "exec", "resume", "abc-123", "-c", "k=v"]);
+    const review = parseCliArgs([
+      "node",
+      "agent-yes",
+      "codex",
+      "-m",
+      "x",
+      "exec",
+      "review",
+      "--uncommitted",
+    ]);
+    expect(review.cliArgs.slice(0, 4)).toEqual(["-m", "x", "exec", "review"]);
+    expect(review.prompt ?? "").toBe("");
+    // `exec` as a flag value, or after `--`, is not a subcommand.
+    const val = parseCliArgs(["node", "agent-yes", "codex", "--model", "exec", "go"]);
+    expect(val.cliArgs).toEqual(["--model", "exec"]);
+    expect(val.prompt).toBe("go");
+    const esc = parseCliArgs(["node", "agent-yes", "codex", "--model", "m", "--", "exec", "go"]);
+    expect(esc.cliArgs).toEqual(["--model", "m"]);
+    expect(esc.prompt).toBe("exec go");
+  });
 });
