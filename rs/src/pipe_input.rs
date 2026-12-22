@@ -1095,6 +1095,11 @@ fn exit_code_of(status: std::process::ExitStatus) -> i32 {
 /// records the reason; a legacy 4 without a draft timeout still restarts up to
 /// [`MAX_RESTARTS`] times before EOF and is accepted at EOF; anything else is a
 /// failure and stops the reading.
+///
+/// The current `ay send --source` sender stays alive across CLI-queued batches (it only
+/// reports 4 at EOF, or when a draft times out), so nothing it had buffered is lost. A
+/// mid-stream restart exists only for a legacy sender: whatever that child had already
+/// accepted into its pipe but not read dies with it, which is why it is bounded and rare.
 pub fn run_pump(
     mut input: PumpInput,
     spawn: &mut dyn FnMut() -> std::io::Result<std::process::Child>,
@@ -2649,6 +2654,40 @@ mod tests {
         // Parked, not failed.
         assert_eq!(result, PumpResult::Finished);
         assert_eq!(runs.load(Ordering::Relaxed), 1);
+        assert!(shared.failure().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pump_multi_batch_queued_at_eof_delivers_every_record_exactly_once() {
+        // The sender now stays alive across CLI-queued batches: it reads everything and
+        // only reports "queued" (4) at EOF. Nothing may be dropped or sent twice.
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.txt");
+        let rig = pump_rig("carried\n", false);
+        for line in ["one\n", "two\n", "three\n", "four\n"] {
+            rig.tx.send(data(line)).unwrap();
+        }
+        rig.tx.send(Chunk::Eof).unwrap();
+        let runs = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counter = runs.clone();
+        let mut inner = script_child(&format!("cat >> {}; exit 4", out.display()));
+        let mut spawn = move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            inner()
+        };
+        let shared = PumpShared::new();
+        let result = run_pump(rig.input, &mut spawn, &shared, Duration::from_millis(5));
+        assert_eq!(result, PumpResult::Finished); // parked at the end, not failed
+        assert_eq!(
+            runs.load(Ordering::Relaxed),
+            1,
+            "no restart, so nothing replayed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "carried\none\ntwo\nthree\nfour\n"
+        );
         assert!(shared.failure().is_none());
     }
 

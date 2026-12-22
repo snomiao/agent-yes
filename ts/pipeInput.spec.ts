@@ -740,6 +740,9 @@ describe("the draft check", () => {
     });
     expect(result.code).toBe(PUMP_EXIT_QUEUED);
     expect(result.reason).toMatch(/input box/);
+    // The in-process pump drops the batch on a draft timeout: it must not claim it parked it.
+    expect(result.reason).toMatch(/was not sent/);
+    expect(result.reason).not.toMatch(/parked/);
     // Even while the producer is silent with an outstanding read, closing the
     // source on nonzero delivery immediately tears down stdin for EPIPE.
     expect(released).toBe(1);

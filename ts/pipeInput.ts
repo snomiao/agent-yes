@@ -848,8 +848,14 @@ export async function runPipePump(opts: {
       { oversize: "truncate", debounceMs: opts.debounceMs, maxWaitMs: opts.maxWaitMs },
     );
     if (opts.signal.aborted) return { code: 0 };
+    // The in-process pump never parks a batch: on a draft timeout the batch is dropped
+    // and the stream stops, so say exactly that (nothing is queued for later).
     if (code === PUMP_EXIT_QUEUED)
-      return { code, reason: "the agent's input box held text for too long (delivery parked)" };
+      return {
+        code,
+        reason:
+          "the agent's input box held text for too long; delivery stopped and this batch was not sent",
+      };
     return code ? { code, reason: "delivery to the agent failed" } : { code: 0 };
   } catch (error) {
     if (opts.signal.aborted) return { code: 0 };

@@ -7587,16 +7587,20 @@ export async function streamSendBatches(
   source: AsyncIterable<Uint8Array | string>,
   send: (body: string) => Promise<number>,
   fits: (body: string) => boolean,
-  options?: Parameters<typeof sendStdinLines>[3] & { onQueued?: "continue" | "stop" },
+  options?: Parameters<typeof sendStdinLines>[3] & {
+    /** What a queued (exit 4) batch means; a function decides per batch (e.g. a draft timeout stops). */
+    onQueued?: "continue" | "stop" | (() => "continue" | "stop");
+  },
 ): Promise<number> {
-  const stopOnQueued = options?.onQueued === "stop";
+  const queuedMode = () =>
+    typeof options?.onQueued === "function" ? options.onQueued() : options?.onQueued;
   let queued = 0;
   const code = await sendStdinLines(
     source,
     async (body) => {
       const rc = await send(body);
       if (rc !== SEND_EXIT_QUEUED) return rc;
-      if (stopOnQueued) return rc;
+      if (queuedMode() === "stop") return rc;
       queued++;
       return 0;
     },
@@ -7604,7 +7608,7 @@ export async function streamSendBatches(
     options,
   );
   if (code) {
-    if (code === SEND_EXIT_QUEUED && stopOnQueued) return code;
+    if (code === SEND_EXIT_QUEUED && queuedMode() === "stop") return code;
     process.stderr.write(
       `ay send: stdin streaming stopped: a batch failed (exit ${code}); remaining input was not sent.` +
         (queued
@@ -7633,7 +7637,7 @@ export function resolveSendInput(
 async function cmdSend(
   rest: string[],
   inputBody?: string,
-  internal: { stream?: boolean; target?: string } = {},
+  internal: { stream?: boolean; target?: string; onDraftTimeout?: () => void } = {},
 ): Promise<number> {
   const y = yargs(rest)
     .help(false)
@@ -7817,15 +7821,27 @@ async function cmdSend(
     const fits = stdinBodyFits(overhead, rawFlag);
     if (!fits(""))
       throw new Error("ay send: --remark leaves no room for stdin within the message limit");
+    // A queued batch (the CLI took it into its own queue) keeps this sender alive so no
+    // unread piped data is lost to a restart; only a draft timeout stops the stream.
+    let draftStopped = false;
     // Preserve options but pin a local fuzzy match to the resolved session.
     return streamSendBatches(
       // --source text is untrusted: decode, normalise line ends and neutralise
       // control characters before it is measured, and cut an over-long line
       // rather than abort a never-ending feed.
       source ? decodeStdin(process.stdin) : process.stdin,
-      (body) => cmdSend(rest, body, { stream: true, target }),
+      (body) =>
+        cmdSend(rest, body, {
+          stream: true,
+          target,
+          onDraftTimeout: () => {
+            draftStopped = true;
+          },
+        }),
       fits,
-      source ? { oversize: "truncate", onQueued: "stop" } : undefined,
+      source
+        ? { oversize: "truncate", onQueued: () => (draftStopped ? "stop" : "continue") }
+        : undefined,
     );
   };
 
@@ -8480,6 +8496,7 @@ async function cmdSend(
     return SEND_EXIT_UNREACHABLE;
   }
   if (draftTimedOut) {
+    internal.onDraftTimeout?.();
     process.stderr.write(
       `ay send: the agent's input box held text for too long (delivery stopped)\n`,
     );
