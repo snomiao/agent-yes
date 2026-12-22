@@ -97,7 +97,7 @@ npm i -g @qwen-code/qwen-code
 
 ```bash
 npm i -g @xai-official/grok
-# Requires: a one-time `grok login` (device code)
+# Requires: XAI_API_KEY, `grok login --device-auth` (alias `--device-code`), or browser `grok login`
 ```
 
 #### Codex (OpenAI)
@@ -182,7 +182,8 @@ export ANTHROPIC_API_KEY="your-anthropic-key-here"
 # Qwen Code
 export QWEN_API_KEY="your-qwen-key-here"
 
-# Grok CLI: no API key variable; run `grok login` once in the container
+# Grok CLI (or run `grok login --device-auth` / `grok login --device-code` in headless containers)
+export XAI_API_KEY="your-xai-key-here"
 
 # OpenAI (for Codex and OpenCode AI)
 export OPENAI_API_KEY="your-openai-key-here"

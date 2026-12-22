@@ -614,16 +614,33 @@ clis:
       - 'Ctrl\+;:queue'
       - '\[stop\]'
     typingRespond:
-      # First launch in a new folder: "Do you trust the contents of this
-      # directory?" with "Yes, proceed  y" / "No, quit  n". The options are
-      # hotkeys, not a list with a cursor, so Enter does not answer it; `y` does.
-      # Send `y` then Backspace: grok can take over a second to redraw after
-      # accepting `y` (seen on a CPU-starved host), which trips the 1 s
-      # typingRespond resend. A resent `y` then lands in the prompt box once the
-      # dialog is gone; the trailing Backspace erases it again. In the dialog
-      # itself Backspace is a no-op.
+      # First launch in a new folder: welcome-screen trust dialog rendered by
+      # xai-grok-pager ("Do you trust the contents of this directory?" with
+      # hotkey rows "Yes, proceed  y" / "No, quit  n", or minimal pager
+      # "y  Yes, proceed" / "n  No, quit"). Require the question line plus both
+      # rendered hotkey rows so ordinary prose or quoted text cannot trigger it.
+      # The options are hotkeys, not a list with a cursor, so Enter does not
+      # answer it; `y` does. Send `y` then Backspace: grok can take over a
+      # second to redraw after accepting `y` (seen on a CPU-starved host),
+      # which trips the 1 s typingRespond resend. A resent `y` then lands in
+      # the prompt box once the dialog is gone; the trailing Backspace erases
+      # it again. In the dialog itself Backspace is a no-op.
       "y\x7f":
-        - 'Do you trust the contents of this directory\?'
+        - pattern: '^[ \t]*Do you trust the contents of this directory\?[ \t]*\r?\n[\s\S]{0,1200}?\n[ \t]*Yes, proceed[ \t]{2,}y[ \t]*\r?\n[ \t]*No, quit[ \t]{2,}n[ \t]*$'
+          flags: m
+        - pattern: '^[ \t]*Do you trust the contents of this directory\?[ \t]*\r?\n[\s\S]{0,1200}?\n[ \t]*y[ \t]{2,}Yes, proceed[ \t]*\r?\n[ \t]*n[ \t]{2,}No, quit[ \t]*$'
+          flags: m
+    enterExclude:
+      # The trust dialog only renders on the welcome screen, before the session
+      # prompt box and footer exist. If an active session's footer or prompt
+      # box is visible, any trust dialog lines above it are stale scrollback or
+      # quoted output — suppress auto-response so we never send `y`.
+      - pattern: '^\s*(?:Shift\+Tab:mode|Enter:(?:send|queue))\s+│'
+        flags: m
+      - pattern: '│\s*❯'
+        flags: m
+      - 'Ctrl\+c:cancel'
+      - 'Ctrl\+;:queue'
     enter: []
 
   copilot:

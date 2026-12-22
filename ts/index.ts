@@ -1028,6 +1028,7 @@ export default async function agentYes({
     ctx.idleWaiter.ping();
   };
   let lastHeartbeatRendered = "";
+  let lastHeartbeatVisible = "";
   // Auto-retry backoff state (mirrors rs/src/context.rs). `streak` doubles the
   // backoff each consecutive failed retry; `startedAt` anchors the 8h give-up
   // window; `nextAt` is non-null while a retry is scheduled. `autoRetryScreen`
@@ -1114,8 +1115,27 @@ export default async function agentYes({
       }
 
       // Skip if output hasn't changed since last heartbeat
-      if (rendered === lastHeartbeatRendered) return;
+      const visible = removeControlCharacters(xtermProxy.visibleScreen());
+      if (rendered === lastHeartbeatRendered && visible === lastHeartbeatVisible) return;
       lastHeartbeatRendered = rendered;
+      lastHeartbeatVisible = visible;
+
+      // typingRespond matcher against the full visible screen so multi-line
+      // dialog matchers (such as Grok's folder-trust prompt) work in TS too.
+      const typingRespondMatched = Object.entries(conf.typingRespond ?? {}).filter(
+        ([_sendString, onThePatterns]) => onThePatterns.some((rx) => rx.test(visible)),
+      );
+      if (autoResponseAllowed() && typingRespondMatched.length) {
+        await sflow(typingRespondMatched)
+          .map(
+            async ([sendString]) =>
+              await sendMessage(ctx.messageContext, sendString, {
+                waitForReady: false,
+                canSend: autoResponseAllowed,
+              }),
+          )
+          .toCount();
+      }
 
       const lines = rendered.split("\n").filter((line) => line.trim());
 
@@ -1131,23 +1151,6 @@ export default async function agentYes({
         if (autoResponseAllowed() && conf.enter?.some((rx: RegExp) => rx.test(line))) {
           logger.debug(`heartbeat|sendEnter matched|${line}`);
           await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed);
-          continue;
-        }
-
-        // typingRespond matcher: if matched, send the specified message
-        const typeingRespondMatched = Object.entries(conf.typingRespond ?? {}).filter(
-          ([_sendString, onThePatterns]) => onThePatterns.some((rx) => rx.test(line)),
-        );
-        if (autoResponseAllowed() && typeingRespondMatched.length) {
-          await sflow(typeingRespondMatched)
-            .map(
-              async ([sendString]) =>
-                await sendMessage(ctx.messageContext, sendString, {
-                  waitForReady: false,
-                  canSend: autoResponseAllowed,
-                }),
-            )
-            .toCount();
           continue;
         }
 

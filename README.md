@@ -140,7 +140,8 @@ xAI's official Grok CLI (Grok Build).
 
 ```bash
 npm install -g @xai-official/grok
-grok login   # one-time sign-in (device code)
+# Authenticate with browser OAuth (`grok login`), headless device flow
+# (`grok login --device-auth`, alias `--device-code`), or an API key (`XAI_API_KEY`).
 ```
 
 Learn more: https://www.npmjs.com/package/@xai-official/grok

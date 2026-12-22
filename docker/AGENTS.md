@@ -66,7 +66,8 @@ ANTHROPIC_API_KEY=your-key-here
 
 # For other agents (if installed)
 QWEN_API_KEY=your-key-here
-# Grok: no API key variable; run `grok login` once (cached credentials)
+# Grok CLI (or run `grok login --device-auth` / `--device-code` for headless OAuth)
+XAI_API_KEY=your-key-here
 OPENAI_API_KEY=your-key-here
 ```
 

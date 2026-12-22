@@ -85,14 +85,16 @@ export async function createAutoResponseHandler(
     return;
   }
 
-  // typingRespond matcher: if matched, send the specified message
-  const typingResponded = await sflow(Object.entries(conf.typingRespond ?? {}))
-    .filter(([_sendString, onThePatterns]) => onThePatterns.some((rx) => line.match(rx)))
-    .map(
-      async ([sendString]) =>
-        await sendMessage(ctx.messageContext, sendString, { waitForReady: false }),
-    )
-    .toCount();
+  // typingRespond matcher: if matched, send the specified message (unless excluded)
+  const typingResponded = !matchesExclude
+    ? await sflow(Object.entries(conf.typingRespond ?? {}))
+        .filter(([_sendString, onThePatterns]) => onThePatterns.some((rx) => line.match(rx)))
+        .map(
+          async ([sendString]) =>
+            await sendMessage(ctx.messageContext, sendString, { waitForReady: false }),
+        )
+        .toCount()
+    : 0;
   if (typingResponded) return;
 
   // fatal matchers: set isFatal flag when matched

@@ -153,6 +153,71 @@ describe("configShared", () => {
     expect(hits("> rate it [1] Good")).toBe(false);
   });
 
+  it("answers official grok CLI trust dialog only when the active dialog is on screen", async () => {
+    const clis = await loadSharedCliDefaults(import.meta.url);
+    const grok = clis.grok;
+    expect(grok).toBeDefined();
+    expect(grok.yesArgs).toEqual(["--always-approve"]);
+    expect(grok.restoreArgs).toEqual(["-c"]);
+    const trust = grok.typingRespond?.["y\x7f"]?.map((p) => compileRegexSource(p)) ?? [];
+    const excluded = grok.enterExclude?.map((p) => compileRegexSource(p)) ?? [];
+    expect(trust.length).toBeGreaterThan(0);
+    const triggers = (screen: string) =>
+      !excluded.some((rx) => rx.test(screen)) && trust.some((rx) => rx.test(screen));
+
+    const fullDialog = [
+      "          Do you trust the contents of this directory?",
+      "                      /tmp/sample-project",
+      "",
+      "  Grok Build may run or modify contents in this directory,",
+      "                     posing security risks.",
+      "",
+      "             Yes, proceed                 y",
+      "             No, quit                     n",
+    ].join("\n");
+    const minimalDialog = [
+      "Do you trust the contents of this directory?",
+      "/tmp/sample-project",
+      "",
+      "Grok Build may run or modify contents in this directory,",
+      "posing security risks.",
+      "",
+      "y  Yes, proceed",
+      "n  No, quit",
+    ].join("\n");
+
+    expect(triggers(fullDialog)).toBe(true);
+    expect(triggers(minimalDialog)).toBe(true);
+
+    // Negative controls: isolated question, ordinary prose, quoted dialog text,
+    // and a stale trust dialog left above an active session prompt/footer.
+    expect(triggers("Do you trust the contents of this directory?")).toBe(false);
+    expect(
+      triggers(
+        'The documentation says "Do you trust the contents of this directory?" is shown on first launch.\nShift+Tab:mode │ Ctrl+x:shortcuts',
+      ),
+    ).toBe(false);
+    expect(
+      triggers(
+        'The documentation says "Do you trust the contents of this directory?" is shown on first launch.',
+      ),
+    ).toBe(false);
+    expect(
+      triggers(
+        "> Do you trust the contents of this directory?\n> /tmp/sample-project\n> Yes, proceed                 y\n> No, quit                     n",
+      ),
+    ).toBe(false);
+    expect(
+      triggers('"Do you trust the contents of this directory?"\n"Yes, proceed  y"\n"No, quit  n"'),
+    ).toBe(false);
+    expect(triggers(`${fullDialog}\n\n  │ ❯  │\n  Shift+Tab:mode  │  Ctrl+x:shortcuts`)).toBe(
+      false,
+    );
+    expect(
+      triggers(`${fullDialog}\n\n  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts`),
+    ).toBe(false);
+  });
+
   it("finds the shared defaults file by walking upward", async () => {
     const found = await findSharedCliDefaultsPath(import.meta.url);
     expect(found.endsWith("default.config.yaml")).toBe(true);

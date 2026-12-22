@@ -642,9 +642,53 @@ mod tests {
         }
         // The trust dialog is answered with `y` + Backspace, so a resent key
         // that lands in the prompt box after the dialog closed erases itself.
-        assert!(config.typing_respond["y\u{7f}"]
-            .iter()
-            .any(|p| p.is_match("Do you trust the contents of this directory?")));
+        let trust_patterns = &config.typing_respond["y\u{7f}"];
+        let triggers_trust = |screen: &str| {
+            !config.enter_exclude.iter().any(|p| p.is_match(screen))
+                && trust_patterns.iter().any(|p| p.is_match(screen))
+        };
+        let full_dialog = concat!(
+            "          Do you trust the contents of this directory?\n",
+            "                      /tmp/sample-project\n",
+            "\n",
+            "  Grok Build may run or modify contents in this directory,\n",
+            "                     posing security risks.\n",
+            "\n",
+            "             Yes, proceed                 y\n",
+            "             No, quit                     n\n",
+        );
+        let minimal_dialog = concat!(
+            "Do you trust the contents of this directory?\n",
+            "/tmp/sample-project\n",
+            "\n",
+            "Grok Build may run or modify contents in this directory,\n",
+            "posing security risks.\n",
+            "\n",
+            "y  Yes, proceed\n",
+            "n  No, quit\n",
+        );
+        assert!(triggers_trust(full_dialog), "full trust dialog should match");
+        assert!(
+            triggers_trust(minimal_dialog),
+            "minimal trust dialog should match"
+        );
+        // Negative controls: ordinary prose, isolated question, quoted dialog
+        // text, and a stale dialog left above an active session prompt/footer.
+        let negative_screens = [
+            "Do you trust the contents of this directory?",
+            "The documentation says \"Do you trust the contents of this directory?\" is shown on first launch.\nShift+Tab:mode │ Ctrl+x:shortcuts\n",
+            "The documentation says \"Do you trust the contents of this directory?\" is shown on first launch.\n",
+            "> Do you trust the contents of this directory?\n> /tmp/sample-project\n> Yes, proceed                 y\n> No, quit                     n\n",
+            "\"Do you trust the contents of this directory?\"\n\"Yes, proceed  y\"\n\"No, quit  n\"\n",
+            &format!("{full_dialog}\n  \u{2502} \u{276f}  \u{2502}\n  Shift+Tab:mode  \u{2502}  Ctrl+x:shortcuts\n"),
+            &format!("{full_dialog}\n  Shift+Tab:mode  \u{2502}  Ctrl+c:cancel  \u{2502}  Ctrl+x:shortcuts\n"),
+        ];
+        for screen in negative_screens {
+            assert!(
+                !triggers_trust(screen),
+                "must not trigger trust auto-response on: {screen}"
+            );
+        }
         assert!(!config.typing_respond.contains_key("y"));
         assert!(config.fatal.is_empty());
         assert!(!config.no_eol);
