@@ -165,10 +165,10 @@ import {
   stripPromptGlyph,
   DUPLICATE_WINDOW_MS,
   dedupeLaneKey,
+  normalizeReplyNonce,
   findRecentDuplicate,
   noteRecentSend,
   queuedReceipt,
-  senderKey,
   type RecentSend,
   isComposerChrome,
   claimPending,
@@ -6733,6 +6733,21 @@ function pidAlive(pid: number): boolean {
  * exits, or every message expired. One drainer per target (a pid file under
  * pending/); a second one exits at once. Normally started by `ay send` itself.
  */
+/** The drainer's resend-dedupe key for a parked message, or null when exempt. A reply
+ *  is keyed by the nonce it answers, so identical replies to different messages stay apart. */
+export function drainDupKey(msg: {
+  record: unknown;
+  dedupe?: boolean;
+  replyNonce?: string;
+}): string | null {
+  const from = dedupeLaneKey(
+    (msg.record as { from?: { agent_id?: string; pid?: number } | null }).from,
+    msg.replyNonce,
+  );
+  const body = (msg.record as { body?: string }).body ?? "";
+  return from && body && msg.dedupe !== false ? `${from}|${bodyHash(body)}` : null;
+}
+
 async function cmdSendDrain(rest: string[]): Promise<number> {
   const pid = Number(rest[0]);
   if (!Number.isInteger(pid) || pid <= 0) throw new Error("usage: ay send-drain <pid>");
@@ -6786,12 +6801,8 @@ async function cmdSendDrain(rest: string[]): Promise<number> {
         if (gone) return 1;
         continue;
       }
-      const from = senderKey(
-        (msg.record as { from?: { agent_id?: string; pid?: number } | null }).from,
-      );
+      const dupKey = drainDupKey(msg);
       const msgBody = (msg.record as { body?: string }).body ?? "";
-      const dupKey =
-        from && msgBody && msg.dedupe !== false ? `${from}|${bodyHash(msgBody)}` : null;
       const prev = dupKey ? delivered.get(dupKey) : undefined;
       if (prev !== undefined && msg.queuedAt - prev <= DUPLICATE_WINDOW_MS) {
         await retirePending(
@@ -7561,6 +7572,7 @@ async function cmdSend(
             identity,
             record: mailBase,
             ...(internal.stream ? { dedupe: false } : {}),
+            ...(internal.replyNonce ? { replyNonce: internal.replyNonce } : {}),
           });
           parked = true;
         };
@@ -7782,7 +7794,7 @@ interface DirectedMessage {
  * codes). Agent-only: the inbox is looked up under the calling agent's identity.
  */
 async function cmdReply(rest: string[]): Promise<number> {
-  const nonce = rest[0];
+  const nonce = rest[0] === undefined ? undefined : normalizeReplyNonce(rest[0]);
   if (!nonce || nonce === "--help" || nonce === "-h") {
     process.stdout.write(
       "Usage: ay reply <nonce> <msg|-> [ay send options]\n\n" +

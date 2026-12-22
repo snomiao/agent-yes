@@ -6726,3 +6726,27 @@ describe("ay attach replay formatting", () => {
     expect(formatAttachReplayOutput("", false)).toBe("");
   });
 });
+
+describe("reply dedupe lanes", () => {
+  it("keeps identical queued replies to different nonces apart, and a retry together", async () => {
+    const { drainDupKey } = await loadModule();
+    const from = { agent_id: "alice", pid: 1111 };
+    const base = { record: { from, body: "done" } };
+    const a = drainDupKey({ ...base, replyNonce: "aaaaaaaa" });
+    const b = drainDupKey({ ...base, replyNonce: "bbbbbbbb" });
+    expect(a).not.toBeNull();
+    expect(a).not.toBe(b);
+    expect(drainDupKey({ ...base, replyNonce: "aaaaaaaa" })).toBe(a);
+    // A plain send (no nonce) keeps its own lane; streams stay exempt.
+    expect(drainDupKey(base)).not.toBe(a);
+    expect(drainDupKey({ ...base, dedupe: false })).toBeNull();
+  });
+
+  it("treats a mixed-case nonce retry as the same lane", async () => {
+    const { composerGuard } = { composerGuard: await import("./composerGuard.ts") };
+    const from = { agent_id: "alice", pid: 1111 };
+    const lane = (n: string) =>
+      composerGuard.dedupeLaneKey(from, composerGuard.normalizeReplyNonce(n));
+    expect(lane("ABCDEF12")).toBe(lane("abcdef12"));
+  });
+});
