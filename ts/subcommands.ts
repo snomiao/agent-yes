@@ -155,6 +155,7 @@ import {
   bodyHash,
   classifyComposer,
   BOXED_COMPOSER_CLIS,
+  composerFingerprintRows,
   composerBoxed,
   composerPromptRow,
   hasAgyFocusedSubagentRow,
@@ -5727,12 +5728,7 @@ async function composerFingerprint(record: GlobalPidRecord): Promise<string | nu
     const rows = await renderComposerRows({ ...record, log_file: record.log_file });
     if (!rows) return null;
     const texts = rows.map((r) => r.text);
-    const promptIdx = composerPromptRow(texts, record.cli);
-    const start =
-      BOXED_COMPOSER_CLIS.has(record.cli) && promptIdx >= 0
-        ? Math.min(promptIdx, Math.max(0, texts.length - 8))
-        : 0;
-    return texts.slice(start).join("\n");
+    return composerFingerprintRows(texts, record.cli).join("\n");
   } catch {
     return null;
   }

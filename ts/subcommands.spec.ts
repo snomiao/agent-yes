@@ -5836,6 +5836,36 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
 
     // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
     it.skipIf(process.platform === "win32")(
+      "submits a stable Codex draft although unrelated output changes above a blank separator",
+      async () => {
+        const { submitStableDraft } = await loadModule();
+        const id = 2000 + logs++;
+        const log_file = path.join(testHome, `${id}.raw.log`);
+        const fifo_file = path.join(testHome, `${id}.fifo`);
+        const codexScreen = (stream: string, draft = true) =>
+          "\x1b[2J" +
+          [
+            at(10, stream),
+            at(37, `• streaming ${stream}`),
+            ...(draft ? [at(39, "› stable draft"), at(40, "  second line")] : [at(39, "›")]),
+            at(49, "  gpt-x default · ~/repo"),
+            at(50, "  ? for shortcuts"),
+          ].join("");
+        await writeFile(log_file, codexScreen("tick 0"));
+        await writeFile(fifo_file, "");
+        const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+        let n = 0;
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+          if ((await readFile(fifo_file, "utf-8")).includes("\r"))
+            await writeFile(log_file, codexScreen("tick 9", false));
+          else await writeFile(log_file, codexScreen(`tick ${++n}`));
+        });
+        expect(sent).toBe(true);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      },
+    );
+
+    it.skipIf(process.platform === "win32")(
       "submits ay's own envelope left in a codex box at once, without the stability waits",
       async () => {
         const { submitStableDraft } = await loadModule();

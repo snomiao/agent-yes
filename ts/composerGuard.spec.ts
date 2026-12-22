@@ -7,6 +7,7 @@ import {
   claimPending,
   classifyComposer,
   composerBoxed,
+  composerFingerprintRows,
   composerPromptRow,
   isKnownComposerHint,
   ownEnvelopeNonce,
@@ -478,5 +479,23 @@ describe("composerBoxed", () => {
     expect(composerBoxed([RULE, "❯ first line", "  second line", "  third", RULE, FOOTER])).toBe(
       true,
     );
+  });
+});
+
+describe("composerFingerprintRows", () => {
+  const pad = Array.from({ length: 12 }, () => "");
+  it("stops an unboxed (Codex) draft at the blank row above it", () => {
+    const texts = ["stream A", "", "› head", "  body", "› quoted", ...pad, "  ? for shortcuts"];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› head");
+    expect(rows).not.toContain("stream A");
+  });
+  it("covers a tall unboxed draft up to its first line", () => {
+    const body = Array.from({ length: 10 }, (_, i) => `  line ${i}`);
+    const texts = ["old", "", "› head", ...body, "› quoted", ...pad];
+    expect(composerFingerprintRows(texts, "codex")[0]).toBe("› head");
+  });
+  it("uses every row when no prompt is on screen", () => {
+    expect(composerFingerprintRows(["a", "b"], "codex")).toEqual(["a", "b"]);
   });
 });

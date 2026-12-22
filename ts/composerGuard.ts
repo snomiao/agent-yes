@@ -175,6 +175,25 @@ export function composerPromptRow(texts: string[], cli?: string): number {
 }
 
 /**
+ * The rows whose text tells an edited draft from an untouched one. A boxed
+ * composer (Claude, agy) is covered from its prompt row, or the bottom 8 rows
+ * if that reaches further up. An unboxed one (Codex) has no rule to bound it:
+ * walk up from the prompt row through the contiguous non-blank, non-rule draft
+ * block (a tall draft, `›`-prefixed continuation lines included), so streaming
+ * output above a blank separator never perturbs the fingerprint. With no prompt
+ * row on screen, every row counts.
+ */
+export function composerFingerprintRows(texts: string[], cli?: string): string[] {
+  const promptIdx = composerPromptRow(texts, cli);
+  if (promptIdx < 0) return texts;
+  const bottom8 = Math.max(0, texts.length - 8);
+  if (cli && BOXED_COMPOSER_CLIS.has(cli)) return texts.slice(Math.min(promptIdx, bottom8));
+  let top = promptIdx;
+  while (top > 0 && texts[top - 1]!.trim() !== "" && !SEPARATOR_RE.test(texts[top - 1]!)) top--;
+  return texts.slice(Math.min(top, bottom8));
+}
+
+/**
  * Is `agy` currently inside the subagent detail overlay (no composer box on
  * screen, footer showing `esc back` with `shift+k kill` or `↑/↓ scroll`)?
  */
