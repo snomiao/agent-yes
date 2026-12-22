@@ -5630,9 +5630,19 @@ async function renderComposerRows(
     if (!fromContent && ruled && term && rows && !hasBox(rows)) {
       // An otherwise blank viewport can put the real box above the usual tail.
       // Only fall back after all replay windows lacked a box in the tail, so a
-      // real bottom composer from an earlier window still wins.
+      // real bottom composer from an earlier window still wins, and reject a
+      // viewport that shows a live permission/menu dialog below the box.
       const viewport = rowsFromXterm(term as never, 40, "viewport");
-      if (hasBox(viewport)) rows = viewport;
+      if (hasBox(viewport)) {
+        const cfg = (await cliDefaults())[record.cli];
+        const dialog = cfg?.needsInput?.length
+          ? classifyNeedsInput(
+              viewport.map((r) => r.text),
+              { needsInput: cfg.needsInput, working: cfg.working },
+            )
+          : null;
+        if (!dialog) rows = viewport;
+      }
     }
     return rows ?? [];
   } catch (e) {
@@ -5701,7 +5711,10 @@ async function composerFingerprint(record: GlobalPidRecord): Promise<string | nu
     if (!rows) return null;
     const texts = rows.map((r) => r.text);
     const promptIdx = composerPromptRow(texts, record.cli);
-    const start = promptIdx >= 0 ? Math.min(promptIdx, Math.max(0, texts.length - 8)) : 0;
+    const start =
+      BOXED_COMPOSER_CLIS.has(record.cli) && promptIdx >= 0
+        ? Math.min(promptIdx, Math.max(0, texts.length - 8))
+        : 0;
     return texts.slice(start).join("\n");
   } catch {
     return null;

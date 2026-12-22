@@ -5807,7 +5807,7 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       expect(await readFile(fifo_file, "utf-8")).toBe("");
     });
 
-    it("leaves a Codex draft alone when the line above a ›-prefixed continuation changes", async () => {
+    it("leaves a tall Codex draft alone when a line >8 rows up above a ›-prefixed continuation changes", async () => {
       const { readComposerState, submitStableDraft } = await loadModule();
       const id = 2000 + logs++;
       const log_file = path.join(testHome, `${id}.raw.log`);
@@ -5815,9 +5815,10 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       const codexDraft = (firstLine: string) =>
         "\x1b[2J" +
         [
-          at(44, "• done: ready"),
-          at(46, `› ${firstLine}`),
-          at(47, "› quoted continuation"),
+          at(37, "• done: ready"),
+          at(39, `› ${firstLine}`),
+          ...Array.from({ length: 6 }, (_, i) => at(40 + i, `  line ${i + 1}`)),
+          at(46, "› quoted continuation"),
           at(49, "  gpt-x default · ~/repo"),
           at(50, "  ? for shortcuts"),
         ].join("");
@@ -5925,6 +5926,14 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       log += at(1, rule) + at(2, "❯ ") + at(3, rule) + at(4, `${GRAY}  status ${k % 10}\x1b[0m`);
     }
     expect(await stateOf(log)).toEqual({ kind: "draft", chars: 6 });
+  });
+
+  it("rejects the sparse viewport fallback when a permission dialog sits below an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      [rule, "❯ ", rule, "  > Yes, I trust this folder", "    No, exit"].join("\r\n");
+    expect((await stateOf(log)).kind).not.toBe("empty");
   });
 
   it("reads a Claude screen that never shows its box as hidden, not as a draft", async () => {
