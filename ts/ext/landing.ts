@@ -29,6 +29,7 @@ th{color:var(--mut);font-weight:500}
 .try{border-left:3px solid var(--acc);padding:4px 14px}
 .mut{color:var(--mut)}
 a{color:var(--acc)}
+.hint{margin:10px 0 0;padding:8px 10px;border:1px solid var(--warn);border-radius:8px;color:var(--warn)}
 `;
 
 export function landingHtml(o: {
@@ -64,6 +65,7 @@ ${PAGE_CSS}</style>
       <a class="btn alt" href="${o.pageBase}/dev.user.js">Install dev build</a>
     </div>
   </div>
+  <p id="ay-ext-hint" class="hint" hidden></p>
   <p class="mut" style="margin:10px 0 0">Install shows raw code instead of an install dialog? Use the manager's install page: <a href="${via("agent-yes.user.js")}">install</a> · <a href="${via("dev.user.js")}">install dev build</a> (works with Tampermonkey and ScriptCat).</p>
   <p class="mut" style="margin:10px 0 0">Needs ScriptCat, Tampermonkey or Violentmonkey. In Chrome, the manager also needs “Allow User Scripts” turned on in its extension details. The dev build fetches the latest build on every page load.</p>
 </div>

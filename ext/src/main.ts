@@ -65,6 +65,8 @@ type LogEntry = { at: number; kind: string; agentId?: string; detail: string; ok
 /** A dev build stamps this in the shared storage on every page load. */
 const DEV_FRESH_MS = 10 * 60_000;
 const devActive = () => Date.now() - GM_getValue<number>("devActiveAt", 0) < DEV_FRESH_MS;
+/** Prod standing down for dev leaves this on <html>, so the dev build's ext page can say so. */
+const prodStandby = () => (document.documentElement.dataset.ayExtProd = "standby");
 /** Set by the dev loader on <html> before it fetches the build (no shared storage needed). */
 const devPresent = () => document.documentElement.dataset.ayExtDev === "1";
 
@@ -261,11 +263,10 @@ function start() {
     offs.push(() => target.removeEventListener(type, fn, capture));
   }
   const mo = new MutationObserver(() => {
-    if (
-      !host.isConnected ||
-      (!IS_DEV && (devPresent() || document.querySelector('ay-ext-root[data-build="dev"]')))
-    )
-      retire();
+    const devTookOver =
+      !IS_DEV && (devPresent() || !!document.querySelector('ay-ext-root[data-build="dev"]'));
+    if (devTookOver) prodStandby();
+    if (!host.isConnected || devTookOver) retire();
   });
   mo.observe(document.documentElement, {
     childList: true,
@@ -1146,6 +1147,14 @@ function start() {
           : "installed · hub unreachable";
       pill.className = `pill ${paired ? "ok" : "warn"}`;
     }
+    const hint = document.getElementById("ay-ext-hint");
+    if (hint) {
+      const prodToo = IS_DEV && document.documentElement.dataset.ayExtProd === "standby";
+      hint.hidden = !prodToo;
+      hint.textContent = prodToo
+        ? "The prod build is installed too. It is switched off on every page while the dev build is loaded, so only one console runs. Remove the dev build in your userscript manager to go back to prod."
+        : "";
+    }
     const done: Record<string, boolean> = {
       install: true,
       pair: paired,
@@ -1252,6 +1261,10 @@ if (IS_DEV) {
   start();
 } else if (!devActive())
   setTimeout(
-    () => !devPresent() && !document.querySelector('ay-ext-root[data-build="dev"]') && start(),
+    () =>
+      !devPresent() && !document.querySelector('ay-ext-root[data-build="dev"]')
+        ? start()
+        : prodStandby(),
     30,
   );
+else prodStandby();

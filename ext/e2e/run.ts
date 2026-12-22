@@ -638,6 +638,21 @@ check(
 await p4.close();
 check("Trusted Types page: no TT violations", ttErrors.length === 0, ttErrors);
 
+// the ext page says when prod is installed but switched off because dev is loaded
+const lp = await ctx.newPage();
+await lp.goto(`${base}/agent-yes/ext/`);
+await lp.evaluate(prod);
+await lp.evaluate(dev);
+await lp.waitForSelector("#ay-ext-hint:not([hidden])", { timeout: 8_000 }).catch(() => {});
+check(
+  "ext page hints that prod is installed but off while dev is loaded",
+  ((await lp.locator("#ay-ext-hint").textContent()) ?? "").includes(
+    "prod build is installed too",
+  ) && (await lp.locator("#ay-ext-hint").isVisible()),
+  await lp.locator("#ay-ext-hint").textContent(),
+);
+await lp.close();
+
 // settings show the hub as a full base URL, not just the host
 if (!(await sh(".panel").isVisible())) await sh(".fab").click();
 await sh('[data-k="gear"]').click();
