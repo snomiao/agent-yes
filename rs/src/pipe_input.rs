@@ -49,6 +49,8 @@ pub const INITIAL_CAP: usize = 16384;
 /// A zero grace still polls this long on the first read, so bytes already in
 /// the pipe reach the channel. It is a poll, not a grace period.
 const ZERO_GRACE_POLL_MS: u64 = 5;
+/// Upper bound on waiting, after the first chunk, for the reader to report `Idle`/`Eof`.
+const ZERO_GRACE_DRAIN_MS: u64 = 250;
 
 /// Idle time after a whole line that ends the first batch.
 pub const IDLE_MS: u64 = 300;
@@ -633,6 +635,10 @@ pub enum Chunk {
     Data(Vec<u8>),
     /// The writer closed the pipe: a clean end of input.
     Eof,
+    /// The reader drained every byte that was available and the pipe is still
+    /// open: nothing more is waiting right now. Lets a zero-grace collector stop
+    /// deterministically instead of racing the reader thread with a zero timeout.
+    Idle,
     /// Reading failed (a `poll`/`read` error other than EINTR): NOT a clean end,
     /// so what was read so far must not be reported as the whole input.
     Err(String),
@@ -729,6 +735,17 @@ fn reader_loop(fd: i32, tx: &SyncSender<Chunk>, stop: &AtomicBool) {
                 Err(TrySendError::Disconnected(_)) => return,
             }
         }
+        // Say so when nothing more is waiting (EOF counts as waiting: it makes the
+        // pipe readable, so poll reports it and the next read sees it).
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd, zero timeout.
+        if unsafe { libc::poll(&mut pfd, 1, 0) } == 0 {
+            let _ = tx.try_send(Chunk::Idle);
+        }
     }
 }
 
@@ -789,8 +806,16 @@ pub fn collect_first_batch(
     loop {
         let deadline = machine.next_deadline().unwrap_or(0);
         let mut wait = deadline.saturating_sub(clock());
-        if zero_grace && first_poll {
-            wait = wait.max(ZERO_GRACE_POLL_MS);
+        // A zero grace never waits for a writer, but it must not race the reader
+        // thread either: always give it a short window, and let `Chunk::Idle` /
+        // `Eof` (not thread scheduling) say when everything already available has
+        // been read.
+        if zero_grace {
+            wait = wait.max(if first_poll {
+                ZERO_GRACE_POLL_MS
+            } else {
+                ZERO_GRACE_DRAIN_MS
+            });
         }
         first_poll = false;
         let mut reader_eof = false;
@@ -825,6 +850,10 @@ pub fn collect_first_batch(
                     .feed(clock(), Event::Chunk(tail))
                     .or_else(|| machine.feed(clock(), Event::Eof))
             }
+            // Nothing more is waiting: a zero grace is over, any other deadline stands.
+            Ok(Chunk::Idle) => zero_grace
+                .then(|| machine.feed(clock(), Event::Tick))
+                .flatten(),
             Err(RecvTimeoutError::Timeout) => machine.feed(clock(), Event::Tick),
         };
         if let Some(mut done) = done {
@@ -1159,6 +1188,7 @@ pub fn run_pump(
                         }
                         Some(text)
                     }
+                    Ok(Chunk::Idle) => continue,
                     Ok(Chunk::Err(why)) => {
                         // A failed read is not the end of the input: let the child
                         // finish what it already has, then report the failure
@@ -2314,6 +2344,7 @@ mod tests {
             match reader.rx.recv_timeout(Duration::from_secs(5)).unwrap() {
                 Chunk::Data(bytes) => rest.push_str(&decoder.push(&bytes)),
                 Chunk::Eof => break,
+                Chunk::Idle => {}
                 Chunk::Err(why) => panic!("unexpected read error: {why}"),
             }
         }
@@ -2377,6 +2408,27 @@ mod tests {
             collected.done
         );
         reader.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reader_zero_grace_drains_an_unterminated_payload_and_its_eof() {
+        // `printf 'payload' | ay codex`: no newline, then the writer closes at once.
+        for _ in 0..50 {
+            let mut pipe = Pipe::new();
+            pipe.write("payload");
+            pipe.close_write();
+            let reader = spawn_reader(pipe.read, false);
+            let mut decoder = TextDecoder::new();
+            let collected = collect_first_batch(&reader, &mut decoder, BatchConfig::new(0, 16384));
+            assert!(collected.reader_eof, "{:?}", collected.done);
+            assert!(collected.done.eof, "{:?}", collected.done);
+            assert_eq!(
+                format!("{}{}", collected.done.batch, collected.done.carry),
+                "payload"
+            );
+            reader.stop.store(true, Ordering::Relaxed);
+        }
     }
 
     #[cfg(unix)]

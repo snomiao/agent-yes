@@ -312,8 +312,10 @@ Things to know:
 - Under the Rust runtime, lines after the first batch are delivered by the JS
   launcher (`ay send --source stdin`). A standalone Rust install without it
   composes the first batch natively and, if more arrives, says so once on stderr
-  and cuts the producer off; a pipe that stays silent is not taken over at all
-  (bytes written later are typed as keystrokes, as before).
+  and cuts the producer off. A pipe that stays silent, or a start with no launcher
+  and nothing to compose, fails closed: it prints that the pipe is ignored, closes
+  it, and never forwards its bytes as keystrokes on its own. Scripts that want raw
+  keystroke forwarding must say so with `AGENT_YES_STDIN=raw`.
 - Started from inside another agent (for example from its shell tool) with a
   non-terminal stdout, `ay` detaches the new agent into the background and does
   not carry the pipe, so the piped text is not delivered. Add `--attach`
