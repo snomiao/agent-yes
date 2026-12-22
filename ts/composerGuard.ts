@@ -338,6 +338,28 @@ const MAX_ROWS_BELOW_AGY_BOX = 10;
 export const BOXED_COMPOSER_CLIS = new Set(["claude", "agy"]);
 
 /**
+ * CLIs whose input box the composer reader understands (a `❯`/`›` prompt row, see
+ * promptRe): for these an `unknown` reading is suspect (a half-redrawn screen), so a
+ * drain must see a positive `empty`. Every OTHER CLI (opencode, cursor, grok, ...) has
+ * no readable composer: `unknown` is its normal reading, and a parked message may
+ * release on the CLI's verified ready marker once no blocking dialog shows.
+ */
+const SUPPORTED_COMPOSER_CLIS = new Set([
+  "claude",
+  "glm",
+  "codex",
+  "codex-ds",
+  "codex-ds-direct",
+  "gemini",
+  "agy",
+]);
+
+/** Does the composer reader support this CLI's input box (see SUPPORTED_COMPOSER_CLIS)? */
+export function hasSupportedComposer(cli: string): boolean {
+  return SUPPORTED_COMPOSER_CLIS.has(cli);
+}
+
+/**
  * Is this row composer chrome (a rule or a Claude/Codex footer) — the end of the
  * input? Pass the row's `cells` when known: the loose footer match then also
  * requires every visible cell to be coloured, so a typed line is never cut off.
@@ -512,12 +534,61 @@ export interface PendingSend {
   /** False for `ay send --lines` batches: a stream may legitimately repeat a
    *  batch verbatim, so the drainer must not drop it as a resend. */
   dedupe?: boolean;
+  /** Parked because the target sat at a permission/confirmation prompt (not a
+   *  draft or hidden composer). Lets the drainer release it for CLIs whose normal
+   *  composer is unrecognized (`unknown`) once the prompt clears. */
+  parkedAtPrompt?: boolean;
   /** Nonce of the message an `ay reply` answers: scopes the drainer's resend dedupe
    *  so identical replies to different messages are both delivered. */
   replyNonce?: string;
   /** Identity of the exact session the message was addressed to (a reply): the
    *  drainer refuses delivery if the pid now belongs to a different session. */
   expected?: { agentId?: string | null; startedAt?: number | null };
+}
+
+/**
+ * Whether the drainer may deliver a parked message given the composer reading.
+ * Only a positive `empty` reading releases it, except a message parked at a prompt
+ * for a CLI whose composer is `unknown`: it would otherwise wait forever, so it is
+ * released once the prompt is gone.
+ */
+export function drainMayDeliver(
+  composerKind: string,
+  parkedAtPrompt: boolean | undefined,
+  promptStillShown: boolean,
+): boolean {
+  // `promptStillShown` is only supplied (true) for a prompt-parked message whose reading
+  // cannot be trusted alone: an `empty` reading of a composerless CLI can be a stray
+  // `›` + separator in the transcript while a dialog is still open.
+  if (composerKind === "empty") return !(parkedAtPrompt && promptStillShown);
+  return composerKind === "unknown" && Boolean(parkedAtPrompt) && !promptStillShown;
+}
+
+/** Whether any message already parked for `pid` was parked at a prompt. A send that
+ *  queues behind it inherits the flag, so it drains once the prompt clears too. */
+export async function pendingParkedAtPrompt(pid: number): Promise<boolean> {
+  for (const name of await listPending(pid)) {
+    if ((await readPending(pid, name))?.parkedAtPrompt) return true;
+  }
+  return false;
+}
+
+/**
+ * A message parked at a prompt makes every message queued before it wait for that prompt
+ * too: an earlier head parked for another reason (a draft) must not drain into the prompt
+ * once the composer reads empty. Marks them `parkedAtPrompt`, so they release on the same
+ * terms. Call under the input lock (the drainer claims files under it), so a rewrite can
+ * never resurrect a message that was just taken.
+ */
+export async function markPendingParkedAtPrompt(pid: number): Promise<void> {
+  for (const name of await listPending(pid)) {
+    const msg = await readPending(pid, name);
+    if (!msg || msg.parkedAtPrompt) continue;
+    const dir = pendingDir(pid);
+    const tmp = path.join(dir, `.${name}.tmp`);
+    await writeFile(tmp, JSON.stringify({ ...msg, parkedAtPrompt: true }), { mode: 0o600 });
+    await rename(tmp, path.join(dir, name));
+  }
 }
 
 /** How long a parked message waits for the composer before it is given up. */

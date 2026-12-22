@@ -219,6 +219,7 @@ const PATTERN_KEYS = [
   "updateAvailable",
   "autoRetry",
   "needsInput",
+  "scrolledUp",
   "resumeCommand",
 ];
 

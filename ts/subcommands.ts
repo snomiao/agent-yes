@@ -180,6 +180,7 @@ import {
   bodyHash,
   classifyComposer,
   BOXED_COMPOSER_CLIS,
+  hasSupportedComposer,
   composerFingerprintRows,
   composerBoxed,
   composerPromptRow,
@@ -197,9 +198,12 @@ import {
   type RecentSend,
   isComposerChrome,
   claimPending,
+  drainMayDeliver,
   type ComposerState,
   enqueuePending,
   listPending,
+  markPendingParkedAtPrompt,
+  pendingParkedAtPrompt,
   PENDING_MAX_AGE_MS,
   readPending,
   retirePending,
@@ -6498,6 +6502,79 @@ export async function readComposerState(
   }
 }
 
+/**
+ * Is the row `readComposerState` took for the composer really the highlighted
+ * numbered option (`› 1. Allow`) of a live menu, with footer chrome below it? Such a
+ * row is the menu's cursor, not a composer drawn under the menu, so the menu is
+ * still blocking input.
+ */
+export async function composerIsMenuCursor(record: GlobalPidRecord): Promise<boolean> {
+  if (!record.log_file) return false;
+  try {
+    // The expected-path registration lives on the ORIGINAL record object (a WeakMap entry
+    // a `{ ...record }` copy would lose), so pass it along explicitly for recovered /proc logs.
+    const rows = await renderComposerRows(
+      { ...record, log_file: record.log_file },
+      COMPOSER_WINDOWS,
+      false,
+      liveLogExpectedPath(record),
+    );
+    if (!rows) return false;
+    const texts = rows.map((r) => r.text);
+    const prompt = composerPromptRow(texts, record.cli);
+    if (prompt < 0) return false;
+    // A lone `❯ 1. ...` inside a normal boxed composer is a draft that starts with a
+    // list number, not a menu cursor: it needs a following numbered option or a
+    // needsInput match to count (a boxless screen keeps the old reading).
+    const numberedRow = /^\s*[❯›>]\s*\d+\.\s/u.test(texts[prompt]!);
+    const patterns = (await cliDefaults())[record.cli]?.needsInput ?? [];
+    const matchesNeedsInput = (t: string) =>
+      patterns.some((re) => new RegExp(re.source, re.flags.replace(/[gy]/g, "")).test(t));
+    if (numberedRow) {
+      // A multi-line numbered DRAFT in a valid box (`❯ 1. First` / `2. Second`) under
+      // composer footer chrome and no dialog footer is a draft, not a menu.
+      const below = texts.slice(prompt + 1).join("\n");
+      if (
+        // a ruled box (rule above the prompt row) for Claude/agy; ruleless Codex composers
+        // are recognised by the footer chrome under them instead
+        composerBoxed(texts, record.cli, BOXED_COMPOSER_CLIS.has(record.cli)) &&
+        // without a rule, a question/dialog text on another row still marks a menu
+        (BOXED_COMPOSER_CLIS.has(record.cli) ||
+          !(
+            texts.some((t, i) => i !== prompt && matchesNeedsInput(t)) ||
+            // a question directly above the options is a dialog, not history
+            /\?\s*$/u.test(texts.slice(0, prompt).findLast((t) => t.trim()) ?? "")
+          )) &&
+        /\? for shortcuts|shift\+tab|bypass permissions|accept edits|plan mode|\d+% context left|⏎ send/i.test(
+          below,
+        ) &&
+        !/esc to cancel|enter to select|tab to amend/i.test(below)
+      )
+        return false;
+      const corroborated =
+        texts.slice(prompt + 1).some((t) => /^\s*(?:[❯›>]\s*)?\d+\.\s/u.test(t)) ||
+        // The cursor may sit on a LATER option (`› 2. Cancel`): the option just above
+        // it (`1. Allow`, past blank rows) corroborates the menu too.
+        /^\s*(?:[❯›>]\s*)?\d+\.\s/u.test(texts.slice(0, prompt).findLast((t) => t.trim()) ?? "") ||
+        texts.some((t, i) => i !== prompt && matchesNeedsInput(t)) ||
+        !composerBoxed(texts, record.cli, BOXED_COMPOSER_CLIS.has(record.cli));
+      // The row itself matches the generic `❯ N.` needsInput pattern, so it cannot
+      // vouch for itself below either.
+      return corroborated;
+    }
+    // Unnumbered cursors (`❯ Yes, I trust this folder`, `❯ ✔ Dark mode`): the row taken
+    // for the composer is part of the menu when it is on or above the last row that
+    // matches the CLI's needsInput patterns; only a row strictly BELOW is a composer.
+    let lastMenuRow = -1;
+    texts.forEach((t, i) => {
+      if (matchesNeedsInput(t)) lastMenuRow = i;
+    });
+    return lastMenuRow >= 0 && prompt <= lastMenuRow;
+  } catch {
+    return false;
+  }
+}
+
 /** Waits between re-reads of a draft before it counts as abandoned (~15 s in all). */
 export const DRAFT_STABLE_WAITS_MS = [1000, 2000, 4000, 8000];
 
@@ -6532,6 +6609,17 @@ async function composerFingerprint(record: GlobalPidRecord): Promise<string | nu
  * "hidden" box (a draft taller than the box check allows) after twice the wait,
  * unless the screen shows a menu or dialog.
  */
+/**
+ * Is a needs_input prompt or an auto-answered confirmation dialog (an `enter` pattern)
+ * on screen? Either swallows Enter, so a "draft" read next to one is never submitted.
+ */
+export async function blockingDialogOpen(record: GlobalPidRecord): Promise<boolean> {
+  if (!record.log_file) return false;
+  const expected = liveLogExpectedPath(record);
+  if (await extractNeedsInput(record.log_file, record.cli, expected)) return true;
+  return enterDialogShown(record.log_file, record.cli, expected);
+}
+
 export async function submitStableDraft(
   record: GlobalPidRecord,
   waits: number[] = DRAFT_STABLE_WAITS_MS,
@@ -6544,15 +6632,14 @@ export async function submitStableDraft(
   // Enter on an open agy picker picks its highlighted item (a model, a setting)
   // instead of submitting anything: leave the picker to whoever opened it.
   if (state.picker) return false;
+  // The highlighted row of a live menu can read as a draft: Enter would answer it.
+  if (state.kind === "draft" && (await composerIsMenuCursor(record))) return false;
   // A draft too tall for the box to read as on screen is "hidden": give it twice
   // the wait (~30 s by default), and never press Enter on a menu or dialog.
-  if (state.kind === "hidden") {
-    if (
-      !record.log_file ||
-      (await extractNeedsInput(record.log_file, record.cli, liveLogExpectedPath(record)))
-    )
-      return false;
-  }
+  if (state.kind === "hidden" && !record.log_file) return false;
+  // A needs_input prompt or an auto-answered confirmation dialog (OpenCode's permission
+  // prompt) can show a stray prompt glyph that reads as a draft: Enter would answer it.
+  if (await blockingDialogOpen(record)) return false;
   const base = await composerFingerprint(record);
   if (base === null) return false;
   const total = waits.reduce((a, b) => a + b, 0);
@@ -6564,6 +6651,7 @@ export async function submitStableDraft(
     if ((await composerFingerprint(record)) !== base) return false;
   }
   if (!record.fifo_file) return false;
+  let pressed = false;
   let refused = false;
   await withIpcLock(record.pid, async () => {
     // A pinned message must still be addressed to the live session before anything
@@ -6575,10 +6663,14 @@ export async function submitStableDraft(
         return;
       }
     }
+    // A menu or dialog may have opened during the waits: re-check right before Enter.
+    if (await composerIsMenuCursor(record)) return;
+    if (await blockingDialogOpen(record)) return;
     if (record.cli === "agy") await ensureAgyComposerFocus(record, record.fifo_file!);
     await writeToIpc(record.fifo_file!, "\r");
+    pressed = true;
   });
-  if (refused) return false;
+  if (refused || !pressed) return false;
   for (let i = 0; i < 5; i++) {
     await sleep(500);
     if ((await readComposerState(record)).kind === "empty") return true;
@@ -6624,6 +6716,84 @@ async function readLogTailBytes(
     return null;
   }
   return buf;
+}
+
+/**
+ * Does a configured pattern match the rendered screen? Tried against the joined text (for
+ * multi-row patterns) AND each row alone, so a line-anchored pattern without `/m`
+ * (`^   1. Yes`, `^  │ ❯ +`) matches on any row, not only the first.
+ */
+function screenMatches(re: RegExp, lines: string[]): boolean {
+  const rx = new RegExp(re.source, re.flags.replace(/[gy]/g, ""));
+  return rx.test(lines.join("\n")) || lines.some((line) => rx.test(line));
+}
+
+/**
+ * Is an auto-answered dialog (an `enter` pattern, e.g. OpenCode's "Allow once /
+ * Allow always / Reject") on screen? It swallows pasted input like a needsInput
+ * menu does, so initial sends park at it the way `promptStillShown` holds a
+ * parked message.
+ */
+export async function enterDialogShown(
+  logPath: string | undefined,
+  cli: string,
+  expectedLogPath?: string,
+): Promise<boolean> {
+  if (!logPath) return false;
+  const cfg = (await cliDefaults())[cli];
+  const enter = cfg?.enter;
+  if (!enter?.length) return false;
+  // Park only where a release exists: a CLI with no supported composer and no ready
+  // marker (Amp) could never leave the queue once parked at its dialog.
+  if (!hasSupportedComposer(cli) && !cfg?.ready?.length && !DRAIN_READY_MARKERS[cli]) return false;
+  const lines = await renderLogTailLines(logPath, 40, undefined, expectedLogPath);
+  if (!lines) return false;
+  return enter.some((re) => screenMatches(re, lines));
+}
+
+/**
+ * Footer markers of a CLI's normal input screen, used ONLY to release a prompt-parked
+ * send for a CLI that configures no `ready` pattern (so stdin stays enabled at startup).
+ * Not re-verified against a live OpenCode build.
+ */
+const DRAIN_READY_MARKERS: Record<string, RegExp[]> = {
+  opencode: [/tab\s+agents\s+ctrl\+p\s+commands/m],
+};
+
+/**
+ * Whether a blocking prompt may still be on screen, for releasing a prompt-parked
+ * message. An unreadable or empty log is NOT evidence the prompt cleared: it keeps
+ * waiting. Only a rendered screen that no longer classifies as needs-input releases.
+ */
+export async function promptStillShown(
+  logPath: string | undefined,
+  cli: string,
+  expectedLogPath?: string,
+): Promise<boolean> {
+  if (!logPath) return true;
+  const lines = await renderLogTailLines(logPath, 40, undefined, expectedLogPath);
+  // A cleared screen mid-redraw renders as [""], not null: it is no evidence the
+  // prompt went away, so only a screen with visible content can release.
+  if (!lines || !lines.some((l) => l.trim().length > 0)) return true;
+  const cfg = (await cliDefaults())[cli];
+  if (!cfg) return true;
+  const matches = (patterns: RegExp[] = []) => patterns.some((re) => screenMatches(re, lines));
+  if (
+    cfg.needsInput?.length &&
+    classifyNeedsInput(lines, { needsInput: cfg.needsInput, working: cfg.working })
+  )
+    return true;
+  // A dialog the CLI auto-answers (an `enter` pattern, e.g. OpenCode's
+  // "Allow once / Allow always / Reject") is still a prompt that swallows input.
+  if (matches(cfg.enter)) return true;
+  // "No prompt matched" is not "ready for input": a partial redraw or an
+  // unrecognized dialog matches nothing either. Release only on a positive ready
+  // marker; a CLI that configures none (`ready: []`) keeps the message queued.
+  // A CLI with a supported composer never releases an `unknown` reading on
+  // `ready` alone (a half-redrawn Claude screen can match its separator rule):
+  // it needs a positive `empty`.
+  if (hasSupportedComposer(cli)) return true;
+  return !(matches(cfg.ready) || matches(DRAIN_READY_MARKERS[cli]));
 }
 
 export async function extractNeedsInput(
@@ -6977,10 +7147,14 @@ export async function writeKeysPaced(
  * returns the cursor position + option numbers so `ay select` can compute the
  * cursor delta.
  */
-export async function extractMenu(logPath: string, cli: string): Promise<MenuState | null> {
+export async function extractMenu(
+  logPath: string,
+  cli: string,
+  expectedLogPath?: string,
+): Promise<MenuState | null> {
   const cfg = (await cliDefaults())[cli];
   if (!cfg?.needsInput?.length) return null;
-  const lines = await renderLogTailLines(logPath, 40);
+  const lines = await renderLogTailLines(logPath, 40, undefined, expectedLogPath);
   if (!lines) return null;
   return parseMenu(lines, { needsInput: cfg.needsInput, working: cfg.working });
 }
@@ -7257,6 +7431,40 @@ async function renderSendScreen(
 }
 
 export const SEND_EXIT_QUEUED = 4;
+// Parked (like 4) because the target sits at a permission/selection prompt
+// (needs_input): nothing can be typed until someone answers it, and the message
+// is delivered once it clears. Distinct from 4 so a relay can tell "busy, will
+// land shortly" from "blocked until a human or orchestrator picks an option".
+export const SEND_EXIT_NEEDS_INPUT = 6;
+
+/**
+ * Park reason when the target sits at a permission/selection prompt, or null.
+ * A prompt hides the input box, so without this the composer check reports
+ * "its input box is not on screen" and every later send "earlier messages are
+ * still queued": the reason the target is stuck never reaches the sender.
+ */
+export function promptParkReason(
+  snap: { state: string; question?: string | null } | null,
+): string | null {
+  if (snap?.state !== "needs_input") return null;
+  return (
+    "it is waiting at a prompt (needs_input)" +
+    (snap.question ? `: ${truncate(snap.question, 100)}` : "")
+  );
+}
+
+/** What a sender can do about a target blocked at a prompt (exit 6). */
+export function blockedPromptHint(pid: number, numberedMenu = true): string {
+  return (
+    `ay send: pid ${pid} is blocked at a prompt and will not read anything until it is ` +
+    `answered. Queued messages are delivered once it clears:\n` +
+    `  ay status ${pid}            # the question and its options\n` +
+    (numberedMenu
+      ? `  ay select ${pid} <N>        # pick option N\n`
+      : `  ay key ${pid} enter         # accept the highlighted default\n` +
+        `  ay attach ${pid}            # or answer it interactively\n`)
+  );
+}
 
 /**
  * `ay send` exit status when the body was written to the target's input but
@@ -7557,8 +7765,8 @@ export function drainerLauncher(
   script: string | undefined,
   onPath: string | null | undefined,
 ): string[] | null {
-  const bunRuntime = /(^|[\\/])bun(\.exe)?$/i.test(execPath);
-  if (!bunRuntime) return [execPath];
+  const interpreter = /(^|[\\/])(bun|node)(\.exe)?$/i.test(execPath);
+  if (!interpreter) return [execPath];
   if (script) return [execPath, script];
   return onPath ? [execPath, onPath] : null;
 }
@@ -7591,6 +7799,60 @@ function pidAlive(pid: number): boolean {
   } catch (e) {
     return (e as NodeJS.ErrnoException)?.code === "EPERM";
   }
+}
+
+/**
+ * May a parked message be released given the composer reading? A prompt-parked message
+ * for a CLI WITHOUT a supported composer (OpenCode, Cursor, ...) also needs
+ * `promptStillShown` to be clear on an `empty` reading, not only on `unknown`: a stray
+ * `›` + separator in the transcript reads as an empty composer while a dialog is open.
+ */
+export async function drainReleaseOk(
+  record: GlobalPidRecord,
+  kind: string,
+  parkedAtPrompt: boolean | undefined,
+): Promise<boolean> {
+  const check =
+    Boolean(parkedAtPrompt) &&
+    (kind === "unknown" || (kind === "empty" && !hasSupportedComposer(record.cli)));
+  const shown = check
+    ? await promptStillShown(record.log_file ?? undefined, record.cli, liveLogExpectedPath(record))
+    : false;
+  return drainMayDeliver(kind, parkedAtPrompt, shown);
+}
+
+/**
+ * Whether an INITIAL send must park at a prompt, given what the status snapshot already
+ * said (`atPrompt`). A live composer drawn under a stale `› 1. ...` line or dialog text
+ * clears it, but only for CLIs whose composer the reader understands: for the others
+ * (OpenCode, Cursor, ...) a stray `›` + separator can read as an empty/draft composer
+ * while a dialog is still open, so that reading never discards the prompt or the dialog.
+ */
+export async function initialPromptPark(
+  record: GlobalPidRecord,
+  atPrompt: string | null,
+): Promise<string | null> {
+  const composerless = !hasSupportedComposer(record.cli);
+  if (atPrompt && !composerless) {
+    const kind = (await readComposerState(record)).kind;
+    // The highlighted `› 1. ...` row of a live menu is not a composer below it: only a
+    // composer strictly under the menu clears the prompt.
+    if ((kind === "empty" || kind === "draft") && !(await composerIsMenuCursor(record)))
+      return null;
+  }
+  // An auto-answered dialog (OpenCode's permission prompt) is no needs_input state but
+  // swallows the paste just the same: park like promptStillShown.
+  if (
+    !atPrompt &&
+    (await enterDialogShown(
+      record.log_file ?? undefined,
+      record.cli,
+      liveLogExpectedPath(record),
+    )) &&
+    (composerless || !["empty", "draft"].includes((await readComposerState(record)).kind))
+  )
+    return "it is showing a confirmation dialog that swallows input";
+  return atPrompt;
 }
 
 /**
@@ -7776,10 +8038,17 @@ export async function cmdSendDrain(
           // Only a positive reading releases a parked message: an unreadable
           // screen or one without a composer (a menu) waits for the next poll.
           const composer = await readComposerState(record);
-          if (composer.kind !== "empty") return;
+          // An inverse-highlighted menu cursor row reads as an empty composer: never
+          // deliver into a menu that is still open.
+          if (composer.kind === "empty" && (await composerIsMenuCursor(record))) return;
+          if (!(await drainReleaseOk(record, composer.kind, msg.parkedAtPrompt))) return;
           if (msg.interrupt) {
             await interruptSendTarget(record, msg.fifoPath);
-            if ((await readComposerState(record)).kind !== "empty") return;
+            const after = (await readComposerState(record)).kind;
+            if (after === "empty" && (await composerIsMenuCursor(record))) return;
+            // The interrupt may not have dismissed the prompt: re-check the
+            // post-interrupt screen before releasing into it.
+            if (!(await drainReleaseOk(record, after, msg.parkedAtPrompt))) return;
           }
           if (!(await claimPending(pid, name))) return;
           result = await deliverBody(
@@ -7886,10 +8155,11 @@ export function sessionChanged(
 
 /**
  * Deliver an `ay send --lines` stream batch by batch. A parked or CLI-queued
- * batch (exit 4) is accepted, not a failure: it waits in the target's pending
- * queue and every later batch parks behind it, so the stream keeps going and
- * order is kept. Anything else nonzero (unreachable, error) stops the stream,
- * and the nonzero exit lets the producer see SIGPIPE.
+ * batch (exit 4, or exit 6 when blocked at a prompt) is accepted, not a
+ * failure: it waits in the target's pending queue and every later batch parks
+ * behind it, so the stream keeps going and order is kept. Anything else nonzero
+ * (unreachable, error) stops the stream, and the nonzero exit lets the producer
+ * see SIGPIPE.
  */
 export async function streamSendBatches(
   source: AsyncIterable<Uint8Array | string>,
@@ -7898,12 +8168,14 @@ export async function streamSendBatches(
   timing?: { debounceMs?: number; maxWaitMs?: number },
 ): Promise<number> {
   let queued = 0;
+  let needsInput = false;
   const code = await sendStdinLines(
     source,
     async (body) => {
       const rc = await send(body);
-      if (rc !== SEND_EXIT_QUEUED) return rc;
+      if (rc !== SEND_EXIT_QUEUED && rc !== SEND_EXIT_NEEDS_INPUT) return rc;
       queued++;
+      if (rc === SEND_EXIT_NEEDS_INPUT) needsInput = true;
       return 0;
     },
     fits,
@@ -7919,7 +8191,7 @@ export async function streamSendBatches(
     );
     return code;
   }
-  return queued ? SEND_EXIT_QUEUED : 0;
+  return needsInput ? SEND_EXIT_NEEDS_INPUT : queued ? SEND_EXIT_QUEUED : 0;
 }
 
 /** Only the explicit @myself --stdin shorthand opts into streaming by default. */
@@ -7964,12 +8236,14 @@ async function cmdSend(
         "submitted: either the CLI queued it, or its input box held someone's draft and\n" +
         "the message was parked for delivery once the box is empty — do not resend;\n" +
         "an identical resend from the same agent within 60s is dropped as a DUPLICATE),\n" +
+        "6 QUEUED because the target is waiting at a prompt (needs_input): parked like 4\n" +
+        "and delivered once the prompt is answered — answer it with ay select <pid> <N>,\n" +
         "5 UNCONFIRMED (written to the input, but no readable log to verify the submit;\n" +
         "inspect the target terminal directly before deciding whether to resend — the\n" +
         "write may already have landed), 1 everything else.\n\n" +
         "Stdin normally waits for EOF. For a producer that never ends (a tail, a watcher,\n" +
         "an event subscription) add --lines: batches stream as they arrive, a busy\n" +
-        "target parks them in order (exit 4 does not stop the stream), and only a\n" +
+        "target parks them in order (exit 4 or 6 does not stop the stream), and only a\n" +
         "failed delivery stops it.",
     )
     .option("code", {
@@ -8557,6 +8831,8 @@ async function cmdSend(
   };
   let lastScreen: string[] = [];
   let parked = false;
+  let blockedAtPrompt = false;
+  let inheritPromptPark = false;
   let duplicateOf: RecentSend | null = null;
   // The mailbox fields known before delivery; a parked message carries them to
   // the drainer so its eventual record names the real sender, not the drainer.
@@ -8638,6 +8914,7 @@ async function cmdSend(
             record: mailBase,
             webhookRouteReceipt,
             ...(internal.stream ? { dedupe: false } : {}),
+            ...(blockedAtPrompt || inheritPromptPark ? { parkedAtPrompt: true } : {}),
             ...(internal.replyNonce ? { replyNonce: internal.replyNonce } : {}),
             ...(pinnedSend
               ? {
@@ -8657,7 +8934,28 @@ async function cmdSend(
           interrupt = false;
         }
         if (fullBody) {
-          if (!parkReason && (await listPending(record.pid)).length)
+          // A prompt hides the input box, so the composer check below would park
+          // this with "its input box is not on screen", and every later send with
+          // "earlier messages are still queued": the reason the target is stuck
+          // never reaches the sender. Check for it first and name it.
+          let atPrompt = promptParkReason(await snapshotStatus(record).catch(() => null));
+          // A historical `› 1. ...` line in the transcript can read as a menu even
+          // though a live composer (empty, or holding a draft) is drawn below it: a
+          // real prompt replaces the composer. A draft is still parked below, under
+          // its own reason, rather than as a blocked prompt (exit 6).
+          atPrompt = await initialPromptPark(record, atPrompt);
+          if (atPrompt) {
+            blockedAtPrompt = true;
+            parkReason = atPrompt;
+          }
+          // Behind a prompt-parked message: drain on the same terms once it clears. Decided
+          // independently of parkReason (the typing guard may already have set one).
+          const queuedBehind = (await listPending(record.pid)).length > 0;
+          if (queuedBehind && (await pendingParkedAtPrompt(record.pid))) inheritPromptPark = true;
+          // This send parks at a prompt behind an earlier head that parked for another reason:
+          // the head waits for the prompt too, or it would drain into it once the box reads empty.
+          if (queuedBehind && blockedAtPrompt) await markPendingParkedAtPrompt(record.pid);
+          if (!parkReason && queuedBehind)
             parkReason = "earlier messages to this agent are still queued";
           if (!parkReason) {
             if (record.cli === "agy") await ensureAgyComposerFocus(record, fifoPath);
@@ -8766,6 +9064,15 @@ async function cmdSend(
         confirmed: false,
         submission: "queued",
       } as MessageRecord);
+    if (blockedAtPrompt) {
+      const numbered = record.log_file
+        ? await extractMenu(record.log_file, record.cli, liveLogExpectedPath(record)).catch(
+            () => null,
+          )
+        : null;
+      process.stderr.write(blockedPromptHint(record.pid, numbered !== null));
+      return SEND_EXIT_NEEDS_INPUT;
+    }
     return SEND_EXIT_QUEUED;
   }
   const { submission } = receipt;
@@ -9305,7 +9612,7 @@ async function cmdSelect(rest: string[]): Promise<number> {
   const force = Boolean(argv.force) || process.env.AGENT_YES_FORCE_SEND === "1";
   const sender = await enforceSendGuards(record, force);
 
-  const menu = await extractMenu(record.log_file, record.cli);
+  const menu = await extractMenu(record.log_file, record.cli, liveLogExpectedPath(record));
   if (!menu) {
     throw new Error(
       `pid ${record.pid} (${record.cli}) is not parked on a selection menu (not needs_input).\n  Check with:  ay status ${record.pid}`,

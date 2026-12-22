@@ -50,6 +50,12 @@ clis:
       # occur in ordinary output. Login menus use the numbered cursor above.
       - pattern: '^[ \t]*❯ ?✔ ?(Auto \(match terminal\)|(Dark|Light) mode)[ \t]*$'
         flags: m
+    # scrolledUp: fullscreen mode (CLAUDE_CODE_NO_FLICKER) shows this hint while
+    # the transcript is scrolled up — which can push a pending prompt off screen.
+    # After a long idle the runner sends Ctrl+End (claude's scroll:bottom; it
+    # leaves a menu's selection alone, unlike plain End, which moves it).
+    scrolledUp:
+      - 'Jump to bottom \(ctrl\+End\)'
     typingRespond:
       "1\n":
         - '│ Do you want to use this API key\?'
@@ -731,6 +737,8 @@ clis:
     needsInput:
       - pattern: 'Confirm\s+Cancel[^\n]*⇆ select\s+enter confirm'
         flags: m
+    # Stdin is ready at startup, so no `ready` marker: the footer used to release a
+    # prompt-parked send lives in ts/subcommands.ts (DRAIN_READY_MARKERS).
     ready: []
 
   # DeepSeek Harness (dsh-legacy) — the original DeepSeek Harness CLI
