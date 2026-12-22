@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, open, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -111,6 +112,23 @@ describe("resolveLiveLogPath", () => {
       await regularFh!.close();
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "does not block on a reused proc fd pointing at a writerless FIFO and rejects non-regular files",
+    async () => {
+      const d = await tmp();
+      const fifo = path.join(d, "123.raw.log");
+      if (spawnSync("mkfifo", [fifo]).status !== 0) return;
+      const fdDir = path.join(d, "proc", "123", "fd");
+      const fdLink = path.join(fdDir, "12");
+      await mkdir(fdDir, { recursive: true });
+      await symlink(fifo, fdLink);
+
+      // Even when the symlink target and inode match, a writerless FIFO must
+      // open non-blockingly and be rejected by the regular-file check.
+      expect(await openVerifiedLiveLog(fdLink, fifo)).toBe(null);
+    },
+  );
 
   it.skipIf(process.platform !== "linux")(
     "reads an unlinked log through this process's real /proc fd",

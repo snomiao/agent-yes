@@ -11,7 +11,7 @@
  * Without this, every reader (`ay send`'s draft check and submit confirmation)
  * fails with ENOENT and a message that DID land is reported as not confirmed.
  */
-import { existsSync } from "node:fs";
+import { constants as fsConstants, existsSync } from "node:fs";
 import { open, readdir, readlink, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 
@@ -65,7 +65,10 @@ export async function openVerifiedLiveLog(
   if (procFd && !expectedLogPath) return null;
   let fh: FileHandle;
   try {
-    fh = await open(livePath, "r");
+    // Use O_NONBLOCK for /proc/<pid>/fd/<n> so a descriptor reused for a FIFO
+    // with no writer can never block open() indefinitely while holding a lock.
+    const openFlags = procFd ? fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) : "r";
+    fh = await open(livePath, openFlags);
   } catch {
     return null;
   }
@@ -79,7 +82,7 @@ export async function openVerifiedLiveLog(
     const expectedOk =
       linkTarget === expectedLogPath || linkTarget === `${expectedLogPath} (deleted)`;
     const inodeOk = pathStat !== null && pathStat.dev === fdStat.dev && pathStat.ino === fdStat.ino;
-    if (!expectedOk || !inodeOk) {
+    if (!fdStat.isFile() || !expectedOk || !inodeOk) {
       await fh.close().catch(() => null);
       return null;
     }
