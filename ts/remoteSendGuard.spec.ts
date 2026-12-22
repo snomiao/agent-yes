@@ -7,6 +7,7 @@ let cli: string;
 let statusCode: number;
 let statusBody: unknown;
 let rows: unknown[];
+let lsUrls: string[];
 let posts: Record<string, unknown>[];
 let stderr: string;
 
@@ -20,6 +21,7 @@ beforeEach(async () => {
   statusCode = 200;
   statusBody = null;
   rows = [];
+  lsUrls = [];
   posts = [];
   stderr = "";
   vi.spyOn(process.stdout, "write").mockImplementation(() => true);
@@ -40,7 +42,10 @@ beforeEach(async () => {
           return new Response(String(statusBody ?? "Not found"), { status: statusCode });
         return Response.json(statusBody ?? { pid: 1111, cli, cwd: "/repo/alpha", state: "idle" });
       }
-      if (url.pathname === "/api/ls") return Response.json(rows);
+      if (url.pathname === "/api/ls") {
+        lsUrls.push(url.toString());
+        return Response.json(rows);
+      }
       throw new Error("unexpected read-only remote request");
     }),
   );
@@ -53,16 +58,20 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-async function send(...flags: string[]) {
+async function sendTo(keyword: string, ...flags: string[]) {
   const { runSubcommand } = await import("./subcommands.ts");
   return runSubcommand([
     "bun",
     "cli.js",
     "send",
-    "example-only@host.example:7432:target",
+    `example-only@host.example:7432:${keyword}`,
     "synthetic prompt",
     ...flags,
   ]);
+}
+
+async function send(...flags: string[]) {
+  return sendTo("target", ...flags);
 }
 
 it.each(["bash", "cmd", "powershell", "unknown-tui"])(
@@ -148,6 +157,64 @@ it("legacy exact agent identities win over additional fuzzy matches", async () =
 
 it("legacy fuzzy matches stay ambiguous instead of picking an arbitrary target", async () => {
   statusCode = 404;
+  rows = [
+    { pid: 1111, cli: "codex", cwd: "/repo/alpha", status: "active" },
+    { pid: 2222, cli: "codex", cwd: "/repo/beta", status: "active" },
+  ];
+  expect(await send()).toBe(1);
+  expect(posts).toEqual([]);
+});
+
+it.each([{ state: "stopped" }, { state: "exited" }, { status: "exited" }])(
+  "exited status snapshot (%o) never authorizes a remote write",
+  async (exitedField) => {
+    statusBody = { pid: 1111, cli: "codex", cwd: "/repo/alpha", ...exitedField };
+    rows = [{ pid: 2222, cli: "bash", agent_id: "1111abcd", status: "active" }];
+    expect(await sendTo("1111")).toBe(1);
+    expect(posts).toEqual([]);
+    expect(stderr).toContain("exited");
+  },
+);
+
+it("exited inventory records never authorize a remote write", async () => {
+  statusCode = 404;
+  rows = [{ pid: 1111, cli: "codex", agent_id: "target", status: "exited" }];
+  expect(await send()).toBe(1);
+  expect(posts).toEqual([]);
+  expect(lsUrls).toHaveLength(1);
+  expect(new URL(lsUrls[0]!).searchParams.get("all")).toBeNull();
+});
+
+it("fuzzy send resolves the live agent when /api/status fails on an exited predecessor", async () => {
+  statusCode = 404;
+  statusBody = 'multiple agents match "target"';
+  rows = [
+    { pid: 1111, cli: "codex", cwd: "/repo/alpha", status: "exited" },
+    { pid: 2222, cli: "codex", cwd: "/repo/alpha", status: "active" },
+  ];
+  expect(await send()).toBe(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]?.keyword).toBe("2222");
+  expect(stderr).toContain("2222 codex");
+  expect(lsUrls).toHaveLength(1);
+  expect(new URL(lsUrls[0]!).searchParams.get("all")).toBeNull();
+});
+
+it("fuzzy send falls back to live inventory when /api/status returns an exited predecessor", async () => {
+  statusBody = { pid: 1111, cli: "codex", cwd: "/repo/alpha", state: "stopped" };
+  rows = [
+    { pid: 1111, cli: "codex", cwd: "/repo/alpha", status: "exited" },
+    { pid: 2222, cli: "codex", cwd: "/repo/alpha", status: "active" },
+  ];
+  expect(await send()).toBe(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]?.keyword).toBe("2222");
+  expect(stderr).toContain("2222 codex");
+});
+
+it("fuzzy send still rejects multiple live matches when /api/status reports ambiguity", async () => {
+  statusCode = 404;
+  statusBody = 'multiple agents match "target"';
   rows = [
     { pid: 1111, cli: "codex", cwd: "/repo/alpha", status: "active" },
     { pid: 2222, cli: "codex", cwd: "/repo/beta", status: "active" },

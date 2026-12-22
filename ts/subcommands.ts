@@ -2308,40 +2308,92 @@ async function remoteEnvelopeRoute(remote: ResolvedRemote) {
   return { senderHost: localHost(), room: await hostedRoomMember(remote.room) };
 }
 
+function isExitedRemoteTarget(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false;
+  const { state, status } = target as { state?: unknown; status?: unknown };
+  const normalizedState = typeof state === "string" ? state.toLowerCase() : "";
+  const normalizedStatus = typeof status === "string" ? status.toLowerCase() : "";
+  return (
+    normalizedState === "stopped" ||
+    normalizedState === "exited" ||
+    normalizedStatus === "stopped" ||
+    normalizedStatus === "exited"
+  );
+}
+
+function isExactIdentityMatch(target: unknown, keyword: string): boolean {
+  if (!target || typeof target !== "object") return false;
+  const { pid, agent_id } = target as { pid?: unknown; agent_id?: unknown };
+  if (String(pid) === keyword) return true;
+  return typeof agent_id === "string" && agent_id.toLowerCase() === keyword.toLowerCase();
+}
+
+async function remoteSendTargetFromInventory(
+  remote: ResolvedRemote,
+  keyword: string,
+  emptyError?: string,
+) {
+  // Query live-only inventory (omit `all=1`) and still filter out exited/stopped
+  // rows client-side in case an older or custom host includes exited records.
+  const params = new URLSearchParams({ keyword });
+  const inventory = await remoteGet(remote, `/api/ls?${params}`);
+  if (!inventory.ok)
+    throw new Error("remote send: could not inspect target inventory; nothing sent");
+  const rows = await inventory.json();
+  if (!Array.isArray(rows)) throw new Error("remote send: invalid target inventory; nothing sent");
+  const live = rows.filter((r) => !isExitedRemoteTarget(r));
+  const byPid = live.filter((r) => String(r?.pid) === keyword);
+  if (byPid.length === 1) return byPid[0];
+  const byAgentId = live.filter(
+    (r) => typeof r?.agent_id === "string" && r.agent_id.toLowerCase() === keyword.toLowerCase(),
+  );
+  if (byAgentId.length === 1) return byAgentId[0];
+  if (rows.some((r) => isExitedRemoteTarget(r) && isExactIdentityMatch(r, keyword)))
+    throw new Error("remote send: target agent has exited; nothing sent");
+  // A numeric PID names one process; never let a missing/exited PID fuzzy-match
+  // a different live agent's agent_id or prompt.
+  if (/^\d+$/.test(keyword))
+    throw new Error(`remote send: no live agent with PID ${keyword}; nothing sent`);
+  if (live.length === 0)
+    throw new Error(emptyError ?? "remote send: target is missing or ambiguous; nothing sent");
+  if (live.length > 1) throw new Error("remote send: target is missing or ambiguous; nothing sent");
+  return live[0];
+}
+
 /** Inspect before writing; pin a fuzzy match to the inspected remote PID. */
 async function remoteSendTarget(remote: ResolvedRemote, keyword: string, rawKeys: boolean) {
   const res = await remoteGet(remote, `/api/status/${encodeURIComponent(keyword)}`);
   let target: any;
   if (res.ok) {
     target = await res.json();
+    if (isExitedRemoteTarget(target)) {
+      if (isExactIdentityMatch(target, keyword) || /^\d+$/.test(keyword))
+        throw new Error("remote send: target agent has exited; nothing sent");
+      target = await remoteSendTargetFromInventory(
+        remote,
+        keyword,
+        "remote send: target agent has exited; nothing sent",
+      );
+    }
   } else {
     const detail = (await res.text()).trim();
-    if (!isMissingRoute(res.status, detail))
+    if (res.status !== 404)
       throw new Error(
         `remote send: could not inspect target (HTTP ${res.status}: ${detail}); nothing sent`,
       );
-    // Older hosts have inventory but no status endpoint. Preserve ambiguity
-    // instead of choosing the first fuzzy match and changing send semantics.
-    const params = new URLSearchParams({ keyword, all: "1" });
-    const inventory = await remoteGet(remote, `/api/ls?${params}`);
-    if (!inventory.ok)
-      throw new Error("remote send: could not inspect target inventory; nothing sent");
-    const rows = await inventory.json();
-    if (!Array.isArray(rows))
-      throw new Error("remote send: invalid target inventory; nothing sent");
-    target =
-      rows.find((r) => String(r?.pid) === keyword) ??
-      rows.find(
-        (r) =>
-          typeof r?.agent_id === "string" && r.agent_id.toLowerCase() === keyword.toLowerCase(),
-      );
-    if (!target) {
-      const live = rows.filter((r) => r?.status !== "exited");
-      if (live.length !== 1)
-        throw new Error("remote send: target is missing or ambiguous; nothing sent");
-      target = live[0];
-    }
+    // Fall back to live-only `/api/ls` both for legacy hosts without
+    // `/api/status/` and when `/api/status/` (which resolves with `all: true`)
+    // failed with a 404 such as a multiple-match collision with an exited agent.
+    target = await remoteSendTargetFromInventory(
+      remote,
+      keyword,
+      isMissingRoute(res.status, detail)
+        ? undefined
+        : `remote send: could not inspect target (HTTP ${res.status}: ${detail}); nothing sent`,
+    );
   }
+  if (isExitedRemoteTarget(target))
+    throw new Error("remote send: target agent has exited; nothing sent");
   if (!Number.isSafeInteger(target?.pid) || target.pid <= 0)
     throw new Error("remote send: target PID or CLI is missing; nothing sent");
   if (typeof target.cli !== "string" || !target.cli.trim()) {
