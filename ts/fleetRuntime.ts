@@ -54,7 +54,7 @@ export function fleetLaunchEnv(id?: string, shared = false): NodeJS.ProcessEnv {
 }
 
 export function sendExitStatus(code?: number, stderr = "") {
-  if (code === 4) return "queued";
+  if (code === 4 || code === 6) return "queued";
   if (code === 5) return "unconfirmed";
   if (code === 1 && /^warning: couldn't confirm the CLI acted on this message/m.test(stderr))
     return "unconfirmed";
@@ -269,7 +269,7 @@ export function fleetRuntime(deps: FleetDeps): FleetRuntime {
         { ...(await remote(row.remoteSpec)), keyword: target },
         body,
       );
-      if (code === 4) return "queued";
+      if (code === 4 || code === 6) return "queued";
       if (code !== 0) throw new Error(`Remote send failed (exit ${code})`);
     },
     async stop(row, force) {

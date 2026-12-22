@@ -63,6 +63,12 @@ import {
   formatDurationSecs,
   shouldFireRetry,
 } from "./autoRetry.ts";
+import {
+  CTRL_END,
+  retainScrollBottomSent,
+  scrollBottomIdleMs,
+  shouldScrollBottom,
+} from "./scrollBottom.ts";
 import { recordInbox } from "./messageLog.ts";
 import { initializeLogPaths, setupDebugLogging, saveDeprecatedLogFile } from "./core/logging.ts";
 import { spawnAgent } from "./core/spawner.ts";
@@ -223,6 +229,7 @@ export type AgentCliConfig = {
   enterExclude?: RegExp[]; // array of regex to exclude from auto-enter (even if enter matches)
   typingRespond?: { [message: string]: RegExp[] }; // type specified message to a specified pattern
   autoRetry?: RegExp[]; // recoverable API errors (overload/rate-limit/usage-limit): type "retry" with exponential backoff (up to 8h) instead of exiting
+  scrolledUp?: RegExp[]; // fullscreen transcript scrolled away from the bottom (see ts/scrollBottom.ts)
   needsInput?: RegExp[]; // agent is blocked on an interactive selection menu it did NOT auto-resolve; surfaced as the `needs_input` state by `ay ls`/`ay status`; while one is on screen the run loop also lets user keystrokes through before the first ready match
 
   // crash/resuming-session behaviour
@@ -1195,6 +1202,10 @@ export default async function agentYes({
   // Paraphrased reason captured when the error banner was matched — folded
   // into the typed retry message so the agent knows why it is being nudged.
   let retryReason: string | null = null;
+  // Scroll-to-bottom nudge (see ts/scrollBottom.ts): the screen we last sent
+  // Ctrl+End to, so a key that didn't help isn't repeated on the same screen.
+  const scrollBottomLimitMs = scrollBottomIdleMs();
+  let scrollBottomSentScreen: string | null = null;
   // Screen-change handling and auto-response dispatch. Single-flight: a dispatch awaiting
   // `sendEnter` (~400 ms) must not be overtaken by a newer one, or the stale one resumes and
   // resets guards / verdicts the newer one already advanced. A skipped call loses nothing
@@ -1394,6 +1405,28 @@ export default async function agentYes({
       if (queueScreen.trim()) sendQueuedImmediately(queueScreen);
       if (conf.needsInput?.some((rx: RegExp) => rx.test(queueScreen))) ctx.menuOnScreen.ready();
       else ctx.menuOnScreen.unready();
+
+      if (conf.scrolledUp?.length && scrollBottomLimitMs > 0) {
+        // The full visible screen (matches the Rust runtime), not the 24-line tail.
+        const scrollScreen = removeControlCharacters(xtermProxy.visibleScreen());
+        const scrolledUp = conf.scrolledUp.some((rx: RegExp) => rx.test(scrollScreen));
+        // Dedupe only applies to one uninterrupted scrolled-up episode.
+        scrollBottomSentScreen = retainScrollBottomSent(scrolledUp, scrollBottomSentScreen);
+        if (
+          shouldScrollBottom(
+            scrolledUp,
+            ctx.idleWaiter.idleTimeMs(),
+            scrollBottomLimitMs,
+            scrollScreen,
+            scrollBottomSentScreen,
+          )
+        ) {
+          logger.info(`[${cli}-yes] transcript scrolled up while idle; sending Ctrl+End`);
+          // No idleWaiter.ping(): housekeeping, not activity.
+          ctx.messageContext.shell.write(CTRL_END);
+          scrollBottomSentScreen = scrollScreen;
+        }
+      }
 
       // Auto-retry backoff timer — fires the scheduled "retry" using the latest
       // rendered screen captured by the stdout pipeline (consoleResponder). Runs
@@ -1963,8 +1996,10 @@ export default async function agentYes({
             // per-line check). The firing happens on the heartbeat timer, which
             // reads `autoRetryScreen`. Done here, before the `fatal` check below, so
             // these recoverable errors retry instead of exiting.
+            // Latest whole screen for the heartbeat timer (auto-retry and the
+            // scroll-to-bottom nudge both read it).
+            autoRetryScreen = rendered;
             if (conf.autoRetry?.length) {
-              autoRetryScreen = rendered;
               const errVisible = conf.autoRetry.some((rx: RegExp) => rx.test(rendered));
               const readyVisible = conf.ready?.some((rx: RegExp) => rx.test(rendered)) ?? false;
               if (errVisible && readyVisible) {

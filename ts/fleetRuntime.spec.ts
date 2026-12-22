@@ -234,6 +234,8 @@ it("delivers local sends through ay send and classifies its exit", async () => {
   ]);
   launcher.failure = () => ({ code: 4 });
   expect(await transport.send(record(), "Check.")).toBe("queued");
+  launcher.failure = () => ({ code: 6 });
+  expect(await transport.send(record(), "Check.")).toBe("queued");
   launcher.failure = () => ({ code: 5 });
   expect(await transport.send(record(), "Check.")).toBe("unconfirmed");
   launcher.failure = () => ({
@@ -335,8 +337,13 @@ it("classifies remote launch responses and keeps provisioned paths on the destin
 it("maps remote send exits and resolves only addressable remotes", async () => {
   const transport = fleetRuntime(deps);
   const row = record(remote);
-  deps.remoteSend.mockResolvedValueOnce(0).mockResolvedValueOnce(4).mockResolvedValueOnce(2);
+  deps.remoteSend
+    .mockResolvedValueOnce(0)
+    .mockResolvedValueOnce(4)
+    .mockResolvedValueOnce(6)
+    .mockResolvedValueOnce(2);
   expect(await transport.send(row, "Check.")).toBeUndefined();
+  expect(await transport.send(row, "Check.")).toBe("queued");
   expect(await transport.send(row, "Check.")).toBe("queued");
   await expect(transport.send(row, "Check.")).rejects.toThrow("Remote send failed (exit 2)");
   expect(deps.remoteSend).toHaveBeenCalledWith(
