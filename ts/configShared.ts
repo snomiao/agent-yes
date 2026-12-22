@@ -202,6 +202,30 @@ export function hasFullScreenTypingRespond(typingRespond?: Record<string, RegExp
  * a single rendered bottom line. Preserves `^...$` line-anchored patterns and avoids
  * replaying scrolled-up prompts higher on the screen. `raw` follows the matching rule.
  */
+/**
+ * Shared suppression for `raw: true` typing responses. Both the stream responder
+ * (per PTY chunk) and the heartbeat (per rendered screen) can match the same prompt
+ * line; raw keys must be written once per appearance of the line. `retain` forgets
+ * lines that left the screen so a genuinely new prompt can fire again.
+ */
+export class RawTypingGuard {
+  private sent = new Set<string>();
+  /** True the first time this (response, line) pair is seen since it last left the screen. */
+  claim(sendString: string, line: string): boolean {
+    const key = `${sendString}\0${line.trim()}`;
+    if (this.sent.has(key)) return false;
+    this.sent.add(key);
+    return true;
+  }
+  /** Keep only pairs still on screen: `active` holds `${sendString}\0${trimmedLine}` keys. */
+  retain(active: Set<string>): void {
+    for (const key of this.sent) if (!active.has(key)) this.sent.delete(key);
+  }
+  static key(sendString: string, line: string): string {
+    return `${sendString}\0${line.trim()}`;
+  }
+}
+
 /** Whether any regex matches `input`, safe for stateful regexes. */
 export function anyMatchFresh(rxs: RegExp[] | undefined, input: string): boolean {
   return Boolean(rxs?.some((rx) => testFresh(rx, input)));

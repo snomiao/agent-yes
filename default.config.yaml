@@ -639,12 +639,14 @@ clis:
           fullScreen: true
     enterExclude:
       # The trust dialog only renders on the welcome screen, before the session
-      # prompt box and footer exist. If an active session's footer or prompt
-      # box is visible, any trust dialog lines above it are stale scrollback or
-      # quoted output — suppress auto-response so we never send `y`.
-      - pattern: '^\s*(?:Shift\+Tab:mode|Enter:(?:send|queue))\s+│'
+      # prompt box and footer exist. If a trust-dialog question is visible ABOVE
+      # an active session's footer or prompt box, it is stale scrollback or
+      # quoted output — suppress auto-response so we never send `y`. Scoped to
+      # that combination so a normal idle prompt (footer / `│ ❯` alone) never
+      # blocks autoRetry or other typing responses.
+      - pattern: 'Do you trust the contents of this directory\?[\s\S]*^\s*(?:Shift\+Tab:mode|Enter:(?:send|queue))\s+│'
         flags: m
-      - pattern: '│\s*❯'
+      - pattern: 'Do you trust the contents of this directory\?[\s\S]*│\s*❯'
         flags: m
     enter: []
 

@@ -10,6 +10,7 @@ import {
   hasFullScreenTypingRespond,
   isRegexSource,
   loadSharedCliDefaults,
+  RawTypingGuard,
   matchFullScreenTypingRespond,
   matchLineTypingRespond,
   matchesWorkingScreen,
@@ -383,5 +384,46 @@ describe("configShared", () => {
     expect(anyMatchFresh(enterExclude, "Do not enter")).toBe(true);
     expect(anyMatchFresh(enterExclude, "Do not enter")).toBe(true);
     expect(anyMatchFresh(undefined, "x")).toBe(false);
+  });
+
+  it("writes a raw typing response once when stream and heartbeat both see the line", () => {
+    const guard = new RawTypingGuard();
+    const line = "Press any key";
+    const sends: string[] = [];
+    const respond = (via: string) => {
+      if (guard.claim("k", line)) sends.push(via);
+    };
+    respond("stream");
+    respond("heartbeat");
+    respond("heartbeat");
+    expect(sends).toEqual(["stream"]);
+    // Line still on screen: stays suppressed. Once it leaves, a new prompt fires again.
+    guard.retain(new Set([RawTypingGuard.key("k", line)]));
+    respond("heartbeat");
+    expect(sends).toEqual(["stream"]);
+    guard.retain(new Set());
+    respond("stream");
+    expect(sends).toEqual(["stream", "stream"]);
+  });
+
+  it("scopes Grok's trust exclusion to a stale dialog above the footer", async () => {
+    const grok = (await loadSharedCliDefaults(import.meta.url)).grok!;
+    const excluded = (screen: string) => anyMatchFresh(grok.enterExclude, screen);
+    const idle = "  \u2502 \u276f  \u2502\n  Shift+Tab:mode  \u2502  Ctrl+x:shortcuts\n";
+    const dialog = [
+      "Do you trust the contents of this directory?",
+      "",
+      "  Yes, proceed                 y",
+      "  No, quit                     n",
+    ].join("\n");
+    // A normal idle prompt never blocks autoRetry or custom typing responses.
+    expect(excluded(idle)).toBe(false);
+    // A fresh welcome-screen dialog is not excluded, so the trust response fires.
+    expect(excluded(dialog)).toBe(false);
+    expect(matchFullScreenTypingRespond(grok.typingRespond, dialog)).toEqual([
+      { sendString: "y\x7f", raw: true },
+    ]);
+    // A stale dialog above the live footer / prompt box is excluded.
+    expect(excluded(dialog + "\n" + idle)).toBe(true);
   });
 });

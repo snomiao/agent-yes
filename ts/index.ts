@@ -59,6 +59,7 @@ import { usageRetryAllowed } from "./usagePace.ts";
 import {
   hasFullScreenTypingRespond,
   anyMatchFresh,
+  RawTypingGuard,
   matchFullScreenTypingRespond,
   matchLineTypingRespond,
   matchesWorkingScreen,
@@ -1039,6 +1040,9 @@ export default async function agentYes({
   };
   let lastHeartbeatRendered = "";
   let lastHeartbeatAutoAllowed = false;
+  // Shared by the stream responder and the heartbeat so a raw typing response for one
+  // prompt line is written once, not once per path.
+  const rawTypingGuard = new RawTypingGuard();
   let lastHeartbeatVisible = "";
   // Auto-retry backoff state (mirrors rs/src/context.rs). `streak` doubles the
   // backoff each consecutive failed retry; `startedAt` anchors the 8h give-up
@@ -1143,6 +1147,7 @@ export default async function agentYes({
       // repaint never replays their responses.
       const lines = renderedChanged ? rendered.split("\n").filter((line) => line.trim()) : [];
       let autoActed = false;
+      const activeRawKeys = new Set<string>();
 
       for (const line of lines) {
         // ready matcher: if matched, mark stdin ready
@@ -1164,8 +1169,13 @@ export default async function agentYes({
 
         // Per-line typingRespond matchers (not `fullScreen`): checked per bottom line
         // to preserve `^...$` anchoring and avoid replaying scrolled-up prompts.
-        const lineTypingMatched = matchLineTypingRespond(conf.typingRespond, line);
-        if (autoResponseAllowed() && lineTypingMatched.length) {
+        const lineTypingAll = matchLineTypingRespond(conf.typingRespond, line);
+        for (const m of lineTypingAll)
+          if (m.raw) activeRawKeys.add(RawTypingGuard.key(m.sendString, line));
+        if (autoResponseAllowed() && lineTypingAll.length) {
+          const lineTypingMatched = lineTypingAll.filter(
+            (m) => !m.raw || rawTypingGuard.claim(m.sendString, line),
+          );
           autoActed = true;
           await sflow(lineTypingMatched)
             .map(
@@ -1204,6 +1214,8 @@ export default async function agentYes({
           }
         }
       }
+
+      if (renderedChanged) rawTypingGuard.retain(activeRawKeys);
 
       // Full-screen (`fullScreen: true`) typingRespond matchers (such as Grok's folder-trust
       // dialog) run against the full visible screen only if no per-line action fired.
@@ -1585,7 +1597,13 @@ export default async function agentYes({
 
             // Per-line typingRespond matcher (excludes `fullScreen` rules, which are
             // handled once against the rendered screen).
-            const typeingRespondMatched = matchLineTypingRespond(conf.typingRespond, line);
+            // Claim raw responses only while auto-response is allowed, so a prompt seen
+            // with auto-yes off can still be answered once it is switched on.
+            const typeingRespondMatched = autoResponseAllowed()
+              ? matchLineTypingRespond(conf.typingRespond, line).filter(
+                  (m) => !m.raw || rawTypingGuard.claim(m.sendString, line),
+                )
+              : [];
             const typingResponded =
               autoResponseAllowed() &&
               typeingRespondMatched.length &&
