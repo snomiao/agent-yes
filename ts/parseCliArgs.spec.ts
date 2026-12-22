@@ -790,4 +790,61 @@ describe("stream transport", () => {
     expect(esc.cliArgs).toEqual(["exec", "--json"]);
     expect(esc.prompt).toBe("resume");
   });
+
+  it("finds a Codex subcommand when the binary itself names the CLI (codex-yes)", () => {
+    const exec = parseCliArgs(["node", "/x/codex-yes", "exec", "--json", "do work"]);
+    expect(exec.cli).toBe("codex");
+    expect(exec.cliArgs).toEqual(["exec", "--json"]);
+    expect(exec.prompt).toBe("do work");
+    const globals = parseCliArgs(["node", "/x/codex-yes", "--model", "m", "exec", "--json", "go"]);
+    expect(globals.cliArgs).toEqual(["--model", "m", "exec", "--json"]);
+    expect(globals.prompt).toBe("go");
+    const resume = parseCliArgs(["node", "/x/codex-yes", "resume", "--last"]);
+    expect(resume.cliArgs).toEqual(["resume", "--last"]);
+    expect(resume.prompt ?? "").toBe("");
+    const nested = parseCliArgs(["node", "/x/codex-yes", "exec", "--json", "resume", "abc-123"]);
+    expect(nested.cliArgs).toEqual(["exec", "--json", "resume", "abc-123"]);
+    // A plain prompt, or a prompt after `--`, is still a prompt.
+    const plain = parseCliArgs(["node", "/x/codex-yes", "fix", "it"]);
+    expect(plain.cliArgs).toEqual([]);
+    expect(plain.prompt).toBe("fix it");
+    const esc = parseCliArgs(["node", "/x/codex-yes", "--", "exec", "go"]);
+    expect(esc.cliArgs).toEqual([]);
+    expect(esc.prompt).toBe("exec go");
+  });
+
+  it("keeps Codex's -p / -c after a positional selector out of the wrapper's --prompt / --continue", () => {
+    const profile = parseCliArgs([
+      "node",
+      "agent-yes",
+      "codex",
+      "-p",
+      "profile-a",
+      "exec",
+      "--json",
+      "task",
+    ]);
+    expect(profile.cliArgs).toEqual(["-p", "profile-a", "exec", "--json"]);
+    expect(profile.prompt).toBe("task");
+    expect(profile.continue).not.toBe(true);
+    const config = parseCliArgs(["node", "agent-yes", "codex", "-c", "k=v", "resume", "--last"]);
+    expect(config.cliArgs).toEqual(["-c", "k=v", "resume", "--last"]);
+    expect(config.prompt ?? "").toBe("");
+    expect(config.continue).not.toBe(true);
+    // Wrapper options BEFORE the selector still apply.
+    const wrapped = parseCliArgs([
+      "node",
+      "agent-yes",
+      "--timeout",
+      "5m",
+      "codex",
+      "-p",
+      "p",
+      "exec",
+      "go",
+    ]);
+    expect(wrapped.cliArgs).toEqual(["-p", "p", "exec"]);
+    expect(wrapped.prompt).toBe("go");
+    expect(wrapped.exitOnIdle).toBeGreaterThan(0);
+  });
 });

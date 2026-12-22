@@ -1366,6 +1366,45 @@ mod tests {
         assert_eq!(r.prompt, Some("resume".into()));
     }
 
+    /// Like `resolve`, but for a binary named after the CLI (`codex-yes`).
+    fn resolve_as(exe: &str, argv: &[&str]) -> CliArgs {
+        let mut full = vec![exe];
+        full.extend_from_slice(argv);
+        let mut args = Args::try_parse_from(&full).unwrap();
+        let raw: Vec<String> = full.iter().skip(1).map(|a| a.to_string()).collect();
+        args.escape_at = escape_index(&raw, args.args.len());
+        resolve_args(args, exe).unwrap()
+    }
+
+    #[test]
+    fn codex_yes_binary_keeps_native_subcommands() {
+        let r = resolve_as("codex-yes", &["exec", "--json", "do", "work"]);
+        assert_eq!(r.cli, "codex");
+        assert_eq!(r.cli_args, vec!["exec", "--json"]);
+        assert_eq!(r.prompt, Some("do work".into()));
+        let r = resolve_as("codex-yes", &["--model", "m", "exec", "--json", "go"]);
+        assert_eq!(r.cli_args, vec!["--model", "m", "exec", "--json"]);
+        assert_eq!(r.prompt, Some("go".into()));
+        let r = resolve_as("codex-yes", &["resume", "--last"]);
+        assert_eq!(r.cli_args, vec!["resume", "--last"]);
+        let r = resolve_as("codex-yes", &["--", "exec", "go"]);
+        assert!(r.cli_args.is_empty());
+        assert_eq!(r.prompt, Some("exec go".into()));
+    }
+
+    #[test]
+    fn positional_codex_keeps_p_and_c_as_its_own_flags() {
+        // After the positional selector clap hands everything to the trailing args: Codex's
+        // `-p profile` / `-c k=v` are never the wrapper's `--prompt` / `--continue`.
+        let r = resolve(&["codex", "-p", "profile-a", "exec", "--json", "task"]);
+        assert_eq!(r.cli_args, vec!["-p", "profile-a", "exec", "--json"]);
+        assert_eq!(r.prompt, Some("task".into()));
+        assert!(!r.continue_session);
+        let r = resolve(&["codex", "-c", "k=v", "resume", "--last"]);
+        assert_eq!(r.cli_args, vec!["-c", "k=v", "resume", "--last"]);
+        assert!(!r.continue_session);
+    }
+
     #[test]
     fn codex_exec_review_is_a_native_nested_subcommand() {
         for argv in [

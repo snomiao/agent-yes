@@ -369,9 +369,15 @@ function codexSubLocation(
   valueOpts: ReadonlySet<string>,
   boolOpts: ReadonlySet<string>,
 ): CodexSub | undefined {
-  if (invoked) return undefined;
   const isCodexName = (v: string) => v === "codex" || v.startsWith("codex-");
   const wrapper = { valueOpts, boolOpts };
+  if (invoked) {
+    // `codex-yes exec --json …`: the binary already names the CLI, so the subcommand is
+    // found from the first argument on, past the wrapper's own options.
+    if (!isCodexName(invoked.replace(/-yes$/, ""))) return undefined;
+    const pos = locateCodexSubcommand(raw, 0, wrapper);
+    return pos === undefined ? undefined : { pos, base: 0, viaFlag: true };
+  }
   if (cliValue) {
     if (!isCodexName(cliValue)) return undefined;
     const pos = locateCodexSubcommand(raw, 0, wrapper);
@@ -438,7 +444,11 @@ export function parseCliArgs(
     );
     if (early !== undefined) {
       yargsInstance = buildParser(argv, supportedClis);
-      parsedArgv = parseWith(yargsInstance, [...argv.slice(0, 2), ...raw.slice(0, early.pos + 1)]);
+      // Re-parse only the wrapper's own part. Behind a positional selector that is the
+      // prefix up to and including `codex`: Codex's global options after it (`-p profile`,
+      // `-c k=v`) stay out of the wrapper parser, or they would read as `--prompt` / `--continue`.
+      const wrapperEnd = early.viaFlag ? early.pos + 1 : early.base;
+      parsedArgv = parseWith(yargsInstance, [...argv.slice(0, 2), ...raw.slice(0, wrapperEnd)]);
     } else if (!quiet) {
       // No Codex subcommand boundary: the whole line is the wrapper's. Parse it for real
       // now, so `--help`, `--version` and rejected values behave as they always did.
