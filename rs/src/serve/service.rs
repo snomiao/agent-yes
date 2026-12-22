@@ -1006,9 +1006,26 @@ fn oxmgr_registered() -> bool {
             o.status.success()
                 && String::from_utf8_lossy(&o.stdout)
                     .lines()
-                    .any(|l| l.contains(OXMGR_NAME))
+                    .any(|l| line_names_service(l, OXMGR_NAME))
         })
         .unwrap_or(false)
+}
+
+/// Whether `line` of `oxmgr list` names exactly `name`: the token must be
+/// bounded by whitespace, table borders, quotes, commas or colons, so a longer
+/// registration such as `ayrs-serve-backup` does not count.
+fn line_names_service(line: &str, name: &str) -> bool {
+    let is_delim = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '|' | '"' | '\'' | ',' | ':' | '│' | '┃' | '{' | '}' | '[' | ']'
+            )
+    };
+    line.match_indices(name).any(|(i, m)| {
+        line[..i].chars().next_back().is_none_or(is_delim)
+            && line[i + m.len()..].chars().next().is_none_or(is_delim)
+    })
 }
 
 /// The reveal rule, over the already-read sources: the native unit's room link
@@ -1475,6 +1492,25 @@ pub fn status() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn oxmgr_name_match_is_exact() {
+        assert!(!line_names_service("ayrs-serve-backup", "ayrs-serve"));
+        assert!(!line_names_service(
+            "| 3 | old-ayrs-serve | online |",
+            "ayrs-serve"
+        ));
+        assert!(line_names_service(
+            "| 2 | ayrs-serve | online | 1111 |",
+            "ayrs-serve"
+        ));
+        assert!(line_names_service("ayrs-serve", "ayrs-serve"));
+        assert!(line_names_service(
+            r#"  "name": "ayrs-serve","#,
+            "ayrs-serve"
+        ));
+        assert!(line_names_service("name: ayrs-serve", "ayrs-serve"));
+    }
+
     use super::*;
 
     #[test]

@@ -2432,24 +2432,37 @@ export function parseRevealedLink(stdout: string): string | null {
   return /^https?:\/\//.test(line) ? line : null;
 }
 
-async function nativeRevealedLink(): Promise<string | null> {
+async function ayrsOutput(args: string[]): Promise<string> {
   try {
     const { findAyrsBinary } = await import("./rustBinary.ts");
     const ayrs = findAyrsBinary();
-    if (!ayrs) return null;
+    if (!ayrs) return "";
     const { execFile } = await import("node:child_process");
-    const text = await new Promise<string>((resolve) => {
-      execFile(
-        ayrs,
-        ["serve", "status", "--show", "--link-only"],
-        { timeout: 5000, windowsHide: true },
-        (_err, stdout) => resolve(String(stdout ?? "")),
+    return await new Promise<string>((resolve) => {
+      execFile(ayrs, args, { timeout: 5000, windowsHide: true }, (_err, stdout) =>
+        resolve(String(stdout ?? "")),
       );
     });
-    return parseRevealedLink(text);
   } catch {
-    return null;
+    return "";
   }
+}
+
+async function nativeRevealedLink(): Promise<string | null> {
+  return parseRevealedLink(await ayrsOutput(["serve", "status", "--show", "--link-only"]));
+}
+
+/**
+ * Whether the native service is up, from the plain `ayrs serve status` output:
+ * launchd `state = running`, systemd `Active: active (running)`, or an oxmgr list
+ * row reporting running/online. Anything else (not loaded, stopped) is false.
+ */
+export function parseNativeRunning(stdout: string): boolean {
+  return (
+    /^\s*state\s*=\s*running\b/m.test(stdout) ||
+    /^\s*Active:\s*active\s*\(running\)/m.test(stdout) ||
+    /^.*\bayrs-serve\b.*\b(running|online)\b/im.test(stdout)
+  );
 }
 
 // ay serve status — report whether the server is installed as a daemon and/or
@@ -2477,12 +2490,17 @@ async function cmdServeStatus(args: string[]): Promise<number> {
   const { daemonShareLink, foregroundAyrsShareLink } = await import("./shareCmd.ts");
   // `--json --show` prefers the verified link of a native service's own unit.
   const nativeLink = json && show && !installed ? await nativeRevealedLink() : null;
+  // A native service (no TS-managed daemon) is a webrtc service: report it as
+  // installed, with the mode and running state of that service, so a valid link
+  // never sits next to `installed:false, mode:"http"`.
+  const native = nativeLink !== null;
+  const nativeRunning = native ? parseNativeRunning(await ayrsOutput(["serve", "status"])) : false;
   const shareLink =
     nativeLink ??
     (installed ? await daemonShareLink(daemonArgs) : await foregroundAyrsShareLink()) ??
     (await readShareLink());
   // Manager-reported process state — the only up/down signal for webrtc daemons.
-  const running = installed ? await readDaemonRunning(mgr!) : false;
+  const running = installed ? await readDaemonRunning(mgr!) : nativeRunning;
   const a = daemonArgs ?? [];
   const local = argsUsePortless(a);
   const port = local ? await portlessAppPort() : portFromArgs(a);
@@ -2491,9 +2509,16 @@ async function cmdServeStatus(args: string[]): Promise<number> {
   // when --http/--share OR no --webrtc at all (http is the implicit default).
   const webrtcish = a.some((x) => x.startsWith("--webrtc") || x.startsWith("--share"));
   const httpish =
-    a.some((x) => x.startsWith("--http") || x.startsWith("--share")) ||
-    !a.some((x) => x.startsWith("--webrtc"));
-  const mode = httpish && webrtcish ? "http+webrtc" : webrtcish ? "webrtc" : "http";
+    !native &&
+    (a.some((x) => x.startsWith("--http") || x.startsWith("--share")) ||
+      !a.some((x) => x.startsWith("--webrtc")));
+  const mode = native
+    ? "webrtc"
+    : httpish && webrtcish
+      ? "http+webrtc"
+      : webrtcish
+        ? "webrtc"
+        : "http";
 
   // Probe the local HTTP API — catches both a daemon and a foreground `ay serve`.
   // Webrtc-only servers open no port, so a null probe there is expected, not down.
@@ -2517,7 +2542,7 @@ async function cmdServeStatus(args: string[]): Promise<number> {
       JSON.stringify(
         {
           manager: mgr?.id ?? null,
-          installed,
+          installed: installed || native,
           running,
           mode,
           port: httpish ? port : null,

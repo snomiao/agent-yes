@@ -263,6 +263,25 @@ describe("ay serve status --json --show with a native service room", () => {
     expect(j.shareLinkStale).toBe(false);
   });
 
+  it("reports a native service as installed webrtc with its running state next to the link", async () => {
+    const fake = path.join(dir, "fake-ayrs");
+    await writeFile(
+      fake,
+      `#!/bin/sh\nif [ "$*" = "serve status --show --link-only" ]; then echo '${viewLink}'; elif [ "$*" = "serve status" ]; then echo 'state = running'; fi\n`,
+      { mode: 0o755 },
+    );
+    fakeAyrs.path = fake;
+    const { cmdServe, parseNativeRunning } = await import("./serve.ts");
+    expect(await cmdServe(["status", "--json", "--show"])).toBe(0);
+    const j = JSON.parse(writes.join(""));
+    expect(j.shareLink).toBe(viewLink);
+    expect(j).toMatchObject({ installed: true, running: true, mode: "webrtc", port: null });
+    expect(parseNativeRunning("state = not loaded\n")).toBe(false);
+    expect(parseNativeRunning("Active: active (running) since x\n")).toBe(true);
+    expect(parseNativeRunning("| 2 | ayrs-serve | online |\n")).toBe(true);
+    expect(parseNativeRunning("| 2 | ayrs-serve | stopped |\n")).toBe(false);
+  });
+
   it("does not ask ayrs without --show, and ignores output that is not a link", async () => {
     const { parseRevealedLink } = await import("./serve.ts");
     expect(parseRevealedLink("")).toBeNull();
