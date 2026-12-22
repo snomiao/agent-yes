@@ -325,7 +325,21 @@ fn proc_path(pid: u32) -> Option<String> {
             buf.len() as u32,
         )
     };
-    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+    (n > 0 && (n as usize) <= buf.len())
+        .then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn c_char_grid_to_path<const N: usize, const M: usize>(
+    grid: &[[std::ffi::c_char; M]; N],
+) -> Option<PathBuf> {
+    let bytes: Vec<u8> = grid
+        .iter()
+        .flatten()
+        .map(|&c| c as u8)
+        .take_while(|&b| b != 0)
+        .collect();
+    (!bytes.is_empty()).then(|| PathBuf::from(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 #[cfg(target_os = "macos")]
@@ -341,6 +355,7 @@ fn proc_cwd(pid: u32) -> Option<PathBuf> {
     // kernel writes at most `size_of` bytes into it.
     let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    // SAFETY: `&mut info` points to `size` writable bytes for PROC_PIDVNODEPATHINFO.
     let n = unsafe {
         libc::proc_pidinfo(
             pid as libc::c_int,
@@ -354,14 +369,7 @@ fn proc_cwd(pid: u32) -> Option<PathBuf> {
         return None;
     }
     // vip_path is a MAXPATHLEN C string, declared as 32x32 c_char by libc.
-    let raw: &[u8] = unsafe {
-        std::slice::from_raw_parts(
-            info.pvi_cdir.vip_path.as_ptr().cast::<u8>(),
-            std::mem::size_of_val(&info.pvi_cdir.vip_path),
-        )
-    };
-    let end = raw.iter().position(|b| *b == 0)?;
-    (end > 0).then(|| PathBuf::from(String::from_utf8_lossy(&raw[..end]).into_owned()))
+    c_char_grid_to_path(&info.pvi_cdir.vip_path)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -709,5 +717,18 @@ mod tests {
             got.iter().any(|(p, c)| *p == child.id() && *c == dir),
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn c_char_grid_path_stops_at_first_nul_and_spans_chunks() {
+        let mut grid = [[0 as std::ffi::c_char; 4]; 3];
+        for (idx, &b) in b"/tmp/work".iter().enumerate() {
+            grid[idx / 4][idx % 4] = b as std::ffi::c_char;
+        }
+        grid[2][2] = b'X' as std::ffi::c_char; // trailing garbage after NUL
+        assert_eq!(c_char_grid_to_path(&grid), Some(PathBuf::from("/tmp/work")));
+
+        let empty = [[0 as std::ffi::c_char; 4]; 2];
+        assert_eq!(c_char_grid_to_path(&empty), None);
     }
 }

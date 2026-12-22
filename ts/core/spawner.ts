@@ -138,7 +138,7 @@ export function spawnAgent(options: SpawnOptions): IPty {
     // shadow the real binary and abort the forked child (issue #138). Throws a
     // command-not-found error, which the handler below routes to auto-install.
     const program = resolveProgram(bin!, ptyOptions.env.PATH);
-    logger.debug(`Spawning ${program} with args: ${JSON.stringify(args)}`);
+    logger.debug(`Spawning ${program} (${args.length} arguments)`);
     // Deprioritize the agent CLI so it yields CPU to the interactive `ay serve`
     // daemon under load (see ts/agentNice.ts): on Unix it starts under nice(1)
     // at its nice already; otherwise it is reniced after the spawn

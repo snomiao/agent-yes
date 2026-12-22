@@ -17,7 +17,7 @@ export interface PacePolicy {
   staleMs: number;
 }
 export const DEFAULT_PACE: PacePolicy = {
-  mode: "adaptive",
+  mode: "off",
   minIntervalMs: 0,
   staleMs: 300_000,
 };
@@ -225,6 +225,9 @@ export async function waitForUsagePace(
   alive?: () => boolean,
 ): Promise<void> {
   if (!usageProvider(cli)) return;
+  if (alive && !alive()) throw new Error("Target exited while waiting for usage pacing");
+  const policy = await readPacePolicy(cwd).catch(() => DEFAULT_PACE);
+  if (policy.mode === "off") return;
   let reported = false;
   for (;;) {
     if (alive && !alive()) throw new Error("Target exited while waiting for usage pacing");

@@ -1159,20 +1159,53 @@ pub fn room_url_from_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<
     Ok(None)
 }
 
-/// `webrtc://…` as-is, or a console link `https://agent-yes.com/w/#room:e1.…`
-/// / `http://localhost:7778/w/#room:e1.…@host` turned into it.
-fn normalize_room_link(v: &str) -> Option<String> {
+/// `webrtc://…` as-is, a console link `https://agent-yes.com/w/#room:e1.…`
+/// / `http://localhost:7778/w/#room:e1.…@host`, or a `/room/#room=…&s=…` link
+/// turned into `webrtc://…`.
+pub fn normalize_room_link(v: &str) -> Option<String> {
     if v.starts_with("webrtc://") {
         return parse_share_url(v).ok().map(|_| v.to_string());
     }
-    let (base, frag) = v.split_once("/w/#")?;
-    let (roomtok, host) = match frag.rsplit_once('@') {
-        Some((rt, h)) => (rt, h.to_string()),
-        None if base == "https://agent-yes.com" => (frag, DEFAULT_SIGHOST.to_string()),
-        None => return None,
-    };
-    let u = format!("webrtc://{roomtok}@{host}");
-    parse_share_url(&u).ok().map(|_| u)
+    if let Some((base, frag)) = v.split_once("/w/#") {
+        let (roomtok, host) = match frag.rsplit_once('@') {
+            Some((rt, h)) => (rt, h.to_string()),
+            None if base == "https://agent-yes.com" => (frag, DEFAULT_SIGHOST.to_string()),
+            None => return None,
+        };
+        let u = format!("webrtc://{roomtok}@{host}");
+        return parse_share_url(&u).ok().map(|_| u);
+    }
+    if v.starts_with("https://") || v.starts_with("http://") {
+        if let Some((_, frag)) = v.split_once('#') {
+            let frag = frag.strip_prefix('?').unwrap_or(frag);
+            if frag.contains('=') && (frag.starts_with("room=") || frag.contains("&room=")) {
+                let mut room = None;
+                let mut s = None;
+                let mut j = None;
+                let mut sig = None;
+                for pair in frag.split('&') {
+                    if let Some((k, val)) = pair.split_once('=') {
+                        match k {
+                            "room" if !val.is_empty() => room = Some(val),
+                            "s" if !val.is_empty() => s = Some(val),
+                            "j" if !val.is_empty() => j = Some(val),
+                            "sig" if !val.is_empty() => sig = Some(val),
+                            _ => {}
+                        }
+                    }
+                }
+                if let (Some(room), Some(s)) = (room, s) {
+                    let host = sig.unwrap_or(DEFAULT_SIGHOST);
+                    let u = match j {
+                        Some(join) => format!("webrtc://{room}:{s}:{join}@{host}"),
+                        None => format!("webrtc://{room}:{s}@{host}"),
+                    };
+                    return parse_share_url(&u).ok().map(|_| u);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// `ayrs serve join-secret --new`: a fresh room link and join secret for a

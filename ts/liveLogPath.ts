@@ -37,12 +37,14 @@ export async function resolveLiveLogPath(
 
 /**
  * `record` with `log_file` pointing at something readable: the recorded path,
- * or the writer's open descriptor when the path was unlinked. Unchanged when
- * neither exists (callers then report the evidence as unavailable).
+ * or the writer's open descriptor when the path was unlinked. Unchanged for
+ * stream sessions (whose receipt path is derived from the original log suffix)
+ * or when neither exists (callers then report the evidence as unavailable).
  */
 export async function withLiveLogPath<
-  T extends { pid: number; wrapper_pid?: number | null; log_file?: string | null },
+  T extends { pid: number; wrapper_pid?: number | null; log_file?: string | null; mode?: string },
 >(record: T, procRoot = "/proc"): Promise<T> {
+  if (record.mode === "stream") return record;
   const live = await resolveLiveLogPath(
     record.log_file,
     [record.wrapper_pid, record.pid],

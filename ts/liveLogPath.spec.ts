@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveLiveLogPath, withLiveLogPath } from "./liveLogPath.ts";
+import { eventFile } from "./stream/state.ts";
 
 const dirs: string[] = [];
 const tmp = async () => {
@@ -40,6 +41,20 @@ describe("resolveLiveLogPath", () => {
       null,
     );
     expect(await resolveLiveLogPath(null, [9])).toBe(null);
+  });
+
+  it("leaves stream records untouched so eventFile() keeps the original log suffix", async () => {
+    const d = await tmp();
+    const log = path.join(d, "123.raw.log");
+    const fdDir = path.join(d, "proc", "123", "fd");
+    await mkdir(fdDir, { recursive: true });
+    await symlink(`${log} (deleted)`, path.join(fdDir, "12"));
+    const rec = await withLiveLogPath(
+      { pid: 123, cwd: d, mode: "stream", log_file: log },
+      path.join(d, "proc"),
+    );
+    expect(rec.log_file).toBe(log);
+    expect(eventFile(rec)).toBe(path.join(d, "123.events.jsonl"));
   });
 
   it.skipIf(process.platform !== "linux")(

@@ -231,6 +231,18 @@ describe("agent-yes versions in the room", () => {
     expect(cleanVersion(" 1.330.0-beta.2 ")).toBe("1.330.0-beta.2");
   });
 
+  it("does not enable admission checks for malformed SemVer minimums", () => {
+    for (const min of ["1.325.0-rc..1", "1.325.0+build..1", "01.325.0", "1.325.0-rc.01"]) {
+      const r = room(min);
+      expect(r.hello("H", { ...host(), ver: "1.325.0-rc.1" }).closed).toEqual([]);
+    }
+  });
+
+  it("orders large numeric prerelease identifiers without rounding", () => {
+    expect(compareVersions("1.325.0-9007199254740992", "1.325.0-9007199254740993")).toBe(-1);
+    expect(compareVersions("v1.325.0-rc.1+build.01", "1.325.0-rc.1")).toBe(0);
+  });
+
   it("admits every hello as before when no minimum is set, or it is not a version", () => {
     for (const min of [undefined, "", "  ", "latest", "1.x"]) {
       const r = room(min);
