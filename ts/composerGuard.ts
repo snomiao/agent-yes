@@ -280,15 +280,25 @@ const MAX_ROWS_BELOW_AGY_BOX = 10;
 export const BOXED_COMPOSER_CLIS = new Set(["claude", "agy"]);
 
 /**
- * CLIs with no input box the composer reader understands (no `❯`/`›` prompt
- * row): for these `unknown` is the normal reading, so a drain may release on the
- * CLI's `ready` marker alone. Every other CLI must read a positive `empty`.
+ * CLIs whose input box the composer reader understands (a `❯`/`›` prompt row, see
+ * promptRe): for these an `unknown` reading is suspect (a half-redrawn screen), so a
+ * drain must see a positive `empty`. Every OTHER CLI (opencode, cursor, grok, ...) has
+ * no readable composer: `unknown` is its normal reading, and a parked message may
+ * release on the CLI's verified ready marker once no blocking dialog shows.
  */
-const COMPOSERLESS_CLIS = new Set(["opencode"]);
+const SUPPORTED_COMPOSER_CLIS = new Set([
+  "claude",
+  "glm",
+  "codex",
+  "codex-ds",
+  "codex-ds-direct",
+  "gemini",
+  "agy",
+]);
 
-/** Does the composer reader support this CLI's input box (see COMPOSERLESS_CLIS)? */
+/** Does the composer reader support this CLI's input box (see SUPPORTED_COMPOSER_CLIS)? */
 export function hasSupportedComposer(cli: string): boolean {
-  return !COMPOSERLESS_CLIS.has(cli);
+  return SUPPORTED_COMPOSER_CLIS.has(cli);
 }
 
 /**

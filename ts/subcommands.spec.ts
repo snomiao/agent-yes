@@ -6757,6 +6757,47 @@ describe("prompt-parked drain safety", () => {
     }
   });
 
+  it("reads a cursor on a LATER numbered option (`› 2. Cancel`) as a live menu", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-menu-later-"));
+    try {
+      const rows = [
+        "Allow this command?",
+        "  1. Allow",
+        "\u203a 2. Cancel",
+        "  gpt-5 default \u00b7 /repo/alpha",
+      ];
+      const file = path.join(dir, "1111.raw.log");
+      await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+      for (const cli of ["claude", "codex"])
+        expect(await composerIsMenuCursor({ pid: 1111, cli, log_file: file } as never)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("releases a prompt-parked Cursor send once its trust dialog gives way to `/ commands`", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const { hasSupportedComposer } = await import("./composerGuard.ts");
+    for (const cli of ["cursor", "opencode", "grok"]) expect(hasSupportedComposer(cli)).toBe(false);
+    for (const cli of ["claude", "codex", "gemini", "agy"])
+      expect(hasSupportedComposer(cli)).toBe(true);
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-cursor-drain-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H  Workspace Trust Required\r\n\r\n  \u25b6 [a] Trust this workspace\r\n  [q] Quit\r\n",
+      );
+      await writeFile(ready, "\x1b[2J\x1b[H  Cursor Agent\r\n\r\n  / commands\r\n");
+      expect(await promptStillShown(dialog, "cursor")).toBe(true);
+      expect(await promptStillShown(ready, "cursor")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps waiting on a cleared screen, and releases only on a visible prompt-free screen", async () => {
     const { promptStillShown } = await import("./subcommands.ts");
     const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));

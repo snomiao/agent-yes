@@ -5722,6 +5722,9 @@ export async function composerIsMenuCursor(record: GlobalPidRecord): Promise<boo
     if (numberedRow) {
       const corroborated =
         texts.slice(prompt + 1).some((t) => /^\s*(?:[❯›>]\s*)?\d+\.\s/u.test(t)) ||
+        // The cursor may sit on a LATER option (`› 2. Cancel`): the option just above
+        // it (`1. Allow`, past blank rows) corroborates the menu too.
+        /^\s*(?:[❯›>]\s*)?\d+\.\s/u.test(texts.slice(0, prompt).findLast((t) => t.trim()) ?? "") ||
         texts.some((t, i) => i !== prompt && matchesNeedsInput(t)) ||
         !composerBoxed(texts, record.cli, BOXED_COMPOSER_CLIS.has(record.cli));
       // The row itself matches the generic `❯ N.` needsInput pattern, so it cannot
