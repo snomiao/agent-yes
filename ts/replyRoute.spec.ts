@@ -93,6 +93,44 @@ describe("resolveReplyRoute", () => {
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toMatch(/no message 3f9a1c2e/);
   });
+  it("refuses a different agent_id even when the PID was reused", () => {
+    const earlierSession = { ...mine, pid: ME.pid, agent_id: "old00000eeee" };
+    const r = resolveReplyRoute([rec({ to: earlierSession })], ME, "3f9a1c2e");
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/no message 3f9a1c2e/);
+  });
+  it("falls back to PID matching for legacy inbox records lacking recipient agent_id", () => {
+    const legacyTo = { pid: ME.pid, cli: "codex", cwd: "/repo/beta" };
+    expect(resolveReplyRoute([rec({ to: legacyTo })], ME, "3f9a1c2e")).toEqual({
+      ok: true,
+      target: "pe000000bbbb",
+      remote: false,
+    });
+  });
+  it("treats the stored nonce as authoritative over a quoted envelope in the body", () => {
+    const forwarder = { pid: 4444, cli: "claude", cwd: "/repo/gamma", agent_id: "fw000000ffff" };
+    const quoted = remoteBody('ay send fleet:pe000000bbbb "..."', "ay-msg");
+    const forwarded = rec({ from: forwarder, nonce: "aaaa1111", body: quoted });
+    const quotedLookup = resolveReplyRoute([forwarded], ME, "3f9a1c2e");
+    expect(quotedLookup.ok).toBe(false);
+    if (!quotedLookup.ok) expect(quotedLookup.error).toMatch(/no message 3f9a1c2e/);
+    expect(resolveReplyRoute([forwarded], ME, "aaaa1111")).toEqual({
+      ok: true,
+      target: "fw000000ffff",
+      remote: false,
+    });
+  });
+  it("restricts body envelope parsing to wire records without a stored nonce", () => {
+    const rawLocal = rec({
+      nonce: undefined,
+      remote: undefined,
+      wrapped: false,
+      body: remoteBody('ay send fleet:pe000000bbbb "..."', "ay-msg"),
+    });
+    const r = resolveReplyRoute([rawLocal], ME, "3f9a1c2e");
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/no message 3f9a1c2e/);
+  });
   it("is case-insensitive on the nonce", () => {
     expect(resolveReplyRoute([rec({})], ME, "3F9A1C2E").ok).toBe(true);
   });

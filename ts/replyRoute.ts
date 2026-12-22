@@ -79,11 +79,11 @@ export function resolveReplyRoute(
   me: { agent_id?: string | null; pid?: number | null },
   nonce: string,
 ): ReplyRoute {
-  const hits = inbox.filter(
-    (rec) =>
-      partyMatches(rec.to, me.agent_id, me.pid) &&
-      (rec.nonce?.toLowerCase() === nonce.toLowerCase() || bodyHasNonce(rec.body, nonce)),
-  );
+  const hits = inbox.filter((rec) => {
+    if (!partyMatches(rec.to, me.agent_id, me.pid)) return false;
+    if (rec.nonce) return rec.nonce.toLowerCase() === nonce.toLowerCase();
+    return Boolean(rec.remote) && bodyHasNonce(rec.body, nonce);
+  });
   if (hits.length === 0)
     return {
       ok: false,

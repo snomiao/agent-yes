@@ -231,14 +231,15 @@ export function mailboxPath(cwd: string, box: Mailbox): string {
 }
 
 /** Whether a mail party is the agent identified by (agentId, pid). Prefers the
- * stable agent_id (survives restart); falls back to pid for legacy records. */
+ * stable agent_id (survives restart); falls back to pid only when either side
+ * lacks an agent_id (legacy records). */
 export function partyMatches(
   party: MailParty | null,
   agentId: string | null | undefined,
   pid: number | null | undefined,
 ): boolean {
   if (!party) return false;
-  if (agentId && party.agent_id && party.agent_id === agentId) return true;
+  if (agentId && party.agent_id) return party.agent_id === agentId;
   if (typeof pid === "number" && party.pid === pid) return true;
   return false;
 }
