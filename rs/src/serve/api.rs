@@ -1344,6 +1344,74 @@ fn control_code(name: &str) -> &'static str {
     }
 }
 
+/// Is `s` PURELY terminal auto-reply chatter — one or more Cursor Position
+/// Reports (`ESC[r;cR`, incl. the `?`-prefixed DECXCPR form), Device
+/// Attributes (`ESC[?..c` / `ESC[>..c`) or Device Status Reports (`ESC[<n>n`)?
+/// Mirrors `isTerminalReply` in `ts/terminalReply.ts`: such writes are protocol
+/// noise, not input, so they must not advance the input activity marker.
+pub(crate) fn is_terminal_reply(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() {
+        if !(b[i] == 0x1b && b.get(i + 1) == Some(&b'[')) {
+            return false;
+        }
+        i += 2;
+        let start = i;
+        match b.get(i) {
+            Some(b'?') => {
+                // `?<digits;...>R` (DECXCPR) or `?<digits;...>c` (DA)
+                i += 1;
+                let s0 = i;
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b';') {
+                    i += 1;
+                }
+                match b.get(i) {
+                    Some(b'c') => {}
+                    Some(b'R') if i > s0 && b[s0].is_ascii_digit() => {}
+                    _ => return false,
+                }
+            }
+            Some(b'>') => {
+                i += 1;
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b';') {
+                    i += 1;
+                }
+                if b.get(i) != Some(&b'c') {
+                    return false;
+                }
+            }
+            _ => {
+                // `<digits;...>R` (CPR) or `<digits?>n` (DSR)
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b';') {
+                    i += 1;
+                }
+                let params = &b[start..i];
+                match b.get(i) {
+                    Some(b'n') if params.iter().all(|c| c.is_ascii_digit()) => {}
+                    Some(b'R')
+                        if !params.is_empty()
+                            && params[0].is_ascii_digit()
+                            && !params.ends_with(b";") =>
+                    {
+                        if params.contains(&b';')
+                            && params.split(|c| *c == b';').any(|p| p.is_empty())
+                        {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
 fn write_fifo(path: &str, data: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -1474,7 +1542,11 @@ async fn handle_send(body: &str) -> ApiResponse {
     };
     match result {
         Ok(()) => {
-            crate::fifo::touch_input_activity(rec.pid);
+            // Terminal auto-replies forwarded by a viewer are protocol noise, not
+            // input: only meaningful writes advance the idle clock's marker.
+            if !is_terminal_reply(&msg) {
+                crate::fifo::touch_input_activity(rec.pid);
+            }
             json_res(
                 200,
                 &json!({
@@ -2384,6 +2456,31 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(String::from_utf8_lossy(&incremental).contains("incremental"));
+    }
+
+    #[test]
+    fn terminal_auto_replies_are_not_meaningful_input() {
+        for reply in [
+            "\x1b[12;40R",
+            "\x1b[?12;40R",
+            "\x1b[?62;1c",
+            "\x1b[>0;276;0c",
+            "\x1b[0n",
+            "\x1b[12;40R\x1b[?62;1c",
+        ] {
+            assert!(is_terminal_reply(reply), "{reply:?} is an auto-reply");
+        }
+        for typed in [
+            "",
+            "hello",
+            "\x1b[A",
+            "ls\r",
+            "\x1b[12;40Rx",
+            "x\x1b[0n",
+            "\x1b[;R",
+        ] {
+            assert!(!is_terminal_reply(typed), "{typed:?} is real input");
+        }
     }
 
     #[test]

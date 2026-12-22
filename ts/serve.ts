@@ -5181,6 +5181,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
           await withIpcLock(record.pid, async () => {
             await writeToIpc(record.fifo_file!, lines.join("\n") + "\n");
           });
+          // Delivered stream input: stamp the shared `.input` marker (never `.stdin`).
+          await touchInputActivity(record.pid);
           return Response.json({
             ok: true,
             pid: record.pid,
