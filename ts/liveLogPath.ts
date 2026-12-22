@@ -35,6 +35,35 @@ export async function resolveLiveLogPath(
   return null;
 }
 
+const PROC_FD_RE = /(?:^|\/)proc\/\d+\/fd\/\d+$/;
+const RECOVERED_FD_CACHE_MAX = 256;
+
+/** Last expected original log path recorded for a recovered proc fd path. */
+const recoveredFdExpected = new Map<string, string>();
+
+/**
+ * Re-check a recovered `/proc/<pid>/fd/<n>` path before reading from it.
+ *
+ * `/proc/<pid>/fd/<n>` follows the descriptor number, not the inode: if the
+ * writer closes fd `<n>` and reuses the number for another file, reading the
+ * cached path would silently read an unrelated file. Returns `livePath` when
+ * it is a regular path or its symlink still targets `expectedLogPath` (or
+ * `${expectedLogPath} (deleted)`), and `null` if the descriptor vanished or
+ * now points somewhere else.
+ */
+export async function revalidateLiveLogPath(
+  livePath: string | null | undefined,
+  expectedLogPath?: string | null,
+): Promise<string | null> {
+  if (!livePath) return null;
+  const expected = expectedLogPath ?? recoveredFdExpected.get(livePath);
+  if (!expected || livePath === expected) return livePath;
+  if (!PROC_FD_RE.test(livePath)) return livePath;
+  const target = await readlink(livePath).catch(() => null);
+  if (target === expected || target === `${expected} (deleted)`) return livePath;
+  return null;
+}
+
 /**
  * `record` with `log_file` pointing at something readable: the recorded path,
  * or the writer's open descriptor when the path was unlinked. Unchanged for
@@ -50,5 +79,12 @@ export async function withLiveLogPath<
     [record.wrapper_pid, record.pid],
     procRoot,
   );
-  return live && live !== record.log_file ? { ...record, log_file: live } : record;
+  if (live && live !== record.log_file) {
+    if (recoveredFdExpected.size >= RECOVERED_FD_CACHE_MAX) {
+      recoveredFdExpected.delete(recoveredFdExpected.keys().next().value!);
+    }
+    recoveredFdExpected.set(live, record.log_file!);
+    return { ...record, log_file: live };
+  }
+  return record;
 }

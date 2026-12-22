@@ -141,7 +141,7 @@ import {
 } from "./remoteHealth.ts";
 import { isWebrtcSpec } from "./webrtcLink.ts";
 import { withIpcLock } from "./ipcLock.ts";
-import { withLiveLogPath } from "./liveLogPath.ts";
+import { revalidateLiveLogPath, withLiveLogPath } from "./liveLogPath.ts";
 import {
   clearRestartRequest,
   isDescendantOf,
@@ -5651,8 +5651,9 @@ export async function readComposerState(
   record: GlobalPidRecord,
   windows = COMPOSER_WINDOWS,
 ): Promise<ComposerState> {
-  const logPath = record.log_file;
-  if (!logPath) return { kind: "unknown", reason: "no log file recorded" };
+  if (!record.log_file) return { kind: "unknown", reason: "no log file recorded" };
+  const logPath = await revalidateLiveLogPath(record.log_file);
+  if (!logPath) return { kind: "unknown", reason: "recovered log descriptor changed or closed" };
   const ruled = BOXED_COMPOSER_CLIS.has(record.cli);
   try {
     const rows = await renderComposerRows({ ...record, log_file: logPath }, windows);
@@ -5695,9 +5696,10 @@ export const DRAFT_STABLE_WAITS_MS = [1000, 2000, 4000, 8000];
 
 /** The bottom of the screen as plain text, to tell "unchanged" from "changed". */
 async function composerFingerprint(record: GlobalPidRecord): Promise<string | null> {
-  if (!record.log_file) return null;
+  const logPath = await revalidateLiveLogPath(record.log_file);
+  if (!logPath) return null;
   try {
-    const rows = await renderComposerRows({ ...record, log_file: record.log_file });
+    const rows = await renderComposerRows({ ...record, log_file: logPath });
     return rows
       ? rows
           .slice(-8)
@@ -6359,11 +6361,17 @@ async function renderSendScreen(
   record: GlobalPidRecord & { log_file: string },
   geometry?: RenderGeom,
 ): Promise<string[] | null> {
+  const logPath = await revalidateLiveLogPath(record.log_file);
+  if (!logPath) return null;
   if (record.cli === "claude") {
-    const rows = await renderComposerRows(record, COMPOSER_WINDOWS, true).catch(() => undefined);
+    const rows = await renderComposerRows(
+      { ...record, log_file: logPath },
+      COMPOSER_WINDOWS,
+      true,
+    ).catch(() => undefined);
     if (rows !== undefined) return rows ? rows.map((r) => r.text) : null;
   }
-  return await renderLogTailLines(record.log_file, 40, geometry);
+  return await renderLogTailLines(logPath, 40, geometry);
 }
 
 export const SEND_EXIT_QUEUED = 4;
@@ -7597,9 +7605,10 @@ async function cmdSend(
   // message landed and how the agent reacted — no separate `ay tail` round-trip.
   // Rendered fresh from the log after the settle/confirm wait above, so it
   // reflects the post-submit state. Best-effort: a missing/empty log just skips.
-  if (record.log_file) {
+  const tailLogPath = await revalidateLiveLogPath(record.log_file);
+  if (tailLogPath) {
     const geom = (await readAgentPtysize(record)) ?? undefined;
-    const tail = (await renderLogTailLines(record.log_file, 10, geom)) ?? [];
+    const tail = (await renderLogTailLines(tailLogPath, 10, geom)) ?? [];
     let end = tail.length;
     while (end > 0 && tail[end - 1]!.trim() === "") end--; // drop trailing blanks
     const trimmed = tail.slice(0, end);

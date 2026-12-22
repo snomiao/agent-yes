@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, open, rm, symlink, unlink, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { resolveLiveLogPath, withLiveLogPath } from "./liveLogPath.ts";
+import { resolveLiveLogPath, revalidateLiveLogPath, withLiveLogPath } from "./liveLogPath.ts";
 import { eventFile } from "./stream/state.ts";
 
 const dirs: string[] = [];
@@ -55,6 +55,34 @@ describe("resolveLiveLogPath", () => {
     );
     expect(rec.log_file).toBe(log);
     expect(eventFile(rec)).toBe(path.join(d, "123.events.jsonl"));
+  });
+
+  it("revalidates a recovered proc fd and returns null if the fd was reused or closed", async () => {
+    const d = await tmp();
+    const log = path.join(d, "123.raw.log");
+    const other = path.join(d, "other.txt");
+    const fdDir = path.join(d, "proc", "123", "fd");
+    const fdLink = path.join(fdDir, "12");
+    await mkdir(fdDir, { recursive: true });
+    await symlink(`${log} (deleted)`, fdLink);
+
+    const rec = await withLiveLogPath({ pid: 123, log_file: log }, path.join(d, "proc"));
+    expect(rec.log_file).toBe(fdLink);
+    expect(await revalidateLiveLogPath(rec.log_file)).toBe(fdLink);
+    expect(await revalidateLiveLogPath(fdLink, log)).toBe(fdLink);
+
+    // Simulate the writer closing fd 12 and reusing it for an unrelated file.
+    await unlink(fdLink);
+    await symlink(other, fdLink);
+    expect(await revalidateLiveLogPath(rec.log_file)).toBe(null);
+    expect(await revalidateLiveLogPath(fdLink, log)).toBe(null);
+
+    // Simulate fd 12 closing completely.
+    await unlink(fdLink);
+    expect(await revalidateLiveLogPath(fdLink, log)).toBe(null);
+
+    // Regular non-proc paths pass through unchanged.
+    expect(await revalidateLiveLogPath(log, log)).toBe(log);
   });
 
   it.skipIf(process.platform !== "linux")(
