@@ -2829,9 +2829,13 @@ fn labelled_codex_session_id(output: &str) -> Option<String> {
         .lines()
         .find_map(|line| {
             let lower = line.to_ascii_lowercase();
-            (lower.contains("codex resume ") || lower.contains("session id:"))
-                .then(|| codex_sessions::extract_session_id(line))
-                .flatten()
+            // Only the text AFTER the label can name the session: an unrelated UUID
+            // earlier on the line (`<request-id>\rcodex resume <session-id>`) must not win.
+            let after = ["codex resume ", "session id:"]
+                .iter()
+                .filter_map(|label| lower.find(label).map(|i| i + label.len()))
+                .min()?;
+            codex_sessions::extract_session_id(&line[after..])
         })
 }
 
@@ -3738,9 +3742,39 @@ mod tests {
         assert!(h.ctx.detect_codex_startup_update());
     }
 
-    static STORED_SKIP: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    fn record_store_skip(_cwd: &str, id: &str) {
-        STORED_SKIP.lock().unwrap().push(id.to_string());
+    // One capture sink per test: tests run in parallel, so none may share state.
+    macro_rules! store_probe {
+        ($stored:ident, $record:ident) => {
+            static $stored: Mutex<Vec<String>> = Mutex::new(Vec::new());
+            fn $record(_cwd: &str, id: &str) {
+                $stored.lock().unwrap().push(id.to_string());
+            }
+        };
+    }
+    store_probe!(STORED_RESUME, record_store_resume);
+    store_probe!(STORED_SPLIT, record_store_split);
+    store_probe!(STORED_REQUEST, record_store_request);
+
+    #[tokio::test]
+    async fn a_request_uuid_before_the_label_is_not_the_session() {
+        let mut h = Harness::with_cli("codex");
+        h.ctx.codex_session_store = record_store_request;
+        h.ctx
+            .record_output(
+                "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n",
+                &h.tx,
+            )
+            .await;
+        h.ctx
+            .record_output(
+                "\x1b[?1049l\r\n12345678-1234-4123-8123-123456789abc\rcodex resume 123e4567-e89b-42d3-a456-426614174333\r\n",
+                &h.tx,
+            )
+            .await;
+        assert_eq!(
+            STORED_REQUEST.lock().unwrap().as_slice(),
+            ["123e4567-e89b-42d3-a456-426614174333"]
+        );
     }
 
     #[tokio::test]
@@ -3763,8 +3797,7 @@ mod tests {
     #[tokio::test]
     async fn skipped_update_still_captures_the_resume_session() {
         let mut h = Harness::with_cli("codex");
-        h.ctx.codex_session_store = record_store_skip;
-        STORED_SKIP.lock().unwrap().clear();
+        h.ctx.codex_session_store = record_store_resume;
         h.ctx
             .record_output(
                 "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n",
@@ -3780,15 +3813,14 @@ mod tests {
             )
             .await;
         assert_eq!(
-            STORED_SKIP.lock().unwrap().as_slice(),
+            STORED_RESUME.lock().unwrap().as_slice(),
             ["123e4567-e89b-42d3-a456-426614174111"]
         );
     }
     #[tokio::test]
     async fn skipped_update_still_captures_the_resume_session_across_split_reads() {
         let mut h = Harness::with_cli("codex");
-        h.ctx.codex_session_store = record_store_skip;
-        STORED_SKIP.lock().unwrap().clear();
+        h.ctx.codex_session_store = record_store_split;
         h.ctx
             .record_output(
                 "\x1b[?1049h\x1b[1mUpdate available\x1b[0m\r\n1. Update now\r\n2. Skip\r\n",
@@ -3803,12 +3835,12 @@ mod tests {
                 &h.tx,
             )
             .await;
-        assert!(STORED_SKIP.lock().unwrap().is_empty());
+        assert!(STORED_SPLIT.lock().unwrap().is_empty());
         h.ctx
             .record_output("123e4567-e89b-42d3-a456-426614174222\r\n", &h.tx)
             .await;
         assert_eq!(
-            STORED_SKIP.lock().unwrap().as_slice(),
+            STORED_SPLIT.lock().unwrap().as_slice(),
             ["123e4567-e89b-42d3-a456-426614174222"]
         );
     }
