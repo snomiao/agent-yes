@@ -1513,7 +1513,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `                                        agent's whole process tree, + box vitals\n` +
       `  ay usage [--json]                   workspace token/quota observations\n` +
       `  ay usage pace [adaptive|manual|off]  control admission pacing in this workspace\n` +
-      `  ay tail [-f] [-n N] <keyword>       smart tail (16 lines, or 10 above input box), -f to follow\n` +
+      `  ay tail [-f] [-n N] <keyword> [--latest]       smart tail, -f to follow\n  ay tail --all [keyword]             snapshots of matching live agents\n` +
       `  ay tail <keyword> --until TEXT      block until TEXT is printed, then exit 0\n` +
       `      [--timeout 10m] [-q] [--regex]    (1 = agent exited without it, 2 = no match,\n` +
       `      [--fail-on TEXT] [--count N]       3 = --fail-on hit first)\n` +
@@ -1772,19 +1772,19 @@ async function pickInteractive(matches: GlobalPidRecord[]): Promise<GlobalPidRec
   process.stderr.write(`Multiple matches — select with ↑↓ Enter (or type 1-${list.length}):\n`);
   render();
 
-  // Open /dev/tty directly so the picker works even when stdin is piped
-  // (e.g. `! ay tail foo` in Claude Code, or `ay tail foo | head`).
-  const { openSync } = await import("fs");
-  const { ReadStream } = await import("tty");
-  const fd = openSync("/dev/tty", "r+");
-  const tty = new ReadStream(fd);
-
+  // Unix can read the controlling terminal even with piped stdin. Windows
+  // borrows console stdin, which attach needs again after selection.
+  const borrowed = process.platform === "win32";
+  const tty = borrowed
+    ? process.stdin
+    : new (await import("tty")).ReadStream((await import("fs")).openSync("/dev/tty", "r+"));
+  const wasRaw = !!tty.isRaw;
+  const wasFlowing = tty.readableFlowing === true;
   const write = (s: string) => process.stderr.write(s);
 
   return new Promise((resolve) => {
     tty.setRawMode(true);
     tty.resume();
-    tty.setEncoding("utf8");
 
     const redraw = () => {
       write(`\x1b[${list.length}A\x1b[0J`);
@@ -1794,11 +1794,12 @@ async function pickInteractive(matches: GlobalPidRecord[]): Promise<GlobalPidRec
     const cleanup = () => {
       tty.off("data", onData);
       try {
-        tty.setRawMode(false);
+        tty.setRawMode(wasRaw);
       } catch {
         /* ignore */
       }
-      tty.destroy();
+      if (!borrowed) tty.destroy();
+      else if (!wasFlowing) tty.pause();
     };
 
     // Buffer partial escape sequences — arrow keys (\x1b[A/B) can arrive split
@@ -1938,7 +1939,7 @@ export async function resolveOne(
   if (byAgentId.length === 1) return byAgentId[0]!;
   if (matches.length === 1) return matches[0]!;
   if (opts.latest) return matches[0]!; // already sorted newest-first
-  if (process.stderr.isTTY && process.platform !== "win32") {
+  if (process.stderr.isTTY && (process.platform !== "win32" || process.stdin.isTTY)) {
     try {
       const chosen = await pickInteractive(matches);
       if (chosen) return chosen;
@@ -4113,7 +4114,11 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
         "Line-buffered plain text for pipes/scripts (no ANSI redraws or spinner). " +
         "Auto-enabled when stdout is not a TTY.",
     })
-    .option("all", { type: "boolean", default: false, description: "Include exited agents" })
+    .option("all", {
+      type: "boolean",
+      default: false,
+      description: mode === "tail" ? "Show all matching live agents" : "Include exited agents",
+    })
     .option("latest", {
       type: "boolean",
       default: false,
@@ -4175,13 +4180,16 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
     if (untilTimeoutMs === null) throw new Error(`invalid --timeout value: ${argv.timeout}`);
   }
   const opts: CommonOpts = {
-    all: argv.all,
-    active: false,
+    all: mode !== "tail" && argv.all,
+    active: mode === "tail",
     json: false,
     latest: argv.latest,
     cwdScope: typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null,
   };
   const keyword = argv._[0] !== undefined ? String(argv._[0]) : undefined;
+  const multi = mode === "tail" && argv.all;
+  if (multi && (argv.latest || argv.follow || until !== null))
+    throw new Error("--all shows snapshots only and conflicts with --latest, --follow and --until");
   if (keyword) {
     const remote = await resolveRemoteSpec(keyword);
     const nFlag2 = argv.n;
@@ -4189,6 +4197,7 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
     const n2 = explicitN2 ? Math.floor(nFlag2) : mode === "cat" ? 0 : 96;
     const reconnectTimeoutMs = ((argv["reconnect-timeout"] as number) ?? 120) * 1000;
     if (remote) {
+      if (multi) throw new Error("--all requires a local target");
       if (untilMatch === null)
         return runRemoteRead(
           remote,
@@ -4222,95 +4231,91 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
         ? 0
         : 96;
 
-  const record = await resolveOne(keyword, opts);
-  const logPath = record.log_file;
-  if (!logPath) {
-    throw new Error(`pid ${record.pid}: no log_file recorded`);
-  }
-
-  // Mark that we've looked at this agent. `ay send` uses this to refuse firing
-  // at an agent the sender hasn't read recently (the wrong-target guard).
-  const reader = await senderContext();
-  await recordRead(reader.key, record.pid);
-
-  let stats;
-  try {
-    stats = await stat(logPath);
-  } catch {
-    throw new Error(`pid ${record.pid}: log file not found at ${logPath}`);
-  }
-  if (!stats.isFile()) {
-    throw new Error(`pid ${record.pid}: log path is not a file: ${logPath}`);
-  }
-
-  const buf = await readLogForRender(logPath);
-  const size = await readAgentPtysize(record);
-  const notes = await readNotes();
-  const noteLabel = notes.get(record.pid);
-  const header = noteLabel
-    ? `[pid ${record.pid}  ${shortenPath(record.cwd)}  * ${noteLabel}]`
-    : `[pid ${record.pid}  ${shortenPath(record.cwd)}]`;
-
-  if (follow) {
-    // Follow mode ignores pagination: print the initial context, then stream deltas.
-    const rendered =
-      record.mode === "stream"
-        ? n
-          ? Buffer.from(buf).toString("utf8").trimEnd().split("\n").slice(-n).join("\n")
-          : Buffer.from(buf).toString("utf8")
-        : await renderRawLog(buf, { mode, n, cols: size?.cols, rows: size?.rows });
-    process.stderr.write(header + "\n");
-    // `--until -q` is a predicate, not a reader: no context window, no stream —
-    // only the matching line, so a caller can capture it without filtering.
-    const streaming = !(untilMatch && argv.quiet);
-    if (streaming) {
-      process.stdout.write(rendered);
-      if (!rendered.endsWith("\n")) process.stdout.write("\n");
+  if (!multi) return readRecord(await resolveOne(keyword, opts));
+  const matches = await listRecords(keyword, opts);
+  if (!matches.length) throw new Error("no matching live agents");
+  let code = 0;
+  for (const record of matches) {
+    try {
+      await readRecord(record);
+    } catch (error) {
+      process.stderr.write(`ay tail: ${String(error)}\n`);
+      code = 1;
     }
-    // The tallies outlive the backlog scan: under --match-backlog a `--count 3`
-    // wait that already saw 2 hits in the context window needs only 1 more from
-    // the live stream, so the counts must carry into the follow.
-    const tally = untilMatch ? makeTally(untilMatch, untilCount) : null;
-    const failTally = failMatch ? makeTally(failMatch, 1) : null;
-    // --match-backlog: test the context window we just printed. Off by default,
-    // because a hit left over from a PREVIOUS run of the same task would exit 0
-    // immediately — the silent-wrong-answer failure, versus a loud --timeout.
-    if (tally && argv["match-backlog"]) {
-      const lines = rendered.split("\n");
-      // --fail-on first: if both already sit in the backlog, the failure is the
-      // honest verdict — reporting the success pattern would hide it.
-      if (failTally?.feedAll(lines))
-        return reportUntil("failed", failTally.last, Boolean(argv.quiet), failOn);
-      if (tally.feedAll(lines)) return reportUntil("match", tally.last, Boolean(argv.quiet));
+  }
+  return code;
+
+  async function readRecord(record: GlobalPidRecord): Promise<number> {
+    const logPath = record.log_file;
+    if (!logPath) {
+      throw new Error(`pid ${record.pid}: no log_file recorded`);
     }
-    // Keep the read marker fresh while actively following, so a long-running
-    // `ay tail -f` doesn't "expire" past the send window mid-watch.
-    const refresh = setInterval(() => void recordRead(reader.key, record.pid), 30_000);
-    refresh.unref?.();
-    // Seed the follow from the log's REAL byte frontier (`stats.size`), not
-    // `buf.length` — `buf` may be a capped tail window, so its length is not the
-    // file offset. `buf` still seeds the terminal render (identical final state).
-    if (record.mode === "stream")
-      return followTranscriptLocal(
-        logPath,
-        stats.size,
-        tally
-          ? {
-              tally,
-              failTally,
-              pattern: until as string,
-              failPattern: failOn,
-              quiet: Boolean(argv.quiet),
-              timeoutMs: untilTimeoutMs,
-              matchBacklog: Boolean(argv["match-backlog"]),
-              pid: record.pid,
-            }
-          : undefined,
-      );
-    return plain
-      ? followPlainLocal(
+
+    // Mark that we've looked at this agent. `ay send` uses this to refuse firing
+    // at an agent the sender hasn't read recently (the wrong-target guard).
+    const reader = await senderContext();
+    await recordRead(reader.key, record.pid);
+
+    let stats;
+    try {
+      stats = await stat(logPath);
+    } catch {
+      throw new Error(`pid ${record.pid}: log file not found at ${logPath}`);
+    }
+    if (!stats.isFile()) {
+      throw new Error(`pid ${record.pid}: log path is not a file: ${logPath}`);
+    }
+
+    const buf = await readLogForRender(logPath);
+    const size = await readAgentPtysize(record);
+    const notes = await readNotes();
+    const noteLabel = notes.get(record.pid);
+    const header = noteLabel
+      ? `[pid ${record.pid}  ${shortenPath(record.cwd)}  * ${noteLabel}]`
+      : `[pid ${record.pid}  ${shortenPath(record.cwd)}]`;
+
+    if (follow) {
+      // Follow mode ignores pagination: print the initial context, then stream deltas.
+      const rendered =
+        record.mode === "stream"
+          ? n
+            ? Buffer.from(buf).toString("utf8").trimEnd().split("\n").slice(-n).join("\n")
+            : Buffer.from(buf).toString("utf8")
+          : await renderRawLog(buf, { mode, n, cols: size?.cols, rows: size?.rows });
+      process.stderr.write(header + "\n");
+      // `--until -q` is a predicate, not a reader: no context window, no stream —
+      // only the matching line, so a caller can capture it without filtering.
+      const streaming = !(untilMatch && argv.quiet);
+      if (streaming) {
+        process.stdout.write(rendered);
+        if (!rendered.endsWith("\n")) process.stdout.write("\n");
+      }
+      // The tallies outlive the backlog scan: under --match-backlog a `--count 3`
+      // wait that already saw 2 hits in the context window needs only 1 more from
+      // the live stream, so the counts must carry into the follow.
+      const tally = untilMatch ? makeTally(untilMatch, untilCount) : null;
+      const failTally = failMatch ? makeTally(failMatch, 1) : null;
+      // --match-backlog: test the context window we just printed. Off by default,
+      // because a hit left over from a PREVIOUS run of the same task would exit 0
+      // immediately — the silent-wrong-answer failure, versus a loud --timeout.
+      if (tally && argv["match-backlog"]) {
+        const lines = rendered.split("\n");
+        // --fail-on first: if both already sit in the backlog, the failure is the
+        // honest verdict — reporting the success pattern would hide it.
+        if (failTally?.feedAll(lines))
+          return reportUntil("failed", failTally.last, Boolean(argv.quiet), failOn);
+        if (tally.feedAll(lines)) return reportUntil("match", tally.last, Boolean(argv.quiet));
+      }
+      // Keep the read marker fresh while actively following, so a long-running
+      // `ay tail -f` doesn't "expire" past the send window mid-watch.
+      const refresh = setInterval(() => void recordRead(reader.key, record.pid), 30_000);
+      refresh.unref?.();
+      // Seed the follow from the log's REAL byte frontier (`stats.size`), not
+      // `buf.length` — `buf` may be a capped tail window, so its length is not the
+      // file offset. `buf` still seeds the terminal render (identical final state).
+      if (record.mode === "stream")
+        return followTranscriptLocal(
           logPath,
-          buf,
           stats.size,
           tally
             ? {
@@ -4324,54 +4329,75 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
                 pid: record.pid,
               }
             : undefined,
-          // Same geometry the static window above was rendered at, so the follow
-          // doesn't reflow mid-stream — and so `--until`'s lines are wrapped the
-          // way the runtime wraps them in the log it leaves behind on exit.
-          { cols: size?.cols, rows: size?.rows },
-        )
-      : followRawLocal(logPath, buf, stats.size);
-  }
+        );
+      return plain
+        ? followPlainLocal(
+            logPath,
+            buf,
+            stats.size,
+            tally
+              ? {
+                  tally,
+                  failTally,
+                  pattern: until as string,
+                  failPattern: failOn,
+                  quiet: Boolean(argv.quiet),
+                  timeoutMs: untilTimeoutMs,
+                  matchBacklog: Boolean(argv["match-backlog"]),
+                  pid: record.pid,
+                }
+              : undefined,
+            // Same geometry the static window above was rendered at, so the follow
+            // doesn't reflow mid-stream — and so `--until`'s lines are wrapped the
+            // way the runtime wraps them in the log it leaves behind on exit.
+            { cols: size?.cols, rows: size?.rows },
+          )
+        : followRawLocal(logPath, buf, stats.size);
+    }
 
-  // Static read: render the full log once, then window into the rendered lines
-  // so line numbers (and the pagination cursor in the footer) are exact.
-  const allLines =
-    record.mode === "stream"
-      ? Buffer.from(buf).toString("utf8").trimEnd().split("\n")
-      : await renderRawLogLines(buf, { cols: size?.cols, rows: size?.rows });
-  const total = allLines.length;
-  const win = resolveReadWindow({
-    total,
-    lines: allLines,
-    mode,
-    n: argv.n,
-    last: argv.last,
-    head: argv.head,
-    range: argv.range,
-    beforeLine: argv["before-line"] as number | undefined,
-    limit: argv.limit,
-  });
-  const rendered = allLines.slice(win.start, win.end).join("\n");
-  process.stderr.write(header + "\n");
-  process.stdout.write(rendered);
-  if (!rendered.endsWith("\n")) process.stdout.write("\n");
+    // Static read: render the full log once, then window into the rendered lines
+    // so line numbers (and the pagination cursor in the footer) are exact.
+    const allLines =
+      record.mode === "stream"
+        ? Buffer.from(buf).toString("utf8").trimEnd().split("\n")
+        : await renderRawLogLines(buf, { cols: size?.cols, rows: size?.rows });
+    const total = allLines.length;
+    const win = resolveReadWindow({
+      total,
+      lines: allLines,
+      mode,
+      n: argv.n,
+      last: argv.last,
+      head: argv.head,
+      range: argv.range,
+      beforeLine: argv["before-line"] as number | undefined,
+      limit: argv.limit,
+    });
+    const rendered = allLines.slice(win.start, win.end).join("\n");
+    if (multi) process.stdout.write(header + "\n");
+    else process.stderr.write(header + "\n");
+    process.stdout.write(rendered);
+    if (!rendered.endsWith("\n")) process.stdout.write("\n");
 
-  // Footer. When older lines exist above the view, print the exact "page up"
-  // cursor: `--before-line <first-visible>` round-trips to the page just above.
-  const firstVisible = win.start + 1; // 1-indexed
-  const shown = win.end - win.start;
-  const hints = [`\n`, `  ay ls                                 # list all agents\n`];
-  if (win.start > 0) {
+    if (multi) return 0;
+    // Footer. When older lines exist above the view, print the exact "page up"
+    // cursor: `--before-line <first-visible>` round-trips to the page just above.
+    const firstVisible = win.start + 1; // 1-indexed
+    const shown = win.end - win.start;
+    const hints = [`\n`, `  ay ls                                 # list all agents\n`];
+    if (win.start > 0) {
+      hints.push(
+        `  ay read ${record.pid} --before-line ${firstVisible} --limit ${shown || READ_PAGE_DEFAULT}   # older lines (page up)\n`,
+      );
+    }
     hints.push(
-      `  ay read ${record.pid} --before-line ${firstVisible} --limit ${shown || READ_PAGE_DEFAULT}   # older lines (page up)\n`,
+      `  ay read ${record.pid} --range A:B            # lines A..B of ${total}\n`,
+      `  ay tail -f ${record.pid}              # follow live output\n`,
+      `  ay send ${record.pid} "next: ..."      # send a prompt\n`,
     );
+    process.stderr.write(hints.join(""));
+    return 0;
   }
-  hints.push(
-    `  ay read ${record.pid} --range A:B            # lines A..B of ${total}\n`,
-    `  ay tail -f ${record.pid}              # follow live output\n`,
-    `  ay send ${record.pid} "next: ..."      # send a prompt\n`,
-  );
-  process.stderr.write(hints.join(""));
-  return 0;
 }
 
 /**
@@ -8428,7 +8454,6 @@ async function cmdAttach(rest: string[]): Promise<number> {
       default: "ctrl-\\",
       description: "Detach key name (see --code list; default: ctrl-\\)",
     })
-    .option("all", { type: "boolean", default: false, description: "Include exited agents" })
     .option("latest", { type: "boolean", default: false, description: "Use most recent match" })
     .option("cwd", { type: "string", description: "Restrict to agents under this dir" })
     .option("verbose", {
@@ -8443,8 +8468,8 @@ async function cmdAttach(rest: string[]): Promise<number> {
   const argv = await y.parseAsync();
   const verbose = Boolean(argv.verbose) || Boolean(process.env.VERBOSE);
   const opts: CommonOpts = {
-    all: argv.all,
-    active: false,
+    all: false,
+    active: true,
     json: false,
     latest: argv.latest,
     cwdScope: typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null,

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PASTE_END, PASTE_START } from "./bracketedPaste.ts";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "fs/promises";
 import { appendFileSync } from "fs";
+import { PassThrough } from "node:stream";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -708,6 +709,50 @@ describe("subcommands.matchKeyword", () => {
 describe("subcommands.resolveOne exact-identity precedence", () => {
   const opts = { all: false, active: false, json: true, latest: true, cwdScope: null };
 
+  it.runIf(process.platform === "win32")(
+    "picks on Windows and leaves stdin usable for attach",
+    async () => {
+      const { resolveOne } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      for (const pid of [1111, 2222]) {
+        await appendGlobalPid({
+          pid,
+          cli: "codex",
+          cwd: "/repo/alpha",
+          prompt: "pick-demo",
+          started_at: Date.now() - pid,
+          status: "active",
+          log_file: null,
+          exit_code: null,
+          exit_reason: null,
+        });
+      }
+      const input = Object.assign(new PassThrough(), {
+        isTTY: false,
+        isRaw: false,
+        setRawMode: vi.fn(),
+      });
+      const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+      const tty = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+      Object.defineProperty(process, "stdin", { configurable: true, value: input });
+      Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: true });
+      try {
+        const pick = () => resolveOne("pick-demo", { ...opts, latest: false });
+        await expect(pick()).rejects.toThrow(/disambiguate/);
+        input.isTTY = true;
+        input.write("\x1b[B\r");
+        expect((await pick()).pid).toBe(2222);
+        expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
+        expect(input.destroyed).toBe(false);
+        expect(input.listenerCount("data")).toBe(0);
+      } finally {
+        Object.defineProperty(process, "stdin", stdin);
+        if (tty) Object.defineProperty(process.stderr, "isTTY", tty);
+        else Reflect.deleteProperty(process.stderr, "isTTY");
+      }
+    },
+  );
+
   // Regression for the `/w/#room:206812` deep link rendering a sibling's terminal:
   // sharing the URL pastes the pid into other agents' prompts, so a bare pid
   // lookup fuzzily matched them too and the newest-first tiebreak won. Exact pid
@@ -826,6 +871,48 @@ describe("subcommands.runSubcommand routing", () => {
     expect(code).toBeNull();
   });
 
+  it("filters stale PIDs before attach and tail selection and tails every live match", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const errors = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
+      if (pid === 1113) throw new Error("gone");
+      return true;
+    });
+    try {
+      for (const pid of [1111, 1112, 1113]) {
+        const log_file = path.join(testHome, String(pid));
+        await writeFile(log_file, "sample-" + pid + "\r\n");
+        await appendGlobalPid({
+          pid,
+          cli: "demo",
+          cwd: testHome,
+          prompt: null,
+          log_file,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: pid,
+        });
+      }
+      const run = (...args: string[]) => runSubcommand(["bun", "cli.js", ...args]);
+      expect(await run("attach", "demo", "--latest")).toBe(1);
+      expect(errors.mock.calls.flat().join("")).toContain("pid 1112: no fifo_file");
+      expect(await run("tail", "demo", "--latest")).toBe(0);
+      expect(output.mock.calls.flat().join("").trim()).toBe("sample-1112");
+      output.mockClear();
+      expect(await run("tail", "--all")).toBe(0);
+      const text = output.mock.calls.flat().join("");
+      expect(text).toMatch(/pid 1112.*sample-1112.*pid 1111.*sample-1111/s);
+      expect(text).not.toContain("1113");
+    } finally {
+      kill.mockRestore();
+      output.mockRestore();
+      errors.mockRestore();
+    }
+  });
+
   // `ay attach . opencode` took `.` alone, which matched every agent in the dir.
   it("attach ANDs all of its positional tokens into one keyword", async () => {
     const { runSubcommand } = await loadModule();
@@ -847,7 +934,7 @@ describe("subcommands.runSubcommand routing", () => {
       const agents = [
         [3101, "claude"],
         [3102, "codex"],
-        [3103, "opencode"],
+        [process.pid, "opencode"],
       ] as const;
       for (const [pid, cli] of agents)
         await appendGlobalPid({ ...base, pid, cli, started_at: Date.now() - pid });
@@ -857,7 +944,7 @@ describe("subcommands.runSubcommand routing", () => {
       };
       // Resolves to the opencode agent alone; this fixture gives it no input channel.
       expect(await runSubcommand(["bun", "cli.js", "attach", ".", "opencode"])).toBe(1);
-      expect(stderr.join("")).toContain("ay attach: pid 3103: no fifo_file recorded");
+      expect(stderr.join("")).toContain(`ay attach: pid ${process.pid}: no fifo_file recorded`);
       stderr.length = 0;
       expect(await runSubcommand(["bun", "cli.js", "attach", ".", "nothing"])).toBe(1);
       expect(stderr.join("")).toContain('no agent matched ". nothing"');
