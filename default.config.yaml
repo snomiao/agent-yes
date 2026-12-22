@@ -422,6 +422,9 @@ clis:
 
   codex:
     promptArg: first-arg
+    restoreArgs:
+      - resume
+      - --last
     # Verified the same way as claude's — codex's PTY log carries ESC[?2004h,
     # so it honours a framed paste. That is the claim being made here; codex was
     # NOT observed splitting an unframed burst the way claude does. Sending one
@@ -644,6 +647,8 @@ clis:
     # one makes it try to `cd` into it and die. The prompt goes via --prompt,
     # which starts the TUI with the message already sent.
     promptArg: --prompt
+    restoreArgs:
+      - --continue
     install:
       bash: "curl -fsSL https://opencode.ai/install | bash"
       npm: "npm i -g opencode-ai"

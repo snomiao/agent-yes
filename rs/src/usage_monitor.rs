@@ -1,7 +1,16 @@
-//! Workspace usage monitoring is shared with the JS collectors. A worker lives
-//! only as long as this wrapper; the cache and pacing policy remain in the cwd.
-use std::path::Path;
-use std::process::{Command, Stdio};
+//! Workspace usage monitoring and admission pacing (native Rust, zero Bun spawning).
+//!
+//! When pacing is off (the default `mode == "off"` or absent `policy.json`),
+//! `prepare()` does zero background spawning and zero polling.
+//! When pacing is enabled (`"adaptive"` or `"manual"`), `prepare()` runs
+//! native in-process collection + pacing wait and starts a single lightweight
+//! in-process background thread that exits automatically with this process.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+static WATCH_STARTED: AtomicBool = AtomicBool::new(false);
 
 pub fn cache_agy(cwd: &str, pid: u32, limits: &[crate::quota_wait::UsageLimit]) {
     use sha2::{Digest, Sha256};
@@ -30,105 +39,64 @@ pub fn cache_agy(cwd: &str, pid: u32, limits: &[crate::quota_wait::UsageLimit]) 
 }
 
 fn supported(cli: &str) -> bool {
-    matches!(cli, "claude" | "codex" | "gemini")
+    crate::usage::is_usage_provider(cli)
 }
 
 /// Workspace admission pacing is opt-in via `<cwd>/.agent-yes/usage/policy.json`.
 /// Missing, unreadable, or `"off"` policies must never stall agent startup.
-fn pacing_enabled(cwd: &str) -> bool {
-    let path = Path::new(cwd)
-        .join(".agent-yes")
-        .join("usage")
-        .join("policy.json");
-    let Ok(bytes) = std::fs::read(path) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    matches!(value["mode"].as_str(), Some("adaptive" | "manual"))
+pub fn pacing_enabled(cwd: &str) -> bool {
+    crate::usage::pace::pacing_enabled(Path::new(cwd))
+}
+
+fn start_in_process_watch(cwd: PathBuf) {
+    if WATCH_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("ay-usage-watch".to_string())
+        .spawn(move || {
+            let home = crate::usage::store::default_home();
+            let index_path = crate::usage::store::usage_dir(&cwd).join("collector-index.json");
+            let mut cache = crate::usage::store::CollectorCache::load(&index_path);
+            loop {
+                std::thread::sleep(Duration::from_secs(30));
+                if !crate::usage::pace::pacing_enabled(&cwd) {
+                    continue;
+                }
+                let _ = crate::usage::store::collect_usage_in(&cwd, &home, Some(&mut cache));
+                let _ = crate::usage::pace::publish_usage_pace(&cwd);
+            }
+        });
 }
 
 pub fn prepare(cwd: &str, cli: &str) -> anyhow::Result<()> {
-    // Strip launcher vars immediately so they never leak into the spawned CLI.
-    let runtime = std::env::var("AGENT_YES_USAGE_RUNTIME").ok();
-    let entry = std::env::var("AGENT_YES_USAGE_ENTRY").ok();
+    // Strip legacy launcher vars immediately so they never leak into the spawned CLI.
     std::env::remove_var("AGENT_YES_USAGE_RUNTIME");
     std::env::remove_var("AGENT_YES_USAGE_ENTRY");
     if !supported(cli) {
         return Ok(());
     }
-    // Supplied by the JS launcher, including detached and exec-replaced runs.
-    // A standalone native binary has no JS collectors to invoke.
-    let (Some(runtime), Some(entry)) = (runtime, entry) else {
+    if !pacing_enabled(cwd) {
+        // Default mode ("off"): zero background spawning, zero polling.
         return Ok(());
-    };
-    let command = || {
-        let mut cmd = Command::new(&runtime);
-        cmd.arg(&entry)
-            .arg("usage")
-            .current_dir(cwd)
-            .stdin(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        cmd
-    };
-    if let Err(error) = command()
-        .args([
-            "watch",
-            "--quiet",
-            "--cwd",
-            cwd,
-            "--parent",
-            &std::process::id().to_string(),
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        tracing::warn!("Could not start workspace usage watch: {error}");
     }
-    if pacing_enabled(cwd) {
-        match command()
-            .args(["wait", cli, "--cwd", cwd])
-            .stdout(Stdio::null())
-            .status()
-        {
-            Ok(status) if status.success() => {}
-            Ok(status) => tracing::warn!(
-                "Workspace usage pacing check exited with {status}; continuing startup"
-            ),
-            Err(error) => {
-                tracing::warn!("Workspace usage pacing check failed to launch: {error}");
-            }
-        }
+    let cwd_path = PathBuf::from(cwd);
+    if let Err(error) = crate::usage::store::collect_usage(&cwd_path) {
+        tracing::warn!("Workspace usage collection failed: {error}");
     }
+    if let Err(error) = crate::usage::pace::publish_usage_pace(&cwd_path) {
+        tracing::warn!("Workspace usage pace publish failed: {error}");
+    }
+    if let Err(error) = crate::usage::pace::wait_for_usage_pace(&cwd_path, cli) {
+        tracing::warn!("Workspace usage pacing wait failed: {error}; continuing startup");
+    }
+    start_in_process_watch(cwd_path);
     Ok(())
 }
 
 pub fn retry_allowed(cwd: &str, cli: &str, since_input_ms: u64) -> bool {
-    if !supported(cli) {
-        return true;
-    }
-    let path = Path::new(cwd)
-        .join(".agent-yes")
-        .join("usage")
-        .join(format!("runtime-{cli}.json"));
-    let Some(value) = std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-    else {
-        return true;
-    };
     let now = chrono::Utc::now().timestamp_millis();
-    if value["validUntil"].as_i64().unwrap_or(0) <= now {
-        return true;
-    }
-    value["notBefore"].as_i64().unwrap_or(0) <= now
-        && since_input_ms >= value["minIntervalMs"].as_u64().unwrap_or(0)
+    crate::usage::pace::retry_allowed_at(Path::new(cwd), cli, since_input_ms, now)
 }
 
 #[cfg(test)]
@@ -175,7 +143,7 @@ mod tests {
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
-    fn prepare_returns_ok_when_unsupported_or_env_missing() {
+    fn prepare_strips_env_and_does_nothing_when_pacing_disabled() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
@@ -184,7 +152,10 @@ mod tests {
         assert!(prepare(cwd, "bash").is_ok());
         assert!(std::env::var_os("AGENT_YES_USAGE_RUNTIME").is_none());
         assert!(std::env::var_os("AGENT_YES_USAGE_ENTRY").is_none());
+
+        // With pacing disabled (default), prepare() must not create .agent-yes/usage or spawn anything.
         assert!(prepare(cwd, "codex").is_ok());
+        assert!(!dir.path().join(".agent-yes/usage").exists());
     }
 
     #[test]
@@ -258,29 +229,5 @@ mod tests {
 
         fs::write(&policy, r#"{"mode":"manual"}"#).unwrap();
         assert!(pacing_enabled(cwd));
-    }
-
-    #[test]
-    fn prepare_skips_blocking_when_pacing_disabled_and_is_nonfatal_on_launch_error() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = tempdir().unwrap();
-        let cwd = dir.path().to_str().unwrap();
-
-        std::env::set_var(
-            "AGENT_YES_USAGE_RUNTIME",
-            "nonexistent-ay-usage-runtime-bin",
-        );
-        std::env::set_var("AGENT_YES_USAGE_ENTRY", "dist/agent-yes.js");
-        assert!(prepare(cwd, "codex").is_ok());
-
-        let usage_dir = dir.path().join(".agent-yes/usage");
-        fs::create_dir_all(&usage_dir).unwrap();
-        fs::write(usage_dir.join("policy.json"), r#"{"mode":"adaptive"}"#).unwrap();
-        std::env::set_var(
-            "AGENT_YES_USAGE_RUNTIME",
-            "nonexistent-ay-usage-runtime-bin",
-        );
-        std::env::set_var("AGENT_YES_USAGE_ENTRY", "dist/agent-yes.js");
-        assert!(prepare(cwd, "codex").is_ok());
     }
 }

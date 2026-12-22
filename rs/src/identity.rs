@@ -112,7 +112,7 @@ pub fn local_host() -> String {
 }
 
 #[cfg(unix)]
-pub(crate) fn raw_hostname() -> String {
+pub fn raw_hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most buf.len() bytes into buf.
     let ok = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) == 0 };
@@ -131,7 +131,7 @@ fn name_before_nul(buf: &[u8]) -> String {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn raw_hostname() -> String {
+pub fn raw_hostname() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()
 }
 

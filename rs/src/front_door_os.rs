@@ -1024,6 +1024,7 @@ pub enum Checked {
         args: crate::cli::Args,
         banner: String,
     },
+    NativeSubcommand(Vec<String>),
     HandBack(Reason),
 }
 
@@ -1047,6 +1048,9 @@ fn check(outcome: Outcome, probes: &dyn Probes) -> Checked {
     match outcome {
         Outcome::Answer(text) => Checked::Answer(text),
         Outcome::HandBack(reason) => Checked::HandBack(reason),
+        Outcome::Native(vector) if fd::is_native_subcommand(&vector) => {
+            Checked::NativeSubcommand(vector)
+        }
         Outcome::Native(vector) => match runner_accepts(&vector) {
             None => Checked::HandBack(Reason::RunnerUsage),
             Some(args) => Checked::Native {

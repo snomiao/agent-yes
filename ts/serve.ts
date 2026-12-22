@@ -2670,7 +2670,12 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         `                    \`tailscale ip -4\` when tailscale is installed.\n` +
         `  --ice-udp-port N  (with --webrtc) Use one UDP port for every viewer, so a\n` +
         `                    single published port (-p N:N/udp) covers them all.\n` +
-        `                    Both persist with \`ay serve install --webrtc …\`.\n\n` +
+        `                    Both persist with \`ay serve install --webrtc …\`.\n` +
+        `  --mcp [URL]       Relay this machine's agents to cloud MCP clients through\n` +
+        `                    https://agent-yes.com/mcp (or the relay URL given). Dials\n` +
+        `                    OUT, so it works behind NAT; needs \`ay share mcp login\` first.\n` +
+        `                    Alone it needs no port — combine with --http for both.\n` +
+        `  --mcp-read-only   (with --mcp) refuse ay_send / ay_spawn from MCP clients\n\n` +
         `Runtime: like \`ay <cli>\`, the Rust daemon (ayrs serve) runs by default for\n` +
         `  the flags it supports — --webrtc [webrtc://url], --port N, --sighost H,\n` +
         `  --ice-public-ip, --ice-udp-port.\n` +
@@ -2869,6 +2874,16 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       default: false,
       description: "Deprecated no-op — the console can always spawn agents",
     })
+    .option("mcp", {
+      type: "string",
+      description:
+        "Relay this machine's agents to cloud MCP clients via https://agent-yes.com/mcp (needs `ay share mcp login`); bare flag uses agent-yes.com",
+    })
+    .option("mcp-read-only", {
+      type: "boolean",
+      default: false,
+      description: "With --mcp: refuse ay_send / ay_spawn from MCP clients",
+    })
     .option("takeover", {
       type: "boolean",
       default: false,
@@ -2889,7 +2904,12 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
   }
 
   const wantWebrtc = argv.webrtc !== undefined || argv.share !== undefined;
-  const wantHttp = argv.http === true || argv.share !== undefined || argv.webrtc === undefined;
+  // --mcp, like --webrtc, needs no listener of its own: alone it serves no HTTP.
+  const wantMcp = argv.mcp !== undefined;
+  const wantHttp =
+    argv.http === true ||
+    argv.share !== undefined ||
+    (argv.webrtc === undefined && argv.mcp === undefined);
   // Resolve --webrtc/--share's value to the internal webrtc:// form up front, so a
   // bad link fails before any port is bound or lock taken. A value that LOOKS like
   // a room link but doesn't parse must fail LOUDLY: the old check gated on the
@@ -4742,6 +4762,112 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       });
     }
 
+    // GET /api/events/:keyword — SSE streaming of normalized AyEvent JSONL
+    const eventsM = /^\/api\/events\/(.+)$/.exec(p);
+    if (req.method === "GET" && eventsM) {
+      const keyword = decodeURIComponent(eventsM[1]!);
+      try {
+        const record = await resolveOne(keyword, defaultOpts());
+        const { eventFile } = await import("./stream/state.ts");
+        const eventsPath = eventFile(record);
+        let cleanup = () => {};
+        const stream = new ReadableStream({
+          async start(ctrl) {
+            const enc = new TextEncoder();
+            const sendEvent = (line: string) => {
+              const t = line.trim();
+              if (!t) return;
+              try {
+                const parsed = JSON.parse(t);
+                ctrl.enqueue(enc.encode(`data: ${JSON.stringify(parsed)}\n\n`));
+              } catch {}
+            };
+            const ping = () => ctrl.enqueue(enc.encode(": ping\n\n"));
+            let offset = 0;
+            let pending = "";
+            let closed = false;
+
+            const initBuf = await readFile(eventsPath).catch(() => Buffer.alloc(0));
+            const start = Math.max(0, initBuf.length - 256 * 1024);
+            let initText = new TextDecoder().decode(initBuf.slice(start));
+            let skipped = 0;
+            if (start > 0) {
+              const nl = initText.indexOf("\n");
+              if (nl !== -1) {
+                skipped = nl + 1;
+                initText = initText.slice(skipped);
+              } else {
+                initText = "";
+              }
+            }
+            const lastNl = initText.lastIndexOf("\n");
+            if (lastNl !== -1) {
+              for (const line of initText.slice(0, lastNl).split("\n")) sendEvent(line);
+              offset = start + skipped + lastNl + 1;
+            } else {
+              offset = initBuf.length;
+            }
+
+            const heartbeat = setInterval(() => {
+              if (!closed) ping();
+            }, 15_000);
+            let reading = false;
+            const poll = setInterval(async () => {
+              if (closed || reading) return;
+              reading = true;
+              try {
+                const fh = await open(eventsPath, "r").catch(() => null);
+                if (!fh) return;
+                try {
+                  const { size } = await fh.stat();
+                  if (size < offset) {
+                    offset = 0;
+                    pending = "";
+                  }
+                  if (size > offset) {
+                    const buf = Buffer.alloc(Math.min(size - offset, 256 * 1024));
+                    const { bytesRead } = await fh.read(buf, 0, buf.length, offset);
+                    offset += bytesRead;
+                    pending += buf.subarray(0, bytesRead).toString("utf8");
+                    let nl: number;
+                    while ((nl = pending.indexOf("\n")) !== -1) {
+                      const line = pending.slice(0, nl);
+                      pending = pending.slice(nl + 1);
+                      sendEvent(line);
+                    }
+                  }
+                } finally {
+                  await fh.close().catch(() => {});
+                }
+              } finally {
+                reading = false;
+              }
+            }, 60);
+
+            cleanup = () => {
+              if (closed) return;
+              closed = true;
+              clearInterval(heartbeat);
+              clearInterval(poll);
+            };
+          },
+          cancel() {
+            cleanup();
+          },
+        });
+        req.signal.addEventListener("abort", () => cleanup(), { once: true });
+        return new Response(stream, {
+          headers: {
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+            connection: "keep-alive",
+          },
+        });
+      } catch (e) {
+        return new Response(String(e), { status: 404 });
+      }
+    }
+
     // GET /api/tail/:keyword  — SSE streaming
     const tailM = /^\/api\/tail\/(.+)$/.exec(p);
     if (req.method === "GET" && tailM) {
@@ -4928,9 +5054,11 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     if (req.method === "POST" && p === "/api/send") {
       let body: {
         keyword: string;
-        msg: string;
+        msg?: string;
         code?: string;
         from?: MailParty | null;
+        interrupt?: boolean;
+        answer?: { reqId?: string; req_id?: string; choice: string };
         /** Set by a viewer forwarding its terminal's raw bytes — see the record
          * below. Absent from every `ay send`, and from older consoles. */
         raw?: boolean;
@@ -4965,6 +5093,50 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         const record = await resolveOne(keyword, defaultOpts());
         if (!record.fifo_file)
           return new Response(`pid ${record.pid}: no fifo_file`, { status: 409 });
+        if (record.mode === "stream") {
+          const { randomUUID } = await import("node:crypto");
+          const lines: string[] = [];
+          if (body.answer?.choice) {
+            const reqId = body.answer.reqId ?? body.answer.req_id ?? "";
+            lines.push(JSON.stringify({ type: "ay_answer", reqId, choice: body.answer.choice }));
+          }
+          const wantsInterrupt =
+            Boolean(body.interrupt) ||
+            ["ctrl-c", "ctrl+c", "esc", "escape"].includes(code.toLowerCase());
+          if (wantsInterrupt) {
+            lines.push(
+              JSON.stringify({
+                type: "control_request",
+                request_id: randomUUID(),
+                request: { subtype: "interrupt" },
+              }),
+            );
+          }
+          let receiptId: string | undefined;
+          if (msg) {
+            receiptId = randomUUID();
+            lines.push(
+              JSON.stringify({
+                type: "user",
+                uuid: receiptId,
+                message: { role: "user", content: msg },
+              }),
+            );
+          }
+          if (!lines.length) return new Response("empty stream payload", { status: 400 });
+          await withIpcLock(record.pid, async () => {
+            await writeToIpc(record.fifo_file!, lines.join("\n") + "\n");
+          });
+          return Response.json({
+            ok: true,
+            pid: record.pid,
+            cli: record.cli,
+            cwd: record.cwd,
+            agentId: record.agent_id,
+            mode: "stream",
+            receiptId,
+          });
+        }
         // A viewer's xterm answering the TUI's cursor/DA query: the wrapper
         // already answered, so a second reply is only a stray-byte risk.
         if (isRedundantViewerReply(raw, msg)) return Response.json({ ok: true, dropped: "reply" });
@@ -6121,6 +6293,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       return serveUiFile("room-client.js", "text/javascript; charset=utf-8");
     if (req.method === "GET" && p === "/console-logic.js")
       return serveUiFile("console-logic.js", "text/javascript; charset=utf-8");
+    if (req.method === "GET" && p === "/stream-view.js")
+      return serveUiFile("stream-view.js", "text/javascript; charset=utf-8");
     // rtc.js is a STATIC import of the console module (import { RTCClient }) — a
     // 401 here fails the whole module link and the console never boots.
     if (req.method === "GET" && p === "/rtc.js")
@@ -6363,6 +6537,44 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     }
   }
 
+  // --mcp: relay this machine's agents to the remote MCP endpoint. The relay
+  // dials out with the device token from `ay share mcp login` and answers each tool
+  // call through apiFetch in-process (ts/mcpRelay.ts), like the WebRTC bridge.
+  // It never ends the server: without a login (or after a revocation) it waits
+  // for `ay share mcp login`, so a supervised daemon doesn't crash-loop.
+  let closeMcp: (() => void) | undefined;
+  if (wantMcp) {
+    const { DEFAULT_MCP_RELAY, keepMcpRelay, loadMcpDevice, relayOrigin } =
+      await import("./mcpRelay.ts");
+    let relay: string;
+    try {
+      relay = relayOrigin(
+        typeof argv.mcp === "string" && argv.mcp !== "" ? argv.mcp : DEFAULT_MCP_RELAY,
+      );
+    } catch (e) {
+      process.stderr.write(`ay serve --mcp: ${(e as Error).message}\n`);
+      await releaseHostLock?.().catch(() => {});
+      return 1;
+    }
+    const { getInstalledPackage } = await import("./versionChecker.ts");
+    const readOnly = argv["mcp-read-only"] === true;
+    const keeper = keepMcpRelay({
+      relay,
+      load: () => loadMcpDevice(relay),
+      localFetch: apiFetch,
+      apiToken: token,
+      readOnly,
+      version: getInstalledPackage().version,
+      log: (m) => process.stderr.write(`ay serve --mcp: ${m}\n`),
+      onReady: ({ name }) =>
+        process.stdout.write(
+          `relaying "${name}" to ${relay}/mcp${readOnly ? " (read-only)" : ""}` +
+            ` — add that URL as a remote MCP server in your MCP client\n`,
+        ),
+    });
+    closeMcp = keeper.close;
+  }
+
   // Liveness heartbeat (WebRTC daemons only — that's where the native stack can
   // freeze the loop). If the event loop wedges, this interval stops firing, the
   // file goes stale, and oxmgr's --health-cmd (ay serve healthcheck) restarts us.
@@ -6388,6 +6600,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
   const shutdown = (resolve: () => void) => {
     if (heartbeat) clearInterval(heartbeat);
     closeShare?.();
+    closeMcp?.();
     // Close any scoped single-agent share rooms so viewers get an immediate drop.
     void import("./agentShare.ts").then((m) => m.revokeAllShares()).catch(() => {});
     server?.stop();

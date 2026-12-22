@@ -89,12 +89,22 @@ pub fn cleanup_stdin_activity(pid: u32) {
 /// the chip), but the reaper prunes it so the `activity/` dir doesn't accumulate
 /// dead entries. Removes every `<pid>.stdin` whose pid `is_alive` reports dead.
 pub fn prune_stale_activity_markers(is_alive: impl Fn(u32) -> bool) {
+    let _ = prune_stale_activity_markers_with_options(is_alive, false);
+}
+
+/// Same as [`prune_stale_activity_markers`], returning the number of stale
+/// markers found (and removed unless `dry_run` is true).
+pub fn prune_stale_activity_markers_with_options(
+    is_alive: impl Fn(u32) -> bool,
+    dry_run: bool,
+) -> usize {
     let Some(dir) = crate::log_files::global_dir().map(|d| d.join("activity")) else {
-        return;
+        return 0;
     };
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        return; // no activity dir yet — nothing to prune
+        return 0; // no activity dir yet — nothing to prune
     };
+    let mut pruned = 0usize;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(pid) = name
@@ -105,9 +115,13 @@ pub fn prune_stale_activity_markers(is_alive: impl Fn(u32) -> bool) {
             continue; // not a <pid>.stdin marker
         };
         if !is_alive(pid) {
-            let _ = std::fs::remove_file(entry.path());
+            pruned += 1;
+            if !dry_run {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
+    pruned
 }
 
 /// Create the FIFO (idempotent — if it already exists from a stale run, unlink first).
@@ -210,8 +224,47 @@ pub fn spawn_fifo_reader(
     path: PathBuf,
     tx: tokio::sync::mpsc::Sender<Vec<u8>>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let (handle, _fd) = spawn_fifo_reader_with_fd(path, tx)?;
+    Ok(handle)
+}
+
+/// Same as [`spawn_fifo_reader`], also returning the raw `O_RDWR` keepalive fd
+/// so hot-upgrade can clear `FD_CLOEXEC` and hand it across `execve()`.
+#[cfg(unix)]
+pub fn spawn_fifo_reader_with_fd(
+    path: PathBuf,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+) -> std::io::Result<(std::thread::JoinHandle<()>, i32)> {
+    use std::os::unix::io::AsRawFd;
     let file = open_for_reading(&path)?;
-    let handle = std::thread::spawn(move || {
+    let fd = file.as_raw_fd();
+    let handle = spawn_fifo_reader_from_file(file, path, tx);
+    Ok((handle, fd))
+}
+
+/// Adopt an inherited `O_RDWR` FIFO fd after hot-upgrade `execve()`, re-setting
+/// `FD_CLOEXEC` and resuming the reader thread without reopening or unlinking.
+#[cfg(unix)]
+pub fn spawn_fifo_reader_from_fd(
+    fd: i32,
+    path: PathBuf,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    use std::os::unix::io::FromRawFd;
+    crate::hot_upgrade::set_cloexec(fd)?;
+    // SAFETY: `fd` was inherited from the pre-execve wrapper via HandoffState
+    // and is exclusively owned by this adopted reader.
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    Ok(spawn_fifo_reader_from_file(file, path, tx))
+}
+
+#[cfg(unix)]
+fn spawn_fifo_reader_from_file(
+    file: std::fs::File,
+    path: PathBuf,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
         use std::io::Read;
         let mut reader = file;
         let mut buf = [0u8; 4096];
@@ -233,8 +286,7 @@ pub fn spawn_fifo_reader(
                 }
             }
         }
-    });
-    Ok(handle)
+    })
 }
 
 /// Windows counterpart: a server-side Win32 named pipe. The thread runs its
