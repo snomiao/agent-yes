@@ -45,7 +45,19 @@ pub struct StreamRunConfig {
 pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
     let binary = cfg.binary.clone().unwrap_or_else(|| cfg.plan.cli.clone());
 
+    // Decide interactive inline TUI vs plain transcript mode BEFORE spawning so
+    // interactive human sessions automatically enable token-by-token partial
+    // streaming on Claude/Cursor while non-TTY scripted runs stay 100% verbatim.
+    let use_tui =
+        !cfg.no_tty && (cfg.force_tty || (io::stdout().is_terminal() && io::stdin().is_terminal()));
+
     let mut args = cfg.plan.args.clone();
+    if use_tui
+        && cfg.plan.protocol == StreamProtocol::Claude
+        && !args.iter().any(|a| a == "--include-partial-messages")
+    {
+        args.push("--include-partial-messages".to_string());
+    }
     if !cfg.plan.caps.json_stdin {
         if let Some(ref prompt) = cfg.plan.prompt {
             args.push(prompt.clone());
@@ -141,9 +153,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
         }
     }
 
-    // Decide interactive inline TUI vs plain transcript mode.
-    let use_tui =
-        !cfg.no_tty && (cfg.force_tty || (io::stdout().is_terminal() && io::stdin().is_terminal()));
+    // Activate interactive inline TUI (with persistent bordered inputbox) when on a TTY.
     let mut tui = if use_tui {
         let _ = terminal::enable_raw_mode();
         let mut t = InlineTui::new(&cfg.plan.cli, cfg.plan.protocol, cfg.plan.caps.json_stdin);
@@ -432,7 +442,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
 
     if let Some(ref mut t) = tui {
         let mut out = io::stdout();
-        let _ = t.clear_bar(&mut out);
+        let _ = t.finish(&mut out);
         let _ = terminal::disable_raw_mode();
     }
 

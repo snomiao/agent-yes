@@ -109,7 +109,7 @@ impl NdjsonPtyBridge {
             self.process_line(trimmed, log_writer, &mut display);
         }
         if let Some(ref mut tui) = self.tui {
-            let _ = tui.clear_bar(&mut display);
+            let _ = tui.finish(&mut display);
         }
         if display.is_empty() {
             None
