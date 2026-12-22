@@ -255,6 +255,56 @@ describe("authCli", () => {
     }
   });
 
+  it("does not echo credentials in argument errors and rejects conflicting --token values", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      const cases: Array<{ argv: string[]; secrets: string[]; expected: string }> = [
+        { argv: ["login", "--tokn=sekret-aaa"], secrets: ["sekret-aaa"], expected: "--tokn" },
+        {
+          argv: ["login", "--official", "sekret-bbb"],
+          secrets: ["sekret-bbb"],
+          expected: "Unexpected argument",
+        },
+        {
+          argv: ["login", "--official", "sekret-ccc", "sekret-ddd"],
+          secrets: ["sekret-ccc", "sekret-ddd"],
+          expected: "Unexpected argument",
+        },
+        {
+          argv: ["login", "--token", "sekret-eee", "--token=sekret-fff"],
+          secrets: ["sekret-eee", "sekret-fff"],
+          expected: "Conflicting --token",
+        },
+      ];
+      for (const { argv, secrets, expected } of cases) {
+        const errLines: string[] = [];
+        const code = await cmdAuth(argv, {
+          home,
+          stdout: () => {},
+          stderr: (l) => errLines.push(l),
+        });
+        const err = errLines.join("\n");
+        expect(code, JSON.stringify(argv)).toBe(1);
+        expect(err).toContain(expected);
+        for (const secret of secrets) expect(err).not.toContain(secret);
+        expect(readAuthState(home)).toBeNull();
+      }
+
+      expect(
+        await cmdAuth(
+          ["login", "--official", "--token", "same-tok", "--token=same-tok", "--no-open"],
+          {
+            home,
+            stdout: () => {},
+          },
+        ),
+      ).toBe(0);
+      expect(readAuthState(home)?.token).toBe("same-tok");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("surfaces an inaccessible auth path during logout instead of reporting no state", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
     try {

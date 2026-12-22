@@ -477,6 +477,13 @@ function setUrlOption(opts: LoginOptions, value: string): void {
   opts.url = value;
 }
 
+function setTokenOption(opts: LoginOptions, value: string): void {
+  if (opts.token !== undefined && opts.token !== value) {
+    throw new Error("Conflicting --token values. Pass --token only once.");
+  }
+  opts.token = value;
+}
+
 function assertSingleTargetOption(opts: LoginOptions): void {
   const count = [opts.official, opts.local, opts.url !== undefined].filter(Boolean).length;
   if (count > 1) {
@@ -599,15 +606,16 @@ function parseFlags(args: string[]): {
     } else if (a.startsWith("--url=")) {
       setUrlOption(opts, requireOptionValue("--url", a.slice("--url=".length)));
     } else if (a === "--token") {
-      opts.token = requireOptionValue("--token", args[++i]);
+      setTokenOption(opts, requireOptionValue("--token", args[++i]));
     } else if (a.startsWith("--token=")) {
-      opts.token = requireOptionValue("--token", a.slice("--token=".length), true);
+      setTokenOption(opts, requireOptionValue("--token", a.slice("--token=".length), true));
     } else if (a.startsWith("-")) {
-      throw new Error(`Unknown option: ${a}`);
+      const eq = a.indexOf("=");
+      throw new Error(`Unknown option: ${eq === -1 ? a : a.slice(0, eq)}`);
     } else if (!sub) {
       sub = a;
     } else {
-      throw new Error(`Unexpected argument: ${a}`);
+      throw new Error("Unexpected argument (value not shown)");
     }
   }
 
