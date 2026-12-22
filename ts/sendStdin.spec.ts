@@ -89,4 +89,27 @@ describe("stdin line delivery", () => {
       ),
     ).rejects.toThrow("stdin line exceeds");
   });
+  it("never grows a truncated line with cheaper characters from a later chunk", async () => {
+    // `&` costs 5 units (as XML escaping does); other characters cost 1.
+    const cost = (body: string) => [...body].reduce((n, c) => n + (c === "&" ? 5 : 1), 0);
+    const sent: string[] = [];
+    await sendStdinLines(
+      (async function* () {
+        yield "&".repeat(30); // far over the limit: cut to a short prefix
+        yield "a".repeat(40); // cheap, but belongs to the same cut line
+        yield "\nnext\n";
+      })(),
+      async (body) => {
+        sent.push(body);
+        return 0;
+      },
+      (body) => cost(body) <= 100,
+      { oversize: "truncate" },
+    );
+    const text = sent.join("");
+    expect(text).not.toContain("aaaa");
+    expect(text).toContain("chars truncated]");
+    expect(text).toMatch(/\[\+70 chars truncated\]|\[\+\d+ chars truncated\]/);
+    expect(text).toContain("next\n");
+  });
 });

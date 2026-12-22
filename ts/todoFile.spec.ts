@@ -90,17 +90,13 @@ describe("todoFile", () => {
   });
 
   it("rejects cycles, unknown/self deps, duplicate ids, and block on non-[!]", () => {
-    expect(
-      parseTodoMd("- [ ] a id:a dep:b\n- [ ] b id:b dep:a").errors.join("\n"),
-    ).toMatch(/dependency cycle/);
+    expect(parseTodoMd("- [ ] a id:a dep:b\n- [ ] b id:b dep:a").errors.join("\n")).toMatch(
+      /dependency cycle/,
+    );
     expect(parseTodoMd("- [ ] a id:a dep:a").errors[0]).toMatch(/itself/);
     expect(parseTodoMd("- [ ] a dep:nope").errors[0]).toMatch(/matches no id/);
-    expect(parseTodoMd("- [ ] a id:a\n- [ ] b id:a").errors[0]).toMatch(
-      /duplicate/,
-    );
-    expect(parseTodoMd("- [ ] a block:why").errors[0]).toMatch(
-      /requires a \[!\]/,
-    );
+    expect(parseTodoMd("- [ ] a id:a\n- [ ] b id:a").errors[0]).toMatch(/duplicate/);
+    expect(parseTodoMd("- [ ] a block:why").errors[0]).toMatch(/requires a \[!\]/);
     expect(parseTodoMd("- [!] a block:why").errors).toEqual([]);
   });
 

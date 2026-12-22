@@ -72,11 +72,8 @@ export function promptViaArgv(promptArg: string | undefined): boolean {
 }
 
 export const DEFAULT_GRACE_MS = 1000;
-/**
- * The shortest wait for a first byte, whatever was asked for: long enough for
- * bytes already sitting in the pipe to reach the event loop, too short to notice.
- */
-export const MIN_GRACE_MS = 60;
+/** Event-loop turns a zero grace polls the source for already-buffered bytes. */
+const ZERO_GRACE_POLL_TURNS = 5;
 
 /** Is `AGENT_YES_PID` a real parent pid (a positive integer)? Mirrors rs `nested_spawn`. */
 export function isNestedPid(value: string | undefined): boolean {
@@ -324,19 +321,26 @@ export async function collectFirstBatch(
   options: FirstBatchOptions,
   clock: () => number = Date.now,
 ): Promise<FirstBatchDone> {
-  const machine = new FirstBatch(clock(), {
-    ...options,
-    graceMs: Math.max(options.graceMs, MIN_GRACE_MS),
-  });
+  // A zero grace stays zero: only bytes already waiting in the pipe join turn 1.
+  // The first read still gets a few event-loop turns (a poll, not a grace period)
+  // so data already buffered can reach us.
+  let zeroPoll = options.graceMs === 0;
+  const machine = new FirstBatch(clock(), options);
   while (true) {
     const deadline = machine.nextDeadline()!;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const outcome = await Promise.race([
-      source.peek(),
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), Math.max(0, deadline - clock()));
-      }),
-    ]).finally(() => clearTimeout(timer));
+    const wait =
+      zeroPoll && deadline - clock() <= 0
+        ? new Promise<null>((resolve) => {
+            let turns = ZERO_GRACE_POLL_TURNS;
+            const tick = () => (--turns > 0 ? setImmediate(tick) : resolve(null));
+            setImmediate(tick);
+          })
+        : new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), Math.max(0, deadline - clock()));
+          });
+    zeroPoll = false;
+    const outcome = await Promise.race([source.peek(), wait]).finally(() => clearTimeout(timer));
     let done: FirstBatchDone | undefined;
     if (outcome === null) {
       done = machine.feed(clock(), { type: "tick" });

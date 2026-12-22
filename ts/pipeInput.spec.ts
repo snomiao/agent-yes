@@ -293,6 +293,14 @@ describe("collectFirstBatch (real timers, fake pipe)", () => {
     expect(done).toMatchObject({ reason: "idle", batch: "ready\n" });
     input.destroy();
   });
+  it("a zero grace is not raised to a grace period on a silent pipe", async () => {
+    const input = new PassThrough();
+    const started = Date.now();
+    const done = await collectFirstBatch(new PipeSource(decodeStdin(input)), { graceMs: 0 });
+    expect(done.reason).toBe("grace");
+    expect(Date.now() - started).toBeLessThan(50);
+    input.destroy();
+  });
   it("a silent pipe falls back to the command-line prompt after the grace period", async () => {
     const input = new PassThrough();
     const done = await collectFirstBatch(source(input), { graceMs: 20 });

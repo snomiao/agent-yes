@@ -73,7 +73,7 @@ describe("ay send --source (text piped in by `producer | ay <cli>`)", () => {
    * given stdin script (a string is written, a number is a pause in ms) against a
    * FIFO that stands in for the agent; returns the exit code and what the agent got.
    */
-  async function sendScript(script: Array<string | number>, cli = "claude") {
+  async function sendScript(script: Array<string | number>, cli = "claude", positional?: string) {
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     const fifo = path.join(testHome, "agent.fifo");
     if (spawnSync("mkfifo", [fifo]).status !== 0) return undefined; // no mkfifo
@@ -102,14 +102,11 @@ describe("ay send --source (text piped in by `producer | ay <cli>`)", () => {
     const out = capture(process.stdout);
     let code: number | null;
     try {
-      const sent = run([
-        String(process.pid),
-        "--stdin",
-        "--lines",
-        "--source",
-        "stdin",
-        "--no-wait",
-      ]);
+      const sent = run(
+        positional === undefined
+          ? [String(process.pid), "--stdin", "--lines", "--source", "stdin", "--no-wait"]
+          : [String(process.pid), positional, "--source", "stdin", "--no-wait"],
+      );
       for (const step of script) {
         if (typeof step === "number") await new Promise((r) => setTimeout(r, step));
         else stdin.write(step);
@@ -135,6 +132,27 @@ describe("ay send --source (text piped in by `producer | ay <cli>`)", () => {
     }
     return { code, stderr: err.text(), received };
   }
+
+  it.skipIf(!unix)(
+    "sanitises a positional --source message like piped text (CR, control and bidi characters)",
+    async () => {
+      const got = await sendScript(
+        [],
+        "claude",
+        "line one\r\nline\rtwo \u202e\u2066 evil \x1b[201~ \x00 end",
+      );
+      if (!got) return;
+      const { code, stderr, received } = got;
+      expect(code, stderr).toBe(0);
+      expect(received).toContain("line one");
+      expect(received).not.toContain("\r\n");
+      expect(received).not.toContain("\u202e");
+      expect(received).not.toContain("\u2066");
+      expect(received).not.toContain("\x00");
+      expect(received.split("\x1b[201~").length - 1).toBe(1); // only the real paste end
+    },
+    30000,
+  );
 
   it.skipIf(!unix)(
     "sends the piped lines as shell-origin envelopes: no ancestry, sanitised, truncated",

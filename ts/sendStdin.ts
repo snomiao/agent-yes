@@ -29,6 +29,9 @@ export async function sendStdinLines(
     last = 0;
   // Characters already discarded from the line being read (truncate mode only).
   let dropped = 0;
+  // True once the current line was cut: every later character of that line is
+  // dropped too, however cheap it is to send, so the kept prefix never grows.
+  let truncating = false;
   let pending: ReturnType<typeof iterator.next> | undefined;
   const flush = async () => {
     const body = batch;
@@ -41,6 +44,7 @@ export async function sendStdinLines(
     if (oversize === "truncate") {
       value = truncateToFit(value, fits, dropped);
       dropped = 0;
+      truncating = false;
     } else if (!fits(value)) throw tooLong();
     if (batch && !fits(batch + value)) {
       const code = await flush();
@@ -72,11 +76,20 @@ export async function sendStdinLines(
         continue;
       }
       pending = undefined;
-      partial += result.done
+      let text = result.done
         ? decoder.end()
         : typeof result.value === "string"
           ? result.value
           : decoder.write(Buffer.from(result.value));
+      if (truncating) {
+        // Rest of an already-cut line: drop it up to (not including) its newline.
+        const nl = text.indexOf("\n");
+        const cut = nl === -1 ? text.length : nl;
+        dropped += cut;
+        text = text.slice(cut);
+        if (nl !== -1) truncating = false;
+      }
+      partial += text;
       let newline: number;
       while ((newline = partial.indexOf("\n")) !== -1) {
         const value = partial.slice(0, newline + 1);
@@ -94,6 +107,7 @@ export async function sendStdinLines(
         const keep = Math.max(0, truncationKeep(partial, "", fits, dropped));
         dropped += partial.length - keep;
         partial = partial.slice(0, keep);
+        truncating = true;
       }
       if (result.done) {
         if (partial) {

@@ -46,7 +46,9 @@ pub const INITIAL_CAP: usize = 16384;
 /// The shortest grace the collector applies, whatever was asked for: long
 /// enough for the reader thread to deliver bytes already in the pipe, too short
 /// to notice.
-const MIN_GRACE_MS: u64 = 60;
+/// A zero grace still polls this long on the first read, so bytes already in
+/// the pipe reach the channel. It is a poll, not a grace period.
+const ZERO_GRACE_POLL_MS: u64 = 5;
 
 /// Idle time after a whole line that ends the first batch.
 pub const IDLE_MS: u64 = 300;
@@ -760,16 +762,19 @@ pub fn collect_first_batch(
 ) -> Collected {
     let t0 = std::time::Instant::now();
     let clock = || t0.elapsed().as_millis() as u64;
-    // Bytes that were already waiting in the pipe must be seen even when the
-    // grace is zero (a nested spawn): give the reader thread a moment to start.
-    let cfg = BatchConfig {
-        grace_ms: cfg.grace_ms.max(MIN_GRACE_MS),
-        ..cfg
-    };
+    // A zero grace (a nested spawn) stays zero: only bytes already waiting in
+    // the pipe join turn 1. The first read still polls briefly, so the reader
+    // thread can hand over what it already has; it does not wait for a writer.
+    let zero_grace = cfg.grace_ms == 0;
+    let mut first_poll = true;
     let mut machine = FirstBatch::new(clock(), cfg);
     loop {
         let deadline = machine.next_deadline().unwrap_or(0);
-        let wait = deadline.saturating_sub(clock());
+        let mut wait = deadline.saturating_sub(clock());
+        if zero_grace && first_poll {
+            wait = wait.max(ZERO_GRACE_POLL_MS);
+        }
+        first_poll = false;
         let mut reader_eof = false;
         let done = match reader.rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(Chunk::Data(bytes)) => {
@@ -2234,6 +2239,39 @@ mod tests {
         let collected = collect_first_batch(&reader, &mut decoder, BatchConfig::new(150, 16384));
         assert_eq!(collected.done.reason, DoneReason::Grace);
         assert!(started.elapsed() >= Duration::from_millis(140));
+        reader.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reader_zero_grace_is_not_raised_to_a_grace_period() {
+        let pipe = Pipe::new();
+        let reader = spawn_reader(pipe.read, false);
+        let mut decoder = TextDecoder::new();
+        let started = std::time::Instant::now();
+        let collected = collect_first_batch(&reader, &mut decoder, BatchConfig::new(0, 16384));
+        assert_eq!(collected.done.reason, DoneReason::Grace);
+        assert!(
+            started.elapsed() < Duration::from_millis(50),
+            "a silent pipe must not hold a zero grace: {:?}",
+            started.elapsed()
+        );
+        reader.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reader_zero_grace_still_sees_bytes_already_in_the_pipe() {
+        let mut pipe = Pipe::new();
+        pipe.write("ready\n");
+        let reader = spawn_reader(pipe.read, false);
+        let mut decoder = TextDecoder::new();
+        let collected = collect_first_batch(&reader, &mut decoder, BatchConfig::new(0, 16384));
+        assert!(
+            collected.done.batch.contains("ready"),
+            "{:?}",
+            collected.done
+        );
         reader.stop.store(true, Ordering::Relaxed);
     }
 

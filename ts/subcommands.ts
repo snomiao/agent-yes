@@ -7219,6 +7219,10 @@ async function cmdSend(
     body = await readInput();
   } else {
     body = rawMessage;
+    // A positional --source message is untrusted too: normalise line ends and
+    // neutralise control/bidi characters exactly as piped input is, before the
+    // size cap measures it and before delivery.
+    if (source && inputBody === undefined) body = sanitizeControls(body.replace(/\r\n?/g, "\n"));
   }
   // Piped text for a harness that types instead of pasting: a line break would
   // be an Enter and submit each line on its own, so make it one line.
