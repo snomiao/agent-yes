@@ -2935,6 +2935,7 @@ async function runAllRemotesLs(opts: {
   // Group by host in a stable order (local first, then each remote alias in
   // config order), so the aggregated table reads top-down per machine.
   const byHost: { host: string; records: any[]; cached?: boolean; asOf?: number | null }[] = [];
+  let localHost: (typeof byHost)[number] | null = null;
   // Shared per-invocation caches so local agents in the same repo spawn
   // `git status` once (see gitStatusOnce).
   const gitRootCache = new Map<string, string>();
@@ -2969,18 +2970,25 @@ async function runAllRemotesLs(opts: {
         };
       }),
     );
-    byHost.push({
+    localHost = {
       host: "local",
       records: opts.versions ? await addVersions(enriched) : enriched,
-    });
+    };
+    byHost.push(localHost);
   }
-  for (const s of sections)
-    byHost.push({
+  // Each remote section keeps its own entry, so a remote alias named "local"
+  // can never collide with the local host when the JSON is assembled.
+  const hostOfSection = new Map<(typeof sections)[number], (typeof byHost)[number]>();
+  for (const s of sections) {
+    const entry = {
       host: s.alias,
       records: s.snap?.records ?? [],
       cached: !s.live,
       asOf: s.snap?.fetchedAt ?? null,
-    });
+    };
+    hostOfSection.set(s, entry);
+    byHost.push(entry);
+  }
   // `last_active` / `idle_for_s` on every row (remote rows combine
   // `last_active_at`, `last_stdin_at`, and `started_at`), then `--idle-over`.
   // Stale cached remote snapshots are excluded from `--idle-over` candidates so
@@ -2993,13 +3001,13 @@ async function runAllRemotesLs(opts: {
     // stays this box's flat array): per remote, where the rows came from and
     // how old they are, so an orchestrator can decide instead of guessing.
     const out = {
-      local: byHost.find((h) => h.host === "local")?.records ?? [],
+      local: localHost?.records ?? [],
       remotes: Object.fromEntries(
         sections.map((s) => [
           s.alias,
           {
             ...jsonRemote(s.snap, healthNow),
-            records: byHost.find((h) => h.host === s.alias)?.records ?? [],
+            records: hostOfSection.get(s)?.records ?? [],
             live: s.live,
             refreshing: s.refreshing,
             failure: s.failure,

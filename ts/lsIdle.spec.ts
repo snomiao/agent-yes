@@ -163,6 +163,22 @@ describe("applyFleetIdle", () => {
     expect(hosts[2]!.records).toEqual([]);
   });
 
+  it("keeps same-named hosts separate (a remote alias called local)", () => {
+    const hosts = [
+      {
+        host: "local",
+        records: [{ pid: 1111, status: "idle", started_at: 0, last_active_at: 1 * H }],
+      },
+      {
+        host: "local",
+        cached: false,
+        records: [{ pid: 2222, status: "idle", started_at: 0, last_active_at: 2 * H }],
+      },
+    ];
+    applyFleetIdle(hosts, 10 * H, null);
+    expect(hosts[0]!.records.map((r: any) => r.pid)).toEqual([1111]);
+    expect(hosts[1]!.records.map((r: any) => r.pid)).toEqual([2222]);
+  });
   it("measures a cached host's idle time at its snapshot time", () => {
     const hosts = [
       {

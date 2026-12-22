@@ -3743,6 +3743,14 @@ mod tests {
             };
             assert_eq!(derive_last_active_at(&rec), stdin_at);
 
+            // A fresh FIFO file (viewer terminal auto-replies bump its mtime)
+            // must not count as activity: the stdin marker alone decides.
+            let fifo = home.join("fake.fifo");
+            fs::write(&fifo, b"").unwrap();
+            let mut with_fifo = rec.clone();
+            with_fifo.fifo_file = Some(fifo.to_string_lossy().into_owned());
+            assert_eq!(derive_last_active_at(&with_fifo), stdin_at);
+
             let enriched = EnrichedRecord::from_record(rec.clone());
             let live = LiveStateInfo {
                 state: "idle",
