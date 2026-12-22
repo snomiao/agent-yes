@@ -2526,6 +2526,117 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
     }
   }
 
+  // `ay send <pid> <body> --source stdin` WITHOUT --force, so the --source backpressure
+  // path (busy wait, draft/typing wait) is exercised.
+  async function sendSourced(fifo: string, log: string, pid: number, body: string) {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    await appendGlobalPid({
+      pid,
+      cli: "claude",
+      prompt: null,
+      cwd: process.cwd(),
+      log_file: log,
+      fifo_file: fifo,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+    });
+    const origOut = process.stdout.write.bind(process.stdout);
+    const origErr = process.stderr.write.bind(process.stderr);
+    let stderr = "";
+    (process.stdout as any).write = () => true;
+    (process.stderr as any).write = (s: any) => ((stderr += String(s)), true);
+    const savedAyPid = process.env.AGENT_YES_PID;
+    delete process.env.AGENT_YES_PID;
+    try {
+      const code = await runSubcommand([
+        "bun",
+        "cli.js",
+        "send",
+        String(pid),
+        body,
+        "--source",
+        "stdin",
+      ]);
+      return { code, stderr };
+    } finally {
+      process.stdout.write = origOut;
+      process.stderr.write = origErr;
+      if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
+    }
+  }
+
+  it.skipIf(!itUnix)(
+    "--source defers delivery when typing starts during the busy wait",
+    async () => {
+      const log = path.join(testHome, "source-typing.log");
+      const box = "────────\r\n❯ \r\n────────\r\n";
+      await writeFile(log, BUSY + box);
+      const savedWait = process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+      process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = "1200";
+      const { stdinActivityPath } = await loadModule();
+      await mkdir(path.dirname(stdinActivityPath(process.pid)), { recursive: true });
+      const touch = () => writeFile(stdinActivityPath(process.pid), String(Date.now()));
+      let typing: ReturnType<typeof setInterval> | undefined;
+      const timers: ReturnType<typeof setTimeout>[] = [];
+      const chunks: string[] = [];
+      try {
+        await withDrainedFifo(
+          async (fifo) => {
+            // Typing starts while the agent is still busy, and goes on after it idles.
+            timers.push(
+              setTimeout(
+                () => ((typing = setInterval(() => void touch(), 100)), void touch()),
+                150,
+              ),
+            );
+            timers.push(setTimeout(() => appendFileSync(log, "\x1b[2J\x1b[H" + box), 500));
+            const { code } = await sendSourced(fifo, log, process.pid, "piped-message");
+            await new Promise((r) => setTimeout(r, 40));
+            expect(code).toBe(4); // QUEUED: delivery stopped, nothing pasted into the typing
+          },
+          (bytes) => chunks.push(bytes),
+        );
+        expect(chunks.join("")).not.toContain("piped-message");
+      } finally {
+        if (typing) clearInterval(typing);
+        for (const t of timers) clearTimeout(t);
+        if (savedWait === undefined) delete process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+        else process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = savedWait;
+      }
+    },
+    20_000,
+  );
+
+  it.skipIf(!itUnix)(
+    "--source stops without writing when the target exits during the busy wait",
+    async () => {
+      const { spawn } = await import("child_process");
+      const child = spawn("sleep", ["30"], { stdio: "ignore" });
+      const log = path.join(testHome, "source-exit.log");
+      await writeFile(log, BUSY);
+      const chunks: string[] = [];
+      try {
+        await withDrainedFifo(
+          async (fifo) => {
+            setTimeout(() => child.kill("SIGKILL"), 300);
+            const { code, stderr } = await sendSourced(fifo, log, child.pid!, "piped-message");
+            await new Promise((r) => setTimeout(r, 40));
+            expect(code).not.toBe(0);
+            expect(stderr).toContain("exited while waiting");
+          },
+          (bytes) => chunks.push(bytes),
+        );
+        expect(chunks.join("")).not.toContain("piped-message");
+      } finally {
+        child.kill("SIGKILL");
+      }
+    },
+    20_000,
+  );
+
   it.skipIf(!itUnix).each(["--interrupt", "-i"])(
     "%s cancels before pasting and waits for idle even with --no-wait",
     async (flag) => {

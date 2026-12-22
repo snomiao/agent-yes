@@ -7430,6 +7430,7 @@ async function cmdSend(
   let draftWaited = 0;
   const draftPollMs = Math.min(500, Math.max(20, Math.floor(draftWaitMs / 4)));
   let draftTimedOut = false;
+  let targetGone = false; // the target exited during the backpressure wait
   if (fullBody && !noWait && !explicitForce) {
     let { clear, waitedMs } = await backoffWhileTyping(
       record.pid,
@@ -7537,6 +7538,9 @@ async function cmdSend(
             abort.abort();
             return false;
           }
+          // Typing that started during the busy wait counts like a draft: pasting now
+          // would fuse into keystrokes the screen has not rendered yet.
+          if (await isUserTyping(record.pid)) return true;
           if ((await listPending(record.pid)).length > 0) return true;
           if (!record.log_file) return false;
           const { kind } = await readComposerState(record);
@@ -7565,6 +7569,11 @@ async function cmdSend(
           if (abort.signal.aborted || !(await targetWorking())) break;
         }
         if (draftTimedOut) break;
+        // The target exited while we waited: nothing can take the message.
+        if (abort.signal.aborted) {
+          targetGone = true;
+          break;
+        }
       }
       parkReason = sourceBackpressure ? null : parkReason;
       await withIpcLock(
@@ -7606,6 +7615,13 @@ async function cmdSend(
             interrupt = false;
           }
           if (fullBody) {
+            // Re-check typing under the lock (the direct pump does too): it may have
+            // started after the wait above, so defer instead of pasting into it.
+            if (sourceBackpressure && (await isUserTyping(record.pid))) {
+              if (draftWaited < draftWaitMs) retryAfterDraft = true;
+              else draftTimedOut = true;
+              return;
+            }
             if (!parkReason && (await listPending(record.pid)).length)
               parkReason = "earlier messages to this agent are still queued";
             if (!parkReason) {
@@ -7671,6 +7687,12 @@ async function cmdSend(
     if (!isUnreachableWriteErrno(code)) throw e;
     process.stderr.write(
       `ay send: pid ${record.pid} (${record.cli}) became UNREACHABLE mid-send — its stdin FIFO ${fifoPath} stopped taking a writer (${code}). The message may be partly delivered. Retire the row with: ay stop ${record.pid} (registry only, sends no signal); ay restart writes to this same FIFO and would fail the same way.\n`,
+    );
+    return SEND_EXIT_UNREACHABLE;
+  }
+  if (targetGone) {
+    process.stderr.write(
+      `ay send: pid ${record.pid} (${record.cli}) exited while waiting for its input box; nothing sent\n`,
     );
     return SEND_EXIT_UNREACHABLE;
   }
