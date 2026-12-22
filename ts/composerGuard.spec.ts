@@ -555,4 +555,18 @@ describe("composerFingerprintRows", () => {
     expect(rows[0]).toBe("› opening paragraph");
     expect(rows).not.toContain("• finished turn output");
   });
+  it("climbs over a bare rule line inside a draft to its opening paragraph", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› opening paragraph",
+      "  ───",
+      "› continuation",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› opening paragraph");
+    expect(rows).not.toContain("• finished turn output");
+  });
 });

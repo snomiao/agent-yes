@@ -100,6 +100,7 @@ export function promptRe(cli?: string): RegExp {
 // Same chrome inspectSubmission stops at: the separator rule under the box and
 // the Claude/Codex footer rows.
 const SEPARATOR_RE = /^\s*[─━]{3,}/u;
+const BARE_RULE_RE = /^\s*[─━]{3,}\s*$/u;
 const FOOTER_RE =
   /^\s*(?:·\s*)?(?:[←→] .*agents|\? for shortcuts|esc to interrupt|ctrl\+t to|GPT-[^·]*·|gpt-[^·]*·|⏵⏵|⏸|⏎ send|\d+% context left)/iu;
 // Claude Code's status footer often LEADS with other `·`-separated segments
@@ -189,7 +190,9 @@ export function composerFingerprintRows(texts: string[], cli?: string): string[]
   if (promptIdx < 0) return texts;
   const bottom8 = Math.max(0, texts.length - 8);
   if (cli && BOXED_COMPOSER_CLIS.has(cli)) return texts.slice(Math.min(promptIdx, bottom8));
-  const blank = (i: number) => texts[i]!.trim() === "";
+  // A gap is a blank row or a bare rule (`  ───`): a draft may contain either, so
+  // both are climbed over (tentatively, like unprefixed paragraphs below).
+  const blank = (i: number) => texts[i]!.trim() === "" || BARE_RULE_RE.test(texts[i]!);
   const paragraphTop = (from: number) => {
     let t = from;
     while (t > 0 && !blank(t - 1) && !SEPARATOR_RE.test(texts[t - 1]!)) t--;

@@ -5658,7 +5658,11 @@ async function renderComposerRows(
       // valid empty box (e.g. `❯ 1. Review`) must not discard the composer.
       const texts = viewport.map((r) => r.text);
       const promptIdx = composerPromptRow(texts, record.cli);
-      const below = promptIdx >= 0 ? texts.slice(promptIdx) : texts;
+      // In a valid box the prompt row is the composer's own: a draft that reads
+      // `1. Review the changes` matches the numbered-menu pattern without being
+      // one, so only the rows under it can show a dialog. Without a valid box
+      // the prompt row may itself be the menu's cursor row.
+      const below = promptIdx >= 0 ? texts.slice(boxed ? promptIdx + 1 : promptIdx) : texts;
       // Checked even when the viewport has no valid box: a menu's own `❯ 1. Allow`
       // row under an empty composer makes composerBoxed reject the box, and the
       // dialog must still be seen.
