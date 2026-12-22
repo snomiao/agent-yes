@@ -5834,6 +5834,34 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       expect(await readFile(fifo_file, "utf-8")).toBe("");
     });
 
+    it("leaves a blank-separated tall Codex draft alone when its first paragraph changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const codexDraft = (head: string) =>
+        "\x1b[2J" +
+        [
+          at(30, "• finished turn output"),
+          at(32, `› ${head}`),
+          ...Array.from({ length: 4 }, (_, i) => at(33 + i, `  first ${i + 1}`)),
+          at(38, "› second paragraph"),
+          ...Array.from({ length: 6 }, (_, i) => at(39 + i, `  second ${i + 1}`)),
+          at(49, "  gpt-x default · ~/repo"),
+          at(50, "  ? for shortcuts"),
+        ].join("");
+      await writeFile(log_file, codexDraft("head v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, codexDraft("head v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
     // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
     it.skipIf(process.platform === "win32")(
       "submits a stable Codex draft although unrelated output changes above a blank separator",

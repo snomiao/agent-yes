@@ -498,4 +498,24 @@ describe("composerFingerprintRows", () => {
   it("uses every row when no prompt is on screen", () => {
     expect(composerFingerprintRows(["a", "b"], "codex")).toEqual(["a", "b"]);
   });
+  it("climbs over blank rows into an earlier ›-led draft paragraph", () => {
+    const texts = [
+      "• finished turn output",
+      "",
+      "› first paragraph",
+      "  more first",
+      "",
+      "› second paragraph",
+      "  more second",
+      ...pad,
+      "  ? for shortcuts",
+    ];
+    const rows = composerFingerprintRows(texts, "codex");
+    expect(rows[0]).toBe("› first paragraph");
+    expect(rows).not.toContain("• finished turn output");
+  });
+  it("does not climb past turn output into an older prompt", () => {
+    const texts = ["› old prompt", "", "• reply", "", "› draft", ...pad];
+    expect(composerFingerprintRows(texts, "codex")[0]).toBe("› draft");
+  });
 });
