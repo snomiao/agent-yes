@@ -241,6 +241,20 @@ function valueOptionNames(parser: ReturnType<typeof buildParser>): Set<string> {
   return names;
 }
 
+function booleanOptionNames(parser: ReturnType<typeof buildParser>): Set<string> {
+  const options = (
+    parser as unknown as {
+      getOptions(): { alias?: Record<string, string[]>; boolean?: string[] };
+    }
+  ).getOptions();
+  const names = new Set<string>();
+  for (const key of options.boolean ?? []) {
+    names.add(key);
+    for (const alias of options.alias?.[key] ?? []) names.add(alias);
+  }
+  return names;
+}
+
 /**
  * Index in `rawArgs` of the first positional word, skipping wrapper options and the
  * values they consume (`--prompt exec exec --json` → the second `exec`). Undefined
@@ -249,13 +263,18 @@ function valueOptionNames(parser: ReturnType<typeof buildParser>): Set<string> {
 function findFirstPositional(
   rawArgs: string[],
   valueOptions: ReadonlySet<string>,
+  booleanOptions: ReadonlySet<string> = new Set(),
 ): number | undefined {
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i]!;
     if (arg === "--") return undefined;
     if (!arg.startsWith("-") || arg === "-") return i;
     if (arg.includes("=")) continue;
-    if (valueOptions.has(arg.replace(/^-+/, ""))) i++; // its value is not a positional
+    const name = arg.replace(/^-+/, "");
+    if (valueOptions.has(name)) i++; // its value is not a positional
+    // An explicit `--robust false` is the flag's value, not the CLI name.
+    else if (booleanOptions.has(name) && (rawArgs[i + 1] === "true" || rawArgs[i + 1] === "false"))
+      i++;
   }
   return undefined;
 }
@@ -306,8 +325,11 @@ export function parseCliArgs(
   const cliArgIndex =
     parsedArgv._[0] === undefined
       ? undefined
-      : (findFirstPositional(rawArgs, valueOptionNames(yargsInstance)) ??
-        optionalIndex(rawArgs.indexOf(String(parsedArgv._[0]))));
+      : (findFirstPositional(
+          rawArgs,
+          valueOptionNames(yargsInstance),
+          booleanOptionNames(yargsInstance),
+        ) ?? optionalIndex(rawArgs.indexOf(String(parsedArgv._[0]))));
   const dashIndex = optionalIndex(rawArgs.indexOf("--"));
 
   // Reconstruct what yargs consumed vs what it didn't

@@ -544,4 +544,14 @@ describe("stream transport", () => {
     // The second `exec` is Codex's own subcommand, so `--json` follows it natively.
     expect(config.cliArgs).toEqual(["exec", "--json"]);
   });
+
+  it("does not mistake an explicit boolean value for the CLI name (--robust false claude)", () => {
+    const config = parseCliArgs(
+      ["node", "agent-yes", "--robust", "false", "claude", "--model", "m"],
+      undefined,
+      { quiet: true },
+    );
+    expect(config.cli).toBe("claude");
+    expect(config.cliArgs).toEqual(["--model", "m"]);
+  });
 });

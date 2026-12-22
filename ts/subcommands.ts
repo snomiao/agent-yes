@@ -9276,7 +9276,7 @@ export function withoutResumeFlags(
 }
 
 /**
- * Claude's own short resume flag `-r <session-id>` (or `-r=<id>`), dropped from the
+ * Claude's own short resume flag `-r <session-id>` (or `-r=<id>`) and `--session-id <uuid>` (or `--session-id=<uuid>`), dropped from the
  * NATIVE flags so a restart's resume args (or `--fresh`) decide the session. Only ever
  * applied to native flags: the wrapper's `-r` is `--robust` and must survive. Pure.
  */
@@ -9289,6 +9289,13 @@ export function withoutClaudeShortResume(flags: string[]): string[] {
       continue;
     }
     if (a.startsWith("-r=")) continue;
+    // `--session-id <uuid>` pins a session: with `--continue` Claude errors, and on
+    // `--fresh` it would reuse the old one.
+    if (a === "--session-id") {
+      if (flags[i + 1] !== undefined && !flags[i + 1]!.startsWith("-")) i++;
+      continue;
+    }
+    if (a.startsWith("--session-id=")) continue;
     out.push(a);
   }
   return out;

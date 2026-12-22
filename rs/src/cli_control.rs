@@ -2376,18 +2376,19 @@ pub fn launch_flags_from_argv_opts(
     }
 }
 
-/// Claude's short resume flag `-r <session-id>` (or `-r=<id>`), dropped from the NATIVE
+/// Claude's short resume flag `-r <session-id>` (or `-r=<id>`) and `--session-id <uuid>`
+/// (or `--session-id=<uuid>`), dropped from the NATIVE
 /// flags only (the wrapper's `-r` is `--robust`). Mirrors `withoutClaudeShortResume`.
 pub fn without_claude_short_resume(flags: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < flags.len() {
         let a = &flags[i];
-        if a == "-r" {
+        if a == "-r" || a == "--session-id" {
             if flags.get(i + 1).is_some_and(|n| !n.starts_with('-')) {
                 i += 1;
             }
-        } else if !a.starts_with("-r=") {
+        } else if !a.starts_with("-r=") && !a.starts_with("--session-id=") {
             out.push(a.clone());
         }
         i += 1;
@@ -3509,6 +3510,51 @@ mod tests {
         );
         assert!(argv.contains(&"-r".to_string()), "{argv:?}");
         assert!(!argv.contains(&"old-session-id".to_string()), "{argv:?}");
+    }
+
+    #[test]
+    fn claude_session_id_flag_is_stripped_in_both_spellings() {
+        for live in [
+            sv(&[
+                "agent-yes",
+                "claude",
+                "--session-id",
+                "0000-old",
+                "--model",
+                "m",
+            ]),
+            sv(&[
+                "agent-yes",
+                "claude",
+                "--session-id=0000-old",
+                "--model",
+                "m",
+            ]),
+        ] {
+            let normal = build_restart_argv_opts(
+                "claude",
+                Some(&live),
+                None,
+                &sv(&["--continue"]),
+                &[],
+                false,
+                false,
+            );
+            assert!(!normal.iter().any(|a| a.contains("0000-old")), "{normal:?}");
+            assert!(!normal.contains(&"--session-id".to_string()), "{normal:?}");
+            assert!(normal.contains(&"--model".to_string()), "{normal:?}");
+            let fresh = build_restart_argv_opts(
+                "claude",
+                Some(&live),
+                Some("p"),
+                &sv(&["do it"]),
+                &[],
+                true,
+                false,
+            );
+            assert!(!fresh.iter().any(|a| a.contains("0000-old")), "{fresh:?}");
+            assert!(!fresh.contains(&"--session-id".to_string()), "{fresh:?}");
+        }
     }
 
     #[test]

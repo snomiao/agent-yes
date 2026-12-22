@@ -4396,6 +4396,21 @@ describe("subcommands.buildRestartArgv", () => {
       ),
     ).toEqual(["--cli=codex", "resume", "--last"]);
   });
+  it("strips Claude's --session-id <uuid> and --session-id=<uuid> on restart and --fresh", async () => {
+    const { buildRestartArgv } = await loadModule();
+    for (const live of [
+      ["/x/agent-yes", "claude", "--session-id", "0000-old", "--model", "m"],
+      ["/x/agent-yes", "claude", "--session-id=0000-old", "--model", "m"],
+    ]) {
+      const normal = buildRestartArgv("claude", live, undefined, ["--continue"], []);
+      expect(normal.join(" ")).not.toContain("0000-old");
+      expect(normal).not.toContain("--session-id");
+      expect(normal).toContain("--model");
+      const fresh = buildRestartArgv("claude", live, "p", ["do it"], [], { fresh: true });
+      expect(fresh.join(" ")).not.toContain("0000-old");
+      expect(fresh).not.toContain("--session-id");
+    }
+  });
   it("strips Claude's native -r <session-id> on restart and --fresh, never the wrapper's -r", async () => {
     const { buildRestartArgv } = await loadModule();
     const live = ["/x/agent-yes", "claude", "-r", "old-session-id", "--model", "m"];
