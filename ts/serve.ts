@@ -64,7 +64,7 @@ import { isTermToken, mintTermToken, verifyTermToken, type TermScope } from "./t
 import { isCallbackRevoked, loadCallbackSecretReadOnly } from "./callback.ts";
 import { CLAUDE_SESSION_PIN_ENV } from "./sessionEnv.ts";
 import { MAX_CALLBACK_MSG_BYTES, frameVisitorMessage, verifyCapability } from "./callbackCore.ts";
-import { pickLastActive } from "./lsIdle.ts";
+import { lsRowChangeKey, pickLastActive } from "./lsIdle.ts";
 import { eventFile } from "./stream/state.ts";
 import { lastInputAt, newestInputAt, touchInputActivity } from "./stdinActivity.ts";
 import { isMeaningfulSendInput, isRedundantViewerReply } from "./terminalReply.ts";
@@ -4047,7 +4047,9 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
             const seen = new Set<number>();
             for (const r of list) {
               seen.add(r.pid);
-              const j = JSON.stringify(r);
+              // `observed_at` is restamped every poll: keep it out of the comparison
+              // (it is still in the payload sent).
+              const j = lsRowChangeKey(r);
               if (sent.get(r.pid) !== j) {
                 upsert.push(r);
                 sent.set(r.pid, j);

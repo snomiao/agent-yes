@@ -935,6 +935,19 @@ fn sse_frame(payload: &Value) -> Vec<u8> {
     format!("data: {}\n\n", payload).into_bytes()
 }
 
+/// Change-detection key for `/api/ls/subscribe`: the row minus `observed_at`, which is
+/// restamped on every poll. The emitted payload keeps `observed_at`.
+fn ls_row_change_key(row: &Value) -> String {
+    match row {
+        Value::Object(o) => {
+            let mut o = o.clone();
+            o.remove("observed_at");
+            Value::Object(o).to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
 fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     tokio::spawn(async move {
@@ -951,7 +964,7 @@ fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receive
             for e in &entries {
                 let pid = e.get("pid").and_then(|p| p.as_i64()).unwrap_or(0);
                 seen.insert(pid);
-                let ser = e.to_string();
+                let ser = ls_row_change_key(e);
                 if known.get(&pid) != Some(&ser) {
                     known.insert(pid, ser);
                     upsert.push(e.clone());
@@ -2654,5 +2667,16 @@ mod tests {
             Some(v) => std::env::set_var("AGENT_YES_HOME", v),
             None => std::env::remove_var("AGENT_YES_HOME"),
         }
+    }
+
+    #[test]
+    fn ls_subscribe_change_key_ignores_observed_at() {
+        let a = json!({"pid": 1, "status": "idle", "observed_at": 1000});
+        let b = json!({"pid": 1, "status": "idle", "observed_at": 2000});
+        assert_eq!(ls_row_change_key(&a), ls_row_change_key(&b));
+        let c = json!({"pid": 1, "status": "active", "observed_at": 2000});
+        assert_ne!(ls_row_change_key(&a), ls_row_change_key(&c));
+        // The row itself is untouched, so the emitted payload still has it.
+        assert_eq!(b["observed_at"], 2000);
     }
 }

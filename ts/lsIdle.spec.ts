@@ -4,6 +4,7 @@ import {
   filterIdleOver,
   idleFields,
   latestOfIdle,
+  lsRowChangeKey,
   selectRemoteIdleRows,
   parseIdleOver,
   pickLastActive,
@@ -327,5 +328,16 @@ describe("selectRemoteIdleRows", () => {
     expect(run(undefined)).toEqual([2, 1]);
     // No --idle-over: untouched, --latest is not applied here.
     expect(selectRemoteIdleRows(rows, null, now, true, (r) => r.at)).toHaveLength(4);
+  });
+});
+
+describe("lsRowChangeKey", () => {
+  it("ignores observed_at so an unchanged poll does not re-emit an upsert", () => {
+    const a = { pid: 1, status: "idle", observed_at: 1000 };
+    const b = { pid: 1, status: "idle", observed_at: 2000 };
+    expect(lsRowChangeKey(a)).toBe(lsRowChangeKey(b));
+    expect(lsRowChangeKey({ ...b, status: "active" })).not.toBe(lsRowChangeKey(a));
+    // The key is only for comparison: the row itself keeps its observed_at.
+    expect(b.observed_at).toBe(2000);
   });
 });

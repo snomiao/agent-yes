@@ -168,3 +168,12 @@ export function selectRemoteIdleRows<T extends { status?: string }>(
   );
   return latestOfIdle(idle, latest);
 }
+
+/**
+ * Change-detection key for `/api/ls/subscribe`: the row without `observed_at`, which
+ * is stamped fresh on every poll. The emitted payload still carries `observed_at`.
+ */
+export function lsRowChangeKey(row: Record<string, unknown>): string {
+  const { observed_at: _observedAt, ...stable } = row;
+  return JSON.stringify(stable);
+}
