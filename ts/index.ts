@@ -1037,6 +1037,7 @@ export default async function agentYes({
     ctx.idleWaiter.ping();
   };
   let lastHeartbeatRendered = "";
+  let lastHeartbeatAutoAllowed = false;
   let lastHeartbeatVisible = "";
   // Auto-retry backoff state (mirrors rs/src/context.rs). `streak` doubles the
   // backoff each consecutive failed retry; `startedAt` anchors the 8h give-up
@@ -1126,8 +1127,13 @@ export default async function agentYes({
       // Skip if output hasn't changed since last heartbeat
       const checkFullScreen = hasFullScreenTypingRespond(conf.typingRespond);
       const visible = checkFullScreen ? removeControlCharacters(xtermProxy.visibleScreen()) : "";
-      const renderedChanged = rendered !== lastHeartbeatRendered;
-      const visibleChanged = checkFullScreen && visible !== lastHeartbeatVisible;
+      // Auto-response turning ON (Ctrl+Y, or enterExclude no longer matching) rechecks
+      // the current screen, so a prompt that appeared while it was off is answered.
+      const autoAllowedNow = autoResponseAllowed();
+      const autoTurnedOn = autoAllowedNow && !lastHeartbeatAutoAllowed;
+      lastHeartbeatAutoAllowed = autoAllowedNow;
+      const renderedChanged = autoTurnedOn || rendered !== lastHeartbeatRendered;
+      const visibleChanged = checkFullScreen && (autoTurnedOn || visible !== lastHeartbeatVisible);
       if (!renderedChanged && !visibleChanged) return;
       lastHeartbeatRendered = rendered;
       lastHeartbeatVisible = visible;
