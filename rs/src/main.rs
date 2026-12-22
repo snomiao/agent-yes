@@ -786,7 +786,10 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             None
         };
         agent_ctx.codex_startup_update_eligible = crate::cli::is_codex_family(&args.cli)
-            && !is_noninteractive_codex_invocation(&args.cli, &args.raw_cli_args);
+            && !is_noninteractive_codex_invocation(
+                &args.cli,
+                &effective_codex_args(&cli_config.default_args, &args.raw_cli_args),
+            );
         agent_ctx.codex_scope = codex_scope.clone();
         agent_ctx.resumed = resuming.take();
         if let Some(p) = launch_prompt {
@@ -913,7 +916,10 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             && exit_code == 0
             && !agent_ctx.is_user_abort
             && !agent_ctx.is_fatal
-            && !is_noninteractive_codex_invocation(&args.cli, &args.raw_cli_args)
+            && !is_noninteractive_codex_invocation(
+                &args.cli,
+                &effective_codex_args(&cli_config.default_args, &args.raw_cli_args),
+            )
             && agent_ctx.completed_codex_startup_update();
         is_initial_launch = false;
 
@@ -1336,6 +1342,12 @@ mod cwd_passthrough_tests {
     }
 }
 
+/// The Codex args as launched: the CLI config's `default_args` followed by the
+/// user's raw args, the same order `plan_stream_launch` is fed.
+fn effective_codex_args(default_args: &[String], raw_cli_args: &[String]) -> Vec<String> {
+    default_args.iter().chain(raw_cli_args).cloned().collect()
+}
+
 /// Codex subcommands that never show the interactive startup updater.
 fn is_noninteractive_codex_invocation(cli: &str, cli_args: &[String]) -> bool {
     const NONINTERACTIVE: &[&str] = &[
@@ -1403,6 +1415,7 @@ fn is_noninteractive_codex_invocation(cli: &str, cli_args: &[String]) -> bool {
 
 #[cfg(test)]
 mod noninteractive_codex_tests {
+    use super::effective_codex_args;
     use super::is_noninteractive_codex_invocation as check;
 
     fn v(a: &[&str]) -> Vec<String> {
@@ -1431,5 +1444,18 @@ mod noninteractive_codex_tests {
         assert!(!check("codex", &v(&["resume"])));
         assert!(!check("codex", &v(&["--", "exec"])));
         assert!(!check("codex", &v(&[])));
+    }
+
+    #[test]
+    fn default_args_exec_is_noninteractive() {
+        let eff = effective_codex_args(&v(&["exec"]), &v(&["task"]));
+        assert_eq!(eff, v(&["exec", "task"]));
+        assert!(check("codex", &eff));
+        // Raw args alone would have been misclassified as interactive.
+        assert!(!check("codex", &v(&["task"])));
+        assert!(!check(
+            "codex",
+            &effective_codex_args(&v(&[]), &v(&["task"]))
+        ));
     }
 }
