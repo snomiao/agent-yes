@@ -510,6 +510,12 @@ export interface PendingSend {
   /** False for `ay send --lines` batches: a stream may legitimately repeat a
    *  batch verbatim, so the drainer must not drop it as a resend. */
   dedupe?: boolean;
+  /** Nonce of the message an `ay reply` answers: scopes the drainer's resend dedupe
+   *  so identical replies to different messages are both delivered. */
+  replyNonce?: string;
+  /** Identity of the exact session the message was addressed to (a reply): the
+   *  drainer refuses delivery if the pid now belongs to a different session. */
+  expected?: { agentId?: string | null; startedAt?: number | null };
 }
 
 /** How long a parked message waits for the composer before it is given up. */
@@ -610,6 +616,24 @@ export function senderKey(
   if (!from) return null;
   if (from.agent_id) return `a:${from.agent_id}`;
   return typeof from.pid === "number" ? `p:${from.pid}` : null;
+}
+
+/**
+ * The dedupe lane for one send. A reply passes the nonce of the message it
+ * answers, so a retry of the same reply is still dropped while the same text
+ * answering a DIFFERENT message is delivered.
+ */
+/** Canonical form of a reply nonce, so `ABCDEF12` and `abcdef12` share one lane. */
+export function normalizeReplyNonce(nonce: string): string {
+  return nonce.toLowerCase();
+}
+
+export function dedupeLaneKey(
+  from: { agent_id?: string | null; pid?: number | null } | null | undefined,
+  replyNonce?: string,
+): string | null {
+  const key = senderKey(from);
+  return key && replyNonce ? `${key}|reply:${replyNonce}` : key;
 }
 
 export function bodyHash(body: string): string {

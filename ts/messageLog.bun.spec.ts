@@ -139,10 +139,13 @@ describe("messageLog", () => {
     expect(rec.body).toBe("down down enter");
   });
 
-  it("partyMatches prefers agent_id, falls back to pid", () => {
+  it("partyMatches prefers agent_id, falls back to pid only for legacy records", () => {
     const party = { pid: 5, cli: "c", cwd: "/x", agent_id: "stable" };
+    const legacy = { pid: 5, cli: "c", cwd: "/x" };
     expect(partyMatches(party, "stable", 999)).toBe(true); // agent_id wins across pid churn
-    expect(partyMatches(party, "other", 5)).toBe(true); // pid fallback
+    expect(partyMatches(party, "other", 5)).toBe(false); // mismatched agent_ids never fall back to pid
+    expect(partyMatches(legacy, "other", 5)).toBe(true); // pid fallback when record lacks agent_id
+    expect(partyMatches(party, null, 5)).toBe(true); // pid fallback when caller lacks agent_id
     expect(partyMatches(party, "other", 6)).toBe(false);
     expect(partyMatches(null, "stable", 5)).toBe(false);
   });
