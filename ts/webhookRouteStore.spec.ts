@@ -177,6 +177,17 @@ describe("durable webhook route spool", () => {
     expect(pointer).toContain("show-event");
   });
 
+  it("isolates an unterminated spool record so the next append stays parseable", async () => {
+    const first = await open();
+    await first.spool("wh_endpoint", 1, { kind: "custom", action: "received", body: "a" }, 1);
+    const file = path.join(first.dir, "events.jsonl");
+    await writeFile(file, (await readFile(file, "utf8")) + '{"_id":"wh_endpoint:2","se');
+    const reopened = await open();
+    await reopened.spool("wh_endpoint", 3, { kind: "custom", action: "received", body: "c" }, 3);
+    const again = await open();
+    expect(again.events().map((row) => row.serverSeq)).toEqual([1, 3]);
+  });
+
   it("keeps one route identity whether or not wake is enabled", () => {
     const base = {
       selector: "github",

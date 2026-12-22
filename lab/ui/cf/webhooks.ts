@@ -326,7 +326,7 @@ async function endpointLog(
   url: URL,
 ): Promise<Response> {
   const inner = new URL("https://webhook.internal/_events");
-  for (const key of ["limit", "since"])
+  for (const key of ["limit", "since", "before"])
     if (url.searchParams.has(key)) inner.searchParams.set(key, url.searchParams.get(key)!);
   return endpointStub(env, endpoint.id).fetch(inner, { headers: internalHeaders(endpoint.id) });
 }
@@ -352,8 +352,8 @@ async function endpointRequest(req: Request, env: WebhooksEnv, url: URL): Promis
   const length = Number(req.headers.get("content-length"));
   if (Number.isFinite(length) && length > MAX_BODY)
     return jsonResponse({ error: "payload too large" }, 413);
-  const body = await req.arrayBuffer();
-  if (body.byteLength > MAX_BODY) return jsonResponse({ error: "payload too large" }, 413);
+  const body = await readBoundedBody(req, MAX_BODY);
+  if (!body) return jsonResponse({ error: "payload too large" }, 413);
   const signature =
     endpoint.kind === "github"
       ? req.headers.get("x-hub-signature-256")
@@ -584,4 +584,29 @@ function unavailable(): Response {
 
 function methodNotAllowed(allow: string): Response {
   return jsonResponse({ error: "method not allowed" }, 405, { Allow: allow });
+}
+
+/** Read a request body incrementally, cancelling as soon as it exceeds `max` bytes. */
+async function readBoundedBody(req: Request, max: number): Promise<ArrayBuffer | null> {
+  if (!req.body) return new ArrayBuffer(0);
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out.buffer;
 }

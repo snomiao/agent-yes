@@ -218,7 +218,7 @@ function printWebhooksHelp(): void {
       `  ay my webhooks inbox <route> [--since N] [--json]\n` +
       `  ay my webhooks show-event <route> <seq>\n` +
       `  ay my webhooks test <id>\n` +
-      `  ay my webhooks log <id> [--since N] [--limit N]\n\n` +
+      `  ay my webhooks log <id> [--since N] [--before N] [--limit N]\n\n` +
       `Set AGENT_YES_TOKEN to the one-time CLI token created at ` +
       `https://agent-yes.com/webhooks/.\n`,
   );
@@ -424,17 +424,24 @@ async function testEndpoint(rest: string[], deps: MyWebhooksDeps): Promise<numbe
 }
 
 async function endpointLog(rest: string[], deps: MyWebhooksDeps): Promise<number> {
-  const argv = await parser(rest, "Usage: ay my webhooks log <id> [--since N] [--limit N]")
+  const argv = await parser(
+    rest,
+    "Usage: ay my webhooks log <id> [--since N] [--before N] [--limit N]",
+  )
     .option("since", { type: "number", default: 0 })
+    .option("before", { type: "number" })
     .option("limit", { type: "number", default: 50 })
     .option("json", { type: "boolean", default: false })
     .parseAsync();
   const id = requiredPosition(argv._[0], "webhook id");
   const query = new URLSearchParams({ since: String(argv.since), limit: String(argv.limit) });
+  if (argv.before !== undefined) query.set("before", String(argv.before));
   const result = await api(deps).request<{
     events: Array<{ seq: number; receivedAt: number; delivery: string; event: WebhookEventValue }>;
     first: number;
     last: number;
+    pageFirst?: number;
+    truncated?: boolean;
   }>(`/${encodeURIComponent(id)}/log?${query}`);
   if (argv.json) printJson(result);
   else if (!result.events.length) process.stdout.write("No deliveries.\n");
@@ -443,6 +450,10 @@ async function endpointLog(rest: string[], deps: MyWebhooksDeps): Promise<number
       process.stdout.write(
         `${row.seq}  ${new Date(row.receivedAt).toISOString()}  ${JSON.stringify(row.event)}\n`,
       );
+  if (!argv.json && result.truncated && result.pageFirst)
+    process.stderr.write(
+      `more older deliveries exist; continue with: --before ${result.pageFirst}\n`,
+    );
   return 0;
 }
 
@@ -606,7 +617,13 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
     }
   };
 
-  const timer = setInterval(() => void deliver(), 1_000);
+  // Track in-flight deliveries so shutdown can drain them before the lock is released.
+  const active = new Set<Promise<void>>();
+  const kick = () => {
+    const run: Promise<void> = deliver().finally(() => active.delete(run));
+    active.add(run);
+  };
+  const timer = setInterval(kick, 1_000);
   const tasks = endpoints.map((endpoint) =>
     superviseStream({
       endpoint,
@@ -621,7 +638,7 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
           process.stdout.write(
             `route ${routeId}: spooled ${endpoint.id}:${serverSeq} as ${result.row.seq}\n`,
           );
-          void deliver();
+          kick();
         }
       },
       onCursor: (serverSeq) => serial.run(() => store.advanceFetched(endpoint.id, serverSeq)),
@@ -632,12 +649,15 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
         ),
     }),
   );
-  void deliver();
+  kick();
   try {
     await Promise.all(tasks);
   } finally {
     clearInterval(timer);
     abort.abort();
+    // Never release the consumer lock while a delivery can still rewrite state.json.
+    await Promise.allSettled([...active]);
+    await serial.run(async () => undefined).catch(() => undefined);
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
     await release();
@@ -840,6 +860,8 @@ export async function streamOnce(
         }
         if (options.since > 0 && first > options.since + 1)
           options.onGap(options.since + 1, first - 1);
+        else if (options.since > 0 && first === 0 && last > options.since)
+          options.onGap(options.since + 1, last);
         if (!more) {
           const nextCursor = Math.max(cursor, last);
           await options.onCursor(nextCursor);
@@ -853,6 +875,12 @@ export async function streamOnce(
       void frames.catch(failFrame);
     });
     socket.addEventListener("close", (event) => {
+      if (event.code === 4003) {
+        finish(
+          new Error("webhook subscription filters are too large; use fewer or shorter filters"),
+        );
+        return;
+      }
       if (event.code === 4001) {
         finish(new WebhookApiError("account token was rejected by the webhook stream", 401, null));
         return;

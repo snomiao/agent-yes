@@ -137,6 +137,12 @@ export class WebhookHub {
     const all = hello.all === true;
     const filter = cleanFilter(hello);
     const authed: SocketAttachment = { ...attachment, authed: true, all, filter };
+    // serializeAttachment() is capped at 2048 bytes; refuse an oversized filter
+    // with a clear close reason instead of throwing and being retried forever.
+    if (new TextEncoder().encode(JSON.stringify(authed)).length > 2_000) {
+      socket.close(4003, "subscription filters too large");
+      return;
+    }
     socket.serializeAttachment(authed);
     const since =
       typeof hello.since === "number" && Number.isSafeInteger(hello.since) && hello.since >= 0
@@ -333,18 +339,24 @@ export class WebhookHub {
     const cutoff = this.deleteExpired();
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 50));
     const since = Math.max(0, Number(url.searchParams.get("since")) || 0);
+    const before = Number(url.searchParams.get("before")) || Number.MAX_SAFE_INTEGER;
     const picked: StoredEvent[] = [];
     let bytes = 0;
     let truncated = false;
     for (const row of this.state.storage.sql.exec<StoredEvent>(
       `SELECT seq, delivery, at, body FROM events
-        WHERE seq > ? AND at >= ? ORDER BY seq DESC LIMIT ?`,
+        WHERE seq > ? AND seq < ? AND at >= ? ORDER BY seq DESC LIMIT ?`,
       since,
+      before,
       cutoff,
-      limit,
+      limit + 1,
     )) {
+      if (picked.length === limit) {
+        truncated = true;
+        break;
+      }
       // Stop at a cumulative payload budget (newest rows win); callers page
-      // older rows by lowering the range using `first` of the returned page.
+      // older rows with `before` = `pageFirst`.
       if (picked.length > 0 && bytes + row.body.length > REPLAY_MAX_BYTES) {
         truncated = true;
         break;
@@ -358,7 +370,13 @@ export class WebhookHub {
       receivedAt: row.at,
       event: JSON.parse(row.body),
     }));
-    return jsonResponse({ events: rows, last: this.last(), first: this.first(), truncated });
+    return jsonResponse({
+      events: rows,
+      last: this.last(),
+      first: this.first(),
+      pageFirst: rows[0]?.seq ?? 0,
+      truncated,
+    });
   }
 
   /** Delete expired rows and return the cutoff used by the caller's read. */
