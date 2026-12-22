@@ -152,6 +152,52 @@ ay ext unpair                 # rotate the token (every browser re-pairs)
 - Help text tells agents the common recipes: `document.title`,
   `document.querySelector(…).innerText`, click, fill.
 
+## Channels
+
+Every page belongs to three channels (`ts/ext/channels.ts`):
+
+| level  | id           | who hears it                                   |
+| ------ | ------------ | ---------------------------------------------- |
+| url    | `u-<hash8>`  | agents that joined this exact URL (hash included; a bare `#` counts as none) |
+| origin | `o-<hash8>`  | agents that joined this origin                 |
+| all    | `all`        | agents that joined the all-pages channel       |
+
+- Agents join from the console (member chips / "+ agent") or with
+  `ay ext ch join <ch> [agent]`; exited agents are pruned automatically.
+- A message is delivered to every live member (fire-and-forget `ay send --raw`),
+  appended to `<home>/ext/ch/<id>.jsonl`, and shown in the console history.
+- The envelope is the `ay send` header plus `ch` and `to`:
+  `<ay-msg-N from t ch to reply>`. `to` names up to three recipients and counts
+  the rest (`a1b2c3, d4e5f6, 0a0b0c and 2 more`); the console's history uses the
+  same rule, with the full list on hover.
+- Agents answer with `ay ext say <ch> <text>` (the `reply` attribute). It reaches
+  every other member and the page; the sender never gets its own message.
+- The console stacks the avatars of every agent listening on the page (any of
+  the three channels) at the top left of the input; the active channel's
+  listeners are full colour, the rest dimmed, overflow collapses into `+N`.
+- Eval grants apply per recipient: a message sent with "allow eval" grants it
+  to each agent that received it, in that tab only.
+
+## Dev and prod side by side
+
+The dev loader defines `AY_EXT_DEV` before evaluating the build. A dev console
+removes any prod console on the page and a prod console stands down when a dev
+one exists (they coordinate through `ay-ext-root[data-build]`, the only thing
+two userscripts reliably share). The dev console shows a purple `dev` badge.
+
+## Background operation
+
+Chrome MV3 service workers have no `RTCPeerConnection`, and a userscript has no
+background context at all — it lives in pages. The options:
+
+1. **Hub over HTTPS (current).** Works with no page open; reaches the agents
+   this host's `ay` can address.
+2. **A relay page.** One long-lived tab (e.g. the `/w/` console) holds the WebRTC
+   rooms; page consoles forward through it. Works with a userscript; the tab
+   must stay open.
+3. **A real MV3 extension with `chrome.offscreen`.** The only fully background
+   WebRTC option in Chrome; needs an extension build instead of a userscript.
+
 ## Eval grant: semantics
 
 "Eval is granted automatically after the user sends a message with allow-eval

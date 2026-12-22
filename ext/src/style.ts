@@ -65,7 +65,7 @@ a{color:var(--acc)}
 .composer{position:relative;margin:4px 0}
 .composer textarea{margin:0;padding-top:30px}
 .avatars{position:absolute;top:5px;left:8px;right:8px;display:flex;align-items:center;pointer-events:auto}
-.av{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;color:#fff;font:700 10px/1 ui-monospace,Menlo,monospace;border:2px solid var(--bg);margin-left:-7px;cursor:default;text-transform:lowercase}
+.av{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;color:#fff;font:700 10px/1 ui-monospace,Menlo,monospace;border:2px solid var(--bg);margin-left:-5px;cursor:default;text-transform:lowercase}
 .av:first-child{margin-left:0}
 .av.off{opacity:.4}.av.dead{filter:grayscale(1)}
 .av.more{background:var(--code)!important;color:var(--mut)}

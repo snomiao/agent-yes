@@ -156,23 +156,41 @@ Only share an invite (or embed the widget) with an audience you mean to admit, a
 **never put a live invite into a committed or deploy-bound file** — use `ay ch embed
 --from-url` (no secret in the file) or a random-secret channel you can abandon.
 
-## Browser messages (`<ay-msg-ID>` from `ay ext`)
+## Browser messages (`<ay-msg-ID ch=…>` from `ay ext`)
 
-A message wrapped in `<ay-msg-ID>` came from the user's in-page ay console.
-`<ay-ext-ctx-ID src="…">` blocks hold what they selected on that page, as
-Markdown. If the ctx tag has an `eval="ay ext eval ID <js>"` attribute, the user
-granted you JavaScript in that tab:
+The user's in-page ay console posts into **channels**: every page has three —
+its exact URL (`u-…`, hash included), its origin (`o-…`), and `all`. You get a
+message when you are a member of the channel:
+
+```xml
+<ay-msg-7f3a91c2 from="you (browser)" t="…" ch="url https://example.com/p" to="a1b2c3, d4e5f6, 0a0b0c and 2 more" reply='ay ext say u-1a2b3c4d "..."'>
+<ay-ext-ctx-7f3a91c2 src="https://example.com/p" eval="ay ext eval 7f3a91c2 <js>">
+…what the user selected, as Markdown…
+</ay-ext-ctx-7f3a91c2>
+what the user typed
+</ay-msg-7f3a91c2>
+```
+
+`to` names who else got it (three named, the rest counted). Reply into the
+channel with the `reply` command — the page and the other members see it:
 
 ```bash
-ay ext eval ID 'document.title'                   # bare expression → value
-ay ext eval ID - <<'JS'
+ay ext say u-1a2b3c4d "done — see the table"
+ay ext ch read u-1a2b3c4d        # history
+ay ext ch join https://example.com/docs   # listen on a page (also: origin:<o>, all)
+```
+
+If the ctx tag has an `eval` attribute, the user granted you JavaScript in that
+tab (only you, only that tab, until revoked / sent without the box / origin left):
+
+```bash
+ay ext eval 7f3a91c2 'document.title'             # bare expression → value
+ay ext eval 7f3a91c2 - <<'JS'
 $('#q').value = 'hello'; return $$('a').length    # async function body
 JS
 ```
 
-Helpers: `$ $$ sleep waitFor md log`. It works only for the agent the message was
-sent to, only in that tab, and stops when the user revokes it, sends without the
-box ticked, or leaves the origin. No `eval` attribute means you have no browser access.
+Helpers: `$ $$ sleep waitFor md log`. No `eval` attribute means no browser access.
 
 ## Configuration Options
 
