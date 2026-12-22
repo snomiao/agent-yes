@@ -2134,6 +2134,28 @@ fn is_cli_bound_script(script: &str) -> bool {
 
 /// Recover the launch flags from a live agent's argv (mirrors
 /// `launchFlagsFromArgv` in `ts/subcommands.ts`).
+/// Boolean native flags of the Claude stream launch parser (`split_claude_args`
+/// in `stream/detect.rs`): a bare word after one is the prompt, not its value.
+const STREAM_BOOLEAN_FLAGS: &[&str] = &[
+    "-p",
+    "--print",
+    "--verbose",
+    "--replay-user-messages",
+    "--continue",
+    "-c",
+    "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions",
+    "--no-session-persistence",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--include-partial-messages",
+    "--include-hook-events",
+    "-x",
+    "--stream-json",
+    "--stream-json-input",
+    "--stream-partial-output",
+];
+
 pub fn launch_flags_from_argv(argv: &[String], cli: &str, _prompt: Option<&str>) -> LaunchFlags {
     let mut i = 1usize;
     let mut script = argv.first().map(String::as_str).unwrap_or("");
@@ -2151,10 +2173,24 @@ pub fn launch_flags_from_argv(argv: &[String], cli: &str, _prompt: Option<&str>)
     let mut passthrough = Vec::new();
     let mut cli_selected = is_cli_bound_script(script);
     let mut after_positional_cli = false;
+    // `--stream` launches treat the first `--` as the wrapper separator and
+    // parse what follows as native stream flags.
+    let dash_at = rest.iter().position(|t| t == "--").unwrap_or(rest.len());
+    let stream_launch = rest[..dash_at]
+        .iter()
+        .any(|t| t == "--stream" || t == "--stream=true");
+    let mut stream_sep_seen = false;
 
     let mut k = 0usize;
     while k < rest.len() {
         let a = &rest[k];
+        if a == "--" && stream_launch && !stream_sep_seen {
+            stream_sep_seen = true;
+            after_positional_cli = true;
+            cli_selected = true;
+            k += 1;
+            continue;
+        }
         if a == "--" {
             // Everything after `--` is prompt text to the launch parsers (the
             // stored prompt replays it), never native flags: drop it all.
@@ -2231,7 +2267,10 @@ pub fn launch_flags_from_argv(argv: &[String], cli: &str, _prompt: Option<&str>)
                 &mut wrapper
             };
             target.push(a.clone());
-            if !has_eq && rest.get(k + 1).is_some_and(|next| !next.starts_with('-')) {
+            let stream_bool =
+                stream_launch && after_positional_cli && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
+            if !has_eq && !stream_bool && rest.get(k + 1).is_some_and(|next| !next.starts_with('-'))
+            {
                 k += 1;
                 target.push(rest[k].clone());
             }
@@ -3742,6 +3781,50 @@ mod tests {
                 false,
             ),
             sv(&["--cli=claude", "--continue"])
+        );
+
+        // --stream: flags after the wrapper `--` are native; booleans don't eat the prompt
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/ay", "--stream", "claude", "--", "--model", "model-a"
+                ])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--stream", "--continue", "claude", "--model", "model-a"])
+        );
+        let stream_verbose = sv(&["/x/ay", "--stream", "claude", "--verbose", "run the task"]);
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&stream_verbose),
+                Some("run the task"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--stream", "--continue", "claude", "--verbose"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&stream_verbose),
+                Some("run the task"),
+                &sv(&["run the task"]),
+                &sv(&["--continue"]),
+                true,
+            ),
+            sv(&[
+                "--prompt",
+                "run the task",
+                "--stream",
+                "claude",
+                "--verbose"
+            ])
         );
 
         // parse_environ and restart_launch_env

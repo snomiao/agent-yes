@@ -9027,6 +9027,28 @@ function isCliBoundScript(script: string): boolean {
  * flag values even when they happen to equal the prompt. Returns the wrapper
  * flags and the flags after `--` separately.
  */
+// Boolean native flags of the Claude stream launch parser (`planClaudeStream` /
+// `plan_stream_launch`): a bare word after one of these is the prompt, never its value.
+const STREAM_BOOLEAN_FLAGS = new Set([
+  "-p",
+  "--print",
+  "--verbose",
+  "--replay-user-messages",
+  "--continue",
+  "-c",
+  "--dangerously-skip-permissions",
+  "--allow-dangerously-skip-permissions",
+  "--no-session-persistence",
+  "--strict-mcp-config",
+  "--disable-slash-commands",
+  "--include-partial-messages",
+  "--include-hook-events",
+  "-x",
+  "--stream-json",
+  "--stream-json-input",
+  "--stream-partial-output",
+]);
+
 export function launchFlagsFromArgv(
   argv: string[],
   cli: string,
@@ -9045,9 +9067,22 @@ export function launchFlagsFromArgv(
   const passthrough: string[] = [];
   let cliSelected = isCliBoundScript(script);
   let afterPositionalCli = false;
+  // `--stream` launches treat the first `--` as the wrapper separator and parse
+  // what follows as native stream flags (see `parseCliArgs().nativeArgs`).
+  const dashAt = rest.indexOf("--");
+  const streamLaunch = rest
+    .slice(0, dashAt === -1 ? rest.length : dashAt)
+    .some((t) => t === "--stream" || t === "--stream=true");
+  let streamSepSeen = false;
 
   for (let k = 0; k < rest.length; k++) {
     const a = rest[k]!;
+    if (a === "--" && streamLaunch && !streamSepSeen) {
+      streamSepSeen = true;
+      afterPositionalCli = true;
+      cliSelected = true;
+      continue;
+    }
     if (a === "--") {
       // Everything after `--` is prompt text to the launch parsers (the stored
       // prompt replays it), never native flags: drop it all, whatever mix of
@@ -9104,7 +9139,8 @@ export function launchFlagsFromArgv(
       // everything after `--` as prompt text).
       const target = afterPositionalCli ? native : wrapper;
       target.push(a);
-      if (!hasEq && k + 1 < rest.length && !rest[k + 1]!.startsWith("-")) {
+      const streamBool = streamLaunch && afterPositionalCli && STREAM_BOOLEAN_FLAGS.has(a);
+      if (!hasEq && !streamBool && k + 1 < rest.length && !rest[k + 1]!.startsWith("-")) {
         target.push(rest[++k]!);
       }
       continue;

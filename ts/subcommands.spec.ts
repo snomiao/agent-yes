@@ -4504,6 +4504,27 @@ describe("subcommands.buildRestartArgv", () => {
       ),
     ).toEqual(["--cli=claude", "--continue"]);
   });
+  it("keeps --stream native flags after -- and boolean flags do not eat the prompt", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "--stream", "claude", "--", "--model", "model-a"],
+        undefined,
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--stream", "--continue", "claude", "--model", "model-a"]);
+    const verbose = ["/x/ay", "--stream", "claude", "--verbose", "run the task"];
+    expect(
+      buildRestartArgv("claude", verbose, "run the task", ["--continue"], ["--continue"]),
+    ).toEqual(["--stream", "--continue", "claude", "--verbose"]);
+    expect(
+      buildRestartArgv("claude", verbose, "run the task", ["run the task"], ["--continue"], {
+        fresh: true,
+      }),
+    ).toEqual(["--prompt", "run the task", "--stream", "claude", "--verbose"]);
+  });
   it("strips wrapper -c on both normal and --fresh restarts", async () => {
     const { buildRestartArgv } = await loadModule();
     expect(
