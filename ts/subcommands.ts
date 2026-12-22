@@ -5651,17 +5651,21 @@ async function renderComposerRows(
       // and reject a viewport that shows a live permission/menu dialog below
       // the box (ignoring stale working lines above it).
       const viewport = rowsFromXterm(term as never, 40, "viewport");
-      if (hasBox(viewport)) {
-        const cfg = (await cliDefaults())[record.cli];
-        // Only the prompt row and the rows below it can hold a live dialog (a boxed
-        // menu's cursor row `❯ 1. Yes` IS the prompt row); stale menu text above a
-        // valid empty box (e.g. `❯ 1. Review`) must not discard the composer.
-        const texts = viewport.map((r) => r.text);
-        const promptIdx = composerPromptRow(texts, record.cli);
-        const below = promptIdx >= 0 ? texts.slice(promptIdx) : texts;
-        const dialog = cfg?.needsInput?.length
-          ? classifyNeedsInput(below, { needsInput: cfg.needsInput, working: [] })
-          : null;
+      const boxed = hasBox(viewport);
+      const cfg = (await cliDefaults())[record.cli];
+      // Only the prompt row and the rows below it can hold a live dialog (a boxed
+      // menu's cursor row `❯ 1. Yes` IS the prompt row); stale menu text above a
+      // valid empty box (e.g. `❯ 1. Review`) must not discard the composer.
+      const texts = viewport.map((r) => r.text);
+      const promptIdx = composerPromptRow(texts, record.cli);
+      const below = promptIdx >= 0 ? texts.slice(promptIdx) : texts;
+      // Checked even when the viewport has no valid box: a menu's own `❯ 1. Allow`
+      // row under an empty composer makes composerBoxed reject the box, and the
+      // dialog must still be seen.
+      const dialog = cfg?.needsInput?.length
+        ? classifyNeedsInput(below, { needsInput: cfg.needsInput, working: [] })
+        : null;
+      if (boxed || dialog) {
         // A live dialog stays visible (never the blank tail): readComposerState
         // reads it as hidden, so a send parks instead of typing into the dialog.
         rows = viewport;

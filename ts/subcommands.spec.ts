@@ -5193,7 +5193,7 @@ describe("subcommands.cmdSend unreachable exit status", () => {
     async () => {
       const fs = await import("fs");
       const { appendGlobalPid } = await import("./globalPidIndex.ts");
-      const { listPending } = await import("./composerGuard.ts");
+      const { listPending, pendingDir } = await import("./composerGuard.ts");
       const fifo = await liveFifo(process.pid);
       if (!fifo) return;
       const dir = await mkdtemp(path.join(tmpdir(), "ay-dialog-send-"));
@@ -5204,53 +5204,55 @@ describe("subcommands.cmdSend unreachable exit status", () => {
       const cap = captureStderr();
       try {
         const rule = `\x1b[90m${"─".repeat(200)}\x1b[0m`;
-        const log_file = path.join(dir, "dialog.raw.log");
-        await writeFile(
-          log_file,
-          "\x1b[2J\x1b[H" +
-            [
-              "  Running tool… (esc to interrupt)",
-              rule,
-              "❯ ",
-              rule,
-              "  > Yes, I trust this folder",
-              "    No, exit",
-            ].join("\r\n"),
-        );
-        await appendGlobalPid({
-          pid: process.pid,
-          cli: "claude",
-          prompt: "dialog-test",
-          cwd: process.cwd(),
-          log_file,
-          fifo_file: fifo,
-          status: "active",
-          exit_code: null,
-          exit_reason: null,
-          started_at: Date.now(),
-        });
-        const mod = await loadModule();
-        await mod.runSubcommand([
-          "bun",
-          "cli.js",
-          "send",
-          String(process.pid),
-          "hello-dialog",
-          "--no-wait",
-        ]);
-        // Nothing may reach the dialog's stdin; the message waits in the queue.
-        const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-        const buf = Buffer.alloc(4096);
-        let got = 0;
-        try {
-          got = fs.readSync(fd, buf, 0, buf.length, null);
-        } catch (err: any) {
-          if (err?.code !== "EAGAIN") throw err;
-        } finally {
-          fs.closeSync(fd);
+        const menus = [
+          ["  > Yes, I trust this folder", "    No, exit"],
+          // A numbered menu's own prompt-looking row makes the box invalid.
+          ["❯ 1. Allow", "  2. Deny"],
+        ];
+        for (const [i, menu] of menus.entries()) {
+          const log_file = path.join(dir, `dialog${i}.raw.log`);
+          await writeFile(
+            log_file,
+            "\x1b[2J\x1b[H" +
+              ["  Running tool… (esc to interrupt)", rule, "❯ ", rule, ...menu].join("\r\n"),
+          );
+          await appendGlobalPid({
+            pid: process.pid,
+            cli: "claude",
+            prompt: "dialog-test",
+            cwd: process.cwd(),
+            log_file,
+            fifo_file: fifo,
+            status: "active",
+            exit_code: null,
+            exit_reason: null,
+            started_at: Date.now(),
+          });
+          const mod = await loadModule();
+          await mod.runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            `hello-dialog-${i}`,
+            "--no-wait",
+          ]);
+          // Nothing may reach the dialog's stdin; the message waits in the queue.
+          const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+          const buf = Buffer.alloc(4096);
+          let got = 0;
+          try {
+            got = fs.readSync(fd, buf, 0, buf.length, null);
+          } catch (err: any) {
+            if (err?.code !== "EAGAIN") throw err;
+          } finally {
+            fs.closeSync(fd);
+          }
+          expect(got).toBe(0);
+          expect((await listPending(process.pid)).length).toBe(1);
+          // A queued message would park the next send by itself; start each fresh.
+          await rm(pendingDir(process.pid), { recursive: true, force: true });
         }
-        expect(got).toBe(0);
-        expect((await listPending(process.pid)).length).toBe(1);
       } finally {
         cap.restore();
         if (savedForce !== undefined) process.env.AGENT_YES_FORCE_SEND = savedForce;
@@ -6237,6 +6239,16 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
         "    No, exit",
       ].join("\r\n");
     expect((await stateOf(log)).kind).not.toBe("empty");
+  });
+
+  it("parks behind a sparse numbered permission menu drawn under an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      ["  Running tool… (esc to interrupt)", rule, "❯ ", rule, "❯ 1. Allow", "  2. Deny"].join(
+        "\r\n",
+      );
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
   });
 
   it("reads a Claude screen that never shows its box as hidden, not as a draft", async () => {
