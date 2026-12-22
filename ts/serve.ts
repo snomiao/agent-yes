@@ -2140,7 +2140,10 @@ async function cmdServeDaemon(
       // passes no args, so effArgs === priorArgs and this stays a no-op as before.
       const sameConfig =
         JSON.stringify(effArgs) === JSON.stringify(rawPriorArgs) &&
-        JSON.stringify(effEnv) === JSON.stringify(daemonEnv({}, priorEnv));
+        JSON.stringify(effEnv) === JSON.stringify(daemonEnv({}, priorEnv)) &&
+        // Filtering must also clean the stored registration, even when its
+        // running version and the remaining settings are already current.
+        !["AY_ROOM", "AY_ROOM_URL", "AY_JOIN_SECRET"].some((name) => Object.hasOwn(priorEnv, name));
       const daemonPort = argsUsePortless(effArgs) ? await portlessAppPort() : portFromArgs(effArgs);
       const runningVer = await fetchDaemonVersion(daemonPort, token);
       if (runningVer === current && sameConfig && !opts.reinstall) {
