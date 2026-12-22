@@ -765,6 +765,21 @@ The tool will:
 3. Handle tool-specific patterns and responses
 4. When using `--exit-on-idle` flag, automatically exit when the tool becomes idle
 
+### Anonymous feedback
+
+```sh
+ay feedback -c feature "Add a compact view"
+printf 'Example report' | ay feedback --no-meta -
+ay feedback --dry-run "Preview this message"
+```
+
+`ay feedback` sends the trimmed message (1–4000 characters), optional category
+(`bug`, `feature`, `praise`, or `other`), package version and OS platform to
+`https://agent-yes.com/api/feedback`. Use `--no-meta` to omit version and OS.
+Keep identifying details out of your message. With no message arguments the
+command reads piped stdin. Use `--json` for scripts or set a custom destination
+with `--endpoint <url>` or `AGENT_YES_FEEDBACK_URL` (the flag takes precedence).
+
 ## How the layers fit
 
 The agent harness runs its model and tool loop: Claude Code, Codex, or another

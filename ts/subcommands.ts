@@ -766,6 +766,7 @@ const SUBCOMMANDS = new Set([
 //     prompt with those.
 // Kept one name per line so both runtimes' copies stay easy to keep in sync.
 const MANAGER_SUBCOMMANDS = new Set([
+  "feedback",
   // manage this host
   "box",
   "fleet",
@@ -1321,6 +1322,10 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
         const { cmdExpose } = await import("./expose.ts");
         return cmdExpose(rest);
       }
+      case "feedback": {
+        const { cmdFeedback } = await import("./feedback.ts");
+        return cmdFeedback(rest);
+      }
       case "callback": {
         const { cmdCallback } = await import("./callback.ts");
         return cmdCallback(rest);
@@ -1554,6 +1559,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       wsLines +
       `\n` +
       `Remote:\n` +
+      (managerCommands ? "  ay feedback [message|-]             send anonymous feedback\n" : "") +
       setupLine +
       `  ay share                            how this machine is shared (+ ay share help)\n` +
       `  ay share ls [--json]                every way this machine is shared: daemon, HTTP, each URL\n` +
