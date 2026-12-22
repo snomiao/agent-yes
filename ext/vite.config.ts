@@ -5,7 +5,10 @@ import monkey from "vite-plugin-monkey";
 // console's settings can override it at runtime.
 const origin = (process.env.AY_EXT_ORIGIN || "http://127.0.0.1:5262").replace(/\/$/, "");
 const host = new URL(origin).hostname;
-const version = process.env.AY_EXT_VERSION || "0.1.0";
+// Managers update an installed script only when @version grows, so every build
+// gets a fresh one (0.2.<UTC yyyymmddHHMM>) unless pinned.
+const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 12);
+const version = process.env.AY_EXT_VERSION || `0.2.${stamp}`;
 
 export default defineConfig({
   define: { __AY_EXT_ORIGIN__: JSON.stringify(origin) },
