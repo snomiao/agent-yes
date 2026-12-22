@@ -250,6 +250,10 @@ const CODEX_SUBCOMMAND_WORDS: ReadonlySet<string> = new Set([
   "features",
   "completion",
   "mcp-server",
+  // Aliases: `e` = exec, `a` = apply.
+  "e",
+  "a",
+  "help",
 ]);
 
 /** Does a leading Codex subcommand mean a first-arg prompt must go after the arguments? */

@@ -4774,11 +4774,11 @@ describe("subcommands.buildRestartArgv", () => {
       "--cli=codex",
       "--stream",
       "exec",
-      "resume",
-      "--last",
       "--model",
       "example",
       "--json",
+      "resume",
+      "--last",
     ]);
     // `exec` after a prompt word is prompt text, not the subcommand.
     expect(
@@ -4880,6 +4880,26 @@ describe("subcommands.buildRestartArgv", () => {
     expect(argv).toContain("--dangerously-skip-permissions");
     expect(argv).not.toContain("implement the change");
   });
+  it("keeps exec's own options in front of resume, which takes none of them", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = buildRestartArgv(
+      "codex",
+      ["/x/agent-yes", "codex", "exec", "--sandbox", "workspace-write", "--json"],
+      undefined,
+      ["resume", "--last"],
+      ["resume", "--last"],
+      { stream: true },
+    );
+    expect(argv).toEqual([
+      "--cli=codex",
+      "exec",
+      "--sandbox",
+      "workspace-write",
+      "--json",
+      "resume",
+      "--last",
+    ]);
+  });
   it("keeps Codex exec (and its --json protocol) ahead of the resume subcommand", async () => {
     const { buildRestartArgv } = await loadModule();
     const argv = buildRestartArgv(
@@ -4890,7 +4910,7 @@ describe("subcommands.buildRestartArgv", () => {
       ["resume", "--last"],
       { stream: true },
     );
-    expect(argv).toEqual(["--cli=codex", "exec", "resume", "--last", "--json", "--model", "m"]);
+    expect(argv).toEqual(["--cli=codex", "exec", "--json", "--model", "m", "resume", "--last"]);
     // Restarting the relaunched agent again is a fixed point (no duplicated resume flags).
     expect(
       buildRestartArgv(
@@ -4913,7 +4933,7 @@ describe("subcommands.buildRestartArgv", () => {
       ["resume", "--last"],
       { stream: true },
     );
-    expect(argv).toEqual(["--cli=codex", "exec", "resume", "--last", "--json"]);
+    expect(argv).toEqual(["--cli=codex", "exec", "--json", "resume", "--last"]);
     expect(argv).not.toContain("review the changes");
   });
   it("keeps a literal Codex prompt `resume` / `exec` after -- on a fresh restart", async () => {

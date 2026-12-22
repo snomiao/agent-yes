@@ -535,14 +535,12 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
         let mut n = 0usize;
         if let Some(at) = at {
             n = at + 1;
-            // `exec resume` / `exec review` are nested native subcommands.
-            if remaining_args[at] == "exec"
-                && remaining_args
-                    .get(at + 1)
-                    .is_some_and(|a| a == "resume" || a == "review")
-                && at + 1 < escaped_at
-            {
-                n = at + 2;
+            // `exec resume` / `exec review` are nested native subcommands, also behind
+            // exec's own options (`exec --json resume --last`).
+            if remaining_args[at] == "exec" {
+                if let Some(nested) = nested_exec_subcommand(&remaining_args[at + 1..scan_to]) {
+                    n = at + 1 + nested + 1;
+                }
             }
         } else if remaining_args.first().is_some_and(|a| a == "app-server") && 0 < escaped_at {
             n = 1;
@@ -612,6 +610,31 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
         child_pid: args.child_pid,
         handoff_state: args.handoff_state,
     })
+}
+
+/// Index (within `args`, the tokens after `exec`) of a nested `resume` / `review` past exec's
+/// own options, or `None` when the first bare word is not one (or `--` comes first). A flag takes
+/// the next bare word as its value unless it is `--flag=value` or a Codex boolean. Mirrors
+/// `locateNestedExecSubcommand` in `ts/parseCliArgs.ts`.
+fn nested_exec_subcommand(args: &[String]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            return None;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            return (arg == "resume" || arg == "review").then_some(i);
+        }
+        if !arg.contains('=')
+            && !agent_yes::cli_control::CODEX_BOOLEAN_FLAGS.contains(&arg.as_str())
+            && args.get(i + 1).is_some_and(|next| !next.starts_with('-'))
+        {
+            i += 1;
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Extract CLI name from first positional argument if it's a valid CLI
@@ -1293,6 +1316,54 @@ mod tests {
         let r = resolve(&["codex", "--model", "m", "--", "exec", "go"]);
         assert_eq!(r.cli_args, vec!["--model", "m"]);
         assert_eq!(r.prompt, Some("exec go".into()));
+    }
+
+    #[test]
+    fn nested_subcommand_after_exec_options_stays_native() {
+        let id = "019e4fa1-1111-7222-8333-444455556666";
+        for head in [vec!["codex"], vec!["--cli=codex"]] {
+            let mut argv = head.clone();
+            argv.extend(["exec", "--json", "resume", "--last", "go"]);
+            let r = resolve(&argv);
+            assert_eq!(
+                r.cli_args,
+                vec!["exec", "--json", "resume", "--last"],
+                "{argv:?}"
+            );
+            assert_eq!(r.prompt, Some("go".into()), "{argv:?}");
+            let mut argv = head.clone();
+            argv.extend([
+                "exec",
+                "--sandbox",
+                "workspace-write",
+                "--json",
+                "resume",
+                id,
+            ]);
+            let r = resolve(&argv);
+            assert_eq!(
+                r.cli_args,
+                vec![
+                    "exec",
+                    "--sandbox",
+                    "workspace-write",
+                    "--json",
+                    "resume",
+                    id
+                ],
+                "{argv:?}"
+            );
+            assert_eq!(r.prompt, None, "{argv:?}");
+        }
+        let r = resolve(&["codex", "exec", "--json", "review", "--uncommitted"]);
+        assert_eq!(r.cli_args[..3], ["exec", "--json", "review"]);
+        // A prompt word, a flag value, or an escaped `--` is not the nested subcommand.
+        let r = resolve(&["codex", "exec", "--model", "resume", "go"]);
+        assert_eq!(r.cli_args, vec!["exec", "--model", "resume"]);
+        assert_eq!(r.prompt, Some("go".into()));
+        let r = resolve(&["codex", "exec", "--json", "--", "resume"]);
+        assert_eq!(r.cli_args, vec!["exec", "--json"]);
+        assert_eq!(r.prompt, Some("resume".into()));
     }
 
     #[test]

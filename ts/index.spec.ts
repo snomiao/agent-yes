@@ -77,6 +77,16 @@ describe("first-arg prompt placement", () => {
       expect(withFirstArgPrompt("codex", args, word)).toEqual([...args, "--", word]);
   });
 
+  it("escapes Codex subcommand aliases (e, a, help) used as literal prompts", () => {
+    for (const word of ["e", "a", "help"])
+      expect(withFirstArgPrompt("codex", ["--model", "m"], word)).toEqual([
+        "--model",
+        "m",
+        "--",
+        word,
+      ]);
+  });
+
   it("escapes literal Codex prompts at the spawn boundary", () => {
     // Plain launch: dash-leading or subcommand-looking prompts go last, behind `--`.
     expect(withFirstArgPrompt("codex", ["--model", "m"], "--help")).toEqual([

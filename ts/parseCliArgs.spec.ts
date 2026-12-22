@@ -736,4 +736,58 @@ describe("stream transport", () => {
     expect(esc.cliArgs).toEqual(["--model", "m"]);
     expect(esc.prompt).toBe("exec go");
   });
+
+  it("keeps a nested resume/review native behind exec's own options", () => {
+    for (const head of [["codex"], ["--cli=codex"]]) {
+      const r = parseCliArgs([
+        "node",
+        "agent-yes",
+        ...head,
+        "exec",
+        "--json",
+        "resume",
+        "--last",
+        "go",
+      ]);
+      expect(r.cliArgs, head.join(" ")).toEqual(["exec", "--json", "resume", "--last"]);
+      expect(r.prompt, head.join(" ")).toBe("go");
+    }
+    const sandbox = parseCliArgs([
+      "node",
+      "agent-yes",
+      "codex",
+      "exec",
+      "--sandbox",
+      "workspace-write",
+      "--json",
+      "resume",
+      "abc-123",
+    ]);
+    expect(sandbox.cliArgs).toEqual([
+      "exec",
+      "--sandbox",
+      "workspace-write",
+      "--json",
+      "resume",
+      "abc-123",
+    ]);
+    expect(sandbox.prompt ?? "").toBe("");
+    const review = parseCliArgs([
+      "node",
+      "agent-yes",
+      "codex",
+      "exec",
+      "--json",
+      "review",
+      "--uncommitted",
+    ]);
+    expect(review.cliArgs.slice(0, 3)).toEqual(["exec", "--json", "review"]);
+    // A flag value, a prompt word or an escaped `--` is not the nested subcommand.
+    const val = parseCliArgs(["node", "agent-yes", "codex", "exec", "--model", "resume", "go"]);
+    expect(val.cliArgs).toEqual(["exec", "--model", "resume"]);
+    expect(val.prompt).toBe("go");
+    const esc = parseCliArgs(["node", "agent-yes", "codex", "exec", "--json", "--", "resume"]);
+    expect(esc.cliArgs).toEqual(["exec", "--json"]);
+    expect(esc.prompt).toBe("resume");
+  });
 });

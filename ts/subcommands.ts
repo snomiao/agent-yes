@@ -10171,7 +10171,9 @@ export function buildRestartArgv(
         ...tail,
       ];
     }
-    return ["--cli=" + cli, ...wrapper, ...execLead, ...resumeArgs, ...native, ...tail];
+    // `exec`'s own options stay in front of `resume`: Codex's `exec resume` parser rejects
+    // parent `exec` options (`--sandbox`, `--json`, …) written after the subcommand.
+    return ["--cli=" + cli, ...wrapper, ...execLead, ...native, ...resumeArgs, ...tail];
   }
   if (isFreshPrompt) {
     // Always an explicit --prompt, never a bare positional or a `--` delimiter: the

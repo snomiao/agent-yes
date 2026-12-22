@@ -2670,7 +2670,12 @@ pub fn build_restart_argv_opts(
         } else {
             out.extend(wrapper);
             out.push("exec".to_string());
+            // `exec`'s own options stay in front of `resume`: Codex's `exec resume` parser
+            // rejects parent `exec` options written after the subcommand.
+            out.extend(native);
             out.extend(resume_args.iter().cloned());
+            out.extend(tail);
+            return out;
         }
         out.extend(native);
         out.extend(tail);
@@ -3558,11 +3563,11 @@ mod tests {
                 "--cli=codex",
                 "--stream",
                 "exec",
-                "resume",
-                "--last",
                 "--model",
                 "example",
-                "--json"
+                "--json",
+                "resume",
+                "--last"
             ])
         );
         // A prompt word before `exec` makes it prompt text, not the subcommand.
@@ -3701,11 +3706,11 @@ mod tests {
             sv(&[
                 "--cli=codex",
                 "exec",
-                "resume",
-                "--last",
                 "--json",
                 "--model",
-                "m"
+                "m",
+                "resume",
+                "--last"
             ])
         );
         // The relaunch argv itself scans back to the same shape (second restart).
@@ -3903,6 +3908,39 @@ mod tests {
     }
 
     #[test]
+    fn exec_options_stay_in_front_of_resume_on_restart() {
+        let live = sv(&[
+            "agent-yes",
+            "codex",
+            "exec",
+            "--sandbox",
+            "workspace-write",
+            "--json",
+        ]);
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            None,
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            true,
+        );
+        assert_eq!(
+            argv,
+            sv(&[
+                "--cli=codex",
+                "exec",
+                "--sandbox",
+                "workspace-write",
+                "--json",
+                "resume",
+                "--last"
+            ])
+        );
+    }
+
+    #[test]
     fn codex_boolean_flag_does_not_swallow_the_prompt() {
         let live = sv(&["agent-yes", "codex", "exec", "--json", "review the changes"]);
         let argv = build_restart_argv_opts(
@@ -3916,7 +3954,7 @@ mod tests {
         );
         assert_eq!(
             argv,
-            sv(&["--cli=codex", "exec", "resume", "--last", "--json"])
+            sv(&["--cli=codex", "exec", "--json", "resume", "--last"])
         );
     }
 

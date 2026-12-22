@@ -340,6 +340,25 @@ function codexPrefixArgs(
   return out;
 }
 
+/**
+ * Index of the `resume` / `review` word nested behind `exec`, past exec's own options
+ * (`exec --sandbox workspace-write --json resume --last`), or undefined when the first bare
+ * word after them is not one (or `--` comes first). A flag takes the next bare word as its
+ * value unless it is `--flag=value` or a Codex boolean.
+ */
+function locateNestedExecSubcommand(raw: string[], from: number): number | undefined {
+  for (let i = from; i < raw.length; i++) {
+    const arg = raw[i]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-") || arg === "-")
+      return arg === "resume" || arg === "review" ? i : undefined;
+    if (arg.includes("=") || CODEX_BOOLEAN_FLAGS.has(arg)) continue;
+    const next = raw[i + 1];
+    if (next !== undefined && !next.startsWith("-")) i++;
+  }
+  return undefined;
+}
+
 type CodexSub = { pos: number; base: number; viaFlag: boolean };
 
 /** Where the native Codex subcommand sits in `raw` for this launch form, if there is one. */
@@ -487,11 +506,13 @@ export function parseCliArgs(
     let count: number;
     if (first === "app-server") return 1;
     if (first === "resume") count = 1;
-    else if (first === "exec")
-      // `exec resume` / `exec review` are nested native subcommands; an escaped
-      // `exec -- review` is not (the `--` is not `review`).
-      count = rawArgs[at + 1] === "resume" || rawArgs[at + 1] === "review" ? 2 : 1;
-    else return 0;
+    else if (first === "exec") {
+      // `exec resume` / `exec review` are nested native subcommands, also behind exec's own
+      // options (`exec --json resume --last`); an escaped `exec -- review` is not (the `--`
+      // is not `review`).
+      const nested = locateNestedExecSubcommand(rawArgs, at + 1);
+      count = nested === undefined ? 1 : nested - at + 1;
+    } else return 0;
     // `resume <session-id>`: the id right after `resume` belongs to the native
     // subcommand, not to the prompt (`resume --last` has no id token).
     const id = rawArgs[at + count];

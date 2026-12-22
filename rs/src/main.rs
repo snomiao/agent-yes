@@ -1404,6 +1404,10 @@ const CODEX_SUBCOMMAND_WORDS: &[&str] = &[
     "features",
     "completion",
     "mcp-server",
+    // Aliases: `e` = exec, `a` = apply.
+    "e",
+    "a",
+    "help",
 ];
 
 /// Does a leading Codex subcommand mean a first-arg prompt must go after the arguments?
@@ -1433,6 +1437,16 @@ mod prompt_placement_tests {
         let mut cmd = plain.clone();
         super::place_first_arg_prompt("codex", &plain, &mut cmd, "hi");
         assert_eq!(cmd, sv(&["hi", "--model", "m"]));
+    }
+
+    #[test]
+    fn codex_subcommand_aliases_are_escaped_as_literal_prompts() {
+        for word in ["e", "a", "help"] {
+            let cli_args = sv(&["--model", "m"]);
+            let mut cmd = cli_args.clone();
+            super::place_first_arg_prompt("codex", &cli_args, &mut cmd, word);
+            assert_eq!(cmd, sv(&["--model", "m", "--", word]));
+        }
     }
 
     #[test]
