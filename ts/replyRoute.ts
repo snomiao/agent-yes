@@ -76,6 +76,19 @@ export function resolveReplyRoute(
     // this process predates it, so it belongs to an earlier holder of the PID.
     const byPidOnly = !(me.agent_id && rec.to?.agent_id);
     if (byPidOnly && typeof me.started_at === "number" && rec.at < me.started_at) return false;
+    // Agent-id recipient match: another live holder of the id that was already
+    // running when this was delivered is a surviving duplicate, not the intended
+    // recipient. The original pid, or a post-delivery restart, still matches.
+    if (
+      !byPidOnly &&
+      Number.isInteger(rec.to?.pid) &&
+      (rec.to?.pid as number) > 0 &&
+      me.pid !== rec.to!.pid &&
+      typeof me.started_at === "number" &&
+      me.started_at > 0 &&
+      me.started_at <= rec.at
+    )
+      return false;
     if (typeof rec.nonce === "string" && rec.nonce)
       return rec.nonce.toLowerCase() === nonce.toLowerCase();
     return isWireRecord(rec) && bodyHasNonce(rec.body, nonce);

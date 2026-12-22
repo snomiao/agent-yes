@@ -237,4 +237,16 @@ describe("resolveReplyRoute", () => {
     const only = resolveReplyRoute(bad, ME, "3f9a1c2e");
     expect(only.ok).toBe(false);
   });
+
+  it("rejects a surviving duplicate recipient but allows a post-delivery restart", () => {
+    const delivered = rec({ at: 5000 });
+    // `mine` was pid 2222; the caller shares its agent_id under a different pid.
+    const sibling = { ...ME, pid: 3333, started_at: 1000 };
+    const refused = resolveReplyRoute([delivered], sibling, "3f9a1c2e");
+    expect(refused.ok).toBe(false);
+    const restarted = { ...ME, pid: 3333, started_at: 9000 };
+    expect(resolveReplyRoute([delivered], restarted, "3f9a1c2e").ok).toBe(true);
+    // The original recipient pid always matches.
+    expect(resolveReplyRoute([delivered], { ...ME, started_at: 1000 }, "3f9a1c2e").ok).toBe(true);
+  });
 });
