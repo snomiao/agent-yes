@@ -466,15 +466,10 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     let mut stream_candidate: Vec<String> = Vec::new();
     stream_candidate.extend(cli_config.default_args.iter().cloned());
     stream_candidate.extend(args.raw_cli_args.iter().cloned());
-    let explicit_stream_prompt = if args.raw_cli_args.iter().any(|a| a == "--") {
-        None
-    } else {
-        args.prompt.as_deref()
-    };
     if let Some(mut plan) = crate::stream::detect::plan_stream_launch(
         &args.cli,
         &stream_candidate,
-        explicit_stream_prompt,
+        args.explicit_prompt.as_deref(),
         args.stream,
     ) {
         {

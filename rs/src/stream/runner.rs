@@ -97,10 +97,12 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
     let mut events_file = open_append_file(&events_path);
     let mut native_file = open_append_file(&native_path);
 
-    // FIFO for external `ay send` / WebUI / interrupt / permission answers.
+    // Expose FIFO in pids.jsonl only when bidirectional replay-confirmed input is enabled
+    // (or non-Claude protocols with writable JSON stdin), matching ts/stream/runner.ts.
     let (fifo_tx, mut fifo_rx) = mpsc::channel::<Vec<u8>>(64);
     let mut fifo_path_opt: Option<PathBuf> = None;
-    let writable_fifo = cfg.plan.caps.json_stdin || cfg.plan.protocol != StreamProtocol::Generic;
+    let writable_fifo = (cfg.plan.caps.json_stdin && cfg.plan.caps.replay_receipts)
+        || (cfg.plan.caps.json_stdin && cfg.plan.protocol != StreamProtocol::Claude);
     if writable_fifo {
         if let Some(fp) = fifo::fifo_path(pid) {
             if fifo::create_fifo(&fp).is_ok()
@@ -237,7 +239,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
         };
         if next != *live_status {
             *live_status = next;
-            pid_store.update_status(pid, next, None, None, None);
+            pid_store.update_stream_status(pid, next, None, None, None);
         }
     };
 
@@ -478,7 +480,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
         }
     });
 
-    pid_store.update_status(
+    pid_store.update_stream_status(
         pid,
         "exited",
         Some(code),

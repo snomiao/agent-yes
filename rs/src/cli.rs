@@ -295,6 +295,9 @@ pub struct CliArgs {
     /// Unsplit args after the CLI name (preserving `--` and native flags after `--`
     /// for stream-mode planning).
     pub raw_cli_args: Vec<String>,
+    /// Prompt explicitly passed via `-p` / `--prompt` (excludes positional words
+    /// already present in `raw_cli_args`).
+    pub explicit_prompt: Option<String>,
     pub prompt: Option<String>,
     pub timeout_ms: Option<u64>,
     pub idle_action: Option<String>,
@@ -498,6 +501,7 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
 
     // Parse prompt from remaining args (after --)
     let raw_cli_args = remaining_args.clone();
+    let explicit_prompt = args.prompt.clone();
     let (cli_args, prompt) = extract_prompt_from_args(remaining_args, args.prompt);
 
     // Handle swarm mode: new --swarm flag takes precedence over deprecated flags
@@ -514,6 +518,7 @@ pub(crate) fn resolve_args(args: Args, exe_name: &str) -> Result<CliArgs> {
         cli,
         cli_args,
         raw_cli_args,
+        explicit_prompt,
         prompt,
         timeout_ms,
         idle_action: args.idle_action,

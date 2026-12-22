@@ -282,11 +282,39 @@ if (config.useRust) {
     process.env.AGENT_YES_USAGE_RUNTIME = process.execPath;
     if (process.argv[1]) process.env.AGENT_YES_USAGE_ENTRY = resolve(process.argv[1]);
     const { SUPPORTED_CLIS } = await import("./SUPPORTED_CLIS.ts");
-    const rustArgs = buildRustArgs(process.argv, config.cli, SUPPORTED_CLIS);
+    // For stream launches, build canonical Rust args with `--` before native CLI
+    // flags so flags like `-p` or `--verbose` are never consumed by clap.
+    const rustArgs = streamLaunch
+      ? [
+          `--cli=${config.cli}`,
+          ...(config.skipPermissions ? ["-y"] : []),
+          ...(config.resume ? ["-c"] : []),
+          "--",
+          ...streamLaunch.args,
+          ...(streamLaunch.prompt ? ["--", streamLaunch.prompt] : []),
+        ]
+      : buildRustArgs(process.argv, config.cli, SUPPORTED_CLIS);
 
     if (config.verbose) {
       console.log(`[rust] Using binary: ${rustBinary}`);
       console.log(`[rust] Args: ${rustArgs.join(" ")}`);
+    }
+
+    // Detach stream sessions cleanly via `detachStream` (which prints the
+    // registered CLI pid, not the wrapper pid) when `--detach` is explicitly
+    // requested. Never auto-detach non-TTY stream sessions when `AGENT_YES_PID`
+    // is set — callers piping JSON/text stdin need stdio intact.
+    if (streamLaunch && config.detach) {
+      const { detachStream } = await import("./stream/detach.ts");
+      const record = await detachStream({
+        entry: rustBinary,
+        args: rustArgs,
+        cwd: config.cwd,
+        isBinary: true,
+      });
+      console.log(`Spawned ${record.cli} stream session as pid ${record.pid}.`);
+      console.log(`  ay tail ${record.pid}\n  ay send ${record.pid} "message"`);
+      process.exit(0);
     }
 
     // Nested + non-tty (e.g. an agent ran this via its Bash tool): detach the
@@ -302,6 +330,7 @@ if (config.useRust) {
       detachedChildEnv,
     } = await import("./forkNested.ts");
     if (
+      !streamLaunch &&
       shouldForkNested({
         isTTY: Boolean(process.stdout.isTTY),
         ayPid: process.env.AGENT_YES_PID,

@@ -67,6 +67,7 @@
     "!ts/terminal/*.spec.ts",
     "dist/**/*.js",
     "lab/ui/console-logic.js",
+    "lab/ui/stream-view.js",
     "lab/ui/device-sync.js",
     "lab/ui/device-transfer.js",
     "lab/ui/sync-storage.js",
