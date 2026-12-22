@@ -1575,6 +1575,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `Management:\n` +
       `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
       `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
+      `  ay ls .                             list only local agents in this exact directory\n` +
       `  ay ls --hosts [--json]              list machines instead: local, each remote, each room\n` +
       `  ay ls --versions                    add WRAP (agent-yes build each wrapper runs) and VER (CLI version)\n` +
       `                                        member — online/offline, agents, version, OS\n` +
@@ -1686,6 +1687,10 @@ export function isAgentIdShaped(keyword: string): boolean {
   return /^[0-9a-f]{12,32}$/i.test(keyword);
 }
 
+function isCurrentDirKeyword(keyword: string | undefined): boolean {
+  return keyword === "." || keyword === "./";
+}
+
 /**
  * Match a record against a single- or multi-token keyword, as the native
  * `match_keyword` does (rs/src/cli_read.rs): the whole phrase as one token, or —
@@ -1725,7 +1730,7 @@ function matchKeywordToken(record: GlobalPidRecord, keyword: string): boolean {
   // sibling agent running in this same dir without typing its pid or a path
   // fragment. Repurposed from the (near-useless) substring behavior — a lone `.`
   // was in almost every path, so it never selected anything meaningful.
-  if (kw === "." || kw === "./") {
+  if (isCurrentDirKeyword(kw)) {
     const here = path.resolve(process.cwd());
     return (
       path.resolve(record.cwd) === here ||
@@ -4254,6 +4259,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     })
     .option("help", { alias: "h", type: "boolean", default: false, description: "Show this help" })
     .example("ay ls", "local live + remotes from their last snapshot (refreshed in the background)")
+    .example("ay ls .", "only local agents in this exact directory (also ./)")
     .example("ay ls --waitFor=all", "block until every machine answered (or timed out)")
     .example("ay ls --json --all-remotes", "{local, remotes:{alias:{fetchedAt, stale, records…}}}")
     .example("ay ls --hosts", "every machine this one can see, and whether each is online")
@@ -4304,9 +4310,11 @@ async function cmdLs(rest: string[]): Promise<number> {
   // polls changing logs for as long as it runs and would keep every version)
   if (!argv.watch) enableRenderDiskCache();
 
+  // A relative directory refers to this machine, even if a remote has the same path.
+  const here = isCurrentDirKeyword(keyword);
   // A keyword naming a specific remote (alias or token@host:port) → just that
   // remote, regardless of the local/all-remotes default below.
-  if (keyword) {
+  if (keyword && !here) {
     const remote = await resolveRemoteSpec(keyword);
     if (remote)
       return runRemoteLs(remote, {
@@ -4451,7 +4459,7 @@ async function cmdLs(rest: string[]): Promise<number> {
   // LOCAL-only on purpose: orchestrators parse them and expect this box's
   // pids. `--json` opts into the aggregated shape with --all-remotes or
   // --waitFor, where every remote carries fetchedAt/stale for the parser.
-  const remotesCfg = await readRemotes();
+  const remotesCfg = here ? new Map() : await readRemotes();
   let waitFor: WaitFor | null = null;
   if (typeof argv.waitFor === "string") {
     const parsed = parseWaitFor(argv.waitFor, [...remotesCfg.keys()]);
@@ -4461,7 +4469,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     }
     waitFor = parsed;
   }
-  if (!argv.local && !argv.latest && (!opts.json || argv["all-remotes"] || waitFor)) {
+  if (!here && !argv.local && !argv.latest && (!opts.json || argv["all-remotes"] || waitFor)) {
     if (argv["all-remotes"] || waitFor || remotesCfg.size > 0) {
       return runAllRemotesLs({
         all: argv.all,
@@ -8278,7 +8286,7 @@ async function cmdSend(
     .usage(
       "Usage: ay send <keyword> <msg|-> [options]\n\n" +
         "Busy targets receive input without waiting for idle using native Enter input.\n" +
-        "Explicit --code=alt-m requests immediate send and may interrupt work.\n" +
+        "Explicit --code=alt-m or --code=ctrl-x-ctrl-s requests immediate send and may interrupt work.\n" +
         "Existing drafts are protected and may defer delivery.\n\n" +
         "Exit: 0 sent, 3 target unreachable (nothing sent; ay ls shows it as\n" +
         "'unreachable' — ay restart <pid> revives it), 4 QUEUED (accepted, not yet\n" +
@@ -8299,7 +8307,7 @@ async function cmdSend(
       type: "string",
       default: "enter",
       description:
-        "Trailing control code (enter|alt-m|esc|ctrl-c|ctrl-y|tab|none); alt-m may interrupt work",
+        "Trailing control code (enter|alt-m|ctrl-x-ctrl-s|esc|ctrl-c|ctrl-y|tab|none); alt-m/ctrl-x-ctrl-s may interrupt work",
     })
     .option("interrupt", {
       alias: "i",
@@ -8483,7 +8491,7 @@ async function cmdSend(
 
   if (!keyword)
     throw new Error(
-      "usage: ay send <keyword> <msg|-> [--code=enter|alt-m|esc|ctrl-c|ctrl-y|tab|none]",
+      "usage: ay send <keyword> <msg|-> [--code=enter|alt-m|ctrl-x-ctrl-s|esc|ctrl-c|ctrl-y|tab|none]",
     );
 
   // Second line of defence, independent of how the message went missing: never
@@ -9928,7 +9936,7 @@ export const GRACEFUL_EXIT_COMMANDS: Record<string, string> = {
 };
 
 export function isSubmitCode(code: string): boolean {
-  return code === "\r" || code === "\x1bm";
+  return code === "\r" || code === "\x1bm" || code === "\x18\x13";
 }
 
 export function controlCodeFromName(name: string): string {
@@ -9940,6 +9948,19 @@ export function controlCodeFromName(name: string): string {
     case "alt-m":
     case "alt+m":
       return "\x1bm";
+    case "ctrl-x-ctrl-s":
+    case "ctrl+x+ctrl+s":
+    case "ctrl-x ctrl-s":
+    case "ctrl+x ctrl+s":
+      return "\x18\x13";
+    case "ctrl-x":
+    case "ctrl+x":
+    case "ctrlx":
+      return "\x18";
+    case "ctrl-s":
+    case "ctrl+s":
+    case "ctrls":
+      return "\x13";
     case "esc":
     case "escape":
       return "\x1b";

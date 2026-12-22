@@ -212,7 +212,7 @@ const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
   dyldEnv: [[true, NATIVE]], // S4a is macOS only
   nested: [[true, NATIVE]], // stdout is a terminal
   attachEnv: [[true, NATIVE]],
-  stdoutTty: [[false, NATIVE]], // not nested
+  stdoutTty: [[false, "nested-background"]], // nested or not
   spawnGate: [
     ["configured", "spawn-gate"],
     ["ay-home-empty", "ay-home-empty"],
@@ -265,6 +265,8 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude"], { nested: true, stdoutTty: false }, "nested-background"],
   [["claude"], { nested: true, stdoutTty: false, attachEnv: true }, NATIVE],
   [["claude"], { nested: true, stdoutTty: false, spawnGate: "configured" }, "nested-background"],
+  [["claude"], { stdoutTty: false }, "nested-background"],
+  [["claude"], { stdoutTty: false, attachEnv: true }, NATIVE],
   [["claude"], { spawnGate: "configured", updatedEnv: true }, "spawn-gate"],
   [["claude"], { updatedEnv: true, update: "check-due" }, "post-update"],
   [["claude"], { update: "install-due", homeDir: false }, "update-install-due"],

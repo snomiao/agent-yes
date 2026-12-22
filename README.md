@@ -79,9 +79,11 @@ If `ay` does not start after an update: install again (`bun i -g agent-yes@lates
 
 ## Features
 
-When auto-yes is enabled for `agy`, a queued message row advertising `(alt+m to send immediately)`
-is sent immediately with Alt+M. Spinner redraws do not repeat the shortcut. Manual
-mode (Ctrl+Y) and permission prompts suppress this action.
+When auto-yes is enabled, advertised queued-message immediate-send hints are triggered
+automatically without appending Enter: Alt+M for `agy` (`(alt+m to send immediately)`)
+and Ctrl+X Ctrl+S for `claude` / `glm` (`ctrl+x ctrl+s to send now`). Spinner redraws
+do not repeat the shortcut. Manual mode (Ctrl+Y) and permission or question menus
+suppress this action.
 
 Subagent approval cards in `agy` are approved with Ctrl+K while auto-yes is enabled.
 The shortcut requires the card heading and approval footer, emits no Enter, and
@@ -407,6 +409,7 @@ running on the machine — both TS- and Rust-spawned ones:
 
 ```bash
 ay ls                                  # list all running agents
+ay ls .                                # only local agents in this exact directory (also ./)
 ay ls codex                            # filter (matches pid, cwd, cli, or prompt)
 ay ls --hosts                          # list machines instead: local, remotes, room members
 ay ls --idle-over 7d                   # only agents with no activity for 7 days (stop candidates)

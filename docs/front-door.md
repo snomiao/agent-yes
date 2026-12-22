@@ -536,7 +536,7 @@ same vector.
 | S4 | the platform is macOS and `AGENT_YES_TRAY` is exactly `1` | HandBack `tray-auto` | starts the tray process | `AY:ts/cli.ts:150-153`, `AY:ts/tray.ts:116-123` |
 | S4a | the platform is macOS and a variable whose name starts with `DYLD_` is set | HandBack `dyld-env` | today the command passes through `/usr/bin/env` (`AY:ts/postbuild.ts:26`), a protected system program for which macOS takes every `DYLD_*` variable out of the environment; bun, the runner and the agent never see them. A native start does not pass through it. **UNVERIFIED** (not run; it rests on the system's rule for protected programs). 10.6 measures it; if the JavaScript leg's agent still has the variable, the rule is dropped | `AY:ts/postbuild.ts:26`, `AY:ts/execReplace.ts:50-56` |
 | S5 | a file of T7 exists in the cwd | HandBack `env-files` | bun has put its values into `process.env`, which the runner and the agent inherit (D4) | `AY:ts/execReplace.ts:50-56`, `AY:ts/cli.ts:324` |
-| S6 | `AGENT_YES_PID` is set and not empty, stdout is not a terminal, and `AGENT_YES_ATTACH` is not exactly `1` | HandBack `nested-background` | starts the runner detached, waits for its registration, prints the tutorial, exits (D6). The JavaScript tests the value after `trim()`; a value of blanks only is handed back too, which is the safe side | `AY:ts/cli.ts:246-314`, `AY:ts/forkNested.ts:20-30` |
+| S6 | stdout is not a terminal and `AGENT_YES_ATTACH` is not exactly `1` (nested or not; `AGENT_YES_PID` plays no part) | HandBack `nested-background` | starts the runner detached, waits for its registration, prints the tutorial, exits (D6). The code keeps its name from when the rule also required `AGENT_YES_PID` | `AY:ts/cli.ts:246-314`, `AY:ts/forkNested.ts:20-30` |
 | S7 | the spawn gate is configured (3.8) | HandBack `spawn-gate`, or `ay-home-empty` | waits for capacity (D6) | `AY:ts/cli.ts:162-174`, `AY:ts/spawnGate.ts:41-43,95-102`, `AY:ts/workspaceConfig.ts:209-232` |
 | S7a | `AGENT_YES_UPDATED` is set and not empty | HandBack `post-update` | the update check itself does nothing then (`AY:ts/versionChecker.ts:138`), but the step of 7.9 may run the launcher once | 7.9 |
 | S8 | the update check would act (section 6) | HandBack `update-check-due` or `update-install-due` | fetches, installs, prints, starts again (D5) | `AY:ts/cli.ts:101`, `AY:ts/versionChecker.ts:134-200` |
@@ -545,7 +545,7 @@ same vector.
 | S10 | a config file needs the JavaScript (3.8) | HandBack `config-…` | executes legacy `config.ts` files; prints a parse failure twice; rewrites a file without a schema reference and says so; takes extra CLI names and `defaultArgs` from the files | `AY:agent-yes.config.ts:15-19,52,55-65`, `AY:ts/configLoader.ts:71-84,222-258`, `AY:ts/cli.ts:109-117` |
 | S11 | one of `.agent-yes.config.json`, `.yml`, `.yaml` exists in the directory of `current_exe()` (taken as it is, not canonicalized) | HandBack `exe-dir-config` | nothing; the rule keeps the runner from reading a layer it never read (1.3, item 2) | `AY:rs/src/config_loader.rs:423-429` |
 | S12 | a live agent is registered in this directory (3.8) | HandBack `cwd-occupied` | prints a warning and, on a terminal, waits 2.5 s (D6) | `AY:ts/cli.ts:180-183`, `AY:ts/cwdConflictWarn.ts:108-135` |
-| S13 | `AGENT_YES_PID` is unset and a registered agent is an ancestor of this process (3.8) | HandBack `parent-inferable` | stamps that agent's wrapper pid as `AGENT_YES_PID` on the environment the runner and the agent inherit (D4) | `AY:ts/cli.ts:260-264`, `AY:ts/spawnerAncestry.ts` |
+| S13 | `AGENT_YES_PID` is unset and a registered agent is an ancestor of this process (3.8) | HandBack `parent-inferable` | stamps that agent's wrapper pid as `AGENT_YES_PID` on the environment the runner and the agent inherit (D4) | `AY:ts/cli.ts:261-265`, `AY:ts/spawnerAncestry.ts` |
 | SB1 | `tests/fixtures/front-door/banner.json` has no cell for this system (`linux`, `darwin`; any architecture) whose `stdout` is the kind of this stdout (`fstat`: a terminal, a FIFO, a socket; anything else, a file or `/dev/null`, is never measured) | HandBack `banner-stdout` | the banner line is printed natively only where it was measured for that kind of stdout; today: Linux and macOS, terminal, FIFO and socket; a file or `/dev/null` is handed back | 10.7 |
 | SB2 | `FORCE_COLOR` or `NO_COLOR` is set, or `TERM` is unset or `dumb` | HandBack `banner-colour` | winston colours the banner's level by rules that were not measured | 10.7, `AY:ts/logger.ts:8-44` |
 
@@ -702,8 +702,7 @@ The file is only read. (The runner itself cleans it later, on both paths.)
 **A registered ancestor** (S13), an upper bound of `inferParentAgentPid`
 (`AY:ts/spawnerAncestry.ts`), which the launcher runs only when `AGENT_YES_PID` is unset:
 
-1. `AGENT_YES_PID` is set and not empty (the probe `nested`), or `AGENT_YES_NO_INFER_PARENT` is
-   exactly `1`: no.
+1. `AGENT_YES_PID` is set and not empty, or `AGENT_YES_NO_INFER_PARENT` is exactly `1`: no.
 2. `<ay_home>/pids.jsonl` does not exist: no. Any other failure to read it as UTF-8: yes.
 3. Split at `\n`; trim each line; skip an empty one, one that does not parse as a JSON object, and
    one whose `status` is the string `exited`. Collect its `pid` and `wrapper_pid` where they are
@@ -1150,7 +1149,7 @@ door writes `agent-yes: hand-back: <code>` to stderr before it hands back.
 | `tray-auto` | S4 | macOS, `AGENT_YES_TRAY=1` |
 | `dyld-env` | S4a | macOS, a `DYLD_*` variable |
 | `env-files` | S5 | a `.env` file of T7 in the working directory |
-| `nested-background` | S6 | a nested start whose stdout is not a terminal |
+| `nested-background` | S6 | a start whose stdout is not a terminal, without `AGENT_YES_ATTACH=1` |
 | `spawn-gate`, `ay-home-empty` | S7 | the spawn gate is configured |
 | `post-update` | S7a | `AGENT_YES_UPDATED` |
 | `update-check-due`, `update-install-due` | S8 | the update check would act |

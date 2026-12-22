@@ -492,15 +492,22 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             }
         }
         if args.skip_permissions {
-            for ya in &cli_config.yes_args {
-                if !plan.args.contains(ya) {
-                    plan.args.push(ya.clone());
+            if matches!(
+                plan.protocol,
+                crate::stream::types::StreamProtocol::CodexAppServer
+            ) {
+                plan.bypass_approvals = true;
+            } else {
+                for ya in &cli_config.yes_args {
+                    if !plan.args.contains(ya) {
+                        plan.args.push(ya.clone());
+                    }
                 }
-            }
-            if cli_config.yes_args.is_empty()
-                && matches!(plan.protocol, crate::stream::types::StreamProtocol::Claude)
-            {
-                plan.args.push("--dangerously-skip-permissions".to_string());
+                if cli_config.yes_args.is_empty()
+                    && matches!(plan.protocol, crate::stream::types::StreamProtocol::Claude)
+                {
+                    plan.args.push("--dangerously-skip-permissions".to_string());
+                }
             }
         }
         if args.continue_session

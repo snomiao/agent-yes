@@ -7,7 +7,9 @@
 //! Layout anchored at the bottom at all times (even while streaming tokens):
 //! ```text
 //! <scrollback + live streaming partial line>
-//! ────────────────────────────────────────────────────────────────────
+//!   · rate_limit: rejected · org_level_disabled
+//!   · command_lifecycle: completed (×3)
+//! ── events (4 · limit 3 · ctrl+o) ───────────────────────────────────
 //! ❯ <human input composer with cursor>
 //! ● idle · claude · claude-opus · $0.0123 · esc interrupt · ctrl+r raw
 //! ```
@@ -15,8 +17,27 @@
 use super::transcript::render_event_ansi;
 use super::types::{AyEvent, PendingRequest, StreamProtocol};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::time::Instant;
+
+const DEFAULT_META_LIMIT: usize = 3;
+const MAX_RETAINED_META: usize = 64;
+
+fn default_meta_limit() -> usize {
+    std::env::var("AGENT_YES_TUI_EVENTS_LIMIT")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map(|n| n.min(32))
+        .unwrap_or(DEFAULT_META_LIMIT)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MetaTrayItem {
+    kind: String,
+    summary: String,
+    count: u64,
+}
 
 /// Actions emitted by keyboard input in [`InlineTui`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +45,8 @@ pub enum TuiAction {
     None,
     SendMessage(String),
     Answer { req_id: String, choice: String },
+    SetModel(String),
+    SetEffort(String),
     Interrupt,
     Exit,
 }
@@ -35,6 +58,7 @@ pub struct InlineTui {
     interactive_stdin: bool,
     state: String,
     model: Option<String>,
+    effort: Option<String>,
     cost_usd: Option<f64>,
     turn: u64,
     pending_req: Option<PendingRequest>,
@@ -43,10 +67,18 @@ pub struct InlineTui {
     cursor: usize,
     /// Whether the 3-line input box (plus any `partial_rows`) is currently drawn.
     bar_drawn: bool,
-    /// Unfinished streaming line since the last `\n`, rendered right above the input box.
+    /// Unfinished streaming line since the last `\n`, rendered right above the tray/input box.
     partial_line: String,
     /// Number of visual terminal rows `partial_line` occupied when last drawn.
     partial_rows: usize,
+    /// Bounded rolling in-place tray for auxiliary/telemetry `AyEvent::Meta` events.
+    recent_meta: VecDeque<MetaTrayItem>,
+    /// Total count of `AyEvent::Meta` events received in this session.
+    total_meta: u64,
+    /// Maximum visible rows in the in-place event tray (`0` hides tray; cycle with Ctrl+O).
+    meta_limit: usize,
+    /// Number of visual terminal rows the event tray occupied when last drawn.
+    tray_rows: usize,
     /// Toggle with Ctrl+R to also show dimmed raw NDJSON lines.
     show_raw: bool,
     /// Last Ctrl+C timestamp for double-tap exit.
@@ -61,6 +93,7 @@ impl InlineTui {
             interactive_stdin,
             state: "active".into(),
             model: None,
+            effort: None,
             cost_usd: None,
             turn: 0,
             pending_req: None,
@@ -69,6 +102,10 @@ impl InlineTui {
             bar_drawn: false,
             partial_line: String::new(),
             partial_rows: 0,
+            recent_meta: VecDeque::new(),
+            total_meta: 0,
+            meta_limit: default_meta_limit(),
+            tray_rows: 0,
             show_raw: false,
             last_ctrl_c: None,
         }
@@ -78,19 +115,65 @@ impl InlineTui {
         self.protocol = protocol;
     }
 
-    /// Clear the active bottom region (any drawn `partial_line` rows + 3-line input box).
+    pub fn set_model_label(&mut self, model: String) {
+        self.model = Some(model);
+    }
+
+    pub fn set_effort_label(&mut self, effort: String) {
+        self.effort = Some(effort);
+    }
+
+    /// Override the max visible rows in the in-place event tray (`0` hides it).
+    pub fn set_meta_limit(&mut self, limit: usize) {
+        self.meta_limit = limit.min(32);
+    }
+
+    fn cycle_meta_limit(&mut self) {
+        self.meta_limit = match self.meta_limit {
+            0 => DEFAULT_META_LIMIT,
+            1..=3 => 8,
+            _ => 0,
+        };
+    }
+
+    /// Record a meta/telemetry event in the bounded rolling tray, coalescing
+    /// repeated events of the same `kind` into a single line with a `(×N)` badge.
+    fn push_meta(&mut self, kind: &str, summary: &str) {
+        self.total_meta += 1;
+        if let Some(pos) = self.recent_meta.iter().position(|m| m.kind == kind) {
+            if let Some(mut existing) = self.recent_meta.remove(pos) {
+                existing.count += 1;
+                if !summary.is_empty() {
+                    existing.summary = summary.to_string();
+                }
+                self.recent_meta.push_back(existing);
+                return;
+            }
+        }
+        self.recent_meta.push_back(MetaTrayItem {
+            kind: kind.to_string(),
+            summary: summary.to_string(),
+            count: 1,
+        });
+        while self.recent_meta.len() > MAX_RETAINED_META {
+            self.recent_meta.pop_front();
+        }
+    }
+
+    /// Clear the active bottom region (any drawn `partial_line` + event tray + 3-line input box).
     /// On entry, cursor sits on the middle line of the 3-line box (the `❯ ` composer line).
     pub fn clear_bar<W: Write>(&mut self, out: &mut W) -> io::Result<()> {
         if !self.bar_drawn {
             return Ok(());
         }
-        // Cursor is on row `partial_rows + 1` (composer line, below top border).
-        // Moving up `1 + partial_rows` puts cursor at column 0 of the top of the region.
-        let up = 1 + self.partial_rows;
+        // Cursor is on row `partial_rows + tray_rows + 1` (composer line, below top border).
+        // Moving up `1 + tray_rows + partial_rows` puts cursor at column 0 of the top of the region.
+        let up = 1 + self.tray_rows + self.partial_rows;
         write!(out, "\r\x1b[{up}A\x1b[J")?;
         out.flush()?;
         self.bar_drawn = false;
         self.partial_rows = 0;
+        self.tray_rows = 0;
         Ok(())
     }
 
@@ -114,7 +197,7 @@ impl InlineTui {
             .unwrap_or(80)
             .max(20);
 
-        // 0. If we have an unfinished streaming line, render it right above the box.
+        // 0. If we have an unfinished streaming line, render it right above the tray/box.
         if !self.partial_line.is_empty() {
             let char_count = self.partial_line.chars().count();
             self.partial_rows = char_count.max(1).div_ceil(cols);
@@ -123,8 +206,56 @@ impl InlineTui {
             self.partial_rows = 0;
         }
 
-        // 1. Top border rule
-        let rule = "─".repeat(cols.min(200));
+        // 0b. Bounded in-place tray for recent auxiliary/telemetry events (strictly 1 row each).
+        let visible_tray = if self.meta_limit == 0 {
+            0
+        } else {
+            self.recent_meta.len().min(self.meta_limit)
+        };
+        self.tray_rows = visible_tray;
+        if visible_tray > 0 {
+            let skip = self.recent_meta.len() - visible_tray;
+            for item in self.recent_meta.iter().skip(skip) {
+                let mut text = if item.summary.is_empty() {
+                    format!("  · {}", item.kind)
+                } else {
+                    format!("  · {}: {}", item.kind, item.summary)
+                };
+                if item.count > 1 {
+                    text.push_str(&format!(" (×{})", item.count));
+                }
+                let clipped = clip_to_cols(&text, cols);
+                write!(out, "\x1b[?7l\x1b[2m{clipped}\x1b[0m\x1b[K\x1b[?7h\r\n")?;
+            }
+        }
+
+        // 1. Top border rule (embeds bounded event tray counter & Ctrl+O hint when active)
+        let rule_width = cols.min(200);
+        let rule = if self.total_meta > 0 {
+            let label = if self.meta_limit == 0 {
+                format!("── events hidden ({} · ctrl+o) ", self.total_meta)
+            } else if self.recent_meta.len() > visible_tray {
+                format!(
+                    "── events {}/{} ({} total · ctrl+o) ",
+                    visible_tray,
+                    self.recent_meta.len(),
+                    self.total_meta
+                )
+            } else {
+                format!(
+                    "── events ({} · max {} · ctrl+o) ",
+                    self.total_meta, self.meta_limit
+                )
+            };
+            let label_chars = label.chars().count();
+            if label_chars >= rule_width {
+                clip_to_cols(&label, rule_width)
+            } else {
+                format!("{label}{}", "─".repeat(rule_width - label_chars))
+            }
+        } else {
+            "─".repeat(rule_width)
+        };
         write!(out, "\x1b[?7l\x1b[2m{rule}\x1b[0m\x1b[K\x1b[?7h\r\n")?;
 
         // 2. Composer line
@@ -147,7 +278,7 @@ impl InlineTui {
                 "\x1b[1;36m❯ \x1b[0m",
                 2,
                 if self.state == "active" {
-                    "type follow-up message (Enter to send)…"
+                    "type to steer mid-turn (Enter to steer)…"
                 } else {
                     "type a message and press Enter…"
                 },
@@ -179,6 +310,9 @@ impl InlineTui {
         );
         if let Some(ref m) = self.model {
             status.push_str(&format!(" · {m}"));
+        }
+        if let Some(ref e) = self.effort {
+            status.push_str(&format!(" · effort:{e}"));
         }
         if let Some(c) = self.cost_usd {
             status.push_str(&format!(" · ${c:.4}"));
@@ -284,6 +418,13 @@ impl InlineTui {
                 self.state = "stuck".into();
             }
             AyEvent::User { .. } => {}
+            AyEvent::Meta { kind, summary } => {
+                // Keep auxiliary/telemetry events inside the bounded in-place TUI tray:
+                // never mutate turn/idle state, never break a streaming `partial_line`,
+                // and never pollute permanent conversation scrollback.
+                self.push_meta(kind, summary);
+                return self.draw_bar(out);
+            }
         }
 
         self.clear_bar(out)?;
@@ -372,6 +513,11 @@ impl InlineTui {
                 self.draw_bar(out)?;
                 return Ok(TuiAction::None);
             }
+            KeyCode::Char('o') if ctrl => {
+                self.cycle_meta_limit();
+                self.draw_bar(out)?;
+                return Ok(TuiAction::None);
+            }
             KeyCode::Char('a') if ctrl => {
                 self.cursor = 0;
                 self.draw_bar(out)?;
@@ -440,6 +586,10 @@ impl InlineTui {
                         req_id: req.req_id,
                         choice,
                     });
+                }
+                // Built-in stream TUI slash commands (`/model`, `/effort`, `/events`, `/raw`, `/help`).
+                if let Some(cmd_action) = self.handle_slash_command(out, &text)? {
+                    return Ok(cmd_action);
                 }
                 self.draw_bar(out)?;
                 return Ok(TuiAction::SendMessage(text));
@@ -532,6 +682,79 @@ impl InlineTui {
         }
         Ok(TuiAction::None)
     }
+
+    /// Intercept common slash commands in the stream TUI so `/model`, `/effort`,
+    /// `/events`, `/raw`, and `/help` work consistently across harnesses instead
+    /// of being sent to the LLM as plain chat text.
+    fn handle_slash_command<W: Write>(
+        &mut self,
+        out: &mut W,
+        text: &str,
+    ) -> io::Result<Option<TuiAction>> {
+        if !text.starts_with('/') {
+            return Ok(None);
+        }
+        let mut parts = text.splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or("");
+        let arg = parts.next().map(str::trim).unwrap_or("");
+        match cmd {
+            "/model" => {
+                if arg.is_empty() {
+                    let cur = self.model.as_deref().unwrap_or("(default)");
+                    self.print_notice(
+                        out,
+                        &format!("current model: {cur} — usage: /model <name>"),
+                    )?;
+                    return Ok(Some(TuiAction::None));
+                }
+                self.model = Some(arg.to_string());
+                self.draw_bar(out)?;
+                Ok(Some(TuiAction::SetModel(arg.to_string())))
+            }
+            "/effort" => {
+                if arg.is_empty() {
+                    let cur = self.effort.as_deref().unwrap_or("(default)");
+                    self.print_notice(
+                        out,
+                        &format!(
+                            "current effort: {cur} — usage: /effort <none|low|medium|high|xhigh|max>"
+                        ),
+                    )?;
+                    return Ok(Some(TuiAction::None));
+                }
+                self.effort = Some(arg.to_string());
+                self.draw_bar(out)?;
+                Ok(Some(TuiAction::SetEffort(arg.to_string())))
+            }
+            "/events" => {
+                if arg.is_empty() {
+                    self.cycle_meta_limit();
+                } else if arg.eq_ignore_ascii_case("off") || arg == "0" {
+                    self.set_meta_limit(0);
+                } else if let Ok(n) = arg.parse::<usize>() {
+                    self.set_meta_limit(n);
+                } else {
+                    self.print_notice(out, "usage: /events [0|3|8|off]")?;
+                    return Ok(Some(TuiAction::None));
+                }
+                self.draw_bar(out)?;
+                Ok(Some(TuiAction::None))
+            }
+            "/raw" => {
+                self.show_raw = !self.show_raw;
+                self.draw_bar(out)?;
+                Ok(Some(TuiAction::None))
+            }
+            "/help" => {
+                self.print_notice(
+                    out,
+                    "stream commands: /model <name> · /effort <low|medium|high|xhigh|max> · /events [n|off] · /raw · esc interrupt · ctrl+o events · ctrl+r raw",
+                )?;
+                Ok(Some(TuiAction::None))
+            }
+            _ => Ok(None),
+        }
+    }
 }
 
 fn prev_char_boundary(s: &str, idx: usize) -> usize {
@@ -559,6 +782,16 @@ fn prev_word_boundary(s: &str, idx: usize) -> usize {
     match trimmed.rfind(char::is_whitespace) {
         Some(pos) => next_char_boundary(trimmed, pos),
         None => 0,
+    }
+}
+
+fn clip_to_cols(s: &str, max_cols: usize) -> String {
+    let mut chars = s.chars();
+    let taken: String = chars.by_ref().take(max_cols.saturating_sub(1)).collect();
+    if chars.next().is_some() {
+        format!("{taken}…")
+    } else {
+        s.to_string()
     }
 }
 
@@ -701,5 +934,79 @@ mod tests {
             s3.contains("❯ "),
             "inputbox must stay visible while idle: {s3}"
         );
+    }
+
+    #[test]
+    fn meta_events_coalesce_and_respect_bounded_tray_limit_and_ctrl_o() {
+        let mut tui = InlineTui::new("claude", StreamProtocol::Claude, true);
+        tui.set_meta_limit(2);
+        let mut buf = Vec::new();
+
+        // Repeated command_lifecycle events coalesce into one row with (×3) and never break idle state.
+        for state in ["queued", "started", "completed"] {
+            tui.print_event(
+                &mut buf,
+                &AyEvent::Meta {
+                    kind: "command_lifecycle".into(),
+                    summary: state.into(),
+                },
+            )
+            .unwrap();
+        }
+        buf.clear();
+        tui.print_event(
+            &mut buf,
+            &AyEvent::Meta {
+                kind: "rate_limit".into(),
+                summary: "rejected · org_level_disabled".into(),
+            },
+        )
+        .unwrap();
+        let s1 = String::from_utf8_lossy(&buf).into_owned();
+        assert!(
+            s1.contains("command_lifecycle: completed (×3)"),
+            "got: {s1}"
+        );
+        assert!(
+            s1.contains("rate_limit: rejected · org_level_disabled"),
+            "got: {s1}"
+        );
+        assert!(s1.contains("events (4 · max 2 · ctrl+o)"), "got: {s1}");
+
+        // A third distinct kind evicts the oldest visible row from the 2-row tray.
+        buf.clear();
+        tui.print_event(
+            &mut buf,
+            &AyEvent::Meta {
+                kind: "system:hook_response".into(),
+                summary: "ok".into(),
+            },
+        )
+        .unwrap();
+        let s2 = String::from_utf8_lossy(&buf).into_owned();
+        assert!(
+            !s2.contains("command_lifecycle: completed"),
+            "oldest row should roll out of 2-row tray: {s2}"
+        );
+        assert!(s2.contains("rate_limit: rejected"), "got: {s2}");
+        assert!(s2.contains("system:hook_response: ok"), "got: {s2}");
+        assert!(s2.contains("events 2/3 (5 total · ctrl+o)"), "got: {s2}");
+
+        // Ctrl+O cycles 2 -> 8 (revealing all 3), then 8 -> 0 (hidden).
+        buf.clear();
+        tui.handle_key(&mut buf, key(KeyCode::Char('o'), KeyModifiers::CONTROL))
+            .unwrap();
+        let s3 = String::from_utf8_lossy(&buf).into_owned();
+        assert!(
+            s3.contains("command_lifecycle: completed (×3)"),
+            "expanding limit should reveal older retained items: {s3}"
+        );
+
+        buf.clear();
+        tui.handle_key(&mut buf, key(KeyCode::Char('o'), KeyModifiers::CONTROL))
+            .unwrap();
+        let s4 = String::from_utf8_lossy(&buf).into_owned();
+        assert!(s4.contains("events hidden (5 · ctrl+o)"), "got: {s4}");
+        assert!(!s4.contains("rate_limit: rejected"), "got: {s4}");
     }
 }

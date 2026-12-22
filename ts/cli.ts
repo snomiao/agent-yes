@@ -337,7 +337,7 @@ if (config.useRust) {
       process.exit(0);
     }
 
-    // Nested + non-tty (e.g. an agent ran this via its Bash tool): detach the
+    // Non-tty stdout (e.g. an agent ran this via its Bash tool): detach the
     // agent so we don't block the parent's tool call for the whole session, then
     // print how to drive it and exit. `--attach`/AGENT_YES_ATTACH=1 opts out.
     const attach = config.attach || process.env.AGENT_YES_ATTACH === "1";
@@ -348,6 +348,7 @@ if (config.useRust) {
       confirmAgentStarted,
       predictedLogPath,
       detachedChildEnv,
+      forkedChildStdin,
     } = await import("./forkNested.ts");
     if (
       !streamLaunch &&
@@ -358,9 +359,14 @@ if (config.useRust) {
         detach: config.detach,
       })
     ) {
+      const { classifyStdin, isNestedPid } = await import("./pipeInput.ts");
+      const childStdin = forkedChildStdin({
+        stdinKind: classifyStdin(0),
+        nested: isNestedPid(process.env.AGENT_YES_PID),
+      });
       const forked = spawn(rustBinary, rustArgs, {
         detached: true,
-        stdio: "ignore",
+        stdio: [childStdin, "ignore", "ignore"],
         env: detachedChildEnv(process.env),
         cwd: process.cwd(),
       });
