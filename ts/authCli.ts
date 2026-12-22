@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { agentYesHome } from "./agentYesHome.ts";
@@ -30,7 +38,8 @@ export function authFilePath(home = agentYesHome()): string {
   return path.join(home, "auth.json");
 }
 
-const EXPLICIT_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//;
+const EXPLICIT_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/;
+const BARE_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):(?!\d+(?:\/|$))/;
 // Reject whitespace, control characters, and shell metacharacters (including
 // Windows `cmd /c start` specials `& | ^ < > % " ' \` \ ; !`) at the URL boundary.
 const UNSAFE_URL_CHARS_RE = /[\s&|^<>%"'`\\;!]/;
@@ -45,16 +54,34 @@ function hasUnsafeUrlChars(value: string): boolean {
 }
 
 export function normalizeBaseUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, "");
+  const trimmed = raw.trim();
   if (!trimmed) throw new Error("Deployment URL cannot be empty");
   if (hasUnsafeUrlChars(trimmed)) {
     throw new Error("Deployment URL contains unsupported or unsafe characters");
   }
   const schemeMatch = EXPLICIT_SCHEME_RE.exec(trimmed);
-  if (schemeMatch && !/^https?$/i.test(schemeMatch[1]!)) {
-    throw new Error(
-      `Unsupported URL scheme '${schemeMatch[1]}://': only http:// and https:// are supported`,
-    );
+  if (schemeMatch) {
+    const scheme = schemeMatch[1]!;
+    const rest = schemeMatch[2]!;
+    if (!/^https?$/i.test(scheme)) {
+      throw new Error(
+        `Unsupported URL scheme '${scheme}://': only http:// and https:// are supported`,
+      );
+    }
+    if (!rest.replace(/^\/+/, "")) {
+      throw new Error("Deployment URL is missing a hostname");
+    }
+  } else {
+    const bareScheme = BARE_SCHEME_RE.exec(trimmed);
+    if (bareScheme) {
+      const scheme = bareScheme[1]!;
+      if (/^https?$/i.test(scheme)) {
+        throw new Error("Deployment URL is missing a hostname");
+      }
+      throw new Error(
+        `Unsupported URL scheme '${scheme}:': only http:// and https:// are supported`,
+      );
+    }
   }
   const withScheme = schemeMatch ? trimmed : `https://${trimmed}`;
   const parsed = new URL(withScheme);
@@ -62,6 +89,9 @@ export function normalizeBaseUrl(raw: string): string {
     throw new Error(
       `Unsupported URL scheme '${parsed.protocol}': only http:// and https:// are supported`,
     );
+  }
+  if (!parsed.hostname) {
+    throw new Error("Deployment URL is missing a hostname");
   }
   if (parsed.search || parsed.hash) {
     throw new Error("Deployment URL must not include a query string or fragment");
@@ -108,12 +138,14 @@ export function readAuthState(home = agentYesHome()): AuthState | null {
 export function writeAuthState(state: AuthState, home = agentYesHome()): string {
   mkdirSync(home, { recursive: true });
   const file = authFilePath(home);
-  writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  const tmpFile = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  writeFileSync(tmpFile, `${JSON.stringify(state, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   try {
-    chmodSync(file, 0o600);
+    chmodSync(tmpFile, 0o600);
   } catch {
     // Windows ignores POSIX chmod
   }
+  renameSync(tmpFile, file);
   return file;
 }
 
@@ -513,7 +545,10 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
         }
       }
 
-      if (existing?.token) {
+      // Re-read saved state right before writing so a concurrent `--token` login
+      // that completed during discovery, prompting, or browser launch is never clobbered.
+      const latest = readAuthState(home);
+      if (latest?.token) {
         if (opts.json) {
           out(
             JSON.stringify({
@@ -525,20 +560,20 @@ export async function cmdAuth(args: string[], deps: LoginDeps = {}): Promise<num
               tokenConfigured: false,
               verified: false,
               preservedCredentials: true,
-              activeUrl: existing.url,
+              activeUrl: latest.url,
             }),
           );
         } else {
           out(`Deployment: ${baseUrl}`);
           out(`Web sign-in URL (browser session only; does not return a CLI token): ${signInUrl}`);
           out(
-            `Existing stored token for ${existing.url} was preserved. To store a CLI token for ${baseUrl}, run: ay auth login --url ${baseUrl} --token <TOKEN> (or use \`ay share mcp login\` for device-code CLI auth).`,
+            `Existing stored token for ${latest.url} was preserved. To store a CLI token for ${baseUrl}, run: ay auth login --url ${baseUrl} --token <TOKEN> (or use \`ay share mcp login\` for device-code CLI auth).`,
           );
         }
         return 0;
       }
 
-      const file = writeAuthState({ url: baseUrl, updatedAt: now }, home);
+      const file = writeAuthState({ url: baseUrl, updatedAt: new Date().toISOString() }, home);
       if (opts.json) {
         out(
           JSON.stringify({

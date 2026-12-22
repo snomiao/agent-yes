@@ -22,6 +22,12 @@ describe("authCli", () => {
     expect(() => normalizeBaseUrl("ftp://example.com")).toThrow(/Unsupported URL scheme/);
     expect(() => normalizeBaseUrl("ws://localhost:7432")).toThrow(/Unsupported URL scheme/);
     expect(() => normalizeBaseUrl("file:///etc/passwd")).toThrow(/Unsupported URL scheme/);
+    expect(() => normalizeBaseUrl("mailto:user@example.com")).toThrow(/Unsupported URL scheme/);
+    expect(() => normalizeBaseUrl("https://")).toThrow(/missing a hostname/i);
+    expect(() => normalizeBaseUrl("http://")).toThrow(/missing a hostname/i);
+    expect(() => normalizeBaseUrl("https:///")).toThrow(/missing a hostname/i);
+    expect(() => normalizeBaseUrl("https:")).toThrow(/missing a hostname/i);
+    expect(() => normalizeBaseUrl("http:")).toThrow(/missing a hostname/i);
     expect(() => normalizeBaseUrl("https://example.com/a&calc")).toThrow(/unsafe characters/i);
     expect(() => normalizeBaseUrl("https://example.com/a|calc")).toThrow(/unsafe characters/i);
     expect(() => normalizeBaseUrl("https://example.com/a%PATH%")).toThrow(/unsafe characters/i);
@@ -336,6 +342,41 @@ describe("authCli", () => {
       ).toBe(0);
       expect(readAuthState(home)?.url).toBe("http://localhost:7432");
       expect(readAuthState(home)?.token).toBe("tok-new");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("rechecks saved credentials before writing a browser-only target if a token was saved concurrently", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ay-auth-test-"));
+    try {
+      const jsonLines: string[] = [];
+      const code = await cmdAuth(["login", "--url", "http://localhost:7432", "--json"], {
+        home,
+        open: async () => {
+          // Simulate another process completing `ay auth login --token ...` while browser launch is in flight
+          expect(
+            await cmdAuth(["login", "--official", "--token", "tok-concurrent", "--no-open"], {
+              home,
+              stdout: () => {},
+            }),
+          ).toBe(0);
+          return true;
+        },
+        stdout: (l) => jsonLines.push(l),
+      });
+      expect(code).toBe(0);
+      expect(JSON.parse(jsonLines.join("\n"))).toMatchObject({
+        url: "http://localhost:7432",
+        saved: null,
+        targetSaved: false,
+        browserOpened: true,
+        tokenConfigured: false,
+        preservedCredentials: true,
+        activeUrl: OFFICIAL_AUTH_URL,
+      });
+      expect(readAuthState(home)?.url).toBe(OFFICIAL_AUTH_URL);
+      expect(readAuthState(home)?.token).toBe("tok-concurrent");
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
