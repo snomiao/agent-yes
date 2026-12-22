@@ -157,13 +157,28 @@ spec:
       containers:
         - name: agent
           image: docker.io/snomiao/agent-yes:latest
+          # UID prerequisite: the current release image creates `agent` with an unpinned
+          # UID (1001 on Ubuntu 24.04, where 1000 is `ubuntu`) and installs Bun / `ay` /
+          # the CLI under /home/agent. This sketch needs a k8s image variant that pins
+          # `agent` to 1000, adds a second user (1001) for the sidecar, and keeps the
+          # tool tree world-readable/executable (fsGroup does not chown image layers).
           securityContext: { runAsUser: 1000, runAsNonRoot: true }
           # Override the image's default CMD (`ay serve --webrtc`) so this container
-          # runs the coding CLI, not a second control server. The checkout path can
+          # runs the coding CLI, not a second control server. `command` replaces the
+          # ENTRYPOINT too, so keep tini ahead of the shell: `ay` must not become PID 1
+          # (the reaper treats PID 1 as dead). The checkout path can
           # be unknown until provisioning finishes (no explicit branch), and a Pod's
           # `workingDir` is fixed at creation, so the entrypoint reads the path the
           # init step wrote and changes into it before launching `ay`.
-          command: ["sh", "-c", 'cd "$(cat /ws/.checkout-path)" && exec ay "$@"', "--"]
+          command:
+            [
+              "/usr/bin/tini",
+              "--",
+              "sh",
+              "-c",
+              'cd "$(cat /ws/.checkout-path)" && exec ay "$@"',
+              "--",
+            ]
           # The hub must escape `$` as `$$` in every arg it builds: Kubernetes expands
           # `$(VAR)` in args before the shell runs, which would rewrite a literal prompt.
           args: ["claude", "--", "<prompt from spawn request>"]
