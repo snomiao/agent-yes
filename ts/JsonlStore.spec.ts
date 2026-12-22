@@ -265,6 +265,49 @@ describe("JsonlStore", () => {
     });
   });
 
+  describe("slim offsets with a truncated multibyte character", () => {
+    it("keeps exact byte offsets for every later line after an interrupted append", async () => {
+      const slimOpts = { slim: { drop: ["body"] } };
+      const first = JSON.stringify({ _id: "a", body: "body-of-a" });
+      const last = JSON.stringify({ _id: "z", body: "body-of-z" });
+      // An append interrupted inside "é" (0xc3 0xa9) leaves a lone 0xc3, then the next
+      // writer starts a fresh line.
+      const torn = Buffer.concat([Buffer.from('{"_id":"t","body":"caf'), Buffer.from([0xc3])]);
+      await writeFile(
+        TEST_FILE,
+        Buffer.concat([Buffer.from(first + "\n"), torn, Buffer.from("\n" + last + "\n")]),
+      );
+      const store = new JsonlStore(TEST_FILE, slimOpts);
+      await store.load();
+      expect(store.getById("t")).toBeUndefined(); // the torn line is skipped, not mis-parsed
+      expect((await store.readFull("z"))?.body).toBe("body-of-z");
+      expect((await store.readFull("a"))?.body).toBe("body-of-a");
+    });
+
+    it("reads a record whose line is split across read chunks and holds multibyte text", async () => {
+      const slimOpts = { slim: { drop: ["body"] } };
+      const big = "é日本語".repeat(40_000); // well past one 64 KiB stream chunk
+      const w = new JsonlStore(TEST_FILE, slimOpts);
+      await w.load();
+      await w.append({ _id: "big", body: big } as any);
+      await w.append({ _id: "after", body: "tail" } as any);
+      const r = new JsonlStore(TEST_FILE, slimOpts);
+      await r.load();
+      expect((await r.readFull("big"))?.body).toBe(big);
+      expect((await r.readFull("after"))?.body).toBe("tail");
+    });
+
+    it("counts a CRLF line's carriage return, so later offsets stay exact", async () => {
+      const slimOpts = { slim: { drop: ["body"] } };
+      const a = JSON.stringify({ _id: "a", body: "body-of-a" });
+      const b = JSON.stringify({ _id: "b", body: "body-of-b" });
+      await writeFile(TEST_FILE, `${a}\r\n${b}\n`);
+      const store = new JsonlStore(TEST_FILE, slimOpts);
+      await store.load();
+      expect((await store.readFull("b"))?.body).toBe("body-of-b");
+    });
+  });
+
   describe("slim readFull after a same-inode rewrite", () => {
     const slimOpts = { slim: { drop: ["body"] } };
     const seed = async () => {

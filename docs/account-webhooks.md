@@ -36,9 +36,12 @@ replayed later if the filter changes. Subscriber-only filters such as
 
 The WebSocket at `<endpoint base>/github/stream` follows the gh-live protocol. Send
 `{auth,since,all}` first. Replay frames are `event{seq,event}` followed by
-`hello{last,first,more}`. Use `hello.first` to detect retention gaps and reconnect
-from the last received sequence while `hello.more` is true. Endpoint IDs and hub
-sequences are never reused or reset.
+`hello{last,first,more,next}`. Use `hello.first` to detect retention gaps. While
+`hello.more` is true the backlog is paginated: reconnect and resume from
+`hello.next`, the sequence the server scanned up to. With a filtered stream a page
+can match nothing, so the last received event sequence would not advance and the
+same rows would be rescanned forever; `hello.next` always does. Endpoint IDs and
+hub sequences are never reused or reset.
 
 ## Durable agent routes
 

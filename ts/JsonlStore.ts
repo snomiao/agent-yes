@@ -1,6 +1,5 @@
 import { appendFile, mkdir, open, rename, stat, truncate, unlink } from "fs/promises";
 import { createReadStream, existsSync } from "fs";
-import { createInterface } from "readline";
 import path from "path";
 import { lock } from "proper-lockfile";
 import { logger } from "./logger.ts";
@@ -145,25 +144,28 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
     // Identity first: a replacement during the scan is then caught by readFull.
     this.fileId = this.slim ? await this.identityOf() : null;
 
-    // Stream line by line: a spool of large records must never be materialised
-    // as one string (V8 caps string length well below a busy spool's size).
+    // Stream the raw bytes and split on 0x0a ourselves: decoding first (readline over a
+    // utf8 stream) turns a truncated multibyte character, left by an interrupted append,
+    // into U+FFFD, and `byteLength(line)` then drifts from the file's real byte offsets,
+    // which would break readFull() and compaction for every later line. A spool of large
+    // records is never materialised as one string either.
     let corruptCount = 0;
-    const input = createReadStream(this.filePath, { encoding: "utf8" });
-    const lines = createInterface({ input, crlfDelay: Infinity });
+    const input = createReadStream(this.filePath);
     try {
       let offset = 0;
-      for await (const line of lines) {
-        // Lines are written with "\n"; readline strips it, so add it back for offsets.
+      let pending: Buffer[] = [];
+      let pendingLen = 0;
+      const takeLine = (line: Buffer) => {
         const lineStart = offset;
-        const lineLen = Buffer.byteLength(line, "utf8") + 1;
+        const lineLen = line.length + 1; // an unterminated tail counts its newline too
         offset += lineLen;
-        const trimmed = line.trim();
-        if (!trimmed) continue;
+        const trimmed = line.toString("utf8").trim();
+        if (!trimmed) return;
         this.lineCount++;
         this.fileBytes += lineLen;
         try {
           const parsed = JSON.parse(trimmed) as T & JsonlDoc;
-          if (!parsed._id) continue;
+          if (!parsed._id) return;
           if (parsed.$$deleted) {
             this.docs.delete(parsed._id);
           } else {
@@ -180,12 +182,26 @@ export class JsonlStore<T extends Record<string, any> = Record<string, any>> {
           corruptCount++;
           // Skip corrupt/partial lines (crash recovery)
         }
+      };
+      for await (const chunk of input as AsyncIterable<Buffer>) {
+        let start = 0;
+        for (let nl = chunk.indexOf(0x0a, start); nl !== -1; nl = chunk.indexOf(0x0a, start)) {
+          pending.push(chunk.subarray(start, nl));
+          takeLine(Buffer.concat(pending, pendingLen + (nl - start)));
+          pending = [];
+          pendingLen = 0;
+          start = nl + 1;
+        }
+        if (start < chunk.length) {
+          pending.push(chunk.subarray(start));
+          pendingLen += chunk.length - start;
+        }
       }
+      if (pendingLen > 0) takeLine(Buffer.concat(pending, pendingLen));
     } catch (err: any) {
       if (err.code === "ENOENT") return this.docs;
       throw err;
     } finally {
-      lines.close();
       input.destroy();
     }
 
