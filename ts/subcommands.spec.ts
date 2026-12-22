@@ -4341,6 +4341,49 @@ describe("subcommands.withoutResumeFlags", () => {
 });
 
 describe("subcommands.buildRestartArgv", () => {
+  it("strips Claude's native -r <session-id> on restart and --fresh, never the wrapper's -r", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const live = ["/x/agent-yes", "claude", "-r", "old-session-id", "--model", "m"];
+    const normal = buildRestartArgv("claude", live, undefined, ["--continue"], []);
+    expect(normal).not.toContain("old-session-id");
+    expect(normal).not.toContain("-r");
+    expect(normal).toContain("--model");
+    const fresh = buildRestartArgv("claude", live, "p", ["do it"], [], { fresh: true });
+    expect(fresh).not.toContain("old-session-id");
+    expect(fresh).not.toContain("-r");
+    // `-r=<id>` form too.
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "claude", "-r=old-id"],
+        undefined,
+        ["--continue"],
+        [],
+      ),
+    ).not.toContain("-r=old-id");
+    // The wrapper's own -r (--robust), before the CLI name, is kept.
+    const robust = buildRestartArgv(
+      "claude",
+      ["/x/agent-yes", "-r", "claude", "-r", "old-session-id"],
+      undefined,
+      ["--continue"],
+      [],
+    );
+    expect(robust).toContain("-r");
+    expect(robust).not.toContain("old-session-id");
+  });
+  it("does not replay a prompt as the value of a Claude boolean flag outside stream mode", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = buildRestartArgv(
+      "claude",
+      ["/x/agent-yes", "claude", "--dangerously-skip-permissions", "implement the change"],
+      "implement the change",
+      ["--continue"],
+      [],
+    );
+    expect(argv).toContain("--dangerously-skip-permissions");
+    expect(argv).not.toContain("implement the change");
+  });
   it("keeps Codex exec (and its --json protocol) ahead of the resume subcommand", async () => {
     const { buildRestartArgv } = await loadModule();
     const argv = buildRestartArgv(

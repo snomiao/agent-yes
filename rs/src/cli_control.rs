@@ -2320,9 +2320,12 @@ pub fn launch_flags_from_argv_opts(
             target.push(a.clone());
             let stream_bool =
                 stream_launch && after_positional_cli && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
+            // Claude's boolean flags never take a value, interactive launches included.
+            let claude_bool = cli == "claude" && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
             let codex_bool = cli.starts_with("codex") && CODEX_BOOLEAN_FLAGS.contains(&a.as_str());
             if !has_eq
                 && !stream_bool
+                && !claude_bool
                 && !codex_bool
                 && rest.get(k + 1).is_some_and(|next| !next.starts_with('-'))
             {
@@ -2362,6 +2365,25 @@ pub fn launch_flags_from_argv_opts(
         native,
         passthrough,
     }
+}
+
+/// Claude's short resume flag `-r <session-id>` (or `-r=<id>`), dropped from the NATIVE
+/// flags only (the wrapper's `-r` is `--robust`). Mirrors `withoutClaudeShortResume`.
+pub fn without_claude_short_resume(flags: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < flags.len() {
+        let a = &flags[i];
+        if a == "-r" {
+            if flags.get(i + 1).is_some_and(|n| !n.starts_with('-')) {
+                i += 1;
+            }
+        } else if !a.starts_with("-r=") {
+            out.push(a.clone());
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Drop session-resume flags from carried launch flags (mirrors
@@ -2457,7 +2479,12 @@ pub fn build_restart_argv_opts(
     // On --fresh, `resume_args` is the replayed prompt, not resume flags.
     let resume_flag_args: &[String] = if fresh { &[] } else { resume_args };
     let wrapper = without_resume_flags(&launch.wrapper, resume_flag_args, restore_args);
-    let all_native = without_resume_flags(&launch.native, resume_flag_args, restore_args);
+    let native_no_resume = without_resume_flags(&launch.native, resume_flag_args, restore_args);
+    let all_native = if cli == "claude" {
+        without_claude_short_resume(&native_no_resume)
+    } else {
+        native_no_resume
+    };
     let passthrough = without_resume_flags(&launch.passthrough, resume_flag_args, restore_args);
     // Codex `exec` defines the protocol: it leads the relaunch, before any
     // `resume` subcommand (`exec resume --last --json`), never as prompt text.
@@ -3368,6 +3395,94 @@ mod tests {
         again.extend(argv);
         let flags = launch_flags_from_argv_opts(&again, "codex", None, true);
         assert_eq!(flags.native, sv(&["exec", "--json", "--model", "m"]));
+    }
+
+    #[test]
+    fn claude_short_resume_flag_is_stripped_but_wrapper_robust_is_kept() {
+        let live = sv(&[
+            "agent-yes",
+            "claude",
+            "-r",
+            "old-session-id",
+            "--model",
+            "m",
+        ]);
+        let normal = build_restart_argv_opts(
+            "claude",
+            Some(&live),
+            None,
+            &sv(&["--continue"]),
+            &[],
+            false,
+            false,
+        );
+        assert!(
+            !normal.contains(&"old-session-id".to_string()),
+            "{normal:?}"
+        );
+        assert!(!normal.contains(&"-r".to_string()), "{normal:?}");
+        assert!(normal.contains(&"--model".to_string()), "{normal:?}");
+        let fresh = build_restart_argv_opts(
+            "claude",
+            Some(&live),
+            Some("p"),
+            &sv(&["do it"]),
+            &[],
+            true,
+            false,
+        );
+        assert!(!fresh.contains(&"old-session-id".to_string()), "{fresh:?}");
+        assert!(!fresh.contains(&"-r".to_string()), "{fresh:?}");
+        let eq = sv(&["agent-yes", "claude", "-r=old-id"]);
+        let argv = build_restart_argv_opts(
+            "claude",
+            Some(&eq),
+            None,
+            &sv(&["--continue"]),
+            &[],
+            false,
+            false,
+        );
+        assert!(!argv.contains(&"-r=old-id".to_string()), "{argv:?}");
+        let robust = sv(&["agent-yes", "-r", "claude", "-r", "old-session-id"]);
+        let argv = build_restart_argv_opts(
+            "claude",
+            Some(&robust),
+            None,
+            &sv(&["--continue"]),
+            &[],
+            false,
+            false,
+        );
+        assert!(argv.contains(&"-r".to_string()), "{argv:?}");
+        assert!(!argv.contains(&"old-session-id".to_string()), "{argv:?}");
+    }
+
+    #[test]
+    fn claude_boolean_flag_does_not_swallow_the_prompt_outside_stream_mode() {
+        let live = sv(&[
+            "agent-yes",
+            "claude",
+            "--dangerously-skip-permissions",
+            "implement the change",
+        ]);
+        let argv = build_restart_argv_opts(
+            "claude",
+            Some(&live),
+            Some("implement the change"),
+            &sv(&["--continue"]),
+            &[],
+            false,
+            false,
+        );
+        assert!(
+            argv.contains(&"--dangerously-skip-permissions".to_string()),
+            "{argv:?}"
+        );
+        assert!(
+            !argv.contains(&"implement the change".to_string()),
+            "{argv:?}"
+        );
     }
 
     #[test]

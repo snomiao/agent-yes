@@ -9165,10 +9165,14 @@ export function launchFlagsFromArgv(
       if (execSeen && a === "--last" && rest[k - 1] === "resume") continue;
       target.push(a);
       const streamBool = streamLaunch && afterPositionalCli && STREAM_BOOLEAN_FLAGS.has(a);
+      // Claude's boolean flags never take a value, interactive launches included:
+      // `ay claude --dangerously-skip-permissions 'do it'` must not replay the prompt.
+      const claudeBool = cli === "claude" && STREAM_BOOLEAN_FLAGS.has(a);
       const codexBool = cli.startsWith("codex") && CODEX_BOOLEAN_FLAGS.has(a);
       if (
         !hasEq &&
         !streamBool &&
+        !claudeBool &&
         !codexBool &&
         k + 1 < rest.length &&
         !rest[k + 1]!.startsWith("-")
@@ -9267,6 +9271,25 @@ export function withoutResumeFlags(
 }
 
 /**
+ * Claude's own short resume flag `-r <session-id>` (or `-r=<id>`), dropped from the
+ * NATIVE flags so a restart's resume args (or `--fresh`) decide the session. Only ever
+ * applied to native flags: the wrapper's `-r` is `--robust` and must survive. Pure.
+ */
+export function withoutClaudeShortResume(flags: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const a = flags[i]!;
+    if (a === "-r") {
+      if (flags[i + 1] !== undefined && !flags[i + 1]!.startsWith("-")) i++;
+      continue;
+    }
+    if (a.startsWith("-r=")) continue;
+    out.push(a);
+  }
+  return out;
+}
+
+/**
  * The argv (after the `agent-yes` launcher) that `ay restart` relaunches with:
  * the agent's own launch flags when its live argv could be read, its prompt
  * dropped (the resume replaces it), any old resume flag dropped, then the
@@ -9289,7 +9312,8 @@ export function buildRestartArgv(
   // On --fresh, `resumeArgs` is the replayed prompt, not resume flags.
   const resumeFlagArgs = opts.fresh === true ? [] : resumeArgs;
   const wrapper = withoutResumeFlags(launch.wrapper, resumeFlagArgs, restoreArgs);
-  const allNative = withoutResumeFlags(launch.native, resumeFlagArgs, restoreArgs);
+  const nativeNoResume = withoutResumeFlags(launch.native, resumeFlagArgs, restoreArgs);
+  const allNative = cli === "claude" ? withoutClaudeShortResume(nativeNoResume) : nativeNoResume;
   const passthrough = withoutResumeFlags(launch.passthrough, resumeFlagArgs, restoreArgs);
   // Codex `exec` defines the protocol: it must lead the relaunch, before any
   // `resume` subcommand (`exec resume --last --json`), never be treated as prompt.
