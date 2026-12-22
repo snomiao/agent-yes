@@ -585,13 +585,70 @@ clis:
       npm: "npm install -g @qwen-code/qwen-code@latest"
     version: qwen --version
 
+  # xAI's official Grok CLI ("Grok Build TUI", npm @xai-official/grok).
+  # The prompt is the positional [PROMPT]...; --always-approve skips ordinary
+  # permission prompts (deny rules / hooks still apply); -c continues the most
+  # recent session for this cwd. Esc never cancels a running turn (Ctrl+C does).
   grok:
+    promptArg: last-arg
     install:
-      npm: "npm install -g @vibe-kit/grok-cli@latest"
+      npm: "npm install -g @xai-official/grok@latest"
+    help: https://www.npmjs.com/package/@xai-official/grok
+    yesArgs:
+      - --always-approve
+    restoreArgs:
+      - -c
+    # Footer under the `│ ❯` prompt box, captured live on grok 1.0.92-1.0.100:
+    #   idle, empty box:  "Shift+Tab:mode │ Ctrl+x:shortcuts"
+    #   idle, a draft:    "Enter:send │ Alt+Enter:newline │ Shift+Tab:mode │ Ctrl+x:shortcuts"
+    #   session starting: "Shift+Tab:mode │ Ctrl+;:queue │ Ctrl+x:shortcuts"
+    #   turn running:     "… │ Ctrl+c:cancel │ …" ("Enter:queue" with a draft),
+    #                     and the spinner row ends in "[stop]".
     ready:
-      - "^  │ ❯ +"
-    enter:
-      - "^   1. Yes"
+      - pattern: '^\s*Shift\+Tab:mode\s+│\s+Ctrl\+x:shortcuts\s*$'
+        flags: m
+      - pattern: '^\s*Enter:send\s+│.*Ctrl\+x:shortcuts\s*$'
+        flags: m
+    working:
+      - pattern: '^[ \t]*(?:Shift\+Tab:mode|Enter:queue)[ \t]+│(?:[^\n]*│)?[ \t]*Ctrl\+c:cancel(?:\b|[ \t]*$)'
+        flags: m
+      - pattern: '^[ \t]*Shift\+Tab:mode[ \t]+│[ \t]+Ctrl\+;:queue(?:\b|[ \t]*$)'
+        flags: m
+      - pattern: '^[ \t]*[⠀-⣿][^\n]*\d+(?:\.\d+)?s[^\n]*\[stop\][ \t]*$'
+        flags: m
+    typingRespond:
+      # First launch in a new folder: welcome-screen trust dialog rendered by
+      # xai-grok-pager ("Do you trust the contents of this directory?" with
+      # hotkey rows "Yes, proceed  y" / "No, quit  n", or minimal pager
+      # "y  Yes, proceed" / "n  No, quit"). Require the question line plus both
+      # rendered hotkey rows so ordinary prose or quoted text cannot trigger it.
+      # The options are hotkeys, not a list with a cursor, so Enter does not
+      # answer it; `y` does. Send `y` then Backspace: grok can take over a
+      # second to redraw after accepting `y` (seen on a CPU-starved host),
+      # which trips the 1 s typingRespond resend. A resent `y` then lands in
+      # the prompt box once the dialog is gone; the trailing Backspace erases
+      # it again. In the dialog itself Backspace is a no-op.
+      "y\x7f":
+        - pattern: '^[ \t]*Do you trust the contents of this directory\?[ \t]*\r?\n[\s\S]{0,1200}?\n[ \t]*Yes, proceed[ \t]{2,}y[ \t]*\r?\n[ \t]*No, quit[ \t]{2,}n[ \t]*$'
+          flags: m
+          raw: true
+          fullScreen: true
+        - pattern: '^[ \t]*Do you trust the contents of this directory\?[ \t]*\r?\n[\s\S]{0,1200}?\n[ \t]*y[ \t]{2,}Yes, proceed[ \t]*\r?\n[ \t]*n[ \t]{2,}No, quit[ \t]*$'
+          flags: m
+          raw: true
+          fullScreen: true
+    enterExclude:
+      # The trust dialog only renders on the welcome screen, before the session
+      # prompt box and footer exist. If a trust-dialog question is visible ABOVE
+      # an active session's footer or prompt box, it is stale scrollback or
+      # quoted output — suppress auto-response so we never send `y`. Scoped to
+      # that combination so a normal idle prompt (footer / `│ ❯` alone) never
+      # blocks autoRetry or other typing responses.
+      - pattern: 'Do you trust the contents of this directory\?[\s\S]*^\s*(?:Shift\+Tab:mode|Enter:(?:send|queue))\s+│'
+        flags: m
+      - pattern: 'Do you trust the contents of this directory\?[\s\S]*│\s*❯'
+        flags: m
+    enter: []
 
   copilot:
     promptArg: -i

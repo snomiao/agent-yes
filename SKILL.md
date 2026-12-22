@@ -18,14 +18,14 @@ Use these canonical terms so humans and agents share one vocabulary (full refere
 
 ### Execution Shapes
 
-| Name | Handle | Launch / Primitive | When It Fits |
-| --- | --- | --- | --- |
-| **In-Harness Subagent** | `sub` | Parent harness's built-in subagent tool | Short, read-heavy, or self-contained tasks in the same harness; result returns inline. |
-| **Detached Peer** (Lane) | `peer` / `lane` | `ay <cli> -- "<task>"` | Standalone wrapper process with its own PTY, `agent_id`, FIFO, and log; survives parent restarts and supports cross-harness delegation. |
-| **Worktree Agent** | `wt` | `ay --worktree=<name> <cli> -- "<task>"` | Detached peer in its own Git worktree and branch (`.agent-yes/.worktrees/<name>`); safe for parallel code edits on the same repo. |
-| **Fleet** | `fleet` | `ay fleet up` / `ay fleet spawn <role>` | Declarative team of named roles (`fleet.yaml`) with explicit routes, responsibilities, and optional multi-host placement. |
-| **Swarm** | `swarm` | Parallel fan-out or `ay --swarm <topic>` | Elastic multi-agent fan-out for sharded slices, or experimental libp2p peer-to-peer mesh with coordinator election. |
-| **Room** | `room` | `ay share new webrtc` / `ay share join` | Multi-host WebRTC sharing group connecting machines under `<alias>:<member>`. |
+| Name                     | Handle          | Launch / Primitive                       | When It Fits                                                                                                                            |
+| ------------------------ | --------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **In-Harness Subagent**  | `sub`           | Parent harness's built-in subagent tool  | Short, read-heavy, or self-contained tasks in the same harness; result returns inline.                                                  |
+| **Detached Peer** (Lane) | `peer` / `lane` | `ay <cli> -- "<task>"`                   | Standalone wrapper process with its own PTY, `agent_id`, FIFO, and log; survives parent restarts and supports cross-harness delegation. |
+| **Worktree Agent**       | `wt`            | `ay --worktree=<name> <cli> -- "<task>"` | Detached peer in its own Git worktree and branch (`.agent-yes/.worktrees/<name>`); safe for parallel code edits on the same repo.       |
+| **Fleet**                | `fleet`         | `ay fleet up` / `ay fleet spawn <role>`  | Declarative team of named roles (`fleet.yaml`) with explicit routes, responsibilities, and optional multi-host placement.               |
+| **Swarm**                | `swarm`         | Parallel fan-out or `ay --swarm <topic>` | Elastic multi-agent fan-out for sharded slices, or experimental libp2p peer-to-peer mesh with coordinator election.                     |
+| **Room**                 | `room`          | `ay share new webrtc` / `ay share join`  | Multi-host WebRTC sharing group connecting machines under `<alias>:<member>`.                                                           |
 
 ### Fleet Roles
 
@@ -41,16 +41,16 @@ Use these canonical terms so humans and agents share one vocabulary (full refere
 
 When a human prefixes a request with one of these cues, follow the corresponding delegation pattern (even for fresh agents without prior session context):
 
-| Prefix | Meaning | Default Action |
-| --- | --- | --- |
-| `sub:` / `subagent:` | Quick in-harness child | Spawn a built-in harness subagent for fast lookup/research; return the summary in-thread. |
-| `bg:` / `peer:` / `lane:` | Detached `ay` peer | Spawn `ay <cli> -- "<task>"` (returns immediately with `agent_id`/PID; child reports back via `ay send`). |
-| `wt:` / `worktree:` | Isolated Git worktree | Spawn `ay --worktree=<branch> <cli> -- "<task>"` so concurrent edits never collide. |
-| `lead:` | Act as coordinator | Break work into scoped tasks, delegate execution to workers/subagents, and keep the main loop free. |
-| `delegate:` | Hand off (pick best shape) | Do not run inline: pick `sub:` for quick read-only checks, `wt:` for code edits, `bg:` for cross-harness or long runs. |
-| `review:` | Independent verification | Send the diff/PR/task to a separate lane or harness to verify independently. |
-| `swarm:` | Parallel sharded fan-out | Split into N independent slices across parallel worktrees or `--swarm`, then aggregate results. |
-| `relay:` / `watch:` | Monitor / bridge only | Attach a watcher or pipe (`ay notify watch`, `ay ls --watch`, `... \| ay send --stdin --lines`) without running a coding agent. |
+| Prefix                    | Meaning                    | Default Action                                                                                                                  |
+| ------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `sub:` / `subagent:`      | Quick in-harness child     | Spawn a built-in harness subagent for fast lookup/research; return the summary in-thread.                                       |
+| `bg:` / `peer:` / `lane:` | Detached `ay` peer         | Spawn `ay <cli> -- "<task>"` (returns immediately with `agent_id`/PID; child reports back via `ay send`).                       |
+| `wt:` / `worktree:`       | Isolated Git worktree      | Spawn `ay --worktree=<branch> <cli> -- "<task>"` so concurrent edits never collide.                                             |
+| `lead:`                   | Act as coordinator         | Break work into scoped tasks, delegate execution to workers/subagents, and keep the main loop free.                             |
+| `delegate:`               | Hand off (pick best shape) | Do not run inline: pick `sub:` for quick read-only checks, `wt:` for code edits, `bg:` for cross-harness or long runs.          |
+| `review:`                 | Independent verification   | Send the diff/PR/task to a separate lane or harness to verify independently.                                                    |
+| `swarm:`                  | Parallel sharded fan-out   | Split into N independent slices across parallel worktrees or `--swarm`, then aggregate results.                                 |
+| `relay:` / `watch:`       | Monitor / bridge only      | Attach a watcher or pipe (`ay notify watch`, `ay ls --watch`, `... \| ay send --stdin --lines`) without running a coding agent. |
 
 ---
 
@@ -225,6 +225,7 @@ bun add -g agent-yes      # or: npm install -g agent-yes
 # Install your preferred AI CLI
 npm install -g @anthropic-ai/claude-code  # Claude
 npm install -g @openai/codex-cli          # Codex
+npm install -g @xai-official/grok         # Grok
 ```
 
 ## Resources
