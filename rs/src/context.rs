@@ -1982,6 +1982,14 @@ impl AgentContext {
         stdout_tx: &mpsc::Sender<String>,
     ) -> Result<()> {
         if !self.record_output(output, stdout_tx).await {
+            if let Some(ref mut bridge) = self.ndjson_bridge {
+                if let Some(bytes) = bridge.take_outbound_pty() {
+                    if let Ok(mut w) = msg_ctx.writer.lock() {
+                        let _ = w.write_all(&bytes);
+                        let _ = w.flush();
+                    }
+                }
+            }
             return Ok(());
         }
 

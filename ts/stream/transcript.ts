@@ -22,5 +22,7 @@ export function renderEvent(event: AyEvent): string {
       return `error: ${event.message}\n`;
     case "session":
       return `session: ${event.sessionId}${event.model ? ` (${event.model})` : ""}\n`;
+    case "meta":
+      return "";
   }
 }

@@ -213,6 +213,33 @@ function ensureStyles() {
       box-shadow: 0 4px 12px rgba(0,0,0,0.35);
     }
     .ay-sv-jump.show { display: inline-flex; }
+    .ay-sv-tray {
+      flex-shrink: 0;
+      border-top: 1px solid var(--border, rgba(255,255,255,0.09));
+      background: var(--bg2, rgba(255,255,255,0.025));
+      padding: 4px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted, #8b949e);
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .ay-sv-tray.has-items { display: flex; }
+    .ay-sv-tray-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      user-select: none;
+      font-size: 10.5px;
+      opacity: 0.85;
+    }
+    .ay-sv-tray-row {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   `;
   document.head.appendChild(style);
 }
@@ -317,7 +344,48 @@ export function mountStreamView(container, opts = {}) {
   jumpBtn.className = "ay-sv-jump";
   jumpBtn.textContent = "↓ Latest";
 
-  root.append(bar, feed, jumpBtn);
+  const tray = document.createElement("div");
+  tray.className = "ay-sv-tray";
+  const trayHdr = document.createElement("div");
+  trayHdr.className = "ay-sv-tray-hdr";
+  const trayList = document.createElement("div");
+  tray.append(trayHdr, trayList);
+
+  let metaLimit = 3;
+  let totalMeta = 0;
+  /** @type {Array<{ kind: string, summary: string, count: number }>} */
+  const recentMeta = [];
+
+  const renderTray = () => {
+    if (totalMeta === 0) {
+      tray.classList.remove("has-items");
+      return;
+    }
+    tray.classList.add("has-items");
+    const visible = metaLimit === 0 ? [] : recentMeta.slice(-metaLimit);
+    trayHdr.textContent =
+      metaLimit === 0
+        ? `events hidden (${totalMeta} · click to show)`
+        : recentMeta.length > visible.length
+          ? `events ${visible.length}/${recentMeta.length} (${totalMeta} total · click to cycle)`
+          : `events (${totalMeta} · max ${metaLimit} · click to cycle)`;
+    trayList.innerHTML = "";
+    for (const item of visible) {
+      const row = document.createElement("div");
+      row.className = "ay-sv-tray-row";
+      const suffix = item.count > 1 ? ` (×${item.count})` : "";
+      row.textContent = item.summary
+        ? `· ${item.kind}: ${item.summary}${suffix}`
+        : `· ${item.kind}${suffix}`;
+      trayList.append(row);
+    }
+  };
+  trayHdr.onclick = () => {
+    metaLimit = metaLimit === 0 ? 3 : metaLimit <= 3 ? 8 : 0;
+    renderTray();
+  };
+
+  root.append(bar, feed, tray, jumpBtn);
   container.innerHTML = "";
   container.append(root);
 
@@ -518,6 +586,23 @@ export function mountStreamView(container, opts = {}) {
         el.className = "ay-sv-err";
         el.textContent = `${ev.fatal ? "Fatal error" : "Error"}: ${ev.message ?? ""}`;
         feed.append(el);
+        break;
+      }
+      case "meta": {
+        totalMeta += 1;
+        const kind = String(ev.kind || "event");
+        const summary = String(ev.summary || "");
+        const idx = recentMeta.findIndex((m) => m.kind === kind);
+        if (idx >= 0) {
+          const existing = recentMeta.splice(idx, 1)[0];
+          existing.count += 1;
+          if (summary) existing.summary = summary;
+          recentMeta.push(existing);
+        } else {
+          recentMeta.push({ kind, summary, count: 1 });
+          if (recentMeta.length > 64) recentMeta.shift();
+        }
+        renderTray();
         break;
       }
     }
