@@ -1028,7 +1028,8 @@ export default async function agentYes({
   const isStillWorkingQ = () => matchesWorkingScreen(conf.working, xtermProxy.tail(24));
 
   const autoResponseAllowed = () =>
-    ctx.autoYesEnabled && !anyMatchFresh(conf.enterExclude, xtermProxy.visibleScreen());
+    ctx.autoYesEnabled &&
+    (!conf.enterExclude?.length || !anyMatchFresh(conf.enterExclude, xtermProxy.visibleScreen()));
 
   // Heartbeat for auto-response on rendered terminal output
   // This catches patterns that appear via CSI positioning instead of newlines
@@ -1209,7 +1210,12 @@ export default async function agentYes({
         retainFullScreenRaw(fullScreenRawGuard, fullScreenMatched, lastLineRawSends);
       }
       // Hand ownership to the per-line path's filter: what was sent stays owned while visible.
-      fullScreenOwnedRaw = updateFullScreenOwned(fullScreenOwnedRaw, sentNow, fullScreenMatched);
+      fullScreenOwnedRaw = updateFullScreenOwned(
+        fullScreenOwnedRaw,
+        sentNow,
+        fullScreenMatched,
+        lastLineRawSends,
+      );
     }
   });
   const heartbeatInterval = setInterval(async () => {

@@ -27,11 +27,17 @@ export function updateFullScreenOwned(
   previous: ReadonlySet<string>,
   sentNow: TypingMatch[],
   matched: TypingMatch[],
+  /** sendStrings of raw line rules active on the bottom rows (already answered per line). */
+  lineRawSends: ReadonlySet<string> = new Set(),
 ): ReadonlySet<string> {
   const visibleRaw = new Set(matched.filter((m) => m.raw).map((m) => m.sendString));
   const owned = new Set<string>();
   for (const k of previous) if (visibleRaw.has(k)) owned.add(k);
   for (const m of sentNow) if (m.raw && visibleRaw.has(m.sendString)) owned.add(m.sendString);
+  // A raw response the per-line path answered while the dialog is also visible full-screen
+  // stays owned when the prompt scrolls above the bottom rows, so it is not sent again
+  // when it moves back down.
+  for (const k of lineRawSends) if (visibleRaw.has(k)) owned.add(k);
   return owned;
 }
 

@@ -135,6 +135,30 @@ describe("full-screen raw ownership, full-screen first", () => {
   });
 });
 
+describe("line-sent raw response ownership across bottom -> up -> bottom", () => {
+  it("does not send the raw key again when the prompt moves up and back down", () => {
+    const lineGuard = new RawTypingGuard();
+    const dialog = [{ sendString: "y", raw: true }];
+    const line = "Yes, proceed  y";
+    // 1) Prompt on the bottom rows: the per-line path answers it; the full-screen rule
+    //    also matches the visible screen, so ownership is recorded.
+    expect(claimLineTypingMatches(lineGuard, dialog, line, new Set())).toEqual(dialog);
+    let owned = updateFullScreenOwned(new Set(), [], dialog, new Set(["y"]));
+    expect([...owned]).toEqual(["y"]);
+    // 2) Prompt scrolls above the bottom 12 rows (full-screen match persists, no line match).
+    lineGuard.retain(new Set());
+    owned = updateFullScreenOwned(owned, [], dialog, new Set());
+    expect([...owned]).toEqual(["y"]);
+    // 3) Prompt moves back down: still owned, so no second raw send.
+    expect(claimLineTypingMatches(lineGuard, dialog, line, owned)).toEqual([]);
+  });
+
+  it("does not own a line-sent response the full screen no longer shows", () => {
+    const owned = updateFullScreenOwned(new Set(), [], [], new Set(["y"]));
+    expect([...owned]).toEqual([]);
+  });
+});
+
 describe("dispatch single-flight leaves monitoring running", () => {
   it("keeps monitoring every tick while an earlier dispatch is still awaiting", async () => {
     let monitored = 0;
