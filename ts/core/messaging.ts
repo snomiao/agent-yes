@@ -137,3 +137,21 @@ export async function shutdownAgent(
     controller.abort();
   }
 }
+
+/**
+ * Deliver a `typingRespond` match: `raw` rules write the keys as-is (no automatic
+ * Enter), every other rule goes through {@link sendMessage}.
+ */
+export async function sendTypingMatch(
+  context: MessageContext,
+  match: { sendString: string; raw: boolean },
+  options: { canSend?: () => boolean } = {},
+) {
+  if (!match.raw) {
+    return await sendMessage(context, match.sendString, { waitForReady: false, ...options });
+  }
+  if (options.canSend && !options.canSend()) return;
+  context.nextStdout.unready();
+  context.shell.write(match.sendString);
+  context.idleWaiter.ping();
+}
