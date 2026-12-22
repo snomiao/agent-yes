@@ -5932,7 +5932,14 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
     const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
     const log =
       "\x1b[2J\x1b[H" +
-      [rule, "❯ ", rule, "  > Yes, I trust this folder", "    No, exit"].join("\r\n");
+      [
+        "  Running tool… (esc to interrupt)",
+        rule,
+        "❯ ",
+        rule,
+        "  > Yes, I trust this folder",
+        "    No, exit",
+      ].join("\r\n");
     expect((await stateOf(log)).kind).not.toBe("empty");
   });
 

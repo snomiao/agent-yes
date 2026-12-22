@@ -5627,18 +5627,26 @@ async function renderComposerRows(
       rows = rowsFromXterm(fresh as never, 40, fromContent);
       if (from === 0 || hasBox(rows)) break;
     }
-    if (!fromContent && ruled && term && rows && !hasBox(rows)) {
+    if (
+      !fromContent &&
+      ruled &&
+      term &&
+      rows &&
+      !hasBox(rows) &&
+      composerTerms.get(logPath)?.whole
+    ) {
       // An otherwise blank viewport can put the real box above the usual tail.
-      // Only fall back after all replay windows lacked a box in the tail, so a
-      // real bottom composer from an earlier window still wins, and reject a
-      // viewport that shows a live permission/menu dialog below the box.
+      // Only fall back after a complete replay (from byte 0) lacked a box in
+      // the tail, so a real bottom composer from earlier in the log still wins,
+      // and reject a viewport that shows a live permission/menu dialog below
+      // the box (ignoring stale working lines above it).
       const viewport = rowsFromXterm(term as never, 40, "viewport");
       if (hasBox(viewport)) {
         const cfg = (await cliDefaults())[record.cli];
         const dialog = cfg?.needsInput?.length
           ? classifyNeedsInput(
               viewport.map((r) => r.text),
-              { needsInput: cfg.needsInput, working: cfg.working },
+              { needsInput: cfg.needsInput, working: [] },
             )
           : null;
         if (!dialog) rows = viewport;
