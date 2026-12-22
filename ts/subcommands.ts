@@ -6709,10 +6709,6 @@ export async function cmdSendDrain(
     // Track the log state at the last renderer reset so an unchanged large log
     // is not dropped and replayed from scratch on every idle interval.
     let lastResetLog: { path: string; size: number; mtimeMs: number } | null = null;
-    // Never drop a cached renderer that currently sees an active draft (or a
-    // tall draft reading as "hidden"): an append-only partial redraw could lose
-    // observed draft continuation rows.
-    let lastComposerKind: ComposerState["kind"] | null = null;
     // sender + body hash → when this drainer delivered it: a second parked copy
     // of the same message from the same agent within the window is dropped.
     const delivered = new Map<string, number>();
@@ -6768,12 +6764,7 @@ export async function cmdSendDrain(
       }
       const record = (await readGlobalPids()).find((r) => r.pid === pid);
       if (performance.now() >= resetDeadline) {
-        if (
-          record?.log_file &&
-          lastComposerKind !== "draft" &&
-          lastComposerKind !== "hidden" &&
-          !(await isUserTyping(pid))
-        ) {
+        if (record?.log_file && !(await isUserTyping(pid))) {
           const st = await stat(record.log_file).catch(() => null);
           const changed =
             !lastResetLog ||
@@ -6782,11 +6773,17 @@ export async function cmdSendDrain(
             lastResetLog.size !== st.size ||
             lastResetLog.mtimeMs !== st.mtimeMs;
           if (changed) {
-            dropComposerTerm(record.log_file);
-            opts?.onRendererReset?.(record.log_file);
-            lastResetLog = st
-              ? { path: record.log_file, size: st.size, mtimeMs: st.mtimeMs }
-              : null;
+            // Feed any newly appended bytes into the cached renderer before
+            // deciding to drop it, so an active draft (or live empty prompt)
+            // that arrived since the previous poll is never discarded.
+            const current = await readComposerState(record);
+            if (current.kind === "unknown") {
+              dropComposerTerm(record.log_file);
+              opts?.onRendererReset?.(record.log_file);
+              lastResetLog = st
+                ? { path: record.log_file, size: st.size, mtimeMs: st.mtimeMs }
+                : null;
+            }
           }
         }
         resetDeadline = performance.now() + rendererResetMs;
@@ -6807,13 +6804,10 @@ export async function cmdSendDrain(
           // Only a positive reading releases a parked message: an unreadable
           // screen or one without a composer (a menu) waits for the next poll.
           const composer = await readComposerState(record);
-          lastComposerKind = composer.kind;
           if (composer.kind !== "empty") return;
           if (msg.interrupt) {
             await interruptSendTarget(record, msg.fifoPath);
-            const after = await readComposerState(record);
-            lastComposerKind = after.kind;
-            if (after.kind !== "empty") return;
+            if ((await readComposerState(record)).kind !== "empty") return;
           }
           if (!(await claimPending(pid, name))) return;
           result = await deliverBody(
@@ -6838,7 +6832,6 @@ export async function cmdSendDrain(
         attempt = 0;
         resetDeadline = performance.now() + rendererResetMs;
         lastResetLog = null;
-        lastComposerKind = null;
         continue;
       }
       attempt++;

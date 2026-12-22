@@ -5599,6 +5599,80 @@ describe("send-drain recovery", () => {
       }
     },
   );
+
+  it.skipIf(process.platform === "win32")(
+    "refreshes the cached renderer before resetting when a draft appears after an unknown poll",
+    async () => {
+      const { cmdSendDrain, readComposerState } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-unknown-to-draft.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "  ← 2 agents · ↓ to manage");
+      const record = {
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      };
+      await appendGlobalPid(record);
+      // Pre-warm the cache on the initial unknown screen so poll 1 completes immediately.
+      expect((await readComposerState(record)).kind).toBe("unknown");
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        interrupt: true,
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        const drain = cmdSendDrain([String(pid)], {
+          pollBaseMs: 180,
+          pollCapMs: 180,
+          rendererResetMs: 100,
+          onRendererReset: () => {
+            resets++;
+          },
+        });
+
+        // Wait for the drainer lock + poll 1 (unknown) to enter the 180ms backoff,
+        // then append a draft before poll 2 crosses rendererResetMs (100ms).
+        await new Promise((r) => setTimeout(r, 90));
+        appendFileSync(
+          log,
+          "\x1b[2J\x1b[H─────\r\n❯ draft arrived before reset\r\n─────\r\n  ← 2 agents · ↓ to manage",
+        );
+        // Let poll 2 cross the reset deadline and refresh the cached renderer.
+        await new Promise((r) => setTimeout(r, 220));
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("");
+
+        // Once the draft clears, the drainer delivers with zero renderer resets.
+        appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+        expect(await drain).toBe(0);
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+        expect(await listPending(pid)).toEqual([]);
+        await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
 });
 
 describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () => {
