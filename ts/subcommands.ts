@@ -1575,6 +1575,7 @@ export async function cmdHelp(managerCommands = true): Promise<number> {
       `Management:\n` +
       `  ay ls [keyword]                     list running agents (remotes from cache, refreshed\n` +
       `      [--waitFor=all|local|<alias>]     in the background; --waitFor blocks for fresh rows)\n` +
+      `  ay ls .                             list only local agents in this exact directory\n` +
       `  ay ls --hosts [--json]              list machines instead: local, each remote, each room\n` +
       `  ay ls --versions                    add WRAP (agent-yes build each wrapper runs) and VER (CLI version)\n` +
       `                                        member — online/offline, agents, version, OS\n` +
@@ -1686,6 +1687,10 @@ export function isAgentIdShaped(keyword: string): boolean {
   return /^[0-9a-f]{12,32}$/i.test(keyword);
 }
 
+function isCurrentDirKeyword(keyword: string | undefined): boolean {
+  return keyword === "." || keyword === "./";
+}
+
 /**
  * Match a record against a single- or multi-token keyword, as the native
  * `match_keyword` does (rs/src/cli_read.rs): the whole phrase as one token, or —
@@ -1725,7 +1730,7 @@ function matchKeywordToken(record: GlobalPidRecord, keyword: string): boolean {
   // sibling agent running in this same dir without typing its pid or a path
   // fragment. Repurposed from the (near-useless) substring behavior — a lone `.`
   // was in almost every path, so it never selected anything meaningful.
-  if (kw === "." || kw === "./") {
+  if (isCurrentDirKeyword(kw)) {
     const here = path.resolve(process.cwd());
     return (
       path.resolve(record.cwd) === here ||
@@ -4254,6 +4259,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     })
     .option("help", { alias: "h", type: "boolean", default: false, description: "Show this help" })
     .example("ay ls", "local live + remotes from their last snapshot (refreshed in the background)")
+    .example("ay ls .", "only local agents in this exact directory (also ./)")
     .example("ay ls --waitFor=all", "block until every machine answered (or timed out)")
     .example("ay ls --json --all-remotes", "{local, remotes:{alias:{fetchedAt, stale, records…}}}")
     .example("ay ls --hosts", "every machine this one can see, and whether each is online")
@@ -4304,9 +4310,11 @@ async function cmdLs(rest: string[]): Promise<number> {
   // polls changing logs for as long as it runs and would keep every version)
   if (!argv.watch) enableRenderDiskCache();
 
+  // A relative directory refers to this machine, even if a remote has the same path.
+  const here = isCurrentDirKeyword(keyword);
   // A keyword naming a specific remote (alias or token@host:port) → just that
   // remote, regardless of the local/all-remotes default below.
-  if (keyword) {
+  if (keyword && !here) {
     const remote = await resolveRemoteSpec(keyword);
     if (remote)
       return runRemoteLs(remote, {
@@ -4451,7 +4459,7 @@ async function cmdLs(rest: string[]): Promise<number> {
   // LOCAL-only on purpose: orchestrators parse them and expect this box's
   // pids. `--json` opts into the aggregated shape with --all-remotes or
   // --waitFor, where every remote carries fetchedAt/stale for the parser.
-  const remotesCfg = await readRemotes();
+  const remotesCfg = here ? new Map() : await readRemotes();
   let waitFor: WaitFor | null = null;
   if (typeof argv.waitFor === "string") {
     const parsed = parseWaitFor(argv.waitFor, [...remotesCfg.keys()]);
@@ -4461,7 +4469,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     }
     waitFor = parsed;
   }
-  if (!argv.local && !argv.latest && (!opts.json || argv["all-remotes"] || waitFor)) {
+  if (!here && !argv.local && !argv.latest && (!opts.json || argv["all-remotes"] || waitFor)) {
     if (argv["all-remotes"] || waitFor || remotesCfg.size > 0) {
       return runAllRemotesLs({
         all: argv.all,
