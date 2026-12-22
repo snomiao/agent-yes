@@ -1392,8 +1392,10 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
           "hello-fifo",
           "--force",
         ]);
-        expect(code).toBe(1); // Bytes written, but no destination log proves submission.
-        expect(stdout.join("")).toMatch(/NOT SUBMITTED/);
+        // Bytes written, but no destination log can prove submission: a distinct
+        // retryable status, not "sent" and not the "still in input" failure (1).
+        expect(code).toBe(5);
+        expect(stdout.join("")).toMatch(/UNCONFIRMED/);
       } finally {
         process.stdout.write = orig;
         if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
@@ -1416,6 +1418,222 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
       await rm(tmp, { recursive: true, force: true }).catch(() => null);
     }
   });
+
+  it.skipIf(!itUnix)(
+    "classifies an existing but unreadable log_file (e.g. a directory) as exit 5 UNCONFIRMED",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { readMailbox } = await import("./messageLog.ts");
+      const { spawnSync } = await import("child_process");
+      const tmp = await mkdtemp(path.join(tmpdir(), "ay-fifo-dirlog-"));
+      try {
+        const fifo = path.join(tmp, "test.fifo");
+        const dirLog = path.join(tmp, "not-a-file.raw.log");
+        await mkdir(dirLog, { recursive: true });
+        if (spawnSync("mkfifo", [fifo]).status !== 0) return;
+
+        const fs = await import("fs");
+        const rdwrFd = fs.openSync(fifo, fs.constants.O_RDWR);
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "claude",
+          prompt: null,
+          cwd: tmp,
+          log_file: dirLog,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+        });
+
+        const stdout: string[] = [];
+        const orig = process.stdout.write.bind(process.stdout);
+        (process.stdout as any).write = (s: any) => {
+          stdout.push(String(s));
+          return true;
+        };
+        const savedAyPid = process.env.AGENT_YES_PID;
+        delete process.env.AGENT_YES_PID;
+        try {
+          const code = await runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            "hello-unreadable",
+            "--force",
+          ]);
+          expect(code).toBe(5);
+          expect(stdout.join("")).toMatch(/UNCONFIRMED/);
+          const inbox = await readMailbox(tmp, "inbox");
+          expect(inbox.at(-1)).toMatchObject({
+            body: "hello-unreadable",
+            confirmed: false,
+            submission: "unconfirmed",
+          });
+
+          // Absent log_file takes the deliverBody fallback and also persists "unconfirmed".
+          await appendGlobalPid({
+            pid: process.pid,
+            cli: "claude",
+            prompt: null,
+            cwd: tmp,
+            log_file: null,
+            fifo_file: fifo,
+            status: "active",
+            exit_code: null,
+            exit_reason: null,
+            started_at: Date.now(),
+          });
+          stdout.length = 0;
+          const noLogCode = await runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            "hello-no-log",
+            "--force",
+          ]);
+          expect(noLogCode).toBe(5);
+          expect(stdout.join("")).toMatch(/UNCONFIRMED/);
+          const inboxAfter = await readMailbox(tmp, "inbox");
+          expect(inboxAfter.at(-1)).toMatchObject({
+            body: "hello-no-log",
+            confirmed: false,
+            submission: "unconfirmed",
+          });
+        } finally {
+          process.stdout.write = orig;
+          if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
+          fs.closeSync(rdwrFd);
+        }
+      } finally {
+        await rm(tmp, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
+  it.skipIf(!itUnix)(
+    "extractNeedsInput detects a menu prompt through a recovered /proc fd when expectedLogPath is passed",
+    async () => {
+      const { extractNeedsInput } = await loadModule();
+      const { symlink } = await import("fs/promises");
+      const tmp = await mkdtemp(path.join(tmpdir(), "ay-proc-menu-"));
+      try {
+        const log = path.join(tmp, "123.raw.log");
+        await writeFile(log, "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel\r\n");
+        const fdDir = path.join(tmp, "proc", "123", "fd");
+        const fdLink = path.join(fdDir, "12");
+        await mkdir(fdDir, { recursive: true });
+        await symlink(log, fdLink);
+
+        // Without expectedLogPath, proc fd verification fails closed.
+        expect(await extractNeedsInput(fdLink, "claude")).toBe(null);
+        // With expectedLogPath, menu detection succeeds on the recovered descriptor.
+        const ni = await extractNeedsInput(fdLink, "claude", log);
+        expect(ni).not.toBe(null);
+        expect(ni?.question).toContain("Do you want to proceed?");
+      } finally {
+        await rm(tmp, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
+  it.skipIf(!itUnix)(
+    "preserves exit 5 UNCONFIRMED on an identical duplicate retry within 60s without re-writing to the FIFO",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { spawnSync } = await import("child_process");
+      const tmp = await mkdtemp(path.join(tmpdir(), "ay-fifo-dup-unconfirmed-"));
+      try {
+        const fifo = path.join(tmp, "test.fifo");
+        if (spawnSync("mkfifo", [fifo]).status !== 0) return;
+
+        const fs = await import("fs");
+        const rdwrFd = fs.openSync(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+        const senderPid = 919191;
+        await appendGlobalPid({
+          pid: senderPid,
+          cli: "claude",
+          prompt: null,
+          cwd: tmp,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          wrapper_pid: process.ppid,
+          agent_id: "aa1122334455",
+        });
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "claude",
+          prompt: null,
+          cwd: tmp,
+          log_file: null,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          agent_id: "bb1122334455",
+        });
+        // Satisfy the recency guard without --force (since --force bypasses dedupe).
+        await writeFile(
+          path.join(process.env.AGENT_YES_HOME!, "reads.jsonl"),
+          JSON.stringify({ by: `agent:${senderPid}`, target: process.pid, at: Date.now() }) + "\n",
+        );
+
+        const stdout: string[] = [];
+        const origOut = process.stdout.write.bind(process.stdout);
+        (process.stdout as any).write = (s: any) => (stdout.push(String(s)), true);
+        const origErr = process.stderr.write.bind(process.stderr);
+        (process.stderr as any).write = () => true;
+        const savedAyPid = process.env.AGENT_YES_PID;
+        process.env.AGENT_YES_PID = String(process.ppid);
+        try {
+          const first = await runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            "hello-dup-unconfirmed",
+          ]);
+          expect(first).toBe(5);
+          expect(stdout.join("")).toMatch(/UNCONFIRMED/);
+
+          // Drain the first write from the FIFO.
+          const buf = Buffer.alloc(4096);
+          const n = fs.readSync(rdwrFd, buf, 0, buf.length, null);
+          expect(n).toBeGreaterThan(0);
+
+          // An identical retry within 60s must suppress the write and keep exit 5.
+          stdout.length = 0;
+          const retry = await runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            "hello-dup-unconfirmed",
+          ]);
+          expect(retry).toBe(5);
+          expect(stdout.join("")).toMatch(/DUPLICATE/);
+          expect(() => fs.readSync(rdwrFd, buf, 0, buf.length, null)).toThrow();
+        } finally {
+          process.stdout.write = origOut;
+          process.stderr.write = origErr;
+          if (savedAyPid === undefined) delete process.env.AGENT_YES_PID;
+          else process.env.AGENT_YES_PID = savedAyPid;
+          fs.closeSync(rdwrFd);
+        }
+      } finally {
+        await rm(tmp, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
 
   // The two ways framing must NOT happen, checked on the wire rather than on the
   // predicate — a wiring mistake here is invisible to a unit test.
@@ -5132,7 +5350,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
             '<ay-msg deadbeef from claude #900001 @ /repo/beta — reply: ay send 900001 "...">hi</ay-msg deadbeef>',
             "--force",
           ]);
-          expect(code).toBe(1); // This FIFO fixture has no destination log.
+          expect(code).toBe(5); // This FIFO fixture has no destination log: UNCONFIRMED.
           expect(stderr.join("")).toMatch(/DOUBLE wrapper/);
         } finally {
           process.stderr.write = origErr;
@@ -5215,7 +5433,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
           "plain body, quoting <ay-msg deadbeef …> mid-text is fine",
           "--force",
         ]);
-        expect(code).toBe(1); // This FIFO fixture has no destination log.
+        expect(code).toBe(5); // This FIFO fixture has no destination log: UNCONFIRMED.
         expect(stderr.join("")).not.toMatch(/DOUBLE wrapper/);
       } finally {
         process.stderr.write = origErr;
@@ -5289,7 +5507,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
           "hello from crm",
           "--force",
         ]);
-        expect(code).toBe(1); // This FIFO fixture has no destination log.
+        expect(code).toBe(5); // This FIFO fixture has no destination log: UNCONFIRMED.
       } finally {
         process.stdout.write = origOut;
         if (savedAyPid === undefined) delete process.env.AGENT_YES_PID;
