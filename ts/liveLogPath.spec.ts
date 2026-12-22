@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { mkdir, mkdtemp, open, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,6 +11,19 @@ import {
   withLiveLogPath,
 } from "./liveLogPath.ts";
 import { eventFile } from "./stream/state.ts";
+
+// Symlink creation needs privileges on some Windows hosts; skip only there.
+const canSymlink = (() => {
+  const d = mkdtempSync(path.join(tmpdir(), "ay-livelog-probe-"));
+  try {
+    symlinkSync(path.join(d, "target"), path.join(d, "link"));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+})();
 
 const dirs: string[] = [];
 const tmp = async () => {
@@ -29,7 +43,7 @@ describe("resolveLiveLogPath", () => {
     expect(await resolveLiveLogPath(log, [123], path.join(d, "proc"))).toBe(log);
   });
 
-  it("finds the writer's descriptor when the path was unlinked", async () => {
+  it.skipIf(!canSymlink)("finds the writer's descriptor when the path was unlinked", async () => {
     const d = await tmp();
     const log = path.join(d, "123.raw.log");
     const fdDir = path.join(d, "proc", "123", "fd");
@@ -49,69 +63,75 @@ describe("resolveLiveLogPath", () => {
     expect(await resolveLiveLogPath(null, [9])).toBe(null);
   });
 
-  it("leaves stream records untouched so eventFile() keeps the original log suffix", async () => {
-    const d = await tmp();
-    const log = path.join(d, "123.raw.log");
-    const fdDir = path.join(d, "proc", "123", "fd");
-    await mkdir(fdDir, { recursive: true });
-    await symlink(`${log} (deleted)`, path.join(fdDir, "12"));
-    const rec = await withLiveLogPath(
-      { pid: 123, cwd: d, mode: "stream", log_file: log },
-      path.join(d, "proc"),
-    );
-    expect(rec.log_file).toBe(log);
-    expect(eventFile(rec)).toBe(path.join(d, "123.events.jsonl"));
-  });
+  it.skipIf(!canSymlink)(
+    "leaves stream records untouched so eventFile() keeps the original log suffix",
+    async () => {
+      const d = await tmp();
+      const log = path.join(d, "123.raw.log");
+      const fdDir = path.join(d, "proc", "123", "fd");
+      await mkdir(fdDir, { recursive: true });
+      await symlink(`${log} (deleted)`, path.join(fdDir, "12"));
+      const rec = await withLiveLogPath(
+        { pid: 123, cwd: d, mode: "stream", log_file: log },
+        path.join(d, "proc"),
+      );
+      expect(rec.log_file).toBe(log);
+      expect(eventFile(rec)).toBe(path.join(d, "123.events.jsonl"));
+    },
+  );
 
-  it("opens and verifies a recovered proc fd by link target and inode, failing closed on reuse or missing expected path", async () => {
-    const d = await tmp();
-    const log = path.join(d, "123.raw.log");
-    const other = path.join(d, "other.txt");
-    await writeFile(log, "real-log");
-    await writeFile(other, "unrelated");
-    const fdDir = path.join(d, "proc", "123", "fd");
-    const fdLink = path.join(fdDir, "12");
-    await mkdir(fdDir, { recursive: true });
-    await symlink(log, fdLink);
+  it.skipIf(!canSymlink)(
+    "opens and verifies a recovered proc fd by link target and inode, failing closed on reuse or missing expected path",
+    async () => {
+      const d = await tmp();
+      const log = path.join(d, "123.raw.log");
+      const other = path.join(d, "other.txt");
+      await writeFile(log, "real-log");
+      await writeFile(other, "unrelated");
+      const fdDir = path.join(d, "proc", "123", "fd");
+      const fdLink = path.join(fdDir, "12");
+      await mkdir(fdDir, { recursive: true });
+      await symlink(log, fdLink);
 
-    // Fails closed when no expected log path is supplied for a proc fd path.
-    expect(await openVerifiedLiveLog(fdLink)).toBe(null);
+      // Fails closed when no expected log path is supplied for a proc fd path.
+      expect(await openVerifiedLiveLog(fdLink)).toBe(null);
 
-    // Verified open succeeds and reads from the pinned FileHandle.
-    const fh = await openVerifiedLiveLog(fdLink, log);
-    expect(fh).not.toBe(null);
-    try {
-      expect(await fh!.readFile("utf8")).toBe("real-log");
-    } finally {
-      await fh!.close();
-    }
+      // Verified open succeeds and reads from the pinned FileHandle.
+      const fh = await openVerifiedLiveLog(fdLink, log);
+      expect(fh).not.toBe(null);
+      try {
+        expect(await fh!.readFile("utf8")).toBe("real-log");
+      } finally {
+        await fh!.close();
+      }
 
-    // Per-record WeakMap preserves expected log path from withLiveLogPath.
-    await unlink(log);
-    await unlink(fdLink);
-    await symlink(`${log} (deleted)`, fdLink);
-    const rec = await withLiveLogPath({ pid: 123, log_file: log }, path.join(d, "proc"));
-    expect(rec.log_file).toBe(fdLink);
-    expect(liveLogExpectedPath(rec)).toBe(log);
+      // Per-record WeakMap preserves expected log path from withLiveLogPath.
+      await unlink(log);
+      await unlink(fdLink);
+      await symlink(`${log} (deleted)`, fdLink);
+      const rec = await withLiveLogPath({ pid: 123, log_file: log }, path.join(d, "proc"));
+      expect(rec.log_file).toBe(fdLink);
+      expect(liveLogExpectedPath(rec)).toBe(log);
 
-    // Simulate the writer closing fd 12 and reusing it for an unrelated file.
-    await unlink(fdLink);
-    await symlink(other, fdLink);
-    expect(await openVerifiedLiveLog(rec.log_file, liveLogExpectedPath(rec))).toBe(null);
+      // Simulate the writer closing fd 12 and reusing it for an unrelated file.
+      await unlink(fdLink);
+      await symlink(other, fdLink);
+      expect(await openVerifiedLiveLog(rec.log_file, liveLogExpectedPath(rec))).toBe(null);
 
-    // Simulate fd 12 closing completely.
-    await unlink(fdLink);
-    expect(await openVerifiedLiveLog(fdLink, log)).toBe(null);
+      // Simulate fd 12 closing completely.
+      await unlink(fdLink);
+      expect(await openVerifiedLiveLog(fdLink, log)).toBe(null);
 
-    // Regular non-proc paths open directly without requiring proc verification.
-    const regularFh = await openVerifiedLiveLog(other);
-    expect(regularFh).not.toBe(null);
-    try {
-      expect(await regularFh!.readFile("utf8")).toBe("unrelated");
-    } finally {
-      await regularFh!.close();
-    }
-  });
+      // Regular non-proc paths open directly without requiring proc verification.
+      const regularFh = await openVerifiedLiveLog(other);
+      expect(regularFh).not.toBe(null);
+      try {
+        expect(await regularFh!.readFile("utf8")).toBe("unrelated");
+      } finally {
+        await regularFh!.close();
+      }
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "does not block on a reused proc fd pointing at a writerless FIFO and rejects non-regular files",
