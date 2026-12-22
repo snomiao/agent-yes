@@ -245,12 +245,19 @@ The trust boundary moves. On the desktop, the agent already runs as the same use
 
 ## Lifecycle
 
-- **Pod restart:** PVCs keep `/ws` and `AGENT_YES_HOME`, so logs and session ids
-  survive. The agent restarts with `--continue`. The crash-recovery path already
-  exists for this.
+- **Pod restart:** PVCs keep `/ws` and `AGENT_YES_HOME`, so logs and wrapper
+  metadata survive; resuming sessions across pod replacement also requires
+  persisting the underlying CLI's own state directory (e.g. `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME`) on a PVC, not just `/ws` and `AGENT_YES_HOME`. Once persisted, the
+  agent can restart with `--continue` via the existing crash-recovery path.
 - **Done / idle:** with `--exit-on-idle`, the wrapper exits and the hub deletes the
-  claim; the PVC is kept for N days for inspection. Without it, `idle` /
-  `needs_input` stays visible in the hub and a human decides.
+  claim; the PVC is kept for N days for inspection. Note that with a default
+  `restartPolicy: Always` pod and a long-running `ay-serve` sidecar, Kubernetes
+  would immediately restart the exited `agent` container — clean idle completion
+  therefore needs compatible pod lifecycle handling (e.g. `restartPolicy: Never` /
+  `OnFailure` with a native sidecar or explicit completion signaling to the hub).
+  Without `--exit-on-idle`, `idle` / `needs_input` stays visible in the hub and a
+  human decides.
 - **Scale-to-zero without Substrate:** delete idle pods but keep their PVCs, then
   respawn with `--continue` on the next `send`. This costs a cold start of a few
   seconds with a warm pool. Substrate (GKE) could make resume sub-second and keep
