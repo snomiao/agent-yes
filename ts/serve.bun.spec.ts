@@ -304,6 +304,41 @@ describe("runManagerCmd", () => {
     expect(Date.now() - t0).toBeLessThan(5_000);
   });
 
+  it("returns once the command exits even if a daemon it started holds stdout", async () => {
+    // `oxmgr list` / `pm2 jlist` cold-starting their daemon: the client exits 0,
+    // the daemon inherits the pipe and never closes it.
+    const t0 = Date.now();
+    const r = await runManagerCmd(["sh", "-c", "echo '[]'; sleep 30 &"], { capture: true });
+    expect(r).toEqual({ code: 0, stdout: "[]\n", timedOut: false });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
+  it("concatenates grandchild output written during the grace window on a shared pipe", async () => {
+    // Shared-pipe limitation: if a daemon writes to the inherited stdout within
+    // readUntilExit's grace window, those bytes land in stdout and callers
+    // parsing JSON must handle the parse error instead of assuming isolation.
+    const t0 = Date.now();
+    const r = await runManagerCmd(
+      ["sh", "-c", "echo '[]'; (sleep 0.1; echo started; sleep 30) &"],
+      {
+        capture: true,
+      },
+    );
+    expect(r).toEqual({ code: 0, stdout: "[]\nstarted\n", timedOut: false });
+    expect(() => JSON.parse(r.stdout)).toThrow();
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
+  it("rejects and stops reading when captured stdout exceeds maxBytes", async () => {
+    await expect(
+      runManagerCmd(["sh", "-c", "printf '0123456789abcdef'; sleep 30"], {
+        capture: true,
+        maxBytes: 8,
+        timeoutMs: 2_000,
+      }),
+    ).rejects.toThrow(/stdout exceeded maxBytes \(8\)/);
+  });
+
   it("reports a spawn failure as exit 1", async () => {
     const r = await runManagerCmd(["/nonexistent/oxmgr-binary", "status"]);
     expect(r).toEqual({ code: 1, stdout: "", timedOut: false });
