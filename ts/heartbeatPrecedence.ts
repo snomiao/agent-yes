@@ -9,8 +9,30 @@ export function claimLineTypingMatches(
   guard: RawTypingGuard,
   matches: TypingMatch[],
   line: string,
+  /** sendStrings of raw full-screen rules already sent while their dialog stays visible. */
+  ownedByFullScreen: ReadonlySet<string> = new Set(),
 ): TypingMatch[] {
-  return matches.filter((m) => !m.raw || guard.claim(m.sendString, line));
+  return matches.filter(
+    (m) => !m.raw || (!ownedByFullScreen.has(m.sendString) && guard.claim(m.sendString, line)),
+  );
+}
+
+/**
+ * Raw responses the full-screen path owns after this evaluation: the ones it was
+ * owning or just sent, narrowed to rules still matched on the visible screen. A prompt
+ * that a repaint moves into the bottom rows is then not answered a second time by the
+ * per-line path.
+ */
+export function updateFullScreenOwned(
+  previous: ReadonlySet<string>,
+  sentNow: TypingMatch[],
+  matched: TypingMatch[],
+): ReadonlySet<string> {
+  const visibleRaw = new Set(matched.filter((m) => m.raw).map((m) => m.sendString));
+  const owned = new Set<string>();
+  for (const k of previous) if (visibleRaw.has(k)) owned.add(k);
+  for (const m of sentNow) if (m.raw && visibleRaw.has(m.sendString)) owned.add(m.sendString);
+  return owned;
 }
 
 /**

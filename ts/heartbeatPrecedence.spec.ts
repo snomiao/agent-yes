@@ -6,6 +6,7 @@ import {
   retainFullScreenRaw,
   selectFullScreenSendsOwned,
   serializeTicks,
+  updateFullScreenOwned,
 } from "./heartbeatPrecedence.ts";
 
 describe("claimLineTypingMatches", () => {
@@ -109,5 +110,53 @@ describe("raw line + raw full-screen overlap", () => {
     expect(selectFullScreenSendsOwned(full, rule, owned)).toEqual([]);
     expect(selectFullScreenSendsOwned(full, [], new Set())).toEqual([]); // dialog gone
     expect(selectFullScreenSendsOwned(full, rule, new Set())).toEqual(rule); // reappears
+  });
+});
+
+describe("full-screen raw ownership, full-screen first", () => {
+  it("does not re-send when a repaint moves the dialog into the bottom rows", () => {
+    const fsGuard = new RawTypingGuard();
+    const lineGuard = new RawTypingGuard();
+    const dialog = [{ sendString: "y", raw: true }];
+    // 1) Full-screen path sends the raw response for the visible dialog.
+    const sent = selectFullScreenSendsOwned(fsGuard, dialog, new Set());
+    expect(sent).toEqual(dialog);
+    let owned = updateFullScreenOwned(new Set(), sent, dialog);
+    expect([...owned]).toEqual(["y"]);
+    // 2) A repaint moves the same prompt into the bottom 12 rows: the per-line path
+    //    matches it, but the full-screen path owns the response.
+    expect(claimLineTypingMatches(lineGuard, dialog, "Yes, proceed  y", owned)).toEqual([]);
+    // Still owned across further repaints while the dialog stays visible.
+    owned = updateFullScreenOwned(owned, [], dialog);
+    expect(claimLineTypingMatches(lineGuard, dialog, "Yes, proceed  y", owned)).toEqual([]);
+    // 3) Dialog gone: ownership is released and a fresh prompt may fire per line.
+    owned = updateFullScreenOwned(owned, [], []);
+    expect(claimLineTypingMatches(lineGuard, dialog, "Yes, proceed  y", owned)).toEqual(dialog);
+  });
+});
+
+describe("dispatch single-flight leaves monitoring running", () => {
+  it("keeps monitoring every tick while an earlier dispatch is still awaiting", async () => {
+    let monitored = 0;
+    let dispatched = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const dispatch = serializeTicks(async () => {
+      dispatched++;
+      await gate; // e.g. sendEnter's ~400 ms wait
+    });
+    const tick = async () => {
+      monitored++; // menu / queue / auto-retry monitoring: never serialized
+      await dispatch();
+    };
+    const first = tick();
+    await tick();
+    await tick();
+    expect(monitored).toBe(3);
+    expect(dispatched).toBe(1);
+    release();
+    await first;
+    await tick();
+    expect(dispatched).toBe(2);
   });
 });
