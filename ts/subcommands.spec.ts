@@ -5975,6 +5975,11 @@ describe("subcommands quota-wait state", () => {
   });
 });
 
+// Windows has no `ps`: the caller's process ancestry is unreadable there, so AGENT_YES_PID can
+// never be corroborated and `ay reply` fails closed (env-uncorroborated) by design. Tests that
+// need a corroborated identity cannot run on it.
+const WINDOWS_NO_PS = process.platform === "win32";
+
 describe("subcommands.cmdReply", () => {
   const envKey = "AGENT_YES_PID";
   let savedEnv: string | undefined;
@@ -6132,7 +6137,7 @@ describe("subcommands.cmdReply", () => {
     expect(ambiguousReplyIdentity([], { pid: 1, agent_id: null })).toBeNull();
   });
 
-  it("refuses to reply when two live agents share the sender's agent_id", async () => {
+  it.skipIf(WINDOWS_NO_PS)("refuses to reply when two live agents share the sender's agent_id", async () => {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     const { recordInbox } = await import("./messageLog.ts");
@@ -6186,7 +6191,7 @@ describe("subcommands.cmdReply", () => {
     }
   });
 
-  it("a --cwd scope cannot hide a duplicate live sender identity", async () => {
+  it.skipIf(WINDOWS_NO_PS)("a --cwd scope cannot hide a duplicate live sender identity", async () => {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     const { recordInbox } = await import("./messageLog.ts");
@@ -6249,7 +6254,7 @@ describe("subcommands.cmdReply", () => {
     }
   });
 
-  it("waits briefly for a delivery record that is written just after the first read", async () => {
+  it.skipIf(WINDOWS_NO_PS)("waits briefly for a delivery record that is written just after the first read", async () => {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     const { recordInbox } = await import("./messageLog.ts");
@@ -6312,7 +6317,7 @@ describe("subcommands.cmdReply", () => {
     expect(stderr.join("")).toMatch(/run it from inside an agent/);
   });
 
-  it("explains an unknown nonce, and routes a known one to the sender from the inbox", async () => {
+  it.skipIf(WINDOWS_NO_PS)("explains an unknown nonce, and routes a known one to the sender from the inbox", async () => {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     const { recordInbox } = await import("./messageLog.ts");
