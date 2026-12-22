@@ -43,7 +43,7 @@ bun add -g agent-yes      # or: npm install -g agent-yes
 Then: `ay claude` (run an agent with auto-yes) · `ay serve --share` (web console + shareable link) · live console at https://agent-yes.com
 
 `ay` on its own prints the command list — `ay` is the agent-yes meta-harness and fleet manager, so
-starting an agent names a harness (`ay claude`, `ay codex`, …). Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md).
+starting an agent names a harness (`ay claude`, `ay codex`, …). Manage named roles with `ay fleet`, including `ay fleet adopt` and `ay fleet forget` for registry recovery. See [Managing agents with a fleet file](docs/fleet.md), [Fleet concepts, naming & shorthand](docs/fleet-concepts.md), and the agent skill in [SKILL.md](SKILL.md).
 
 For the local web console, install [Portless](https://portless.sh/) once with `npm install -g portless`, then run `ay serve`. It assigns a free internal port and serves the console at `https://agent-yes.localhost/`. `ay serve --port N` remains available for a fixed-port API listener.
 
@@ -290,13 +290,15 @@ ay ls                                  # list all running agents
 ay ls codex                            # filter (matches pid, cwd, cli, or prompt)
 ay ls --hosts                          # list machines instead: local, remotes, room members
 ay ls --versions                       # add WRAP (agent-yes build each wrapper runs) and VER (the CLI's own version)
-ay tail <keyword>                      # render last 96 lines via @xterm/headless
+ay tail <keyword> [--latest]           # newest live match with --latest
+ay tail --all [keyword]                # labeled snapshots of all matching live agents
+ay read --all <pid>                    # include exited agents when reading history
 ay cat <keyword>                       # full rendered log
 ay read <keyword>                      # same, with pagination (--last/--range/…)
                                        #   ay read <keyword> paginates the rendered log
 ay send <keyword> "next: run tests"    # append a prompt to that agent's stdin
 ay send <keyword> "" --code=ctrl-c     # send a Ctrl+C
-ay attach <keyword>                    # interactive attach (detach: Ctrl-\)
+ay attach <keyword...>                 # interactive attach (detach: Ctrl-\)
 ay stop <keyword>                      # graceful shutdown (claude/codex: /exit)
 ```
 
@@ -449,6 +451,37 @@ ay share rotate --join    # a new join secret, so a new room too: every viewer l
 Only a room's owner can rotate its room; a member host can still rotate its own
 serve token.
 
+### Remote MCP for cloud agents (`ay share mcp`, `ay serve --mcp`)
+
+Cloud agents (ChatGPT, Claude, hosted assistants) can't join a WebRTC room, but
+they speak remote MCP over HTTPS. `https://agent-yes.com/mcp` is a remote MCP
+server (Streamable HTTP + OAuth 2.1) that relays tool calls to your own
+machines. Each machine dials **out** to agent-yes.com over one WebSocket, so it
+works behind NAT with no public IP, port forwarding, or VPN.
+
+```bash
+ay share mcp login          # once per machine: approve it in the browser with your Google account
+ay serve --mcp        # keep the relay running (or: ay serve install --mcp)
+```
+
+Then add `https://agent-yes.com/mcp` as a remote MCP server (a "connector") in
+your MCP client and sign in with the same Google account. The client gets
+`ay_ls`, `ay_status`, `ay_tail`, `ay_send` and `ay_spawn` across your connected
+machines.
+
+- Only Google-signed-in accounts can relay: the machine needs a device token
+  that the signed-in owner approved, and every MCP client needs an OAuth token
+  the owner granted on a consent page. Each account only ever reaches its own
+  machines.
+- At the consent page you can grant read-only access (`ay:read`: list and read
+  agents) or also `ay:write` (send messages, start agents).
+  `ay serve --mcp --mcp-read-only` makes one machine refuse writes regardless.
+- `ay share mcp status` shows the account and device; `ay share mcp logout` revokes this
+  machine's token at once. `https://agent-yes.com/auth/mcp` lists your machines
+  and connected MCP clients and disconnects any of them.
+
+See [docs/remote-mcp.md](docs/remote-mcp.md) for the protocol and security model.
+
 ### Recurring reminders (`ay cron`)
 
 Send a message to an agent on a 5-field cron (timezone `$AY_CRON_TZ`, default Asia/Tokyo):
@@ -549,6 +582,36 @@ its own question answered. Targets are agents on this machine (same registry
 `ay ls` reads). `ay ask` respects `ay send`'s recency guard — pass `--force` to
 skip it; `ay answer` replies without it, since its recipient comes off the task
 record rather than from a typed keyword.
+
+### Run an agent in an isolated box (`ay box`)
+
+`ay box <cli>` runs claude or codex with its full-permission flag inside a
+container that can reach the internet but not your host, LAN, tailnet, other
+containers or link-local addresses, gets its own Docker network per run, and
+gets a read-only copy of your host login with the refresh token removed.
+Boxed agents are tracked like any other: `ay ls`, `ay tail`, `ay send`,
+`ay status` all work.
+
+By default the box **never writes your working copy**: it works in a private
+clone of the repo at HEAD (its own `.git`, the host's objects borrowed
+read-only) and, when it exits, its work is fetched into your repo as branch
+`ay/box/<id>`. Uncommitted changes are left out with a loud warning
+(`--include-dirty` carries them in). `--rw` edits the real folder, `--ro`
+mounts it read-only.
+
+```bash
+ay box setup                      # once: engine, image, CLIs, mode, exceptions, limits
+ay box doctor                     # verify image, credentials, the mode and isolation (with a control)
+ay box claude -- "fix the failing test"   # result: branch ay/box/<id>, merge or apply it
+ay box --branch feat/parser codex # work on (or continue) a named branch
+ay box --timeout 5m codex         # ay flags go before the CLI name
+ay box ls                         # runs; then: ay box apply <id> / ay box drop <id>
+ay box claude --resume <session>  # resume a boxed session in the same clone
+```
+
+It uses the `docker` CLI you already have, in its current context (OrbStack,
+Docker Desktop, colima, …). Details, the security model and limits:
+[docs/box.md](docs/box.md).
 
 ### Docker Usage
 
@@ -895,6 +958,21 @@ descendants that inherited the output pipes.
 `ay status` uses the same normalized stream state and pending question as `ay ls`,
 including permission requests. Output-only native stream invocations forward piped
 stdin unchanged and preserve EOF; they do not convert text input into JSON messages.
+
+### Universal NDJSON auto-detect & precompiled Wasm adapters (`wasmi`)
+
+The Rust runtime handles `--stream` and native NDJSON invocations (`claude`, `codex`,
+`opencode`, `pi`, `cursor`, `amp`, `qwen`, `gemini`) directly, and also auto-detects
+NDJSON on line 1 for any PTY-launched agent — promoting the session to `mode: "stream"`
+and rendering an inline interactive TUI (preserving native scrollback) plus a structured
+chat/tool/permission view in the WebUI (`GET /api/events/:kw`).
+
+To add or override NDJSON parsing and interactive stdin encoding for any custom agent
+without recompiling `ay` or bundling a JS engine, drop a precompiled `.wasm` adapter
+(ABI v1, executed in a fuel-metered `wasmi` sandbox) into `~/.agent-yes/adapters/` or
+`<repo>/.agent-yes/adapters/` (or set `AGENT_YES_ADAPTERS_DIR`). See
+[docs/wasm-adapters.md](docs/wasm-adapters.md) and
+[examples/wasm-adapter/](examples/wasm-adapter/).
 
 ### Run in a separate Git worktree
 

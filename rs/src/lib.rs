@@ -5,9 +5,11 @@
 
 pub mod agent_permissions;
 pub mod build_info;
+pub mod cli_control;
 pub mod cli_read;
 pub mod config_loader;
 pub mod fifo;
+pub mod hot_upgrade;
 pub mod identity;
 pub mod live_output;
 pub mod log_files;
@@ -15,6 +17,7 @@ pub mod pid_store;
 pub mod reaper;
 pub mod running_lock;
 pub mod serve;
+pub mod stream;
 pub mod supported_clis;
 pub mod usage;
 pub mod utils;

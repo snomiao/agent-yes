@@ -108,6 +108,7 @@ pub const PRE_TOKENS: &[&str] = &[
     "--use-skills",
     "--yes",
     "-y",
+    "--stream",
     "--prompt",
     "--prompt=",
     "-p",
@@ -124,8 +125,6 @@ pub const ANYWHERE_TOKENS: &[&str] = &[
     "--swarm=",
     "--cli",
     "--cli=",
-    "--output-format",
-    "--output-format=",
 ];
 
 /// T7: the modes whose `.env.M` and `.env.M.local` bun loads from the working
@@ -366,6 +365,7 @@ pub enum Reason {
     HomeDirMissing,
     MigrationDue,
     Config(ConfigVerdict),
+    #[allow(dead_code)]
     ConfigStreamArgs,
     ExeDirConfig,
     CwdOccupied,
@@ -479,6 +479,7 @@ fn pre_id(token: &str) -> &'static str {
         "--queue" => "queue",
         "--use-skills" => "use-skills",
         "--yes" | "-y" => "yes",
+        "--stream" => "stream",
         "--prompt" | "-p" => "prompt",
         other => unreachable!("{other} is not a PRE form"),
     }
@@ -489,7 +490,14 @@ fn pre_kind(token: &str) -> ValueKind {
         ValueKind::Joined
     } else if matches!(
         token,
-        "--continue" | "-c" | "--install" | "--queue" | "--use-skills" | "--yes" | "-y"
+        "--continue"
+            | "-c"
+            | "--install"
+            | "--queue"
+            | "--use-skills"
+            | "--yes"
+            | "-y"
+            | "--stream"
     ) {
         ValueKind::None
     } else {
@@ -667,22 +675,45 @@ fn looks_like_remote_token(token: &str) -> bool {
         || token.contains(':')
 }
 
+/// Return the first positional argument in `rest`, skipping flags and values
+/// of known value-taking flags.
+fn first_positional<'a>(rest: &'a [String], value_flags: &[&str]) -> Option<&'a str> {
+    let mut i = 0;
+    while i < rest.len() {
+        let a = rest[i].as_str();
+        if a == "--" {
+            return rest.get(i + 1).map(String::as_str);
+        }
+        if value_flags.contains(&a) {
+            i += 2;
+            continue;
+        }
+        if !a.starts_with('-') {
+            return Some(a);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Whether `args` is a subcommand invocation handled natively by Rust.
 ///
 /// Mirrors `isNativeSubcommand` in `ts/frontDoor/reference.ts`:
-/// - `usage`, `reap`, `whoami`: always native.
+/// - `usage`, `reap`, `whoami`, `kill`: always native.
 /// - Tier 1 read-only local subcommands (`ls`/`list`, `ps`, `status`,
-///   `cat`/`read`/`tail`/`head`, `result`, `note`): native unless static
-///   remote, streaming, wait, or unported flags/specs are present. Runtime
-///   remote aliases (from `remotes.yaml`) or interactive TTY pickers still
-///   hand back cleanly via `cli_read::CliOutcome::HandBack`.
+///   `cat`/`read`/`tail`/`head`, `result`, `note`) and Tier 1 control/messaging
+///   local subcommands (`stop`, `exit`, `restart`, `msgs`, `key`, `submit`,
+///   `send`): native unless static remote, streaming, wait, or unported
+///   flags/specs are present. Runtime remote aliases (from `remotes.yaml`),
+///   interactive TTY pickers, or complex delivery/composer flows still hand
+///   back cleanly via `CliOutcome::HandBack`.
 pub fn is_native_subcommand(args: &[String]) -> bool {
     let Some(cmd) = args.first().map(String::as_str) else {
         return false;
     };
     let rest = &args[1..];
     match cmd {
-        "usage" | "reap" | "whoami" => true,
+        "usage" | "reap" | "whoami" | "kill" => true,
         "ls" | "list" => !rest.iter().any(|a| {
             matches!(
                 a.as_str(),
@@ -705,13 +736,18 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                 || a.starts_with("--grace=")
                 || (!a.starts_with('-') && looks_like_remote_token(a))
         }),
-        "ps" => !rest.iter().any(|a| {
-            matches!(a.as_str(), "--procs" | "--remote") || a.starts_with("--remote=")
-        }),
+        "ps" => !rest
+            .iter()
+            .any(|a| matches!(a.as_str(), "--procs" | "--remote") || a.starts_with("--remote=")),
         "status" => !rest.iter().any(|a| {
             matches!(
                 a.as_str(),
-                "-w" | "--watch" | "--wait" | "--wait-idle" | "--timeout" | "--interval" | "--remote"
+                "-w" | "--watch"
+                    | "--wait"
+                    | "--wait-idle"
+                    | "--timeout"
+                    | "--interval"
+                    | "--remote"
             ) || a.starts_with("--timeout=")
                 || a.starts_with("--interval=")
                 || a.starts_with("--remote=")
@@ -746,8 +782,10 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                 return false;
             }
             !rest.iter().any(|a| {
-                matches!(a.as_str(), "--wait" | "--timeout" | "--interval" | "--remote")
-                    || a.starts_with("--timeout=")
+                matches!(
+                    a.as_str(),
+                    "--wait" | "--timeout" | "--interval" | "--remote"
+                ) || a.starts_with("--timeout=")
                     || a.starts_with("--interval=")
                     || a.starts_with("--remote=")
                     || (!a.starts_with('-') && looks_like_remote_token(a))
@@ -758,6 +796,102 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                 || a.starts_with("--remote=")
                 || (!a.starts_with('-') && looks_like_remote_token(a))
         }),
+        "stop" => {
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["--method", "--cwd"])
+                    .is_some_and(looks_like_remote_token)
+        }
+        "exit" => {
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["--cwd"]).is_some_and(looks_like_remote_token)
+        }
+        "msgs" => {
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["-n", "--n", "--cwd"])
+                    .is_some_and(looks_like_remote_token)
+        }
+        "key" => {
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["--pace", "--cwd"])
+                    .is_some_and(looks_like_remote_token)
+        }
+        "restart" => {
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote=") || a == "--scheduled")
+                && !first_positional(rest, &["--cwd"]).is_some_and(looks_like_remote_token)
+        }
+        "submit" => {
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["--cwd"]).is_some_and(looks_like_remote_token)
+        }
+        "send" => {
+            !rest
+                .iter()
+                .any(|a| a == "--remote" || a.starts_with("--remote="))
+                && !first_positional(rest, &["--code", "--remark", "--cwd"])
+                    .is_some_and(looks_like_remote_token)
+        }
+        "serve" => {
+            if matches!(
+                rest.first().map(String::as_str),
+                Some("logs" | "healthcheck" | "start" | "stop")
+            ) {
+                return false;
+            }
+            let has_port = rest
+                .iter()
+                .any(|a| a == "--port" || a.starts_with("--port="));
+            for (i, a) in rest.iter().enumerate() {
+                let s = a.as_str();
+                if matches!(
+                    s,
+                    "--no-rust"
+                        | "--share"
+                        | "-d"
+                        | "--daemon"
+                        | "--local"
+                        | "--tls-cert"
+                        | "--tls-key"
+                        | "--takeover"
+                        | "--allow-spawn"
+                        | "--json"
+                        | "--show"
+                ) || s.starts_with("--share=")
+                    || s.starts_with("--tls-cert=")
+                    || s.starts_with("--tls-key=")
+                {
+                    return false;
+                }
+                if (s == "--http" || s.starts_with("--http=")) && !has_port {
+                    return false;
+                }
+                if s == "--host" {
+                    if !has_port {
+                        return false;
+                    }
+                    let val = rest.get(i + 1).map(String::as_str);
+                    if !matches!(val, Some("127.0.0.1" | "localhost" | "::1")) {
+                        return false;
+                    }
+                } else if let Some(val) = s.strip_prefix("--host=") {
+                    if !has_port || !matches!(val, "127.0.0.1" | "localhost" | "::1") {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -823,7 +957,7 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     }
 
     // The grammar.
-    let cli = match grammar(&args, SUPPORTED_CLIS) {
+    let _cli = match grammar(&args, SUPPORTED_CLIS) {
         Ok(i) => args[i].clone(),
         Err(reason) => return Back(reason),
     };
@@ -882,9 +1016,9 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     if let Some(verdict) = probes.config() {
         return Back(Reason::Config(verdict));
     }
-    if probes.config_stream_clis().contains(&cli) {
-        return Back(Reason::ConfigStreamArgs);
-    }
+    // Stream defaultArgs (--output-format stream-json, etc.) are now handled
+    // natively by the Rust stream runner (`rs/src/stream/`).
+    let _ = probes.config_stream_clis();
     if probes.exe_dir_config() {
         return Back(Reason::ExeDirConfig);
     }
@@ -2145,5 +2279,64 @@ mod tests {
         codes.sort();
         codes.dedup();
         assert_eq!(codes.len(), reasons.len());
+    }
+
+    #[test]
+    fn serve_native_vs_handback_routing() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // Native Rust serve invocations
+        for args in [
+            &["serve"][..],
+            &["serve", "--help"][..],
+            &["serve", "-h"][..],
+            &["serve", "--webrtc"][..],
+            &["serve", "--port", "8765"][..],
+            &["serve", "--port=8765", "--http", "--host", "127.0.0.1"][..],
+            &["serve", "--port", "8765", "--host=localhost"][..],
+            &[
+                "serve",
+                "--webrtc",
+                "--join",
+                "--sighost",
+                "sig.example.com",
+            ][..],
+            &["serve", "--token", "tok123", "--port", "8765"][..],
+            &["serve", "install"][..],
+            &["serve", "uninstall"][..],
+            &["serve", "restart"][..],
+            &["serve", "status"][..],
+            &["serve", "join-secret"][..],
+            &["serve", "join-secret", "--new"][..],
+        ] {
+            assert!(
+                is_native_subcommand(&s(args)),
+                "expected native for {args:?}"
+            );
+        }
+        // TS-only serve invocations (must HandBack)
+        for args in [
+            &["serve", "logs"][..],
+            &["serve", "healthcheck"][..],
+            &["serve", "start"][..],
+            &["serve", "stop"][..],
+            &["serve", "--no-rust", "--webrtc"][..],
+            &["serve", "--share"][..],
+            &["serve", "-d", "--webrtc"][..],
+            &["serve", "--daemon"][..],
+            &["serve", "--local"][..],
+            &["serve", "--http"][..],
+            &["serve", "--host", "0.0.0.0", "--port", "8765"][..],
+            &["serve", "--host=0.0.0.0", "--port=8765"][..],
+            &["serve", "--host", "127.0.0.1"][..],
+            &["serve", "--tls-cert", "c.pem", "--tls-key", "k.pem"][..],
+            &["serve", "--webrtc", "--takeover"][..],
+            &["serve", "status", "--json"][..],
+            &["serve", "status", "--show"][..],
+        ] {
+            assert!(
+                !is_native_subcommand(&s(args)),
+                "expected HandBack for {args:?}"
+            );
+        }
     }
 }

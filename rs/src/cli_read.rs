@@ -46,6 +46,10 @@ pub enum ReadMode {
 const IDLE_THRESHOLD_MS: i64 = 60_000;
 const TYPING_WINDOW_MS: i64 = 3_000;
 const READ_PAGE_DEFAULT: usize = 96;
+const TAIL_DEFAULT_LINES: usize = 16;
+const TAIL_CONTEXT_ABOVE_COMPOSER: usize = 10;
+const TAIL_BOXED_SEARCH_ROWS: usize = 40;
+const TAIL_PROMPT_SEARCH_ROWS: usize = 20;
 const MAX_RENDER_BYTES: u64 = 64 * 1024 * 1024;
 const SCREEN_TAIL_BYTES: u64 = 32_768;
 const SCREEN_TAIL_ROWS: usize = 40;
@@ -77,7 +81,7 @@ pub fn dispatch(argv: &[String]) -> Option<CliOutcome> {
 // Paths, time, and remote detection
 // ---------------------------------------------------------------------------
 
-fn global_dir() -> PathBuf {
+pub(crate) fn global_dir() -> PathBuf {
     if let Some(h) = std::env::var_os("AGENT_YES_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(h);
     }
@@ -86,7 +90,7 @@ fn global_dir() -> PathBuf {
         .join(".agent-yes")
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -99,7 +103,7 @@ fn file_mtime_ms(path: &str) -> Option<i64> {
     Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as i64)
 }
 
-fn shorten_path(p: &str) -> String {
+pub(crate) fn shorten_path(p: &str) -> String {
     if let Some(home) = dirs::home_dir() {
         let home_str = home.to_string_lossy();
         if !home_str.is_empty() && p.starts_with(home_str.as_ref()) {
@@ -109,7 +113,7 @@ fn shorten_path(p: &str) -> String {
     p.to_string()
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }
@@ -202,13 +206,13 @@ pub fn is_remote_keyword(kw: &str, aliases: &[String]) -> bool {
     false
 }
 
-fn write_stdout(text: &str) {
+pub(crate) fn write_stdout(text: &str) {
     let mut out = std::io::stdout();
     let _ = out.write_all(text.as_bytes());
     let _ = out.flush();
 }
 
-fn write_stderr(text: &str) {
+pub(crate) fn write_stderr(text: &str) {
     let mut err = std::io::stderr();
     let _ = err.write_all(text.as_bytes());
     let _ = err.flush();
@@ -218,7 +222,7 @@ fn write_stderr(text: &str) {
 // Path normalization & workdir resolution
 // ---------------------------------------------------------------------------
 
-fn lexical_resolve(base: &Path, p: &Path) -> PathBuf {
+pub(crate) fn lexical_resolve(base: &Path, p: &Path) -> PathBuf {
     let joined = if p.is_absolute() {
         p.to_path_buf()
     } else {
@@ -237,7 +241,7 @@ fn lexical_resolve(base: &Path, p: &Path) -> PathBuf {
     out
 }
 
-fn is_within(child: &str, parent: &str) -> bool {
+pub(crate) fn is_within(child: &str, parent: &str) -> bool {
     let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let c = lexical_resolve(&base, Path::new(child));
     let p = lexical_resolve(&base, Path::new(parent));
@@ -355,11 +359,7 @@ pub fn is_agent_id_shaped(keyword: &str) -> bool {
     (12..=32).contains(&len) && keyword.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn match_single_token(
-    rec: &EnrichedRecord,
-    token: &str,
-    current_dir: Option<&Path>,
-) -> bool {
+fn match_single_token(rec: &EnrichedRecord, token: &str, current_dir: Option<&Path>) -> bool {
     if token.is_empty() {
         return true;
     }
@@ -440,11 +440,7 @@ fn match_single_token(
 /// Matches if the full trimmed phrase matches directly, OR if the query splits
 /// into multiple whitespace-separated tokens and EVERY token matches at least
 /// one field (pid, agent_id, `.`, cwd, workdir, cli, prompt).
-pub fn match_keyword(
-    rec: &EnrichedRecord,
-    keyword: &str,
-    current_dir: Option<&Path>,
-) -> bool {
+pub fn match_keyword(rec: &EnrichedRecord, keyword: &str, current_dir: Option<&Path>) -> bool {
     let trimmed = keyword.trim();
     if trimmed.is_empty() {
         return true;
@@ -504,7 +500,8 @@ pub fn suggest_agents<'a>(
             .to_ascii_lowercase();
             let tokens: Vec<&str> = hay
                 .split(|c: char| {
-                    c.is_whitespace() || matches!(c, '/' | '\\' | '.' | '_' | ':' | '@' | '[' | ']' | '-')
+                    c.is_whitespace()
+                        || matches!(c, '/' | '\\' | '.' | '_' | ':' | '@' | '[' | ']' | '-')
                 })
                 .filter(|t| t.len() >= 2)
                 .collect();
@@ -576,11 +573,15 @@ pub fn list_records(keyword: Option<&str>, opts: &ListOpts) -> Vec<EnrichedRecor
     let cwd = std::env::current_dir().ok();
     let mut groups = Vec::new();
     if let Some(ref c) = cwd {
-        groups.push(read_jsonl_records(&c.join(".agent-yes").join("pid-records.jsonl")));
+        groups.push(read_jsonl_records(
+            &c.join(".agent-yes").join("pid-records.jsonl"),
+        ));
     }
     if let Some(ref scope) = opts.cwd_scope {
         groups.push(read_jsonl_records(
-            &Path::new(scope).join(".agent-yes").join("pid-records.jsonl"),
+            &Path::new(scope)
+                .join(".agent-yes")
+                .join("pid-records.jsonl"),
         ));
     }
     groups.push(read_jsonl_records(&global_dir().join("pids.jsonl")));
@@ -618,12 +619,15 @@ pub fn list_records(keyword: Option<&str>, opts: &ListOpts) -> Vec<EnrichedRecor
     enriched
 }
 
-enum ResolveError {
+pub(crate) enum ResolveError {
     HandBack,
     Message(String),
 }
 
-fn resolve_one(keyword: Option<&str>, opts: &ListOpts) -> Result<EnrichedRecord, ResolveError> {
+pub(crate) fn resolve_one(
+    keyword: Option<&str>,
+    opts: &ListOpts,
+) -> Result<EnrichedRecord, ResolveError> {
     let Some(kw) = keyword.map(str::trim).filter(|s| !s.is_empty()) else {
         return Err(ResolveError::Message(
             "keyword required (pid, cwd substring, cli name, or prompt substring)".to_string(),
@@ -684,8 +688,8 @@ fn resolve_one(keyword: Option<&str>, opts: &ListOpts) -> Result<EnrichedRecord,
         return Ok(matches[0].clone());
     }
 
-    // On interactive Unix TTY, hand back to JS for the arrow-key picker.
-    if std::io::stderr().is_terminal() && !cfg!(windows) {
+    // On an interactive terminal, hand back to JS for the arrow-key picker.
+    if std::io::stderr().is_terminal() && (!cfg!(windows) || std::io::stdin().is_terminal()) {
         return Err(ResolveError::HandBack);
     }
 
@@ -868,9 +872,9 @@ fn parse_status_text(lines: &[String]) -> Option<String> {
         }
         let lower = probe.to_ascii_lowercase();
         let is_hint = KEY_HINTS.iter().any(|k| {
-            lower.strip_prefix(k).is_some_and(|rest| {
-                rest.chars().next().is_none_or(|c| !c.is_alphanumeric())
-            })
+            lower
+                .strip_prefix(k)
+                .is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
         });
         if is_hint {
             continue;
@@ -888,17 +892,54 @@ struct LiveStateInfo {
     activity: Option<String>,
     log_mtime_ms: Option<i64>,
     screen_lines: Option<Vec<String>>,
+    cost_usd: Option<f64>,
+    pending_req: Option<crate::stream::types::PendingRequest>,
 }
 
 fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
     let alive = rec.record.status != "exited" && is_process_alive(rec.record.pid);
     if !alive {
+        let cost_usd = if crate::stream::state::is_stream_record(&rec.record) {
+            crate::stream::state::read_stream_snapshot(&rec.record).cost_usd
+        } else {
+            None
+        };
         return LiveStateInfo {
             state: "stopped",
             question: None,
             activity: None,
             log_mtime_ms: rec.record.log_file.as_deref().and_then(file_mtime_ms),
             screen_lines: None,
+            cost_usd,
+            pending_req: None,
+        };
+    }
+
+    if crate::stream::state::is_stream_record(&rec.record) {
+        let snap = crate::stream::state::read_stream_snapshot(&rec.record);
+        let events_path = crate::stream::state::event_file_for(
+            rec.record.log_file.as_deref(),
+            &rec.record.cwd,
+            rec.record.pid,
+        );
+        let events_mtime = events_path
+            .to_str()
+            .and_then(file_mtime_ms)
+            .or_else(|| rec.record.log_file.as_deref().and_then(file_mtime_ms));
+        let state: &'static str = match snap.state.as_str() {
+            "idle" => "idle",
+            "needs_input" => "needs_input",
+            "stuck" => "stuck",
+            _ => "active",
+        };
+        return LiveStateInfo {
+            state,
+            question: snap.question,
+            activity: snap.model.map(|m| format!("stream · {m}")),
+            log_mtime_ms: events_mtime,
+            screen_lines: None,
+            cost_usd: snap.cost_usd,
+            pending_req: snap.pending_req,
         };
     }
 
@@ -926,6 +967,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
             activity,
             log_mtime_ms,
             screen_lines,
+            cost_usd: None,
+            pending_req: None,
         };
     }
 
@@ -936,6 +979,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
             activity,
             log_mtime_ms,
             screen_lines,
+            cost_usd: None,
+            pending_req: None,
         };
     }
 
@@ -948,6 +993,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
                     activity,
                     log_mtime_ms,
                     screen_lines,
+                    cost_usd: None,
+                    pending_req: None,
                 };
             }
         }
@@ -959,6 +1006,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
         activity,
         log_mtime_ms,
         screen_lines,
+        cost_usd: None,
+        pending_req: None,
     }
 }
 
@@ -1205,13 +1254,21 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             // Remote / streaming / unported flags → clean JS hand-back.
             "-w" | "--watch" | "--hosts" | "--all-remotes" | "--all-hosts" | "--waitFor"
@@ -1282,6 +1339,12 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
                 obj.insert("workdir_at".into(), json!(r.workdir_at));
                 obj.insert("state".into(), json!(live.state));
                 obj.insert("question".into(), json!(live.question));
+                if let Some(c) = live.cost_usd {
+                    obj.insert("cost_usd".into(), json!(c));
+                }
+                if let Some(ref pr) = live.pending_req {
+                    obj.insert("pending_req".into(), json!(pr));
+                }
             }
             out_arr.push(val);
         }
@@ -1332,11 +1395,16 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
         let cwd_str = cwd_label(r);
         let pid_str = r.record.pid.to_string();
 
+        let cost_str = live
+            .cost_usd
+            .map(|c| format!("${c:.4}"))
+            .unwrap_or_else(|| "-".to_string());
+
         w_pid = w_pid.max(pid_str.len());
         w_cli = w_cli.max(r.record.cli.len());
         w_status = w_status.max(live.state.len());
         w_age = w_age.max(age.len());
-        w_cost = w_cost.max(1);
+        w_cost = w_cost.max(cost_str.len());
         w_cwd = w_cwd.max(cwd_str.chars().count());
 
         let (tasks, badges, git, typing) = if alive {
@@ -1410,7 +1478,9 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
             String::new()
         };
 
-        let budget = 40usize.saturating_sub(f.prefix.chars().count() + deco.chars().count()).max(16);
+        let budget = 40usize
+            .saturating_sub(f.prefix.chars().count() + deco.chars().count())
+            .max(16);
         let text = truncate_chars(&raw_text, budget);
         let label = format!(
             "{}{}{}{}",
@@ -1425,7 +1495,7 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
             cli: r.record.cli.clone(),
             status: live.state.to_string(),
             age,
-            cost: "-".to_string(),
+            cost: cost_str,
             cwd: cwd_str,
             label,
             alive,
@@ -1522,10 +1592,7 @@ fn human_bytes(bytes: Option<u64>) -> String {
 }
 
 fn repo_label(cwd: &str) -> String {
-    let parts: Vec<&str> = cwd
-        .split(['/', '\\'])
-        .filter(|s| !s.is_empty())
-        .collect();
+    let parts: Vec<&str> = cwd.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
     if let Some(pos) = parts.iter().rposition(|&p| p == "tree") {
         if pos > 0 {
             return parts[pos - 1].to_string();
@@ -1703,13 +1770,21 @@ pub fn run_ps(args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             "--procs" | "--remote" => return CliOutcome::HandBack,
             _ if a.starts_with("--remote=") => return CliOutcome::HandBack,
@@ -1965,15 +2040,35 @@ pub fn run_ps(args: &[String]) -> CliOutcome {
         });
     }
 
-    let w_pid = cells.iter().map(|c| c.pid.chars().count()).max().unwrap_or(0).max(3);
+    let w_pid = cells
+        .iter()
+        .map(|c| c.pid.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(3);
     let w_cli = cells.iter().map(|c| c.cli.len()).max().unwrap_or(0).max(3);
-    let w_status = cells.iter().map(|c| c.status.len()).max().unwrap_or(0).max(6);
+    let w_status = cells
+        .iter()
+        .map(|c| c.status.len())
+        .max()
+        .unwrap_or(0)
+        .max(6);
     let w_cpu = cells.iter().map(|c| c.cpu.len()).max().unwrap_or(0).max(5);
     let w_rss = cells.iter().map(|c| c.rss.len()).max().unwrap_or(0).max(5);
-    let w_procs = cells.iter().map(|c| c.procs.len()).max().unwrap_or(0).max(5);
+    let w_procs = cells
+        .iter()
+        .map(|c| c.procs.len())
+        .max()
+        .unwrap_or(0)
+        .max(5);
     let w_scpu = cells.iter().map(|c| c.scpu.len()).max().unwrap_or(0).max(5);
     let w_srss = cells.iter().map(|c| c.srss.len()).max().unwrap_or(0).max(5);
-    let w_sprocs = cells.iter().map(|c| c.sprocs.len()).max().unwrap_or(0).max(6);
+    let w_sprocs = cells
+        .iter()
+        .map(|c| c.sprocs.len())
+        .max()
+        .unwrap_or(0)
+        .max(6);
     let w_repo = cells.iter().map(|c| c.repo.len()).max().unwrap_or(0).max(4);
 
     let fmt_line = |c: &Cell| -> String {
@@ -2051,9 +2146,10 @@ fn build_status_snapshot(rec: &EnrichedRecord) -> Value {
     let live = derive_live_state(rec);
     let notes = read_notes();
     let note = notes.get(&rec.record.pid).cloned();
-    json!({
+    let mut snap = json!({
         "pid": rec.record.pid,
         "cli": rec.record.cli,
+        "mode": rec.record.mode,
         "cwd": rec.record.cwd,
         "workdir": rec.workdir,
         "workdir_source": rec.workdir_source,
@@ -2067,7 +2163,16 @@ fn build_status_snapshot(rec: &EnrichedRecord) -> Value {
         "exit_code": rec.record.exit_code,
         "exit_reason": rec.record.exit_reason,
         "log_file": rec.record.log_file,
-    })
+    });
+    if let Some(obj) = snap.as_object_mut() {
+        if let Some(c) = live.cost_usd {
+            obj.insert("cost_usd".into(), json!(c));
+        }
+        if let Some(pr) = live.pending_req {
+            obj.insert("pending_req".into(), json!(pr));
+        }
+    }
+    snap
 }
 
 pub fn run_status(args: &[String]) -> CliOutcome {
@@ -2091,13 +2196,21 @@ pub fn run_status(args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             "-w" | "--watch" | "--wait" | "--wait-idle" | "--timeout" | "--interval"
             | "--remote" => return CliOutcome::HandBack,
@@ -2168,7 +2281,7 @@ const READ_HELP: &str = "\
 Usage: ay read/cat/tail/head <keyword...> [options]
 
 Pagination (static read; render the log once, window the rendered lines):
-  -n N                        number of lines (default: 96 for tail/head)
+  -n N                        number of lines (tail default: 16, or 10 above input box; head default: 96)
   --last N | --head N         last / first N lines
   --range A:B                 lines A..B (1-indexed, inclusive)
   --before-line L [--limit N] the page of N lines ending just above line L
@@ -2192,6 +2305,7 @@ pub struct ReadWindow {
 #[derive(Debug, Default)]
 pub struct WindowOpts<'a> {
     pub total: usize,
+    pub lines: Option<&'a [String]>,
     pub mode: Option<ReadMode>,
     pub n: Option<usize>,
     pub last: Option<usize>,
@@ -2199,6 +2313,115 @@ pub struct WindowOpts<'a> {
     pub range: Option<&'a str>,
     pub before_line: Option<usize>,
     pub limit: Option<usize>,
+}
+
+fn is_composer_top_rule(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let rest = trimmed
+        .strip_prefix('╭')
+        .or_else(|| trimmed.strip_prefix('┌'))
+        .unwrap_or(trimmed);
+    rest.chars()
+        .take(3)
+        .filter(|&c| c == '─' || c == '━')
+        .count()
+        == 3
+}
+
+fn is_subagent_bullet(c: char) -> bool {
+    matches!(
+        c,
+        '●' | '○'
+            | '◉'
+            | '◎'
+            | '✓'
+            | '✔'
+            | '✗'
+            | '✘'
+            | '✕'
+            | '✖'
+            | '◐'
+            | '◑'
+            | '◒'
+            | '◓'
+            | '◆'
+            | '◇'
+            | '▪'
+            | '▫'
+            | '\u{2800}'..='\u{28FF}'
+    )
+}
+
+fn is_composer_prompt_row(line: &str) -> bool {
+    let mut s = line.trim_start();
+    if let Some(after_border) = s.strip_prefix('│') {
+        s = after_border.trim_start();
+    }
+    let Some(first) = s.chars().next() else {
+        return false;
+    };
+    if !matches!(first, '>' | '❯' | '›') {
+        return false;
+    }
+    let rest = &s[first.len_utf8()..];
+    if let Some(next) = rest.chars().next() {
+        if !next.is_whitespace() {
+            return false;
+        }
+    }
+    let after = rest.trim_start();
+    if let Some(ch) = after.chars().next() {
+        if is_subagent_bullet(ch) {
+            return false;
+        }
+    }
+    true
+}
+
+fn find_input_box_top(lines: &[String]) -> Option<usize> {
+    let mut bottom = lines.len();
+    while bottom > 0 && lines[bottom - 1].trim().is_empty() {
+        bottom -= 1;
+    }
+    if bottom == 0 {
+        return None;
+    }
+
+    // 1. Boxed composer (agy / claude / gemini): last top-border rule directly
+    //    above a prompt row (`>` / `❯` / `›`, excluding subagent rows like `> ● ...`).
+    if bottom >= 2 {
+        let search_start = bottom.saturating_sub(TAIL_BOXED_SEARCH_ROWS);
+        for i in (search_start..bottom - 1).rev() {
+            if is_composer_top_rule(&lines[i]) && is_composer_prompt_row(&lines[i + 1]) {
+                return Some(i);
+            }
+        }
+    }
+
+    // 2. Standalone unboxed prompt row (e.g. codex `›` or plain `❯`/`>`)
+    //    in the bottom region.
+    let search_start = bottom.saturating_sub(TAIL_PROMPT_SEARCH_ROWS);
+    for i in (search_start..bottom).rev() {
+        if is_composer_prompt_row(&lines[i]) {
+            return Some(i);
+        }
+    }
+
+    None
+}
+
+/// Compute the smart default slice for `ay tail` when no explicit window flag
+/// (`-n` / `--last` / `--head` / `--range` / `--before-line`) is provided:
+/// - If an input box / composer is detected near the bottom, start 10 lines
+///   above its top row through the very last line (preserving all subagent and
+///   footer rows below the composer).
+/// - Otherwise, return the last 16 lines.
+pub fn default_tail_slice(lines: &[String]) -> (usize, &[String]) {
+    let start = match find_input_box_top(lines) {
+        Some(top) => top.saturating_sub(TAIL_CONTEXT_ABOVE_COMPOSER),
+        None => lines.len().saturating_sub(TAIL_DEFAULT_LINES),
+    };
+    (start, &lines[start..])
 }
 
 /// Resolve `[start, end)` (0-indexed half-open) into rendered lines.
@@ -2249,9 +2472,21 @@ pub fn resolve_read_window(opts: &WindowOpts<'_>) -> ReadWindow {
             start: 0,
             end: clamp(n.unwrap_or(READ_PAGE_DEFAULT)),
         },
-        ReadMode::Tail => ReadWindow {
-            start: clamp(total.saturating_sub(n.unwrap_or(READ_PAGE_DEFAULT))),
-            end: total,
+        ReadMode::Tail => match n {
+            Some(count) => ReadWindow {
+                start: clamp(total.saturating_sub(count)),
+                end: total,
+            },
+            None => {
+                let start = match opts.lines {
+                    Some(lines) => default_tail_slice(lines).0,
+                    None => clamp(total.saturating_sub(TAIL_DEFAULT_LINES)),
+                };
+                ReadWindow {
+                    start: clamp(start),
+                    end: total,
+                }
+            }
         },
         ReadMode::Cat => ReadWindow {
             start: 0,
@@ -2303,7 +2538,10 @@ pub fn run_read(mode: ReadMode, args: &[String]) -> CliOutcome {
                 Ok(x) => n = Some(x),
                 Err(o) => return o,
             },
-            _ if a.len() > 2 && a.starts_with("-n") && a[2..].bytes().all(|b| b.is_ascii_digit()) => {
+            _ if a.len() > 2
+                && a.starts_with("-n")
+                && a[2..].bytes().all(|b| b.is_ascii_digit()) =>
+            {
                 match parse_usize(&a[2..], "-n") {
                     Ok(x) => n = Some(x),
                     Err(o) => return o,
@@ -2390,18 +2628,37 @@ pub fn run_read(mode: ReadMode, args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             // Follow / until / remote flags → clean JS hand-back.
-            "-f" | "--follow" | "--until" | "--fail-on" | "--count" | "--regex" | "-i"
-            | "--ignore-case" | "--timeout" | "--match-backlog" | "-q" | "--quiet"
-            | "--reconnect-timeout" | "--remote" => return CliOutcome::HandBack,
+            "-f"
+            | "--follow"
+            | "--until"
+            | "--fail-on"
+            | "--count"
+            | "--regex"
+            | "-i"
+            | "--ignore-case"
+            | "--timeout"
+            | "--match-backlog"
+            | "-q"
+            | "--quiet"
+            | "--reconnect-timeout"
+            | "--remote" => return CliOutcome::HandBack,
             _ if a.starts_with("--until=")
                 || a.starts_with("--fail-on=")
                 || a.starts_with("--count=")
@@ -2457,7 +2714,10 @@ pub fn run_read(mode: ReadMode, args: &[String]) -> CliOutcome {
     };
 
     let Some(ref log_path) = record.record.log_file else {
-        write_stderr(&format!("pid {}: no log_file recorded\n", record.record.pid));
+        write_stderr(&format!(
+            "pid {}: no log_file recorded\n",
+            record.record.pid
+        ));
         return CliOutcome::Exit(1);
     };
 
@@ -2513,6 +2773,7 @@ pub fn run_read(mode: ReadMode, args: &[String]) -> CliOutcome {
     let total = all_lines.len();
     let win = resolve_read_window(&WindowOpts {
         total,
+        lines: Some(&all_lines),
         mode: Some(mode),
         n,
         last,
@@ -2627,13 +2888,21 @@ pub fn run_result(args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             "--wait" | "--timeout" | "--interval" | "--remote" => return CliOutcome::HandBack,
             _ if a.starts_with("--timeout=")
@@ -2780,13 +3049,21 @@ pub fn run_note(args: &[String]) -> CliOutcome {
                     return CliOutcome::Exit(1);
                 };
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 i += 1;
             }
             _ if a.starts_with("--cwd=") => {
                 let val = &a["--cwd=".len()..];
                 let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(lexical_resolve(&base, Path::new(val)).to_string_lossy().into_owned());
+                cwd_scope = Some(
+                    lexical_resolve(&base, Path::new(val))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
             "--remote" => return CliOutcome::HandBack,
             _ if a.starts_with("--remote=") => return CliOutcome::HandBack,
@@ -2980,8 +3257,22 @@ mod tests {
     #[test]
     fn suggest_agents_includes_cli_in_scoring_and_output() {
         let records = vec![
-            sample_record(2001, "claude", "/tmp/demo/alpha", None, Some("111111111111"), "active"),
-            sample_record(2002, "codex", "/tmp/demo/beta", None, Some("222222222222"), "active"),
+            sample_record(
+                2001,
+                "claude",
+                "/tmp/demo/alpha",
+                None,
+                Some("111111111111"),
+                "active",
+            ),
+            sample_record(
+                2002,
+                "codex",
+                "/tmp/demo/beta",
+                None,
+                Some("222222222222"),
+                "active",
+            ),
         ];
         // Typo on cli name ("claud") should suggest the claude agent
         let near = suggest_agents(&records, "claud", 3);
@@ -3021,7 +3312,7 @@ mod tests {
                 end: 104
             }
         );
-        // tail default (96 lines)
+        // tail default (16 lines when no input box is present)
         assert_eq!(
             resolve_read_window(&WindowOpts {
                 total: 150,
@@ -3029,9 +3320,31 @@ mod tests {
                 ..Default::default()
             }),
             ReadWindow {
-                start: 54,
+                start: 134,
                 end: 150
             }
+        );
+        // tail explicit -n 50 still returns last 50 lines
+        assert_eq!(
+            resolve_read_window(&WindowOpts {
+                total: 150,
+                mode: Some(ReadMode::Tail),
+                n: Some(50),
+                ..Default::default()
+            }),
+            ReadWindow {
+                start: 100,
+                end: 150
+            }
+        );
+        // head default still 96 lines
+        assert_eq!(
+            resolve_read_window(&WindowOpts {
+                total: 150,
+                mode: Some(ReadMode::Head),
+                ..Default::default()
+            }),
+            ReadWindow { start: 0, end: 96 }
         );
         // head with -n 10
         assert_eq!(
@@ -3055,6 +3368,84 @@ mod tests {
     }
 
     #[test]
+    fn default_tail_slice_smart_window() {
+        // 1. No input box -> last 16 lines
+        let plain: Vec<String> = (1..=40).map(|i| format!("log line {i}")).collect();
+        let (start, slice) = default_tail_slice(&plain);
+        assert_eq!(start, 24);
+        assert_eq!(slice.len(), 16);
+        assert_eq!(slice.first().map(String::as_str), Some("log line 25"));
+        assert_eq!(slice.last().map(String::as_str), Some("log line 40"));
+
+        // 2. Boxed composer with subagent rows below -> starts 10 lines above
+        //    the top rule and preserves ALL subagent/footer rows through the end,
+        //    never mistaking `> ● Agent(...)` below the composer for the composer top.
+        let mut boxed: Vec<String> = (1..=30).map(|i| format!("output {i}")).collect();
+        let composer_top = boxed.len(); // index 30
+        boxed.push("────────────────────────────────────────".to_string());
+        boxed.push("> ".to_string());
+        boxed.push("────────────────────────────────────────".to_string());
+        boxed.push("> ● Agent(Researcher) running...".to_string());
+        boxed.push("  ● Agent(Builder) running...".to_string());
+        boxed.push("  ● Agent(Tester) running...".to_string());
+        boxed.push("  ● Agent(Reviewer) idle".to_string());
+        boxed.push("  Auto mode · 4 agents".to_string());
+
+        let (start, slice) = default_tail_slice(&boxed);
+        assert_eq!(start, composer_top - 10);
+        assert_eq!(slice.first().map(String::as_str), Some("output 21"));
+        assert_eq!(
+            slice.last().map(String::as_str),
+            Some("  Auto mode · 4 agents")
+        );
+        assert!(slice.iter().any(|l| l.contains("> ● Agent(Researcher)")));
+        assert!(slice.iter().any(|l| l.contains("● Agent(Reviewer)")));
+
+        // resolve_read_window integrates default_tail_slice when no explicit flag is set,
+        // and explicit -n 50 bypasses it.
+        let win_default = resolve_read_window(&WindowOpts {
+            total: boxed.len(),
+            lines: Some(&boxed),
+            mode: Some(ReadMode::Tail),
+            ..Default::default()
+        });
+        assert_eq!(
+            win_default,
+            ReadWindow {
+                start: composer_top - 10,
+                end: boxed.len()
+            }
+        );
+        let win_explicit = resolve_read_window(&WindowOpts {
+            total: boxed.len(),
+            lines: Some(&boxed),
+            mode: Some(ReadMode::Tail),
+            n: Some(50),
+            ..Default::default()
+        });
+        assert_eq!(
+            win_explicit,
+            ReadWindow {
+                start: 0,
+                end: boxed.len()
+            }
+        );
+
+        // 3. Standalone unboxed prompt row (e.g. codex `›`) -> starts 10 lines above it
+        let mut unboxed: Vec<String> = (1..=30).map(|i| format!("step {i}")).collect();
+        let prompt_idx = unboxed.len(); // index 30
+        unboxed.push("› next prompt".to_string());
+        unboxed.push("  ⏎ send · 80% context left".to_string());
+        let (start, slice) = default_tail_slice(&unboxed);
+        assert_eq!(start, prompt_idx - 10);
+        assert_eq!(slice.first().map(String::as_str), Some("step 21"));
+        assert_eq!(
+            slice.last().map(String::as_str),
+            Some("  ⏎ send · 80% context left")
+        );
+    }
+
+    #[test]
     fn ls_local_and_handback_flags() {
         with_temp_home(|home| {
             // Empty home, --local --json succeeds natively
@@ -3070,7 +3461,10 @@ mod tests {
             assert_eq!(run_ls(&["--all-remotes".into()]), CliOutcome::HandBack);
             assert_eq!(run_ls(&["--all-hosts".into()]), CliOutcome::HandBack);
             assert_eq!(run_ls(&["--waitFor=all".into()]), CliOutcome::HandBack);
-            assert_eq!(run_ls(&["--remote".into(), "host-a".into()]), CliOutcome::HandBack);
+            assert_eq!(
+                run_ls(&["--remote".into(), "host-a".into()]),
+                CliOutcome::HandBack
+            );
 
             // When remotes.yaml has a configured remote, plain `ay ls` hands back,
             // while `ay ls --local` stays native.
@@ -3092,7 +3486,10 @@ mod tests {
             assert_eq!(run_ps(&["--help".into()]), CliOutcome::Exit(0));
             assert_eq!(run_ps(&["--json".into()]), CliOutcome::Exit(0));
             assert_eq!(run_ps(&["--procs".into()]), CliOutcome::HandBack);
-            assert_eq!(run_ps(&["--remote".into(), "host-a".into()]), CliOutcome::HandBack);
+            assert_eq!(
+                run_ps(&["--remote".into(), "host-a".into()]),
+                CliOutcome::HandBack
+            );
         });
     }
 
@@ -3144,7 +3541,12 @@ mod tests {
             assert_eq!(
                 run_read(
                     ReadMode::Tail,
-                    &["project-alpha".into(), "agy".into(), "-n".into(), "2".into()]
+                    &[
+                        "project-alpha".into(),
+                        "agy".into(),
+                        "-n".into(),
+                        "2".into()
+                    ]
                 ),
                 CliOutcome::Exit(0)
             );
@@ -3169,7 +3571,10 @@ mod tests {
                 run_note(&[pid.to_string(), "working".into(), "on".into(), "pr3".into()]),
                 CliOutcome::Exit(0)
             );
-            assert_eq!(read_notes().get(&pid).map(String::as_str), Some("working on pr3"));
+            assert_eq!(
+                read_notes().get(&pid).map(String::as_str),
+                Some("working on pr3")
+            );
             assert_eq!(
                 run_note(&[pid.to_string(), "--clear".into(), "--json".into()]),
                 CliOutcome::Exit(0)
@@ -3186,7 +3591,10 @@ mod tests {
             )
             .unwrap();
             assert_eq!(run_result(&[pid.to_string()]), CliOutcome::Exit(0));
-            assert_eq!(run_result(&["set".into(), "ok".into()]), CliOutcome::HandBack);
+            assert_eq!(
+                run_result(&["set".into(), "ok".into()]),
+                CliOutcome::HandBack
+            );
             assert_eq!(
                 run_result(&[pid.to_string(), "--wait".into()]),
                 CliOutcome::HandBack

@@ -648,6 +648,252 @@ impl PtyContext {
         })?;
         Ok(())
     }
+
+    /// Raw file descriptor of the PTY master (Unix only), used for hot-upgrade
+    /// `execve()` handoff.
+    pub fn master_raw_fd(&self) -> Option<i32> {
+        #[cfg(unix)]
+        {
+            self.master.as_raw_fd()
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+}
+
+#[cfg(unix)]
+struct AdoptedMasterPty {
+    file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl MasterPty for AdoptedMasterPty {
+    fn resize(&self, size: PtySize) -> Result<()> {
+        use std::os::unix::io::AsRawFd;
+        let ws = libc::winsize {
+            ws_row: size.rows,
+            ws_col: size.cols,
+            ws_xpixel: size.pixel_width,
+            ws_ypixel: size.pixel_height,
+        };
+        // SAFETY: valid winsize pointer passed to TIOCSWINSZ on the PTY master fd.
+        if unsafe { libc::ioctl(self.file.as_raw_fd(), libc::TIOCSWINSZ, &ws) } != 0 {
+            return Err(anyhow!(
+                "TIOCSWINSZ failed on adopted PTY: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
+    fn get_size(&self) -> Result<PtySize> {
+        use std::os::unix::io::AsRawFd;
+        let mut ws = libc::winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: valid winsize out-pointer passed to TIOCGWINSZ on the PTY master fd.
+        if unsafe { libc::ioctl(self.file.as_raw_fd(), libc::TIOCGWINSZ, &mut ws) } != 0 {
+            return Err(anyhow!(
+                "TIOCGWINSZ failed on adopted PTY: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(PtySize {
+            rows: ws.ws_row,
+            cols: ws.ws_col,
+            pixel_width: ws.ws_xpixel,
+            pixel_height: ws.ws_ypixel,
+        })
+    }
+
+    fn try_clone_reader(&self) -> Result<Box<dyn Read + Send>> {
+        Ok(Box::new(self.file.try_clone()?))
+    }
+
+    fn take_writer(&self) -> Result<Box<dyn Write + Send>> {
+        Ok(Box::new(self.file.try_clone()?))
+    }
+
+    fn process_group_leader(&self) -> Option<libc::pid_t> {
+        use std::os::unix::io::AsRawFd;
+        let pgrp = unsafe { libc::tcgetpgrp(self.file.as_raw_fd()) };
+        if pgrp > 0 {
+            Some(pgrp)
+        } else {
+            None
+        }
+    }
+
+    fn as_raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
+        use std::os::unix::io::AsRawFd;
+        Some(self.file.as_raw_fd())
+    }
+}
+
+#[cfg(unix)]
+#[derive(Debug)]
+struct AdoptedChild {
+    pid: u32,
+    exited: Option<portable_pty::ExitStatus>,
+}
+
+#[cfg(unix)]
+impl AdoptedChild {
+    fn decode_wait_status(status: libc::c_int) -> portable_pty::ExitStatus {
+        if libc::WIFEXITED(status) {
+            portable_pty::ExitStatus::with_exit_code(libc::WEXITSTATUS(status) as u32)
+        } else if libc::WIFSIGNALED(status) {
+            portable_pty::ExitStatus::with_signal(&format!("signal {}", libc::WTERMSIG(status)))
+        } else {
+            portable_pty::ExitStatus::with_exit_code(1)
+        }
+    }
+}
+
+#[cfg(unix)]
+impl portable_pty::ChildKiller for AdoptedChild {
+    fn kill(&mut self) -> std::io::Result<()> {
+        if let Some(pid) = signalable_pid(self.pid) {
+            let rc = unsafe { libc::kill(pid, libc::SIGKILL) };
+            if rc != 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(err);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+        Box::new(AdoptedChild {
+            pid: self.pid,
+            exited: self.exited.clone(),
+        })
+    }
+}
+
+#[cfg(unix)]
+impl portable_pty::Child for AdoptedChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+        if let Some(ref st) = self.exited {
+            return Ok(Some(st.clone()));
+        }
+        let mut status: libc::c_int = 0;
+        let rc = unsafe { libc::waitpid(self.pid as libc::pid_t, &mut status, libc::WNOHANG) };
+        if rc == 0 {
+            Ok(None)
+        } else if rc == self.pid as libc::pid_t {
+            let st = Self::decode_wait_status(status);
+            self.exited = Some(st.clone());
+            Ok(Some(st))
+        } else {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ECHILD) {
+                let st = portable_pty::ExitStatus::with_exit_code(0);
+                self.exited = Some(st.clone());
+                Ok(Some(st))
+            } else {
+                Err(err)
+            }
+        }
+    }
+
+    fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+        if let Some(ref st) = self.exited {
+            return Ok(st.clone());
+        }
+        let mut status: libc::c_int = 0;
+        let rc = unsafe { libc::waitpid(self.pid as libc::pid_t, &mut status, 0) };
+        if rc == self.pid as libc::pid_t {
+            let st = Self::decode_wait_status(status);
+            self.exited = Some(st.clone());
+            Ok(st)
+        } else {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ECHILD) {
+                let st = portable_pty::ExitStatus::with_exit_code(0);
+                self.exited = Some(st.clone());
+                Ok(st)
+            } else {
+                Err(err)
+            }
+        }
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        Some(self.pid)
+    }
+}
+
+/// Adopt an inherited PTY master fd and live child PID after an in-place
+/// `execve()` hot-upgrade (Unix only).
+#[cfg(unix)]
+pub fn adopt_pty(master_fd: i32, child_pid: u32) -> Result<PtyContext> {
+    use std::os::unix::io::FromRawFd;
+
+    agent_yes::hot_upgrade::set_cloexec(master_fd)
+        .map_err(|e| anyhow!("Failed to re-set FD_CLOEXEC on adopted PTY fd {master_fd}: {e}"))?;
+
+    // SAFETY: `master_fd` was inherited from the pre-execve wrapper and is now
+    // exclusively owned by this AdoptedMasterPty.
+    let file = unsafe { std::fs::File::from_raw_fd(master_fd) };
+    let master: Box<dyn MasterPty + Send> = Box::new(AdoptedMasterPty { file });
+    let mut reader = master.try_clone_reader()?;
+    let writer = master.take_writer()?;
+    let child: Box<dyn portable_pty::Child + Send + Sync> = Box::new(AdoptedChild {
+        pid: child_pid,
+        exited: None,
+    });
+
+    let (output_tx, output_rx) = mpsc::unbounded_channel::<String>();
+    thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        let mut partial = Vec::new();
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let combined;
+                    let bytes: &[u8] = if partial.is_empty() {
+                        &buf[..n]
+                    } else {
+                        partial.extend_from_slice(&buf[..n]);
+                        combined = std::mem::take(&mut partial);
+                        &combined
+                    };
+                    let (valid, leftover) = extract_valid_utf8(bytes);
+                    if !valid.is_empty() && output_tx.send(valid.to_string()).is_err() {
+                        break;
+                    }
+                    partial = leftover.to_vec();
+                }
+                Err(e) => {
+                    debug!("Adopted PTY read error: {}", e);
+                    break;
+                }
+            }
+        }
+    });
+
+    Ok(PtyContext {
+        master,
+        child,
+        output_rx,
+        writer: Arc::new(Mutex::new(writer)),
+    })
+}
+
+#[cfg(not(unix))]
+pub fn adopt_pty(_master_fd: i32, _child_pid: u32) -> Result<PtyContext> {
+    Err(anyhow!(
+        "PTY hot-upgrade adopt mode is only supported on Unix"
+    ))
 }
 
 /// Spawn an agent process in a PTY

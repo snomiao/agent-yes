@@ -155,7 +155,9 @@ describe("workspace admission pacing", () => {
       await expect(waitForUsagePace(cwd, "codex", () => false)).rejects.toThrow(
         "Target exited while waiting for usage pacing",
       );
-      await setPacePolicy(cwd, { mode: "manual", minIntervalMs: 60, staleMs: 60_000 });
+      // Wide enough that the gap between the two claims (file I/O on a loaded
+      // runner) can't outlast it; 60 ms flaked under the full suite on Windows.
+      await setPacePolicy(cwd, { mode: "manual", minIntervalMs: 1_000, staleMs: 60_000 });
       expect((await claimUsagePace(cwd, "codex")).waitMs).toBe(0);
       await waitForUsagePace(cwd, "codex", () => true);
       expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("usage pace:"));

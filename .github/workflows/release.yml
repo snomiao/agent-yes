@@ -633,7 +633,7 @@ jobs:
             [handback] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
             [handback] [127] ay --verbose qwen => [rust] Using binary
             [handback] ay claude -h => Usage:
-            [handback] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+            [native] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
             [native:linux,darwin] [handback:win32] [127] ay qwen => rust (release)
             [native:linux,darwin] [handback:win32] ay --timeout 20s bash -- exit => rust (release)
         run: |
@@ -977,7 +977,7 @@ jobs:
             [handback] [1] ay nosuchcli => unknown subcommand or CLI !> Failed to load
             [handback] [127] ay --verbose qwen => [rust] Using binary
             [handback] ay claude -h => Usage:
-            [handback] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
+            [native] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
             [native:linux,darwin] [handback:win32] [127] ay qwen => rust (release)
             [native:linux,darwin] [handback:win32] ay --timeout 20s bash -- exit => rust (release)
         run: |

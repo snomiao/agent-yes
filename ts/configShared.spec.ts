@@ -58,6 +58,7 @@ describe("configShared", () => {
   it("loads shared YAML defaults for codex", async () => {
     const clis = await loadSharedCliDefaults(import.meta.url);
     expect(clis.codex).toBeDefined();
+    expect(clis.codex.restoreArgs).toEqual(["resume", "--last"]);
     expect(clis.codex.ready?.some((regex) => regex.test("› "))).toBe(true);
     expect(clis.codex.ready?.some((regex) => regex.test("⏎ send"))).toBe(true);
   });
@@ -80,6 +81,7 @@ describe("configShared", () => {
     const clis = await loadSharedCliDefaults(import.meta.url);
     expect(clis.opencode).toBeDefined();
     expect(clis.opencode.promptArg).toBe("--prompt");
+    expect(clis.opencode.restoreArgs).toEqual(["--continue"]);
     // Real screen excerpt from OpenCode 1.18.15 (focus defaults to Confirm,
     // footer advertises "enter confirm" — a bare Enter accepts).
     const dialog =

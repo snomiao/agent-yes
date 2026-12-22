@@ -32,6 +32,14 @@ pub struct SubagentApproval {
 }
 
 impl SubagentApproval {
+    pub fn last_card(&self) -> Option<&str> {
+        self.last_card.as_deref()
+    }
+
+    pub fn restore_last_card(&mut self, card: Option<String>) {
+        self.last_card = card;
+    }
+
     pub fn next(&mut self, screen: &str, enabled: bool, blocked: bool) -> Option<&'static [u8]> {
         let card = approval_card(screen);
         self.visible = card.is_some();
@@ -66,13 +74,25 @@ mod tests {
         let tall_card = lines.join("\n");
 
         let mut action = SubagentApproval::default();
-        assert_eq!(action.next(&tall_card, true, false), Some(b"\x0b".as_slice()));
+        assert_eq!(
+            action.next(&tall_card, true, false),
+            Some(b"\x0b".as_slice())
+        );
         assert!(action.visible);
-        assert_eq!(action.next(&format!("Running 2s\n{tall_card}"), true, false), None);
-        assert_eq!(action.next(&format!("Running 3s\n{tall_card}"), true, false), None);
+        assert_eq!(
+            action.next(&format!("Running 2s\n{tall_card}"), true, false),
+            None
+        );
+        assert_eq!(
+            action.next(&format!("Running 3s\n{tall_card}"), true, false),
+            None
+        );
         assert_eq!(action.next("> ", true, false), None);
         assert!(!action.visible);
-        assert_eq!(action.next(&tall_card, true, false), Some(b"\x0b".as_slice()));
+        assert_eq!(
+            action.next(&tall_card, true, false),
+            Some(b"\x0b".as_slice())
+        );
     }
 
     #[test]

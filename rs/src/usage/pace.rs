@@ -64,7 +64,9 @@ pub struct RuntimePaceState {
 }
 
 pub fn validate_policy(policy: &PacePolicy) -> Result<()> {
-    if policy.min_interval_ms > 86_400_000 || policy.stale_ms < 1_000 || policy.stale_ms > 86_400_000
+    if policy.min_interval_ms > 86_400_000
+        || policy.stale_ms < 1_000
+        || policy.stale_ms > 86_400_000
     {
         return Err(anyhow!("Invalid usage pacing policy"));
     }
@@ -276,7 +278,10 @@ pub fn wait_for_usage_pace(cwd: &Path, cli: &str) -> Result<()> {
             return Ok(());
         }
         if !reported {
-            eprintln!("[agent-yes] usage pace: {}; delaying new work", result.reason);
+            eprintln!(
+                "[agent-yes] usage pace: {}; delaying new work",
+                result.reason
+            );
             reported = true;
         }
         let sleep_ms = result.wait_ms.min(1_000) as u64;
@@ -340,23 +345,53 @@ mod tests {
     #[test]
     fn pace_decision_thresholds_and_exhaustion() {
         assert_eq!(
-            pace_decision(&ADAPTIVE, &[snap(100_000, 95.0, Some(200_000))], 100_000, 99_000).wait_ms,
+            pace_decision(
+                &ADAPTIVE,
+                &[snap(100_000, 95.0, Some(200_000))],
+                100_000,
+                99_000
+            )
+            .wait_ms,
             59_000
         );
         assert_eq!(
-            pace_decision(&ADAPTIVE, &[snap(100_000, 79.0, Some(200_000))], 100_000, 99_000).wait_ms,
+            pace_decision(
+                &ADAPTIVE,
+                &[snap(100_000, 79.0, Some(200_000))],
+                100_000,
+                99_000
+            )
+            .wait_ms,
             0
         );
         assert_eq!(
-            pace_decision(&ADAPTIVE, &[snap(100_000, 100.0, Some(200_000))], 100_000, 0).wait_ms,
+            pace_decision(
+                &ADAPTIVE,
+                &[snap(100_000, 100.0, Some(200_000))],
+                100_000,
+                0
+            )
+            .wait_ms,
             100_000
         );
         assert_eq!(
-            pace_decision(&ADAPTIVE, &[snap(100_000, 100.0, Some(200_000))], 200_001, 0).wait_ms,
+            pace_decision(
+                &ADAPTIVE,
+                &[snap(100_000, 100.0, Some(200_000))],
+                200_001,
+                0
+            )
+            .wait_ms,
             0
         );
         assert_eq!(
-            pace_decision(&ADAPTIVE, &[snap(100_000, 100.0, Some(900_000))], 500_001, 0).wait_ms,
+            pace_decision(
+                &ADAPTIVE,
+                &[snap(100_000, 100.0, Some(900_000))],
+                500_001,
+                0
+            )
+            .wait_ms,
             0
         );
         // Newest window replaces older exhausted observation
