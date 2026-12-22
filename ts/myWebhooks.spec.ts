@@ -846,7 +846,8 @@ describe("route targets, identity and drain", () => {
       await import("./webhookRouteReceipt.ts");
     const config = {
       selector: "custom",
-      target: "/repo/target",
+      // The command canonicalizes `--to`, so the pre-computed route id must use the same form.
+      target: path.resolve("/repo/target"),
       wake: false,
       apiUrl: "https://example.test",
       accountId: "acct_synthetic",
@@ -967,15 +968,16 @@ describe("route targets, identity and drain", () => {
   });
 
   it("canonicalizes path targets so --to . differs per directory (finding 2)", async () => {
-    expect(canonicalRouteTarget(".", "/repo/alpha")).toBe("/repo/alpha");
-    expect(canonicalRouteTarget("./sub", "/repo/alpha")).toBe("/repo/alpha/sub");
-    expect(canonicalRouteTarget("..", "/repo/alpha")).toBe("/repo");
-    expect(canonicalRouteTarget("lane-a", "/repo/alpha")).toBe("lane-a");
+    const alpha = path.resolve("/repo/alpha");
+    expect(canonicalRouteTarget(".", alpha)).toBe(alpha);
+    expect(canonicalRouteTarget("./sub", alpha)).toBe(path.join(alpha, "sub"));
+    expect(canonicalRouteTarget("..", alpha)).toBe(path.resolve("/repo"));
+    expect(canonicalRouteTarget("lane-a", alpha)).toBe("lane-a");
     const { homedir } = await import("node:os");
-    expect(canonicalRouteTarget("~/x", "/repo/alpha")).toBe(path.join(homedir(), "x"));
+    expect(canonicalRouteTarget("~/x", alpha)).toBe(path.join(homedir(), "x"));
 
     const ids: string[] = [];
-    for (const cwd of ["/repo/alpha", "/repo/beta"]) {
+    for (const cwd of [alpha, path.resolve("/repo/beta")]) {
       vi.spyOn(process, "cwd").mockReturnValue(cwd);
       const stdout = captureStdout();
       await runRoute(["--to", "."], {});
@@ -987,7 +989,7 @@ describe("route targets, identity and drain", () => {
     const meta = JSON.parse(
       await readFile(path.join(root, "webhooks", ids[0]!, "route.json"), "utf8"),
     );
-    expect(meta.target).toBe("/repo/alpha");
+    expect(meta.target).toBe(alpha);
   });
 
   it("keeps delivering spooled events after the last endpoint is deleted (finding 4)", async () => {

@@ -190,21 +190,25 @@ describe("JsonlStore", () => {
   });
 
   describe("append tail inspection", () => {
-    it("propagates a non-ENOENT tail-inspection failure without truncating the store", async () => {
-      await store.load();
-      await store.append({ _id: "p1", name: "precious" } as any);
-      const before = await readFile(TEST_FILE, "utf-8");
-      const { chmod } = await import("fs/promises");
-      // Unreadable file: open(..., "r") fails with EACCES (skipped when running as root).
-      await chmod(TEST_FILE, 0o200);
-      try {
-        if (process.getuid?.() === 0) return;
-        await expect(store.append({ _id: "p2", name: "more" } as any)).rejects.toThrow();
-      } finally {
-        await chmod(TEST_FILE, 0o600);
-      }
-      expect(await readFile(TEST_FILE, "utf-8")).toBe(before);
-    });
+    // POSIX permission bits only: Windows ignores chmod, so open(..., "r") still succeeds.
+    it.skipIf(process.platform === "win32")(
+      "propagates a non-ENOENT tail-inspection failure without truncating the store",
+      async () => {
+        await store.load();
+        await store.append({ _id: "p1", name: "precious" } as any);
+        const before = await readFile(TEST_FILE, "utf-8");
+        const { chmod } = await import("fs/promises");
+        // Unreadable file: open(..., "r") fails with EACCES (skipped when running as root).
+        await chmod(TEST_FILE, 0o200);
+        try {
+          if (process.getuid?.() === 0) return;
+          await expect(store.append({ _id: "p2", name: "more" } as any)).rejects.toThrow();
+        } finally {
+          await chmod(TEST_FILE, 0o600);
+        }
+        expect(await readFile(TEST_FILE, "utf-8")).toBe(before);
+      },
+    );
   });
 
   describe("slim readFull across another process's compaction", () => {
@@ -280,20 +284,37 @@ describe("JsonlStore", () => {
       expect(JSON.parse(after[0]!).name).toBe("v3");
     });
 
-    it("keeps the live file intact and rethrows when the compaction write fails", async () => {
+    // POSIX permission bits only: Windows ignores chmod on directories.
+    it.skipIf(process.platform === "win32")(
+      "keeps the live file intact and rethrows when the compaction write fails",
+      async () => {
+        await store.load();
+        await store.append({ _id: "k1", name: "keep" } as any);
+        await store.append({ _id: "k2", name: "me" } as any);
+        const before = await readFile(TEST_FILE, "utf-8");
+        // Make the directory read-only so creating the temp file fails.
+        const { chmod } = await import("fs/promises");
+        await chmod(TEST_DIR, 0o500);
+        try {
+          await expect(store.compact()).rejects.toThrow();
+        } finally {
+          await chmod(TEST_DIR, 0o700);
+        }
+        expect(await readFile(TEST_FILE, "utf-8")).toBe(before);
+      },
+    );
+
+    it("rethrows and cleans up its temp file when the final rename fails (any platform)", async () => {
       await store.load();
-      await store.append({ _id: "k1", name: "keep" } as any);
-      await store.append({ _id: "k2", name: "me" } as any);
-      const before = await readFile(TEST_FILE, "utf-8");
-      // Make the directory read-only so creating the temp file fails.
-      const { chmod } = await import("fs/promises");
-      await chmod(TEST_DIR, 0o500);
-      try {
-        await expect(store.compact()).rejects.toThrow();
-      } finally {
-        await chmod(TEST_DIR, 0o700);
-      }
-      expect(await readFile(TEST_FILE, "utf-8")).toBe(before);
+      await store.append({ _id: "r1", name: "x" } as any);
+      // Swap the live file for a directory: renaming a file onto it fails with
+      // EISDIR/EPERM on POSIX and Windows alike, without relying on chmod.
+      const { readdir } = await import("fs/promises");
+      await rm(TEST_FILE);
+      await mkdir(TEST_FILE);
+      await expect(store.compact()).rejects.toThrow();
+      const leftovers = (await readdir(TEST_DIR)).filter((n) => n.endsWith(".tmp"));
+      expect(leftovers).toEqual([]);
     });
 
     it("never removes another writer's temp files when the lock cannot be acquired", async () => {
