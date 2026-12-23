@@ -6394,7 +6394,7 @@ my.translate = async (text, lang) => {
                 const path = [fields.owner, fields.repo, fields.branch].filter(Boolean).join("/");
                 const id = [path, fields.sub].filter(Boolean).join(" → ") || `PID ${e.pid}`;
                 const cli = cliLabel(e);
-                return `<div class="row crow ${e._key === sel ? "sel" : ""}${rowFlags(e)}" data-key="${esc(e._key)}">${rowIoHeat(e)}
+                return `<div class="row crow ${e._key === sel ? "sel" : ""}${rowFlags(e)}" draggable="true" data-key="${esc(e._key)}">${rowIoHeat(e)}
         ${r.branch ? `<span class="tbranch">${esc(r.branch)}</span>` : ""}
         ${pinMarkHtml(e)}
         <span class="dot ${esc(e.status)}"></span>
@@ -6426,7 +6426,7 @@ my.translate = async (text, lang) => {
                     `<span class="rtag" data-k="${k}"><span style="opacity:.55">${k}:</span>${esc(v)}</span>`,
                 )
                 .join("");
-              return `<div class="row ${e._key === sel ? "sel" : ""}${rowFlags(e)}" data-key="${esc(e._key)}">${rowIoHeat(e)}
+              return `<div class="row ${e._key === sel ? "sel" : ""}${rowFlags(e)}" draggable="true" data-key="${esc(e._key)}">${rowIoHeat(e)}
         <div class="r1">${r.branch ? `<span class="tbranch">${esc(r.branch)}</span>` : ""}${pinMarkHtml(e)}<span class="dot ${esc(e.status)}"></span>
           <span class="name">${esc(cliLabel(e) || ident(e) || "agent")}</span>
           <span class="badge">pid ${e.pid}</span>
@@ -7283,6 +7283,28 @@ my.translate = async (text, lang) => {
         }
         const row = ev.target.closest(".row");
         if (row) select(row.dataset.key);
+      });
+      // Drag an agent row out of the console: pages running the ay ext userscript
+      // show a drop zone for this type and connect the agent to that page.
+      $("list").addEventListener("dragstart", (ev) => {
+        const row = ev.target.closest?.(".row[data-key]");
+        const e = row && entries.find((x) => x._key === row.dataset.key);
+        if (!e || !ev.dataTransfer) return;
+        const agent = {
+          v: 1,
+          agentId: e.agent_id || null,
+          pid: e.pid,
+          cli: e.cli || "",
+          name: ident(e) || "",
+          title: e.title || "",
+          cwd: e.cwd || "",
+        };
+        ev.dataTransfer.effectAllowed = "copyLink";
+        ev.dataTransfer.setData("application/x-agent-yes-agent", JSON.stringify(agent));
+        ev.dataTransfer.setData(
+          "text/plain",
+          `${agent.cli || "agent"} ${agent.agentId || `pid ${agent.pid}`}`.trim(),
+        );
       });
       // Right-click an agent row → pin/unpin menu.
       $("list").addEventListener("contextmenu", (ev) => {
