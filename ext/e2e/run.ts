@@ -790,7 +790,8 @@ await hp.close();
 const np = await ctx.newPage();
 await np.goto("https://site.example/ext/");
 await np.evaluate(() =>
-  localStorage.setItem("__gm", JSON.stringify({ origin: "http://127.0.0.1:9" })),
+  // A fresh browser: nothing paired yet (the page above paired this origin with the hub).
+  localStorage.setItem("__gm", JSON.stringify({ origin: "http://127.0.0.1:9", token: "" })),
 );
 await np.evaluate(hosted);
 await np.waitForSelector("#ay-ext-hint:not([hidden])", { timeout: 8_000 }).catch(() => {});
@@ -799,6 +800,24 @@ check(
   ((await np.locator("#ay-ext-hint").textContent()) ?? "").includes("ay ext up"),
   await np.locator("#ay-ext-hint").textContent(),
 );
+{
+  // The official page recorded consent for its own site; settings list it, and Revoke drops it.
+  const nsh = (sel: string) => np.locator(`ay-ext-root >> ${sel}`);
+  await nsh(".fab").click();
+  await nsh('[data-k="gear"]').click();
+  const sites = await nsh('[data-k="sites"]').textContent();
+  check(
+    "settings list the sites allowed to use the console",
+    (sites ?? "").includes("https://site.example"),
+    sites,
+  );
+  await nsh('[data-k="sites"] button').first().click();
+  check(
+    "revoking a site removes it",
+    ((await nsh('[data-k="sites"]').textContent()) ?? "").includes("None yet."),
+    await nsh('[data-k="sites"]').textContent(),
+  );
+}
 await np.close();
 
 // settings show the hub as a full base URL, not just the host

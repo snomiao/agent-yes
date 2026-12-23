@@ -89,4 +89,7 @@ a{color:var(--acc)}
 .dropcard{background:var(--bg);border:1px solid var(--acc);border-radius:14px;padding:18px 26px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.25);max-width:min(420px,calc(100vw - 32px))}
 .dropic{font-size:28px;color:var(--acc);line-height:1}
 .dropcard .sm{margin-top:4px;word-break:break-all}
+.sites{margin:8px 0;display:grid;gap:4px}
+.sites .site{justify-content:space-between;align-items:center}
+.sites code{font-size:11px;word-break:break-all}
 `;

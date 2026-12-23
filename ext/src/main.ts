@@ -13,7 +13,7 @@ import {
   unsafeWindow,
 } from "$";
 import { audience } from "../../ts/ext/envelope.ts";
-import { grantConsent } from "../../ts/ext/bridge.ts";
+import { grantConsent, revokeConsent, type Consent } from "../../ts/ext/bridge.ts";
 import { K_CONSENT } from "../../ts/ext/bridgehost.ts";
 import { bridgeCall, startBridgeLeader } from "./bridge";
 import { runJob } from "./runner";
@@ -260,6 +260,7 @@ function start() {
       <label>Hub <input data-k="origin" placeholder="https://host/agent-yes/"></label>
       <div class="row"><button data-k="save">Save</button><button data-k="unpair" class="ghost">Unpair</button><button data-k="pairbtn" class="ghost">Pair</button></div>
       <label class="chk"><input type="checkbox" data-k="keepw"> keep the agent-yes console open in a background tab</label>
+      <div class="sites"><b class="sm">Sites allowed to use your agent-yes console's agents</b><div data-k="sites"></div></div>
     <p class="mut">Hotkey Alt+A. Unpair forgets the token in this browser.</p>
     </div>
     <div class="unpaired" hidden>
@@ -1040,10 +1041,30 @@ function start() {
       void send();
     }
   });
+  /** Per-site consent for the console bridge: list, and revoke one by one. */
+  function renderSites() {
+    const box = $("sites");
+    box.replaceChildren();
+    const consent = GM_getValue<Consent>(K_CONSENT, {});
+    const origins = Object.keys(consent).sort();
+    if (!origins.length) return void box.append(el("p", "mut sm", "None yet."));
+    for (const o of origins) {
+      const row = el("div", "row site");
+      const b = el("button", "ghost sm", "Revoke");
+      b.onclick = () => {
+        GM_setValue(K_CONSENT, revokeConsent(GM_getValue<Consent>(K_CONSENT, {}), o));
+        if (o === location.origin && usingBridge()) showPaired(false);
+        renderSites();
+      };
+      row.append(el("code", "", o), b);
+      box.append(row);
+    }
+  }
   $("gear").addEventListener("click", () => {
     const s = root.querySelector(".settings") as HTMLElement;
     s.hidden = !s.hidden;
     $<HTMLInputElement>("origin").value = `${HUB()}/`;
+    if (!s.hidden) renderSites();
   });
   $("save").addEventListener("click", () => {
     const v = $<HTMLInputElement>("origin").value.trim().replace(/\/+$/, "");
