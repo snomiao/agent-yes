@@ -853,8 +853,7 @@ function start() {
   let polling = false;
   let flashTimer = 0;
   async function pollLoop() {
-    // Eval jobs come from the hub; the console bridge doesn't grant eval yet.
-    if (polling || usingBridge()) return;
+    if (polling) return;
     polling = true;
     let fails = 0;
     while (tabWantsPoll && token() && !retired) {
@@ -886,6 +885,9 @@ function start() {
         setTabPoll(false);
         break;
       }
+      // The console bridge answers at once (no long-poll): pace it.
+      if (usingBridge() && r.data.jobs.length === 0)
+        await new Promise((res) => setTimeout(res, 1_500));
     }
     polling = false;
   }

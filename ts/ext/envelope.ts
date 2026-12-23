@@ -22,6 +22,8 @@ export type EnvelopeInput = {
   title?: string;
   text: string;
   evalAllowed: boolean;
+  /** The eval command to show instead of `ay ext eval <id> <js>` (hub-less grants). */
+  evalCmd?: string;
 };
 
 /** Per-block cap for selected Markdown (chars). */
@@ -86,7 +88,7 @@ export function formatEnvelope(m: EnvelopeInput): string {
   const head =
     `<ay-msg-${id} from="${escapeAttr(m.from)}" t="${envelopeTime(m.t)}" ch="${escapeAttr(m.ch)}"` +
     ` to="${escapeAttr(audience(m.to))}" reply='${escapeAttr(m.reply)}'>`;
-  const evalAttr = m.evalAllowed ? ` eval="${escapeAttr(evalHint(id))}"` : "";
+  const evalAttr = m.evalAllowed ? ` eval="${escapeAttr(m.evalCmd ?? evalHint(id))}"` : "";
   const attrs = (c: { src: string; title?: string }) =>
     ` src="${escapeAttr(c.src)}"${c.title ? ` title="${escapeAttr(c.title)}"` : ""}${evalAttr}`;
   const parts = [head];

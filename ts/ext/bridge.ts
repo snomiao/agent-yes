@@ -39,6 +39,8 @@ export const BRIDGE_OPS = [
   "tail",
   "state",
   "revoke",
+  "poll",
+  "result",
 ] as const;
 export type BridgeOp = (typeof BRIDGE_OPS)[number];
 

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { grantConsent, type BridgeOp, type BridgeReq } from "./bridge.ts";
-import { BridgeHost, K_CONSENT, type BridgeAgent, type KV } from "./bridgehost.ts";
+import {
+  BridgeHost,
+  K_CONSENT,
+  chEvalCmd,
+  chReplyCmd,
+  type BridgeAgent,
+  type KV,
+} from "./bridgehost.ts";
 import { channelsFor } from "./chan.ts";
 
 const ORIGIN = "https://shop.example";
@@ -22,7 +29,7 @@ function agent(id: string, over: Partial<BridgeAgent> = {}): BridgeAgent {
   };
 }
 
-function setup(opts: { consent?: boolean; failSend?: string[] } = {}) {
+function setup(opts: { consent?: boolean; failSend?: string[]; evalOn?: boolean } = {}) {
   const store = new Map<string, unknown>();
   const kv: KV = {
     get: <T>(k: string, d: T) => (store.has(k) ? (structuredClone(store.get(k)) as T) : d),
@@ -46,11 +53,23 @@ function setup(opts: { consent?: boolean; failSend?: string[] } = {}) {
     read: async (ref: string, n = 60) => `terminal of ${ref} (${n})`,
   };
   let t = 1_000;
-  const host = new BridgeHost(kv, bridge, () => ++t);
+  const rotated: string[] = [];
+  const dropped: string[] = [];
+  const host = new BridgeHost(kv, bridge, () => ++t, {
+    replyFor: async (c) => `reply-into ${c.id}`,
+    rotate: (c) => void rotated.push(c.id),
+    ...(opts.evalOn
+      ? {
+          evalFor: async (g: { tabId: string; agentId: string }) =>
+            `eval-via ${g.tabId}/${g.agentId}`,
+          dropGrant: (g: { tabId: string; agentId: string }) => void dropped.push(g.agentId),
+        }
+      : {}),
+  });
   let n = 0;
   const call = (op: BridgeOp, args: Record<string, unknown> = {}, origin = ORIGIN) =>
     host.handle({ id: `r${++n}xxxxx`, at: 0, tabId: "tab1xxxx", origin, op, args } as BridgeReq);
-  return { host, call, sent, store };
+  return { host, call, sent, store, rotated, dropped };
 }
 
 describe("BridgeHost", () => {
@@ -108,11 +127,11 @@ describe("BridgeHost", () => {
     expect(r.status).toBe(200);
     expect(r.data.entry.to).toEqual(["a1a1a1a1a1a1"]);
     expect(r.data.failed).toEqual(["b2b2b2b2b2b2"]);
-    expect(r.data.note).toContain("eval");
     const env = sent.find((s) => s.to === "a1a1a1a1a1a1")!.text;
     expect(env).toContain("hello");
     expect(env).toContain("**sel**");
     expect(env).not.toContain('eval="');
+    expect(env).toContain(`reply-into ${pageCh!.id}`);
     expect(
       (await call("ch/send", { tabId: "t", url: URL1, chId: pageCh!.id, text: " " })).status,
     ).toBe(400);
@@ -154,15 +173,102 @@ describe("BridgeHost", () => {
     expect((await s2.call("ch/history", { id: "all" }, other)).status).toBe(200);
   });
 
-  it("leave drops the member; state and revoke answer in hub shape", async () => {
-    const { call } = setup();
+  it("leave drops the member and rotates the reply secret; state and revoke answer in hub shape", async () => {
+    const { call, rotated } = setup();
     await call("ch/join", { url: URL1, chId: pageCh!.id, agentId: "a1a1a1a1a1a1" });
     expect(
       (await call("ch/leave", { url: URL1, chId: pageCh!.id, agentId: "a1a1a1a1a1a1" })).data
         .changed,
     ).toBe(true);
     expect((await call("ch", { url: URL1 })).data[0].members).toEqual([]);
+    expect(rotated).toEqual([pageCh!.id]);
     expect((await call("state")).data).toEqual({ tabs: [], grants: [], pending: [], log: [] });
     expect((await call("revoke")).data).toEqual({ revoked: 0 });
+  });
+});
+
+describe("BridgeHost eval grants", () => {
+  const sendEval = (call: any, allowEval: boolean, tabId = "tab1xxxx") =>
+    call("ch/send", { tabId, url: URL1, chId: pageCh!.id, text: "go", allowEval });
+
+  it("each recipient gets its own eval command; the tab runs the job and the result comes back", async () => {
+    const { call, sent, host } = setup({ evalOn: true });
+    await call("ch/join", { url: URL1, chId: pageCh!.id, agentId: "a1a1a1a1a1a1" });
+    await call("ch/join", { url: URL1, chId: pageCh!.id, agentId: "b2b2b2b2b2b2" });
+    const r = await sendEval(call, true);
+    expect(r.data.grants.map((g: any) => g.agentId).sort()).toEqual([
+      "a1a1a1a1a1a1",
+      "b2b2b2b2b2b2",
+    ]);
+    expect(sent.find((x) => x.to === "a1a1a1a1a1a1")!.text).toContain(
+      'eval="eval-via tab1xxxx/a1a1a1a1a1a1"',
+    );
+    expect(sent.find((x) => x.to === "b2b2b2b2b2b2")!.text).toContain(
+      'eval="eval-via tab1xxxx/b2b2b2b2b2b2"',
+    );
+
+    const pending = host.evalFromChannel("tab1xxxx", "a1a1a1a1a1a1", "document.title");
+    const poll = await call("poll", { tab: "tab1xxxx", url: URL1 });
+    expect(poll.data.jobs.map((j: any) => j.code)).toEqual(["document.title"]);
+    expect(
+      (await call("result", { jobId: poll.data.jobs[0].jobId, ok: true, value: "Shop" })).data.ok,
+    ).toBe(true);
+    await expect(pending).resolves.toMatchObject({ ok: true, value: "Shop" });
+    expect(
+      (await call("poll", { tab: "tab1xxxx", url: URL1 })).data.log.some(
+        (e: any) => e.kind === "eval",
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses an agent without a grant and a tab that left the origin", async () => {
+    const { call, host } = setup({ evalOn: true });
+    await call("ch/join", { url: URL1, chId: pageCh!.id, agentId: "a1a1a1a1a1a1" });
+    await expect(host.evalFromChannel("tab1xxxx", "a1a1a1a1a1a1", "1")).resolves.toMatchObject({
+      ok: false,
+    });
+    await sendEval(call, true);
+    await call("poll", { tab: "tab1xxxx", url: "https://shop.example/other" });
+    host.state.seeTab("tab1xxxx", "https://elsewhere.example/");
+    await expect(host.evalFromChannel("tab1xxxx", "a1a1a1a1a1a1", "1")).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining("navigated"),
+    });
+  });
+
+  it("a send without the box, a revoke, or expiry ends the grant and drops its channel", async () => {
+    const { call, dropped, host } = setup({ evalOn: true });
+    await call("ch/join", { url: URL1, chId: pageCh!.id, agentId: "a1a1a1a1a1a1" });
+    await sendEval(call, true);
+    await sendEval(call, false);
+    expect(dropped).toEqual(["a1a1a1a1a1a1"]);
+    await sendEval(call, true);
+    expect((await call("revoke", { why: "user" })).data.revoked).toBe(1);
+    expect(dropped).toEqual(["a1a1a1a1a1a1", "a1a1a1a1a1a1"]);
+    await sendEval(call, true);
+    for (const g of host.state.grants.values()) g.renewedAt = -1e9;
+    host.sweep();
+    expect(dropped.length).toBe(3);
+    expect((await call("state")).data.grants).toEqual([]);
+    expect((await call("poll", { tab: "other000", url: URL1 })).status).toBe(400);
+  });
+});
+
+describe("chReplyCmd", () => {
+  it("joins under a per-channel topic, sends, and syncs briefly", () => {
+    const cmd = chReplyCmd("ay://ch/s.example/room1#e1." + "a".repeat(64), "u-12345678");
+    expect(cmd).toContain("ay ch join 'ay://ch/s.example/room1#e1.");
+    expect(cmd).toContain("--as page-u-12345678");
+    expect(cmd).toContain('ay ch send page-u-12345678 "..."');
+    expect(cmd).toContain("ay ch sync page-u-12345678 --quiet");
+  });
+});
+
+describe("chEvalCmd", () => {
+  it("posts the code on the grant's own topic and reads the result back", () => {
+    const cmd = chEvalCmd("ay://ch/s.example/room2#e1." + "b".repeat(64), "k1");
+    expect(cmd).toContain("--as eval-k1");
+    expect(cmd).toContain("ay ch send eval-k1 '<js>'");
+    expect(cmd).toContain("ay ch read eval-k1 | tail -n 3");
   });
 });

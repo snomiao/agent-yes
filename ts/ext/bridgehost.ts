@@ -8,6 +8,7 @@
 import { consentAllows, type BridgeReq, type Consent } from "./bridge.ts";
 import { channelsFor, chLabel, type ChEntry, type Channel } from "./chan.ts";
 import { formatEnvelope, newMsgId, type ExtCtx } from "./envelope.ts";
+import { ExtState, type JobResult } from "./state.ts";
 
 /** What the console exports (lab/ui/index.html, window.__ayBridge). */
 export type ConsoleBridge = {
@@ -39,15 +40,92 @@ export const HISTORY_KEEP = 200;
 /** In the envelope, where a hub would name `ay ext say`: the page shows the terminal. */
 export const BRIDGE_REPLY = "answer in your terminal: the page shows it";
 
+/**
+ * The eval command for one grant: post the code on that grant's own channel, hold
+ * the mesh while the tab runs it, then read the result the console posted back.
+ */
+export function chEvalCmd(link: string, key: string): string {
+  const t = `eval-${key}`;
+  return (
+    `ay ch join '${link}' --as ${t} >/dev/null 2>&1; ` +
+    `ay ch send ${t} '<js>' && (ay ch sync ${t} --quiet & p=$!; sleep 20; kill $p); ay ch read ${t} | tail -n 3`
+  );
+}
+
+/** The `ay ch` topic an agent joins to answer into page channel `id`. */
+export const chTopic = (id: string) => `page-${id}`;
+
+/**
+ * The reply command for a page channel reached over `ay ch` (works with any `ay`
+ * that has `ay ch`, 1.30x+): join once, write the answer, then hold the mesh long
+ * enough for the console tab to receive it. Nothing stores it in between.
+ */
+export function chReplyCmd(link: string, id: string): string {
+  const t = chTopic(id);
+  return (
+    `ay ch join '${link}' --as ${t} >/dev/null 2>&1; ` +
+    `ay ch send ${t} "..." && (ay ch sync ${t} --quiet & p=$!; sleep 15; kill $p)`
+  );
+}
+
 type Stored = Record<string, { kind: Channel["kind"]; key: string; agents: string[] }>;
 type Res = { status: number; data: any };
+
+/** How the leader lets agents answer: a reply command per channel, and a hook when membership drops. */
+export type ReplyPath = {
+  replyFor(c: Channel): Promise<string>;
+  /** An agent left `c`: forget its reply secret so the old one stops working. */
+  rotate?(c: Channel): void;
+  /** The eval command for one grant (its own channel); absent → no eval in this mode. */
+  evalFor?(g: { tabId: string; agentId: string }): Promise<string>;
+  /** A grant ended (revoked, sent without eval, expired): close its channel, drop its secret. */
+  dropGrant?(g: { tabId: string; agentId: string }): void;
+};
 
 export class BridgeHost {
   constructor(
     private kv: KV,
     private bridge: ConsoleBridge,
     private now: () => number = Date.now,
-  ) {}
+    private replies: ReplyPath = { replyFor: async () => BRIDGE_REPLY },
+  ) {
+    this.state = new ExtState(now);
+  }
+  /** Eval grants, as the hub keeps them: per tab and agent, pinned to the origin, idle-expiring. */
+  readonly state: ExtState;
+
+  private grantKeys() {
+    return new Set([...this.state.grants.values()].map((g) => `${g.tabId} ${g.agentId}`));
+  }
+  /** Tell the reply path about grants that disappeared since `before`. */
+  private dropped(before: Set<string>) {
+    const now = this.grantKeys();
+    for (const k of before)
+      if (!now.has(k)) {
+        const [tabId, agentId] = k.split(" ") as [string, string];
+        this.replies.dropGrant?.({ tabId, agentId });
+      }
+  }
+  /** Expire idle grants and gone tabs; call every few seconds. */
+  sweep() {
+    const before = this.grantKeys();
+    this.state.sweep();
+    this.dropped(before);
+  }
+  /**
+   * Code an agent posted on its grant channel: run it in the granted tab (as a job
+   * that tab's poll picks up) and resolve with the result.
+   */
+  evalFromChannel(
+    tabId: string,
+    agentId: string,
+    code: string,
+    timeoutMs = 30_000,
+  ): Promise<JobResult> {
+    const r = this.state.resolveGrant(tabId, { pid: null, agentId });
+    if (!("grant" in r)) return Promise.resolve({ ok: false, error: r.error });
+    return this.state.enqueue(r.grant, `j${newMsgId()}`, code, timeoutMs);
+  }
 
   private chs(): Stored {
     return this.kv.get<Stored>(K_CHANNELS, {});
@@ -64,7 +142,8 @@ export class BridgeHost {
   history(id: string): ChEntry[] {
     return this.kv.get<ChEntry[]>(kHistory(id), []);
   }
-  private append(id: string, e: ChEntry) {
+  /** Add an entry to a channel's history (also used for replies arriving over `ay ch`). */
+  append(id: string, e: ChEntry) {
     this.kv.set(kHistory(id), [...this.history(id), e].slice(-HISTORY_KEEP));
   }
   /** Live agents the console can address by agent id. */
@@ -101,7 +180,36 @@ export class BridgeHost {
     const a = req.args as Record<string, any>;
     switch (req.op) {
       case "state":
-        return { status: 200, data: { tabs: [], grants: [], pending: [], log: [] } };
+        this.sweep();
+        return { status: 200, data: this.state.snapshot() };
+      case "poll": {
+        const tabId = String(a.tab ?? "");
+        if (!tabId || tabId !== req.tabId) return { status: 400, data: { error: "tab required" } };
+        this.state.seeTab(tabId, String(a.url ?? ""), a.title ? String(a.title) : "");
+        const jobs = this.state.take(tabId);
+        return {
+          status: 200,
+          data: {
+            jobs: jobs.map((j) => ({
+              jobId: j.jobId,
+              agentId: j.agentId,
+              code: j.code,
+              timeoutMs: j.timeoutMs,
+            })),
+            grants: this.state.grantsFor(tabId),
+            log: this.state.log.filter((e) => e.tabId === tabId).slice(-30),
+          },
+        };
+      }
+      case "result": {
+        const ok = this.state.finish(String(a.jobId), {
+          ok: !!a.ok,
+          value: a.value,
+          error: a.error ? String(a.error) : undefined,
+          logs: Array.isArray(a.logs) ? a.logs.map(String) : undefined,
+        });
+        return { status: 200, data: { ok } };
+      }
       case "agents":
         return {
           status: 200,
@@ -193,8 +301,16 @@ export class BridgeHost {
           return { status: 502, data: { error: String((e as Error).message ?? e), text: "" } };
         }
       }
-      case "revoke":
-        return { status: 200, data: { revoked: 0 } };
+      case "revoke": {
+        // A page revokes only its own tab's grants.
+        const before = this.grantKeys();
+        const n = this.state.revoke(
+          { tabId: req.tabId, agentId: a.agentId ? String(a.agentId) : undefined },
+          String(a.why ?? "revoked by user"),
+        );
+        this.dropped(before);
+        return { status: 200, data: { revoked: n } };
+      }
     }
     return { status: 404, data: { error: `no route ${req.op}` } };
   }
@@ -242,6 +358,7 @@ export class BridgeHost {
         : cur.filter((x) => x !== agentId);
     const changed = next.length !== cur.length;
     this.setMembers(c, next);
+    if (route === "ch/leave" && changed) this.replies.rotate?.(c);
     if (route === "ch/join" && a.announce && agent) {
       const mid = newMsgId();
       const envelope = formatEnvelope({
@@ -249,13 +366,13 @@ export class BridgeHost {
         from: "you (browser)",
         ch: chLabel(c),
         to: next,
-        reply: BRIDGE_REPLY,
+        reply: await this.replies.replyFor(c),
         ctx: [],
         src: a.url ? String(a.url) : undefined,
         title: a.title ? String(a.title) : undefined,
         text:
           "You were connected to this page (dragged in from the agent-yes console). " +
-          "Messages in this channel now reach you; the page shows your terminal.",
+          "Messages in this channel now reach you; answer with the reply command.",
         evalAllowed: false,
       });
       let ok = true;
@@ -295,22 +412,40 @@ export class BridgeHost {
     const rows = this.live();
     const targets = this.members(c.id).filter((id) => rows.some((r) => r.agentId === id));
     const mid = newMsgId();
-    const envelope = formatEnvelope({
-      id: mid,
-      from: "you (browser)",
-      ch: chLabel(c),
-      to: targets,
-      reply: BRIDGE_REPLY,
-      ctx,
-      src: String(a.url),
-      title: a.title ? String(a.title) : undefined,
-      text,
-      // Eval grants need their own channel per grant (docs/ext.md); not in this mode yet.
-      evalAllowed: false,
-    });
+    const tabId = String(a.tabId);
+    const evalOn = !!a.allowEval && !!this.replies.evalFor;
+    // Grant (or, without the box, revoke) before delivery, as the hub does.
+    const before = this.grantKeys();
+    for (const id of targets)
+      this.state.recordMsg({
+        msgId: mid,
+        tabId,
+        url: String(a.url),
+        title: a.title ? String(a.title) : undefined,
+        agentId: id,
+        pid: rows.find((r) => r.agentId === id)?.pid ?? null,
+        evalAllowed: evalOn,
+      });
+    this.dropped(before);
+    const reply = await this.replies.replyFor(c);
+    const envelopeFor = async (id: string) =>
+      formatEnvelope({
+        id: mid,
+        from: "you (browser)",
+        ch: chLabel(c),
+        to: targets,
+        reply,
+        ctx,
+        src: String(a.url),
+        title: a.title ? String(a.title) : undefined,
+        text,
+        evalAllowed: evalOn,
+        // Each agent gets its own grant channel; nobody else can use it.
+        evalCmd: evalOn ? await this.replies.evalFor!({ tabId, agentId: id }) : undefined,
+      });
     const results = await Promise.all(
-      targets.map((id) =>
-        this.bridge.send(id, envelope).then(
+      targets.map(async (id) =>
+        this.bridge.send(id, await envelopeFor(id)).then(
           () => true,
           () => false,
         ),
@@ -332,8 +467,7 @@ export class BridgeHost {
       data: {
         entry,
         failed,
-        grants: [],
-        ...(a.allowEval ? { note: "eval needs the ay ext hub for now" } : {}),
+        grants: this.state.grantsFor(tabId),
       },
     };
   }

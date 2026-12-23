@@ -24,7 +24,13 @@ import {
   validateReq,
   type Lease,
 } from "../../ts/ext/bridge.ts";
-import { BridgeHost, type ConsoleBridge, type KV } from "../../ts/ext/bridgehost.ts";
+import {
+  BridgeHost,
+  type ConsoleBridge,
+  type KV,
+  type ReplyPath,
+} from "../../ts/ext/bridgehost.ts";
+import { startReplies } from "./replies";
 
 const K_REQ = "bridge:req";
 const K_LEASE = "bridge:lease";
@@ -94,7 +100,16 @@ export function startBridgeLeader(): () => void {
   const consoleBridge = (unsafeWindow as any).__ayBridge as ConsoleBridge | undefined;
   if (!consoleBridge?.agents) return () => {};
   const me = rid();
-  const host = new BridgeHost(kv, consoleBridge);
+  // Replies travel over per-channel `ay ch` channels this tab holds open.
+  let replies: ReturnType<typeof startReplies> | null = null;
+  const path: ReplyPath = {
+    replyFor: (c) => replies!.path.replyFor(c),
+    rotate: (c) => replies?.path.rotate?.(c),
+    evalFor: (g) => replies!.path.evalFor!(g),
+    dropGrant: (g) => replies?.path.dropGrant?.(g),
+  };
+  const host = new BridgeHost(kv, consoleBridge, Date.now, path);
+  replies = startReplies(host);
   const limiter = new RateLimiter();
   const seen = new SeenIds();
   let leading = false;
@@ -118,6 +133,7 @@ export function startBridgeLeader(): () => void {
     GM_setValue(kRes(req.id), res);
   });
   return () => {
+    replies?.stop();
     clearInterval(timer);
     document.removeEventListener("visibilitychange", beat);
     GM_removeValueChangeListener(lid);
