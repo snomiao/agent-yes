@@ -29,7 +29,9 @@ function agent(id: string, over: Partial<BridgeAgent> = {}): BridgeAgent {
   };
 }
 
-function setup(opts: { consent?: boolean; failSend?: string[]; evalOn?: boolean } = {}) {
+function setup(
+  opts: { consent?: boolean; failSend?: string[]; evalOn?: boolean; failRead?: boolean } = {},
+) {
   const store = new Map<string, unknown>();
   const kv: KV = {
     get: <T>(k: string, d: T) => (store.has(k) ? (structuredClone(store.get(k)) as T) : d),
@@ -50,7 +52,10 @@ function setup(opts: { consent?: boolean; failSend?: string[]; evalOn?: boolean 
       sent.push({ to: ref, text });
       return true;
     },
-    read: async (ref: string, n = 60) => `terminal of ${ref} (${n})`,
+    read: async (ref: string, n = 60) => {
+      if (opts.failRead) throw new Error("console lost it");
+      return `terminal of ${ref} (${n})`;
+    },
   };
   let t = 1_000;
   const rotated: string[] = [];
@@ -271,5 +276,87 @@ describe("chEvalCmd", () => {
     expect(cmd).toContain("--as eval-k1");
     expect(cmd).toContain("ay ch send eval-k1 '<js>'");
     expect(cmd).toContain("ay ch read eval-k1 | tail -n 3");
+  });
+});
+
+describe("BridgeHost edges", () => {
+  it("works with its defaults (clock, and a reply path that points at the terminal)", async () => {
+    const store = new Map<string, unknown>([[K_CONSENT, grantConsent({}, ORIGIN, 1)]]);
+    const kv: KV = {
+      get: <T>(k: string, d: T) => (store.has(k) ? (store.get(k) as T) : d),
+      set: (k, v) => void store.set(k, v),
+    };
+    const sent: string[] = [];
+    const host = new BridgeHost(kv, {
+      agents: () => [agent("a1a1a1a1a1a1")],
+      send: async (_r, t) => (sent.push(t), true),
+      read: async () => "",
+    });
+    const req = (op: BridgeOp, args: Record<string, unknown>) =>
+      host.handle({ id: "r1xxxxxx", at: 0, tabId: "tab1xxxx", origin: ORIGIN, op, args });
+    await req("ch/join", {
+      url: URL1,
+      chId: pageCh!.id,
+      agentId: "a1a1a1a1a1a1",
+      announce: true,
+      title: "T",
+    });
+    expect(sent[0]).toContain("answer in your terminal");
+    expect(host.history(pageCh!.id)[0]!.t).toBeGreaterThan(0);
+  });
+
+  it("describes a stored member that left the console, and filters history by time", async () => {
+    const { call, store } = setup();
+    await call("ch/join", { url: URL1, chId: pageCh!.id, agentId: "a1a1a1a1a1a1", announce: true });
+    const chs = store.get("bridge:chs") as any;
+    chs[pageCh!.id].agents.push("f0f0f0f0f0f0");
+    store.set("bridge:chs", chs);
+    const ch = (await call("ch", { url: URL1 })).data[0];
+    expect(ch.members.find((m: any) => m.agentId === "f0f0f0f0f0f0")).toMatchObject({
+      cli: "?",
+      alive: false,
+    });
+    const all = (await call("ch/history", { id: pageCh!.id })).data;
+    expect((await call("ch/history", { id: pageCh!.id, since: all.at(-1).t })).data).toEqual([]);
+    // The site channel's history is readable before anyone joined it.
+    expect((await call("ch/history", { id: siteCh!.id })).status).toBe(200);
+    expect((await call("ch/history", { id: "o-00000000" })).status).toBe(403);
+  });
+
+  it("poll needs its own tab; result carries errors and logs", async () => {
+    const { call, host } = setup({ evalOn: true });
+    expect((await call("poll", {})).status).toBe(400);
+    await call("ch/join", { url: URL1, chId: pageCh!.id, agentId: "a1a1a1a1a1a1" });
+    await call("ch/send", {
+      tabId: "tab1xxxx",
+      url: URL1,
+      chId: pageCh!.id,
+      text: "x",
+      allowEval: true,
+      title: "T",
+    });
+    const p = host.evalFromChannel("tab1xxxx", "a1a1a1a1a1a1", "boom()");
+    const job = (await call("poll", { tab: "tab1xxxx", title: "T" })).data.jobs[0];
+    await call("result", { jobId: job.jobId, ok: false, error: "ReferenceError", logs: ["a", 1] });
+    await expect(p).resolves.toEqual({ ok: false, error: "ReferenceError", logs: ["a", "1"] });
+    expect((await call("revoke", { agentId: "a1a1a1a1a1a1" })).data.revoked).toBe(1);
+  });
+
+  it("reports the console failing to read or type", async () => {
+    const { call } = setup({ failRead: true, failSend: ["a1a1a1a1a1a1"] });
+    await call("ch/join", { url: URL1, chId: pageCh!.id, agentId: "a1a1a1a1a1a1", announce: true });
+    expect((await call("ch/history", { id: pageCh!.id })).data[0].to).toEqual([]);
+    const t = await call("tail", { url: URL1, agent: "a1a1a1a1a1a1" });
+    expect(t).toMatchObject({ status: 502, data: { text: "" } });
+    expect(
+      (await call("term/send", { url: URL1, agentId: "a1a1a1a1a1a1", text: "ls" })).status,
+    ).toBe(502);
+    expect((await call("term/send", { url: URL1 })).status).toBe(400);
+  });
+});
+
+describe("chReplyCmd names", () => {
+  it("falls back to 'agent' when the name has nothing usable", () => {
+    expect(chReplyCmd("ay://x", "u-1", "';|&")).toContain("--name 'agent'");
   });
 });
