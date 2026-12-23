@@ -24,7 +24,7 @@ export function initials(name) {
     .toUpperCase();
 }
 
-async function authRequest(path, body) {
+async function authRequest(path, body, retried = false) {
   const response = await fetch(API + path, {
     method: body === undefined ? "GET" : "POST",
     credentials: "same-origin",
@@ -32,6 +32,12 @@ async function authRequest(path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: "no-store",
   });
+  // Rate limited: wait the server's hint once (capped) instead of failing.
+  if (response.status === 429 && !retried) {
+    const wait = Math.min(Number(response.headers.get("x-retry-after")) || 2, 15);
+    await new Promise((r) => setTimeout(r, wait * 1000));
+    return authRequest(path, body, true);
+  }
   const data = await response.json().catch(() => null);
   if (!response.ok) throw new Error("Authentication is temporarily unavailable. Please try again.");
   return data;

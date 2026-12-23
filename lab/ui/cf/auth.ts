@@ -104,6 +104,10 @@ export function authOptions(env: AuthEnv): BetterAuthOptions {
       modelName: "auth_rate_limit",
       window: 60,
       max: 100,
+      // get-session is a read that every open console tab makes (account menu,
+      // device sync). With several tabs on one IP the shared 100/min budget ran
+      // out and signed-in users saw "Account is temporarily unavailable".
+      customRules: { "/get-session": { window: 60, max: 1000 } },
     },
     advanced: {
       disableOriginCheck: false,

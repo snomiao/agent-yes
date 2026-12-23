@@ -67,13 +67,26 @@ export function mountDeviceSync({
   };
   const remembers = () => owner && localStorage.getItem(ownerKey) === owner;
   const canSelect = () => remembers() || (!navigator.onLine && !!localStorage.getItem(ownerKey));
-  const session = async () => {
-    const res = await fetch("/api/auth/get-session", {
-      cache: "no-store",
-      signal: AbortSignal.timeout(5000),
+  // Every sync exchange asks who is signed in. Share one answer for a few
+  // seconds (and one request in flight) so busy rooms don't spend the auth
+  // rate limit that the account menu also needs.
+  let sessionCache = null;
+  const session = () => {
+    const now = Date.now();
+    if (sessionCache && now - sessionCache.at < 10_000) return sessionCache.value;
+    const value = (async () => {
+      const res = await fetch("/api/auth/get-session", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) throw Error();
+      return (await res.json())?.user?.id || null;
+    })();
+    sessionCache = { at: now, value };
+    value.catch(() => {
+      if (sessionCache?.value === value) sessionCache = null;
     });
-    if (!res.ok) throw Error();
-    return (await res.json())?.user?.id || null;
+    return value;
   };
   function render() {
     const rooms = loadRooms();
