@@ -28,21 +28,80 @@ page keeps open (see below) is `<base>/w/`, as on agent-yes.com.
 
 The published copy. `https://agent-yes.com/ext/` serves the page and
 `agent-yes.user.js` (built by `ext/hosted.ts` during the site deploy, from
-`lab/ui/cf/build-assets.sh`). The script installs and updates from there, keeps
-`https://agent-yes.com/w/` open as its console, and talks to the hub on the
-visitor's own machine:
+`lab/ui/cf/build-assets.sh`). The script installs and updates from there and keeps
+`https://agent-yes.com/w/` open as its console. It needs nothing else installed:
+with no hub it reaches your agents through that console tab (see "Without a hub").
+
+A hub is optional, for agents the console can't reach or to skip the console tab:
 
 ```bash
 npm i -g agent-yes
 ay ext up        # hub on http://127.0.0.1:5262/agent-yes; no local build needed
-# open https://agent-yes.com/ext/ → Install, reload; it pairs with the local hub
 ```
 
 An npm install has no userscript source, so `ay ext up` only starts the hub, and
-the hub's own `/agent-yes/ext/` redirects to agent-yes.com. Agent traffic still
-goes only between the browser and `127.0.0.1`; agent-yes.com serves static files.
-A hub on another machine (a tailnet URL) goes in the panel's settings, and the
-console then follows that hub (`<hub>/w/`).
+the hub's own `/agent-yes/ext/` redirects to agent-yes.com. A hub that answers (or
+one set in the panel's settings) always wins over the console bridge. A hub on
+another machine (a tailnet URL) goes in the settings, and the console then follows
+that hub (`<hub>/w/`).
+
+## Without a hub
+
+The console tab (agent-yes.com/w/, which already holds your WebRTC rooms) does
+what the hub does: agent list, channels, sends, the terminal tab, replies and eval
+grants. Page consoles reach it through the userscript's own storage:
+
+```
+page tab   ── GM "bridge:req" { id, at, tabId, origin, op, args } ──▶ leader console tab
+           ◀── GM "bridge:res:<id>" { status, data } ─────────────────
+leader     ── window.__ayBridge.send/read/agents ──▶ the console's own connections
+agents     ── `ay ch` (E2E) ──▶ replies and eval code ──▶ leader ──▶ page
+```
+
+- **Secrets stay in the console origin.**
+  - The console exports a command-only `window.__ayBridge`: `agents()`,
+    `send(ref, text)`, `read(ref, n)` and `onChange(cb)`.
+  - No token, room secret or transport is reachable through it.
+  - Read-only shares refuse sends.
+- **One bus, invisible to pages.**
+  - Requests and answers are values in the userscript's storage, which pages
+    can't read or write.
+  - Nothing goes over `postMessage`, `BroadcastChannel` or DOM attributes.
+  - The leader checks every request: op whitelist, ids, age, a 512 KiB cap, a
+    per-tab rate limit, duplicates dropped, and an origin taken from the
+    userscript (never the page) with URLs limited to it.
+- **Consent per site.**
+  - The first use on a site asks in the panel ("Allow this site"), and only a
+    real click grants it; the official ext page is the one exception.
+  - Settings list the allowed sites with a Revoke button for each.
+  - A page sees and posts to only its own origin's channels and `all`.
+  - It can type into, or read, only agents connected to it.
+- **One leader.**
+  - Console tabs share a lease in the userscript's storage (2 s beat, 6 s
+    stale).
+  - A visible tab takes it from a hidden one, since Chrome throttles background
+    tabs.
+- **Replies.**
+  - Each page channel with members gets its own end-to-end encrypted `ay ch`
+    channel, held open by the leader.
+  - The envelope's `reply` joins it, sends and syncs for a few seconds. This
+    works with any `ay` that has `ay ch`.
+  - The secret is replaced when an agent leaves.
+- **Eval.**
+  - Grants work as with the hub: per tab and agent, pinned to the origin, 30
+    minutes idle, and ended by a send without the box or a revoke.
+  - Each grant has its own channel, given only to that agent in the `eval`
+    attribute.
+  - Code posted there runs only in the granted tab, through the panel's usual
+    poll and result loop. The result goes back on that channel and every run
+    shows in the Eval log.
+  - An ended grant closes its channel and forgets its secret.
+- **Only real input drives the panel.**
+  - The panel sits in a closed shadow root.
+  - A capture listener drops every untrusted event, so a page can't tick
+    "allow eval", press Send or connect an agent.
+  - Drops and the Alt+A hotkey require `isTrusted`.
+- **The console can't be framed:** `frame-ancestors 'none'` on /w/.
 
 ## Goal
 
