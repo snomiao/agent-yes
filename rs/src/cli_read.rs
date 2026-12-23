@@ -688,8 +688,8 @@ pub(crate) fn resolve_one(
         return Ok(matches[0].clone());
     }
 
-    // On interactive Unix TTY, hand back to JS for the arrow-key picker.
-    if std::io::stderr().is_terminal() && !cfg!(windows) {
+    // On an interactive terminal, hand back to JS for the arrow-key picker.
+    if std::io::stderr().is_terminal() && (!cfg!(windows) || std::io::stdin().is_terminal()) {
         return Err(ResolveError::HandBack);
     }
 
@@ -807,12 +807,125 @@ fn record_read(target_pid: u32) {
     }
 }
 
-fn is_user_typing(pid: u32) -> bool {
+fn last_stdin_at(pid: u32) -> Option<i64> {
     let p = global_dir().join("activity").join(format!("{pid}.stdin"));
     fs::read_to_string(p)
         .ok()
         .and_then(|s| s.trim().parse::<i64>().ok())
-        .is_some_and(|t| now_ms() - t < TYPING_WINDOW_MS)
+        .filter(|&ms| ms > 0)
+}
+
+/// Last AUTOMATED delivered input (`activity/<pid>.input`): idle clock only.
+fn last_input_at(pid: u32) -> Option<i64> {
+    let p = global_dir().join("activity").join(format!("{pid}.input"));
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|&ms| ms > 0)
+}
+
+fn is_user_typing(pid: u32) -> bool {
+    last_stdin_at(pid).is_some_and(|t| now_ms() - t < TYPING_WINDOW_MS)
+}
+
+/// Latest of the known activity timestamps, falling back to `started_at`.
+/// Mirrors `pickLastActive` in `ts/lsIdle.ts`.
+pub fn pick_last_active(started_at: i64, times: &[Option<i64>]) -> i64 {
+    let mut best = started_at;
+    for &t in times {
+        if let Some(v) = t {
+            if v > best {
+                best = v;
+            }
+        }
+    }
+    best
+}
+
+/// Output log (or stream events file) mtime combined with the last terminal
+/// keystroke, falling back to `started_at`. Mirrors `deriveLastActiveAt` in
+/// `ts/subcommands.ts`.
+pub fn derive_last_active_at(rec: &PidRecord) -> i64 {
+    let output_at = if crate::stream::state::is_stream_record(rec) {
+        let events_path =
+            crate::stream::state::event_file_for(rec.log_file.as_deref(), &rec.cwd, rec.pid);
+        events_path
+            .to_str()
+            .and_then(file_mtime_ms)
+            .or_else(|| rec.log_file.as_deref().and_then(file_mtime_ms))
+    } else {
+        rec.log_file.as_deref().and_then(file_mtime_ms)
+    };
+    let stdin_at = last_stdin_at(rec.pid);
+    pick_last_active(
+        rec.started_at,
+        &[output_at, stdin_at, last_input_at(rec.pid)],
+    )
+}
+
+/// `last_active` (ISO UTC ms) and `idle_for_s` (whole non-negative seconds)
+/// added to each `ay ls --json` row. Mirrors `idleFields` in `ts/lsIdle.ts`.
+pub fn idle_fields(last_active_at: Option<i64>, now_ms_val: i64) -> (Option<String>, Option<i64>) {
+    let Some(at) = last_active_at else {
+        return (None, None);
+    };
+    let Some(dt) = chrono::DateTime::from_timestamp_millis(at) else {
+        return (None, None);
+    };
+    let iso = dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let idle_for_s = (now_ms_val - at).max(0) / 1000;
+    (Some(iso), Some(idle_for_s))
+}
+
+/// Parse an `--idle-over` value (`"90s"`, `"30m"`, `"3h"`, `"7d"`; a bare
+/// number is seconds) into milliseconds. Returns `None` for non-positive or
+/// malformed input. Mirrors `parseIdleOver` in `ts/lsIdle.ts`.
+pub fn parse_idle_over(value: &str) -> Option<i64> {
+    let s = value.trim();
+    if s.is_empty() {
+        return None;
+    }
+    // Bare positive number = seconds.
+    if s.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && s.bytes().any(|b| b.is_ascii_digit())
+        && s.bytes().filter(|&b| b == b'.').count() <= 1
+    {
+        let secs: f64 = s.parse().ok()?;
+        let ms = secs * 1000.0;
+        return if ms.is_finite() && ms.round() >= 1.0 && ms <= (i64::MAX as f64) {
+            Some(ms.round() as i64)
+        } else {
+            None
+        };
+    }
+
+    // `<number>[whitespace]<unit>` matching npm `ms`.
+    let unit_start = s.find(|c: char| !c.is_ascii_digit() && c != '.' && c != '+' && c != '-')?;
+    let num_str = s[..unit_start].trim();
+    let unit = s[unit_start..].trim().to_ascii_lowercase();
+    if num_str.is_empty() || unit.is_empty() {
+        return None;
+    }
+    let n: f64 = num_str.parse().ok()?;
+    if !n.is_finite() || n <= 0.0 {
+        return None;
+    }
+    let mult: f64 = match unit.as_str() {
+        "ms" | "msec" | "msecs" | "millisecond" | "milliseconds" => 1.0,
+        "s" | "sec" | "secs" | "second" | "seconds" => 1_000.0,
+        "m" | "min" | "mins" | "minute" | "minutes" => 60_000.0,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000.0,
+        "d" | "day" | "days" => 86_400_000.0,
+        "w" | "week" | "weeks" => 604_800_000.0,
+        "y" | "yr" | "yrs" | "year" | "years" => 31_557_600_000.0,
+        _ => return None,
+    };
+    let ms = n * mult;
+    if ms.is_finite() && ms.round() >= 1.0 && ms <= (i64::MAX as f64) {
+        Some(ms.round() as i64)
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -892,17 +1005,54 @@ struct LiveStateInfo {
     activity: Option<String>,
     log_mtime_ms: Option<i64>,
     screen_lines: Option<Vec<String>>,
+    cost_usd: Option<f64>,
+    pending_req: Option<crate::stream::types::PendingRequest>,
 }
 
 fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
     let alive = rec.record.status != "exited" && is_process_alive(rec.record.pid);
     if !alive {
+        let cost_usd = if crate::stream::state::is_stream_record(&rec.record) {
+            crate::stream::state::read_stream_snapshot(&rec.record).cost_usd
+        } else {
+            None
+        };
         return LiveStateInfo {
             state: "stopped",
             question: None,
             activity: None,
             log_mtime_ms: rec.record.log_file.as_deref().and_then(file_mtime_ms),
             screen_lines: None,
+            cost_usd,
+            pending_req: None,
+        };
+    }
+
+    if crate::stream::state::is_stream_record(&rec.record) {
+        let snap = crate::stream::state::read_stream_snapshot(&rec.record);
+        let events_path = crate::stream::state::event_file_for(
+            rec.record.log_file.as_deref(),
+            &rec.record.cwd,
+            rec.record.pid,
+        );
+        let events_mtime = events_path
+            .to_str()
+            .and_then(file_mtime_ms)
+            .or_else(|| rec.record.log_file.as_deref().and_then(file_mtime_ms));
+        let state: &'static str = match snap.state.as_str() {
+            "idle" => "idle",
+            "needs_input" => "needs_input",
+            "stuck" => "stuck",
+            _ => "active",
+        };
+        return LiveStateInfo {
+            state,
+            question: snap.question,
+            activity: snap.model.map(|m| format!("stream · {m}")),
+            log_mtime_ms: events_mtime,
+            screen_lines: None,
+            cost_usd: snap.cost_usd,
+            pending_req: snap.pending_req,
         };
     }
 
@@ -930,6 +1080,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
             activity,
             log_mtime_ms,
             screen_lines,
+            cost_usd: None,
+            pending_req: None,
         };
     }
 
@@ -940,6 +1092,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
             activity,
             log_mtime_ms,
             screen_lines,
+            cost_usd: None,
+            pending_req: None,
         };
     }
 
@@ -952,6 +1106,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
                     activity,
                     log_mtime_ms,
                     screen_lines,
+                    cost_usd: None,
+                    pending_req: None,
                 };
             }
         }
@@ -963,6 +1119,8 @@ fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
         activity,
         log_mtime_ms,
         screen_lines,
+        cost_usd: None,
+        pending_req: None,
     }
 }
 
@@ -1174,14 +1332,61 @@ List running agents. Optionally filter by keyword (pid, cwd substring, or prompt
 For per-agent CPU/memory usage, see `ay ps`.
 
 Options:
-      --all          Show all agents including exited ones
-      --active       Only show agents with an alive process
-      --json         Output as JSON array
-      --latest       Show only the most recent agent
-      --cwd <dir>    Restrict to agents whose cwd starts with dir
-      --local        Only this machine's agents — skip configured remotes
-  -h, --help         Show this help
+      --all                Show all agents including exited ones
+      --active             Only show agents with an alive process
+      --json               Output as JSON array
+      --idle-over <dur>    Only agents idle for at least this long (e.g. 90m, 3h, 7d; bare number is seconds)
+      --latest             Show only the most recent agent
+      --cwd <dir>          Restrict to agents whose cwd starts with dir
+      --local              Only this machine's agents — skip configured remotes
+  -h, --help               Show this help
 ";
+
+fn build_ls_json_row(
+    r: &EnrichedRecord,
+    live: &LiveStateInfo,
+    last_active_at: Option<i64>,
+    now: i64,
+) -> Value {
+    let (last_active, idle_for_s) = idle_fields(last_active_at, now);
+    let mut val = serde_json::to_value(&r.record).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("workdir".into(), json!(r.workdir));
+        obj.insert("workdir_source".into(), json!(r.workdir_source));
+        obj.insert("workdir_at".into(), json!(r.workdir_at));
+        obj.insert("state".into(), json!(live.state));
+        obj.insert("question".into(), json!(live.question));
+        obj.insert("last_active".into(), json!(last_active));
+        obj.insert("idle_for_s".into(), json!(idle_for_s));
+        if let Some(c) = live.cost_usd {
+            obj.insert("cost_usd".into(), json!(c));
+        }
+        if let Some(ref pr) = live.pending_req {
+            obj.insert("pending_req".into(), json!(pr));
+        }
+    }
+    val
+}
+
+fn filter_idle_over_records(
+    records: Vec<EnrichedRecord>,
+    last_active: &HashMap<u32, i64>,
+    min_ms: i64,
+    now: i64,
+) -> Vec<EnrichedRecord> {
+    records
+        .into_iter()
+        .filter(|r| {
+            let alive = r.record.status != "exited" && is_process_alive(r.record.pid);
+            if !alive {
+                return false;
+            }
+            last_active
+                .get(&r.record.pid)
+                .is_some_and(|&at| now - at >= min_ms)
+        })
+        .collect()
+}
 
 pub fn run_ls(args: &[String]) -> CliOutcome {
     let mut all = false;
@@ -1190,6 +1395,7 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
     let mut latest = false;
     let mut local = false;
     let mut cwd_scope: Option<String> = None;
+    let mut idle_over_raw: Option<String> = None;
     let mut help = false;
     let mut positionals: Vec<String> = Vec::new();
 
@@ -1203,6 +1409,17 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
             "--json" => json_out = true,
             "--latest" => latest = true,
             "--local" => local = true,
+            "--idle-over" => {
+                if let Some(val) = args.get(i + 1) {
+                    idle_over_raw = Some(val.clone());
+                    i += 1;
+                } else {
+                    idle_over_raw = Some(String::new());
+                }
+            }
+            _ if a.starts_with("--idle-over=") => {
+                idle_over_raw = Some(a["--idle-over=".len()..].to_string());
+            }
             "--cwd" => {
                 let Some(val) = args.get(i + 1) else {
                     write_stderr("ay ls: --cwd requires a directory\n");
@@ -1254,6 +1471,19 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
         return CliOutcome::Exit(0);
     }
 
+    let idle_over_ms = match idle_over_raw {
+        None => None,
+        Some(raw) => match parse_idle_over(&raw) {
+            Some(ms) => Some(ms),
+            None => {
+                write_stderr(&format!(
+                    "ay ls: --idle-over wants a duration like 90m, 3h or 7d, got \"{raw}\"\n"
+                ));
+                return CliOutcome::Exit(2);
+            }
+        },
+    };
+
     let keyword = if positionals.is_empty() {
         None
     } else {
@@ -1270,6 +1500,7 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
         return CliOutcome::HandBack;
     }
 
+    let now = now_ms();
     let mut records = list_records(
         keyword.as_deref(),
         &ListOpts {
@@ -1279,6 +1510,13 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
             cwd_scope,
         },
     );
+    let last_active_map: HashMap<u32, i64> = records
+        .iter()
+        .map(|r| (r.record.pid, derive_last_active_at(&r.record)))
+        .collect();
+    if let Some(min_ms) = idle_over_ms {
+        records = filter_idle_over_records(records, &last_active_map, min_ms, now);
+    }
     if latest && records.len() > 1 {
         records.truncate(1);
     }
@@ -1287,15 +1525,12 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
         let mut out_arr = Vec::with_capacity(records.len());
         for r in &records {
             let live = derive_live_state(r);
-            let mut val = serde_json::to_value(&r.record).unwrap_or_else(|_| json!({}));
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("workdir".into(), json!(r.workdir));
-                obj.insert("workdir_source".into(), json!(r.workdir_source));
-                obj.insert("workdir_at".into(), json!(r.workdir_at));
-                obj.insert("state".into(), json!(live.state));
-                obj.insert("question".into(), json!(live.question));
-            }
-            out_arr.push(val);
+            out_arr.push(build_ls_json_row(
+                r,
+                &live,
+                last_active_map.get(&r.record.pid).copied(),
+                now,
+            ));
         }
         let body = serde_json::to_string_pretty(&out_arr).unwrap_or_else(|_| "[]".to_string());
         write_stdout(&format!("{body}\n"));
@@ -1303,14 +1538,20 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
     }
 
     if records.is_empty() {
-        match keyword {
-            Some(kw) => write_stderr(&format!("no running agents matched \"{kw}\"\n")),
-            None => write_stderr("no running agents\n"),
+        if let Some(min_ms) = idle_over_ms {
+            write_stderr(&format!(
+                "no running agents idle for {} or more\n",
+                humanize_age(min_ms)
+            ));
+        } else {
+            match keyword {
+                Some(kw) => write_stderr(&format!("no running agents matched \"{kw}\"\n")),
+                None => write_stderr("no running agents\n"),
+            }
         }
         return CliOutcome::Exit(0);
     }
 
-    let now = now_ms();
     let notes = read_notes();
     let forest = flatten_forest(&records);
     let mut git_root_cache = HashMap::new();
@@ -1331,7 +1572,7 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
     let mut w_pid = 3usize;
     let mut w_cli = 3usize;
     let mut w_status = 6usize;
-    let mut w_age = 3usize;
+    let mut w_age = 4usize;
     let mut w_cost = 4usize;
     let mut w_cwd = 3usize;
 
@@ -1339,16 +1580,24 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
         let r = f.record;
         let live = derive_live_state(r);
         let alive = live.state != "stopped";
-        let last_active = live.log_mtime_ms.unwrap_or(r.record.started_at);
+        let last_active = last_active_map
+            .get(&r.record.pid)
+            .copied()
+            .unwrap_or(r.record.started_at);
         let age = humanize_age(now - last_active);
         let cwd_str = cwd_label(r);
         let pid_str = r.record.pid.to_string();
+
+        let cost_str = live
+            .cost_usd
+            .map(|c| format!("${c:.4}"))
+            .unwrap_or_else(|| "-".to_string());
 
         w_pid = w_pid.max(pid_str.len());
         w_cli = w_cli.max(r.record.cli.len());
         w_status = w_status.max(live.state.len());
         w_age = w_age.max(age.len());
-        w_cost = w_cost.max(1);
+        w_cost = w_cost.max(cost_str.len());
         w_cwd = w_cwd.max(cwd_str.chars().count());
 
         let (tasks, badges, git, typing) = if alive {
@@ -1439,7 +1688,7 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
             cli: r.record.cli.clone(),
             status: live.state.to_string(),
             age,
-            cost: "-".to_string(),
+            cost: cost_str,
             cwd: cwd_str,
             label,
             alive,
@@ -1452,7 +1701,7 @@ pub fn run_ls(args: &[String]) -> CliOutcome {
         pad_end("PID", w_pid),
         pad_end("CLI", w_cli),
         pad_end("STATUS", w_status),
-        pad_end("AGE", w_age),
+        pad_end("IDLE", w_age),
         pad_end("COST", w_cost),
         pad_end("CWD", w_cwd),
     ));
@@ -2090,9 +2339,10 @@ fn build_status_snapshot(rec: &EnrichedRecord) -> Value {
     let live = derive_live_state(rec);
     let notes = read_notes();
     let note = notes.get(&rec.record.pid).cloned();
-    json!({
+    let mut snap = json!({
         "pid": rec.record.pid,
         "cli": rec.record.cli,
+        "mode": rec.record.mode,
         "cwd": rec.record.cwd,
         "workdir": rec.workdir,
         "workdir_source": rec.workdir_source,
@@ -2106,7 +2356,16 @@ fn build_status_snapshot(rec: &EnrichedRecord) -> Value {
         "exit_code": rec.record.exit_code,
         "exit_reason": rec.record.exit_reason,
         "log_file": rec.record.log_file,
-    })
+    });
+    if let Some(obj) = snap.as_object_mut() {
+        if let Some(c) = live.cost_usd {
+            obj.insert("cost_usd".into(), json!(c));
+        }
+        if let Some(pr) = live.pending_req {
+            obj.insert("pending_req".into(), json!(pr));
+        }
+    }
+    snap
 }
 
 pub fn run_status(args: &[String]) -> CliOutcome {
@@ -3411,6 +3670,152 @@ mod tests {
             assert_eq!(run_ls(&["host-a".into()]), CliOutcome::HandBack);
             assert_eq!(run_ls(&["--local".into()]), CliOutcome::Exit(0));
             assert_eq!(run_ls(&["--json".into()]), CliOutcome::Exit(0));
+            assert_eq!(
+                run_ls(&["--local".into(), "--idle-over".into(), "1h".into()]),
+                CliOutcome::Exit(0)
+            );
+            assert_eq!(
+                run_ls(&["--idle-over".into(), "soon".into()]),
+                CliOutcome::Exit(2)
+            );
+            assert_eq!(run_ls(&["--idle-over".into()]), CliOutcome::Exit(2));
+            assert_eq!(
+                run_ls(&["--idle-over".into(), "1h".into(), "--hosts".into()]),
+                CliOutcome::HandBack
+            );
+            assert_eq!(
+                run_ls(&["--idle-over".into(), "1h".into(), "--watch".into()]),
+                CliOutcome::HandBack
+            );
+        });
+    }
+
+    #[test]
+    fn ls_idle_helpers_and_json_fields() {
+        const H: i64 = 3_600_000;
+        const D: i64 = 24 * H;
+
+        // parse_idle_over matches ts/lsIdle.ts
+        assert_eq!(parse_idle_over("7d"), Some(7 * D));
+        assert_eq!(parse_idle_over("3h"), Some(3 * H));
+        assert_eq!(parse_idle_over("90m"), Some(90 * 60_000));
+        assert_eq!(parse_idle_over(" 30s "), Some(30_000));
+        assert_eq!(parse_idle_over("120"), Some(120_000));
+        assert_eq!(parse_idle_over("1.5h"), Some(5_400_000));
+        for bad in ["", "soon", "0", "0s", "-5m", "10x", "0.0001", "0.1ms"] {
+            assert_eq!(parse_idle_over(bad), None, "should reject {bad:?}");
+        }
+
+        // pick_last_active
+        assert_eq!(pick_last_active(100, &[Some(300), Some(200)]), 300);
+        assert_eq!(pick_last_active(100, &[None, Some(250)]), 250);
+        assert_eq!(pick_last_active(100, &[None, Some(50)]), 100);
+
+        // idle_fields (2030-01-01T00:00:00.000Z = 1_893_456_000_000 ms)
+        let at = 1_893_456_000_000i64;
+        assert_eq!(
+            idle_fields(Some(at), at + 3 * H + 999),
+            (Some("2030-01-01T00:00:00.000Z".to_string()), Some(3 * 3600))
+        );
+        assert_eq!(idle_fields(Some(2000), 1000).1, Some(0));
+        assert_eq!(idle_fields(None, 1000), (None, None));
+
+        // build_ls_json_row includes last_active and idle_for_s, and
+        // derive_last_active_at honors activity/<pid>.stdin
+        with_temp_home(|home| {
+            let pid = std::process::id();
+            let started = at;
+            let stdin_at = at + 2 * H;
+            fs::create_dir_all(home.join("activity")).unwrap();
+            fs::write(
+                home.join("activity").join(format!("{pid}.stdin")),
+                stdin_at.to_string(),
+            )
+            .unwrap();
+
+            let rec = PidRecord {
+                mode: None,
+                pid,
+                cli: "claude".to_string(),
+                prompt: Some("idle check".to_string()),
+                cwd: "/tmp/demo/idle".to_string(),
+                log_file: None,
+                fifo_file: None,
+                status: "active".to_string(),
+                unresponsive: false,
+                exit_code: None,
+                exit_reason: None,
+                started_at: started,
+                wrapper_pid: Some(pid),
+                parent_pid: None,
+                agent_id: Some("abcdef123456".to_string()),
+                title: None,
+                permissions: None,
+                quota_wait: None,
+            };
+            assert_eq!(derive_last_active_at(&rec), stdin_at);
+
+            // A fresh FIFO file (viewer terminal auto-replies bump its mtime)
+            // must not count as activity: the stdin marker alone decides.
+            let fifo = home.join("fake.fifo");
+            fs::write(&fifo, b"").unwrap();
+            let mut with_fifo = rec.clone();
+            with_fifo.fifo_file = Some(fifo.to_string_lossy().into_owned());
+            assert_eq!(derive_last_active_at(&with_fifo), stdin_at);
+
+            // An automated send stamps `<pid>.input`: it advances the idle clock
+            // (max of the two markers) but never reads as human typing.
+            // (The fixture's stdin time is in the far future; make it old so
+            // the typing window check is meaningful.)
+            fs::write(home.join("activity").join(format!("{pid}.stdin")), "1000").unwrap();
+            let input_at = at + 5 * H;
+            fs::write(
+                home.join("activity").join(format!("{pid}.input")),
+                input_at.to_string(),
+            )
+            .unwrap();
+            assert_eq!(derive_last_active_at(&rec), input_at);
+            assert!(!is_user_typing(pid), ".input must not trip is_user_typing");
+            assert_eq!(last_stdin_at(pid), Some(1000), ".stdin stays human-only");
+            fs::remove_file(home.join("activity").join(format!("{pid}.input"))).unwrap();
+            fs::write(
+                home.join("activity").join(format!("{pid}.stdin")),
+                stdin_at.to_string(),
+            )
+            .unwrap();
+
+            let enriched = EnrichedRecord::from_record(rec.clone());
+            let live = LiveStateInfo {
+                state: "idle",
+                question: None,
+                activity: None,
+                log_mtime_ms: None,
+                screen_lines: None,
+                cost_usd: None,
+                pending_req: None,
+            };
+            let row = build_ls_json_row(&enriched, &live, Some(stdin_at), stdin_at + 90_500);
+            assert_eq!(row["last_active"], "2030-01-01T02:00:00.000Z");
+            assert_eq!(row["idle_for_s"], 90);
+
+            // filter_idle_over_records keeps live idle >= threshold and drops exited/recent
+            let mut stopped = rec.clone();
+            stopped.pid = 999_999;
+            stopped.status = "exited".to_string();
+            let mut map = HashMap::new();
+            map.insert(pid, stdin_at);
+            map.insert(stopped.pid, started);
+            let filtered = filter_idle_over_records(
+                vec![enriched.clone(), EnrichedRecord::from_record(stopped)],
+                &map,
+                H,
+                stdin_at + H,
+            );
+            assert_eq!(filtered.len(), 1);
+            assert_eq!(filtered[0].record.pid, pid);
+
+            let filtered_none = filter_idle_over_records(vec![enriched], &map, H, stdin_at + H - 1);
+            assert!(filtered_none.is_empty());
         });
     }
 

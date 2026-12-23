@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PASTE_END, PASTE_START } from "./bracketedPaste.ts";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "fs/promises";
 import { appendFileSync } from "fs";
+import { PassThrough } from "node:stream";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -169,8 +170,9 @@ describe("subcommands.isAgentSendTarget (ay send non-agent guard)", () => {
 describe("subcommands.controlCodeFromName", () => {
   it("confirms submit codes while excluding cancellation and navigation", async () => {
     const { isSubmitCode } = await loadModule();
-    for (const code of ["\r", "\x1bm"]) expect(isSubmitCode(code)).toBe(true);
-    for (const code of ["\x1b", "\x03", "\t", ""]) expect(isSubmitCode(code)).toBe(false);
+    for (const code of ["\r", "\x1bm", "\x18\x13"]) expect(isSubmitCode(code)).toBe(true);
+    for (const code of ["\x1b", "\x03", "\x18", "\x13", "\t", ""])
+      expect(isSubmitCode(code)).toBe(false);
   });
   it("maps named codes to the right control bytes", async () => {
     const { controlCodeFromName } = await loadModule();
@@ -178,6 +180,12 @@ describe("subcommands.controlCodeFromName", () => {
     expect(controlCodeFromName("cr")).toBe("\r");
     expect(controlCodeFromName("alt-m")).toBe("\x1bm");
     expect(controlCodeFromName("alt+m")).toBe("\x1bm");
+    expect(controlCodeFromName("ctrl-x-ctrl-s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl+x+ctrl+s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl-x ctrl-s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl+x ctrl+s")).toBe("\x18\x13");
+    expect(controlCodeFromName("ctrl-x")).toBe("\x18");
+    expect(controlCodeFromName("ctrl-s")).toBe("\x13");
     expect(controlCodeFromName("esc")).toBe("\x1b");
     expect(controlCodeFromName("ctrl-c")).toBe("\x03");
     expect(controlCodeFromName("ctrl-y")).toBe("\x19");
@@ -708,6 +716,50 @@ describe("subcommands.matchKeyword", () => {
 describe("subcommands.resolveOne exact-identity precedence", () => {
   const opts = { all: false, active: false, json: true, latest: true, cwdScope: null };
 
+  it.runIf(process.platform === "win32")(
+    "picks on Windows and leaves stdin usable for attach",
+    async () => {
+      const { resolveOne } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      for (const pid of [1111, 2222]) {
+        await appendGlobalPid({
+          pid,
+          cli: "codex",
+          cwd: "/repo/alpha",
+          prompt: "pick-demo",
+          started_at: Date.now() - pid,
+          status: "active",
+          log_file: null,
+          exit_code: null,
+          exit_reason: null,
+        });
+      }
+      const input = Object.assign(new PassThrough(), {
+        isTTY: false,
+        isRaw: false,
+        setRawMode: vi.fn(),
+      });
+      const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+      const tty = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+      Object.defineProperty(process, "stdin", { configurable: true, value: input });
+      Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: true });
+      try {
+        const pick = () => resolveOne("pick-demo", { ...opts, latest: false });
+        await expect(pick()).rejects.toThrow(/disambiguate/);
+        input.isTTY = true;
+        input.write("\x1b[B\r");
+        expect((await pick()).pid).toBe(2222);
+        expect(input.setRawMode.mock.calls).toEqual([[true], [false]]);
+        expect(input.destroyed).toBe(false);
+        expect(input.listenerCount("data")).toBe(0);
+      } finally {
+        Object.defineProperty(process, "stdin", stdin);
+        if (tty) Object.defineProperty(process.stderr, "isTTY", tty);
+        else Reflect.deleteProperty(process.stderr, "isTTY");
+      }
+    },
+  );
+
   // Regression for the `/w/#room:206812` deep link rendering a sibling's terminal:
   // sharing the URL pastes the pid into other agents' prompts, so a bare pid
   // lookup fuzzily matched them too and the newest-first tiebreak won. Exact pid
@@ -826,6 +878,48 @@ describe("subcommands.runSubcommand routing", () => {
     expect(code).toBeNull();
   });
 
+  it("filters stale PIDs before attach and tail selection and tails every live match", async () => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const errors = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
+      if (pid === 1113) throw new Error("gone");
+      return true;
+    });
+    try {
+      for (const pid of [1111, 1112, 1113]) {
+        const log_file = path.join(testHome, String(pid));
+        await writeFile(log_file, "sample-" + pid + "\r\n");
+        await appendGlobalPid({
+          pid,
+          cli: "demo",
+          cwd: testHome,
+          prompt: null,
+          log_file,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: pid,
+        });
+      }
+      const run = (...args: string[]) => runSubcommand(["bun", "cli.js", ...args]);
+      expect(await run("attach", "demo", "--latest")).toBe(1);
+      expect(errors.mock.calls.flat().join("")).toContain("pid 1112: no fifo_file");
+      expect(await run("tail", "demo", "--latest")).toBe(0);
+      expect(output.mock.calls.flat().join("").trim()).toBe("sample-1112");
+      output.mockClear();
+      expect(await run("tail", "--all")).toBe(0);
+      const text = output.mock.calls.flat().join("");
+      expect(text).toMatch(/pid 1112.*sample-1112.*pid 1111.*sample-1111/s);
+      expect(text).not.toContain("1113");
+    } finally {
+      kill.mockRestore();
+      output.mockRestore();
+      errors.mockRestore();
+    }
+  });
+
   // `ay attach . opencode` took `.` alone, which matched every agent in the dir.
   it("attach ANDs all of its positional tokens into one keyword", async () => {
     const { runSubcommand } = await loadModule();
@@ -847,7 +941,7 @@ describe("subcommands.runSubcommand routing", () => {
       const agents = [
         [3101, "claude"],
         [3102, "codex"],
-        [3103, "opencode"],
+        [process.pid, "opencode"],
       ] as const;
       for (const [pid, cli] of agents)
         await appendGlobalPid({ ...base, pid, cli, started_at: Date.now() - pid });
@@ -857,7 +951,7 @@ describe("subcommands.runSubcommand routing", () => {
       };
       // Resolves to the opencode agent alone; this fixture gives it no input channel.
       expect(await runSubcommand(["bun", "cli.js", "attach", ".", "opencode"])).toBe(1);
-      expect(stderr.join("")).toContain("ay attach: pid 3103: no fifo_file recorded");
+      expect(stderr.join("")).toContain(`ay attach: pid ${process.pid}: no fifo_file recorded`);
       stderr.length = 0;
       expect(await runSubcommand(["bun", "cli.js", "attach", ".", "nothing"])).toBe(1);
       expect(stderr.join("")).toContain('no agent matched ". nothing"');
@@ -1035,7 +1129,7 @@ describe("subcommands.cmdLs human table", () => {
     } finally {
       cap.restore();
     }
-    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+COST\s+CWD\s+NOTE\/PROMPT/);
+    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+IDLE\s+COST\s+CWD\s+NOTE\/PROMPT/);
     expect(cap.text).toMatch(new RegExp(`${process.pid}\\s`));
     expect(cap.text).toMatch(/claude/);
     expect(cap.text).toMatch(/table format test/);
@@ -1104,7 +1198,49 @@ describe("subcommands.cmdLs human table", () => {
     }
   });
 
-  it("--local forces the rich local-only table (AGE column, no HOST column)", async () => {
+  it.each([".", "./"])("ls %s only lists this directory even with cached remotes", async (dot) => {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const { writeRemoteAlias } = await import("./remotes.ts");
+    const { writeRemoteSnapshot } = await import("./remoteCache.ts");
+    const here = {
+      pid: process.pid,
+      cli: "codex",
+      prompt: null,
+      cwd: process.cwd(),
+      log_file: null,
+      status: "active" as const,
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+    };
+    await appendGlobalPid(here);
+    await appendGlobalPid({
+      ...here,
+      pid: here.pid + 1,
+      cli: "nested",
+      cwd: path.join(here.cwd, "child"),
+    });
+    await writeRemoteAlias("other", { url: "http://example.invalid", token: "test" });
+    await writeRemoteSnapshot({
+      version: 1,
+      alias: "other",
+      fetchedAt: Date.now(),
+      records: [{ ...here, cli: "remote" }],
+      error: null,
+    });
+
+    const cap = captureStdout();
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "ls", dot])).toBe(0);
+    } finally {
+      cap.restore();
+    }
+    expect(cap.text).toMatch(new RegExp(`^\\s*${here.pid}\\s+codex\\s`, "m"));
+    expect(cap.text).not.toMatch(/^HOST\s|^\s*\d+\s+nested\s|\d+\s+remote\s/m);
+  });
+
+  it("--local forces the rich local-only table (IDLE column, no HOST column)", async () => {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     await appendGlobalPid({
@@ -1125,9 +1261,9 @@ describe("subcommands.cmdLs human table", () => {
     } finally {
       cap.restore();
     }
-    // The local table has an AGE column under NOTE/PROMPT; the aggregated remote
-    // table has a HOST column and no AGE. --local must pick the former.
-    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+AGE\s+COST\s+CWD\s+NOTE\/PROMPT/);
+    // The local table has an IDLE column under NOTE/PROMPT; the aggregated remote
+    // table has a HOST column and no COST. --local must pick the former.
+    expect(cap.text).toMatch(/PID\s+CLI\s+STATUS\s+IDLE\s+COST\s+CWD\s+NOTE\/PROMPT/);
     expect(cap.text).not.toMatch(/^HOST\s/m);
     expect(cap.text).toMatch(new RegExp(`${process.pid}\\s`));
   });
@@ -1305,8 +1441,10 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
           "hello-fifo",
           "--force",
         ]);
-        expect(code).toBe(1); // Bytes written, but no destination log proves submission.
-        expect(stdout.join("")).toMatch(/NOT SUBMITTED/);
+        // Bytes written, but no destination log can prove submission: a distinct
+        // retryable status, not "sent" and not the "still in input" failure (1).
+        expect(code).toBe(5);
+        expect(stdout.join("")).toMatch(/UNCONFIRMED/);
       } finally {
         process.stdout.write = orig;
         if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
@@ -1329,6 +1467,222 @@ describe("subcommands.cmdSend writes bytes to FIFO", () => {
       await rm(tmp, { recursive: true, force: true }).catch(() => null);
     }
   });
+
+  it.skipIf(!itUnix)(
+    "classifies an existing but unreadable log_file (e.g. a directory) as exit 5 UNCONFIRMED",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { readMailbox } = await import("./messageLog.ts");
+      const { spawnSync } = await import("child_process");
+      const tmp = await mkdtemp(path.join(tmpdir(), "ay-fifo-dirlog-"));
+      try {
+        const fifo = path.join(tmp, "test.fifo");
+        const dirLog = path.join(tmp, "not-a-file.raw.log");
+        await mkdir(dirLog, { recursive: true });
+        if (spawnSync("mkfifo", [fifo]).status !== 0) return;
+
+        const fs = await import("fs");
+        const rdwrFd = fs.openSync(fifo, fs.constants.O_RDWR);
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "claude",
+          prompt: null,
+          cwd: tmp,
+          log_file: dirLog,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+        });
+
+        const stdout: string[] = [];
+        const orig = process.stdout.write.bind(process.stdout);
+        (process.stdout as any).write = (s: any) => {
+          stdout.push(String(s));
+          return true;
+        };
+        const savedAyPid = process.env.AGENT_YES_PID;
+        delete process.env.AGENT_YES_PID;
+        try {
+          const code = await runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            "hello-unreadable",
+            "--force",
+          ]);
+          expect(code).toBe(5);
+          expect(stdout.join("")).toMatch(/UNCONFIRMED/);
+          const inbox = await readMailbox(tmp, "inbox");
+          expect(inbox.at(-1)).toMatchObject({
+            body: "hello-unreadable",
+            confirmed: false,
+            submission: "unconfirmed",
+          });
+
+          // Absent log_file takes the deliverBody fallback and also persists "unconfirmed".
+          await appendGlobalPid({
+            pid: process.pid,
+            cli: "claude",
+            prompt: null,
+            cwd: tmp,
+            log_file: null,
+            fifo_file: fifo,
+            status: "active",
+            exit_code: null,
+            exit_reason: null,
+            started_at: Date.now(),
+          });
+          stdout.length = 0;
+          const noLogCode = await runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            "hello-no-log",
+            "--force",
+          ]);
+          expect(noLogCode).toBe(5);
+          expect(stdout.join("")).toMatch(/UNCONFIRMED/);
+          const inboxAfter = await readMailbox(tmp, "inbox");
+          expect(inboxAfter.at(-1)).toMatchObject({
+            body: "hello-no-log",
+            confirmed: false,
+            submission: "unconfirmed",
+          });
+        } finally {
+          process.stdout.write = orig;
+          if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
+          fs.closeSync(rdwrFd);
+        }
+      } finally {
+        await rm(tmp, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
+  it.skipIf(!itUnix)(
+    "extractNeedsInput detects a menu prompt through a recovered /proc fd when expectedLogPath is passed",
+    async () => {
+      const { extractNeedsInput } = await loadModule();
+      const { symlink } = await import("fs/promises");
+      const tmp = await mkdtemp(path.join(tmpdir(), "ay-proc-menu-"));
+      try {
+        const log = path.join(tmp, "123.raw.log");
+        await writeFile(log, "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel\r\n");
+        const fdDir = path.join(tmp, "proc", "123", "fd");
+        const fdLink = path.join(fdDir, "12");
+        await mkdir(fdDir, { recursive: true });
+        await symlink(log, fdLink);
+
+        // Without expectedLogPath, proc fd verification fails closed.
+        expect(await extractNeedsInput(fdLink, "claude")).toBe(null);
+        // With expectedLogPath, menu detection succeeds on the recovered descriptor.
+        const ni = await extractNeedsInput(fdLink, "claude", log);
+        expect(ni).not.toBe(null);
+        expect(ni?.question).toContain("Do you want to proceed?");
+      } finally {
+        await rm(tmp, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
+  it.skipIf(!itUnix)(
+    "preserves exit 5 UNCONFIRMED on an identical duplicate retry within 60s without re-writing to the FIFO",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { spawnSync } = await import("child_process");
+      const tmp = await mkdtemp(path.join(tmpdir(), "ay-fifo-dup-unconfirmed-"));
+      try {
+        const fifo = path.join(tmp, "test.fifo");
+        if (spawnSync("mkfifo", [fifo]).status !== 0) return;
+
+        const fs = await import("fs");
+        const rdwrFd = fs.openSync(fifo, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+        const senderPid = 919191;
+        await appendGlobalPid({
+          pid: senderPid,
+          cli: "claude",
+          prompt: null,
+          cwd: tmp,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          wrapper_pid: process.ppid,
+          agent_id: "aa1122334455",
+        });
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "claude",
+          prompt: null,
+          cwd: tmp,
+          log_file: null,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          agent_id: "bb1122334455",
+        });
+        // Satisfy the recency guard without --force (since --force bypasses dedupe).
+        await writeFile(
+          path.join(process.env.AGENT_YES_HOME!, "reads.jsonl"),
+          JSON.stringify({ by: `agent:${senderPid}`, target: process.pid, at: Date.now() }) + "\n",
+        );
+
+        const stdout: string[] = [];
+        const origOut = process.stdout.write.bind(process.stdout);
+        (process.stdout as any).write = (s: any) => (stdout.push(String(s)), true);
+        const origErr = process.stderr.write.bind(process.stderr);
+        (process.stderr as any).write = () => true;
+        const savedAyPid = process.env.AGENT_YES_PID;
+        process.env.AGENT_YES_PID = String(process.ppid);
+        try {
+          const first = await runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            "hello-dup-unconfirmed",
+          ]);
+          expect(first).toBe(5);
+          expect(stdout.join("")).toMatch(/UNCONFIRMED/);
+
+          // Drain the first write from the FIFO.
+          const buf = Buffer.alloc(4096);
+          const n = fs.readSync(rdwrFd, buf, 0, buf.length, null);
+          expect(n).toBeGreaterThan(0);
+
+          // An identical retry within 60s must suppress the write and keep exit 5.
+          stdout.length = 0;
+          const retry = await runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            "hello-dup-unconfirmed",
+          ]);
+          expect(retry).toBe(5);
+          expect(stdout.join("")).toMatch(/DUPLICATE/);
+          expect(() => fs.readSync(rdwrFd, buf, 0, buf.length, null)).toThrow();
+        } finally {
+          process.stdout.write = origOut;
+          process.stderr.write = origErr;
+          if (savedAyPid === undefined) delete process.env.AGENT_YES_PID;
+          else process.env.AGENT_YES_PID = savedAyPid;
+          fs.closeSync(rdwrFd);
+        }
+      } finally {
+        await rm(tmp, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
 
   // The two ways framing must NOT happen, checked on the wire rather than on the
   // predicate — a wiring mistake here is invisible to a unit test.
@@ -2399,12 +2753,19 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
     }
   }
 
-  async function send(fifo: string, log: string, body: string, extraArgs: string[] = []) {
+  async function send(
+    fifo: string,
+    log: string,
+    body: string,
+    extraArgs: string[] = [],
+    cli = "claude",
+    force = true,
+  ) {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");
     await appendGlobalPid({
       pid: process.pid,
-      cli: "claude",
+      cli,
       prompt: null,
       cwd: process.cwd(),
       log_file: log,
@@ -2429,7 +2790,7 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
         "send",
         String(process.pid),
         body,
-        "--force",
+        ...(force ? ["--force"] : []),
         ...extraArgs,
       ]);
       return { code, stdout: stdout.join("") };
@@ -2438,6 +2799,148 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
       if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
     }
   }
+
+  // `ay send <pid> <body> --source stdin` WITHOUT --force, so the --source backpressure
+  // path (busy wait, draft/typing wait) is exercised.
+  async function sendSourced(fifo: string, log: string, pid: number, body: string) {
+    const { runSubcommand } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    await appendGlobalPid({
+      pid,
+      cli: "claude",
+      prompt: null,
+      cwd: process.cwd(),
+      log_file: log,
+      fifo_file: fifo,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: Date.now(),
+    });
+    const origOut = process.stdout.write.bind(process.stdout);
+    const origErr = process.stderr.write.bind(process.stderr);
+    let stderr = "";
+    (process.stdout as any).write = () => true;
+    (process.stderr as any).write = (s: any) => ((stderr += String(s)), true);
+    const savedAyPid = process.env.AGENT_YES_PID;
+    delete process.env.AGENT_YES_PID;
+    try {
+      const code = await runSubcommand([
+        "bun",
+        "cli.js",
+        "send",
+        String(pid),
+        body,
+        "--source",
+        "stdin",
+      ]);
+      return { code, stderr };
+    } finally {
+      process.stdout.write = origOut;
+      process.stderr.write = origErr;
+      if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
+    }
+  }
+
+  it.skipIf(!itUnix)(
+    "--source defers delivery when typing starts during the busy wait",
+    async () => {
+      const log = path.join(testHome, "source-typing.log");
+      const box = "────────\r\n❯ \r\n────────\r\n";
+      await writeFile(log, BUSY + box);
+      const savedWait = process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+      process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = "1200";
+      const { stdinActivityPath } = await loadModule();
+      await mkdir(path.dirname(stdinActivityPath(process.pid)), { recursive: true });
+      const touch = () => writeFile(stdinActivityPath(process.pid), String(Date.now()));
+      let typing: ReturnType<typeof setInterval> | undefined;
+      const timers: ReturnType<typeof setTimeout>[] = [];
+      const chunks: string[] = [];
+      try {
+        await withDrainedFifo(
+          async (fifo) => {
+            // Typing starts while the agent is still busy, and goes on after it idles.
+            timers.push(
+              setTimeout(
+                () => ((typing = setInterval(() => void touch(), 100)), void touch()),
+                150,
+              ),
+            );
+            timers.push(setTimeout(() => appendFileSync(log, "\x1b[2J\x1b[H" + box), 500));
+            const { code } = await sendSourced(fifo, log, process.pid, "piped-message");
+            await new Promise((r) => setTimeout(r, 40));
+            expect(code).toBe(4); // QUEUED: delivery stopped, nothing pasted into the typing
+          },
+          (bytes) => chunks.push(bytes),
+        );
+        expect(chunks.join("")).not.toContain("piped-message");
+      } finally {
+        if (typing) clearInterval(typing);
+        for (const t of timers) clearTimeout(t);
+        if (savedWait === undefined) delete process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+        else process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = savedWait;
+      }
+    },
+    20_000,
+  );
+
+  it.skipIf(!itUnix)(
+    "--source never pastes into an interactive menu, even with an empty composer",
+    async () => {
+      const log = path.join(testHome, "source-menu.log");
+      const rule = "────────";
+      await writeFile(
+        log,
+        "\x1b[2J\x1b[H" +
+          [rule, "❯ ", rule, "  > Yes, I trust this folder", "    No, exit"].join("\r\n"),
+      );
+      const savedWait = process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+      process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = "600";
+      const chunks: string[] = [];
+      try {
+        await withDrainedFifo(
+          async (fifo) => {
+            const { code } = await sendSourced(fifo, log, process.pid, "piped-message");
+            await new Promise((r) => setTimeout(r, 40));
+            expect(code).toBe(4); // QUEUED: delivery deferred, then given up on
+          },
+          (bytes) => chunks.push(bytes),
+        );
+        expect(chunks.join("")).not.toContain("piped-message");
+      } finally {
+        if (savedWait === undefined) delete process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS;
+        else process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = savedWait;
+      }
+    },
+    20_000,
+  );
+
+  it.skipIf(!itUnix)(
+    "--source stops without writing when the target exits during the busy wait",
+    async () => {
+      const { spawn } = await import("child_process");
+      const child = spawn("sleep", ["30"], { stdio: "ignore" });
+      const log = path.join(testHome, "source-exit.log");
+      await writeFile(log, BUSY);
+      const chunks: string[] = [];
+      try {
+        await withDrainedFifo(
+          async (fifo) => {
+            setTimeout(() => child.kill("SIGKILL"), 300);
+            const { code, stderr } = await sendSourced(fifo, log, child.pid!, "piped-message");
+            await new Promise((r) => setTimeout(r, 40));
+            expect(code).not.toBe(0);
+            expect(stderr).toContain("exited while waiting");
+          },
+          (bytes) => chunks.push(bytes),
+        );
+        expect(chunks.join("")).not.toContain("piped-message");
+      } finally {
+        child.kill("SIGKILL");
+      }
+    },
+    20_000,
+  );
 
   it.skipIf(!itUnix).each(["--interrupt", "-i"])(
     "%s cancels before pasting and waits for idle even with --no-wait",
@@ -2563,6 +3066,119 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(!itUnix)("parks a send at a permission prompt and returns exit 6", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-blocked-send-"));
+    const log = path.join(dir, "session.log");
+    try {
+      // Give the fixture an existing drainer so it keeps the pending record
+      // available for inspection and never launches a background process.
+      const pendingDir = path.join(process.env.AGENT_YES_HOME!, "pending");
+      await mkdir(pendingDir, { recursive: true });
+      await writeFile(path.join(pendingDir, process.pid + ".drainer"), String(process.pid));
+      await writeFile(log, "May I proceed?\r\n❯ 1. Allow\r\n  2. Cancel\r\n");
+      await withDrainedFifo(
+        async (fifo) => {
+          const { code, stdout } = await send(fifo, log, "queued example");
+          expect(code).toBe(6);
+          expect(stdout).toContain("QUEUED");
+          const { listPending, readPending } = await import("./composerGuard.ts");
+          const [queued] = await listPending(process.pid);
+          expect((await readPending(process.pid, queued!))?.record.body).toBe("queued example");
+        },
+        () => {},
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!itUnix)(
+    "keeps a live numbered Codex menu with footer chrome blocked (exit 6), not a draft (exit 4)",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-blocked-send-"));
+      const log = path.join(dir, "session.log");
+      try {
+        const pendingDir = path.join(process.env.AGENT_YES_HOME!, "pending");
+        await mkdir(pendingDir, { recursive: true });
+        await writeFile(path.join(pendingDir, process.pid + ".drainer"), String(process.pid));
+        await writeFile(
+          log,
+          "\x1b[2J" +
+            [
+              "  Would you like to run this command?",
+              "\u203a 1. Allow",
+              "  2. Cancel",
+              "",
+              "  gpt-5 default \u00b7 /repo/alpha",
+            ]
+              .map((t, i) => `\x1b[${40 + i};1H${t}`)
+              .join(""),
+        );
+        await withDrainedFifo(
+          async (fifo) => {
+            const { code, stdout } = await send(fifo, log, "queued example", [], "codex");
+            expect(code).toBe(6);
+            expect(stdout).toContain("QUEUED");
+          },
+          () => {},
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!itUnix)(
+    "a typing-backoff-parked send queued behind a prompt-parked message inherits parkedAtPrompt",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-inherit-send-"));
+      const log = path.join(dir, "session.log");
+      let typing: ReturnType<typeof setInterval> | undefined;
+      try {
+        const home = process.env.AGENT_YES_HOME!;
+        const pendingDir = path.join(home, "pending");
+        await mkdir(pendingDir, { recursive: true });
+        // An existing drainer keeps the records for inspection (no background process).
+        await writeFile(path.join(pendingDir, process.pid + ".drainer"), String(process.pid));
+        await writeFile(log, "all done\r\n❯ \r\n");
+        const { enqueuePending, listPending, readPending } = await import("./composerGuard.ts");
+        await enqueuePending({
+          queuedAt: Date.now() - 1000,
+          pid: process.pid,
+          fifoPath: "/x/fifo",
+          fullBody: "first",
+          trailing: "\r",
+          identity: "first",
+          record: {},
+          parkedAtPrompt: true,
+        });
+        // The user keeps typing for longer than the send's typing backoff, so the new
+        // send is parked by the typing guard (parkReason already set) behind it.
+        const { stdinActivityPath } = await loadModule();
+        await mkdir(path.dirname(stdinActivityPath(process.pid)), { recursive: true });
+        const touch = () => writeFile(stdinActivityPath(process.pid), String(Date.now()));
+        await touch();
+        typing = setInterval(() => void touch(), 400);
+        await withDrainedFifo(
+          async (fifo) => {
+            const { code } = await send(fifo, log, "second", [], "claude", false);
+            expect(code).toBe(4);
+            const names = await listPending(process.pid);
+            const second = (await Promise.all(names.map((n) => readPending(process.pid, n)))).find(
+              (m) => m?.fullBody.includes("second"),
+            );
+            expect(second?.parkedAtPrompt).toBe(true);
+          },
+          () => {},
+        );
+      } finally {
+        if (typing) clearInterval(typing);
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 
   it.skipIf(!itUnix)("reports QUEUED with its distinct exit 4", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "ay-queue-e2e-"));
@@ -3956,6 +4572,17 @@ describe("subcommands.isAgentStuck / stuck state", () => {
     },
   );
 
+  it("snapshotStatus: includes the agent_id so remote senders can bind an exited target", async () => {
+    const mod = await loadModule();
+    const snap = await mod.snapshotStatus(
+      rec({ agent_id: "abcdef123456", status: "exited", log_file: null }),
+    );
+    expect(snap.agent_id).toBe("abcdef123456");
+    expect((await mod.snapshotStatus(rec({ agent_id: undefined, log_file: null }))).agent_id).toBe(
+      null,
+    );
+  });
+
   it.skipIf(!itUnix)(
     "snapshotStatus: reports 'stuck' for a long-silent busy agent (not 'idle')",
     async () => {
@@ -4077,6 +4704,1049 @@ describe("subcommands.cmdRead replays at the ptysize sidecar geometry", () => {
     } finally {
       await rm(tmp, { recursive: true, force: true }).catch(() => null);
     }
+  });
+});
+
+describe("subcommands.launchFlagsFromArgv", () => {
+  it("keeps every option after the first native flag native, long, short and attached", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    // `--verbose` is also a wrapper flag, but after `--model opus` it is claude's own.
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--model", "opus", "--verbose"],
+        "claude",
+      ),
+    ).toEqual({ wrapper: [], native: ["--model", "opus", "--verbose"], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=codex", "--model", "x", "-p=profile-a", "-c=model=example"],
+        "codex",
+      ),
+    ).toEqual({
+      wrapper: [],
+      native: ["--model", "x", "-p=profile-a", "-c=model=example"],
+      passthrough: [],
+    });
+    // Before any native flag the wrapper flag is still the wrapper's.
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--verbose", "--model", "opus"],
+        "claude",
+      ).wrapper,
+    ).toEqual(["--verbose"]);
+  });
+  it("keeps model flags and drops binary, --cli and the prompt", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=agy", "--model", "m-low", "--", "do the thing"],
+        "agy",
+        "do the thing",
+      ),
+    ).toEqual({ wrapper: [], native: ["--model", "m-low"], passthrough: [] });
+  });
+  it("treats everything after -- as prompt text and skips the bun script", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(
+      launchFlagsFromArgv(
+        [
+          "bun",
+          "/x/.bun/bin/agent-yes",
+          "--cli=agy",
+          "--",
+          "--model",
+          "m-high",
+          "--effort",
+          "high",
+        ],
+        "agy",
+      ),
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
+  });
+  it("drops a positional cli name and keeps flags before vs after it on the right side of the boundary", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(launchFlagsFromArgv(["/x/ay", "-y", "claude"], "claude")).toEqual({
+      wrapper: ["-y"],
+      native: [],
+      passthrough: [],
+    });
+    expect(launchFlagsFromArgv(["/x/ay", "claude", "-y"], "claude")).toEqual({
+      wrapper: [],
+      native: ["-y"],
+      passthrough: [],
+    });
+  });
+  it("strips explicit --prompt, -p, --prompt= and -p= with their values", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "--prompt", "hello"], "claude", "hello"),
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "-p", "hello"], "claude", "hello"),
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "--prompt=hello"], "claude", "hello"),
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "-p=hello"], "claude", "hello"),
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--prompt", "-leading-dash", "--model", "m"],
+        "claude",
+        "-leading-dash",
+      ),
+    ).toEqual({ wrapper: [], native: ["--model", "m"], passthrough: [] });
+  });
+  it("strips multiword positional prompts before and after -- while keeping boolean flags", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "hello", "world"],
+        "claude",
+        "hello world",
+      ),
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "-y", "--verbose", "hello", "world"],
+        "claude",
+        "hello world",
+      ),
+    ).toEqual({ wrapper: ["-y", "--verbose"], native: [], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--", "hello", "world"],
+        "claude",
+        "hello world",
+      ),
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--", "--model", "m-high", "hello", "world"],
+        "claude",
+        "hello world",
+      ),
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
+  });
+  it("preserves genuine flag values even when they equal the prompt", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--model", "hello", "--prompt", "hello"],
+        "claude",
+        "hello",
+      ),
+    ).toEqual({ wrapper: [], native: ["--model", "hello"], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--model", "hello", "hello"],
+        "claude",
+        "hello",
+      ),
+    ).toEqual({ wrapper: [], native: ["--model", "hello"], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--idle-action", "hello", "hello"],
+        "claude",
+        "hello",
+      ),
+    ).toEqual({ wrapper: ["--idle-action", "hello"], native: [], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--", "--model", "hello", "hello"],
+        "claude",
+        "hello",
+      ),
+    ).toEqual({ wrapper: [], native: [], passthrough: [] });
+    // After a positional CLI name, `-p` belongs to the wrapped CLI (e.g. codex --profile)
+    // and MUST stay in passthrough so relaunch never parses it as wrapper `--prompt`.
+    expect(
+      launchFlagsFromArgv(
+        ["/x/ay", "codex", "-p", "profile-a", "hello", "world"],
+        "codex",
+        "hello world",
+      ),
+    ).toEqual({ wrapper: [], native: ["-p", "profile-a"], passthrough: [] });
+    expect(
+      launchFlagsFromArgv(
+        ["/x/ay", "-y", "codex", "-p", "profile-a", "hello", "world"],
+        "codex",
+        "hello world",
+      ),
+    ).toEqual({ wrapper: ["-y"], native: ["-p", "profile-a"], passthrough: [] });
+    // Wrapper `-c` alias is stripped before the positional CLI, while native `-c` after it stays in passthrough.
+    expect(launchFlagsFromArgv(["/x/ay", "-c", "claude"], "claude")).toEqual({
+      wrapper: [],
+      native: [],
+      passthrough: [],
+    });
+    expect(launchFlagsFromArgv(["/x/ay", "codex", "-c", "model=x"], "codex")).toEqual({
+      wrapper: [],
+      native: ["-c", "model=x"],
+      passthrough: [],
+    });
+  });
+});
+
+describe("subcommands.withoutResumeFlags", () => {
+  it("drops --continue and --resume with its value, keeps everything else", async () => {
+    const { withoutResumeFlags } = await loadModule();
+    expect(
+      withoutResumeFlags(
+        ["--model", "m", "--continue", "--resume", "old-id", "--resume=other", "-y"],
+        ["--continue"],
+      ),
+    ).toEqual(["--model", "m", "-y"]);
+  });
+  it("drops a short resume flag only when this CLI uses it", async () => {
+    const { withoutResumeFlags } = await loadModule();
+    // `-c key=value` is a config override for some CLIs: keep it by default.
+    expect(withoutResumeFlags(["-c", "model=x"], ["--continue"])).toEqual(["-c", "model=x"]);
+    expect(withoutResumeFlags(["-c", "--model", "m"], ["-c"], ["-c"])).toEqual(["--model", "m"]);
+  });
+});
+
+describe("subcommands.buildRestartArgv", () => {
+  it("round-trips fresh prompts with no native flags through the launch parser", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const { parseCliArgs } = await import("./parseCliArgs.ts");
+    for (const prompt of ["fix the bug", "--model"]) {
+      const argv = buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "--cli=claude"],
+        prompt,
+        [prompt],
+        [],
+        {
+          fresh: true,
+        },
+      );
+      expect(argv).toEqual(
+        prompt.startsWith("-")
+          ? ["--cli=claude", `--prompt=${prompt}`]
+          : ["--cli=claude", "--prompt", prompt],
+      );
+      const parsed = parseCliArgs(["node", "agent-yes", ...argv]);
+      expect(parsed.prompt).toBe(prompt);
+      expect(parsed.cliArgs).toEqual([]);
+    }
+  });
+  it("places a native --resume after the positional CLI selector and round-trips through the parser", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const { parseCliArgs } = await import("./parseCliArgs.ts");
+    const argv = buildRestartArgv(
+      "claude",
+      ["/x/agent-yes", "claude", "--model", "m"],
+      undefined,
+      ["--continue", "--resume", "abc"],
+      [],
+    );
+    // Wrapper flag first, the CLI selector, then the CLI's own flags.
+    expect(argv).toEqual(["--continue", "claude", "--resume", "abc", "--model", "m"]);
+    const parsed = parseCliArgs(["node", "agent-yes", ...argv]);
+    expect(parsed.cli).toBe("claude");
+    expect(parsed.cliArgs).toEqual(["--resume", "abc", "--model", "m"]);
+    expect(parsed.prompt).toBeUndefined();
+  });
+
+  it("treats -r after the first native flag as Claude's resume, not --robust", async () => {
+    const { buildRestartArgv, launchFlagsFromArgv } = await loadModule();
+    const live = ["/x/agent-yes", "--cli=claude", "--model", "m", "-r", "session-id"];
+    const flags = launchFlagsFromArgv(live, "claude", undefined);
+    expect(flags.wrapper).toEqual([]);
+    expect(flags.native).toEqual(["--model", "m", "-r", "session-id"]);
+    // The restart strips the native resume flag and its value, and never emits --robust.
+    expect(buildRestartArgv("claude", live, undefined, ["--continue"], [])).toEqual([
+      "--continue",
+      "claude",
+      "--model",
+      "m",
+    ]);
+    // Before any native flag the same `-r` is still the wrapper's --robust.
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "--cli=claude", "-r"], "claude", undefined).wrapper,
+    ).toEqual(["-r"]);
+  });
+
+  it("keeps values of Codex -c / -p on a stream launch (Claude's boolean list is Claude-only)", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(
+      launchFlagsFromArgv(
+        [
+          "/x/agent-yes",
+          "--cli=codex",
+          "--stream",
+          "--",
+          "exec",
+          "--json",
+          "-c",
+          "model=x",
+          "-p",
+          "profile",
+        ],
+        "codex",
+        undefined,
+        { stream: true },
+      ).native,
+    ).toEqual(["exec", "--json", "-c", "model=x", "-p", "profile"]);
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "codex", "exec", "--json", "-c", "model=x", "-p", "profile"],
+        "codex",
+      ).native,
+    ).toEqual(["exec", "--json", "-c", "model=x", "-p", "profile"]);
+  });
+
+  it("restarts Codex app-server as itself, with no resume injected", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = buildRestartArgv(
+      "codex",
+      ["/x/agent-yes", "codex", "app-server", "--listen", "stdio://"],
+      undefined,
+      ["resume", "--last"],
+      ["resume", "--last"],
+    );
+    expect(argv).toEqual(["--cli=codex", "app-server", "--listen", "stdio://"]);
+    // A fresh restart of it carries no prompt either.
+    expect(
+      buildRestartArgv("codex", ["/x/agent-yes", "codex", "app-server"], "hi", ["hi"], [], {
+        fresh: true,
+      }),
+    ).toEqual(["--cli=codex", "app-server"]);
+  });
+
+  it("restarts `exec review` as itself: kept native, never resumed", async () => {
+    const { buildRestartArgv, launchFlagsFromArgv } = await loadModule();
+    const live = ["/x/agent-yes", "codex", "exec", "review", "--uncommitted"];
+    expect(launchFlagsFromArgv(live, "codex").native).toEqual(["exec", "review", "--uncommitted"]);
+    // Parent options stay in front of `review`, wherever they were written.
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "codex", "--model", "m", "exec", "review"], "codex")
+        .native,
+    ).toEqual(["--model", "m", "exec", "review"]);
+    const withOpts = ["/x/agent-yes", "codex", "exec", "--json", "review", "--uncommitted"];
+    expect(launchFlagsFromArgv(withOpts, "codex").native).toEqual([
+      "exec",
+      "--json",
+      "review",
+      "--uncommitted",
+    ]);
+    const expected = ["--cli=codex", "exec", "--json", "review", "--uncommitted"];
+    expect(
+      buildRestartArgv("codex", withOpts, undefined, ["resume", "--last"], ["resume", "--last"]),
+    ).toEqual(expected);
+    expect(
+      buildRestartArgv("codex", live, undefined, ["resume", "--last"], ["resume", "--last"]),
+    ).toEqual(["--cli=codex", "exec", "review", "--uncommitted"]);
+    // A flag VALUE `review` is not the subcommand (it is resumed like any exec).
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "codex", "exec", "--model", "review"], "codex").native,
+    ).toEqual(["exec", "--model", "review"]);
+    // A literal `review` after `exec --` is prompt text.
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "codex", "exec", "--", "review"], "codex").native,
+    ).toEqual(["exec"]);
+    // Instructions that repeat the word do not add a second subcommand.
+    expect(
+      launchFlagsFromArgv(["/x/agent-yes", "codex", "exec", "review", "review", "it"], "codex")
+        .native,
+    ).toEqual(["exec", "review"]);
+  });
+
+  it("a fresh `exec review` restart keeps its explicit instructions and never resumes", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const live = [
+      "/x/agent-yes",
+      "codex",
+      "exec",
+      "--json",
+      "review",
+      "--uncommitted",
+      "be strict",
+    ];
+    expect(
+      buildRestartArgv("codex", live, "be strict", ["be strict"], [], { fresh: true }),
+    ).toEqual(["--cli=codex", "exec", "--json", "review", "--uncommitted", "be strict"]);
+    // Dash-leading instructions are escaped; a plain restart carries none.
+    expect(buildRestartArgv("codex", live, "-x", ["-x"], [], { fresh: true }).slice(-2)).toEqual([
+      "--",
+      "-x",
+    ]);
+    expect(
+      buildRestartArgv("codex", live, "be strict", ["resume", "--last"], ["resume", "--last"]),
+    ).toEqual(["--cli=codex", "exec", "--json", "review", "--uncommitted"]);
+  });
+
+  it("a fresh Codex restart with -p survives both launch parsers (yargs and clap)", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const { parseCliArgs } = await import("./parseCliArgs.ts");
+    const { buildRustArgs } = await import("./buildRustArgs.ts");
+    const argv = buildRestartArgv(
+      "codex",
+      ["/x/ay", "codex", "-p", "profile-a", "-c", "k=v", "hello", "world"],
+      "hello world",
+      ["hello world"],
+      [],
+      { fresh: true },
+    );
+    expect(argv).toEqual([
+      "--prompt=hello world",
+      "codex",
+      "--profile",
+      "profile-a",
+      "--config",
+      "k=v",
+    ]);
+    // yargs: the prompt is exactly the replayed one and the profile stays native.
+    const parsed = parseCliArgs(["node", "agent-yes", ...argv]);
+    expect(parsed.prompt).toBe("hello world");
+    expect(parsed.cliArgs).toEqual(["--profile", "profile-a", "--config", "k=v"]);
+    // clap-bound handoff: the CLI selector is hoisted, every native flag stays in order.
+    expect(buildRustArgs(["node", "agent-yes", ...argv], undefined, ["claude", "codex"])).toEqual([
+      "--cli=codex",
+      "--prompt=hello world",
+      "--profile",
+      "profile-a",
+      "--config",
+      "k=v",
+    ]);
+  });
+
+  it("keeps Codex exec leading when global flags precede it", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = buildRestartArgv(
+      "codex",
+      ["/x/agent-yes", "--stream", "codex", "--model", "example", "exec", "--json"],
+      undefined,
+      ["resume", "--last"],
+      ["resume", "--last"],
+      { stream: true },
+    );
+    // Top-level options stay in front of `exec` (it does not accept them itself).
+    expect(argv).toEqual([
+      "--cli=codex",
+      "--stream",
+      "--model",
+      "example",
+      "exec",
+      "--json",
+      "resume",
+      "--last",
+    ]);
+    // A boolean top-level flag (`--search`) never turns into an `exec` option.
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "codex", "--search", "exec", "--json"],
+        undefined,
+        ["resume", "--last"],
+        ["resume", "--last"],
+        { stream: true },
+      ),
+    ).toEqual(["--cli=codex", "--search", "exec", "--json", "resume", "--last"]);
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "codex", "--search", "app-server", "--listen", "stdio://"],
+        undefined,
+        ["resume", "--last"],
+        [],
+      ),
+    ).toEqual(["--cli=codex", "--search", "app-server", "--listen", "stdio://"]);
+    // `exec` after a prompt word is prompt text, not the subcommand.
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "codex", "fix", "exec"],
+        undefined,
+        ["resume", "--last"],
+        ["resume", "--last"],
+      ),
+    ).toEqual(["--cli=codex", "resume", "--last"]);
+  });
+  it("keeps -c / -p native once native flags start after --cli=<cli>", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    const flags = launchFlagsFromArgv(
+      ["/x/agent-yes", "--cli=codex", "--model", "example", "-c", "model_reasoning_effort=high"],
+      "codex",
+    );
+    expect(flags.native).toEqual(["--model", "example", "-c", "model_reasoning_effort=high"]);
+    expect(flags.wrapper).toEqual([]);
+  });
+  it("keeps escaped stream prompt text out of recovered native flags", async () => {
+    const { launchFlagsFromArgv } = await loadModule();
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--stream", "claude", "--", "explain", "--model", "example"],
+        "claude",
+      ).native,
+    ).toEqual([]);
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "claude", "--", "--output-format", "stream-json"],
+        "claude",
+      ).native,
+    ).toEqual([]);
+    // The Rust handoff form still carries native flags after `--`.
+    expect(
+      launchFlagsFromArgv(
+        ["/x/agent-yes", "--cli=claude", "--stream", "--", "--model", "m"],
+        "claude",
+      ).native,
+    ).toEqual(["--model", "m"]);
+  });
+  it("strips Claude's --session-id <uuid> and --session-id=<uuid> on restart and --fresh", async () => {
+    const { buildRestartArgv } = await loadModule();
+    for (const live of [
+      ["/x/agent-yes", "claude", "--session-id", "0000-old", "--model", "m"],
+      ["/x/agent-yes", "claude", "--session-id=0000-old", "--model", "m"],
+    ]) {
+      const normal = buildRestartArgv("claude", live, undefined, ["--continue"], []);
+      expect(normal.join(" ")).not.toContain("0000-old");
+      expect(normal).not.toContain("--session-id");
+      expect(normal).toContain("--model");
+      const fresh = buildRestartArgv("claude", live, "p", ["do it"], [], { fresh: true });
+      expect(fresh.join(" ")).not.toContain("0000-old");
+      expect(fresh).not.toContain("--session-id");
+    }
+  });
+  it("strips Claude's native -r <session-id> on restart and --fresh, never the wrapper's -r", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const live = ["/x/agent-yes", "claude", "-r", "old-session-id", "--model", "m"];
+    const normal = buildRestartArgv("claude", live, undefined, ["--continue"], []);
+    expect(normal).not.toContain("old-session-id");
+    expect(normal).not.toContain("-r");
+    expect(normal).toContain("--model");
+    const fresh = buildRestartArgv("claude", live, "p", ["do it"], [], { fresh: true });
+    expect(fresh).not.toContain("old-session-id");
+    expect(fresh).not.toContain("-r");
+    // `-r=<id>` form too.
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "claude", "-r=old-id"],
+        undefined,
+        ["--continue"],
+        [],
+      ),
+    ).not.toContain("-r=old-id");
+    // The wrapper's own -r (--robust), before the CLI name, is kept.
+    const robust = buildRestartArgv(
+      "claude",
+      ["/x/agent-yes", "-r", "claude", "-r", "old-session-id"],
+      undefined,
+      ["--continue"],
+      [],
+    );
+    expect(robust).toContain("-r");
+    expect(robust).not.toContain("old-session-id");
+  });
+  it("does not replay a prompt as the value of a Claude boolean flag outside stream mode", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = buildRestartArgv(
+      "claude",
+      ["/x/agent-yes", "claude", "--dangerously-skip-permissions", "implement the change"],
+      "implement the change",
+      ["--continue"],
+      [],
+    );
+    expect(argv).toContain("--dangerously-skip-permissions");
+    expect(argv).not.toContain("implement the change");
+  });
+  it("spells out -p / -c among the top-level options kept before exec / app-server", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const resume = ["resume", "--last"];
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "codex", "-p", "prof", "-c", "k=v", "exec", "--json"],
+        undefined,
+        resume,
+        resume,
+        { stream: true },
+      ),
+    ).toEqual(["--cli=codex", "--profile", "prof", "--config", "k=v", "exec", "--json", ...resume]);
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "codex", "-p", "prof", "app-server"],
+        undefined,
+        resume,
+        [],
+      ),
+    ).toEqual(["--cli=codex", "--profile", "prof", "app-server"]);
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "codex", "-c", "k=v", "exec", "review", "--uncommitted"],
+        undefined,
+        resume,
+        [],
+      ),
+    ).toEqual(["--cli=codex", "--config", "k=v", "exec", "review", "--uncommitted"]);
+  });
+
+  it("keeps exec's own options in front of resume, which takes none of them", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = buildRestartArgv(
+      "codex",
+      ["/x/agent-yes", "codex", "exec", "--sandbox", "workspace-write", "--json"],
+      undefined,
+      ["resume", "--last"],
+      ["resume", "--last"],
+      { stream: true },
+    );
+    expect(argv).toEqual([
+      "--cli=codex",
+      "exec",
+      "--sandbox",
+      "workspace-write",
+      "--json",
+      "resume",
+      "--last",
+    ]);
+  });
+  it("keeps Codex exec (and its --json protocol) ahead of the resume subcommand", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = buildRestartArgv(
+      "codex",
+      ["/x/agent-yes", "codex", "exec", "--json", "--model", "m"],
+      undefined,
+      ["resume", "--last"],
+      ["resume", "--last"],
+      { stream: true },
+    );
+    expect(argv).toEqual(["--cli=codex", "exec", "--json", "--model", "m", "resume", "--last"]);
+    // Restarting the relaunched agent again is a fixed point (no duplicated resume flags).
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", ...argv],
+        undefined,
+        ["resume", "--last"],
+        ["resume", "--last"],
+        { stream: true },
+      ),
+    ).toEqual(argv);
+  });
+  it('does not replay a Codex prompt as the value of a boolean flag (exec --json "...")', async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = buildRestartArgv(
+      "codex",
+      ["/x/agent-yes", "codex", "exec", "--json", "review the changes"],
+      "review the changes",
+      ["resume", "--last"],
+      ["resume", "--last"],
+      { stream: true },
+    );
+    expect(argv).toEqual(["--cli=codex", "exec", "--json", "resume", "--last"]);
+    expect(argv).not.toContain("review the changes");
+  });
+  it("keeps a literal Codex prompt `resume` / `exec` after -- on a fresh restart", async () => {
+    const { buildRestartArgv } = await loadModule();
+    for (const word of ["resume", "exec"]) {
+      const argv = buildRestartArgv(
+        "codex",
+        ["/x/agent-yes", "--cli=codex", "--", word],
+        word,
+        [word],
+        [],
+        { fresh: true },
+      );
+      expect(argv).toEqual(["--cli=codex", "--prompt", word]);
+    }
+  });
+  it("restores the model flag and drops the prompt", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "alpha",
+        ["/x/agent-yes", "--cli=alpha", "--model", "m-low", "--", "do the thing"],
+        "do the thing",
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--continue", "alpha", "--model", "m-low"]);
+  });
+  it("does not repeat --continue for an agent that was itself restarted", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "alpha",
+        ["/x/agent-yes", "--cli=alpha", "--model", "m", "--continue"],
+        undefined,
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--continue", "alpha", "--model", "m"]);
+  });
+  it("drops args after -- (prompt text) and replaces an old printed resume id", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "alpha",
+        ["/x/agent-yes", "--cli=alpha", "--", "--settings", "{}", "--resume", "old"],
+        undefined,
+        ["--resume", "new"],
+      ),
+    ).toEqual(["--cli=alpha", "--resume", "new"]);
+  });
+  it("falls back to the bare resume when the live argv is unreadable", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(buildRestartArgv("alpha", null, "p", ["--continue"])).toEqual([
+      "--cli=alpha",
+      "--continue",
+    ]);
+  });
+  it("rebuilds explicit/inline/short prompt and multiword launches cleanly on resume", async () => {
+    const { buildRestartArgv } = await loadModule();
+    for (const argv of [
+      ["/x/agent-yes", "--cli=claude", "--prompt", "hello"],
+      ["/x/agent-yes", "--cli=claude", "-p", "hello"],
+      ["/x/agent-yes", "--cli=claude", "--prompt=hello"],
+      ["/x/agent-yes", "--cli=claude", "-p=hello"],
+    ]) {
+      expect(buildRestartArgv("claude", argv, "hello", ["--continue"], ["--continue"])).toEqual([
+        "--cli=claude",
+        "--continue",
+      ]);
+    }
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "--cli=claude", "hello", "world"],
+        "hello world",
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--cli=claude", "--continue"]);
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "--cli=claude", "--", "hello", "world"],
+        "hello world",
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--cli=claude", "--continue"]);
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "--cli=claude", "--model", "hello", "--prompt", "hello"],
+        "hello",
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--continue", "claude", "--model", "hello"]);
+  });
+  it("replays the prompt once without duplicating explicit or positional prompts on --fresh", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "--cli=claude", "--model", "m-low", "--prompt", "hello world"],
+        "hello world",
+        ["hello world"],
+        ["--continue"],
+        { fresh: true },
+      ),
+    ).toEqual(["--prompt=hello world", "claude", "--model", "m-low"]);
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "--cli=claude", "-y", "--prompt=hello"],
+        "hello",
+        ["hello"],
+        ["--continue"],
+        { fresh: true },
+      ),
+    ).toEqual(["--cli=claude", "--prompt", "hello", "-y"]);
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "--cli=claude", "--", "--settings", "{}", "hello", "world"],
+        "hello world",
+        ["hello world"],
+        ["--continue"],
+        { fresh: true },
+      ),
+    ).toEqual(["--cli=claude", "--prompt", "hello world"]);
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "--cli=claude", "--model", "m-low", "--prompt", "-dash prompt"],
+        "-dash prompt",
+        ["-dash prompt"],
+        ["--continue"],
+        { fresh: true },
+      ),
+    ).toEqual(["--prompt=-dash prompt", "claude", "--model", "m-low"]);
+  });
+  it("keeps native flags across two successive Codex restarts", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const resume = ["resume", "--last"];
+    const first = buildRestartArgv(
+      "codex",
+      ["/x/ay", "-y", "codex", "-p", "profile-a", "hi"],
+      "hi",
+      resume,
+      resume,
+    );
+    expect(first).toEqual(["--cli=codex", "-y", "resume", "--last", "-p", "profile-a"]);
+    const second = buildRestartArgv("codex", ["/x/agent-yes", ...first], "hi", resume, resume);
+    expect(second).toEqual(first);
+  });
+  it("does not treat the fresh prompt as resume flags or as a dash prompt source", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "claude", "--model", "example", "--", "--model"],
+        "--model",
+        ["--model"],
+        ["--continue"],
+        { fresh: true },
+      ),
+    ).toEqual(["--prompt=--model", "claude", "--model", "example"]);
+    // prompt assembled from --prompt plus post-`--` text: all of it is replayed once
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "--prompt", "explain", "claude", "--", "--model", "example"],
+        "explain --model example",
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--cli=claude", "--continue"]);
+  });
+  it("keeps --stream native flags after the --cli handoff `--` and boolean flags do not eat the prompt", async () => {
+    const { buildRestartArgv } = await loadModule();
+    // Positional CLI: everything after `--` is literal prompt text, not native flags.
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "--stream", "claude", "--", "--model", "model-a"],
+        undefined,
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--cli=claude", "--stream", "--continue"]);
+    // `--cli=<cli> … -- <native>` handoff: flags after `--` are native.
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "--cli=claude", "--stream", "--", "--model", "model-a"],
+        undefined,
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--stream", "--continue", "claude", "--model", "model-a"]);
+    const verbose = ["/x/ay", "--stream", "claude", "--verbose", "run the task"];
+    expect(
+      buildRestartArgv("claude", verbose, "run the task", ["--continue"], ["--continue"]),
+    ).toEqual(["--stream", "--continue", "claude", "--verbose"]);
+    expect(
+      buildRestartArgv("claude", verbose, "run the task", ["run the task"], ["--continue"], {
+        fresh: true,
+      }),
+    ).toEqual(["--prompt=run the task", "--stream", "claude", "--verbose"]);
+  });
+  it("keeps native args after -- on implicit stream-json and recorded stream launches", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const argv = [
+      "/x/agent-yes",
+      "--cli=claude",
+      "--",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+    ];
+    expect(buildRestartArgv("claude", argv, undefined, ["--continue"], ["--continue"])).toEqual([
+      "--continue",
+      "claude",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+    ]);
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/agent-yes", "--cli=claude", "--", "--model", "model-a"],
+        undefined,
+        ["--continue"],
+        ["--continue"],
+        { stream: true },
+      ),
+    ).toEqual(["--continue", "claude", "--model", "model-a"]);
+  });
+  it("keeps Codex resume in cliArgsForSpawn and native -c config across restarts", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const { parseCliArgs } = await import("./parseCliArgs.ts");
+    const resume = ["resume", "--last"];
+    const first = buildRestartArgv(
+      "codex",
+      ["/x/ay", "codex", "-p", "profile-a", "-c", "foo=bar"],
+      undefined,
+      resume,
+      resume,
+    );
+    expect(first).toEqual(["--cli=codex", "resume", "--last", "-p", "profile-a", "-c", "foo=bar"]);
+    const parsed = parseCliArgs(["bun", "agent-yes", ...first], undefined, { quiet: true });
+    expect(parsed.cliArgs).toEqual(["resume", "--last", "-p", "profile-a", "-c", "foo=bar"]);
+    expect(
+      buildRestartArgv("codex", ["/x/agent-yes", ...first], undefined, resume, resume),
+    ).toEqual(first);
+  });
+  it("strips Claude native -c but keeps CLI-bound launcher flags as native", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv("claude", ["/x/ay", "claude", "-c", "--model", "m"], undefined, [
+        "--continue",
+      ]),
+    ).toEqual(["--continue", "claude", "--model", "m"]);
+    expect(
+      buildRestartArgv("claude", ["/x/cy", "--model", "m", "--", "hello"], "hello", ["--continue"]),
+    ).toEqual(["--continue", "claude", "--model", "m"]);
+  });
+  it("keeps explicit boolean values and forwards recovered model flags natively", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const { parseCliArgs } = await import("./parseCliArgs.ts");
+    const parse = (a: string[]) =>
+      parseCliArgs(["bun", "agent-yes", ...a], undefined, { quiet: true });
+    const yes = buildRestartArgv(
+      "claude",
+      ["/x/ay", "--yes", "false", "claude"],
+      undefined,
+      ["--continue"],
+      ["--continue"],
+    );
+    expect(yes).toEqual(["--cli=claude", "--yes", "false", "--continue"]);
+    expect(parse(yes).skipPermissions).toBe(false);
+    const model = buildRestartArgv(
+      "claude",
+      ["agent-yes", "--cli=claude", "--model", "m"],
+      undefined,
+      ["--continue"],
+      ["--continue"],
+    );
+    const parsed = parse(model);
+    expect(parsed.cliArgs).toEqual(["--model", "m"]);
+    expect(parsed.prompt).toBeUndefined();
+    expect(parsed.resume).toBe(true);
+  });
+  it("strips wrapper -c on both normal and --fresh restarts", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "-c", "claude"],
+        undefined,
+        ["--continue"],
+        ["--continue"],
+      ),
+    ).toEqual(["--cli=claude", "--continue"]);
+    expect(
+      buildRestartArgv("claude", ["/x/ay", "-c", "claude"], "hello", ["hello"], ["--continue"], {
+        fresh: true,
+      }),
+    ).toEqual(["--cli=claude", "--prompt", "hello"]);
+  });
+  it("keeps native CLI flags after positional CLI in passthrough and preserves Codex resume --last", async () => {
+    const { buildRestartArgv } = await loadModule();
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/ay", "codex", "-p", "profile-a", "hello", "world"],
+        "hello world",
+        ["resume", "--last"],
+        ["resume", "--last"],
+      ),
+    ).toEqual(["--cli=codex", "resume", "--last", "-p", "profile-a"]);
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/ay", "-y", "codex", "-p", "profile-a", "hello", "world"],
+        "hello world",
+        ["resume", "--last"],
+        ["resume", "--last"],
+      ),
+    ).toEqual(["--cli=codex", "-y", "resume", "--last", "-p", "profile-a"]);
+    expect(
+      buildRestartArgv(
+        "codex",
+        ["/x/ay", "-y", "codex", "-p", "profile-a", "hello", "world"],
+        "hello world",
+        ["hello world"],
+        ["resume", "--last"],
+        { fresh: true },
+      ),
+    ).toEqual(["--prompt=hello world", "-y", "codex", "--profile", "profile-a"]);
+  });
+});
+
+describe("subcommands.buildRestartArgv through the launch parser", () => {
+  it("round-trips native flags and Codex resume --last via parseCliArgs", async () => {
+    const { buildRestartArgv } = await loadModule();
+    const { parseCliArgs } = await import("./parseCliArgs.ts");
+    const parse = (a: string[]) =>
+      parseCliArgs(["bun", "agent-yes", ...a], undefined, { quiet: true });
+    const claude = parse(
+      buildRestartArgv("claude", ["/x/ay", "claude", "--model", "m-1"], undefined, ["--continue"]),
+    );
+    expect(claude.cli).toBe("claude");
+    expect(claude.resume).toBe(true);
+    expect(claude.cliArgs).toEqual(["--model", "m-1"]);
+    expect(claude.prompt).toBeUndefined();
+    const fresh = parse(
+      buildRestartArgv(
+        "claude",
+        ["/x/ay", "-y", "claude", "--model", "m-1", "hi"],
+        "hi",
+        ["hi"],
+        ["--continue"],
+        { fresh: true },
+      ),
+    );
+    expect(fresh.cliArgs).toEqual(["--model", "m-1"]);
+    expect(fresh.prompt).toBe("hi");
+    expect(fresh.resume).toBe(false);
+    const codex = parse(
+      buildRestartArgv(
+        "codex",
+        ["/x/ay", "codex", "-p", "profile-a", "hello"],
+        "hello",
+        ["resume", "--last"],
+        ["resume", "--last"],
+      ),
+    );
+    expect(codex.cli).toBe("codex");
+    expect(codex.cliArgs).toEqual(expect.arrayContaining(["-p", "profile-a"]));
+    expect(codex.prompt).toBeUndefined();
+  });
+});
+
+describe("subcommands.restartEnv", () => {
+  it("relaunches with the agent's own environment, not the caller's", async () => {
+    const { restartEnv } = await loadModule();
+    const env = restartEnv(
+      { PATH: "/shim:/usr/bin", MODEL_BASE_URL: "http://127.0.0.1:1111" },
+      { PATH: "/usr/bin", CALLER_SESSION_ID: "s-1" },
+      "id-1",
+    );
+    expect(env).toEqual({
+      PATH: "/shim:/usr/bin",
+      MODEL_BASE_URL: "http://127.0.0.1:1111",
+      AGENT_YES_AGENT_ID: "id-1",
+    });
+  });
+  it("falls back to the caller's environment when the agent's is unreadable", async () => {
+    const { restartEnv } = await loadModule();
+    expect(restartEnv(null, { PATH: "/usr/bin" }, undefined)).toEqual({ PATH: "/usr/bin" });
+  });
+  it("parses a NUL-separated environ blob", async () => {
+    const { parseEnviron } = await loadModule();
+    expect(parseEnviron("A=1\0B=x=y\0\0NOEQ\0")).toEqual({ A: "1", B: "x=y" });
   });
 });
 
@@ -4326,7 +5996,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
             '<ay-msg deadbeef from claude #900001 @ /repo/beta — reply: ay send 900001 "...">hi</ay-msg deadbeef>',
             "--force",
           ]);
-          expect(code).toBe(1); // This FIFO fixture has no destination log.
+          expect(code).toBe(5); // This FIFO fixture has no destination log: UNCONFIRMED.
           expect(stderr.join("")).toMatch(/DOUBLE wrapper/);
         } finally {
           process.stderr.write = origErr;
@@ -4409,7 +6079,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
           "plain body, quoting <ay-msg deadbeef …> mid-text is fine",
           "--force",
         ]);
-        expect(code).toBe(1); // This FIFO fixture has no destination log.
+        expect(code).toBe(5); // This FIFO fixture has no destination log: UNCONFIRMED.
         expect(stderr.join("")).not.toMatch(/DOUBLE wrapper/);
       } finally {
         process.stderr.write = origErr;
@@ -4483,7 +6153,7 @@ describe("subcommands.cmdSend double-envelope warning", () => {
           "hello from crm",
           "--force",
         ]);
-        expect(code).toBe(1); // This FIFO fixture has no destination log.
+        expect(code).toBe(5); // This FIFO fixture has no destination log: UNCONFIRMED.
       } finally {
         process.stdout.write = origOut;
         if (savedAyPid === undefined) delete process.env.AGENT_YES_PID;
@@ -5101,6 +6771,142 @@ describe("subcommands.cmdSend unreachable exit status", () => {
     }
   });
 
+  it.skipIf(!itUnix)(
+    "parks a send, end to end, when the sparse viewport shows a live permission dialog",
+    async () => {
+      const fs = await import("fs");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { listPending, pendingDir } = await import("./composerGuard.ts");
+      const fifo = await liveFifo(process.pid);
+      if (!fifo) return;
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-dialog-send-"));
+      const savedForce = process.env.AGENT_YES_FORCE_SEND;
+      const savedAyPid = process.env.AGENT_YES_PID;
+      delete process.env.AGENT_YES_FORCE_SEND;
+      delete process.env.AGENT_YES_PID;
+      const cap = captureStderr();
+      try {
+        const rule = `\x1b[90m${"─".repeat(200)}\x1b[0m`;
+        const menus = [
+          ["  > Yes, I trust this folder", "    No, exit"],
+          // A numbered menu's own prompt-looking row makes the box invalid.
+          ["❯ 1. Allow", "  2. Deny"],
+        ];
+        for (const [i, menu] of menus.entries()) {
+          const log_file = path.join(dir, `dialog${i}.raw.log`);
+          await writeFile(
+            log_file,
+            "\x1b[2J\x1b[H" +
+              ["  Running tool… (esc to interrupt)", rule, "❯ ", rule, ...menu].join("\r\n"),
+          );
+          await appendGlobalPid({
+            pid: process.pid,
+            cli: "claude",
+            prompt: "dialog-test",
+            cwd: process.cwd(),
+            log_file,
+            fifo_file: fifo,
+            status: "active",
+            exit_code: null,
+            exit_reason: null,
+            started_at: Date.now(),
+          });
+          const mod = await loadModule();
+          await mod.runSubcommand([
+            "bun",
+            "cli.js",
+            "send",
+            String(process.pid),
+            `hello-dialog-${i}`,
+            "--no-wait",
+          ]);
+          // Nothing may reach the dialog's stdin; the message waits in the queue.
+          const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+          const buf = Buffer.alloc(4096);
+          let got = 0;
+          try {
+            got = fs.readSync(fd, buf, 0, buf.length, null);
+          } catch (err: any) {
+            if (err?.code !== "EAGAIN") throw err;
+          } finally {
+            fs.closeSync(fd);
+          }
+          expect(got).toBe(0);
+          expect((await listPending(process.pid)).length).toBe(1);
+          // A queued message would park the next send by itself; start each fresh.
+          await rm(pendingDir(process.pid), { recursive: true, force: true });
+        }
+      } finally {
+        cap.restore();
+        if (savedForce !== undefined) process.env.AGENT_YES_FORCE_SEND = savedForce;
+        if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
+        await rm(dir, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
+  it.skipIf(!itUnix)(
+    "ay submit writes nothing when the sparse viewport shows a live permission dialog",
+    async () => {
+      const fs = await import("fs");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const fifo = await liveFifo(process.pid);
+      if (!fifo) return;
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-dialog-submit-"));
+      const savedForce = process.env.AGENT_YES_FORCE_SEND;
+      const savedAyPid = process.env.AGENT_YES_PID;
+      delete process.env.AGENT_YES_FORCE_SEND;
+      delete process.env.AGENT_YES_PID;
+      const cap = captureStderr();
+      try {
+        const rule = `\x1b[90m${"─".repeat(200)}\x1b[0m`;
+        const log_file = path.join(dir, "dialog.raw.log");
+        await writeFile(
+          log_file,
+          "\x1b[2J\x1b[H" +
+            [
+              "  Running tool… (esc to interrupt)",
+              rule,
+              "❯ ",
+              rule,
+              "  > Yes, I trust this folder",
+              "    No, exit",
+            ].join("\r\n"),
+        );
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "claude",
+          prompt: "dialog-test",
+          cwd: process.cwd(),
+          log_file,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+        });
+        const mod = await loadModule();
+        await mod.runSubcommand(["bun", "cli.js", "submit", String(process.pid)]);
+        const fd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+        const buf = Buffer.alloc(64);
+        let got = 0;
+        try {
+          got = fs.readSync(fd, buf, 0, buf.length, null);
+        } catch (err: any) {
+          if (err?.code !== "EAGAIN") throw err;
+        } finally {
+          fs.closeSync(fd);
+        }
+        expect(got).toBe(0);
+      } finally {
+        cap.restore();
+        if (savedForce !== undefined) process.env.AGENT_YES_FORCE_SEND = savedForce;
+        if (savedAyPid !== undefined) process.env.AGENT_YES_PID = savedAyPid;
+        await rm(dir, { recursive: true, force: true }).catch(() => null);
+      }
+    },
+  );
+
   it.skipIf(!itUnix)("exits the same way when the reader dies MID-SEND, end to end", async () => {
     // The window the preflight probe cannot cover, driven through cmdSend rather
     // than asserted on a predicate: reachable when the send starts, gone before
@@ -5291,6 +7097,14 @@ describe("drainerLauncher", () => {
     expect(drainerLauncher("/usr/local/bin/bun", undefined, null)).toBeNull();
   });
 
+  it("re-runs the CLI script when a Node sender starts a drainer", async () => {
+    const { drainerLauncher } = await loadModule();
+    expect(drainerLauncher("/usr/bin/node", "/repo/dist/cli.js", undefined)).toEqual([
+      "/usr/bin/node",
+      "/repo/dist/cli.js",
+    ]);
+  });
+
   it("re-runs a compiled single-file binary as itself", async () => {
     const { drainerLauncher } = await loadModule();
     expect(drainerLauncher("/opt/ay/ay", "/$bunfs/root/cli", "/usr/local/bin/ay")).toEqual([
@@ -5298,6 +7112,294 @@ describe("drainerLauncher", () => {
     ]);
     expect(drainerLauncher("C:\\tools\\ay.exe", undefined, null)).toEqual(["C:\\tools\\ay.exe"]);
   });
+});
+
+describe("send-drain recovery", () => {
+  it.skipIf(process.platform === "win32")(
+    "recovers a stale cached renderer after the reset deadline and delivers with no second send",
+    async () => {
+      const { cmdSendDrain, readComposerState } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-stale.raw.log");
+      await writeFile(fifo, "");
+      const padTo = (s: string, bytes: number) => {
+        const len = Buffer.byteLength(s, "utf-8");
+        return s + " ".repeat(Math.max(0, bytes - len));
+      };
+      const fixedBytes = 128;
+      // Start with a partial redraw showing only the background-agent footer.
+      await writeFile(log, padTo("  ← 2 agents · ↓ to manage", fixedBytes));
+      const record = {
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      };
+      await appendGlobalPid(record);
+      // Deterministically populate the incremental composer cache at fixedBytes,
+      // then overwrite the log in place at the exact same byte length so the
+      // cached renderer stays stale until the reset deadline drops it.
+      expect((await readComposerState(record)).kind).toBe("unknown");
+      await writeFile(
+        log,
+        padTo("\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage", fixedBytes),
+      );
+      expect((await readComposerState(record)).kind).toBe("unknown");
+
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const drain = cmdSendDrain([String(pid)], {
+        pollBaseMs: 20,
+        pollCapMs: 40,
+        rendererResetMs: 80,
+        onRendererReset: () => {
+          resets++;
+        },
+      });
+
+      // Crossing the reset deadline drops the stale cache, replays the log
+      // fresh, and delivers with no second send or manual restart.
+      expect(await drain).toBe(0);
+      expect(resets).toBeGreaterThanOrEqual(1);
+      expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+      expect(await listPending(pid)).toEqual([]);
+      await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps polling past the reset deadline without repeatedly resetting an unchanged log",
+    async () => {
+      const { cmdSendDrain } = await loadModule();
+      const { enqueuePending, listPending, readPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer.raw.log");
+      await writeFile(fifo, "");
+      // A partial redraw shows the background-agent footer but no composer.
+      await writeFile(log, "  ← 2 agents · ↓ to manage");
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      });
+      const message = await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const name = `${message.id}.json`;
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let settled = false;
+      let resets = 0;
+      let resolveFirstReset!: () => void;
+      const firstReset = new Promise<void>((r) => (resolveFirstReset = r));
+      const drain = cmdSendDrain([String(pid)], {
+        pollBaseMs: 20,
+        pollCapMs: 40,
+        rendererResetMs: 50,
+        onRendererReset: () => {
+          resets++;
+          if (resets === 1) resolveFirstReset();
+        },
+      }).finally(() => {
+        settled = true;
+      });
+
+      // Wait for the first reset, then across several more reset intervals
+      // while the log is unchanged: the drainer must stay alive and reset at most once.
+      await firstReset;
+      await new Promise((r) => setTimeout(r, 180));
+      expect(settled).toBe(false);
+      expect(resets).toBe(1);
+      expect((await readFile(lock, "utf-8")).trim()).toBe(String(pid));
+      expect(await listPending(pid)).toEqual([name]);
+      expect(await readPending(pid, name)).toEqual(message);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+
+      // Once a sparse visible empty prompt appears, the same drainer delivers
+      // the queued message with no second send and no manual restart.
+      appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      expect(await drain).toBe(0);
+      expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+      expect(await listPending(pid)).toEqual([]);
+      await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not reset a cached renderer while it sees an active draft",
+    async () => {
+      const { cmdSendDrain } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-draft.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(
+        log,
+        "\x1b[2J\x1b[H─────\r\n❯ keep typing\r\n─────\r\n  ← 2 agents · ↓ to manage",
+      );
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        interrupt: true,
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        const drain = cmdSendDrain([String(pid)], {
+          pollBaseMs: 20,
+          pollCapMs: 40,
+          rendererResetMs: 60,
+          onRendererReset: () => {
+            resets++;
+          },
+        });
+
+        // Append partial redraws while the draft stays active across multiple
+        // reset deadlines: the cached renderer must not be dropped.
+        await new Promise((r) => setTimeout(r, 100));
+        appendFileSync(log, "\x1b[2;3Hkeep typing more");
+        await new Promise((r) => setTimeout(r, 140));
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("");
+
+        // Once the draft clears to an empty prompt, the drainer delivers.
+        appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+        expect(await drain).toBe(0);
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+        expect(await listPending(pid)).toEqual([]);
+        await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refreshes the cached renderer before resetting when a draft appears after an unknown poll",
+    async () => {
+      const { cmdSendDrain, readComposerState } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "input");
+      const log = path.join(testHome, "composer-unknown-to-draft.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "  ← 2 agents · ↓ to manage");
+      const record = {
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: Date.now(),
+      };
+      await appendGlobalPid(record);
+      // Pre-warm the cache on the initial unknown screen so poll 1 completes immediately.
+      expect((await readComposerState(record)).kind).toBe("unknown");
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "fixture message",
+        trailing: "",
+        identity: "fixture message",
+        interrupt: true,
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "fixture message" },
+      });
+      const lock = path.join(testHome, ".agent-yes", "pending", `${pid}.drainer`);
+      let resets = 0;
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        const drain = cmdSendDrain([String(pid)], {
+          pollBaseMs: 180,
+          pollCapMs: 180,
+          rendererResetMs: 100,
+          onRendererReset: () => {
+            resets++;
+          },
+        });
+
+        // Wait for the drainer lock + poll 1 (unknown) to enter the 180ms backoff,
+        // then append a draft before poll 2 crosses rendererResetMs (100ms).
+        await new Promise((r) => setTimeout(r, 90));
+        appendFileSync(
+          log,
+          "\x1b[2J\x1b[H─────\r\n❯ draft arrived before reset\r\n─────\r\n  ← 2 agents · ↓ to manage",
+        );
+        // Let poll 2 cross the reset deadline and refresh the cached renderer.
+        await new Promise((r) => setTimeout(r, 220));
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("");
+
+        // Once the draft clears, the drainer delivers with zero renderer resets.
+        appendFileSync(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+        expect(await drain).toBe(0);
+        expect(resets).toBe(0);
+        expect(await readFile(fifo, "utf-8")).toBe("fixture message");
+        expect(await listPending(pid)).toEqual([]);
+        await expect(readFile(lock)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
 });
 
 describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () => {
@@ -5405,7 +7507,207 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
       expect(await readFile(fifo_file, "utf-8")).toBe("");
     });
 
+    it("leaves a tall draft alone when an upper line above the last 8 rows changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+      const tallDraft = (firstLine: string) =>
+        [
+          "\x1b[2J\x1b[H",
+          rule,
+          `❯ ${firstLine}`,
+          ...Array.from({ length: 8 }, (_, i) => `  line ${i + 1}`),
+          rule,
+          `${GRAY}  ? for shortcuts\x1b[0m`,
+        ].join("\r\n");
+      await writeFile(log_file, tallDraft("draft head v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "claude", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, tallDraft("draft head v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("leaves a tall Codex draft alone when a line >8 rows up above a ›-prefixed continuation changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const codexDraft = (firstLine: string) =>
+        "\x1b[2J" +
+        [
+          at(37, "• done: ready"),
+          at(39, `› ${firstLine}`),
+          ...Array.from({ length: 6 }, (_, i) => at(40 + i, `  line ${i + 1}`)),
+          at(46, "› quoted continuation"),
+          at(49, "  gpt-x default · ~/repo"),
+          at(50, "  ? for shortcuts"),
+        ].join("");
+      await writeFile(log_file, codexDraft("first line v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, codexDraft("first line v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("leaves a blank-separated tall Codex draft alone when its first paragraph changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const codexDraft = (head: string) =>
+        "\x1b[2J" +
+        [
+          at(30, "• finished turn output"),
+          at(32, `› ${head}`),
+          ...Array.from({ length: 4 }, (_, i) => at(33 + i, `  first ${i + 1}`)),
+          at(38, "› second paragraph"),
+          ...Array.from({ length: 6 }, (_, i) => at(39 + i, `  second ${i + 1}`)),
+          at(49, "  gpt-x default · ~/repo"),
+          at(50, "  ? for shortcuts"),
+        ].join("");
+      await writeFile(log_file, codexDraft("head v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, codexDraft("head v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("leaves a three-paragraph tall Codex draft alone when its first or middle paragraph changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      for (const edited of ["first", "middle"]) {
+        const id = 2000 + logs++;
+        const log_file = path.join(testHome, `${id}.raw.log`);
+        const fifo_file = path.join(testHome, `${id}.fifo`);
+        const codexDraft = (v: string) =>
+          "\x1b[2J" +
+          [
+            at(20, "• finished turn output"),
+            at(22, `› first ${edited === "first" ? v : "v1"}`),
+            at(24, `plain middle ${edited === "middle" ? v : "v1"}`),
+            at(26, "› quoted paragraph"),
+            ...Array.from({ length: 8 }, (_, i) => at(27 + i, `  quoted ${i + 1}`)),
+            at(49, "  gpt-x default · ~/repo"),
+            at(50, "  ? for shortcuts"),
+          ].join("");
+        await writeFile(log_file, codexDraft("v1"));
+        await writeFile(fifo_file, "");
+        const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+        expect((await readComposerState(record)).kind).toBe("draft");
+        let n = 0;
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+          if (++n === 2) appendFileSync(log_file, codexDraft("v2"));
+        });
+        expect(sent).toBe(false);
+        expect(await readFile(fifo_file, "utf-8")).toBe("");
+      }
+    });
+
+    it("leaves a tall Codex draft alone when its opening paragraph above a bulleted paragraph changes", async () => {
+      const { readComposerState, submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const codexDraft = (v: string) =>
+        "\x1b[2J" +
+        [
+          at(20, "• finished turn output"),
+          at(22, `› opening ${v}`),
+          at(24, "  • bulleted draft item"),
+          at(26, "› continuation"),
+          ...Array.from({ length: 8 }, (_, i) => at(27 + i, `  more ${i + 1}`)),
+          at(49, "  gpt-x default · ~/repo"),
+          at(50, "  ? for shortcuts"),
+        ].join("");
+      await writeFile(log_file, codexDraft("v1"));
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+      expect((await readComposerState(record)).kind).toBe("draft");
+      let n = 0;
+      const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+        if (++n === 2) appendFileSync(log_file, codexDraft("v2"));
+      });
+      expect(sent).toBe(false);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
+    it("never presses Enter on a permission dialog found on a sparse viewport", async () => {
+      const { submitStableDraft } = await loadModule();
+      const id = 2000 + logs++;
+      const log_file = path.join(testHome, `${id}.raw.log`);
+      const fifo_file = path.join(testHome, `${id}.fifo`);
+      const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+      await writeFile(
+        log_file,
+        "\x1b[2J\x1b[H" +
+          [
+            "  Running tool… (esc to interrupt)",
+            rule,
+            "❯ ",
+            rule,
+            "  > Yes, I trust this folder",
+            "    No, exit",
+          ].join("\r\n"),
+      );
+      await writeFile(fifo_file, "");
+      const record = { pid: id, cli: "claude", log_file, fifo_file } as never;
+      const waits: number[] = [];
+      expect(
+        await submitStableDraft(record, [1, 2, 4, 8], async (ms) => {
+          waits.push(ms);
+        }),
+      ).toBe(false);
+      expect(waits).toEqual([]);
+      expect(await readFile(fifo_file, "utf-8")).toBe("");
+    });
+
     // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
+    it.skipIf(process.platform === "win32")(
+      "submits a stable Codex draft although unrelated output changes above a blank separator",
+      async () => {
+        const { submitStableDraft } = await loadModule();
+        const id = 2000 + logs++;
+        const log_file = path.join(testHome, `${id}.raw.log`);
+        const fifo_file = path.join(testHome, `${id}.fifo`);
+        const codexScreen = (stream: string, draft = true) =>
+          "\x1b[2J" +
+          [
+            at(10, stream),
+            at(37, `• streaming ${stream}`),
+            ...(draft ? [at(39, "› stable draft"), at(40, "  second line")] : [at(39, "›")]),
+            at(49, "  gpt-x default · ~/repo"),
+            at(50, "  ? for shortcuts"),
+          ].join("");
+        await writeFile(log_file, codexScreen("tick 0"));
+        await writeFile(fifo_file, "");
+        const record = { pid: id, cli: "codex", log_file, fifo_file } as never;
+        let n = 0;
+        const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {
+          if ((await readFile(fifo_file, "utf-8")).includes("\r"))
+            await writeFile(log_file, codexScreen("tick 9", false));
+          else await writeFile(log_file, codexScreen(`tick ${++n}`));
+        });
+        expect(sent).toBe(true);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      },
+    );
+
     it.skipIf(process.platform === "win32")(
       "submits ay's own envelope left in a codex box at once, without the stability waits",
       async () => {
@@ -5481,6 +7783,140 @@ describe("readComposerState on a lane idle for hours", { timeout: 60_000 }, () =
 
   it("still reads a typed draft in that composer", async () => {
     expect(await stateOf(idleLog("btw how"))).toEqual({ kind: "draft", chars: 6 });
+  });
+
+  it("widens past a top-of-viewport box in the 32 KB tail to find a real draft at the bottom", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    // Real draft at rows 47–49 drawn before the last 32 KB, followed by >32 KB
+    // of absolute-position redraws of an empty box at rows 1–3.
+    let log =
+      "\x1b[2J" +
+      at(47, rule) +
+      at(48, "❯ btw how") +
+      at(49, rule) +
+      at(50, `${GRAY}  ? for shortcuts\x1b[0m`);
+    for (let k = 0; log.length < 48 * 1024; k++) {
+      log += at(1, rule) + at(2, "❯ ") + at(3, rule) + at(4, `${GRAY}  status ${k % 10}\x1b[0m`);
+    }
+    expect(await stateOf(log)).toEqual({ kind: "draft", chars: 6 });
+  });
+
+  it("keeps the sparse viewport fallback when stale menu text sits above an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      ["  > Yes, I trust this folder", "  ❯ 1. Review", rule, "❯ ", rule].join("\r\n");
+    expect(await stateOf(log)).toEqual({ kind: "empty", ghost: false });
+  });
+
+  it("rejects the sparse viewport fallback for a boxed menu whose cursor row is the prompt row", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      [rule, "❯ 1. Yes", "  2. No", rule, "  > Yes, I trust this folder"].join("\r\n");
+    expect((await stateOf(log)).kind).not.toBe("empty");
+  });
+
+  it("rejects the sparse viewport fallback when a permission dialog sits below an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      [
+        "  Running tool… (esc to interrupt)",
+        rule,
+        "❯ ",
+        rule,
+        "  > Yes, I trust this folder",
+        "    No, exit",
+      ].join("\r\n");
+    expect((await stateOf(log)).kind).not.toBe("empty");
+  });
+
+  it("reads an ordinary boxed draft starting with `1. ` as a draft, not a dialog", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      ["  Running tool… (esc to interrupt)", rule, "❯ 1. Review the changes", rule].join("\r\n");
+    const state = await stateOf(log);
+    expect(state.kind).toBe("draft");
+    expect(state).not.toHaveProperty("picker");
+  });
+
+  it("blocks a boxed numbered permission menu with no trust banner, but not a lone `1.` draft", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const menu = "\x1b[2J\x1b[H" + [rule, "❯ 1. Allow", "  2. Deny", rule].join("\r\n");
+    expect(await stateOf(menu)).toMatchObject({ kind: "hidden", picker: true });
+    const lone = "\x1b[2J\x1b[H" + [rule, "❯ 1. Review the changes", rule].join("\r\n");
+    expect((await stateOf(lone)).kind).toBe("draft");
+  });
+
+  it("reads a two-item numbered boxed draft as a draft, a boxed Allow/Deny menu as blocked", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const draft =
+      "\x1b[2J\x1b[H" +
+      [rule, "❯ 1. Review the changes", "  2. Run the tests", rule, "  ? for shortcuts"].join(
+        "\r\n",
+      );
+    const st = await stateOf(draft);
+    expect(st.kind).toBe("draft");
+    expect(st).not.toHaveProperty("picker");
+    const menu =
+      "\x1b[2J\x1b[H" + [rule, "❯ 1. Allow", "  2. Deny", rule, "  Esc to cancel"].join("\r\n");
+    expect(await stateOf(menu)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("fails closed on an unrecognised boxed choice menu, whatever its wording", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const menu = "\x1b[2J\x1b[H" + [rule, "❯ 1. Continue", "  2. Exit", rule].join("\r\n");
+    expect(await stateOf(menu)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("ignores history above the box: an earlier 'permission' mention never blocks a real draft", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      [
+        "  The permission model works like this",
+        rule,
+        "❯ 1. Review the changes",
+        "  2. Run the tests",
+        rule,
+        "  ? for shortcuts",
+      ].join("\r\n");
+    const state = await stateOf(log);
+    expect(state.kind).toBe("draft");
+    expect(state).not.toHaveProperty("picker");
+  });
+
+  it("blocks a boxed trust dialog whose cursor row matches a configured pattern", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Yes, I trust this folder", "  No, exit", rule].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("blocks a boxed selection dialog whose chrome sits inside the box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Continue", "  Exit", "  Enter to select", rule].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("blocks an unnumbered boxed selection dialog identified by its dialog footer", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" + [rule, "❯ Continue", "  Exit", rule, "  Enter to select"].join("\r\n");
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
+  });
+
+  it("parks behind a sparse numbered permission menu drawn under an empty Claude box", async () => {
+    const rule = `${GRAY}${"─".repeat(COLS)}\x1b[0m`;
+    const log =
+      "\x1b[2J\x1b[H" +
+      ["  Running tool… (esc to interrupt)", rule, "❯ ", rule, "❯ 1. Allow", "  2. Deny"].join(
+        "\r\n",
+      );
+    expect(await stateOf(log)).toMatchObject({ kind: "hidden", picker: true });
   });
 
   it("reads a Claude screen that never shows its box as hidden, not as a draft", async () => {
@@ -5633,6 +8069,266 @@ describe("inspectSubmission: shells without a composer", () => {
   });
 });
 
+describe("ay send: a target blocked at a prompt", () => {
+  it("names the prompt as the park reason, with its question", async () => {
+    const { promptParkReason } = await loadModule();
+    expect(promptParkReason({ state: "needs_input", question: "Do you want to proceed?" })).toBe(
+      "it is waiting at a prompt (needs_input): Do you want to proceed?",
+    );
+    expect(promptParkReason({ state: "needs_input", question: null })).toBe(
+      "it is waiting at a prompt (needs_input)",
+    );
+  });
+
+  it("is not a reason for any other state", async () => {
+    const { promptParkReason } = await loadModule();
+    for (const state of ["active", "idle", "stuck", "stopped", "unreachable"])
+      expect(promptParkReason({ state, question: "x?" })).toBeNull();
+    expect(promptParkReason(null)).toBeNull();
+  });
+
+  it("exits 6 (distinct from 4) and tells the sender how to unblock it", async () => {
+    const { SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, blockedPromptHint } = await loadModule();
+    expect(SEND_EXIT_NEEDS_INPUT).toBe(6);
+    expect(SEND_EXIT_NEEDS_INPUT).not.toBe(SEND_EXIT_QUEUED);
+    const hint = blockedPromptHint(1111);
+    expect(hint).toMatch(/blocked at a prompt/);
+    expect(hint).toMatch(/ay select 1111 <N>/);
+    expect(hint).toMatch(/delivered once it clears/);
+  });
+
+  it("recommends ay select only for numbered menus", async () => {
+    const { blockedPromptHint } = await loadModule();
+    const unnumbered = blockedPromptHint(1111, false);
+    expect(unnumbered).not.toMatch(/ay select/);
+    expect(unnumbered).toMatch(/ay key 1111 enter/);
+    expect(unnumbered).toMatch(/ay attach 1111/);
+    expect(blockedPromptHint(1111, true)).toMatch(/ay select 1111 <N>/);
+  });
+
+  it("treats a fresh empty composer below a historical numbered line as not blocked", async () => {
+    const { readComposerState } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-composer-"));
+    const file = path.join(dir, "1111.raw.log");
+    await writeFile(
+      file,
+      "\x1b[2J" +
+        [
+          "\u203a 1. old prompt",
+          "  answer to the old prompt",
+          "",
+          "\u203a ",
+          "",
+          "  gpt-5 default \u00b7 /repo/alpha",
+        ]
+          .map((t, i) => `\x1b[${40 + i};1H${t}`)
+          .join(""),
+    );
+    const state = await readComposerState({ pid: 1111, cli: "codex", log_file: file } as never);
+    expect(state, JSON.stringify(state)).toMatchObject({ kind: "empty" });
+  });
+
+  it("reads a typed draft below a historical numbered line as a draft, not a blocked prompt", async () => {
+    const { readComposerState } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-composer-"));
+    const file = path.join(dir, "1111.raw.log");
+    await writeFile(
+      file,
+      "\x1b[2J" +
+        [
+          "\u203a 1. old prompt",
+          "  answer to the old prompt",
+          "",
+          "\u203a half typed",
+          "",
+          "  gpt-5 default \u00b7 /repo/alpha",
+        ]
+          .map((t, i) => `\x1b[${40 + i};1H${t}`)
+          .join(""),
+    );
+    const state = await readComposerState({ pid: 1111, cli: "codex", log_file: file } as never);
+    expect(state.kind).toBe("draft");
+  });
+
+  async function menuRecord(cli: string, rows: string[]) {
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-composer-"));
+    const file = path.join(dir, "1111.raw.log");
+    await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+    return { pid: 1111, cli, log_file: file } as never;
+  }
+
+  it("treats unnumbered needsInput cursors as the menu, not a composer", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    for (const rows of [
+      ["Do you trust the files in this folder?", "\u276f Yes, I trust this folder", "  No, exit"],
+      ["Choose the text style", "\u276f \u2714 Dark mode", "  Light mode"],
+    ]) {
+      expect(await composerIsMenuCursor(await menuRecord("claude", rows))).toBe(true);
+    }
+  });
+
+  it("does not read a lone boxed `❯ 1. ...` draft as a menu cursor, but keeps a real menu", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const rule = "\u2500".repeat(40);
+    const draft = await menuRecord("claude", [
+      "  done with the last step",
+      rule,
+      "\u276f 1. Review the changes",
+      rule,
+      "  ? for shortcuts",
+    ]);
+    expect(await composerIsMenuCursor(draft)).toBe(false);
+    const menu = await menuRecord("claude", [
+      "Do you want to proceed?",
+      "\u276f 1. Allow",
+      "  2. Deny",
+      "  Esc to cancel",
+    ]);
+    expect(await composerIsMenuCursor(menu)).toBe(true);
+  });
+
+  it("never reads an inverse-highlighted numbered menu cursor as a free composer", async () => {
+    const { composerIsMenuCursor, readComposerState } = await loadModule();
+    const record = await menuRecord("claude", [
+      "Do you want to proceed?",
+      "\x1b[7m\u276f 1. Yes\x1b[0m",
+      "  2. No",
+      "  Esc to cancel",
+    ]);
+    // Whatever kind the composer reader assigns, the drainer must see a live menu.
+    expect(await composerIsMenuCursor(record)).toBe(true);
+    expect(["empty", "unknown", "hidden", "draft"]).toContain(
+      (await readComposerState(record)).kind,
+    );
+  });
+
+  it("never presses Enter on a live numbered menu that reads as a draft", async () => {
+    const { submitStableDraft, readComposerState, composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-menu-draft-"));
+    const n = 4321;
+    const fifo_file = path.join(dir, `${n}.fifo`);
+    await writeFile(fifo_file, "");
+    const base = await menuRecord("codex", [
+      "Do you want to proceed?",
+      "\u276f 1. Yes",
+      "  2. No",
+      "",
+      "  ? for shortcuts",
+    ]);
+    const record = { ...(base as object), pid: n, fifo_file } as never;
+    expect(await composerIsMenuCursor(record)).toBe(true);
+    expect((await readComposerState(record)).kind).toBe("draft");
+    const sent = await submitStableDraft(record, [1, 2, 4, 8], async () => {});
+    expect(sent).toBe(false);
+    expect(await readFile(fifo_file, "utf-8")).toBe("");
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("parks an initial send at an OpenCode permission dialog instead of pasting into it", async () => {
+    const { enterDialogShown } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-opencode-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Access external directory /repo/alpha\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      await writeFile(ready, "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents\r\n");
+      expect(await enterDialogShown(dialog, "opencode")).toBe(true);
+      expect(await enterDialogShown(ready, "opencode")).toBe(false);
+      expect(await enterDialogShown(undefined, "opencode")).toBe(false);
+
+      // End to end: `ay send` exits 6 (blocked at a prompt) and writes nothing.
+      const { spawnSync } = await import("child_process");
+      const fs = await import("fs");
+      const fifo = path.join(dir, "stdin.fifo");
+      if (process.platform === "win32" || spawnSync("mkfifo", [fifo]).status !== 0) return;
+      const readFd = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+      try {
+        const { appendGlobalPid } = await import("./globalPidIndex.ts");
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "opencode",
+          prompt: "dialog-test",
+          cwd: process.cwd(),
+          log_file: dialog,
+          fifo_file: fifo,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+        });
+        const mod = await loadModule();
+        const orig = process.stderr.write.bind(process.stderr);
+        (process.stderr as any).write = () => true;
+        let code: number | null;
+        try {
+          code = await mod.runSubcommand(["bun", "cli.js", "send", String(process.pid), "hello"]);
+        } finally {
+          process.stderr.write = orig;
+        }
+        expect(code).toBe(mod.SEND_EXIT_NEEDS_INPUT);
+        const buf = Buffer.alloc(64);
+        let got = 0;
+        try {
+          got = fs.readSync(readFd, buf, 0, 64, null);
+        } catch {}
+        expect(got).toBe(0);
+      } finally {
+        fs.closeSync(readFd);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("drains an OpenCode message once its confirm dialog gives way to the ready screen", async () => {
+    const { promptStillShown } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-opencode-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H  Confirm   Cancel                      \u21c6 select  enter confirm\r\n",
+      );
+      await writeFile(
+        ready,
+        "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents  ctrl+p commands\r\n",
+      );
+      expect(await promptStillShown(dialog, "opencode")).toBe(true);
+      expect(await promptStillShown(ready, "opencode")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps stdin streaming running when batches are parked at a prompt (exit 6)", async () => {
+    const { SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, streamSendBatches } = await loadModule();
+    const sent: string[] = [];
+    const results = [SEND_EXIT_NEEDS_INPUT, SEND_EXIT_QUEUED, 0];
+    async function* chunks() {
+      yield "first\n";
+      await new Promise((r) => setTimeout(r, 20));
+      yield "second\n";
+      await new Promise((r) => setTimeout(r, 20));
+      yield "third\n";
+    }
+    const code = await streamSendBatches(
+      chunks(),
+      async (body) => {
+        sent.push(body);
+        return results.shift() ?? 0;
+      },
+      (body) => body.split("\n").length <= 2,
+      { debounceMs: 5, maxWaitMs: 15 },
+    );
+    expect(sent).toEqual(["first\n", "second\n", "third\n"]);
+    expect(code).toBe(SEND_EXIT_NEEDS_INPUT);
+  });
+});
+
 describe("subcommands quota-wait state", () => {
   const at = (h: number, m: number) => new Date(2026, 0, 1, h, m).getTime();
   const rec = (over: any) => ({
@@ -5668,6 +8364,792 @@ describe("subcommands quota-wait state", () => {
       "⏳ quota cap, back ~09:05 (next resend 09:01, 3 failed)",
     );
   });
+});
+
+// Windows has no `ps`: the caller's process ancestry is unreadable there, so AGENT_YES_PID can
+// never be corroborated and `ay reply` fails closed (env-uncorroborated) by design. Tests that
+// need a corroborated identity cannot run on it.
+const WINDOWS_NO_PS = process.platform === "win32";
+
+describe("subcommands.cmdReply", () => {
+  const envKey = "AGENT_YES_PID";
+  let savedEnv: string | undefined;
+  let stderr: string[];
+  let origErr: typeof process.stderr.write;
+
+  beforeEach(() => {
+    savedEnv = process.env[envKey];
+    delete process.env[envKey];
+    stderr = [];
+    origErr = process.stderr.write.bind(process.stderr);
+    (process.stderr as any).write = (s: any) => {
+      stderr.push(String(s));
+      return true;
+    };
+  });
+  afterEach(() => {
+    process.stderr.write = origErr;
+    if (savedEnv === undefined) delete process.env[envKey];
+    else process.env[envKey] = savedEnv;
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "a parked reply is dropped, not typed, when its target pid now belongs to another session",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "recycled.input");
+      const log = path.join(testHome, "recycled.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      const startedAt = Date.now() - 60_000;
+      // The pid is now held by a DIFFERENT session than the one addressed.
+      await appendGlobalPid({
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active",
+        exit_code: null,
+        exit_reason: null,
+        started_at: startedAt,
+        agent_id: "ee0000000002",
+      });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "reply for the old session",
+        trailing: "",
+        identity: "reply for the old session",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "reply" },
+        expected: { agentId: "ee0000000001", startedAt: startedAt - 120_000 },
+      });
+      expect(await runSubcommand(["bun", "cli.js", "send-drain", String(pid)])).toBe(0);
+      expect(await listPending(pid)).toEqual([]);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+    },
+  );
+
+  it("sessionChanged compares the exact addressed session, ignoring an absent expectation", async () => {
+    const { sessionChanged } = await loadModule();
+    const live = { agent_id: "ee0000000001", started_at: 1000 };
+    expect(sessionChanged(live, undefined)).toBe(false);
+    expect(sessionChanged(live, { agentId: "ee0000000001", startedAt: 1000 })).toBe(false);
+    expect(sessionChanged(live, { agentId: "ee0000000002" })).toBe(true);
+    expect(sessionChanged(live, { startedAt: 999 })).toBe(true);
+    expect(sessionChanged({ ...live, agent_id: null }, { agentId: "ee0000000001" })).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "retires a parked reply, writing nothing, when the pid changed session before the drainer ran",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { withIpcLock } = await import("./ipcLock.ts");
+      const pid = process.pid;
+      const fifo = path.join(testHome, "swap.input");
+      const log = path.join(testHome, "swap.raw.log");
+      await writeFile(fifo, "");
+      await writeFile(log, "\x1b[2J\x1b[H─────\r\n❯ \r\n─────\r\n  ← 2 agents · ↓ to manage");
+      const startedAt = Date.now() - 60_000;
+      const base = {
+        pid,
+        cli: "claude",
+        prompt: "",
+        cwd: testHome,
+        log_file: log,
+        fifo_file: fifo,
+        status: "active" as const,
+        exit_code: null,
+        exit_reason: null,
+        started_at: startedAt,
+      };
+      await appendGlobalPid({ ...base, agent_id: "ee0000000001" });
+      await enqueuePending({
+        pid,
+        queuedAt: Date.now(),
+        fifoPath: fifo,
+        fullBody: "reply for the first session",
+        trailing: "",
+        identity: "reply for the first session",
+        record: { from: null, to: { pid, cli: "claude", cwd: testHome }, body: "reply" },
+        expected: { agentId: "ee0000000001", startedAt },
+      });
+      // The session changes hands before the drainer looks. (The under-lock re-read is
+      // `drainSessionMismatch`, unit-tested above: a lock held by THIS process cannot
+      // block an in-process drainer, so the lock window itself is not reproducible here.)
+      await withIpcLock(pid, async () => {
+        await appendGlobalPid({ ...base, agent_id: "ee0000000002" });
+      });
+      expect(await runSubcommand(["bun", "cli.js", "send-drain", String(pid)])).toBe(0);
+      expect(await listPending(pid)).toEqual([]);
+      expect(await readFile(fifo, "utf-8")).toBe("");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "send-drain records a retired entry for every pending message dropped when the target exited",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { enqueuePending, listPending } = await import("./composerGuard.ts");
+      const { readMailbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-drain-gone-"));
+      try {
+        const pid = 2147483646; // not a live process
+        for (const [i, body] of ["first parked", "second parked"].entries()) {
+          await enqueuePending({
+            pid,
+            queuedAt: Date.now() + i,
+            fifoPath: path.join(cwd, "gone.input"),
+            fullBody: body,
+            trailing: "",
+            identity: body,
+            record: {
+              nonce: `0000000${i + 1}`,
+              from: null,
+              to: { pid, cli: "claude", cwd },
+              body,
+            },
+          });
+        }
+        expect(await runSubcommand(["bun", "cli.js", "send-drain", String(pid)])).toBe(1);
+        expect(await listPending(pid)).toEqual([]);
+        const retired = (await readMailbox(cwd, "inbox")).filter((r) => r.submission === "retired");
+        expect(retired.map((r) => r.body).sort()).toEqual(["first parked", "second parked"]);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("pinnedTargetChanged refuses a pinned send whose pid is gone or changed session", async () => {
+    // `withIpcLock` is re-entrant inside one process, so lock contention cannot be
+    // staged here; the check cmdSend runs under the lock is tested directly.
+    const { pinnedTargetChanged } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const started = Date.now() - 60_000;
+    const base = {
+      pid: process.pid,
+      cli: "claude",
+      prompt: null,
+      cwd: testHome,
+      log_file: null,
+      status: "active" as const,
+      exit_code: null,
+      exit_reason: null,
+      started_at: started,
+    };
+    await appendGlobalPid({ ...base, agent_id: "pe000000bbbb" });
+    const pinned = { pid: process.pid, agent_id: "pe000000bbbb", started_at: started };
+    expect(await pinnedTargetChanged(pinned)).toBeNull();
+    // Recycled pid: same pid, another session identity.
+    await appendGlobalPid({ ...base, agent_id: "pe000000cccc" });
+    expect(await pinnedTargetChanged(pinned)).toMatch(/different session/);
+    // Registration gone entirely.
+    expect(await pinnedTargetChanged({ ...pinned, pid: 2147483646 })).toMatch(/is gone/);
+  });
+
+  it("pinnedTargetChanged validates a legacy per-dir PID agent that is not in the global index", async () => {
+    const { pinnedTargetChanged } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-legacy-pin-"));
+    const cwd0 = process.cwd();
+    const started = Date.now() - 60_000;
+    try {
+      await mkdir(path.join(dir, ".agent-yes"), { recursive: true });
+      await writeFile(
+        path.join(dir, ".agent-yes", "pid-records.jsonl"),
+        JSON.stringify({
+          _id: "legacy",
+          pid: process.pid,
+          cli: "claude",
+          cwd: dir,
+          status: "active",
+          startedAt: started,
+        }) + "\n",
+      );
+      process.chdir(dir);
+      const pinned = { pid: process.pid, agent_id: null, started_at: started };
+      expect(await pinnedTargetChanged(pinned)).toBeNull();
+      expect(await pinnedTargetChanged({ ...pinned, started_at: started - 1000 })).toMatch(
+        /different session/,
+      );
+    } finally {
+      process.chdir(cwd0);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("assertPinnedTarget refuses a pinned stream reply or exit request whose target changed", async () => {
+    const { assertPinnedTarget } = await loadModule();
+    const { appendGlobalPid } = await import("./globalPidIndex.ts");
+    const started = Date.now() - 60_000;
+    await appendGlobalPid({
+      pid: process.pid,
+      cli: "claude",
+      prompt: null,
+      cwd: testHome,
+      log_file: null,
+      status: "active",
+      exit_code: null,
+      exit_reason: null,
+      started_at: started,
+      agent_id: "pe000000bbbb",
+    });
+    const pinned = { pid: process.pid, agent_id: "pe000000bbbb", started_at: started };
+    await expect(assertPinnedTarget(pinned, true)).resolves.toBeUndefined();
+    // Another session now holds the pid, or the registration is gone: refuse (both the
+    // `sendStream` and `gracefulExitAgent` paths call this before acting).
+    await expect(assertPinnedTarget({ ...pinned, agent_id: "pe000000dddd" }, true)).rejects.toThrow(
+      /different session.*nothing was sent/,
+    );
+    await expect(assertPinnedTarget({ ...pinned, pid: 2147483646 }, true)).rejects.toThrow(
+      /is gone.*nothing was sent/,
+    );
+    // An unpinned send is never blocked by this.
+    await expect(
+      assertPinnedTarget({ ...pinned, pid: 2147483646 }, false),
+    ).resolves.toBeUndefined();
+  });
+
+  it("drainSessionMismatch treats a missing live registration as a mismatch", async () => {
+    const { drainSessionMismatch } = await loadModule();
+    const expected = { agentId: "pe000000bbbb", startedAt: 5 };
+    expect(drainSessionMismatch(undefined, expected)).toBe(true);
+    expect(drainSessionMismatch({ agent_id: "pe000000cccc", started_at: 5 }, expected)).toBe(true);
+    expect(drainSessionMismatch({ agent_id: "pe000000bbbb", started_at: 5 }, expected)).toBe(false);
+    // Unpinned messages keep draining without a registration check.
+    expect(drainSessionMismatch(undefined, undefined)).toBe(false);
+  });
+
+  // writeToIpc connects to a named pipe on Windows; this fake FIFO is a plain file.
+  it.skipIf(process.platform === "win32")(
+    "submitStableDraft will not press Enter for a pinned reply whose registration is gone or changed",
+    async () => {
+      const { submitStableDraft } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-pinned-draft-"));
+      try {
+        const n = process.pid;
+        const log = path.join(dir, "1111.raw.log");
+        const fifo_file = path.join(dir, "in.fifo");
+        const rule = "\u2500".repeat(40);
+        await writeFile(
+          log,
+          "\x1b[2J" +
+            ["  done", rule, "\u276f half-typed reply", rule, "  ? for shortcuts"]
+              .map((t, i) => `\x1b[${40 + i};1H${t}`)
+              .join(""),
+        );
+        const started = Date.now() - 60_000;
+        const record = {
+          pid: n,
+          cli: "claude",
+          prompt: null,
+          cwd: testHome,
+          log_file: log,
+          fifo_file,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+          started_at: started,
+          agent_id: "pe000000bbbb",
+        };
+        const expected = { agentId: "pe000000bbbb", startedAt: started };
+        // The registration changed session: nothing may be written.
+        await appendGlobalPid({ ...record, agent_id: "pe000000cccc" });
+        await writeFile(fifo_file, "");
+        expect(await submitStableDraft(record as never, [], async () => {}, expected)).toBe(false);
+        expect(await readFile(fifo_file, "utf-8")).toBe("");
+        // The registration is back to the expected session: the stale draft is submitted.
+        await appendGlobalPid({ ...record });
+        await submitStableDraft(record as never, [], async () => {}, expected);
+        expect(await readFile(fifo_file, "utf-8")).toBe("\r");
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("is a manager subcommand (so `cy reply to the email` still reaches the agent)", async () => {
+    const mod = await loadModule();
+    expect(mod.isSubcommand("reply", true)).toBe(true);
+    expect(mod.isSubcommand("reply", false)).toBe(false);
+  });
+
+  it("rejects a missing or malformed nonce", async () => {
+    const { runSubcommand } = await loadModule();
+    expect(await runSubcommand(["bun", "cli.js", "reply"])).toBe(1);
+    expect(await runSubcommand(["bun", "cli.js", "reply", "not-a-nonce", "hi"])).toBe(1);
+    expect(stderr.join("")).toMatch(/not a message nonce/);
+  });
+
+  it("replyCorroborationError accepts only corroborated identities", async () => {
+    const { replyCorroborationError } = await loadModule();
+    expect(replyCorroborationError("env")).toBeNull();
+    expect(replyCorroborationError("ancestry")).toBeNull();
+    expect(replyCorroborationError("env-uncorroborated")).toMatch(/not corroborated/);
+    expect(replyCorroborationError("env-unverified")).toMatch(/not corroborated/);
+  });
+
+  it("ambiguousReplyIdentity flags two live sessions sharing the caller's agent_id", async () => {
+    const { ambiguousReplyIdentity } = await loadModule();
+    const me = { pid: 1111, agent_id: "dd0000000002" };
+    expect(ambiguousReplyIdentity([me], me)).toBeNull();
+    expect(ambiguousReplyIdentity([me, { pid: 2222, agent_id: "ee0000000003" }], me)).toBeNull();
+    expect(ambiguousReplyIdentity([me, { pid: 2222, agent_id: me.agent_id }], me)).toMatch(
+      /2 live agents share agent_id/,
+    );
+    expect(ambiguousReplyIdentity([], { pid: 1, agent_id: null })).toBeNull();
+  });
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "refuses to reply when two live agents share the sender's agent_id",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
+      // Duplicates only count while LIVE, so the second holder must be a real process.
+      const dupLive = (await import("child_process")).spawn(
+        process.execPath,
+        ["-e", "setTimeout(() => {}, 30000)"],
+        {
+          stdio: "ignore",
+        },
+      );
+      try {
+        const base = {
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now() - 60_000,
+          agent_id: "dd0000000001",
+        };
+        await appendGlobalPid({ ...base, pid: process.ppid });
+        await appendGlobalPid({ ...base, pid: dupLive.pid! });
+        await appendGlobalPid({
+          ...base,
+          cli: "codex",
+          pid: process.pid,
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          agent_id: "aaaa0000dddd",
+        });
+        process.env[envKey] = String(process.ppid);
+        await recordInbox({
+          at: Date.now() - 120_000,
+          nonce: "d00d0001",
+          from: { pid: process.ppid, cli: "claude", cwd, agent_id: "dd0000000001" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
+          body: "dup",
+          wrapped: true,
+        });
+        expect(await runSubcommand(["bun", "cli.js", "reply", "d00d0001", "--no-wait", "ok"])).toBe(
+          1,
+        );
+        expect(stderr.join("")).toMatch(/duplicate identity/);
+      } finally {
+        dupLive.kill();
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "a --cwd scope cannot hide a duplicate live sender identity",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-dup-"));
+      // Duplicates only count while LIVE, so the second holder must be a real process.
+      const dupLive = (await import("child_process")).spawn(
+        process.execPath,
+        ["-e", "setTimeout(() => {}, 30000)"],
+        {
+          stdio: "ignore",
+        },
+      );
+      try {
+        const base = {
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now() - 60_000,
+          agent_id: "dd0000000001",
+        };
+        await appendGlobalPid({ ...base, pid: process.ppid });
+        await appendGlobalPid({ ...base, pid: dupLive.pid!, cwd: "/repo/elsewhere" });
+        await appendGlobalPid({
+          ...base,
+          cli: "codex",
+          pid: process.pid,
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          agent_id: "aaaa0000dddd",
+        });
+        process.env[envKey] = String(process.ppid);
+        await recordInbox({
+          at: Date.now() - 120_000,
+          nonce: "d00d0002",
+          from: { pid: process.ppid, cli: "claude", cwd, agent_id: "dd0000000001" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000dddd" },
+          body: "dup",
+          wrapped: true,
+        });
+        expect(
+          await runSubcommand([
+            "bun",
+            "cli.js",
+            "reply",
+            "d00d0002",
+            "--no-wait",
+            "--cwd",
+            cwd,
+            "ok",
+          ]),
+        ).toBe(1);
+        expect(stderr.join("")).toMatch(/duplicate identity/);
+      } finally {
+        dupLive.kill();
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "waits briefly for a delivery record that is written just after the first read",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-late-"));
+      const savedRetry = process.env.AGENT_YES_REPLY_RETRY_MS;
+      process.env.AGENT_YES_REPLY_RETRY_MS = "40";
+      try {
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "codex",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          started_at: Date.now() - 60_000,
+          agent_id: "aaaa0000eeee",
+        });
+        process.env[envKey] = String(process.ppid);
+        const late = setTimeout(() => {
+          void recordInbox({
+            at: Date.now(),
+            nonce: "1a7e0001",
+            from: { pid: 999999, cli: "claude", cwd, agent_id: "bb0000000009" },
+            to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000eeee" },
+            body: "late",
+            wrapped: true,
+          });
+        }, 60);
+        await runSubcommand(["bun", "cli.js", "reply", "1a7e0001", "--no-wait", "ok"]);
+        clearTimeout(late);
+        expect(stderr.join("")).not.toMatch(/was delivered to you/);
+        expect(stderr.join("")).toMatch(/answering message 1a7e0001/);
+      } finally {
+        if (savedRetry === undefined) delete process.env.AGENT_YES_REPLY_RETRY_MS;
+        else process.env.AGENT_YES_REPLY_RETRY_MS = savedRetry;
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("--help prints usage and exits 0", async () => {
+    const { runSubcommand } = await loadModule();
+    const out: string[] = [];
+    const orig = process.stdout.write.bind(process.stdout);
+    (process.stdout as any).write = (s: any) => (out.push(String(s)), true);
+    try {
+      expect(await runSubcommand(["bun", "cli.js", "reply", "--help"])).toBe(0);
+    } finally {
+      process.stdout.write = orig;
+    }
+    expect(out.join("")).toMatch(/Usage: ay reply <nonce>/);
+  });
+
+  it("refuses outside an agent", async () => {
+    const { runSubcommand } = await loadModule();
+    expect(await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "hi"])).toBe(1);
+    expect(stderr.join("")).toMatch(/run it from inside an agent/);
+  });
+
+  it.skipIf(WINDOWS_NO_PS)(
+    "explains an unknown nonce, and routes a known one to the sender from the inbox",
+    async () => {
+      const { runSubcommand } = await loadModule();
+      const { appendGlobalPid } = await import("./globalPidIndex.ts");
+      const { recordInbox } = await import("./messageLog.ts");
+      const cwd = await mkdtemp(path.join(tmpdir(), "ay-reply-"));
+      try {
+        await appendGlobalPid({
+          pid: process.pid,
+          cli: "codex",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          wrapper_pid: process.ppid,
+          parent_pid: null,
+          agent_id: "aaaa0000cccc",
+        });
+        process.env[envKey] = String(process.ppid);
+        expect(await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "hi"])).toBe(1);
+        expect(stderr.join("")).toMatch(/no message 3f9a1c2e was delivered to you/);
+
+        await recordInbox({
+          at: Date.now(),
+          nonce: "3f9a1c2e",
+          from: { pid: 999991, cli: "claude", cwd: "/repo/alpha", agent_id: "pe000000bbbb" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "please review",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await runSubcommand(["bun", "cli.js", "reply", "3f9a1c2e", "--no-wait", "done"]);
+        // The route was chosen from the inbox record; delivery itself fails here
+        // because no such agent is registered — which is exactly what we stub.
+        expect(stderr.join("")).toMatch(/answering message 3f9a1c2e → pe000000bbbb/);
+
+        // Remote wire messages lack verified transport provenance, so `ay reply`
+        // fails closed and never dispatches automatically.
+        await recordInbox({
+          at: Date.now(),
+          from: { pid: 999992, cli: "claude", cwd: "/repo/remote", agent_id: "re000000eeee" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: `<ay-remote-msg-deadbeef from="claude remote@box:/repo:main#999992" reply='ay send fleet:re000000eeee "..."'>\nhi\n</ay-remote-msg-deadbeef>`,
+          wrapped: false,
+          remote: "wire",
+        });
+        stderr.length = 0;
+        expect(
+          await runSubcommand(["bun", "cli.js", "reply", "deadbeef", "--no-wait", "done"]),
+        ).toBe(1);
+        expect(stderr.join("")).toMatch(/remote delivery without verified transport provenance/);
+        expect(stderr.join("")).not.toMatch(/answering message deadbeef/);
+
+        // A legacy local PID reply must require exact PID match and never fall
+        // through to another live agent whose agent_id starts with those digits.
+        await appendGlobalPid({
+          pid: 888888,
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: Date.now(),
+          agent_id: "777777abcdef",
+        });
+        await recordInbox({
+          at: Date.now(),
+          nonce: "cafe1234",
+          from: { pid: 777777, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "legacy pid ping",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "cafe1234", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/no live agent has exact pid 777777/);
+
+        // A legacy PID reply must be refused when the current live process holding
+        // that PID started AFTER the message was recorded (recycled sender PID).
+        const recycledSentAt = Date.now() - 60_000;
+        await appendGlobalPid({
+          pid: process.ppid,
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active",
+          exit_code: null,
+          exit_reason: null,
+          started_at: recycledSentAt + 30_000,
+          agent_id: "re9999990000",
+        });
+        await recordInbox({
+          at: recycledSentAt,
+          nonce: "babe5678",
+          from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "from earlier pid holder",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "babe5678", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/restarted\/recycled after the message was sent/);
+
+        // A legacy PID target whose registration carries no start time
+        // (started_at 0) cannot be proven older than the message: refuse it.
+        const base = {
+          cli: "claude",
+          prompt: null,
+          cwd,
+          log_file: null,
+          status: "active" as const,
+          exit_code: null,
+          exit_reason: null,
+        };
+        await appendGlobalPid({
+          ...base,
+          pid: process.ppid,
+          started_at: 0,
+          agent_id: "00aa00000000",
+        });
+        await recordInbox({
+          at: Date.now() - 1000,
+          nonce: "0ff00001",
+          from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: null },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "no start time",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "0ff00001", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/no live agent has exact pid/);
+
+        // Two live sessions shared the sender's agent_id; the sender (pid 2_999_998)
+        // sent and exited. The surviving sibling was already running when the
+        // message was sent, so it must NOT receive the reply.
+        await appendGlobalPid({
+          ...base,
+          pid: process.ppid,
+          started_at: Date.now() - 300_000,
+          agent_id: "dd0000000002",
+        });
+        await recordInbox({
+          at: Date.now() - 1000,
+          nonce: "0ff00003",
+          from: { pid: 2_999_998, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000002" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "sibling survives",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await expect(
+          runSubcommand(["bun", "cli.js", "reply", "0ff00003", "--no-wait", "done"]),
+        ).resolves.toBe(1);
+        expect(stderr.join("")).toMatch(/no live agent has exact id/);
+
+        // A genuine post-send restart of the same id still gets the reply.
+        await recordInbox({
+          at: Date.now() - 600_000,
+          nonce: "0ff00004",
+          from: { pid: 2_999_998, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000002" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "sender restarted",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await runSubcommand(["bun", "cli.js", "reply", "0ff00004", "--no-wait", "done"]).catch(
+          () => 1,
+        );
+        expect(stderr.join("")).toMatch(/answering message 0ff00004/);
+
+        // Two live holders of the sender's id, both already running when the message
+        // was sent: ambiguous, so refuse instead of filtering the sibling out.
+        const sib = (await import("child_process")).spawn(
+          process.execPath,
+          ["-e", "setTimeout(() => {}, 30000)"],
+          { stdio: "ignore" },
+        );
+        try {
+          await appendGlobalPid({
+            ...base,
+            pid: process.ppid,
+            started_at: Date.now() - 300_000,
+            agent_id: "dd0000000003",
+          });
+          await appendGlobalPid({
+            ...base,
+            pid: sib.pid!,
+            started_at: Date.now() - 290_000,
+            agent_id: "dd0000000003",
+          });
+          await recordInbox({
+            at: Date.now() - 1000,
+            nonce: "0ff00005",
+            from: { pid: 2_999_997, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000003" },
+            to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+            body: "two predating holders",
+            wrapped: true,
+          });
+          stderr.length = 0;
+          await expect(
+            runSubcommand(["bun", "cli.js", "reply", "0ff00005", "--no-wait", "done"]),
+          ).resolves.toBe(1);
+          expect(stderr.join("")).toMatch(/duplicate identity/);
+        } finally {
+          sib.kill();
+        }
+
+        // A dead stale registration sharing the sender's agent_id must not make the
+        // identity "duplicate" and block the reply to the sole live restarted session.
+        await appendGlobalPid({
+          ...base,
+          pid: 2_999_999,
+          started_at: Date.now() - 120_000,
+          agent_id: "dd0000000001",
+        });
+        await appendGlobalPid({
+          ...base,
+          pid: process.ppid,
+          started_at: Date.now() - 90_000,
+          agent_id: "dd0000000001",
+        });
+        await recordInbox({
+          at: Date.now() - 1000,
+          nonce: "0ff00002",
+          from: { pid: process.ppid, cli: "claude", cwd: "/repo/alpha", agent_id: "dd0000000001" },
+          to: { pid: process.pid, cli: "codex", cwd, agent_id: "aaaa0000cccc" },
+          body: "restarted sender",
+          wrapped: true,
+        });
+        stderr.length = 0;
+        await runSubcommand(["bun", "cli.js", "reply", "0ff00002", "--no-wait", "done"]).catch(
+          () => 1,
+        );
+        expect(stderr.join("")).toMatch(/answering message 0ff00002/);
+        expect(stderr.join("")).not.toMatch(/duplicate identity|share agent_id/);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("agy slash commands: picker rows and in-place echoes", () => {
@@ -6016,6 +9498,165 @@ describe("agy subagent focus and composer guard", () => {
 });
 
 describe("ay attach replay formatting", () => {
+  it("keeps TTY colors and resumes live echo inside the composer above the footer", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 20, rows: 6 };
+    const raw = "\x1b[?1049h\x1b[31mRED\x1b[0m\x1b[4;1H│ >        │\x1b[6;1HF\x1b[4;5H";
+    const replay = await renderAttachReplay(Buffer.from(raw), size, true);
+    const live = "x\x1b[38;2;1;2;3m界\x1b[0m";
+    async function screen(snapshot: string) {
+      const term = new Terminal({ ...size, allowProposedApi: true });
+      try {
+        await new Promise<void>((done) => term.write(snapshot + live, done));
+        const buffer = term.buffer.active;
+        return {
+          red: buffer.getLine(0)?.getCell(0)?.getFgColor(),
+          composer: buffer.getLine(3)?.translateToString(true),
+          rgb: buffer.getLine(3)?.getCell(5)?.getFgColor(),
+          footer: buffer.getLine(5)?.translateToString(true),
+          cursor: [buffer.cursorX, buffer.cursorY],
+        };
+      } finally {
+        term.dispose();
+      }
+    }
+    const original = await screen(raw);
+    expect(original).toMatchObject({
+      red: 1,
+      composer: "│ > x界    │",
+      rgb: 0x010203,
+      footer: "F",
+    });
+    expect(await screen(formatAttachReplayOutput(replay, true, true))).toEqual(original);
+  });
+
+  it("replays at the agent PTY geometry while clamping to a smaller attach viewport", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    // Normal-screen session with cursor on row 2 (0-based 1) and footer on row 8:
+    // rowOffset shifts to 1 so the cursor row stays visible at viewport row 0
+    // while rows/cols outside the 15x4 viewport are safely clamped.
+    const raw =
+      "\x1b[1;1H" + "X".repeat(30) + "\x1b[2;1H" + "Y".repeat(25) + "\x1b[8;1HFOOTER\x1b[2;4H";
+    const replay = await renderAttachReplay(Buffer.from(raw), { cols: 30, rows: 8 }, true, {
+      cols: 15,
+      rows: 4,
+    });
+    const term = new Terminal({ cols: 15, rows: 4, scrollback: 0, allowProposedApi: true });
+    try {
+      await new Promise<void>((done) =>
+        term.write(formatAttachReplayOutput(replay, true, false), done),
+      );
+      const buf = term.buffer.active;
+      expect(buf.getLine(0)?.translateToString(true)).toBe("Y".repeat(15));
+      expect(buf.getLine(1)?.translateToString(true)).toBe("");
+      expect(buf.getLine(2)?.translateToString(true)).toBe("");
+      expect(buf.getLine(3)?.translateToString(true)).toBe("");
+      expect([buf.cursorX, buf.cursorY]).toEqual([3, 0]);
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("preserves pending autowrap across the replay-to-live boundary for ASCII and wide glyphs", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 10, rows: 4 };
+
+    for (const raw of ["\x1b[32m1234567890\x1b[0m", "\x1b[32m12345678界\x1b[0m"]) {
+      const replay = await renderAttachReplay(Buffer.from(raw), size, true, size);
+      const live = "Z";
+
+      const run = async (stream: string) => {
+        const term = new Terminal({ ...size, scrollback: 0, allowProposedApi: true });
+        try {
+          await new Promise<void>((done) => term.write(stream, done));
+          const buf = term.buffer.active;
+          return {
+            row0: buf.getLine(0)?.translateToString(true),
+            row1: buf.getLine(1)?.translateToString(true),
+            fg0: buf.getLine(0)?.getCell(0)?.getFgColor(),
+            fg1: buf.getLine(1)?.getCell(0)?.getFgColor(),
+            cursor: [buf.cursorX, buf.cursorY],
+          };
+        } finally {
+          term.dispose();
+        }
+      };
+
+      const original = await run(raw + live);
+      expect(original.row1).toBe("Z");
+      expect(original.cursor).toEqual([1, 1]);
+      expect(await run(formatAttachReplayOutput(replay, true, false) + live)).toEqual(original);
+    }
+  });
+
+  it("stays top-anchored for truncated alt-screen logs when initialAltScreen is true", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    // Truncated tail slice does NOT contain `\x1b[?1049h` (it appeared only in headBuf).
+    const tailOnly = "\x1b[1;1HTUI-HEADER\x1b[8;1HSTATUS\x1b[8;7H";
+    const replay = await renderAttachReplay(
+      Buffer.from(tailOnly),
+      { cols: 20, rows: 8 },
+      true,
+      { cols: 20, rows: 4 },
+      true,
+    );
+    const term = new Terminal({ cols: 20, rows: 4, scrollback: 0, allowProposedApi: true });
+    try {
+      await new Promise<void>((done) =>
+        term.write(formatAttachReplayOutput(replay, true, true), done),
+      );
+      const buf = term.buffer.active;
+      // Top-anchored at row 0: preserves TUI header instead of shifting rowOffset to bottom rows.
+      expect(buf.getLine(0)?.translateToString(true)).toBe("TUI-HEADER");
+      expect(buf.getLine(3)?.translateToString(true)).toBe("");
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("preserves active SGR rendition across the replay-to-live boundary including pending-wrap", async () => {
+    const { renderAttachReplay, formatAttachReplayOutput } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const size = { cols: 10, rows: 4 };
+
+    // Case 1: active red SGR without trailing reset, mid-row.
+    // Case 2: active red SGR set without printing a cell.
+    // Case 3: active red SGR ending exactly at right margin (pending-wrap path).
+    for (const raw of ["\x1b[31mred", "\x1b[31m", "\x1b[31m1234567890"]) {
+      const replay = await renderAttachReplay(Buffer.from(raw), size, true, size);
+      const live = "more";
+
+      const run = async (stream: string) => {
+        const term = new Terminal({ ...size, scrollback: 0, allowProposedApi: true });
+        try {
+          await new Promise<void>((done) => term.write(stream, done));
+          const buf = term.buffer.active;
+          const liveRow = raw.endsWith("1234567890") ? 1 : 0;
+          const liveCol = raw === "\x1b[31mred" ? 3 : 0;
+          const cell = buf.getLine(liveRow)?.getCell(liveCol);
+          return {
+            row0: buf.getLine(0)?.translateToString(true),
+            row1: buf.getLine(1)?.translateToString(true),
+            liveChar: cell?.getChars(),
+            liveFg: cell?.getFgColor(),
+            cursor: [buf.cursorX, buf.cursorY],
+          };
+        } finally {
+          term.dispose();
+        }
+      };
+
+      const original = await run(raw + live);
+      expect(original.liveChar).toBe("m");
+      expect(original.liveFg).toBe(1);
+      expect(await run(formatAttachReplayOutput(replay, true, false) + live)).toEqual(original);
+    }
+  });
+
   it("renders initial attach replay at the terminal's cols and rows", async () => {
     const { renderAttachReplay } = await loadModule();
     const longLine = "A".repeat(45);
@@ -6036,5 +9677,577 @@ describe("ay attach replay formatting", () => {
     expect(formatAttachReplayOutput("line1\nline2", false)).toBe("line1\nline2\n");
     expect(formatAttachReplayOutput("line1\n", false)).toBe("line1\n");
     expect(formatAttachReplayOutput("", false)).toBe("");
+  });
+});
+
+describe("drainMayDeliver", () => {
+  it("releases a prompt-parked message on an unsupported-composer CLI once the prompt clears", async () => {
+    const { drainMayDeliver } = await import("./composerGuard.ts");
+    // Still at the blocking prompt: keep waiting.
+    expect(drainMayDeliver("unknown", true, true)).toBe(false);
+    // Prompt cleared, composer unrecognized: deliver instead of stranding forever.
+    expect(drainMayDeliver("unknown", true, false)).toBe(true);
+    // Not parked at a prompt: an unreadable composer still waits.
+    expect(drainMayDeliver("unknown", undefined, false)).toBe(false);
+    expect(drainMayDeliver("draft", true, false)).toBe(false);
+    expect(drainMayDeliver("hidden", true, false)).toBe(false);
+    expect(drainMayDeliver("empty", undefined, false)).toBe(true);
+  });
+});
+
+describe("prompt-parked drain safety", () => {
+  it("keeps a prompt-parked message queued when the log is unreadable", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    expect(await promptStillShown("/nonexistent/alpha/session.log", "claude")).toBe(true);
+    expect(await promptStillShown(undefined, "claude")).toBe(true);
+  });
+
+  it("marks earlier queued heads as prompt-parked so they wait for the prompt too", async () => {
+    const { enqueuePending, markPendingParkedAtPrompt, listPending, readPending, pendingDir } =
+      await import("./composerGuard.ts");
+    const { rm } = await import("node:fs/promises");
+    const { drainReleaseOk } = await loadModule();
+    const pid = 987655;
+    const base = {
+      pid,
+      fifoPath: "/x/fifo",
+      fullBody: "b",
+      trailing: "\r",
+      identity: "b",
+      record: {},
+    };
+    try {
+      // An earlier head parked behind someone's draft; a later send parked at a prompt.
+      await enqueuePending({ ...base, queuedAt: 1_000 });
+      await enqueuePending({ ...base, queuedAt: 2_000, parkedAtPrompt: true });
+      await markPendingParkedAtPrompt(pid);
+      const names = await listPending(pid);
+      expect(names).toHaveLength(2);
+      for (const name of names) expect((await readPending(pid, name))?.parkedAtPrompt).toBe(true);
+      // Idempotent, and the rewrite leaves no stray files behind.
+      await markPendingParkedAtPrompt(pid);
+      expect(await listPending(pid)).toEqual(names);
+
+      // The flagged head no longer drains into a still-open prompt on a composerless CLI.
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-head-prompt-"));
+      const log = path.join(dir, "dialog.log");
+      await writeFile(
+        log,
+        "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      const opencode = { pid, cli: "opencode", log_file: log } as never;
+      expect(await drainReleaseOk(opencode, "empty", undefined)).toBe(true); // before: delivered into it
+      expect(await drainReleaseOk(opencode, "empty", true)).toBe(false); // after marking: waits
+      await rm(dir, { recursive: true, force: true });
+    } finally {
+      await rm(pendingDir(pid), { recursive: true, force: true });
+    }
+  });
+
+  it("blockingDialogOpen sees an auto-answered confirmation dialog, not only needs_input prompts", async () => {
+    const { blockingDialogOpen } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-blocking-dialog-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      await writeFile(ready, "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents\r\n");
+      // OpenCode's permission dialog is an `enter` pattern, not a needsInput one.
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: dialog } as never)).toBe(
+        true,
+      );
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: ready } as never)).toBe(
+        false,
+      );
+      expect(await blockingDialogOpen({ pid: 1, cli: "opencode", log_file: null } as never)).toBe(
+        false,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never submits a stable draft next to an open confirmation dialog", async () => {
+    const { submitStableDraft } = await loadModule();
+    const { readFile } = await import("node:fs/promises");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-stable-dialog-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const make = async (name: string, rows: string[]) => {
+        const log = path.join(dir, `${name}.raw.log`);
+        const fifo = path.join(dir, `${name}.fifo`);
+        await writeFile(log, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        await writeFile(fifo, "");
+        return {
+          record: { pid: 4343, cli: "claude", log_file: log, fifo_file: fifo } as never,
+          fifo,
+        };
+      };
+      // Control: a plain stable draft is submitted (Enter written). Writing the Enter needs
+      // a real FIFO, which Windows cannot fake with a regular file, so only the refusal
+      // below (which never writes) runs there.
+      if (process.platform !== "win32") {
+        const plain = await make("plain", [
+          "  done",
+          rule,
+          "\u276f half typed",
+          rule,
+          "  ? for shortcuts",
+        ]);
+        await submitStableDraft(plain.record, [1], async () => {});
+        expect(await readFile(plain.fifo, "utf-8")).toContain("\r");
+      }
+      // The same draft with Claude's confirmation dialog (an `enter` pattern) on screen is not.
+      const dialog = await make("dialog", [
+        " > 1. Yes, I trust this folder",
+        rule,
+        "\u276f half typed",
+        rule,
+        "  ? for shortcuts",
+      ]);
+      expect(await submitStableDraft(dialog.record, [1], async () => {})).toBe(false);
+      expect(await readFile(dialog.fifo, "utf-8")).toBe("");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lets a send queued behind a prompt-parked message inherit the flag", async () => {
+    const { enqueuePending, pendingParkedAtPrompt } = await import("./composerGuard.ts");
+    const pid = 987654;
+    const base = {
+      pid,
+      fifoPath: "/x/fifo",
+      fullBody: "b",
+      trailing: "\r",
+      identity: "b",
+      record: {},
+    };
+    expect(await pendingParkedAtPrompt(pid)).toBe(false);
+    await enqueuePending({ ...base, queuedAt: Date.now() });
+    expect(await pendingParkedAtPrompt(pid)).toBe(false);
+    await enqueuePending({ ...base, queuedAt: Date.now(), parkedAtPrompt: true });
+    expect(await pendingParkedAtPrompt(pid)).toBe(true);
+    const { rm } = await import("node:fs/promises");
+    const { pendingDir } = await import("./composerGuard.ts");
+    await rm(pendingDir(pid), { recursive: true, force: true });
+  });
+
+  it("does not release a prompt-parked message into an unrecognized or auto-answered dialog", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      await writeFile(
+        dialog,
+        "△ Permission required\r\n  Access external directory /repo/alpha\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      // OpenCode: dialog is under `enter`, and `ready: []` gives no positive evidence.
+      expect(await promptStillShown(dialog, "opencode")).toBe(true);
+      // Claude: a nonblank screen with no ready marker (unrecognized dialog) is not ready.
+      const unknown = path.join(dir, "unknown.log");
+      await writeFile(unknown, "Some unrecognized dialog\r\n  [A] accept  [B] decline\r\n");
+      expect(await promptStillShown(unknown, "claude")).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not drain a partially redrawn Claude screen, but drains OpenCode's ready screen", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const { hasSupportedComposer } = await import("./composerGuard.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
+    try {
+      const partial = path.join(dir, "partial.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(partial, "\x1b[2J\x1b[H" + "\u2500".repeat(40) + "\r\n");
+      await writeFile(
+        ready,
+        "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents  ctrl+p commands\r\n",
+      );
+      expect(hasSupportedComposer("claude")).toBe(true);
+      expect(hasSupportedComposer("opencode")).toBe(false);
+      expect(await promptStillShown(partial, "claude")).toBe(true);
+      expect(await promptStillShown(ready, "opencode")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a cursor on a LATER numbered option (`› 2. Cancel`) as a live menu", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-menu-later-"));
+    try {
+      const rows = [
+        "Allow this command?",
+        "  1. Allow",
+        "\u203a 2. Cancel",
+        "  gpt-5 default \u00b7 /repo/alpha",
+      ];
+      const file = path.join(dir, "1111.raw.log");
+      await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+      for (const cli of ["claude", "codex"])
+        expect(await composerIsMenuCursor({ pid: 1111, cli, log_file: file } as never)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("releases a prompt-parked Cursor send once its trust dialog gives way to `/ commands`", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const { hasSupportedComposer } = await import("./composerGuard.ts");
+    for (const cli of ["cursor", "opencode", "grok"]) expect(hasSupportedComposer(cli)).toBe(false);
+    for (const cli of ["claude", "codex", "gemini", "agy"])
+      expect(hasSupportedComposer(cli)).toBe(true);
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-cursor-drain-"));
+    try {
+      const dialog = path.join(dir, "dialog.log");
+      const ready = path.join(dir, "ready.log");
+      await writeFile(
+        dialog,
+        "\x1b[2J\x1b[H  Workspace Trust Required\r\n\r\n  \u25b6 [a] Trust this workspace\r\n  [q] Quit\r\n",
+      );
+      await writeFile(ready, "\x1b[2J\x1b[H  Cursor Agent\r\n\r\n  / commands\r\n");
+      expect(await promptStillShown(dialog, "cursor")).toBe(true);
+      expect(await promptStillShown(ready, "cursor")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never parks a send at an auto-answered dialog for a CLI with no release path (Amp)", async () => {
+    const { enterDialogShown } = await import("./subcommands.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-amp-dialog-"));
+    try {
+      const log = path.join(dir, "amp.log");
+      await writeFile(log, "\x1b[2J\x1b[H  \u2713 Approve running `ls`?\r\n");
+      // Amp has no supported composer, no ready pattern and no drain marker.
+      expect(await enterDialogShown(log, "amp")).toBe(false);
+      // OpenCode has a drain marker, so its dialog still parks.
+      const oc = path.join(dir, "oc.log");
+      await writeFile(
+        oc,
+        "\x1b[2J\x1b[H  \u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+      );
+      expect(await enterDialogShown(oc, "opencode")).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a ruleless Codex numbered draft under its footer as a draft, but a menu with dialog chrome as a menu", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-codex-draft-"));
+    try {
+      const write = async (name: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli: "codex", log_file: file } as never;
+      };
+      const draft = await write("draft.log", [
+        "  done with the last step",
+        "",
+        "\u203a 1. First",
+        "  2. Second",
+        "",
+        "  ? for shortcuts                                   100% context left",
+      ]);
+      expect(await composerIsMenuCursor(draft)).toBe(false);
+      const menu = await write("menu.log", [
+        "  Would you like to run this command?",
+        "\u203a 1. First",
+        "  2. Second",
+        "",
+        "  Esc to cancel",
+      ]);
+      expect(await composerIsMenuCursor(menu)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "keeps the recovered-log expected path through the menu-cursor, dialog and prompt checks",
+    async () => {
+      const { composerIsMenuCursor, enterDialogShown, promptStillShown } = await loadModule();
+      const { withLiveLogPath, liveLogExpectedPath } = await import("./liveLogPath.ts");
+      const { openSync, closeSync, unlinkSync } = await import("node:fs");
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-recovered-log-"));
+      const rule = "\u2500".repeat(40);
+      const opened: number[] = [];
+      // A log whose file was unlinked while its writer keeps the descriptor open: only
+      // `/proc/<pid>/fd/<n>` still reaches it, and only with the original path as proof.
+      const recover = async (name: string, text: string, cli: string) => {
+        const file = path.join(dir, name);
+        await writeFile(file, text);
+        opened.push(openSync(file, "r"));
+        unlinkSync(file);
+        const found = await withLiveLogPath({ pid: process.pid, cli, log_file: file } as never);
+        expect(liveLogExpectedPath(found)).toBe(file);
+        return found as { log_file: string; cli: string; pid: number };
+      };
+      try {
+        const menuRows = [
+          "Do you want to proceed?",
+          rule,
+          "\u276f 1. First item",
+          "  2. Second item",
+          rule,
+          "  Esc to cancel",
+        ];
+        const menu = await recover(
+          "menu.log",
+          "\x1b[2J" + menuRows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""),
+          "claude",
+        );
+        expect(await composerIsMenuCursor(menu as never)).toBe(true);
+
+        const dialog = await recover(
+          "dialog.log",
+          "\x1b[2J\x1b[H\u25b3 Permission required\r\n  Allow once  Allow always  Reject\r\n",
+          "opencode",
+        );
+        const expected = liveLogExpectedPath(dialog);
+        expect(await enterDialogShown(dialog.log_file, "opencode", expected)).toBe(true);
+        expect(await promptStillShown(dialog.log_file, "opencode", expected)).toBe(true);
+
+        const ready = await recover(
+          "ready.log",
+          "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents ctrl+p commands\r\n",
+          "opencode",
+        );
+        // A positive ready marker releases through the recovered path; without the expected
+        // path the log is unreadable, which keeps the prompt "shown".
+        expect(await promptStillShown(ready.log_file, "opencode", liveLogExpectedPath(ready))).toBe(
+          false,
+        );
+        expect(await promptStillShown(ready.log_file, "opencode")).toBe(true);
+      } finally {
+        for (const fd of opened) closeSync(fd);
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("matches a line-anchored ready pattern without /m on any row, not just the first", async () => {
+    const { promptStillShown } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-anchored-rows-"));
+    try {
+      // Copilot's ready marker `^ +> ` has no /m flag: on a joined screen it only matched row 0.
+      const filler = Array.from({ length: 5 }, (_, i) => `output row ${i}`);
+      const ready = path.join(dir, "ready.log");
+      await writeFile(ready, "\x1b[2J\x1b[H" + [...filler, "  > Ask anything"].join("\r\n"));
+      expect(await promptStillShown(ready, "copilot")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a boxed multi-line numbered draft under composer footer chrome as a draft", async () => {
+    const { composerIsMenuCursor } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-boxed-draft-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const write = async (name: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli: "claude", log_file: file } as never;
+      };
+      const draft = await write("draft.log", [
+        "  done with the last step",
+        rule,
+        "\u276f 1. First item",
+        "  2. Second item",
+        rule,
+        "  ? for shortcuts",
+      ]);
+      expect(await composerIsMenuCursor(draft)).toBe(false);
+      // The same box under a DIALOG footer is a live menu.
+      const menu = await write("menu.log", [
+        "Do you want to proceed?",
+        rule,
+        "\u276f 1. First item",
+        "  2. Second item",
+        rule,
+        "  Esc to cancel",
+      ]);
+      expect(await composerIsMenuCursor(menu)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never releases a prompt-parked OpenCode send into an open dialog behind a stray `›` + separator", async () => {
+    const { drainReleaseOk } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-opencode-stray-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const write = async (name: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli: "opencode", log_file: file } as never;
+      };
+      const open = await write("open.log", [
+        "\u203a an earlier prompt",
+        rule,
+        "  \u25b3 Permission required",
+        "  Allow once  Allow always  Reject",
+      ]);
+      // A stray `›` + separator can read as an empty composer (the reader's kind for this
+      // exact screen varies); the open dialog must hold a prompt-parked message whichever
+      // reading it gets.
+      expect(await drainReleaseOk(open, "empty", true)).toBe(false);
+      expect(await drainReleaseOk(open, "unknown", true)).toBe(false);
+      // Dialog answered and the footer is back: it drains (empty or unknown reading).
+      const ready = await write("ready.log", [
+        "\u203a an earlier prompt",
+        rule,
+        "  tab agents  ctrl+p commands",
+      ]);
+      expect(await drainReleaseOk(ready, "empty", true)).toBe(true);
+      expect(await drainReleaseOk(ready, "unknown", true)).toBe(true);
+      // Not prompt-parked, or a CLI with a supported composer: the reading alone decides.
+      expect(await drainReleaseOk(open, "empty", false)).toBe(true);
+      expect(
+        await drainReleaseOk({ ...(open as object), cli: "claude" } as never, "empty", true),
+      ).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("parks an INITIAL OpenCode send at an open dialog even when a stray `›` + separator reads as a composer", async () => {
+    const { initialPromptPark } = await loadModule();
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-initial-park-"));
+    try {
+      const rule = "\u2500".repeat(40);
+      const write = async (name: string, cli: string, rows: string[]) => {
+        const file = path.join(dir, name);
+        await writeFile(file, "\x1b[2J" + rows.map((t, i) => `\x1b[${40 + i};1H${t}`).join(""));
+        return { pid: 1111, cli, log_file: file } as never;
+      };
+      const dialog = [
+        "\u203a ",
+        rule,
+        "  \u25b3 Permission required",
+        "  Allow once  Allow always  Reject",
+      ];
+      const open = await write("open.log", "opencode", dialog);
+      // Whatever the composer reader makes of the stray prompt row, the dialog parks it.
+      expect(await initialPromptPark(open, null)).toMatch(/confirmation dialog/);
+      // A snapshot-detected prompt is not discarded by a false empty/draft reading either.
+      expect(await initialPromptPark(open, "it is at a prompt")).toBe("it is at a prompt");
+      // Dialog gone, footer back: nothing to park at.
+      const ready = await write("ready.log", "opencode", [
+        "\u203a ",
+        rule,
+        "  tab agents  ctrl+p commands",
+      ]);
+      expect(await initialPromptPark(ready, null)).toBeNull();
+      // A CLI with a supported composer still lets a live empty composer clear a stale prompt.
+      const idle = await write("idle.log", "claude", [
+        "  done",
+        rule,
+        "\u276f ",
+        rule,
+        "  ? for shortcuts",
+      ]);
+      expect(await initialPromptPark(idle, "stale `\u203a 1.` line")).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps waiting on a cleared screen, and releases only on a visible prompt-free screen", async () => {
+    const { promptStillShown } = await import("./subcommands.ts");
+    const dir = await mkdtemp(path.join(tmpdir(), "ay-prompt-shown-"));
+    try {
+      const prompt = path.join(dir, "prompt.log");
+      const cleared = path.join(dir, "cleared.log");
+      const clean = path.join(dir, "clean.log");
+      await writeFile(prompt, "May I proceed?\r\n❯ 1. Allow\r\n  2. Cancel\r\n");
+      await writeFile(cleared, "earlier text\x1b[2J\x1b[H");
+      await writeFile(clean, "all done\r\n? for shortcuts\r\n");
+      // Interrupt did not dismiss the prompt: still shown.
+      expect(await promptStillShown(prompt, "claude")).toBe(true);
+      // Blank screen during a fullscreen redraw: no positive evidence, keep waiting.
+      expect(await promptStillShown(cleared, "claude")).toBe(true);
+      // Prompt dismissed and the screen has content: a CLI without a composer
+      // reader releases on its ready marker...
+      const ocReady = path.join(dir, "oc-ready.log");
+      await writeFile(
+        ocReady,
+        "\x1b[2J\x1b[H  Build the thing\r\n\r\n  tab agents  ctrl+p commands\r\n",
+      );
+      expect(await promptStillShown(ocReady, "opencode")).toBe(false);
+      // ...but one with a supported composer needs a positive empty composer.
+      expect(await promptStillShown(clean, "claude")).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("opencode drain readiness stays out of `ready`", () => {
+  it("keeps ready empty so stdin is enabled at startup", async () => {
+    const { loadSharedCliDefaults } = await import("./configShared.ts");
+    const clis = await loadSharedCliDefaults(import.meta.url);
+    expect(clis.opencode?.ready ?? []).toEqual([]);
+  });
+});
+
+describe("reply dedupe lanes", () => {
+  it("keeps identical queued replies to different nonces apart, and a retry together", async () => {
+    const { drainDupKey } = await loadModule();
+    const from = { agent_id: "alice", pid: 1111 };
+    const base = { record: { from, body: "done" } };
+    const a = drainDupKey({ ...base, replyNonce: "aaaaaaaa" });
+    const b = drainDupKey({ ...base, replyNonce: "bbbbbbbb" });
+    expect(a).not.toBeNull();
+    expect(a).not.toBe(b);
+    expect(drainDupKey({ ...base, replyNonce: "aaaaaaaa" })).toBe(a);
+    // A plain send (no nonce) keeps its own lane; streams stay exempt.
+    expect(drainDupKey(base)).not.toBe(a);
+    expect(drainDupKey({ ...base, dedupe: false })).toBeNull();
+  });
+
+  it("treats a mixed-case nonce retry as the same lane", async () => {
+    const { composerGuard } = { composerGuard: await import("./composerGuard.ts") };
+    const from = { agent_id: "alice", pid: 1111 };
+    const lane = (n: string) =>
+      composerGuard.dedupeLaneKey(from, composerGuard.normalizeReplyNonce(n));
+    expect(lane("ABCDEF12")).toBe(lane("abcdef12"));
+  });
+});
+
+describe("drainerStartFailedNote", () => {
+  it("names the manual drain command", async () => {
+    const { drainerStartFailedNote } = await loadModule();
+    expect(drainerStartFailedNote(1111)).toBe(
+      "ay send: the drainer did not start; run: ay send-drain 1111\n",
+    );
+  });
+});
+
+describe("remote --source bodies", () => {
+  it("flattens --source text for a remote harness that types instead of pasting", async () => {
+    const { remoteSourceBody } = await loadModule();
+    const known = {
+      codex: { bracketedPaste: true },
+      copilot: {},
+    } as Record<string, { bracketedPaste?: boolean } | undefined>;
+    const text = "first\nsecond\n/exit\n";
+    // A pasting harness keeps its line breaks (one paste, one Enter after it).
+    expect(remoteSourceBody(text, "codex", known)).toBe(text);
+    // A typing harness (copilot, or an unknown CLI) gets ONE line: no line break can submit.
+    for (const cli of ["copilot", "unknown-tui"]) {
+      const flat = remoteSourceBody(text, cli, known);
+      expect(flat).not.toContain("\n");
+      expect(flat).toContain("first");
+      expect(flat).toContain("/exit");
+    }
   });
 });

@@ -1,6 +1,6 @@
 [package]
 name = "agent-yes"
-version = "1.336.0"
+version = "1.345.2"
 edition = "2021"
 description = "A meta-harness for driving and coordinating agent harnesses"
 authors = ["snomiao"]
@@ -63,6 +63,9 @@ serde_json = "1"
 serde_yaml = "0.9"
 flate2 = "1"
 
+# Sandboxed WebAssembly interpreter for precompiled stream adapters
+wasmi = "2"
+
 # Terminal handling
 crossterm = "0.27"
 strip-ansi-escapes = "0.2"
@@ -99,6 +102,7 @@ rand = "0.8"
 # UUID for agent identification
 uuid = { version = "1", features = ["v4"] }
 webrtc = "0.17.2"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 hkdf = "0.13.0"
 sha2 = "0.11.0"
@@ -145,6 +149,7 @@ tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 assert_cmd = "2"
 predicates = "3"
+wat = "1"
 
 [profile.release]
 opt-level = 3

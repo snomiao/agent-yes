@@ -18,6 +18,12 @@ CSI corrupt downstream rendering.
 output. It should therefore emit **plain rendered text** when stdout is not a
 TTY, and **raw passthrough** when stdout is a TTY.
 
+> **Launcher note:** the `ay` launcher detaches (forks) whenever stdout is not a
+> TTY: it starts the agent in the background, prints how to drive it
+> (`ay tail` / `ay send`), and exits at once. The plain-text rendering below
+> applies when you opt into the foreground with `--attach` (or
+> `AGENT_YES_ATTACH=1`) or run the Rust binary directly.
+
 ## Goals
 
 1. `cy` in a TTY behaves exactly as today: raw passthrough, full color, full TUI.
@@ -45,6 +51,12 @@ TTY, and **raw passthrough** when stdout is a TTY.
 At startup, `cy` checks `IsTerminal::is_terminal(&io::stdout())` once and stores
 the result as `stdout_is_tty: bool` in `AgentContext`. The check is on **stdout
 only**; stdin TTY status is independent (already handled separately for input).
+
+A piped stdin (`producer | ay codex "…"`) therefore changes nothing here: the
+piped text is delivered to the agent as messages, keystrokes come from the
+controlling terminal (`/dev/tty`) when there is one, and stdout is rendered as
+TTY or plain text exactly as before. See "Start an agent from a pipe" in the
+README.
 
 The `--force-tty` and `--no-tty` flags override the detection (see
 [Configuration](#configuration)).

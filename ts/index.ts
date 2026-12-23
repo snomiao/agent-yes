@@ -1,6 +1,19 @@
+import {
+  answeredLineRawSends,
+  carryLineActed,
+  currentFullScreenOwned,
+  dropStaleRaw,
+  heartbeatPlan,
+  claimLineTypingMatches,
+  retainFullScreenRaw,
+  updateFullScreenOwned,
+  selectFullScreenSendsOwned,
+  serializeTicks,
+} from "./heartbeatPrecedence.ts";
 import { homedir as codexUserHome } from "node:os";
 import { CodexRestart, RestartKeys } from "./resume/codexRestart.ts";
 import { ConptyModeFilter } from "./conptyModeFilter.ts";
+import { codexSubcommandIndex } from "./codexFlags.ts";
 import { randomBytes } from "node:crypto";
 import { QueuedImmediate } from "./queuedImmediate.ts";
 import { SubagentApproval } from "./subagentApproval.ts";
@@ -20,14 +33,27 @@ import {
 } from "./resume/codexSessionManager.ts";
 import pty, { ptyPackage } from "./pty.ts";
 import { removeControlCharacters } from "./removeControlCharacters.ts";
-import { isTerminalQueryOnly } from "./terminalReply.ts";
+import {
+  isTerminalQueryOnly,
+  isTerminalReply,
+  isUnpromptedTerminalReply,
+} from "./terminalReply.ts";
 import { stripClaudeSessionPin } from "./sessionEnv.ts";
 import { acquireLock, releaseLock, shouldUseLock } from "./runningLock.ts";
 import { logger } from "./logger.ts";
 import { createFifoStream } from "./beta/fifo.ts";
+import { withIpcLock } from "./ipcLock.ts";
+import { listPending } from "./composerGuard.ts";
 import { PidStore } from "./pidStore.ts";
+import { StdinReplyTracker } from "./terminalReply.ts";
 import { TitlePublisher, TitleScanner } from "./titleScanner.ts";
-import { sendEnter, sendMessage, shouldHandleRobustExit, shutdownAgent } from "./core/messaging.ts";
+import {
+  sendEnter,
+  sendMessage,
+  sendTypingMatch,
+  shouldHandleRobustExit,
+  shutdownAgent,
+} from "./core/messaging.ts";
 import {
   AUTO_RETRY_GIVE_UP_MS,
   AUTO_RETRY_MIN_IDLE_MS,
@@ -38,6 +64,12 @@ import {
   formatDurationSecs,
   shouldFireRetry,
 } from "./autoRetry.ts";
+import {
+  CTRL_END,
+  retainScrollBottomSent,
+  scrollBottomIdleMs,
+  shouldScrollBottom,
+} from "./scrollBottom.ts";
 import { recordInbox } from "./messageLog.ts";
 import { initializeLogPaths, setupDebugLogging, saveDeprecatedLogFile } from "./core/logging.ts";
 import { spawnAgent } from "./core/spawner.ts";
@@ -50,6 +82,45 @@ import { readGlobalPids } from "./globalPidIndex.ts";
 import * as reaper from "./reaper.ts";
 import { derivePermissions } from "./agentPermissions.ts";
 import { usageRetryAllowed } from "./usagePace.ts";
+import {
+  hasFullScreenTypingRespond,
+  hasRawLineTypingRespond,
+  anyMatchFresh,
+  RawTypingGuard,
+  matchFullScreenTypingRespond,
+  matchLineTypingRespond,
+  matchesWorkingScreen,
+} from "./configShared.ts";
+import {
+  PipeSource,
+  classifyStdin,
+  collectFirstBatch,
+  composePrompt,
+  createEnvelopeRenderer,
+  createFits,
+  decideStdin,
+  decodeStdin,
+  envNumber,
+  flattenForTyping,
+  PUMP_EXIT_QUEUED,
+  releaseStdinToDevNull,
+  waitForTurnToSettle,
+  PASTE_DEFERRED,
+  pipeBoxOccupied,
+  pasteAndSubmit,
+  waitWhileBusy,
+  waitWhileDraft,
+  isInteractive,
+  isNestedPid,
+  openControllingTty,
+  parseStdinEnv,
+  runPipePump,
+  composerBlocksPipe,
+  localKeystrokeActive,
+  STDIN_REMARK_PLAIN,
+  type PumpResult,
+} from "./pipeInput.ts";
+import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
 
 export { removeControlCharacters };
 export { AgentContext };
@@ -159,6 +230,7 @@ export type AgentCliConfig = {
   enterExclude?: RegExp[]; // array of regex to exclude from auto-enter (even if enter matches)
   typingRespond?: { [message: string]: RegExp[] }; // type specified message to a specified pattern
   autoRetry?: RegExp[]; // recoverable API errors (overload/rate-limit/usage-limit): type "retry" with exponential backoff (up to 8h) instead of exiting
+  scrolledUp?: RegExp[]; // fullscreen transcript scrolled away from the bottom (see ts/scrollBottom.ts)
   needsInput?: RegExp[]; // agent is blocked on an interactive selection menu it did NOT auto-resolve; surfaced as the `needs_input` state by `ay ls`/`ay status`; while one is on screen the run loop also lets user keystrokes through before the first ready match
 
   // crash/resuming-session behaviour
@@ -205,6 +277,59 @@ export { config, CLIS_CONFIG };
  * });
  * ```
  */
+/** Words Codex reads as a subcommand when they lead its argv. */
+const CODEX_SUBCOMMAND_WORDS: ReadonlySet<string> = new Set([
+  "exec",
+  "resume",
+  "app-server",
+  "review",
+  "login",
+  "logout",
+  "mcp",
+  "fork",
+  "cloud",
+  "apply",
+  "sandbox",
+  "debug",
+  "features",
+  "completion",
+  "mcp-server",
+  // Aliases: `e` = exec, `a` = apply.
+  "e",
+  "a",
+  "help",
+]);
+
+/** Does a leading Codex subcommand mean a first-arg prompt must go after the arguments? */
+export function promptBelongsAfterSubcommand(cli: string, cliArgs: readonly string[]): boolean {
+  return cli.startsWith("codex") && codexSubcommandIndex(cliArgs) !== undefined;
+}
+
+/**
+ * Where a `first-arg` prompt goes: first, except after a leading Codex subcommand, where it
+ * follows the arguments. A dash-leading prompt there gets a `--` so Codex never reads
+ * `--help` as a flag.
+ */
+export function withFirstArgPrompt(cli: string, cliArgs: string[], prompt: string): string[] {
+  const hasSeparator = cliArgs.includes("--");
+  if (!promptBelongsAfterSubcommand(cli, cliArgs)) {
+    // A prompt that Codex would read as a flag or subcommand must not lead the argv: it goes
+    // last, behind `--`, so it stays literal prompt text.
+    if (cli.startsWith("codex") && (prompt.startsWith("-") || CODEX_SUBCOMMAND_WORDS.has(prompt)))
+      return hasSeparator ? [...cliArgs, prompt] : [...cliArgs, "--", prompt];
+    return [prompt, ...cliArgs];
+  }
+  // After `exec` / `resume`: a dash-leading prompt, or `resume` / `review` after `exec` (which would be
+  // the nested subcommand), gets `--`.
+  const sub = codexSubcommandIndex(cliArgs);
+  const needsSeparator =
+    prompt.startsWith("-") ||
+    (sub !== undefined &&
+      cliArgs[sub] === "exec" &&
+      (prompt === "resume" || prompt === "review" || prompt === "help"));
+  return needsSeparator && !hasSeparator ? [...cliArgs, "--", prompt] : [...cliArgs, prompt];
+}
+
 export default async function agentYes({
   cli,
   cliArgs = [],
@@ -284,13 +409,53 @@ export default async function agentYes({
 
   // Track when user sends Ctrl+C to avoid treating intentional exit as crash
   let userSentCtrlC = false;
+  // Piped stdin (ts/pipeInput.ts): the pump waits for the prompt to be handled,
+  // and a delivery failure is reported once the terminal is restored at exit.
+  const promptHandled = Promise.withResolvers<void>();
+  let pumpFailure: PumpResult | undefined;
 
-  if (verbose)
-    logger.debug(
-      `[stdin] isTTY: ${process.stdin.isTTY}, setRawMode available: ${!!process.stdin.setRawMode}`,
-    );
-  process.stdin.setRawMode?.(true); // must be called any stdout/stdin usage
-  if (verbose) logger.debug(`[stdin] Raw mode set, isRaw: ${(process.stdin as any).isRaw}`);
+  // What is on fd 0? A pipe or file means `producer | ay <cli> ...`: the text
+  // reaches the agent as messages and keystrokes come from /dev/tty instead
+  // (ts/pipeInput.ts). Decided once, before anything reads stdin. The launcher
+  // (ts/cli.ts) must never consume stdin before this point.
+  const stdinPlan = decideStdin({
+    kind: classifyStdin(),
+    env: parseStdinEnv(process.env.AGENT_YES_STDIN),
+    promptArg: conf.promptArg,
+    nested: isNestedPid((env ?? process.env).AGENT_YES_PID),
+    interactive: isInteractive(),
+    windows: process.platform === "win32",
+    stream: false, // --stream never reaches here (ts/cli.ts runs the stream runner)
+    swarm: false, // --swarm is Rust-only
+    graceMs: envNumber(process.env.AGENT_YES_STDIN_GRACE_MS),
+    capUnits: envNumber(process.env.AGENT_YES_STDIN_CAP),
+  });
+  if (verbose) logger.debug(`[stdin] plan: ${JSON.stringify(stdinPlan)}`);
+  if (stdinPlan.mode === "off") releaseStdinToDevNull(); // the producer gets EPIPE
+  const pipeInput = stdinPlan.mode === "message" ? stdinPlan : undefined;
+  // Piped text: start reading now so the first batch collects while we start up.
+  const pipeSource = pipeInput
+    ? new PipeSource(decodeStdin(process.stdin), () => process.stdin.destroy())
+    : undefined;
+  const firstBatch =
+    pipeInput?.compose && pipeSource
+      ? collectFirstBatch(pipeSource, {
+          graceMs: pipeInput.graceMs,
+          capUnits: pipeInput.capUnits,
+        })
+      : undefined;
+  // Keystrokes for a piped session come from the controlling terminal, in raw
+  // mode; undefined (no tty, background job) means pipe-only.
+  const controllingTty = stdinPlan.mode === "legacy" ? undefined : openControllingTty();
+  if (controllingTty) process.on("exit", () => controllingTty.close());
+  if (stdinPlan.mode === "legacy") {
+    if (verbose)
+      logger.debug(
+        `[stdin] isTTY: ${process.stdin.isTTY}, setRawMode available: ${!!process.stdin.setRawMode}`,
+      );
+    process.stdin.setRawMode?.(true); // must be called any stdout/stdin usage
+    if (verbose) logger.debug(`[stdin] Raw mode set, isRaw: ${(process.stdin as any).isRaw}`);
+  }
 
   // XtermProxy: headless xterm emulator that auto-responds to all terminal
   // queries (DSR, DA, etc.) so the spawned CLI never blocks waiting for replies.
@@ -470,16 +635,52 @@ export default async function agentYes({
     }
   }
 
+  // Piped stdin: the first batch of whole lines joins the command-line prompt in
+  // one first turn (`<prompt>\n\n<ay-msg-… remark='Source: stdin …'>…</ay-msg-…>`).
+  // The registry keeps only `originalPrompt` and `registryCliArgs`, never the
+  // piped data. Whatever was read beyond the batch is streamed after the agent
+  // is ready.
+  let pipeComposed = false;
+  // Set while the pipe pump is inside its paste + settle + Enter transaction.
+  let pipeTx: Promise<void> | undefined;
+  let pipeCarry = "";
+  if (firstBatch && pipeInput) {
+    const done = await firstBatch;
+    pipeCarry = done.carry;
+    if (done.batch) {
+      pipeComposed = true;
+      prompt = composePrompt({
+        prompt,
+        batch: done.batch,
+        complete: done.eof && !done.carry,
+        render: await createEnvelopeRenderer(),
+        capUnits: pipeInput.capUnits,
+      });
+    }
+    if (verbose)
+      logger.debug(
+        `[stdin] first batch: ${done.reason}, ${done.batch.length} chars, carry ${done.carry.length}, eof ${done.eof}`,
+      );
+  }
+
+  let registryCliArgs = [...cliArgs];
   // If possible pass prompt via cli args, its usually faster than stdin
   if (prompt && cliConf.promptArg) {
+    const registryPrompt = pipeComposed ? originalPrompt : prompt;
     if (cliConf.promptArg === "first-arg") {
-      cliArgs = [prompt, ...cliArgs];
+      // Codex subcommands (`exec`, `resume`) take the prompt AFTER them: `codex exec … <prompt>`,
+      // never `codex <prompt> exec …`.
+      cliArgs = withFirstArgPrompt(cli, cliArgs, prompt);
+      if (registryPrompt)
+        registryCliArgs = withFirstArgPrompt(cli, registryCliArgs, registryPrompt);
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg === "last-arg") {
       cliArgs = [...cliArgs, prompt];
+      if (registryPrompt) registryCliArgs = [...registryCliArgs, registryPrompt];
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg.startsWith("--")) {
       cliArgs = [cliConf.promptArg, prompt, ...cliArgs];
+      if (registryPrompt) registryCliArgs = [cliConf.promptArg, registryPrompt, ...registryCliArgs];
       prompt = undefined; // clear prompt to avoid sending later
     } else if (cliConf.promptArg === "typed") {
       // Shell mode (bash/cmd/powershell): don't pass an argv (that would
@@ -613,7 +814,7 @@ export default async function agentYes({
     await pidStore.registerProcess({
       pid: shell.pid,
       cli,
-      args: cliArgs,
+      args: registryCliArgs,
       // The task as the user/parent wrote it — NOT the delivered `prompt`, which
       // by now carries the `<ay-init-msg>` wrapper (and any SKILL.md header /
       // peer hint). `ay ls` shows this field as the agent's role; a wall of
@@ -813,7 +1014,12 @@ export default async function agentYes({
         await pidStore.registerProcess({
           pid: shell.pid,
           cli,
-          args: exactResume ? [] : args,
+          args: exactResume
+            ? []
+            : [
+                ...parseCommandString(cliCommand).slice(1),
+                ...registryCliArgs.filter((arg) => !["--continue", "--resume"].includes(arg)),
+              ],
           wrapperPid: process.pid,
           parentPid,
           prompt: exactResume ? undefined : originalPrompt,
@@ -1003,23 +1209,28 @@ export default async function agentYes({
     writeCurrentPtysize(cols, rows);
   });
 
-  const isStillWorkingQ = () => {
-    const rendered = xtermProxy.tail(24).replace(/\s+/g, " ");
-    return conf.working?.some((rgx) => rgx.test(rendered));
-  };
+  const isStillWorkingQ = () => matchesWorkingScreen(conf.working, xtermProxy.tail(24));
 
   const autoResponseAllowed = () =>
-    ctx.autoYesEnabled && !conf.enterExclude?.some((rx) => rx.test(xtermProxy.visibleScreen()));
+    ctx.autoYesEnabled &&
+    (!conf.enterExclude?.length || !anyMatchFresh(conf.enterExclude, xtermProxy.visibleScreen()));
 
   // Heartbeat for auto-response on rendered terminal output
   // This catches patterns that appear via CSI positioning instead of newlines
   const queuedImmediate = new QueuedImmediate();
   const subagentApproval = new SubagentApproval();
   const sendQueuedImmediately = (screen: string) => {
-    const blocked = conf.needsInput?.some((rx: RegExp) => rx.test(screen)) ?? false;
-    const enabled = cli === "agy" && ctx.autoYesEnabled;
-    const approval = subagentApproval.next(screen, enabled, blocked);
-    const queued = queuedImmediate.next(screen, enabled, blocked || subagentApproval.visible);
+    const blocked =
+      (conf.needsInput?.some((rx: RegExp) => rx.test(screen)) ?? false) ||
+      (conf.enterExclude?.some((rx: RegExp) => rx.test(screen)) ?? false);
+    const approval =
+      cli === "agy" ? subagentApproval.next(screen, ctx.autoYesEnabled, blocked) : null;
+    const queued = queuedImmediate.next(
+      cli,
+      screen,
+      ctx.autoYesEnabled,
+      blocked || (cli === "agy" && subagentApproval.visible),
+    );
     const shortcut = approval ?? queued;
     if (!shortcut) return;
     // Raw shortcut only: sendMessage would append an unrelated Enter.
@@ -1028,6 +1239,21 @@ export default async function agentYes({
     ctx.idleWaiter.ping();
   };
   let lastHeartbeatRendered = "";
+  let lastHeartbeatAutoAllowed = false;
+  // Shared by the stream responder and the heartbeat so a raw typing response for one
+  // prompt line is written once, not once per path.
+  const rawTypingGuard = new RawTypingGuard();
+  const fullScreenRawGuard = new RawTypingGuard();
+  let lastHeartbeatVisible = "";
+  // A raw match was skipped as stale: re-check raw rules alone on the next tick, leaving
+  // the snapshots (and so the already-fired line actions) untouched.
+  let pendingRawRecheck = false;
+  let lastLineAutoActed = false;
+  // sendStrings of raw per-line rules active on the latest bottom rows (see heartbeatPrecedence).
+  let lastLineRawSends: ReadonlySet<string> = new Set();
+  // sendStrings of raw full-screen rules already sent while their dialog stays visible: the
+  // per-line path must not answer the same prompt again once a repaint moves it down.
+  let fullScreenOwnedRaw: ReadonlySet<string> = new Set();
   // Auto-retry backoff state (mirrors rs/src/context.rs). `streak` doubles the
   // backoff each consecutive failed retry; `startedAt` anchors the 8h give-up
   // window; `nextAt` is non-null while a retry is scheduled. `autoRetryScreen`
@@ -1040,6 +1266,200 @@ export default async function agentYes({
   // Paraphrased reason captured when the error banner was matched — folded
   // into the typed retry message so the agent knows why it is being nudged.
   let retryReason: string | null = null;
+  // Scroll-to-bottom nudge (see ts/scrollBottom.ts): the screen we last sent
+  // Ctrl+End to, so a key that didn't help isn't repeated on the same screen.
+  const scrollBottomLimitMs = scrollBottomIdleMs();
+  let scrollBottomSentScreen: string | null = null;
+  // Screen-change handling and auto-response dispatch. Single-flight: a dispatch awaiting
+  // `sendEnter` (~400 ms) must not be overtaken by a newer one, or the stale one resumes and
+  // resets guards / verdicts the newer one already advanced. A skipped call loses nothing
+  // (the change caches only advance inside it). Everything else the heartbeat does (menu,
+  // queued-message and auto-retry monitoring) is NOT serialized and runs on every tick.
+  const dispatchResponses = serializeTicks(async () => {
+    const rendered = removeControlCharacters(xtermProxy.tail(12));
+    // Skip if output hasn't changed since last heartbeat
+    const checkFullScreen = hasFullScreenTypingRespond(conf.typingRespond);
+    // Raw per-line rules are matched against every visible row, not just the bottom 12
+    // (a short raw prompt near the top of a tall terminal must still be answered).
+    const checkRawLine = hasRawLineTypingRespond(conf.typingRespond);
+    const needsVisible = checkFullScreen || checkRawLine;
+    const visible = needsVisible ? removeControlCharacters(xtermProxy.visibleScreen()) : "";
+    // Auto-response turning ON (Ctrl+Y, or enterExclude no longer matching) rechecks
+    // the current screen, so a prompt that appeared while it was off is answered.
+    const autoAllowedNow = autoResponseAllowed();
+    const autoTurnedOn = autoAllowedNow && !lastHeartbeatAutoAllowed;
+    lastHeartbeatAutoAllowed = autoAllowedNow;
+    const renderedChanged = autoTurnedOn || rendered !== lastHeartbeatRendered;
+    const visibleAnyChanged = needsVisible && (autoTurnedOn || visible !== lastHeartbeatVisible);
+    const visibleChanged = checkFullScreen && visibleAnyChanged;
+    const plan = heartbeatPlan({ renderedChanged, visibleAnyChanged, pendingRawRecheck });
+    if (!plan.run) return;
+    pendingRawRecheck = false;
+    const rawOnly = plan.rawOnly;
+    lastHeartbeatRendered = rendered;
+    lastHeartbeatVisible = visible;
+
+    // Bottom-line matchers only run when the bottom lines changed, so an upper-screen
+    // repaint never replays their responses.
+    const lines = renderedChanged ? rendered.split("\n").filter((line) => line.trim()) : [];
+    let autoActed = false;
+    // Set once an awaited line action has run: later matches come from an older snapshot.
+    let snapshotStale = false;
+    const activeRawKeys = new Set<string>();
+    const lineRawSends = new Set<string>();
+    // Full-screen ownership that still holds on the CURRENT screen (a dialog that just
+    // vanished must not suppress a new bottom-line prompt with the same response).
+    const ownedNow = renderedChanged
+      ? currentFullScreenOwned(
+          fullScreenOwnedRaw,
+          checkFullScreen ? matchFullScreenTypingRespond(conf.typingRespond, visible) : [],
+        )
+      : fullScreenOwnedRaw;
+
+    for (const line of lines) {
+      // ready matcher: if matched, mark stdin ready
+      if (conf.ready?.some((rx: RegExp) => rx.test(line))) {
+        logger.debug(`heartbeat|ready |${line}`);
+        ctx.stdinReady.ready();
+        ctx.stdinFirstReady.ready();
+      }
+
+      // enter matchers: send Enter when any enter regex matches (takes precedence
+      // over typingRespond on the same line/frame so a prompt matching both never
+      // emits two actions).
+      if (autoResponseAllowed() && conf.enter?.some((rx: RegExp) => rx.test(line))) {
+        logger.debug(`heartbeat|sendEnter matched|${line}`);
+        autoActed = true;
+        // Publish before awaiting: heartbeat ticks (100 ms) overlap this ~400 ms wait,
+        // and an overlapping tick must already see the line action.
+        lastLineAutoActed = true;
+        await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed);
+        snapshotStale = true; // the screen may have changed while Enter waited
+        continue;
+      }
+
+      // Per-line typingRespond matchers (not `fullScreen`): checked per bottom line
+      // to preserve `^...$` anchoring and avoid replaying scrolled-up prompts.
+      // With raw line rules present, `raw` matches are handled for all visible rows below.
+      const lineTypingAll = matchLineTypingRespond(conf.typingRespond, line).filter(
+        (m) => !(checkRawLine && m.raw),
+      );
+      for (const m of lineTypingAll)
+        if (m.raw) activeRawKeys.add(RawTypingGuard.key(m.sendString, line));
+      if (autoResponseAllowed() && lineTypingAll.length) {
+        for (const k of answeredLineRawSends(lineTypingAll, true, ownedNow)) lineRawSends.add(k);
+        const lineTypingMatched = claimLineTypingMatches(
+          rawTypingGuard,
+          lineTypingAll,
+          line,
+          ownedNow,
+        );
+        if (lineTypingMatched.length) {
+          autoActed = true;
+          lastLineAutoActed = true; // before any await, see sendEnter above
+        }
+        await sflow(lineTypingMatched)
+          .map(
+            async (match) =>
+              await sendTypingMatch(ctx.messageContext, match, {
+                canSend: autoResponseAllowed,
+              }),
+          )
+          .toCount();
+        if (lineTypingMatched.some((m) => !m.raw)) snapshotStale = true;
+        continue;
+      }
+
+      // fatal matchers: set isFatal flag when matched
+      if (conf.fatal?.some((rx: RegExp) => rx.test(line))) {
+        logger.debug(`heartbeat|fatal |${line}`);
+        ctx.isFatal = true;
+        await exitAgent();
+        break;
+      }
+
+      // restartWithoutContinueArg matchers: set flag to restart without continue args
+      if (conf.restartWithoutContinueArg?.some((rx: RegExp) => rx.test(line))) {
+        logger.debug(`heartbeat|restart-without-continue|${line}`);
+        ctx.shouldRestartWithoutContinue = true;
+        ctx.isFatal = true;
+        await exitAgent();
+        break;
+      }
+
+      // session ID capture for codex
+      if (isCodexFamily(cli) && !localRestart?.pending && !localRestart?.resuming) {
+        const sessionId = extractSessionId(line);
+        if (sessionId) {
+          logger.debug(`heartbeat|session|captured session ID: ${sessionId}`);
+          await storeSessionForCwd(workingDir, sessionId);
+        }
+      }
+    }
+
+    if (checkRawLine && (renderedChanged || visibleAnyChanged || rawOnly)) {
+      for (const row of visible.split("\n").filter((r) => r.trim())) {
+        if (conf.enter?.some((rx: RegExp) => rx.test(row))) continue; // enter wins on its row
+        const rawAll = matchLineTypingRespond(conf.typingRespond, row).filter((m) => m.raw);
+        for (const m of rawAll) activeRawKeys.add(RawTypingGuard.key(m.sendString, row));
+        if (!rawAll.length || !autoResponseAllowed()) continue;
+        const { send, skippedRaw } = dropStaleRaw(rawAll, snapshotStale);
+        if (skippedRaw) {
+          // Re-check raw rules next tick on the real screen; the snapshots stay, so the
+          // line actions that already fired for them are not replayed.
+          pendingRawRecheck = true;
+          continue;
+        }
+        for (const k of answeredLineRawSends(send, true, ownedNow)) lineRawSends.add(k);
+        const toSend = claimLineTypingMatches(rawTypingGuard, send, row, ownedNow);
+        if (toSend.length) {
+          autoActed = true;
+          lastLineAutoActed = true; // before any await
+          for (const match of toSend)
+            await sendTypingMatch(ctx.messageContext, match, { canSend: autoResponseAllowed });
+        }
+      }
+    }
+    if (renderedChanged || (checkRawLine && (visibleAnyChanged || rawOnly))) {
+      rawTypingGuard.retain(activeRawKeys);
+      lastLineRawSends = lineRawSends;
+    }
+    // An upper-screen repaint skips the line loop; keep the previous verdict so a
+    // full-screen rule does not also fire on a prompt a line action already answered.
+    autoActed = carryLineActed(renderedChanged, autoActed, lastLineAutoActed);
+    lastLineAutoActed = autoActed;
+
+    // Full-screen (`fullScreen: true`) typingRespond matchers (such as Grok's folder-trust
+    // dialog) run against the full visible screen only if no per-line action fired.
+    // Rules marked `raw: true` write raw keys without sendMessage's automatic Enter
+    // (matching Rust's send_text); other `s`-flag rules keep sendMessage semantics.
+    if (visibleChanged) {
+      const fullScreenMatched = matchFullScreenTypingRespond(conf.typingRespond, visible);
+      // Always evaluated (re-arms raw rules whose dialog disappeared), but only
+      // claimed/sent while auto-response is allowed and no per-line action fired.
+      const sentNow: typeof fullScreenMatched = [];
+      if (!autoActed && autoResponseAllowed()) {
+        for (const match of selectFullScreenSendsOwned(
+          fullScreenRawGuard,
+          fullScreenMatched,
+          lastLineRawSends,
+        )) {
+          if (!autoResponseAllowed()) break;
+          await sendTypingMatch(ctx.messageContext, match, { canSend: autoResponseAllowed });
+          sentNow.push(match);
+        }
+      } else {
+        retainFullScreenRaw(fullScreenRawGuard, fullScreenMatched, lastLineRawSends);
+      }
+      // Hand ownership to the per-line path's filter: what was sent stays owned while visible.
+      fullScreenOwnedRaw = updateFullScreenOwned(
+        fullScreenOwnedRaw,
+        sentNow,
+        fullScreenMatched,
+        lastLineRawSends,
+      );
+    }
+  });
   const heartbeatInterval = setInterval(async () => {
     try {
       const rendered = removeControlCharacters(xtermProxy.tail(12));
@@ -1049,6 +1469,28 @@ export default async function agentYes({
       if (queueScreen.trim()) sendQueuedImmediately(queueScreen);
       if (conf.needsInput?.some((rx: RegExp) => rx.test(queueScreen))) ctx.menuOnScreen.ready();
       else ctx.menuOnScreen.unready();
+
+      if (conf.scrolledUp?.length && scrollBottomLimitMs > 0) {
+        // The full visible screen (matches the Rust runtime), not the 24-line tail.
+        const scrollScreen = removeControlCharacters(xtermProxy.visibleScreen());
+        const scrolledUp = conf.scrolledUp.some((rx: RegExp) => rx.test(scrollScreen));
+        // Dedupe only applies to one uninterrupted scrolled-up episode.
+        scrollBottomSentScreen = retainScrollBottomSent(scrolledUp, scrollBottomSentScreen);
+        if (
+          shouldScrollBottom(
+            scrolledUp,
+            ctx.idleWaiter.idleTimeMs(),
+            scrollBottomLimitMs,
+            scrollScreen,
+            scrollBottomSentScreen,
+          )
+        ) {
+          logger.info(`[${cli}-yes] transcript scrolled up while idle; sending Ctrl+End`);
+          // No idleWaiter.ping(): housekeeping, not activity.
+          ctx.messageContext.shell.write(CTRL_END);
+          scrollBottomSentScreen = scrollScreen;
+        }
+      }
 
       // Auto-retry backoff timer — fires the scheduled "retry" using the latest
       // rendered screen captured by the stdout pipeline (consoleResponder). Runs
@@ -1113,70 +1555,8 @@ export default async function agentYes({
         }
       }
 
-      // Skip if output hasn't changed since last heartbeat
-      if (rendered === lastHeartbeatRendered) return;
-      lastHeartbeatRendered = rendered;
-
-      const lines = rendered.split("\n").filter((line) => line.trim());
-
-      for (const line of lines) {
-        // ready matcher: if matched, mark stdin ready
-        if (conf.ready?.some((rx: RegExp) => rx.test(line))) {
-          logger.debug(`heartbeat|ready |${line}`);
-          ctx.stdinReady.ready();
-          ctx.stdinFirstReady.ready();
-        }
-
-        // enter matchers: send Enter when any enter regex matches
-        if (autoResponseAllowed() && conf.enter?.some((rx: RegExp) => rx.test(line))) {
-          logger.debug(`heartbeat|sendEnter matched|${line}`);
-          await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed);
-          continue;
-        }
-
-        // typingRespond matcher: if matched, send the specified message
-        const typeingRespondMatched = Object.entries(conf.typingRespond ?? {}).filter(
-          ([_sendString, onThePatterns]) => onThePatterns.some((rx) => rx.test(line)),
-        );
-        if (autoResponseAllowed() && typeingRespondMatched.length) {
-          await sflow(typeingRespondMatched)
-            .map(
-              async ([sendString]) =>
-                await sendMessage(ctx.messageContext, sendString, {
-                  waitForReady: false,
-                  canSend: autoResponseAllowed,
-                }),
-            )
-            .toCount();
-          continue;
-        }
-
-        // fatal matchers: set isFatal flag when matched
-        if (conf.fatal?.some((rx: RegExp) => rx.test(line))) {
-          logger.debug(`heartbeat|fatal |${line}`);
-          ctx.isFatal = true;
-          await exitAgent();
-          break;
-        }
-
-        // restartWithoutContinueArg matchers: set flag to restart without continue args
-        if (conf.restartWithoutContinueArg?.some((rx: RegExp) => rx.test(line))) {
-          logger.debug(`heartbeat|restart-without-continue|${line}`);
-          ctx.shouldRestartWithoutContinue = true;
-          ctx.isFatal = true;
-          await exitAgent();
-          break;
-        }
-
-        // session ID capture for codex
-        if (isCodexFamily(cli) && !localRestart?.pending && !localRestart?.resuming) {
-          const sessionId = extractSessionId(line);
-          if (sessionId) {
-            logger.debug(`heartbeat|session|captured session ID: ${sessionId}`);
-            await storeSessionForCwd(workingDir, sessionId);
-          }
-        }
-      }
+      // Auto-response dispatch + guard updates: single-flight (see dispatchResponses).
+      await dispatchResponses();
     } catch (error) {
       // Silently ignore heartbeat errors to avoid disrupting main flow
       logger.debug(`heartbeat|error: ${error}`);
@@ -1238,16 +1618,48 @@ export default async function agentYes({
   // CRITICAL FIX: fromReadable() from 'from-node-stream' doesn't work properly with stdin
   // because it doesn't handle Node.js stream modes correctly. We create a custom ReadableStream
   // that properly manages stdin's flowing mode and event listeners.
+  // Keystrokes: ay's own stdin normally; the controlling terminal when stdin is
+  // a pipe (the pipe itself is read by the pump above, never as keystrokes).
+  const keyInput: NodeJS.ReadableStream | undefined =
+    stdinPlan.mode === "legacy" ? process.stdin : controllingTty?.stream;
+  // When the local keyboard last produced real input (see the data handler below).
+  let lastLocalKeystrokeAt = 0;
+  // Stamp activity/<pid>.stdin on real terminal keystrokes (throttled), so
+  // `ay ls` IDLE / --idle-over see typing like they do for Rust-run agents.
+  let lastStdinStampAt = 0;
+  const replyTracker = new StdinReplyTracker();
+  const stampStdinActivity = (chunk: Buffer) => {
+    // A real keyboard: our own TTY stdin, or the controlling terminal when stdin is a pipe.
+    if (!(stdinPlan.mode === "legacy" ? process.stdin.isTTY : controllingTty)) return;
+    // Terminal auto-replies (cursor-position / attribute reports) are not typing.
+    const text = chunk.toString("latin1");
+    if (!replyTracker.isHuman(text)) return;
+    const now = Date.now();
+    if (now - lastStdinStampAt < 1000) return;
+    lastStdinStampAt = now;
+    const dir = path.resolve(agentYesHome(), "activity");
+    mkdir(dir, { recursive: true })
+      .then(() => writeFile(path.join(dir, `${shell.pid}.stdin`), String(now)))
+      .catch(() => {});
+  };
   const stdinStream = new ReadableStream<Buffer>(
     {
       start(controller) {
+        // Piped session with no controlling terminal: nobody types; the stream
+        // simply stays open until the agent exits.
+        if (!keyInput) return;
         // Set up stdin in flowing mode so 'data' events fire
-        process.stdin.resume();
+        keyInput.resume();
 
         let closed = false;
 
         // Handle data events
         const dataHandler = (chunk: Buffer) => {
+          stampStdinActivity(chunk);
+          // Real keystrokes (not a terminal answering a query) hold the pipe pump back.
+          const raw = chunk.toString("latin1");
+          if (!isTerminalReply(raw) && !isUnpromptedTerminalReply(raw))
+            lastLocalKeystrokeAt = Date.now();
           try {
             if (localRestart) {
               const keys = restartKeys.feed(chunk.toString("latin1"));
@@ -1285,17 +1697,155 @@ export default async function agentYes({
           }
         };
 
-        process.stdin.on("data", dataHandler);
-        process.stdin.on("end", endHandler);
-        process.stdin.on("close", endHandler);
-        process.stdin.on("error", errorHandler);
+        keyInput.on("data", dataHandler);
+        keyInput.on("end", endHandler);
+        keyInput.on("close", endHandler);
+        keyInput.on("error", errorHandler);
       },
       cancel(_reason) {
-        process.stdin.pause();
+        keyInput?.pause();
       },
     },
     { highWaterMark: 16 },
   );
+
+  // Piped stdin, after the first batch: stream the rest as messages once the
+  // agent is ready and its prompt has been handled. A finite pipe ends at EOF
+  // and the session stays interactive; a never-ending one runs until the agent
+  // exits. See ts/pipeInput.ts.
+  const pumpStop = new AbortController();
+  let pumpResult: Promise<PumpResult> | undefined;
+  if (pipeInput && pipeSource) {
+    const render = await createEnvelopeRenderer();
+    const fits = await createFits(STDIN_REMARK_PLAIN);
+    pumpResult = runPipePump({
+      source: pipeSource,
+      carry: pipeCarry,
+      gate: Promise.all([ctx.stdinFirstReady.wait(pumpStop.signal), promptHandled.promise]),
+      fits,
+      signal: pumpStop.signal,
+      deliver: async (body) => {
+        // Straight to the agent's input, downstream of the Ctrl+C/Ctrl+Y//auto
+        // interpreter: piped text is never read as a control key.
+        // A harness without bracketed paste types the text: every line break
+        // would be an Enter and submit that line on its own, outside the envelope.
+        const typed = !cliConf.bracketedPaste;
+        const text = render({
+          body: typed ? flattenForTyping(body) : body,
+          remark: STDIN_REMARK_PLAIN,
+        });
+        const payload = shouldFramePaste({
+          supported: Boolean(cliConf.bracketedPaste),
+          body: text,
+          isSlashCommand: false,
+        })
+          ? frameAsPaste(text)
+          : text;
+        const isBusy = () => Boolean(isStillWorkingQ());
+        const composerHasDraft = async () => {
+          // A menu on screen holds the pipe back even when the box cannot be read.
+          if (composerBlocksPipe(ctx.menuOnScreen.isReady, "")) return true;
+          try {
+            const mine = (await readGlobalPids({ liveOnly: true })).find(
+              (r) => r.pid === shell.pid,
+            );
+            if (!mine) return false;
+            const { readComposerState } = await import("./subcommands.ts");
+            // Like `ay send`: a draft, or a box that holds one out of sight, parks it.
+            const { kind } = await readComposerState(mine);
+            return composerBlocksPipe(ctx.menuOnScreen.isReady, kind);
+          } catch {
+            return false; // cannot see the box: deliver, as `ay send` does
+          }
+        };
+        // Leave the box alone while the user has a draft or is typing, and while an
+        // earlier parked `ay send` message is still waiting (keeps delivery order).
+        const hasDraft = () =>
+          pipeBoxOccupied({
+            hasDraft: composerHasDraft,
+            isTyping: async () => {
+              const { isUserTyping, TYPING_WINDOW_MS } = await import("./subcommands.ts");
+              // The activity file only records the Rust runtime's input; the TS
+              // keyboard handler above tracks its own.
+              return (
+                localKeystrokeActive(lastLocalKeystrokeAt, Date.now(), TYPING_WINDOW_MS) ||
+                (await isUserTyping(shell.pid))
+              );
+            },
+            pendingCount: async () => (await listPending(shell.pid)).length,
+          });
+        // The paste, its settle wait and the Enter are one transaction, held
+        // under the same per-agent lock `ay send` takes: neither a keyboard/FIFO
+        // write (held by `pipeTx`) nor another `ay send` can land between them.
+        let endTx: () => void = () => {};
+        const focus =
+          cli === "agy"
+            ? async () => {
+                const mine = (await readGlobalPids({ liveOnly: true })).find(
+                  (r) => r.pid === shell.pid,
+                );
+                if (!mine) return;
+                const { ensureAgyComposerFocus } = await import("./subcommands.ts");
+                // Straight to the PTY: the FIFO path would wait behind `pipeTx`.
+                await ensureAgyComposerFocus(mine, pidStore.getFifoPath(shell.pid), {
+                  write: async (data) => {
+                    shell.write(data);
+                  },
+                }).catch(() => false);
+              }
+            : undefined;
+        // Wait until the agent is ready, idle (not mid-turn), and its input box
+        // holds no draft, then paste. The box is checked again once the send lock
+        // is held (another `ay send` may have held it while the user started
+        // typing); if it was taken meanwhile we go back to waiting.
+        // While we wait, later lines stay in the OS pipe and apply backpressure.
+        let code = PASTE_DEFERRED;
+        while (code === PASTE_DEFERRED) {
+          if (pumpStop.signal.aborted) return 1;
+          await ctx.stdinReady.wait(pumpStop.signal);
+          if (pumpStop.signal.aborted) return 1;
+          if (!(await waitWhileBusy({ isBusy, signal: pumpStop.signal }))) return 1;
+          // Never type into the user's own half-written message (the check
+          // `ay send` makes): wait for the box to be free, give up after a while.
+          const clear = await waitWhileDraft({ hasDraft, signal: pumpStop.signal });
+          if (pumpStop.signal.aborted) return 1;
+          if (!clear) return PUMP_EXIT_QUEUED;
+          // Re-check busy in case the agent started a turn while waiting on a draft.
+          if (isBusy()) continue;
+          code = await pasteAndSubmit({
+            payload,
+            signal: pumpStop.signal,
+            lock: (fn) => withIpcLock(shell.pid, fn),
+            ready: async () => !isBusy() && !(await hasDraft()),
+            focus,
+            begin: () => {
+              pipeTx = new Promise<void>((resolve) => (endTx = resolve));
+            },
+            end: () => {
+              pipeTx = undefined;
+              endTx();
+            },
+            write: (data) => {
+              ctx.nextStdout.unready();
+              shell.write(data);
+              ctx.idleWaiter.ping();
+            },
+          });
+        }
+        if (code) return code;
+        // Give the agent a moment to start its turn and wait until it finishes
+        // before accepting the next piped batch.
+        if (!(await waitForTurnToSettle({ isBusy, signal: pumpStop.signal }))) return 1;
+        return 0;
+      },
+    });
+    void pumpResult.then((result) => {
+      if (result.code) {
+        pumpFailure = result;
+        logger.warn(`[stdin] piped delivery stopped: ${result.reason}`);
+      }
+    });
+  }
 
   let aborted = false;
   await sflow(stdinStream)
@@ -1411,7 +1961,11 @@ export default async function agentYes({
     .onStart(async function promptOnStart() {
       // send prompt when start
       if (prompt) logger.debug("Sending initial prompt");
-      if (prompt) await sendMessage(ctx.messageContext, prompt);
+      try {
+        if (prompt) await sendMessage(ctx.messageContext, prompt);
+      } finally {
+        promptHandled.resolve(); // opens the pipe pump's gate
+      }
     })
 
     // pipe content by shell
@@ -1422,6 +1976,8 @@ export default async function agentYes({
           // picker) must receive keys, not hold them until force-ready.
           if (!ctx.menuOnScreen.isReady)
             await Promise.race([ctx.stdinReady.wait(), ctx.menuOnScreen.wait()]);
+          // Hold keyboard/FIFO bytes while a piped paste + Enter is in flight.
+          while (pipeTx) await pipeTx;
           shell.write(data);
           // Forwarded user input counts as activity too (mirrors the Rust
           // runtime's ping on stdin forward) — the auto-retry idle gate below
@@ -1504,8 +2060,10 @@ export default async function agentYes({
             // per-line check). The firing happens on the heartbeat timer, which
             // reads `autoRetryScreen`. Done here, before the `fatal` check below, so
             // these recoverable errors retry instead of exiting.
+            // Latest whole screen for the heartbeat timer (auto-retry and the
+            // scroll-to-bottom nudge both read it).
+            autoRetryScreen = rendered;
             if (conf.autoRetry?.length) {
-              autoRetryScreen = rendered;
               const errVisible = conf.autoRetry.some((rx: RegExp) => rx.test(rendered));
               const readyVisible = conf.ready?.some((rx: RegExp) => rx.test(rendered)) ?? false;
               if (errVisible && readyVisible) {
@@ -1544,18 +2102,21 @@ export default async function agentYes({
               return await sendEnter(ctx.messageContext, 400, undefined, autoResponseAllowed); // wait for idle for a short while and then send Enter
             }
 
-            // typingRespond matcher: if matched, send the specified message
-            const typeingRespondMatched = Object.entries(conf.typingRespond ?? {}).filter(
-              ([_sendString, onThePatterns]) => onThePatterns.some((rx) => line.match(rx)),
+            // Per-line typingRespond matcher (excludes `fullScreen` rules, which are
+            // handled once against the rendered screen).
+            // `raw: true` per-line rules are handled only by the rendered heartbeat: PTY
+            // chunks carry ANSI escapes and several rows, so matching them here would
+            // double-send what the heartbeat sees on the next tick.
+            const typeingRespondMatched = matchLineTypingRespond(conf.typingRespond, line).filter(
+              (m) => !m.raw,
             );
             const typingResponded =
               autoResponseAllowed() &&
               typeingRespondMatched.length &&
               (await sflow(typeingRespondMatched)
                 .map(
-                  async ([sendString]) =>
-                    await sendMessage(ctx.messageContext, sendString, {
-                      waitForReady: false,
+                  async (match) =>
+                    await sendTypingMatch(ctx.messageContext, match, {
                       canSend: autoResponseAllowed,
                     }),
                 )
@@ -1629,6 +2190,14 @@ export default async function agentYes({
 
   // and then get its exitcode
   const exitCode = await pendingExitCode.promise;
+  // Stop streaming piped text (this closes fd 0, so the producer sees EPIPE) and
+  // give the terminal back before anything else is printed.
+  pumpStop.abort();
+  controllingTty?.close();
+  if (pumpFailure)
+    process.stderr.write(
+      `agent-yes: piped stdin delivery stopped (exit ${pumpFailure.code}): ${pumpFailure.reason}\n`,
+    );
   logger.info(`[${cli}-yes] ${cli} exited with code ${exitCode}`);
 
   // Final report to the parent — awaited (not fire-and-forget) so the message is

@@ -1,7 +1,7 @@
 use agent_yes::{
     agent_permissions, build_info, cli_control, cli_read, config_loader, fifo, hot_upgrade,
-    identity, live_output, log_files, pid_store, reaper, running_lock, serve, supported_clis,
-    usage, utils, vterm, whoami, workdir_sampler,
+    identity, live_output, log_files, pid_store, reaper, running_lock, serve, stream,
+    supported_clis, usage, utils, vterm, whoami, workdir_sampler,
 };
 
 mod cli;
@@ -27,6 +27,8 @@ mod js_fallback;
 mod logger;
 mod messaging;
 mod non_tty_renderer;
+mod paste_scan;
+mod pipe_input;
 mod pty_spawner;
 mod queued_immediate;
 mod quota_wait;
@@ -173,6 +175,7 @@ fn warn_cwd_passthrough() {
 /// before). Decided before the tokio runtime exists, while the process has
 /// one thread.
 fn main() -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     use front_door_os::{Checked, Role};
     match front_door_os::role() {
         Role::Standalone => {
@@ -335,14 +338,19 @@ async fn runner_main(native: Option<cli::Args>) -> Result<()> {
     }
 
     // Run the agent (or adopt an existing PTY after a SIGUSR2 hot-upgrade)
-    let exit_code = if args.adopt_pty_fd.is_some()
+    let result = if args.adopt_pty_fd.is_some()
         || args.child_pid.is_some()
         || args.handoff_state.is_some()
     {
-        run_adopted_agent(args).await?
+        run_adopted_agent(args).await
     } else {
-        run_agent(args, &cwd).await?
+        run_agent(args, &cwd).await
     };
+    // The terminal is restored by now: stop streaming piped input (the producer
+    // gets SIGPIPE when this process ends) and say why it stopped, if it did.
+    pipe_input::shutdown();
+    pipe_input::report_at_exit();
+    let exit_code = result?;
 
     std::process::exit(exit_code);
 }
@@ -459,6 +467,73 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         tracing::warn!("Workspace usage monitor setup failed: {error}");
     }
 
+    // Rust-first NDJSON / JSON-stream pipe mode — checked BEFORE PTY `<ay-msg>`
+    // envelope wrapping so stream tasks stay verbatim, and inspecting `raw_cli_args`
+    // so native flags after `--` (e.g. `ay claude -- -p --output-format stream-json`)
+    // are recognized too.
+    let mut stream_candidate: Vec<String> = Vec::new();
+    stream_candidate.extend(cli_config.default_args.iter().cloned());
+    stream_candidate.extend(args.raw_cli_args.iter().cloned());
+    if let Some(mut plan) = crate::stream::detect::plan_stream_launch(
+        &args.cli,
+        &stream_candidate,
+        args.explicit_prompt.as_deref(),
+        args.stream,
+    ) {
+        {
+            let binary = cli_config.binary.as_deref().unwrap_or(args.cli.as_str());
+            if !installer::ensure_cli_installed(
+                &args.cli,
+                binary,
+                &cli_config.install,
+                args.install,
+            ) {
+                return Ok(127);
+            }
+        }
+        if args.skip_permissions {
+            if matches!(
+                plan.protocol,
+                crate::stream::types::StreamProtocol::CodexAppServer
+            ) {
+                plan.bypass_approvals = true;
+            } else {
+                for ya in &cli_config.yes_args {
+                    if !plan.args.contains(ya) {
+                        plan.args.push(ya.clone());
+                    }
+                }
+                if cli_config.yes_args.is_empty()
+                    && matches!(plan.protocol, crate::stream::types::StreamProtocol::Claude)
+                {
+                    plan.args.push("--dangerously-skip-permissions".to_string());
+                }
+            }
+        }
+        if args.continue_session
+            && matches!(plan.protocol, crate::stream::types::StreamProtocol::Claude)
+            && !plan.args.iter().any(|a| a == "--continue" || a == "-c")
+        {
+            plan.args.push("--continue".to_string());
+        }
+        let perms = crate::agent_permissions::derive_permissions(
+            &plan.args,
+            &cli_config.yes_args,
+            false,
+            false,
+        );
+        return crate::stream::runner::run_stream(crate::stream::runner::StreamRunConfig {
+            plan,
+            cwd: cwd.to_string(),
+            binary: cli_config.binary.clone(),
+            extra_env: cli_config.env.clone(),
+            permissions: Some(perms),
+            no_tty: args.no_tty,
+            force_tty: args.force_tty,
+        })
+        .await;
+    }
+
     // Wrap the initial spawn prompt in the same nonce-tagged `<ay-msg …>`
     // provenance envelope that `ay send` applies, when this agent was spawned BY
     // another agent — so a child can authenticate its bootstrap prompt, the one
@@ -484,6 +559,12 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             return Ok(127);
         }
     }
+
+    // `producer | ay <harness> "prompt"`: when stdin is a pipe or a file, take it
+    // over now, before anything else can read it (see pipe_input.rs). The first
+    // batch of piped lines is composed into the prompt below; the rest streams
+    // as messages once the agent is ready. None for every other stdin.
+    let pipe = pipe_input::start(&cli_config.prompt_arg);
 
     // Build command arguments in the SAME order the TypeScript runtime builds
     // them (ts/index.ts): default_args first, then user cli_args, then the
@@ -528,16 +609,27 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         }
     });
 
+    // Piped text joins the prompt AFTER the provenance wrapping above, so the
+    // wrapper is not applied to it twice; `args.prompt` stays the raw
+    // command-line prompt, so the registry never holds piped data.
+    let delivered_prompt = match &pipe {
+        Some(session) => session.compose(delivered_prompt),
+        None => delivered_prompt,
+    };
+
     // Add prompt based on promptArg configuration.
     //
     // "typed" is the shell mode (bash/cmd/powershell): the prompt is NOT passed
     // as an argv (that would run-and-exit, e.g. `bash -c`), it is typed into the
     // interactive session after the shell prompt is ready — see `initial_input`
     // below and its consumer in AgentContext::run_with_fifo.
+    let mut deferred_first_arg_prompt: Option<String> = None;
     if let Some(ref prompt) = delivered_prompt {
         match cli_config.prompt_arg.as_str() {
             "first-arg" => {
-                cmd_args.insert(0, prompt.clone());
+                // Placed below, once `-y` and restore/session args are in `cmd_args`: a
+                // `--` guard must come after every flag, or Codex reads them as positionals.
+                deferred_first_arg_prompt = Some(prompt.clone());
             }
             "last-arg" => {
                 cmd_args.push(prompt.clone());
@@ -583,6 +675,10 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         }
     } else if args.continue_session {
         cmd_args.extend(cli_config.restore_args.iter().cloned());
+    }
+
+    if let Some(prompt) = deferred_first_arg_prompt.as_deref() {
+        place_first_arg_prompt(&args.cli, &args.cli_args, &mut cmd_args, prompt);
     }
 
     // For an in-place `ay restart --foreground`: the launch argv as it was
@@ -656,6 +752,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
     // Track consecutive fast failures and give up after a few rather than
     // spinning forever.
     let mut fast_failures: u32 = 0;
+    let mut is_initial_launch = true;
 
     // In-place restart state. A marker left by a dead process that had our pid
     // number must never trigger a respawn, so start from a clean slate. The
@@ -724,6 +821,11 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         } else {
             None
         };
+        agent_ctx.codex_startup_update_eligible = crate::cli::is_codex_family(&args.cli)
+            && !is_noninteractive_codex_invocation(
+                &args.cli,
+                &effective_codex_args(&cli_config.default_args, &args.raw_cli_args),
+            );
         agent_ctx.codex_scope = codex_scope.clone();
         agent_ctx.resumed = resuming.take();
         if let Some(p) = launch_prompt {
@@ -808,6 +910,22 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         });
         in_place_restart = false;
 
+        // Stream the rest of a pipe once the agent can take messages: first
+        // ready, registered above, plus a short settle (the same pattern as
+        // the shell's typed prompt). Started once; a respawn keeps the stream.
+        let pump_gate = pipe.as_ref().filter(|p| p.has_pump()).map(|p| {
+            let mut first_ready = agent_ctx.stdin_first_ready.clone();
+            let starter = p.pump_handle();
+            tokio::spawn(async move {
+                first_ready.wait().await;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                starter.start();
+            })
+        });
+        if let Some(session) = &pipe {
+            agent_ctx.set_pipe_input(session.tty.clone());
+        }
+
         // Run the main loop
         let run_result = agent_ctx
             .run_with_fifo(
@@ -828,6 +946,9 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         if let Some(h) = ready_reporter {
             h.abort();
         }
+        if let Some(h) = pump_gate {
+            h.abort();
+        }
 
         // FIFO cleanup — happens for every loop exit (crash, fatal, normal).
         if let Some(ref p) = fifo_path {
@@ -845,6 +966,18 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         // Even an I/O error in the event loop must run finalization and cleanup.
         let exit_code = run_result.as_ref().copied().unwrap_or(1);
 
+        let restart_after_codex_update = is_initial_launch
+            && run_result.is_ok()
+            && exit_code == 0
+            && !agent_ctx.is_user_abort
+            && !agent_ctx.is_fatal
+            && !is_noninteractive_codex_invocation(
+                &args.cli,
+                &effective_codex_args(&cli_config.default_args, &args.raw_cli_args),
+            )
+            && agent_ctx.completed_codex_startup_update();
+        is_initial_launch = false;
+
         // Update PID store and send EXIT webhook
         // Consumed here (not after the status update) so the exit it asked for
         // is recorded as a restart rather than a completion or crash.
@@ -859,6 +992,8 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             "user_abort"
         } else if agent_ctx.is_fatal {
             "fatal"
+        } else if restart_after_codex_update {
+            "codex_updated"
         } else if exit_code == 0 {
             "completed"
         } else {
@@ -938,6 +1073,11 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
                 "In-place restart requested; respawning {} {:?}",
                 args.cli, cmd_args
             );
+            continue;
+        }
+
+        if restart_after_codex_update {
+            info!("Codex updated successfully; restarting with the same arguments");
             continue;
         }
 
@@ -1254,5 +1394,358 @@ mod cwd_passthrough_tests {
             build_cwd_migration("agent-yes", &args(&["claude", "--", "--cwd", "/ws/app"]))
                 .is_none()
         );
+    }
+}
+
+/// Where a `first-arg` prompt goes (mirrors `withFirstArgPrompt` in `ts/index.ts`): first, except
+/// after a leading Codex subcommand, where it follows the arguments. A dash-leading prompt there
+/// gets a `--` so Codex never reads it as a flag.
+fn place_first_arg_prompt(
+    cli: &str,
+    cli_args: &[String],
+    cmd_args: &mut Vec<String>,
+    prompt: &str,
+) {
+    let has_separator = cmd_args.iter().any(|a| a == "--");
+    if !prompt_belongs_after_subcommand(cli, cli_args) {
+        // A prompt that Codex would read as a flag or subcommand must not lead the argv: it
+        // goes last, behind `--`, so it stays literal prompt text.
+        if cli.starts_with("codex")
+            && (prompt.starts_with('-') || CODEX_SUBCOMMAND_WORDS.contains(&prompt))
+        {
+            if !has_separator {
+                cmd_args.push("--".to_string());
+            }
+            cmd_args.push(prompt.to_string());
+        } else {
+            cmd_args.insert(0, prompt.to_string());
+        }
+        return;
+    }
+    // After `exec` / `resume`: a dash-leading prompt, or `resume` / `review` after `exec` (which would be
+    // the nested subcommand), gets `--`.
+    let sub = agent_yes::cli_control::codex_subcommand_index(cli_args);
+    let needs_separator = prompt.starts_with('-')
+        || (sub.is_some_and(|at| cli_args[at] == "exec")
+            && (prompt == "resume" || prompt == "review" || prompt == "help"));
+
+    if needs_separator && !has_separator {
+        cmd_args.push("--".to_string());
+    }
+    cmd_args.push(prompt.to_string());
+}
+
+/// Words Codex reads as a subcommand when they lead its argv (mirrors `ts/index.ts`).
+const CODEX_SUBCOMMAND_WORDS: &[&str] = &[
+    "exec",
+    "resume",
+    "app-server",
+    "review",
+    "login",
+    "logout",
+    "mcp",
+    "fork",
+    "cloud",
+    "apply",
+    "sandbox",
+    "debug",
+    "features",
+    "completion",
+    "mcp-server",
+    // Aliases: `e` = exec, `a` = apply.
+    "e",
+    "a",
+    "help",
+];
+
+/// Does a leading Codex subcommand mean a first-arg prompt must go after the arguments?
+/// Mirrors `promptBelongsAfterSubcommand` in `ts/index.ts`.
+fn prompt_belongs_after_subcommand(cli: &str, cmd_args: &[String]) -> bool {
+    cli.starts_with("codex") && agent_yes::cli_control::codex_subcommand_index(cmd_args).is_some()
+}
+
+#[cfg(test)]
+mod prompt_placement_tests {
+    use super::prompt_belongs_after_subcommand;
+
+    fn sv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn dash_leading_codex_prompt_is_guarded_with_double_dash() {
+        let cli_args = sv(&["exec", "--json"]);
+        let mut cmd = cli_args.clone();
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "--help");
+        assert_eq!(cmd, sv(&["exec", "--json", "--", "--help"]));
+        let mut cmd = cli_args.clone();
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "fix it");
+        assert_eq!(cmd, sv(&["exec", "--json", "fix it"]));
+        let plain = sv(&["--model", "m"]);
+        let mut cmd = plain.clone();
+        super::place_first_arg_prompt("codex", &plain, &mut cmd, "hi");
+        assert_eq!(cmd, sv(&["hi", "--model", "m"]));
+    }
+
+    #[test]
+    fn codex_subcommand_aliases_are_escaped_as_literal_prompts() {
+        for word in ["e", "a", "help"] {
+            let cli_args = sv(&["--model", "m"]);
+            let mut cmd = cli_args.clone();
+            super::place_first_arg_prompt("codex", &cli_args, &mut cmd, word);
+            assert_eq!(cmd, sv(&["--model", "m", "--", word]));
+        }
+    }
+
+    #[test]
+    fn resume_and_review_after_exec_are_guarded_with_double_dash() {
+        for word in ["resume", "review"] {
+            let cli_args = sv(&["exec", "--json"]);
+            let mut cmd = cli_args.clone();
+            super::place_first_arg_prompt("codex", &cli_args, &mut cmd, word);
+            assert_eq!(cmd, sv(&["exec", "--json", "--", word]));
+        }
+        // A plain prompt after `exec` stays unguarded.
+        let cli_args = sv(&["exec"]);
+        let mut cmd = cli_args.clone();
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "fix it");
+        assert_eq!(cmd, sv(&["exec", "fix it"]));
+    }
+
+    #[test]
+    fn the_guard_goes_after_yes_and_session_args_assembled_beforehand() {
+        // main assembles yes/restore/session args BEFORE placing the prompt, so the `--`
+        // sits behind every flag instead of in front of them.
+        let cli_args = sv(&["--model", "m"]);
+        let mut cmd = cli_args.clone();
+        cmd.extend(sv(&[
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--session",
+            "abc",
+        ]));
+        super::place_first_arg_prompt("codex", &cli_args, &mut cmd, "--help");
+        assert_eq!(
+            cmd,
+            sv(&[
+                "--model",
+                "m",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--session",
+                "abc",
+                "--",
+                "--help"
+            ])
+        );
+    }
+
+    #[test]
+    fn subcommand_behind_global_options_takes_the_prompt_after_it() {
+        let args = sv(&["--model", "m", "exec", "--json"]);
+        assert!(super::prompt_belongs_after_subcommand("codex", &args));
+        assert!(!super::prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["--model", "exec"])
+        ));
+        assert!(!super::prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["--", "exec"])
+        ));
+        let place = |prompt: &str| {
+            let mut cmd = args.clone();
+            super::place_first_arg_prompt("codex", &args, &mut cmd, prompt);
+            cmd
+        };
+        assert_eq!(
+            place("fix it"),
+            sv(&["--model", "m", "exec", "--json", "fix it"])
+        );
+        for word in ["resume", "review", "help", "--help"] {
+            assert_eq!(
+                place(word),
+                sv(&["--model", "m", "exec", "--json", "--", word])
+            );
+        }
+    }
+
+    #[test]
+    fn literal_codex_prompts_are_escaped_at_the_spawn_boundary() {
+        let place = |cli_args: &[&str], prompt: &str| {
+            let cli_args = sv(cli_args);
+            let mut cmd = cli_args.clone();
+            super::place_first_arg_prompt("codex", &cli_args, &mut cmd, prompt);
+            cmd
+        };
+        // Plain launch: dash-leading or subcommand-looking prompts go last behind `--`.
+        assert_eq!(
+            place(&["--model", "m"], "--help"),
+            sv(&["--model", "m", "--", "--help"])
+        );
+        assert_eq!(place(&[], "resume"), sv(&["--", "resume"]));
+        assert_eq!(
+            place(&["--model", "m"], "exec"),
+            sv(&["--model", "m", "--", "exec"])
+        );
+        // An ordinary prompt still leads; an existing `--` is reused.
+        assert_eq!(
+            place(&["--model", "m"], "hello"),
+            sv(&["hello", "--model", "m"])
+        );
+        assert_eq!(place(&["--", "x"], "--help"), sv(&["--", "x", "--help"]));
+        // After exec: `resume` is the nested subcommand unless escaped.
+        assert_eq!(
+            place(&["exec", "--json"], "resume"),
+            sv(&["exec", "--json", "--", "resume"])
+        );
+        assert_eq!(
+            place(&["resume", "--last"], "resume"),
+            sv(&["resume", "--last", "resume"])
+        );
+        assert_eq!(
+            place(&["exec", "--", "a"], "resume"),
+            sv(&["exec", "--", "a", "resume"])
+        );
+    }
+
+    #[test]
+    fn codex_exec_prompt_goes_after_the_subcommand() {
+        assert!(prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["exec", "--json"])
+        ));
+        assert!(prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["resume", "--last"])
+        ));
+        assert!(!prompt_belongs_after_subcommand(
+            "codex",
+            &sv(&["--model", "m"])
+        ));
+        assert!(!prompt_belongs_after_subcommand("claude", &sv(&["exec"])));
+    }
+}
+
+/// The Codex args as launched: the CLI config's `default_args` followed by the
+/// user's raw args, the same order `plan_stream_launch` is fed.
+fn effective_codex_args(default_args: &[String], raw_cli_args: &[String]) -> Vec<String> {
+    default_args.iter().chain(raw_cli_args).cloned().collect()
+}
+
+/// Codex subcommands that never show the interactive startup updater.
+fn is_noninteractive_codex_invocation(cli: &str, cli_args: &[String]) -> bool {
+    const NONINTERACTIVE: &[&str] = &[
+        "exec",
+        "e",
+        "review",
+        "apply",
+        "mcp",
+        "login",
+        "logout",
+        "completion",
+        "cloud",
+        "sandbox",
+        "update",
+    ];
+    if !crate::cli::is_codex_family(cli) {
+        return false;
+    }
+    // Codex options that take a separate value; every other flag is boolean and must
+    // not swallow a following subcommand (`codex --search exec task`).
+    const VALUE_OPTIONS: &[&str] = &[
+        "-c",
+        "--config",
+        "-m",
+        "--model",
+        "-p",
+        "--profile",
+        "-s",
+        "--sandbox",
+        "-a",
+        "--ask-for-approval",
+        "-C",
+        "--cd",
+        "-i",
+        "--image",
+        "--add-dir",
+        "--enable",
+        "--disable",
+        "--local-provider",
+        "--output-schema",
+        "-o",
+        "--output-last-message",
+    ];
+    // `cli_args` is the user's raw argument list (before prompt extraction, which moves
+    // a bare `exec` into the prompt). Skip option values like `--model exec` the same
+    // way prompt extraction does, and stop at a `--` separator (what follows is prompt).
+    let mut skip_next = false;
+    for (i, arg) in cli_args.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--" {
+            return false;
+        }
+        if arg.starts_with('-') {
+            if VALUE_OPTIONS.contains(&arg.as_str()) && i + 1 < cli_args.len() {
+                skip_next = true;
+            }
+            continue;
+        }
+        return NONINTERACTIVE.contains(&arg.as_str());
+    }
+    false
+}
+
+#[cfg(test)]
+mod noninteractive_codex_tests {
+    use super::effective_codex_args;
+    use super::is_noninteractive_codex_invocation as check;
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn covers_codex_variants() {
+        assert!(check("codex", &v(&["exec", "task"])));
+        assert!(check("codex-ds", &v(&["exec", "task"])));
+        assert!(check("codex-ds-direct", &v(&["exec"])));
+        assert!(!check("claude", &v(&["exec"])));
+    }
+
+    #[test]
+    fn explicit_update_is_noninteractive() {
+        assert!(check("codex", &v(&["update"])));
+        assert!(check("codex", &v(&["--search", "update"])));
+        assert!(!check("codex", &v(&["--model", "update"])));
+    }
+
+    #[test]
+    fn boolean_flags_do_not_swallow_the_subcommand() {
+        assert!(check("codex", &v(&["--search", "exec", "task"])));
+        assert!(check("codex", &v(&["--full-auto", "--oss", "exec"])));
+        assert!(check("codex", &v(&["--model", "gpt", "exec"])));
+        assert!(check("codex", &v(&["-c", "k=v", "--search", "review"])));
+    }
+
+    #[test]
+    fn value_options_hide_their_value_and_interactive_stays_interactive() {
+        assert!(!check("codex", &v(&["--model", "exec"])));
+        assert!(!check("codex", &v(&["resume"])));
+        assert!(!check("codex", &v(&["--", "exec"])));
+        assert!(!check("codex", &v(&[])));
+    }
+
+    #[test]
+    fn default_args_exec_is_noninteractive() {
+        let eff = effective_codex_args(&v(&["exec"]), &v(&["task"]));
+        assert_eq!(eff, v(&["exec", "task"]));
+        assert!(check("codex", &eff));
+        // Raw args alone would have been misclassified as interactive.
+        assert!(!check("codex", &v(&["task"])));
+        assert!(!check(
+            "codex",
+            &effective_codex_args(&v(&[]), &v(&["task"]))
+        ));
     }
 }

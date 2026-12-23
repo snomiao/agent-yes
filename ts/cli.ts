@@ -178,8 +178,8 @@ const config = parseCliArgs(process.argv);
 const { loadCascadingConfig } = await import("./configLoader.ts");
 const { planClaudeStream } = await import("./stream/launch.ts");
 const streamCliConfig = (await loadCascadingConfig()).clis?.[config.cli];
-if (config.stream && config.cli !== "claude")
-  throw new Error("--stream currently supports claude only");
+if (config.stream && !config.useRust && config.cli !== "claude")
+  throw new Error("--stream currently supports claude only in the TypeScript fallback runtime");
 const streamLaunch = planClaudeStream(
   config.cli,
   [...(streamCliConfig?.defaultArgs ?? []), ...config.nativeArgs],
@@ -253,36 +253,20 @@ if (!config.showVersion && !config.appendPrompt && !config.tray) {
   await warnIfCwdOccupied(process.argv);
 }
 
-// Native stream launches bypass PTY prompt/envelope construction entirely.
-if (streamLaunch) {
-  const { runStream } = await import("./stream/runner.ts");
-  const args = [...streamLaunch.args];
-  if (config.skipPermissions) args.push("--dangerously-skip-permissions");
-  if (config.resume) args.push("--continue");
-  if (config.detach) {
-    const { detachStream } = await import("./stream/detach.ts");
-    const record = await detachStream({
-      entry: process.argv[1]!,
-      args: process.argv.slice(2),
-      cwd: config.cwd,
-    });
-    console.log(`Spawned ${record.cli} stream session as pid ${record.pid}.`);
-    console.log(`  ay tail ${record.pid}\n  ay send ${record.pid} "message"`);
-    process.exit(0);
-  }
-  await (await import("./usageCli.ts")).prepareUsage(config.cwd, config.cli);
-  process.exit(
-    await runStream({
-      ...config,
-      ...streamLaunch,
-      cliArgs: args,
-      binary: streamCliConfig?.binary,
-      input: process.stdin.isTTY ? undefined : process.stdin,
-    }),
-  );
+// The env is a claim a harness can scrub; the process tree is not. When a
+// codex/claude shell tool dropped AGENT_YES_PID, recover the spawner from the
+// registered ancestor so the child still gets `<ay-init-msg>` and reports back.
+// Stamped on process.env so both runtimes inherit it unchanged. Real launches only;
+// skipped under test runners and with AGENT_YES_NO_INFER_PARENT=1.
+if (!config.showVersion && !config.appendPrompt && !config.tray && !process.env.AGENT_YES_PID) {
+  const { inferParentAgentPid } = await import("./spawnerAncestry.ts");
+  const parentPid = await inferParentAgentPid();
+  if (parentPid) process.env.AGENT_YES_PID = String(parentPid);
 }
 
-// Handle --rust: spawn the Rust binary instead, fall back to TypeScript if unavailable
+// Handle --rust (Rust-first): spawn the Rust binary first (including --stream
+// and NDJSON auto-detect sessions), falling back to TypeScript only when
+// --no-rust is passed or the Rust binary is unavailable.
 if (config.useRust) {
   let rustBinary: string | undefined;
 
@@ -309,14 +293,51 @@ if (config.useRust) {
     process.env.AGENT_YES_USAGE_RUNTIME = process.execPath;
     if (process.argv[1]) process.env.AGENT_YES_USAGE_ENTRY = resolve(process.argv[1]);
     const { SUPPORTED_CLIS } = await import("./SUPPORTED_CLIS.ts");
-    const rustArgs = buildRustArgs(process.argv, config.cli, SUPPORTED_CLIS);
+    // For unseparated native stream invocations (`ay claude -p --output-format stream-json ...`),
+    // insert `--` before native CLI flags so flags like `-p` or `--verbose` are not consumed by
+    // clap. Preserve exact `buildRustArgs` output for `--stream` and already-separated `--` forms
+    // so front-door native dispatch and JS fallback stay byte-identical.
+    const argvTail = process.argv.slice(2);
+    const sepIdx = argvTail.indexOf("--");
+    const preSep = sepIdx === -1 ? argvTail : argvTail.slice(0, sepIdx);
+    const needsStreamSep =
+      Boolean(streamLaunch) &&
+      preSep.some((a) => a === "--output-format" || a.startsWith("--output-format="));
+    const rustArgs =
+      streamLaunch && needsStreamSep
+        ? [
+            `--cli=${config.cli}`,
+            ...(config.skipPermissions ? ["-y"] : []),
+            ...(config.resume ? ["-c"] : []),
+            "--",
+            ...streamLaunch.args,
+            ...(streamLaunch.prompt ? ["--", streamLaunch.prompt] : []),
+          ]
+        : buildRustArgs(process.argv, config.cli, SUPPORTED_CLIS);
 
     if (config.verbose) {
       console.log(`[rust] Using binary: ${rustBinary}`);
       console.log(`[rust] Args: ${rustArgs.join(" ")}`);
     }
 
-    // Nested + non-tty (e.g. an agent ran this via its Bash tool): detach the
+    // Detach stream sessions cleanly via `detachStream` (which prints the
+    // registered CLI pid, not the wrapper pid) when `--detach` is explicitly
+    // requested. Never auto-detach non-TTY stream sessions when `AGENT_YES_PID`
+    // is set — callers piping JSON/text stdin need stdio intact.
+    if (streamLaunch && config.detach) {
+      const { detachStream } = await import("./stream/detach.ts");
+      const record = await detachStream({
+        entry: rustBinary,
+        args: rustArgs,
+        cwd: config.cwd,
+        isBinary: true,
+      });
+      console.log(`Spawned ${record.cli} stream session as pid ${record.pid}.`);
+      console.log(`  ay tail ${record.pid}\n  ay send ${record.pid} "message"`);
+      process.exit(0);
+    }
+
+    // Non-tty stdout (e.g. an agent ran this via its Bash tool): detach the
     // agent so we don't block the parent's tool call for the whole session, then
     // print how to drive it and exit. `--attach`/AGENT_YES_ATTACH=1 opts out.
     const attach = config.attach || process.env.AGENT_YES_ATTACH === "1";
@@ -327,18 +348,42 @@ if (config.useRust) {
       confirmAgentStarted,
       predictedLogPath,
       detachedChildEnv,
+      forkedChildStdin,
     } = await import("./forkNested.ts");
+    // Help/version requests and a CLI that is not installed stay in the
+    // foreground: their output and exit code are the whole point.
+    const cliFound = await (async () => {
+      try {
+        const { loadSharedCliDefaults } = await import("./configShared.ts");
+        const binary =
+          streamCliConfig?.binary ?? (await loadSharedCliDefaults())[config.cli]?.binary;
+        const { binaryOnPath } = await import("./forkNested.ts");
+        return binaryOnPath(binary || config.cli, process.env.PATH, {
+          pathExt: process.env.PATHEXT,
+        });
+      } catch {
+        return undefined; // unknown: decide as before
+      }
+    })();
     if (
+      !streamLaunch &&
       shouldForkNested({
         isTTY: Boolean(process.stdout.isTTY),
         ayPid: process.env.AGENT_YES_PID,
         attach,
         detach: config.detach,
+        cliArgs: config.cliArgs,
+        cliFound,
       })
     ) {
+      const { classifyStdin, isNestedPid } = await import("./pipeInput.ts");
+      const childStdin = forkedChildStdin({
+        stdinKind: classifyStdin(0),
+        nested: isNestedPid(process.env.AGENT_YES_PID),
+      });
       const forked = spawn(rustBinary, rustArgs, {
         detached: true,
-        stdio: "ignore",
+        stdio: [childStdin, "ignore", "ignore"],
         env: detachedChildEnv(process.env),
         cwd: process.cwd(),
       });
@@ -355,16 +400,28 @@ if (config.useRust) {
       // union) — the callbacks run async, so control-flow analysis can't narrow a
       // union here anyway.
       let deathMsg: string | null = null;
+      // The wrapper's own exit code, once it is gone: 0 is an agent that already
+      // finished, anything else is passed on as this launcher's exit code.
+      let exitCode: number | null = null;
       forked.on("error", (err) => {
         deathMsg ??= `Failed to spawn agent: ${err.message}`;
       });
       forked.on("exit", (code, signal) => {
+        if (!signal) exitCode = code;
         deathMsg ??= `Agent exited immediately (${signal ?? `code ${code}`}). See: ay tail ${forkedPid}`;
       });
+      const finished = () => {
+        console.log(
+          `Spawned ${config.cli || "agent"} agent as pid ${forkedPid}; it already finished (exit 0).\n` +
+            `  ay tail ${forkedPid}    # read its output`,
+        );
+        process.exit(0);
+      };
       const registered = await waitForRegistration(forkedPid, 5000, () => deathMsg !== null);
       if (deathMsg) {
+        if (exitCode === 0) finished();
         console.error(deathMsg);
-        process.exit(1);
+        process.exit(exitCode || 1);
       }
       if (!registered) {
         forked.unref();
@@ -382,8 +439,16 @@ if (config.useRust) {
       const started = await confirmAgentStarted(forkedPid, 1500, () => deathMsg !== null);
       forked.unref();
       if (!started.ok) {
+        // The registry can say "exited" a moment before our exit event fires.
+        if (exitCode === null && forked.exitCode === null)
+          await new Promise((resolve) => {
+            forked.once("exit", resolve);
+            setTimeout(resolve, 1000);
+          });
+        exitCode ??= forked.exitCode;
+        if (exitCode === 0) finished();
         console.error(deathMsg ?? started.reason);
-        process.exit(1);
+        process.exit(exitCode || 1);
       }
       console.log(buildSpawnTutorial(config.cli || "agent", forkedPid));
       process.exit(0);
@@ -427,6 +492,35 @@ if (config.useRust) {
 
     await new Promise(() => {}); // Never resolves, exits via child.on("exit")
   }
+}
+
+// TypeScript stream fallback (when --no-rust is set or Rust binary is unavailable).
+if (streamLaunch) {
+  const { runStream } = await import("./stream/runner.ts");
+  const args = [...streamLaunch.args];
+  if (config.skipPermissions) args.push("--dangerously-skip-permissions");
+  if (config.resume) args.push("--continue");
+  if (config.detach) {
+    const { detachStream } = await import("./stream/detach.ts");
+    const record = await detachStream({
+      entry: process.argv[1]!,
+      args: process.argv.slice(2),
+      cwd: config.cwd,
+    });
+    console.log(`Spawned ${record.cli} stream session as pid ${record.pid}.`);
+    console.log(`  ay tail ${record.pid}\n  ay send ${record.pid} "message"`);
+    process.exit(0);
+  }
+  await (await import("./usageCli.ts")).prepareUsage(config.cwd, config.cli);
+  process.exit(
+    await runStream({
+      ...config,
+      ...streamLaunch,
+      cliArgs: args,
+      binary: streamCliConfig?.binary,
+      input: process.stdin.isTTY ? undefined : process.stdin,
+    }),
+  );
 }
 
 // Handle --version: display version and exit (also reached when --version comes after other flags)

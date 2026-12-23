@@ -908,6 +908,167 @@ fn oxmgr_install(oxmgr: &str, exe: &str, args: &[String], env: &[(String, String
     Ok(())
 }
 
+/// Redact the room secret from a browser share URL (`#room:e1.<secret>` or
+/// `#room:e1.<secret>@host` -> `#room:***` or `#room:***@host`), preserving
+/// the origin, path, room id, and custom signaling host while keeping the
+/// secret out of terminal and log output.
+fn redact_browser_url(url: &str) -> String {
+    let Some((base, frag)) = url.split_once('#') else {
+        return url.to_string();
+    };
+    let Some((room, rest)) = frag.split_once(':') else {
+        return format!("{base}#***");
+    };
+    match rest.rsplit_once('@') {
+        Some((_, host)) => format!("{base}#{room}:***@{host}"),
+        None => format!("{base}#{room}:***"),
+    }
+}
+
+/// The room link a rendered native unit was installed with (`AY_WEBRTC_URL` in a
+/// launchd plist, a systemd `Environment=` line or the Windows `.cmd` shim), or
+/// `None` for the persisted-room install that carries none.
+pub fn parse_unit_room_link(unit: &str) -> Option<String> {
+    let plist_key = format!("<key>{ROOM_LINK_ENV}</key><string>");
+    if let Some(i) = unit.find(&plist_key) {
+        let rest = &unit[i + plist_key.len()..];
+        let end = rest.find("</string>")?;
+        return Some(
+            rest[..end]
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&"),
+        );
+    }
+    let prefix = format!("{ROOM_LINK_ENV}=");
+    for line in unit.lines() {
+        let line = line.trim();
+        if let Some(kv) = line
+            .strip_prefix("Environment=\"")
+            .and_then(|l| l.strip_suffix('"'))
+        {
+            if let Some(v) = kv.strip_prefix(&prefix) {
+                // Undo render_unit's escaping: `\\`, `\"` and `%%`.
+                let mut out = String::new();
+                let mut chars = v.chars().peekable();
+                while let Some(c) = chars.next() {
+                    match (c, chars.peek()) {
+                        ('\\', Some(&n)) if n == '\\' || n == '"' => {
+                            out.push(n);
+                            chars.next();
+                        }
+                        ('%', Some('%')) => {
+                            out.push('%');
+                            chars.next();
+                        }
+                        _ => out.push(c),
+                    }
+                }
+                return Some(out);
+            }
+        }
+        if let Some(v) = line
+            .strip_prefix(&format!("set \"{prefix}"))
+            .and_then(|l| l.strip_suffix('"'))
+        {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// The browser console URL (secret included) of the installed native service, for
+/// `ay serve status --show`. `Ok(None)` when no native unit exists or it runs the
+/// persisted room, so the caller can fall back to the existing behaviour.
+pub fn reveal_installed_console() -> Result<Option<String>> {
+    #[cfg(windows)]
+    let path = script_path()?;
+    #[cfg(not(windows))]
+    let path = unit_path()?;
+    let unit = std::fs::read_to_string(&path).ok();
+    // An oxmgr install keeps no native unit; its room link lives in a private file.
+    let saved = oxmgr_room_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok());
+    reveal_console_from(unit.as_deref(), saved.as_deref(), oxmgr_registered)
+}
+
+/// Whether oxmgr still lists the `ayrs serve` registration. False when oxmgr is
+/// missing or the entry was removed outside `ay serve uninstall`.
+fn oxmgr_registered() -> bool {
+    let Some(oxmgr) = oxmgr_bin() else {
+        return false;
+    };
+    Command::new(oxmgr)
+        .arg("list")
+        .output()
+        .map(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|l| line_names_service(l, OXMGR_NAME))
+        })
+        .unwrap_or(false)
+}
+
+/// Whether `line` of `oxmgr list` names exactly `name`: the token must be
+/// bounded by whitespace, table borders, quotes, commas or colons, so a longer
+/// registration such as `ayrs-serve-backup` does not count.
+fn line_names_service(line: &str, name: &str) -> bool {
+    let is_delim = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '|' | '"' | '\'' | ',' | ':' | '│' | '┃' | '{' | '}' | '[' | ']'
+            )
+    };
+    line.match_indices(name).any(|(i, m)| {
+        line[..i].chars().next_back().is_none_or(is_delim)
+            && line[i + m.len()..].chars().next().is_none_or(is_delim)
+    })
+}
+
+/// The reveal rule, over the already-read sources: the native unit's room link
+/// wins, then the one an oxmgr install saved, but only while `oxmgr_registered`
+/// says the oxmgr service is still there (the file outlives a registration removed
+/// outside `ay serve uninstall`).
+fn reveal_console_from(
+    unit: Option<&str>,
+    saved_room: Option<&str>,
+    oxmgr_registered: impl FnOnce() -> bool,
+) -> Result<Option<String>> {
+    let room = unit.and_then(parse_unit_room_link).or_else(|| {
+        saved_room
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .filter(|_| oxmgr_registered())
+    });
+    let Some(room) = room else {
+        return Ok(None);
+    };
+    let (_webrtc_url, browser_url) =
+        super::share::resolve_share_urls(Some(&room), super::share::DEFAULT_SIGHOST)?;
+    Ok(Some(browser_url))
+}
+
+/// Where an oxmgr install saves its explicit room link (owner-only), because an
+/// oxmgr registration carries it only as a process env var that nothing can
+/// read back. Removed with the service and by any native (re)install.
+fn oxmgr_room_path() -> Result<PathBuf> {
+    Ok(log_dir()?.join(".serve-room-link"))
+}
+
+fn format_install_console_line(browser_url: &str, show_secrets: bool) -> String {
+    if show_secrets {
+        format!("console: {browser_url}")
+    } else {
+        format!(
+            "console: {} (secret hidden; run `ay serve status --show` to reveal)",
+            redact_browser_url(browser_url)
+        )
+    }
+}
+
 pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
     let path = unit_path()?;
     let exe = exe()?;
@@ -927,7 +1088,7 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
         return Ok(());
     }
 
-    let (webrtc_url, browser_url) = super::share::resolve_share_urls(webrtc.as_deref(), sighost)?;
+    let (_webrtc_url, browser_url) = super::share::resolve_share_urls(webrtc.as_deref(), sighost)?;
     let dir = log_dir()?;
     let out_log = dir.join("ayrs-serve.log");
     let err_log = dir.join("ayrs-serve.err.log");
@@ -1004,6 +1165,14 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
             // stray unit a prior systemd attempt may have left behind.
             let _ = std::fs::remove_file(&path);
             oxmgr_install(&oxmgr, &exe, &args, &env)?;
+            if let Ok(room_file) = oxmgr_room_path() {
+                match env.iter().find(|(k, _)| k == ROOM_LINK_ENV) {
+                    Some((_, room)) => crate::serve::write_private(&room_file, room)?,
+                    None => {
+                        let _ = std::fs::remove_file(&room_file);
+                    }
+                }
+            }
             println!("no systemd --user bus — registered with oxmgr as '{OXMGR_NAME}'");
             println!("installed {OXMGR_NAME} ({exe} {})", args.join(" "));
         } else {
@@ -1049,13 +1218,20 @@ pub fn install(webrtc: &Option<String>, sighost: &str) -> Result<()> {
         }
     }
 
-    println!("webrtc: {webrtc_url}");
-    println!("console: {browser_url}");
+    let show_secrets = std::env::var("AY_SHOW_SECRETS").ok().as_deref() == Some("1")
+        && super::stdout_is_terminal();
+    println!(
+        "{}",
+        format_install_console_line(&browser_url, show_secrets)
+    );
     println!("logs: {}", out_log.display());
     Ok(())
 }
 
 fn uninstall_quiet() -> Result<()> {
+    if let Ok(room_file) = oxmgr_room_path() {
+        let _ = std::fs::remove_file(room_file);
+    }
     #[cfg(target_os = "macos")]
     {
         let uid = crate::serve::current_uid();
@@ -1316,6 +1492,25 @@ pub fn status() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn oxmgr_name_match_is_exact() {
+        assert!(!line_names_service("ayrs-serve-backup", "ayrs-serve"));
+        assert!(!line_names_service(
+            "| 3 | old-ayrs-serve | online |",
+            "ayrs-serve"
+        ));
+        assert!(line_names_service(
+            "| 2 | ayrs-serve | online | 1111 |",
+            "ayrs-serve"
+        ));
+        assert!(line_names_service("ayrs-serve", "ayrs-serve"));
+        assert!(line_names_service(
+            r#"  "name": "ayrs-serve","#,
+            "ayrs-serve"
+        ));
+        assert!(line_names_service("name: ayrs-serve", "ayrs-serve"));
+    }
+
     use super::*;
 
     #[test]
@@ -1807,5 +2002,103 @@ mod tests {
             u.contains("Environment=\"PATH=/home/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin\"\n"),
             "{u}"
         );
+    }
+
+    #[test]
+    fn install_console_line_redacts_room_secret_by_default() {
+        let secret = format!("e1.{}", "ab".repeat(32));
+        let official = format!("https://agent-yes.com/w/#r123456:{secret}");
+        let custom = format!("http://localhost:7778/w/#r123456:{secret}@sig.example.test");
+        let query_frag = format!("https://agent-yes.com/room/#room=r123456&s={secret}");
+
+        let redacted_official = redact_browser_url(&official);
+        assert_eq!(redacted_official, "https://agent-yes.com/w/#r123456:***");
+        assert!(!redacted_official.contains(&secret));
+
+        let redacted_custom = redact_browser_url(&custom);
+        assert_eq!(
+            redacted_custom,
+            "http://localhost:7778/w/#r123456:***@sig.example.test"
+        );
+        assert!(!redacted_custom.contains(&secret));
+
+        let redacted_query = redact_browser_url(&query_frag);
+        assert_eq!(redacted_query, "https://agent-yes.com/room/#***");
+        assert!(!redacted_query.contains(&secret));
+
+        let line = format_install_console_line(&official, false);
+        assert!(line.contains("console: https://agent-yes.com/w/#r123456:***"));
+        assert!(line.contains("ay serve status --show"));
+        assert!(!line.contains(&secret));
+
+        assert_eq!(
+            format_install_console_line(&official, true),
+            format!("console: {official}")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_an_explicit_room_back_from_a_rendered_native_unit() {
+        let room = "webrtc://r1:e1.ab%cd\"x@s.agent-yes.com";
+        let env = vec![(ROOM_LINK_ENV.to_string(), room.to_string())];
+        let unit = render_unit(
+            "/x/bin/ayrs",
+            &service_args("s.agent-yes.com"),
+            &env,
+            "/x/out.log",
+            "/x/err.log",
+        );
+        assert_eq!(parse_unit_room_link(&unit).as_deref(), Some(room));
+        // The persisted-room install carries no link: nothing to reveal.
+        let bare = render_unit(
+            "/x/bin/ayrs",
+            &service_args("s.agent-yes.com"),
+            &[],
+            "/x/out.log",
+            "/x/err.log",
+        );
+        assert_eq!(parse_unit_room_link(&bare), None);
+    }
+
+    #[test]
+    fn reads_a_room_back_from_plist_and_windows_shims() {
+        let plist = format!(
+            "<key>EnvironmentVariables</key>\n  <dict>\n    <key>{ROOM_LINK_ENV}</key><string>a&amp;b</string>\n  </dict>"
+        );
+        assert_eq!(parse_unit_room_link(&plist).as_deref(), Some("a&b"));
+        let cmd = format!("@echo off\r\nset \"{ROOM_LINK_ENV}={ROOM}\"\r\n");
+        assert_eq!(parse_unit_room_link(&cmd).as_deref(), Some(ROOM));
+    }
+    #[test]
+    fn oxmgr_install_room_link_is_revealed_when_no_native_unit_exists() {
+        let secret = "ab".repeat(32);
+        let room = format!("webrtc://r1:e1.{secret}@s.agent-yes.com");
+        // No native unit, but the saved oxmgr room link is revealed.
+        let got = reveal_console_from(None, Some(&format!("{room}\n")), || true).unwrap();
+        assert_eq!(
+            got.as_deref(),
+            Some(format!("https://agent-yes.com/w/#r1:e1.{secret}").as_str())
+        );
+        // Nothing saved and no unit: nothing to reveal.
+        assert_eq!(reveal_console_from(None, None, || true).unwrap(), None);
+        assert_eq!(
+            reveal_console_from(None, Some("  \n"), || true).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn stale_oxmgr_room_file_without_a_registration_is_not_revealed() {
+        let secret = "ab".repeat(32);
+        let room = format!("webrtc://r1:e1.{secret}@s.agent-yes.com");
+        // The service was removed from oxmgr outside `ay serve uninstall`, so the
+        // leftover room file must not be trusted.
+        let got = reveal_console_from(None, Some(&room), || false).unwrap();
+        assert_eq!(got, None);
+        // A native unit's own room link never consults oxmgr.
+        let unit = format!("@echo off\r\nset \"{ROOM_LINK_ENV}={room}\"\r\n");
+        let got = reveal_console_from(Some(&unit), None, || panic!("oxmgr not consulted")).unwrap();
+        assert!(got.is_some());
     }
 }

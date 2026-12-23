@@ -18,6 +18,7 @@ import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { afterEach, describe, expect, it } from "vitest";
 import { normalizeAgentYesConfig, normalizeCliConfig } from "../configShared.ts";
+import { CLI_INFO_FLAGS } from "../forkNested.ts";
 import { installLabel } from "../globalInstaller.ts";
 import { readGlobalPids } from "../globalPidIndex.ts";
 import { spawnGateEnabled } from "../spawnGate.ts";
@@ -127,7 +128,6 @@ describe("front door: the decisions fixture", () => {
     [["--timeout", "\n5s", "claude"], "an exception from ms"],
     [["--exit-on-idle", "5s", "claude"], "a deprecation warning"],
     [["--no-rust", "claude"], "useRust false"],
-    [["claude", "--output-format", "stream-json"], "a stream launch"],
     [["ls"], "a subcommand"],
     [["nosuchcli"], "an unknown word"],
     [["claude", "--cwd", "/x"], "the --cwd hint"],
@@ -213,7 +213,7 @@ const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
   dyldEnv: [[true, NATIVE]], // S4a is macOS only
   nested: [[true, NATIVE]], // stdout is a terminal
   attachEnv: [[true, NATIVE]],
-  stdoutTty: [[false, NATIVE]], // not nested
+  stdoutTty: [[false, "nested-background"]], // nested or not
   spawnGate: [
     ["configured", "spawn-gate"],
     ["ay-home-empty", "ay-home-empty"],
@@ -234,11 +234,13 @@ const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
     ["patterns", "config-patterns"],
   ],
   configStreamClis: [
-    [["claude"], "config-stream-args"],
+    [["claude"], NATIVE],
     [["codex", "qwen"], NATIVE],
   ],
   exeDirConfig: [[true, "exe-dir-config"]],
   cwdOccupied: [[true, "cwd-occupied"]],
+  parentInferable: [[true, "parent-inferable"]],
+  cliFound: [[false, NATIVE]],
   stdoutKind: [
     ["fifo", NATIVE],
     ["socket", NATIVE],
@@ -265,15 +267,20 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude"], { nested: true, stdoutTty: false }, "nested-background"],
   [["claude"], { nested: true, stdoutTty: false, attachEnv: true }, NATIVE],
   [["claude"], { nested: true, stdoutTty: false, spawnGate: "configured" }, "nested-background"],
+  [["claude"], { stdoutTty: false }, "nested-background"],
+  [["claude"], { stdoutTty: false, attachEnv: true }, NATIVE],
+  [["claude"], { stdoutTty: false, cliFound: false }, NATIVE],
+  [["codex", "-V"], { stdoutTty: false }, NATIVE],
   [["claude"], { spawnGate: "configured", updatedEnv: true }, "spawn-gate"],
   [["claude"], { updatedEnv: true, update: "check-due" }, "post-update"],
   [["claude"], { update: "install-due", homeDir: false }, "update-install-due"],
   [["claude"], { homeDir: false, migrated: false }, "home-dir-missing"],
   [["claude"], { migrated: false, config: "schema" }, "migration-due"],
   [["claude"], { config: "patterns", configStreamClis: ["claude"] }, "config-patterns"],
-  [["claude"], { configStreamClis: ["claude"], exeDirConfig: true }, "config-stream-args"],
+  [["claude"], { configStreamClis: ["claude"], exeDirConfig: true }, "exe-dir-config"],
   [["claude"], { exeDirConfig: true, cwdOccupied: true }, "exe-dir-config"],
-  [["claude"], { cwdOccupied: true, stdoutKind: "other" }, "cwd-occupied"],
+  [["claude"], { cwdOccupied: true, parentInferable: true }, "cwd-occupied"],
+  [["claude"], { parentInferable: true, stdoutKind: "other" }, "parent-inferable"],
   [["claude"], { stdoutKind: "other", colourEnv: true }, "banner-stdout"],
   [["codex"], { configStreamClis: ["claude"] }, NATIVE],
   // The shape comes before every probe but G0 and G1.
@@ -325,6 +332,17 @@ describe("front door: the state rules, by hand", () => {
     expect(outcomeOf(d)).toBe(expected);
   });
 
+  it("routes `ay serve status --show` to Rust, but `--json` (with or without `--show`) to the TypeScript status", () => {
+    expect(outcomeOf(decide("ay", ["serve", "status", "--show"], ALL_CLEAR))).toBe("native");
+    expect(outcomeOf(decide("ay", ["serve", "status", "--json"], ALL_CLEAR))).toBe("subcommand");
+    expect(outcomeOf(decide("ay", ["serve", "status", "--show", "--json"], ALL_CLEAR))).toBe(
+      "subcommand",
+    );
+    expect(outcomeOf(decide("ay", ["serve", "status", "--json", "--show"], ALL_CLEAR))).toBe(
+      "subcommand",
+    );
+  });
+
   it("answers the version line with the probed version, label and build", () => {
     expect(
       decide("ay", ["-y", "claude", "--version"], {
@@ -364,6 +382,7 @@ describe("front door: the tables", () => {
       expect(rsList(rs, "ENV_FILE_MODES")).toEqual(TABLES.envFileModes);
       expect(rsList(rs, "BUN_ENV_PREFIXES")).toEqual(TABLES.bunEnvPrefixes);
       expect(rsList(rs, "PATTERN_KEYS")).toEqual(TABLES.patternKeys);
+      expect(rsList(rs, "CLI_INFO_FLAGS")).toEqual([...CLI_INFO_FLAGS]);
     },
   );
 });

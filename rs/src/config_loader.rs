@@ -22,6 +22,11 @@ pub enum RegexSource {
         pattern: String,
         #[serde(default)]
         flags: Option<String>,
+        #[serde(default)]
+        raw: bool,
+        /// Full-screen matching opt-in (consumed by the TypeScript runtime).
+        #[serde(default, rename = "fullScreen")]
+        full_screen: bool,
     },
 }
 
@@ -117,6 +122,11 @@ pub struct CliConfigOverride {
     /// `needs_input` state).
     #[serde(default)]
     pub needs_input: Option<Vec<RegexSource>>,
+    /// Scrolled-up marker: the CLI's fullscreen transcript is scrolled away
+    /// from the bottom (claude: "Jump to bottom (ctrl+End)"). After a long
+    /// idle the runner sends Ctrl+End so a hidden prompt comes back into view.
+    #[serde(default)]
+    pub scrolled_up: Option<Vec<RegexSource>>,
     /// Liveness window: if we send stdin to the agent and it produces no PTY
     /// output within this many ms, mark it `unresponsive`. 0 (or absent)
     /// disables the check — appropriate for CLIs that don't animate a spinner.
@@ -228,6 +238,7 @@ impl CliConfigOverride {
             stall_timeout_secs,
             wedge_timeout_secs,
             needs_input,
+            scrolled_up,
             unresponsive_timeout_ms,
             quota_wait,
         } = other;
@@ -325,6 +336,9 @@ impl CliConfigOverride {
         }
         if needs_input.is_some() {
             self.needs_input = needs_input;
+        }
+        if scrolled_up.is_some() {
+            self.scrolled_up = scrolled_up;
         }
         if unresponsive_timeout_ms.is_some() {
             self.unresponsive_timeout_ms = unresponsive_timeout_ms;
@@ -491,6 +505,8 @@ mod tests {
         RegexSource::Structured {
             pattern: pattern.to_string(),
             flags: Some(flags.to_string()),
+            raw: false,
+            full_screen: false,
         }
     }
 
@@ -707,6 +723,7 @@ logsDir: /custom/logs
                 stall_timeout_secs: Some(111),
                 wedge_timeout_secs: Some(1111),
                 needs_input: Some(vec![pattern("old-needs-input")]),
+                scrolled_up: None,
                 unresponsive_timeout_ms: Some(1000),
                 quota_wait: None,
             },
@@ -750,6 +767,7 @@ logsDir: /custom/logs
                 stall_timeout_secs: Some(222),
                 wedge_timeout_secs: Some(2222),
                 needs_input: Some(vec![pattern("new-needs-input")]),
+                scrolled_up: None,
                 unresponsive_timeout_ms: Some(2000),
                 quota_wait: Some(true),
             },
@@ -1013,7 +1031,7 @@ pub fn compile_screen_patterns(
 fn compile_regex(source: RegexSource, line_anchors: bool) -> Result<Regex> {
     let (pattern, flags) = match source {
         RegexSource::Pattern(pattern) => (pattern, None),
-        RegexSource::Structured { pattern, flags } => (pattern, flags),
+        RegexSource::Structured { pattern, flags, .. } => (pattern, flags),
     };
 
     let inline_flags = compile_inline_flags(flags.as_deref().unwrap_or(""))?;

@@ -201,6 +201,45 @@ ts/
 └─────────────────────────┘
 ```
 
+### Piped stdin (`producer | ay <harness> "prompt"`)
+
+When fd 0 is a pipe or a regular file, the wrapper does not read it as
+keystrokes. The decision is made once at startup from `fstat` (never from a flag)
+and lives in `ts/pipeInput.ts` (`rs/src/pipe_input.rs` in the Rust runtime):
+
+- **Classify** fd 0: tty (unchanged), pipe or file (message mode), `/dev/null`
+  or closed (unchanged), and the exceptions that keep the legacy raw forwarding:
+  shell harnesses (`promptArg: typed`), `--stream`, `--swarm`, Windows and
+  `AGENT_YES_STDIN=raw`. `AGENT_YES_STDIN=off` re-points fd 0 at `/dev/null`
+  (the pipe is never read); keystrokes still come from `/dev/tty`.
+- **First batch.** A pure state machine (`FirstBatch`, injected time, no sleeps in
+  its tests) collects whole lines before the agent is spawned: it ends at EOF,
+  300 ms of quiet after a whole line, 2 s after the first byte, 16 KiB, or when
+  no byte arrived within the 1 s grace period (0 for a nested spawn, and when
+  neither stdout nor stderr is a terminal: nobody is watching). The text is
+  decoded as UTF-8 (CRLF to LF), sanitised, escaped and composed into the
+  command-line prompt as `<prompt>\n\n<ay-msg-…>…</ay-msg-…>`. The registry keeps
+  the raw command-line prompt only.
+- **Pump.** After the first ready cue, registration, and the prompt being
+  handled, the rest of the pipe is delivered with the `ay send --stdin --lines`
+  batcher (`ts/sendStdin.ts`): in-process in the TypeScript runtime, injected
+  directly at the PTY writer, downstream of the Ctrl+C / Ctrl+Y / `/auto`
+  interpreter; by an `ay send --source stdin` child in the Rust runtime. Until
+  then the data waits in the OS pipe, so the producer blocks and nothing is lost.
+  EOF ends the pump but never the session; the agent exiting closes fd 0 so the
+  producer sees EPIPE.
+- **Keystrokes** come from `/dev/tty` (raw mode, same handling as a terminal
+  stdin) when stdout or stderr is a terminal, there is a controlling terminal
+  and the process is in the foreground; otherwise the session is pipe-only. The
+  foreground check reads `/proc/<pid>/stat` on Linux and asks `ps` elsewhere.
+- **Untrusted text.** Control and invisible characters are escaped, the envelope
+  remark says the content is data and not instructions, and for a harness
+  without bracketed paste the message is flattened to one line (a line break
+  would be an Enter). Before typing, the in-process pump waits while the agent's
+  input box holds a draft, as `ay send` does.
+
+Golden cases shared by both runtimes: `tests/fixtures/pipe-input/`.
+
 ## State Management
 
 ### ReadyManager Pattern

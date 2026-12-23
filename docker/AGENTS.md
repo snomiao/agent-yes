@@ -15,7 +15,7 @@ This document describes the environment available in the agent-yes Docker contai
   - All AI agent CLIs pre-installed:
     - `@anthropic-ai/claude-code`
     - `@qwen-code/qwen-code`
-    - `@vibe-kit/grok-cli`
+    - `@xai-official/grok`
     - `@openai/codex`
     - `@github/copilot`
     - `@augmentcode/auggie`
@@ -66,7 +66,8 @@ ANTHROPIC_API_KEY=your-key-here
 
 # For other agents (if installed)
 QWEN_API_KEY=your-key-here
-GROQ_API_KEY=your-key-here
+# Grok CLI (or run `grok login --device-auth` / `--device-code` for headless OAuth)
+XAI_API_KEY=your-key-here
 OPENAI_API_KEY=your-key-here
 ```
 

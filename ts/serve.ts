@@ -39,6 +39,7 @@ import {
   extractTaskCounts,
   isSlashCommand,
   isUserTyping,
+  lastStdinAt as readTerminalStdinAt,
   listRecords,
   readNotes,
   readLogForRender,
@@ -48,6 +49,7 @@ import {
   renderLogTailLines,
   renderRawLog,
   renderRawLogLines,
+  isPidAlive,
   resolveOne,
   snapshotStatus,
   writeToIpc,
@@ -63,7 +65,10 @@ import { isTermToken, mintTermToken, verifyTermToken, type TermScope } from "./t
 import { isCallbackRevoked, loadCallbackSecretReadOnly } from "./callback.ts";
 import { CLAUDE_SESSION_PIN_ENV } from "./sessionEnv.ts";
 import { MAX_CALLBACK_MSG_BYTES, frameVisitorMessage, verifyCapability } from "./callbackCore.ts";
-import { isRedundantViewerReply, isTerminalReply } from "./terminalReply.ts";
+import { lsRowChangeKey, pickLastActive } from "./lsIdle.ts";
+import { eventFile } from "./stream/state.ts";
+import { lastInputAt, newestInputAt, touchInputActivity } from "./stdinActivity.ts";
+import { isMeaningfulSendInput, isRedundantViewerReply } from "./terminalReply.ts";
 import { framePaste, shouldFramePaste } from "./bracketedPaste.ts";
 import * as serveSampler from "./serveSampler.ts";
 import { withIpcLock } from "./ipcLock.ts";
@@ -87,7 +92,7 @@ import { type MailParty, recordInbox } from "./messageLog.ts";
 import { updateGlobalPidStatus } from "./globalPidIndex.ts";
 import { spawnRejectionReason } from "./spawnGate.ts";
 import { findSpawnHiddenLauncher } from "./rustBinary.ts";
-import { ayScript, ayScriptOnPath } from "./ayScript.ts";
+import { ayScript, ayScriptOnPath, whichCommand } from "./ayScript.ts";
 import { spawnHiddenDetached } from "./spawnHiddenDetached.ts";
 import { launchTray } from "./trayApp.ts";
 import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
@@ -113,10 +118,124 @@ import {
   allowsSkipPermissions,
 } from "./workspaceConfig.ts";
 import { resolveWorkDir } from "./workDir.ts";
+import { readUntilExit } from "./readUntilExit.ts";
 
 const DEFAULT_PORT = 0;
 const PORTLESS_APP_NAME = "agent-yes";
 const PORTLESS_CHILD_ENV = "AGENT_YES_PORTLESS_CHILD";
+
+/**
+ * Guard a `POST /api/send` write against TOCTOU target drift between remote
+ * pre-send inspection and delivery. Returns a conflict message when the
+ * resolved record disagrees with the caller's `expectedPid`, `expectedCli`,
+ * `expectedAgentId`, or `expectedStartedAt`, or null when delivery may proceed.
+ */
+export function sendTargetMismatch(
+  record: {
+    pid: number;
+    cli?: string | null;
+    agent_id?: string | null;
+    started_at?: number | null;
+  },
+  expected: {
+    expectedPid?: unknown;
+    expectedCli?: unknown;
+    expectedAgentId?: unknown;
+    expectedStartedAt?: unknown;
+  },
+): string | null {
+  if (expected.expectedPid !== undefined && expected.expectedPid !== null) {
+    if (
+      typeof expected.expectedPid !== "number" ||
+      !Number.isSafeInteger(expected.expectedPid) ||
+      expected.expectedPid <= 0 ||
+      record.pid !== expected.expectedPid
+    ) {
+      return `target changed: expected pid ${String(expected.expectedPid)}, resolved pid ${record.pid}`;
+    }
+  }
+  if (expected.expectedCli !== undefined && expected.expectedCli !== null) {
+    const wantCli = typeof expected.expectedCli === "string" ? expected.expectedCli.trim() : "";
+    const actualCli = typeof record.cli === "string" ? record.cli.trim() : "";
+    if (!wantCli || actualCli.toLowerCase() !== wantCli.toLowerCase()) {
+      return `target changed: expected cli ${wantCli || String(expected.expectedCli)}, resolved cli ${actualCli || "unknown"}`;
+    }
+  }
+  if (expected.expectedAgentId !== undefined && expected.expectedAgentId !== null) {
+    const wantId =
+      typeof expected.expectedAgentId === "string" ? expected.expectedAgentId.trim() : "";
+    const actualId = typeof record.agent_id === "string" ? record.agent_id.trim() : "";
+    if (!wantId || !actualId || actualId.toLowerCase() !== wantId.toLowerCase()) {
+      return `target changed: expected agent_id ${wantId || String(expected.expectedAgentId)}, resolved agent_id ${actualId || "none"}`;
+    }
+  }
+  if (expected.expectedStartedAt !== undefined && expected.expectedStartedAt !== null) {
+    const actualStartedAt =
+      typeof record.started_at === "number" &&
+      Number.isSafeInteger(record.started_at) &&
+      record.started_at > 0
+        ? record.started_at
+        : null;
+    if (
+      typeof expected.expectedStartedAt !== "number" ||
+      !Number.isSafeInteger(expected.expectedStartedAt) ||
+      expected.expectedStartedAt <= 0 ||
+      actualStartedAt !== expected.expectedStartedAt
+    ) {
+      return `target changed: expected started_at ${String(expected.expectedStartedAt)}, resolved started_at ${actualStartedAt ?? "none"}`;
+    }
+  }
+  return null;
+}
+
+export function serveVersionPayload(): { version: string; sendTargetGuard: true } {
+  return { version: getInstalledPackage().version, sendTargetGuard: true };
+}
+
+const SEND_GUARD_FIELDS = [
+  "expectedPid",
+  "expectedCli",
+  "expectedAgentId",
+  "expectedStartedAt",
+] as const;
+
+/**
+ * Re-validate a guarded `/api/send` target INSIDE the per-agent input lock, right
+ * before the bytes are written: the target may have exited or been replaced while
+ * this request waited for the lock. Returns a 409 reason, or null to proceed.
+ * Unguarded sends (no `expected*` field) are never re-checked.
+ */
+export async function recheckGuardedSendTarget(
+  record: { pid: number },
+  body: {
+    keyword: string;
+    expectedPid?: unknown;
+    expectedCli?: unknown;
+    expectedAgentId?: unknown;
+    expectedStartedAt?: unknown;
+  },
+  deps: {
+    resolve: (keyword: string) => Promise<{
+      pid: number;
+      cli?: string | null;
+      agent_id?: string | null;
+      started_at?: number | null;
+    }>;
+    alive: (pid: number) => boolean;
+  },
+): Promise<string | null> {
+  if (!SEND_GUARD_FIELDS.some((k) => body[k] !== undefined && body[k] !== null)) return null;
+  if (!deps.alive(record.pid)) return `pid ${record.pid}: target agent has exited`;
+  let fresh;
+  try {
+    fresh = await deps.resolve(body.keyword);
+  } catch {
+    return `pid ${record.pid}: target agent is no longer live`;
+  }
+  if (fresh.pid !== record.pid)
+    return `target changed: resolved pid ${record.pid}, now resolves to pid ${fresh.pid}`;
+  return sendTargetMismatch(fresh, body);
+}
 
 export function portlessConsoleUrl(token?: string): string {
   return portlessConsoleUrlForOrigin(
@@ -365,12 +484,50 @@ async function scopedKeywordOk(keyword: string, scope: TermScope): Promise<boole
 }
 
 /**
+ * The status body for `record`, or null when a scoped token is not bound to that exact
+ * record. The pid is rechecked against the record the handler actually resolved (the
+ * gate resolved the keyword separately, and a fuzzy keyword can change owner between the
+ * two lookups). A scoped answer carries `scoped: true`, which tells a sender that this
+ * token can only ever address this one agent.
+ */
+export function scopedStatusBody(
+  scope: TermScope | undefined,
+  record: { pid: number | string },
+  snap: object,
+): Record<string, unknown> | null {
+  if (!scope) return snap as Record<string, unknown>;
+  if (String(record.pid) !== String(scope.pid)) return null;
+  return { ...scopedStatusAllowlist(snap), scoped: true };
+}
+
+/**
+ * The only status fields a scoped (send-inspection) token may read: identity and
+ * liveness. Notes, log paths, pending questions and the rest of the snapshot stay
+ * private to the master token.
+ */
+export function scopedStatusAllowlist(snap: object): Record<string, unknown> {
+  const s = snap as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const k of ["pid", "agent_id", "cli", "cwd", "started_at", "state", "status"])
+    if (s[k] !== undefined) out[k] = s[k];
+  if (typeof s.state === "string") out.alive = s.state !== "stopped";
+  return out;
+}
+
+/**
  * Confine a scoped token to its capability. Returns a 403 Response when the
  * request is outside the token's grant, or null when it's allowed to proceed.
  * Allowed: GET /api/tail|size/<kw> for the bound pid; POST /api/send for the bound
- * pid IFF the token is interactive (canSend). Everything else is denied.
+ * pid IFF the token is interactive (canSend), plus GET /api/status/<bound kw> and
+ * GET /api/version for such a token (the pre-send identity inspection). Everything
+ * else is denied.
  */
-async function scopedGate(scope: TermScope, method: string, p: string): Promise<Response | null> {
+export async function scopedGate(
+  scope: TermScope,
+  method: string,
+  p: string,
+  keywordOk: (keyword: string, scope: TermScope) => Promise<boolean> = scopedKeywordOk,
+): Promise<Response | null> {
   const forbid = (m: string) => new Response(m, { status: 403 });
   const needs = (cap: string) =>
     scope.caps.includes(cap) ? null : forbid(`scoped token lacks '${cap}'`);
@@ -378,7 +535,7 @@ async function scopedGate(scope: TermScope, method: string, p: string): Promise<
   if (method === "GET" && m) {
     return (
       needs("tail") ??
-      ((await scopedKeywordOk(decodeURIComponent(m[1]!), scope))
+      ((await keywordOk(decodeURIComponent(m[1]!), scope))
         ? null
         : forbid("scoped token: not bound to this agent"))
     );
@@ -386,13 +543,26 @@ async function scopedGate(scope: TermScope, method: string, p: string): Promise<
   if (method === "POST" && p === "/api/send") {
     return needs("send"); // pid binding enforced in the /api/send handler (it has the body)
   }
+  // An interactive (send-capable) token may inspect ONLY its own bound agent before a
+  // guarded send: its identity via /api/status/<kw>, and the daemon's capability flags
+  // via /api/version. /api/ls and every other agent stay forbidden.
+  if (method === "GET" && p === "/api/version") return needs("send");
+  const st = /^\/api\/status\/(.+)$/.exec(p);
+  if (method === "GET" && st) {
+    return (
+      needs("send") ??
+      ((await keywordOk(decodeURIComponent(st[1]!), scope))
+        ? null
+        : forbid("scoped token: not bound to this agent"))
+    );
+  }
   // Interactive viewers may renegotiate the agent's PTY size (drag-to-resize) —
   // needs the resize cap, bound pid. The keyword is in the path, so bind here.
   const rz = /^\/api\/resize\/(.+)$/.exec(p);
   if (method === "POST" && rz) {
     return (
       needs("resize") ??
-      ((await scopedKeywordOk(decodeURIComponent(rz[1]!), scope))
+      ((await keywordOk(decodeURIComponent(rz[1]!), scope))
         ? null
         : forbid("scoped token: not bound to this agent"))
     );
@@ -812,7 +982,7 @@ function oxmgrHasWindowsFix(bin: string): boolean {
 // absent. AGENT_YES_DAEMON_MANAGER=pm2|oxmgr forces a choice (bypasses the probe).
 function resolveDaemonManager(): DaemonManager | null {
   const oxmgrBin = resolveOxmgrBin();
-  const pm2Bin = Bun.which("pm2");
+  const pm2Bin = whichCommand("pm2");
   const override = process.env.AGENT_YES_DAEMON_MANAGER?.toLowerCase();
   if (override === "pm2") return pm2Bin ? { id: "pm2", bin: pm2Bin } : null;
   if (override === "oxmgr") return oxmgrBin ? { id: "oxmgr", bin: oxmgrBin } : null;
@@ -959,7 +1129,7 @@ async function managerRunnable(mgr: DaemonManager, bootstrap = true): Promise<bo
 // else whatever resolveDaemonManager returns.
 async function resolveActiveManager({ bootstrap = true } = {}): Promise<DaemonManager | null> {
   const oxmgr = resolveOxmgrBin();
-  const pm2 = Bun.which("pm2");
+  const pm2 = whichCommand("pm2");
   const present: DaemonManager[] = [];
   if (oxmgr) present.push({ id: "oxmgr", bin: oxmgr });
   if (pm2) present.push({ id: "pm2", bin: pm2 });
@@ -1251,6 +1421,7 @@ export async function runManagerCmd(
   opts: {
     capture?: boolean;
     timeoutMs?: number;
+    maxBytes?: number;
     stdio?: "ignore" | "inherit" | "stderr";
     /** The child's env; liveEnv() when not given. */
     env?: Record<string, string | undefined>;
@@ -1270,15 +1441,37 @@ export async function runManagerCmd(
   } catch {
     return { code: 1, stdout: "", timedOut: false };
   }
-  const text = opts.capture
-    ? new Response(p.stdout as ReadableStream).text().catch(() => "")
-    : Promise.resolve("");
+  // Bounded by the child's exit, not EOF: a client that cold-starts its daemon
+  // (`oxmgr list`, `pm2 jlist`) leaves the daemon holding this pipe forever.
+  const textResult = opts.capture
+    ? readUntilExit(
+        p.stdout as ReadableStream<Uint8Array>,
+        p.exited,
+        undefined,
+        opts.maxBytes,
+      ).then(
+        (stdout) => ({ ok: true as const, stdout }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+    : Promise.resolve({ ok: true as const, stdout: "" });
+  const overflow = textResult.then((r) =>
+    r.ok ? new Promise<never>(() => {}) : ("overflow" as const),
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<"timeout">((r) => {
     timer = setTimeout(() => r("timeout"), timeoutMs);
   });
-  const res = await Promise.race([p.exited, timedOut]);
+  const res = await Promise.race([p.exited, timedOut, overflow]);
   clearTimeout(timer);
+  if (res === "overflow") {
+    try {
+      p.kill("SIGKILL");
+    } catch {
+      /* already gone */
+    }
+    const r = await textResult;
+    throw r.ok ? new Error("stdout exceeded maxBytes") : r.error;
+  }
   if (res === "timeout") {
     try {
       p.kill("SIGKILL");
@@ -1287,7 +1480,9 @@ export async function runManagerCmd(
     }
     return { code: MANAGER_TIMED_OUT, stdout: "", timedOut: true };
   }
-  return { code: res ?? 1, stdout: await text, timedOut: false };
+  const captured = await textResult;
+  if (!captured.ok) throw captured.error;
+  return { code: res ?? 1, stdout: captured.stdout, timedOut: false };
 }
 
 async function spawnExit(cmd: string[]): Promise<number> {
@@ -2140,7 +2335,10 @@ async function cmdServeDaemon(
       // passes no args, so effArgs === priorArgs and this stays a no-op as before.
       const sameConfig =
         JSON.stringify(effArgs) === JSON.stringify(rawPriorArgs) &&
-        JSON.stringify(effEnv) === JSON.stringify(daemonEnv({}, priorEnv));
+        JSON.stringify(effEnv) === JSON.stringify(daemonEnv({}, priorEnv)) &&
+        // Filtering must also clean the stored registration, even when its
+        // running version and the remaining settings are already current.
+        !["AY_ROOM", "AY_ROOM_URL", "AY_JOIN_SECRET"].some((name) => Object.hasOwn(priorEnv, name));
       const daemonPort = argsUsePortless(effArgs) ? await portlessAppPort() : portFromArgs(effArgs);
       const runningVer = await fetchDaemonVersion(daemonPort, token);
       if (runningVer === current && sameConfig && !opts.reinstall) {
@@ -2392,6 +2590,50 @@ export function shareLinkStatus(
   return { link: shareLink, stale: installed && !webrtcish };
 }
 
+/**
+ * The exact room link of a native (launchd/systemd/Task Scheduler/oxmgr) service
+ * installed with an explicit room link, for `ay serve status --json --show`: only
+ * the installed unit knows it, so ask `ayrs` (its hidden `--link-only` form prints
+ * the verified URL alone, or nothing). Null when there is none or ayrs is absent.
+ */
+export function parseRevealedLink(stdout: string): string | null {
+  const line = stdout.trim().split(/\r?\n/).pop()?.trim() ?? "";
+  return /^https?:\/\//.test(line) ? line : null;
+}
+
+async function ayrsOutput(args: string[]): Promise<string> {
+  try {
+    const { findAyrsBinary } = await import("./rustBinary.ts");
+    const ayrs = findAyrsBinary();
+    if (!ayrs) return "";
+    const { execFile } = await import("node:child_process");
+    return await new Promise<string>((resolve) => {
+      execFile(ayrs, args, { timeout: 5000, windowsHide: true }, (_err, stdout) =>
+        resolve(String(stdout ?? "")),
+      );
+    });
+  } catch {
+    return "";
+  }
+}
+
+async function nativeRevealedLink(): Promise<string | null> {
+  return parseRevealedLink(await ayrsOutput(["serve", "status", "--show", "--link-only"]));
+}
+
+/**
+ * Whether the native service is up, from the plain `ayrs serve status` output:
+ * launchd `state = running`, systemd `Active: active (running)`, or an oxmgr list
+ * row reporting running/online. Anything else (not loaded, stopped) is false.
+ */
+export function parseNativeRunning(stdout: string): boolean {
+  return (
+    /^\s*state\s*=\s*running\b/m.test(stdout) ||
+    /^\s*Active:\s*active\s*\(running\)/m.test(stdout) ||
+    /^.*\bayrs-serve\b.*\b(running|online)\b/im.test(stdout)
+  );
+}
+
 // ay serve status — report whether the server is installed as a daemon and/or
 // currently reachable, plus its mode, port, version, token, and share link.
 // Read-only: never mints a token or disturbs the daemon. `--json` for scripts.
@@ -2415,11 +2657,19 @@ async function cmdServeStatus(args: string[]): Promise<number> {
   // Rust daemon it is stale or absent; keep it as the fallback for TS daemons
   // and for the uninstalled-but-left-over case shareLinkStatus flags.
   const { daemonShareLink, foregroundAyrsShareLink } = await import("./shareCmd.ts");
+  // `--json --show` prefers the verified link of a native service's own unit.
+  const nativeLink = json && show && !installed ? await nativeRevealedLink() : null;
+  // A native service (no TS-managed daemon) is a webrtc service: report it as
+  // installed, with the mode and running state of that service, so a valid link
+  // never sits next to `installed:false, mode:"http"`.
+  const native = nativeLink !== null;
+  const nativeRunning = native ? parseNativeRunning(await ayrsOutput(["serve", "status"])) : false;
   const shareLink =
+    nativeLink ??
     (installed ? await daemonShareLink(daemonArgs) : await foregroundAyrsShareLink()) ??
     (await readShareLink());
   // Manager-reported process state — the only up/down signal for webrtc daemons.
-  const running = installed ? await readDaemonRunning(mgr!) : false;
+  const running = installed ? await readDaemonRunning(mgr!) : nativeRunning;
   const a = daemonArgs ?? [];
   const local = argsUsePortless(a);
   const port = local ? await portlessAppPort() : portFromArgs(a);
@@ -2428,9 +2678,16 @@ async function cmdServeStatus(args: string[]): Promise<number> {
   // when --http/--share OR no --webrtc at all (http is the implicit default).
   const webrtcish = a.some((x) => x.startsWith("--webrtc") || x.startsWith("--share"));
   const httpish =
-    a.some((x) => x.startsWith("--http") || x.startsWith("--share")) ||
-    !a.some((x) => x.startsWith("--webrtc"));
-  const mode = httpish && webrtcish ? "http+webrtc" : webrtcish ? "webrtc" : "http";
+    !native &&
+    (a.some((x) => x.startsWith("--http") || x.startsWith("--share")) ||
+      !a.some((x) => x.startsWith("--webrtc")));
+  const mode = native
+    ? "webrtc"
+    : httpish && webrtcish
+      ? "http+webrtc"
+      : webrtcish
+        ? "webrtc"
+        : "http";
 
   // Probe the local HTTP API — catches both a daemon and a foreground `ay serve`.
   // Webrtc-only servers open no port, so a null probe there is expected, not down.
@@ -2438,7 +2695,9 @@ async function cmdServeStatus(args: string[]): Promise<number> {
     httpish && token ? await probeDaemon(port, token) : { kind: "down" as const };
   const runningVersion = probe.kind === "ok" ? probe.version : null;
   const current = getInstalledPackage().version;
-  const share = shareLinkStatus(shareLink, installed, webrtcish);
+  const share = nativeLink
+    ? { link: nativeLink, stale: false }
+    : shareLinkStatus(shareLink, installed, webrtcish);
   const shownArgs = displayServeArgs(a, show);
   const masked =
     (!reveal && (!!token || !!share.link || (httpish && !!localUrl))) ||
@@ -2452,7 +2711,7 @@ async function cmdServeStatus(args: string[]): Promise<number> {
       JSON.stringify(
         {
           manager: mgr?.id ?? null,
-          installed,
+          installed: installed || native,
           running,
           mode,
           port: httpish ? port : null,
@@ -2636,6 +2895,54 @@ export interface ServeCmdOptions {
    * changed AY_NAME alone would otherwise never reach a running daemon.
    */
   reinstall?: boolean;
+}
+
+/**
+ * Record a remote `/api/send` delivery in the recipient agent's durable inbox
+ * (for both stream-mode and PTY-mode targets) so `ay msgs` and `ay reply` see it.
+ */
+export async function recordWireSendInbox(params: {
+  record: { pid: number; cli: string; cwd: string; agent_id?: string | null };
+  from: { pid?: number; cli?: string; cwd?: string; agent_id?: string | null } | null;
+  msg: string;
+  code?: string;
+  raw?: boolean;
+  stream?: boolean;
+}): Promise<void> {
+  const { record, from, msg, code = "enter", raw = false, stream = false } = params;
+  if (!msg) return;
+  const senderParty: MailParty | null =
+    from && typeof from === "object" && typeof from.pid === "number"
+      ? {
+          pid: from.pid,
+          cli: String(from.cli ?? "?"),
+          cwd: String(from.cwd ?? ""),
+          agent_id: from.agent_id ?? undefined,
+        }
+      : null;
+  await recordInbox({
+    at: Date.now(),
+    // Unattributed HTTP, not a person: the console, a remote `ay send`
+    // that sent no `from`, any client at all. Recorded so a listing can
+    // never mistake it for the operator.
+    origin: senderParty ? undefined : "wire",
+    from: senderParty,
+    to: {
+      pid: record.pid,
+      cli: record.cli,
+      cwd: record.cwd,
+      agent_id: record.agent_id,
+    },
+    kind: raw === true ? "terminal" : undefined,
+    body: msg,
+    code: code.toLowerCase() === "enter" ? undefined : code.toLowerCase(),
+    // Stream deliveries write to the FIFO without waiting for a replay receipt,
+    // so do not mark them confirmed here.
+    confirmed: stream ? false : true,
+    submission: stream ? "unchecked" : undefined,
+    wrapped: false,
+    remote: senderParty ? "wire" : undefined,
+  });
 }
 
 export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Promise<number> {
@@ -3355,13 +3662,16 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
   // resolveLastStdinAt below and the /api/send handler that stamps these.
   const meaningfulStdinAt = new Map<number, number>();
   const anyDaemonWriteAt = new Map<number, number>();
-  // isTerminalReply (ts/terminalReply.ts) spots payloads that are purely such
+  // isMeaningfulSendInput (ts/terminalReply.ts) spots payloads that are purely such
   // auto-replies — incl. the DECXCPR `ESC[?r;cR` form and bursts of several
   // replies concatenated in one chunk — so they never count as meaningful.
   // Stamp both maps after a daemon FIFO write, keyed off the FIFO's post-write mtime
   // (so `anyDaemonWriteAt` is exactly our write's mtime — an external write bumps it
   // strictly higher, which is how resolveLastStdinAt tells them apart with no clock skew).
   const noteStdinWrite = async (pid: number, fifo: string, meaningful: boolean) => {
+    // Meaningful input also stamps the shared marker, so `ay ls` and the Rust
+    // server see it without this daemon's in-memory maps.
+    if (meaningful) await touchInputActivity(pid);
     const mt = await stat(fifo)
       .then((s) => s.mtimeMs)
       .catch(() => null);
@@ -3397,22 +3707,37 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     // dot and the CLI agree.
     const question =
       status !== "exited" && !r.unresponsive ? await logNeedsInput(r.log_file, r.cli) : null;
-    // Last-active time: the log file's mtime, i.e. when the agent last wrote
-    // output (stdout). The console's left panel shows the age off this instead
-    // of started_at, so a long-lived-but-quiet agent reads as stale, not "new".
-    // Falls back to started_at when there's no log yet (freshly spawned).
-    const lastActiveAt = r.log_file
-      ? await stat(r.log_file)
-          .then((s) => s.mtimeMs)
-          .catch(() => r.started_at)
-      : r.started_at;
+    // Last-active time: newest of the output log (or stream event file) mtime,
+    // meaningful stdin / terminal keystroke activity, and started_at — matching
+    // `ay ls`'s local IDLE clock so remote and local views agree.
+    const outputAt =
+      r.mode === "stream"
+        ? ((await stat(eventFile(r))
+            .then((s) => s.mtimeMs)
+            .catch(() => null)) ??
+          (r.log_file
+            ? await stat(r.log_file)
+                .then((s) => s.mtimeMs)
+                .catch(() => null)
+            : null))
+        : r.log_file
+          ? await stat(r.log_file)
+              .then((s) => s.mtimeMs)
+              .catch(() => null)
+          : null;
     // Last-stdin time: when this agent was last fed MEANINGFUL input — a real
-    // keystroke, the console composer, or an `ay send` (local or remote) — but NOT
-    // the TUI's terminal-protocol auto-replies, which would otherwise make a resize
-    // or redraw look like input. The console flashes a row when this advances (so a
-    // collaborator sees input land even when they weren't the one sending it) and can
-    // sort by it. See resolveLastStdinAt / noteStdinWrite. Null for exited agents.
-    const lastStdinAt = status !== "exited" ? await resolveLastStdinAt(r) : null;
+    // keystroke (activity/<pid>.stdin), the console composer, or an `ay send`
+    // (local or remote) — but NOT the TUI's terminal-protocol auto-replies,
+    // which would otherwise make a resize or redraw look like input. Null for
+    // exited agents.
+    const fifoStdinAt = status !== "exited" ? await resolveLastStdinAt(r) : null;
+    const termStdinAt = status !== "exited" ? await readTerminalStdinAt(r.pid) : null;
+    const lastStdinAt =
+      fifoStdinAt !== null || termStdinAt !== null
+        ? Math.max(fifoStdinAt ?? Number.NEGATIVE_INFINITY, termStdinAt ?? Number.NEGATIVE_INFINITY)
+        : null;
+    const inputAt = status !== "exited" ? await lastInputAt(r.pid) : null;
+    const lastActiveAt = pickLastActive(r.started_at, outputAt, lastStdinAt, inputAt);
     // Where the agent works now (its shells' cwd, sampled by the Rust wrapper),
     // not just where it was spawned: the console labels and groups agents by it.
     const where = await resolveWorkDir(r);
@@ -3420,7 +3745,15 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       ...r,
       ...where,
       last_active_at: lastActiveAt,
-      last_stdin_at: lastStdinAt,
+      // Output-only mtime (log / stream events), kept separate so status
+      // snapshots' `log_mtime_ms` is not bumped by stdin.
+      last_output_at: outputAt,
+      // Server clock at observation: lets a client with a skewed clock compute
+      // idle time against this host's own time.
+      observed_at: Date.now(),
+      // Newest delivered input of either kind (human `.stdin`, automated `.input`),
+      // matching the Rust server; `is_user_typing` below stays `.stdin`-only.
+      last_stdin_at: newestInputAt(lastStdinAt, inputAt),
       // Precedence: exited stays exited; the Rust supervisor's unresponsive flag is
       // an authoritative wedge signal (`stuck`); then a blocked menu (`needs_input`);
       // else the base live status — so the console's dot matches `ay ls`. (A dead
@@ -3988,7 +4321,9 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
             const seen = new Set<number>();
             for (const r of list) {
               seen.add(r.pid);
-              const j = JSON.stringify(r);
+              // `observed_at` is restamped every poll: keep it out of the comparison
+              // (it is still in the payload sent).
+              const j = lsRowChangeKey(r);
               if (sent.get(r.pid) !== j) {
                 upsert.push(r);
                 sent.set(r.pid, j);
@@ -4267,7 +4602,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     // `ay serve install` can tell whether the live daemon is stale and roll it
     // forward. A daemon too old to expose this just 404s → treated as outdated.
     if (req.method === "GET" && p === "/api/version") {
-      return Response.json({ version: getInstalledPackage().version });
+      return Response.json(serveVersionPayload());
     }
 
     // GET /api/spawn-config — read-only disclosure of WHETHER a host-local spawn
@@ -4549,7 +4884,13 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       try {
         const record = await resolveOne(keyword, defaultOpts({ all: true }));
         const snap = await snapshotStatus(record);
-        return Response.json(snap);
+        const body = scopedStatusBody(
+          authResult.kind === "scoped" ? authResult.scope : undefined,
+          record,
+          snap,
+        );
+        if (!body) return new Response("scoped token: not bound to this agent", { status: 403 });
+        return Response.json(body);
       } catch (e) {
         return new Response((e as Error).message, { status: 404 });
       }
@@ -4759,6 +5100,112 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       });
     }
 
+    // GET /api/events/:keyword — SSE streaming of normalized AyEvent JSONL
+    const eventsM = /^\/api\/events\/(.+)$/.exec(p);
+    if (req.method === "GET" && eventsM) {
+      const keyword = decodeURIComponent(eventsM[1]!);
+      try {
+        const record = await resolveOne(keyword, defaultOpts());
+        const { eventFile } = await import("./stream/state.ts");
+        const eventsPath = eventFile(record);
+        let cleanup = () => {};
+        const stream = new ReadableStream({
+          async start(ctrl) {
+            const enc = new TextEncoder();
+            const sendEvent = (line: string) => {
+              const t = line.trim();
+              if (!t) return;
+              try {
+                const parsed = JSON.parse(t);
+                ctrl.enqueue(enc.encode(`data: ${JSON.stringify(parsed)}\n\n`));
+              } catch {}
+            };
+            const ping = () => ctrl.enqueue(enc.encode(": ping\n\n"));
+            let offset = 0;
+            let pending = "";
+            let closed = false;
+
+            const initBuf = await readFile(eventsPath).catch(() => Buffer.alloc(0));
+            const start = Math.max(0, initBuf.length - 256 * 1024);
+            let initText = new TextDecoder().decode(initBuf.slice(start));
+            let skipped = 0;
+            if (start > 0) {
+              const nl = initText.indexOf("\n");
+              if (nl !== -1) {
+                skipped = nl + 1;
+                initText = initText.slice(skipped);
+              } else {
+                initText = "";
+              }
+            }
+            const lastNl = initText.lastIndexOf("\n");
+            if (lastNl !== -1) {
+              for (const line of initText.slice(0, lastNl).split("\n")) sendEvent(line);
+              offset = start + skipped + lastNl + 1;
+            } else {
+              offset = initBuf.length;
+            }
+
+            const heartbeat = setInterval(() => {
+              if (!closed) ping();
+            }, 15_000);
+            let reading = false;
+            const poll = setInterval(async () => {
+              if (closed || reading) return;
+              reading = true;
+              try {
+                const fh = await open(eventsPath, "r").catch(() => null);
+                if (!fh) return;
+                try {
+                  const { size } = await fh.stat();
+                  if (size < offset) {
+                    offset = 0;
+                    pending = "";
+                  }
+                  if (size > offset) {
+                    const buf = Buffer.alloc(Math.min(size - offset, 256 * 1024));
+                    const { bytesRead } = await fh.read(buf, 0, buf.length, offset);
+                    offset += bytesRead;
+                    pending += buf.subarray(0, bytesRead).toString("utf8");
+                    let nl: number;
+                    while ((nl = pending.indexOf("\n")) !== -1) {
+                      const line = pending.slice(0, nl);
+                      pending = pending.slice(nl + 1);
+                      sendEvent(line);
+                    }
+                  }
+                } finally {
+                  await fh.close().catch(() => {});
+                }
+              } finally {
+                reading = false;
+              }
+            }, 60);
+
+            cleanup = () => {
+              if (closed) return;
+              closed = true;
+              clearInterval(heartbeat);
+              clearInterval(poll);
+            };
+          },
+          cancel() {
+            cleanup();
+          },
+        });
+        req.signal.addEventListener("abort", () => cleanup(), { once: true });
+        return new Response(stream, {
+          headers: {
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+            connection: "keep-alive",
+          },
+        });
+      } catch (e) {
+        return new Response(String(e), { status: 404 });
+      }
+    }
+
     // GET /api/tail/:keyword  — SSE streaming
     const tailM = /^\/api\/tail\/(.+)$/.exec(p);
     if (req.method === "GET" && tailM) {
@@ -4945,9 +5392,15 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     if (req.method === "POST" && p === "/api/send") {
       let body: {
         keyword: string;
-        msg: string;
+        expectedPid?: number;
+        expectedCli?: string;
+        expectedAgentId?: string;
+        expectedStartedAt?: number;
+        msg?: string;
         code?: string;
         from?: MailParty | null;
+        interrupt?: boolean;
+        answer?: { reqId?: string; req_id?: string; choice: string };
         /** Set by a viewer forwarding its terminal's raw bytes — see the record
          * below. Absent from every `ay send`, and from older consoles. */
         raw?: boolean;
@@ -4980,8 +5433,75 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       }
       try {
         const record = await resolveOne(keyword, defaultOpts());
+        const mismatch = sendTargetMismatch(record, body);
+        if (mismatch) return new Response(mismatch, { status: 409 });
         if (!record.fifo_file)
           return new Response(`pid ${record.pid}: no fifo_file`, { status: 409 });
+        const recordWireInbox = () =>
+          recordWireSendInbox({
+            record,
+            from,
+            msg,
+            code,
+            raw,
+            stream: record.mode === "stream",
+          });
+        const recheckLocked = () =>
+          recheckGuardedSendTarget(record, body, {
+            resolve: (kw) => resolveOne(kw, defaultOpts({ active: true })),
+            alive: isPidAlive,
+          });
+        if (record.mode === "stream") {
+          const { randomUUID } = await import("node:crypto");
+          const lines: string[] = [];
+          if (body.answer?.choice) {
+            const reqId = body.answer.reqId ?? body.answer.req_id ?? "";
+            lines.push(JSON.stringify({ type: "ay_answer", reqId, choice: body.answer.choice }));
+          }
+          const wantsInterrupt =
+            Boolean(body.interrupt) ||
+            ["ctrl-c", "ctrl+c", "esc", "escape"].includes(code.toLowerCase());
+          if (wantsInterrupt) {
+            lines.push(
+              JSON.stringify({
+                type: "control_request",
+                request_id: randomUUID(),
+                request: { subtype: "interrupt" },
+              }),
+            );
+          }
+          let receiptId: string | undefined;
+          if (msg) {
+            receiptId = randomUUID();
+            lines.push(
+              JSON.stringify({
+                type: "user",
+                uuid: receiptId,
+                message: { role: "user", content: msg },
+              }),
+            );
+          }
+          if (!lines.length) return new Response("empty stream payload", { status: 400 });
+          let streamGone: string | null = null;
+          await withIpcLock(record.pid, async () => {
+            streamGone = await recheckLocked();
+            if (streamGone) return;
+            await writeToIpc(record.fifo_file!, lines.join("\n") + "\n");
+          });
+          if (streamGone) return new Response(streamGone, { status: 409 });
+          // Delivered stream input: stamp the shared `.input` marker (never `.stdin`).
+          await touchInputActivity(record.pid);
+          await recordWireInbox();
+          return Response.json({
+            ok: true,
+            pid: record.pid,
+            cli: record.cli,
+            cwd: record.cwd,
+            agentId: record.agent_id,
+            mode: "stream",
+            receiptId,
+          });
+        }
         // A viewer's xterm answering the TUI's cursor/DA query: the wrapper
         // already answered, so a second reply is only a stray-byte risk.
         if (isRedundantViewerReply(raw, msg)) return Response.json({ ok: true, dropped: "reply" });
@@ -5005,12 +5525,19 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         // nothing spliced between them. The ~200ms settle gap below is a wide
         // window for another writer (a second viewer, an `ay send`) to land
         // bytes mid-message — see ts/ipcLock.ts.
+        let ptyGone: string | null = null;
         await withIpcLock(
           record.pid,
           async () => {
+            ptyGone = await recheckLocked();
+            if (ptyGone) return;
             if (text && trailing) {
               await writeToIpc(fifo, text);
               await new Promise((r) => setTimeout(r, 200));
+              // The settle gap is long enough for a guarded target to exit or be
+              // replaced; don't send its Enter to whatever now owns the fifo.
+              ptyGone = await recheckLocked();
+              if (ptyGone) return;
               await writeToIpc(fifo, trailing);
             } else {
               await writeToIpc(fifo, text + trailing);
@@ -5021,11 +5548,12 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
               `warning: /api/send writing pid ${record.pid} without the input lock (${why})\n`,
             ),
         );
+        if (ptyGone) return new Response(ptyGone, { status: 409 });
         // Record this write for the stdin flash / sort. A payload that is purely a
         // terminal auto-reply (xterm answering the TUI's cursor/DA query, forwarded
         // over this same wire) is protocol noise, not input — stamp anyDaemonWriteAt
         // but not the "meaningful" time, so a resize/redraw can't trip the flash.
-        await noteStdinWrite(record.pid, record.fifo_file, !isTerminalReply(msg));
+        await noteStdinWrite(record.pid, record.fifo_file, isMeaningfulSendInput(msg));
         // Record the recipient's inbox on THIS host (the sender records its own
         // outbox on its host). The sender crossed the wire, so `from.cwd` names a
         // path on another machine — mark it remote so the peer's cwd isn't misread
@@ -5036,37 +5564,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         // reports — and marks those writes `raw`. `shouldRecord` drops them: the
         // mailbox is a message log, and mouse/keypress shapes are exactly the ones
         // no byte-level predicate may claim (ts/messageLog.ts).
-        if (msg) {
-          const senderParty: MailParty | null =
-            from && typeof from === "object" && typeof from.pid === "number"
-              ? {
-                  pid: from.pid,
-                  cli: String(from.cli ?? "?"),
-                  cwd: String(from.cwd ?? ""),
-                  agent_id: from.agent_id ?? undefined,
-                }
-              : null;
-          await recordInbox({
-            at: Date.now(),
-            // Unattributed HTTP, not a person: the console, a remote `ay send`
-            // that sent no `from`, any client at all. Recorded so a listing can
-            // never mistake it for the operator.
-            origin: senderParty ? undefined : "wire",
-            from: senderParty,
-            to: {
-              pid: record.pid,
-              cli: record.cli,
-              cwd: record.cwd,
-              agent_id: record.agent_id,
-            },
-            kind: raw === true ? "terminal" : undefined,
-            body: msg,
-            code: code.toLowerCase() === "enter" ? undefined : code.toLowerCase(),
-            confirmed: true,
-            wrapped: false,
-            remote: senderParty ? "wire" : undefined,
-          });
-        }
+        await recordWireInbox();
         return Response.json({
           ok: true,
           pid: record.pid,
@@ -6138,6 +6636,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       return serveUiFile("room-client.js", "text/javascript; charset=utf-8");
     if (req.method === "GET" && p === "/console-logic.js")
       return serveUiFile("console-logic.js", "text/javascript; charset=utf-8");
+    if (req.method === "GET" && p === "/stream-view.js")
+      return serveUiFile("stream-view.js", "text/javascript; charset=utf-8");
     // rtc.js is a STATIC import of the console module (import { RTCClient }) — a
     // 401 here fails the whole module link and the console never boots.
     if (req.method === "GET" && p === "/rtc.js")

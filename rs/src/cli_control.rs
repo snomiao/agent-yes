@@ -90,6 +90,11 @@ pub fn control_code_from_name(name: &str) -> Result<String, String> {
     match name {
         "enter" | "cr" | "return" => Ok("\r".to_string()),
         "alt-m" | "alt+m" => Ok("\x1bm".to_string()),
+        "ctrl-x-ctrl-s" | "ctrl+x+ctrl+s" | "ctrl-x ctrl-s" | "ctrl+x ctrl+s" => {
+            Ok("\x18\x13".to_string())
+        }
+        "ctrl-x" | "ctrl+x" | "ctrlx" => Ok("\x18".to_string()),
+        "ctrl-s" | "ctrl+s" | "ctrls" => Ok("\x13".to_string()),
         "esc" | "escape" => Ok("\x1b".to_string()),
         "ctrl-c" | "ctrlc" => Ok("\x03".to_string()),
         "ctrl-y" | "ctrly" => Ok("\x19".to_string()),
@@ -753,10 +758,11 @@ pub fn party_matches(party: Option<&MailParty>, agent_id: Option<&str>, pid: Opt
     let Some(p) = party else {
         return false;
     };
-    if let (Some(aid), Some(paid)) = (agent_id, p.agent_id.as_deref()) {
-        if !aid.is_empty() && aid == paid {
-            return true;
-        }
+    if let (Some(aid), Some(paid)) = (
+        agent_id.filter(|s| !s.is_empty()),
+        p.agent_id.as_deref().filter(|s| !s.is_empty()),
+    ) {
+        return aid == paid;
     }
     if let Some(target_pid) = pid {
         if p.pid == target_pid {
@@ -2030,6 +2036,897 @@ fn restart_hint_lines(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchFlags {
+    pub wrapper: Vec<String>,
+    /// Native flags written after the positional CLI name.
+    pub native: Vec<String>,
+    pub passthrough: Vec<String>,
+}
+
+const PARENT_LINK_ENV: &[&str] = &[
+    "AGENT_YES_PID",
+    "AGENT_YES_PARENT_PID",
+    "AGENT_YES_CWD",
+    "AGENT_YES_CLI",
+];
+
+fn is_wrapper_bool_flag(name: &str) -> bool {
+    const BOOLS: &[&str] = &[
+        "-y",
+        "-c",
+        "-v",
+        "-h",
+        "--yes",
+        "--continue",
+        "--verbose",
+        "--stream",
+        "--attach",
+        "--foreground",
+        "--detach",
+        "--queue",
+        "--install",
+        "--use-skills",
+        "--swarm-hint",
+        "--stdpush",
+        "--ipc",
+        "--fifo",
+        "--tray",
+        "--rust",
+        "--force-tty",
+        "--no-tty",
+        "--experimental-swarm",
+        "--version",
+        "--help",
+    ];
+    if BOOLS.contains(&name) {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix("--no-") {
+        let pos = format!("--{rest}");
+        return BOOLS.contains(&pos.as_str()) || pos == "--robust";
+    }
+    false
+}
+
+fn is_wrapper_value_flag(name: &str) -> bool {
+    matches!(
+        name,
+        "-t" | "-e"
+            | "-i"
+            | "-a"
+            | "--worktree"
+            | "--logFile"
+            | "--log-file"
+            | "--timeout"
+            | "--idle-timeout"
+            | "--exit-on-idle"
+            | "--idle"
+            | "--idle-action"
+            | "--ia"
+            | "--append-prompt"
+            | "--auto"
+            | "--swarm"
+            | "--swarm-topic"
+            | "--swarm-listen"
+            | "--swarm-bootstrap"
+    )
+}
+
+fn is_internal_drop_value_flag(name: &str) -> bool {
+    matches!(name, "--adopt-pty-fd" | "--child-pid" | "--handoff-state")
+}
+
+fn is_interpreter_bin(bin: &str) -> bool {
+    let base = bin.rsplit(['/', '\\']).next().unwrap_or(bin);
+    let lower = base.to_ascii_lowercase();
+    matches!(lower.as_str(), "bun" | "bun.exe" | "node" | "node.exe")
+}
+
+fn is_cli_bound_script(script: &str) -> bool {
+    let base = script.rsplit(['/', '\\']).next().unwrap_or(script);
+    let trimmed = base
+        .strip_suffix(".js")
+        .or_else(|| base.strip_suffix(".ts"))
+        .or_else(|| base.strip_suffix(".mjs"))
+        .or_else(|| base.strip_suffix(".cjs"))
+        .or_else(|| base.strip_suffix(".exe"))
+        .unwrap_or(base);
+    !matches!(
+        trimmed,
+        "" | "agent-yes" | "agent" | "cli" | "cli-yes" | "ay"
+    )
+}
+
+/// Recover the launch flags from a live agent's argv (mirrors
+/// `launchFlagsFromArgv` in `ts/subcommands.ts`).
+/// Boolean native flags of the Claude stream launch parser (`split_claude_args`
+/// in `stream/detect.rs`): a bare word after one is the prompt, not its value.
+const STREAM_BOOLEAN_FLAGS: &[&str] = &[
+    "-p",
+    "--print",
+    "--verbose",
+    "--replay-user-messages",
+    "--continue",
+    "-c",
+    "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions",
+    "--no-session-persistence",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--include-partial-messages",
+    "--include-hook-events",
+    "-x",
+    "--stream-json",
+    "--stream-json-input",
+    "--stream-partial-output",
+];
+
+/// Codex's boolean flags: a bare word after one is the prompt (or a subcommand
+/// argument), never its value. Mirrors `CODEX_BOOLEAN_FLAGS` in `ts/subcommands.ts`.
+pub const CODEX_BOOLEAN_FLAGS: &[&str] = &[
+    "--json",
+    "--experimental-json",
+    "--full-auto",
+    "--oss",
+    "--skip-git-repo-check",
+    "--search",
+    "--yolo",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--ephemeral",
+    "--last",
+    "--all",
+    "--no-alt-screen",
+    // `codex exec review`: review the working tree's uncommitted changes.
+    "--uncommitted",
+];
+
+/// Index of the `exec` / `resume` subcommand in Codex's own args, past any global options in
+/// front of it (`["--model", "m", "exec", "--json"]` -> 2), or `None` when the first bare word
+/// is not one of them (or `--` comes first). A flag takes the next bare word as its value unless
+/// it is `--flag=value` or a Codex boolean. Mirrors `codexSubcommandIndex` in `ts/codexFlags.ts`.
+pub fn codex_subcommand_index(args: &[String]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            return None;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            return (arg == "exec" || arg == "resume").then_some(i);
+        }
+        if !arg.contains('=') && !CODEX_BOOLEAN_FLAGS.contains(&arg.as_str()) {
+            if args.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Index of the nested `resume` / `review` word among exec's carried args, past exec's own
+/// options and their values, or `None`. Mirrors `codexNestedWordIndex` in `ts/subcommands.ts`.
+pub fn nested_word_index(native: &[String]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < native.len() {
+        let arg = &native[i];
+        if arg == "--" {
+            return None;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            return (arg == "resume" || arg == "review").then_some(i);
+        }
+        if !arg.contains('=')
+            && !CODEX_BOOLEAN_FLAGS.contains(&arg.as_str())
+            && native.get(i + 1).is_some_and(|next| !next.starts_with('-'))
+        {
+            i += 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Index of the `exec` / `app-server` word among carried Codex args, past the top-level options
+/// in front of it, or `None`. Mirrors `codexLeadIndex` in `ts/subcommands.ts`.
+pub fn codex_lead_index(args: &[String]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            return None;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            return (arg == "exec" || arg == "app-server").then_some(i);
+        }
+        if !arg.contains('=')
+            && !CODEX_BOOLEAN_FLAGS.contains(&arg.as_str())
+            && args.get(i + 1).is_some_and(|next| !next.starts_with('-'))
+        {
+            i += 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Like [`codex_subcommand_index`] but also finds `app-server` (the options-aware lookup the
+/// launch parser needs); `main.rs` prompt placement only cares about `exec` / `resume`.
+pub fn codex_native_subcommand_index(args: &[String]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            return None;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            return (arg == "exec" || arg == "resume" || arg == "app-server").then_some(i);
+        }
+        if !arg.contains('=')
+            && !CODEX_BOOLEAN_FLAGS.contains(&arg.as_str())
+            && args.get(i + 1).is_some_and(|next| !next.starts_with('-'))
+        {
+            i += 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+pub fn launch_flags_from_argv(argv: &[String], cli: &str, prompt: Option<&str>) -> LaunchFlags {
+    launch_flags_from_argv_opts(argv, cli, prompt, false)
+}
+
+/// Same as [`launch_flags_from_argv`]; `stream` marks a recorded stream session.
+pub fn launch_flags_from_argv_opts(
+    argv: &[String],
+    cli: &str,
+    _prompt: Option<&str>,
+    stream: bool,
+) -> LaunchFlags {
+    let mut i = 1usize;
+    let mut script = argv.first().map(String::as_str).unwrap_or("");
+    if is_interpreter_bin(script)
+        && argv
+            .get(1)
+            .is_some_and(|next| !next.is_empty() && !next.starts_with('-'))
+    {
+        script = argv[1].as_str();
+        i = 2;
+    }
+    let rest = argv.get(i..).unwrap_or(&[]);
+    let mut wrapper = Vec::new();
+    let mut native = Vec::new();
+    let passthrough = Vec::new();
+    let mut cli_selected = is_cli_bound_script(script);
+    let mut after_positional_cli = false;
+    let mut exec_seen = false;
+    let mut review_seen = false;
+    let mut saw_bare = false;
+    // `--stream` launches treat the first `--` as the wrapper separator and
+    // parse what follows as native stream flags.
+    let dash_at = rest.iter().position(|t| t == "--").unwrap_or(rest.len());
+    // Also stream when recorded as a stream session or when the native stream
+    // flags (`--output-format stream-json`) make the launch an implicit stream.
+    // The Rust handoff `--cli=<cli> … -- <native>` ends wrapper flags at `--`. With a
+    // positional CLI (`ay --stream claude -- explain --model x`) everything after `--`
+    // is literal prompt text: it neither promotes flags nor implies a stream.
+    let cli_flag_launch = rest[..dash_at]
+        .iter()
+        .any(|t| t == "--cli" || t.starts_with("--cli="));
+    let mut via_cli_flag = false;
+    // True once a native flag followed `--cli=<cli>`: the ambiguous short flags are native.
+    let mut native_started = false;
+    let implicit_scan: &[String] = if cli_flag_launch {
+        rest
+    } else {
+        &rest[..dash_at]
+    };
+    let implicit_stream = implicit_scan.iter().enumerate().any(|(idx, t)| {
+        ((t == "--output-format" || t == "--input-format")
+            && implicit_scan
+                .get(idx + 1)
+                .is_some_and(|v| v == "stream-json"))
+            || t == "--output-format=stream-json"
+            || t == "--input-format=stream-json"
+    });
+    let stream_launch = stream
+        || implicit_stream
+        || rest[..dash_at]
+            .iter()
+            .any(|t| t == "--stream" || t == "--stream=true");
+    let mut stream_sep_seen = false;
+
+    let mut k = 0usize;
+    while k < rest.len() {
+        let a = &rest[k];
+        if a == "--" && stream_launch && !stream_sep_seen && cli_flag_launch {
+            stream_sep_seen = true;
+            after_positional_cli = true;
+            cli_selected = true;
+            k += 1;
+            continue;
+        }
+        if a == "--" {
+            // Everything after `--` is prompt text to the launch parsers (the
+            // stored prompt replays it), never native flags: drop it all.
+            break;
+        }
+
+        if a.starts_with('-') && a != "-" {
+            let (name, has_eq) = match a.find('=') {
+                Some(eq) if eq > 0 => (&a[..eq], true),
+                _ => (a.as_str(), false),
+            };
+
+            if !after_positional_cli {
+                if name == "--cli" {
+                    if !has_eq && k + 1 < rest.len() {
+                        k += 1;
+                    }
+                    cli_selected = true;
+                    via_cli_flag = true;
+                    k += 1;
+                    continue;
+                }
+                // Past the first native flag, clap's trailing args are the wrapped CLI's
+                // own: every later option (`--verbose`, `-c key=val`, `-p profile`, the
+                // attached `-p=x` forms) is native, never pulled back into the wrapper.
+                // `--prompt` stays the wrapper's: the prompt is replayed separately, so keeping it
+                // native would duplicate it on relaunch.
+                let ambiguous_short = native_started && name != "--prompt";
+                if !ambiguous_short && (name == "--prompt" || name == "-p") {
+                    if !has_eq && k + 1 < rest.len() {
+                        k += 1;
+                    }
+                    k += 1;
+                    continue;
+                }
+                if !ambiguous_short && (name == "-c" || name == "--continue") {
+                    k += 1;
+                    continue;
+                }
+                if is_internal_drop_value_flag(name) {
+                    if !has_eq && k + 1 < rest.len() {
+                        k += 1;
+                    }
+                    k += 1;
+                    continue;
+                }
+                if !ambiguous_short && is_wrapper_bool_flag(name) {
+                    wrapper.push(a.clone());
+                    // Keep an explicit `--yes false` / `--yes true` value paired with its flag.
+                    if !has_eq && rest.get(k + 1).is_some_and(|v| v == "true" || v == "false") {
+                        k += 1;
+                        wrapper.push(rest[k].clone());
+                    }
+                    k += 1;
+                    continue;
+                }
+                // Past the first native flag after `--cli=<cli>`, `-r` is the wrapped CLI's
+                // own (Claude's resume shorthand), not the wrapper's `--robust`.
+                if !ambiguous_short && (name == "-r" || name == "--robust") {
+                    wrapper.push(a.clone());
+                    if !has_eq
+                        && rest
+                            .get(k + 1)
+                            .is_some_and(|next| next == "true" || next == "false")
+                    {
+                        k += 1;
+                        wrapper.push(rest[k].clone());
+                    }
+                    k += 1;
+                    continue;
+                }
+                if !ambiguous_short && is_wrapper_value_flag(name) {
+                    wrapper.push(a.clone());
+                    if !has_eq && k + 1 < rest.len() {
+                        k += 1;
+                        wrapper.push(rest[k].clone());
+                    }
+                    k += 1;
+                    continue;
+                }
+            }
+
+            // Native flags replay after the positional CLI name, never after
+            // `--` (the launch parsers treat everything after `--` as prompt).
+            // Every other flag reaches the wrapped CLI: it must replay after the
+            // CLI selector, never among wrapper flags (`--cli=claude --model m`
+            // misparses).
+            if cli == "claude" && a == "-c" {
+                k += 1;
+                continue;
+            }
+            // The `--last` of an `exec resume --last` relaunch is re-supplied by restart.
+            if exec_seen && a == "--last" && k > 0 && rest[k - 1] == "resume" {
+                k += 1;
+                continue;
+            }
+            let target = &mut native;
+            target.push(a.clone());
+            // Clap's trailing args start at the first non-wrapper flag after
+            // `--cli=<cli>`: from here on `-c` / `-p` are the wrapped CLI's own flags.
+            if via_cli_flag {
+                native_started = true;
+            }
+            // Claude's stream booleans only: `-c` / `-p` take values for Codex.
+            let stream_bool = stream_launch
+                && after_positional_cli
+                && cli == "claude"
+                && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
+            // Claude's boolean flags never take a value, interactive launches included.
+            let claude_bool = cli == "claude" && STREAM_BOOLEAN_FLAGS.contains(&a.as_str());
+            let codex_bool = cli.starts_with("codex") && CODEX_BOOLEAN_FLAGS.contains(&a.as_str());
+            if !has_eq
+                && !stream_bool
+                && !claude_bool
+                && !codex_bool
+                && rest.get(k + 1).is_some_and(|next| !next.starts_with('-'))
+            {
+                k += 1;
+                target.push(rest[k].clone());
+            }
+            k += 1;
+            continue;
+        }
+
+        if !cli_selected && (a == cli || a.strip_suffix("-yes") == Some(cli)) {
+            cli_selected = true;
+            after_positional_cli = true;
+        } else if cli_selected && !after_positional_cli && a == "resume" {
+            // Restart relaunches as `--cli=<cli> resume ... <native flags>`: the
+            // positional resume subcommand is the native boundary next time.
+            after_positional_cli = true;
+        } else if cli.starts_with("codex")
+            && cli_selected
+            && !saw_bare
+            && (if a == "exec" || a == "app-server" {
+                !exec_seen
+            } else {
+                a == "resume" && exec_seen && !review_seen
+            })
+        {
+            // Codex `exec` defines the protocol (non-interactive / `--json`): keep
+            // it as the native head; the `resume` of an `exec resume` relaunch is
+            // re-supplied by restart itself.
+            if a == "exec" || a == "app-server" {
+                // Global flags that came first (`codex --search exec --json`) stay in front of
+                // it: they are Codex's top-level options, which `exec` itself does not accept.
+                // `app-server` is likewise protocol-defining (never resumed).
+                native.push(a.clone());
+                exec_seen = true;
+            }
+            after_positional_cli = true;
+        } else if cli.starts_with("codex")
+            && cli_selected
+            && !saw_bare
+            && exec_seen
+            && !review_seen
+            && a == "review"
+        {
+            // `exec review` is the nested native review subcommand (a bare `review` here is
+            // never a flag's value: flags consume their values above), not prompt text.
+            // exec's own options that came first stay in front of it; its own flags follow.
+            native.push(a.clone());
+            review_seen = true;
+            after_positional_cli = true;
+        } else {
+            // Any other bare word is prompt text; a later `exec` belongs to it.
+            saw_bare = true;
+        }
+        k += 1;
+    }
+
+    LaunchFlags {
+        wrapper,
+        native,
+        passthrough,
+    }
+}
+
+/// Claude's short resume flag `-r <session-id>` (or `-r=<id>`) and `--session-id <uuid>`
+/// (or `--session-id=<uuid>`), dropped from the NATIVE
+/// flags only (the wrapper's `-r` is `--robust`). Mirrors `withoutClaudeShortResume`.
+pub fn without_claude_short_resume(flags: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < flags.len() {
+        let a = &flags[i];
+        if a == "-r" || a == "--session-id" {
+            if flags.get(i + 1).is_some_and(|n| !n.starts_with('-')) {
+                i += 1;
+            }
+        } else if !a.starts_with("-r=") && !a.starts_with("--session-id=") {
+            out.push(a.clone());
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Split resume args into wrapper flags (`--continue`, ...) and the wrapped CLI's own
+/// (`--resume <id>` / `--resume=<id>`). Mirrors `splitResumeArgs` in `ts/subcommands.ts`.
+pub fn split_resume_args(resume_args: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut wrapper = Vec::new();
+    let mut native = Vec::new();
+    let mut i = 0;
+    while i < resume_args.len() {
+        let a = &resume_args[i];
+        if a == "--resume" || a.starts_with("--resume=") {
+            native.push(a.clone());
+            if a == "--resume" && resume_args.get(i + 1).is_some_and(|n| !n.starts_with('-')) {
+                i += 1;
+                native.push(resume_args[i].clone());
+            }
+        } else {
+            wrapper.push(a.clone());
+        }
+        i += 1;
+    }
+    (wrapper, native)
+}
+
+/// Drop session-resume flags from carried launch flags (mirrors
+/// `withoutResumeFlags` in `ts/subcommands.ts`).
+pub fn without_resume_flags(
+    flags: &[String],
+    resume_args: &[String],
+    restore_args: &[String],
+) -> Vec<String> {
+    let mut valued: HashSet<String> = HashSet::from(["--resume".to_string()]);
+    let mut bare: HashSet<String> = HashSet::from(["--continue".to_string()]);
+    for list in [resume_args, restore_args] {
+        for (i, a) in list.iter().enumerate() {
+            if !a.starts_with('-') {
+                continue;
+            }
+            if list.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
+                valued.insert(a.clone());
+            } else {
+                bare.insert(a.clone());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < flags.len() {
+        let a = &flags[i];
+        let eq = if a.starts_with("--") {
+            a.find('=')
+        } else {
+            None
+        };
+        let name = match eq {
+            Some(pos) if pos > 0 => &a[..pos],
+            _ => a.as_str(),
+        };
+        if valued.contains(name) {
+            if eq.is_none() && flags.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if bare.contains(a.as_str()) {
+            i += 1;
+            continue;
+        }
+        out.push(a.clone());
+        i += 1;
+    }
+    out
+}
+
+/// `-p x` / `-p=x` -> `--profile x` / `--profile=x`, `-c k=v` / `-c=k=v` -> `--config ...`.
+/// Mirrors `normalizeCodexShortFlags` in `ts/subcommands.ts`.
+pub fn normalize_codex_short_flags(flags: &[String]) -> Vec<String> {
+    flags
+        .iter()
+        .map(|flag| match flag.as_str() {
+            "-p" => "--profile".to_string(),
+            "-c" => "--config".to_string(),
+            f if f.starts_with("-p=") => format!("--profile={}", &f[3..]),
+            f if f.starts_with("-c=") => format!("--config={}", &f[3..]),
+            _ => flag.clone(),
+        })
+        .collect()
+}
+
+/// Build the argv (after the `agent-yes` executable) for `ay restart` (mirrors
+/// `buildRestartArgv` in `ts/subcommands.ts`).
+pub fn build_restart_argv(
+    cli: &str,
+    live_argv: Option<&[String]>,
+    prompt: Option<&str>,
+    resume_args: &[String],
+    restore_args: &[String],
+    fresh: bool,
+) -> Vec<String> {
+    build_restart_argv_opts(
+        cli,
+        live_argv,
+        prompt,
+        resume_args,
+        restore_args,
+        fresh,
+        false,
+    )
+}
+
+/// Same as [`build_restart_argv`]; `stream` marks a recorded stream session.
+pub fn build_restart_argv_opts(
+    cli: &str,
+    live_argv: Option<&[String]>,
+    prompt: Option<&str>,
+    resume_args: &[String],
+    restore_args: &[String],
+    fresh: bool,
+    stream: bool,
+) -> Vec<String> {
+    let launch = match live_argv {
+        Some(argv) => launch_flags_from_argv_opts(argv, cli, prompt, stream),
+        None => LaunchFlags {
+            wrapper: Vec::new(),
+            native: Vec::new(),
+            passthrough: Vec::new(),
+        },
+    };
+    // On --fresh, `resume_args` is the replayed prompt, not resume flags.
+    let resume_flag_args: &[String] = if fresh { &[] } else { resume_args };
+    let wrapper = without_resume_flags(&launch.wrapper, resume_flag_args, restore_args);
+    let native_no_resume = without_resume_flags(&launch.native, resume_flag_args, restore_args);
+    let all_native = if cli == "claude" {
+        without_claude_short_resume(&native_no_resume)
+    } else {
+        native_no_resume
+    };
+    let passthrough = without_resume_flags(&launch.passthrough, resume_flag_args, restore_args);
+    // Codex `exec` defines the protocol: it leads the relaunch, before any
+    // `resume` subcommand (`exec resume --last --json`), never as prompt text.
+    let lead_at = if cli.starts_with("codex") {
+        codex_lead_index(&all_native)
+    } else {
+        None
+    };
+    let proto_lead: Option<String> = lead_at.map(|i| all_native[i].clone());
+    let exec_lead = proto_lead.is_some();
+    // Top-level Codex options that preceded `exec` / `app-server` stay in front of it.
+    // `-p` / `-c` are spelled out: behind `--cli=<cli>` they would read as the wrapper's own
+    // `--prompt` / `--continue`.
+    let globals: Vec<String> =
+        lead_at.map_or_else(Vec::new, |i| normalize_codex_short_flags(&all_native[..i]));
+    let native: Vec<String> = match lead_at {
+        Some(i) => all_native[i + 1..].to_vec(),
+        None => all_native,
+    };
+    // `exec review` is one-shot and never resumed: relaunch it as it was, parent options in
+    // front of `review`, with no `resume` in its place. A fresh restart keeps the explicit
+    // instructions it was given; any other restart carries none.
+    if proto_lead.as_deref() == Some("exec") {
+        if let Some(at) = nested_word_index(&native) {
+            if native[at] == "review" {
+                let mut out = vec![format!("--cli={cli}")];
+                out.extend(wrapper);
+                out.extend(globals);
+                out.push("exec".to_string());
+                out.extend(native);
+                let text = if fresh {
+                    resume_args.join(" ")
+                } else {
+                    String::new()
+                };
+                if !text.is_empty() {
+                    if text.starts_with('-') {
+                        out.push("--".to_string());
+                    }
+                    out.push(text);
+                }
+                if !passthrough.is_empty() {
+                    out.push("--".to_string());
+                    out.extend(passthrough);
+                }
+                return out;
+            }
+        }
+    }
+    // Only treat `resume_args` as a replayed prompt when explicitly `fresh`
+    // (never guess from `!starts_with('-')`, because CLIs like Codex resume
+    // with positional subcommands such as `["resume", "--last"]`).
+    let is_fresh_prompt = fresh && !resume_args.is_empty();
+    let tail: Vec<String> = if passthrough.is_empty() {
+        Vec::new()
+    } else {
+        std::iter::once("--".to_string())
+            .chain(passthrough.iter().cloned())
+            .collect()
+    };
+    let cli_flag = format!("--cli={cli}");
+
+    // `app-server` is a protocol server: no resume, no prompt, just the subcommand and flags.
+    if proto_lead.as_deref() == Some("app-server") {
+        let mut out = vec![cli_flag];
+        out.extend(wrapper);
+        out.extend(globals);
+        out.push("app-server".to_string());
+        out.extend(native);
+        out.extend(tail);
+        return out;
+    }
+
+    if exec_lead {
+        let mut out = vec![cli_flag];
+        if is_fresh_prompt {
+            let text = resume_args.join(" ");
+            if text.starts_with('-') {
+                out.push(format!("--prompt={text}"));
+            } else {
+                out.push("--prompt".to_string());
+                out.push(text);
+            }
+            out.extend(wrapper);
+            out.extend(globals);
+            out.push("exec".to_string());
+        } else {
+            out.extend(wrapper);
+            out.extend(globals);
+            out.push("exec".to_string());
+            // `exec`'s own options stay in front of `resume`: Codex's `exec resume` parser
+            // rejects parent `exec` options written after the subcommand.
+            out.extend(native);
+            out.extend(resume_args.iter().cloned());
+            out.extend(tail);
+            return out;
+        }
+        out.extend(native);
+        out.extend(tail);
+        return out;
+    }
+
+    if is_fresh_prompt {
+        // Always an explicit --prompt, never a bare positional or a `--` delimiter: the
+        // launch parsers would otherwise swallow the first word as the CLI selector or
+        // read a dash-leading / `resume` / `exec` prompt as a flag or subcommand.
+        let text = resume_args.join(" ");
+        // With native flags the CLI name is positional, so a prompt that equals a supported
+        // CLI name must be one `--prompt=<text>` token, never a separate word.
+        let mut head = if text.starts_with('-') || !native.is_empty() {
+            vec![format!("--prompt={text}")]
+        } else {
+            vec!["--prompt".to_string(), text]
+        };
+        head.extend(wrapper);
+        // Native flags need the positional CLI name to reach the wrapped CLI. Past that name
+        // the launch parsers still read Codex's `-p` / `-c` as the wrapper's `--prompt` /
+        // `--continue` aliases, so spell them `--profile` / `--config` here.
+        let mut out = Vec::new();
+        if native.is_empty() {
+            out.push(cli_flag);
+            out.extend(head);
+        } else {
+            out.extend(head);
+            out.push(cli.to_string());
+            if cli.starts_with("codex") {
+                out.extend(normalize_codex_short_flags(&native));
+            } else {
+                out.extend(native);
+            }
+        }
+        out.extend(tail);
+        return out;
+    }
+    // Native flags replay after the positional CLI name (flags after `--` are
+    // prompt text to the launch parsers). A positional resume subcommand (e.g.
+    // Codex `resume --last`) already selects the native side, so they follow it.
+    if !native.is_empty() && !resume_args.is_empty() && !resume_args[0].starts_with('-') {
+        let mut out = vec![cli_flag];
+        out.extend(wrapper);
+        out.extend(resume_args.iter().cloned());
+        out.extend(native);
+        out.extend(tail);
+        return out;
+    }
+    if !native.is_empty() {
+        // Wrapper resume flags (`--continue`) lead; the CLI's own (`--resume <id>`) must
+        // follow the positional selector, or the launch parser reads the CLI as prompt text.
+        let (wrapper_resume, native_resume) = split_resume_args(&resume_args);
+        let mut out = wrapper;
+        out.extend(wrapper_resume);
+        out.push(cli.to_string());
+        out.extend(native_resume);
+        out.extend(native);
+        out.extend(tail);
+        return out;
+    }
+    let mut out = vec![cli_flag];
+    out.extend(wrapper);
+    out.extend(resume_args.iter().cloned());
+    out.extend(tail);
+    out
+}
+
+/// Parse a NUL-separated `/proc/<pid>/environ` blob (mirrors `parseEnviron` in
+/// `ts/subcommands.ts`).
+pub fn parse_environ(raw: &str) -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    for kv in raw.split('\0') {
+        if let Some((k, v)) = kv.split_once('=') {
+            if !k.is_empty() {
+                env.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+    env
+}
+
+/// Build the relaunch environment for `ay restart`: start from the agent's own
+/// launch env when readable (else the caller's), strip parent self-links,
+/// restore a still-live original parent, and carry `AGENT_YES_AGENT_ID`
+/// (mirrors `restartLaunchEnv(live.env ?? process.env, record, isPidAlive)`).
+pub fn restart_launch_env(
+    live_env: Option<&HashMap<String, String>>,
+    caller_env: &HashMap<String, String>,
+    record: &PidRecord,
+    is_alive: impl Fn(u32) -> bool,
+) -> HashMap<String, String> {
+    let mut env = live_env.unwrap_or(caller_env).clone();
+    for &key in PARENT_LINK_ENV {
+        env.remove(key);
+    }
+    if let Some(parent) = record.parent_pid {
+        if parent > 1
+            && parent != record.pid
+            && Some(parent) != record.wrapper_pid
+            && is_alive(parent)
+        {
+            env.insert("AGENT_YES_PID".to_string(), parent.to_string());
+        }
+    }
+    if let Some(ref aid) = record.agent_id {
+        if !aid.is_empty() {
+            env.insert("AGENT_YES_AGENT_ID".to_string(), aid.clone());
+        }
+    }
+    env
+}
+
+/// Linux-only best effort: read `/proc/<pid>/cmdline` and `/proc/<pid>/environ`
+/// before stopping the target agent.
+fn read_live_launch(
+    pid: u32,
+    fallback_pid: Option<u32>,
+) -> (Option<Vec<String>>, Option<HashMap<String, String>>) {
+    let read_one = |p: u32| -> (Option<Vec<String>>, Option<HashMap<String, String>>) {
+        let argv = fs::read_to_string(format!("/proc/{p}/cmdline"))
+            .ok()
+            .and_then(|raw| {
+                let mut parts: Vec<String> = raw.split('\0').map(String::from).collect();
+                if parts.last().is_some_and(String::is_empty) {
+                    parts.pop();
+                }
+                if parts.is_empty() {
+                    None
+                } else {
+                    Some(parts)
+                }
+            });
+        let env = fs::read_to_string(format!("/proc/{p}/environ"))
+            .ok()
+            .map(|raw| parse_environ(&raw))
+            .filter(|m| !m.is_empty());
+        (argv, env)
+    };
+    let primary = read_one(pid);
+    if primary.0.is_some() || primary.1.is_some() {
+        return primary;
+    }
+    if let Some(fb) = fallback_pid.filter(|&fb| fb != pid) {
+        return read_one(fb);
+    }
+    primary
+}
+
 fn run_restart(args: &[String]) -> CliOutcome {
     if is_help_flag(args) {
         write_stdout(RESTART_HELP);
@@ -2110,6 +3007,15 @@ fn run_restart(args: &[String]) -> CliOutcome {
             }
         }
     }
+
+    // Read the launch flags and environment BEFORE stopping the agent (or
+    // attempting an in-place restart that may fall back after the wrapper
+    // exits) — /proc/<pid> vanishes on exit.
+    let (live_argv, live_env) = if alive {
+        read_live_launch(record.wrapper_pid.unwrap_or(record.pid), Some(record.pid))
+    } else {
+        (None, None)
+    };
 
     // In-place `--foreground` restart uses the wrapper's restart marker file.
     if foreground && alive && record.mode.as_deref() != Some("stream") {
@@ -2283,28 +3189,30 @@ fn run_restart(args: &[String]) -> CliOutcome {
         .and_then(|c| c.restore_args.clone());
     let plan = resolve_resume_args(restore_args.as_deref(), fresh, record.prompt.as_deref());
 
+    let relaunch_args = build_restart_argv_opts(
+        &record.cli,
+        live_argv.as_deref(),
+        record.prompt.as_deref(),
+        &plan.args,
+        restore_args.as_deref().unwrap_or(&[]),
+        plan.kind == "fresh",
+        record.mode.as_deref() == Some("stream"),
+    );
+    let caller_env: HashMap<String, String> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
+    let relaunch_env =
+        restart_launch_env(live_env.as_ref(), &caller_env, &record, is_process_alive);
+
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-yes"));
     let mut cmd = Command::new(&exe);
-    cmd.arg(format!("--cli={}", record.cli))
-        .args(&plan.args)
+    cmd.args(&relaunch_args)
         .current_dir(&record.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    // Preserve stable agent_id across restart; strip self-parent link.
-    if let Some(ref aid) = record.agent_id {
-        cmd.env("AGENT_YES_AGENT_ID", aid);
-    }
-    if let Some(parent) = record.parent_pid {
-        if is_process_alive(parent) {
-            cmd.env("AGENT_YES_PID", parent.to_string());
-        } else {
-            cmd.env_remove("AGENT_YES_PID");
-        }
-    } else {
-        cmd.env_remove("AGENT_YES_PID");
-    }
+        .stderr(Stdio::null())
+        .env_clear()
+        .envs(&relaunch_env);
 
     #[cfg(unix)]
     {
@@ -2391,16 +3299,17 @@ const SEND_HELP: &str = "\
 Usage: ay send <keyword> <msg|-> [options]
 
 Busy targets receive input without waiting for idle using native Enter input.
-Explicit --code=alt-m requests immediate send and may interrupt work.
+Explicit --code=alt-m or --code=ctrl-x-ctrl-s requests immediate send and may interrupt work.
 Existing drafts are protected and may defer delivery.
 
 Options:
-      --code              Trailing control code (enter|alt-m|esc|ctrl-c|ctrl-y|tab|none)  [default: \"enter\"]
+      --code              Trailing control code (enter|alt-m|ctrl-x-ctrl-s|esc|ctrl-c|ctrl-y|tab|none)  [default: \"enter\"]
   -i, --interrupt         Stop a local target's current turn, wait for idle, then deliver
   -h, --help              Show send options
       --stdin             Read the body from stdin (alias for positional -); send once at EOF
       --lines             Stream stdin lines in batches for never-ending producers
       --remark            Attach a source remark as an escaped XML attribute
+      --source            Mark the body as text piped in by a producer (e.g. --source stdin)
       --all               Include exited agents
       --latest            Use most recent match
       --cwd               Restrict to agents under this dir
@@ -2410,7 +3319,7 @@ Options:
       --raw, --no-wrap    Send the body verbatim without <ay-msg …> wrapper
 ";
 
-const SEND_VALUE_FLAGS: &[&str] = &["code", "remark", "cwd"];
+const SEND_VALUE_FLAGS: &[&str] = &["code", "remark", "source", "cwd", "allow", "deny", "answer"];
 const SEND_BOOL_FLAGS: &[&str] = &[
     "interrupt",
     "i",
@@ -2439,6 +3348,8 @@ pub fn validate_send_args(args: &[String]) -> Result<bool, String> {
     let mut has_stdin = false;
     let mut has_lines = false;
     let mut has_remark = false;
+    let mut has_source = false;
+    let mut source_empty = false;
     let mut has_raw = false;
     let mut positionals: Vec<String> = Vec::new();
     let mut unknowns: Vec<String> = Vec::new();
@@ -2463,6 +3374,16 @@ pub fn validate_send_args(args: &[String]) -> Result<bool, String> {
             if SEND_VALUE_FLAGS.contains(&name) {
                 if name == "remark" {
                     has_remark = true;
+                } else if name == "source" {
+                    has_source = true;
+                    let val = if has_eq {
+                        long.split_once('=').map(|(_, v)| v)
+                    } else {
+                        args.get(i + 1).map(String::as_str)
+                    };
+                    if val.is_none_or(|v| v.trim().is_empty()) {
+                        source_empty = true;
+                    }
                 }
                 if !has_eq {
                     i += 1;
@@ -2514,7 +3435,12 @@ pub fn validate_send_args(args: &[String]) -> Result<bool, String> {
     if has_lines && !has_stdin && positional_msg != "-" {
         return Err("ay send: --lines requires --stdin or positional -".to_string());
     }
-    if has_remark && (has_raw || std::env::var("AGENT_YES_SEND_RAW").as_deref() == Ok("1")) {
+    if source_empty {
+        return Err("ay send: --source needs a label, e.g. --source stdin".to_string());
+    }
+    if (has_remark || has_source)
+        && (has_raw || std::env::var("AGENT_YES_SEND_RAW").as_deref() == Ok("1"))
+    {
         return Err(
             "ay send: --remark requires an XML envelope and cannot be combined with --raw"
                 .to_string(),
@@ -2530,7 +3456,11 @@ fn run_send(args: &[String]) -> CliOutcome {
             CliOutcome::Exit(0)
         }
         Ok(false) => {
-            // Hand back valid sends to JS `cmdSend` so delivery verification,
+            // Try native Rust stream send first when target is a live local stream session.
+            if let Some(outcome) = try_native_stream_send(args) {
+                return outcome;
+            }
+            // Hand back valid PTY/remote sends to JS `cmdSend` so delivery verification,
             // composer draft-queueing, `send-drain`, `--lines` streaming,
             // `--interrupt`, and reply envelopes stay 100% consistent.
             CliOutcome::HandBack
@@ -2542,6 +3472,156 @@ fn run_send(args: &[String]) -> CliOutcome {
                 write_stderr(&format!("ay send: {msg}\n"));
             }
             CliOutcome::Exit(1)
+        }
+    }
+}
+
+/// Handle `ay send` natively in Rust for local `mode: "stream"` sessions,
+/// supporting normal messages, `--interrupt`, `--allow <reqId>`, `--deny <reqId>`,
+/// and `--answer <reqId=choice>`. Returns `None` to fall back for PTY/remote/stdin sends.
+fn try_native_stream_send(args: &[String]) -> Option<CliOutcome> {
+    let mut interrupt = false;
+    let mut no_wait = false;
+    let mut code: Option<String> = None;
+    let mut allow_id: Option<String> = None;
+    let mut deny_id: Option<String> = None;
+    let mut answer_spec: Option<String> = None;
+    let mut cwd_scope: Option<String> = None;
+    let mut latest = false;
+    let mut positionals: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            positionals.extend(args[i + 1..].iter().cloned());
+            break;
+        }
+        match a {
+            "--stdin" | "--lines" | "--remark" | "--source" => return None,
+            "-i" | "--interrupt" => interrupt = true,
+            "--no-wait" | "--noWait" | "--async" => no_wait = true,
+            "--latest" => latest = true,
+            "--code" => {
+                code = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--allow" => {
+                allow_id = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--deny" => {
+                deny_id = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--answer" => {
+                answer_spec = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--cwd" => {
+                cwd_scope = args.get(i + 1).cloned();
+                i += 1;
+            }
+            _ if a.starts_with("--code=") => code = Some(a["--code=".len()..].to_string()),
+            _ if a.starts_with("--allow=") => allow_id = Some(a["--allow=".len()..].to_string()),
+            _ if a.starts_with("--deny=") => deny_id = Some(a["--deny=".len()..].to_string()),
+            _ if a.starts_with("--answer=") => {
+                answer_spec = Some(a["--answer=".len()..].to_string())
+            }
+            _ if a.starts_with("--cwd=") => cwd_scope = Some(a["--cwd=".len()..].to_string()),
+            _ if a.starts_with("--remark=") || a.starts_with("--source=") => return None,
+            _ if a.starts_with('-') && a != "-" => {}
+            _ => positionals.push(a.to_string()),
+        }
+        i += 1;
+    }
+
+    let keyword = positionals.first()?.clone();
+    if positionals.get(1).map(|s| s.as_str()) == Some("-") {
+        return None;
+    }
+    if keyword.contains('@')
+        || keyword.starts_with("http://")
+        || keyword.starts_with("https://")
+        || keyword.starts_with("webrtc://")
+    {
+        return None;
+    }
+
+    let rec = match crate::cli_read::resolve_one(
+        Some(&keyword),
+        &crate::cli_read::ListOpts {
+            all: false,
+            active: false,
+            latest,
+            cwd_scope,
+        },
+    ) {
+        Ok(r) => r.record,
+        Err(_) => return None,
+    };
+
+    if !crate::stream::state::is_stream_record(&rec) {
+        return None;
+    }
+
+    if no_wait {
+        write_stderr(
+            "ay send: --no-wait is not supported for stream sessions (receipts are required)\n",
+        );
+        return Some(CliOutcome::Exit(1));
+    }
+    if let Some(ref c) = code {
+        if !c.eq_ignore_ascii_case("enter") && !c.eq_ignore_ascii_case("none") {
+            write_stderr(&format!(
+                "ay send: --code {c} is not supported for stream sessions\n"
+            ));
+            return Some(CliOutcome::Exit(1));
+        }
+    }
+
+    let answer = if let Some(id) = allow_id {
+        Some((id, "allow".to_string()))
+    } else if let Some(id) = deny_id {
+        Some((id, "deny".to_string()))
+    } else if let Some(spec) = answer_spec {
+        if let Some((id, choice)) = spec.split_once('=') {
+            Some((id.to_string(), choice.to_string()))
+        } else {
+            // Match active pending request automatically when only choice is passed.
+            let snap = crate::stream::state::read_stream_snapshot(&rec);
+            snap.pending_req.map(|pr| (pr.req_id, spec))
+        }
+    } else {
+        None
+    };
+
+    let msg_text = if positionals.len() > 1 {
+        Some(positionals[1..].join(" "))
+    } else {
+        None
+    };
+
+    let req = crate::stream::send::StreamSendRequest {
+        text: msg_text,
+        interrupt,
+        answer,
+        timeout_ms: 30_000,
+        wait_receipt: true,
+    };
+
+    match crate::stream::send::send_stream_blocking(&rec, &req) {
+        Ok(Some(id)) => {
+            write_stdout(&format!("Sent to stream pid {} (receipt {id})\n", rec.pid));
+            Some(CliOutcome::Exit(0))
+        }
+        Ok(None) => {
+            write_stdout(&format!("Sent control event to stream pid {}\n", rec.pid));
+            Some(CliOutcome::Exit(0))
+        }
+        Err(err) => {
+            write_stderr(&format!("{err}\n"));
+            Some(CliOutcome::Exit(1))
         }
     }
 }
@@ -2560,10 +3640,720 @@ mod tests {
     }
 
     #[test]
+    fn fresh_prompt_restart_is_always_an_explicit_prompt_flag() {
+        for prompt in ["fix the bug", "--model", "resume"] {
+            let argv =
+                build_restart_argv_opts("claude", None, None, &sv(&[prompt]), &[], true, false);
+            let want = if prompt.starts_with('-') {
+                format!("--prompt={prompt}")
+            } else {
+                "--prompt".to_string()
+            };
+            assert_eq!(argv[0], "--cli=claude");
+            assert_eq!(argv[1], want, "{argv:?}");
+            if !prompt.starts_with('-') {
+                assert_eq!(argv[2], prompt);
+            }
+        }
+    }
+
+    #[test]
+    fn codex_exec_after_global_flags_still_leads_the_restart() {
+        let live = sv(&[
+            "agent-yes",
+            "--stream",
+            "codex",
+            "--model",
+            "example",
+            "exec",
+            "--json",
+        ]);
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            None,
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            true,
+        );
+        assert_eq!(
+            argv,
+            sv(&[
+                "--cli=codex",
+                "--stream",
+                "--model",
+                "example",
+                "exec",
+                "--json",
+                "resume",
+                "--last"
+            ])
+        );
+        // A prompt word before `exec` makes it prompt text, not the subcommand.
+        let prompted = sv(&["agent-yes", "codex", "fix", "exec"]);
+        let flags = launch_flags_from_argv_opts(&prompted, "codex", None, false);
+        assert!(flags.native.is_empty());
+    }
+
+    #[test]
+    fn codex_value_flags_keep_their_values_and_app_server_is_never_resumed() {
+        // `-c` / `-p` are Claude stream booleans, but take values for Codex.
+        let live = sv(&[
+            "agent-yes",
+            "--cli=codex",
+            "--stream",
+            "--",
+            "exec",
+            "--json",
+            "-c",
+            "model=x",
+            "-p",
+            "profile",
+        ]);
+        let flags = launch_flags_from_argv_opts(&live, "codex", None, true);
+        assert_eq!(
+            flags.native,
+            sv(&["exec", "--json", "-c", "model=x", "-p", "profile"])
+        );
+
+        let live = sv(&["agent-yes", "codex", "app-server", "--listen", "stdio://"]);
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            None,
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            false,
+        );
+        assert_eq!(
+            argv,
+            sv(&["--cli=codex", "app-server", "--listen", "stdio://"])
+        );
+    }
+
+    #[test]
+    fn codex_exec_review_restarts_as_itself_never_resumed() {
+        let live = sv(&["agent-yes", "codex", "exec", "review", "--uncommitted"]);
+        assert_eq!(
+            launch_flags_from_argv(&live, "codex", None).native,
+            sv(&["exec", "review", "--uncommitted"])
+        );
+        // Global flags that led `exec` follow the `exec review` pair.
+        let led = sv(&["agent-yes", "codex", "--model", "m", "exec", "review"]);
+        assert_eq!(
+            launch_flags_from_argv(&led, "codex", None).native,
+            sv(&["--model", "m", "exec", "review"])
+        );
+        let expected = sv(&["--cli=codex", "exec", "review", "--uncommitted"]);
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            None,
+            &sv(&["resume", "--last"]),
+            &[],
+            false,
+            false,
+        );
+        assert_eq!(argv, expected);
+        // A fresh restart keeps the explicit instructions it was given.
+        let fresh = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            Some("hi"),
+            &sv(&["hi"]),
+            &[],
+            true,
+            false,
+        );
+        assert_eq!(
+            fresh,
+            sv(&["--cli=codex", "exec", "review", "--uncommitted", "hi"])
+        );
+        // A literal `review` after `exec --` is prompt text, not the subcommand.
+        let escaped = sv(&["agent-yes", "codex", "exec", "--", "review"]);
+        assert_eq!(
+            launch_flags_from_argv(&escaped, "codex", None).native,
+            sv(&["exec"])
+        );
+    }
+
+    #[test]
+    fn exec_review_keeps_parent_options_in_front_and_fresh_instructions() {
+        let with_opts = sv(&[
+            "agent-yes",
+            "codex",
+            "exec",
+            "--json",
+            "review",
+            "--uncommitted",
+        ]);
+        assert_eq!(
+            launch_flags_from_argv(&with_opts, "codex", None).native,
+            sv(&["exec", "--json", "review", "--uncommitted"])
+        );
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&with_opts),
+            None,
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            false,
+        );
+        assert_eq!(
+            argv,
+            sv(&["--cli=codex", "exec", "--json", "review", "--uncommitted"])
+        );
+        // A flag VALUE `review` is not the subcommand; instructions repeating the word are prompt.
+        assert_eq!(
+            launch_flags_from_argv(
+                &sv(&["agent-yes", "codex", "exec", "--model", "review"]),
+                "codex",
+                None
+            )
+            .native,
+            sv(&["exec", "--model", "review"])
+        );
+        assert_eq!(
+            launch_flags_from_argv(
+                &sv(&["agent-yes", "codex", "exec", "review", "review", "it"]),
+                "codex",
+                None
+            )
+            .native,
+            sv(&["exec", "review"])
+        );
+        // Fresh keeps the instructions (escaped when dash-leading); a plain restart carries none.
+        let live = sv(&[
+            "agent-yes",
+            "codex",
+            "exec",
+            "--json",
+            "review",
+            "--uncommitted",
+            "be strict",
+        ]);
+        let fresh = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            Some("be strict"),
+            &sv(&["be strict"]),
+            &[],
+            true,
+            false,
+        );
+        assert_eq!(
+            fresh,
+            sv(&[
+                "--cli=codex",
+                "exec",
+                "--json",
+                "review",
+                "--uncommitted",
+                "be strict"
+            ])
+        );
+        let dashed = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            Some("-x"),
+            &sv(&["-x"]),
+            &[],
+            true,
+            false,
+        );
+        assert_eq!(dashed[dashed.len() - 2..], ["--", "-x"]);
+        let plain = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            Some("be strict"),
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            false,
+        );
+        assert_eq!(
+            plain,
+            sv(&["--cli=codex", "exec", "--json", "review", "--uncommitted"])
+        );
+    }
+
+    #[test]
+    fn top_level_options_stay_in_front_of_exec_and_app_server_on_restart() {
+        let resume = sv(&["resume", "--last"]);
+        let exec_live = sv(&["agent-yes", "codex", "--search", "exec", "--json"]);
+        assert_eq!(
+            build_restart_argv_opts(
+                "codex",
+                Some(&exec_live),
+                None,
+                &resume,
+                &resume,
+                false,
+                true
+            ),
+            sv(&[
+                "--cli=codex",
+                "--search",
+                "exec",
+                "--json",
+                "resume",
+                "--last"
+            ])
+        );
+        let server_live = sv(&[
+            "agent-yes",
+            "codex",
+            "--search",
+            "app-server",
+            "--listen",
+            "stdio://",
+        ]);
+        assert_eq!(
+            build_restart_argv_opts(
+                "codex",
+                Some(&server_live),
+                None,
+                &resume,
+                &[],
+                false,
+                false
+            ),
+            sv(&[
+                "--cli=codex",
+                "--search",
+                "app-server",
+                "--listen",
+                "stdio://"
+            ])
+        );
+        // `exec`'s own options (after it) stay behind it, ahead of `resume`.
+        let both = sv(&[
+            "agent-yes",
+            "codex",
+            "--search",
+            "exec",
+            "--sandbox",
+            "read-only",
+        ]);
+        assert_eq!(
+            build_restart_argv_opts("codex", Some(&both), None, &resume, &resume, false, true),
+            sv(&[
+                "--cli=codex",
+                "--search",
+                "exec",
+                "--sandbox",
+                "read-only",
+                "resume",
+                "--last"
+            ])
+        );
+        assert_eq!(
+            codex_lead_index(&sv(&["--search", "app-server", "--listen", "x"])),
+            Some(1)
+        );
+        assert_eq!(codex_lead_index(&sv(&["--model", "exec"])), None);
+    }
+
+    #[test]
+    fn short_flags_among_top_level_options_are_spelled_out_on_restart() {
+        let resume = sv(&["resume", "--last"]);
+        let live = sv(&[
+            "agent-yes",
+            "codex",
+            "-p",
+            "prof",
+            "-c",
+            "k=v",
+            "exec",
+            "--json",
+        ]);
+        assert_eq!(
+            build_restart_argv_opts("codex", Some(&live), None, &resume, &resume, false, true),
+            sv(&[
+                "--cli=codex",
+                "--profile",
+                "prof",
+                "--config",
+                "k=v",
+                "exec",
+                "--json",
+                "resume",
+                "--last"
+            ])
+        );
+        let server = sv(&["agent-yes", "codex", "-p", "prof", "app-server"]);
+        assert_eq!(
+            build_restart_argv_opts("codex", Some(&server), None, &resume, &[], false, false),
+            sv(&["--cli=codex", "--profile", "prof", "app-server"])
+        );
+        let review = sv(&[
+            "agent-yes",
+            "codex",
+            "-c",
+            "k=v",
+            "exec",
+            "review",
+            "--uncommitted",
+        ]);
+        assert_eq!(
+            build_restart_argv_opts("codex", Some(&review), None, &resume, &[], false, false),
+            sv(&[
+                "--cli=codex",
+                "--config",
+                "k=v",
+                "exec",
+                "review",
+                "--uncommitted"
+            ])
+        );
+    }
+
+    #[test]
+    fn codex_subcommand_index_skips_global_options() {
+        assert_eq!(
+            codex_subcommand_index(&sv(&["--model", "m", "exec", "--json"])),
+            Some(2)
+        );
+        assert_eq!(codex_subcommand_index(&sv(&["--json", "resume"])), Some(1));
+        assert_eq!(codex_subcommand_index(&sv(&["-c=k=v", "exec"])), Some(1));
+        assert_eq!(codex_subcommand_index(&sv(&["exec"])), Some(0));
+        // `exec` as a flag's value, a prompt word first, or an escaped `--` is not a subcommand.
+        assert_eq!(codex_subcommand_index(&sv(&["--model", "exec"])), None);
+        assert_eq!(codex_subcommand_index(&sv(&["fix", "exec"])), None);
+        assert_eq!(codex_subcommand_index(&sv(&["--", "exec"])), None);
+    }
+
+    #[test]
+    fn fresh_codex_restart_spells_out_profile_and_config() {
+        let live = sv(&[
+            "/x/ay",
+            "codex",
+            "-p",
+            "profile-a",
+            "-c=k=v",
+            "hello",
+            "world",
+        ]);
+        let argv = build_restart_argv(
+            "codex",
+            Some(&live),
+            Some("hello world"),
+            &sv(&["hello world"]),
+            &[],
+            true,
+        );
+        assert_eq!(
+            argv,
+            sv(&[
+                "--prompt=hello world",
+                "codex",
+                "--profile",
+                "profile-a",
+                "--config=k=v"
+            ])
+        );
+    }
+
+    #[test]
+    fn codex_exec_restart_keeps_exec_before_resume() {
+        let live = sv(&["agent-yes", "codex", "exec", "--json", "--model", "m"]);
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            None,
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            true,
+        );
+        assert_eq!(
+            argv,
+            sv(&[
+                "--cli=codex",
+                "exec",
+                "--json",
+                "--model",
+                "m",
+                "resume",
+                "--last"
+            ])
+        );
+        // The relaunch argv itself scans back to the same shape (second restart).
+        let mut again = vec!["agent-yes".to_string()];
+        again.extend(argv);
+        let flags = launch_flags_from_argv_opts(&again, "codex", None, true);
+        assert_eq!(flags.native, sv(&["exec", "--json", "--model", "m"]));
+    }
+
+    #[test]
+    fn claude_short_resume_flag_is_stripped_but_wrapper_robust_is_kept() {
+        let live = sv(&[
+            "agent-yes",
+            "claude",
+            "-r",
+            "old-session-id",
+            "--model",
+            "m",
+        ]);
+        let normal = build_restart_argv_opts(
+            "claude",
+            Some(&live),
+            None,
+            &sv(&["--continue"]),
+            &[],
+            false,
+            false,
+        );
+        assert!(
+            !normal.contains(&"old-session-id".to_string()),
+            "{normal:?}"
+        );
+        assert!(!normal.contains(&"-r".to_string()), "{normal:?}");
+        assert!(normal.contains(&"--model".to_string()), "{normal:?}");
+        let fresh = build_restart_argv_opts(
+            "claude",
+            Some(&live),
+            Some("p"),
+            &sv(&["do it"]),
+            &[],
+            true,
+            false,
+        );
+        assert!(!fresh.contains(&"old-session-id".to_string()), "{fresh:?}");
+        assert!(!fresh.contains(&"-r".to_string()), "{fresh:?}");
+        let eq = sv(&["agent-yes", "claude", "-r=old-id"]);
+        let argv = build_restart_argv_opts(
+            "claude",
+            Some(&eq),
+            None,
+            &sv(&["--continue"]),
+            &[],
+            false,
+            false,
+        );
+        assert!(!argv.contains(&"-r=old-id".to_string()), "{argv:?}");
+        let robust = sv(&["agent-yes", "-r", "claude", "-r", "old-session-id"]);
+        let argv = build_restart_argv_opts(
+            "claude",
+            Some(&robust),
+            None,
+            &sv(&["--continue"]),
+            &[],
+            false,
+            false,
+        );
+        assert!(argv.contains(&"-r".to_string()), "{argv:?}");
+        assert!(!argv.contains(&"old-session-id".to_string()), "{argv:?}");
+    }
+
+    #[test]
+    fn native_mode_starts_at_the_first_native_flag_after_cli_flag() {
+        let live = sv(&[
+            "agent-yes",
+            "--cli=codex",
+            "--model",
+            "example",
+            "-c",
+            "model_reasoning_effort=high",
+        ]);
+        let flags = launch_flags_from_argv_opts(&live, "codex", None, false);
+        assert_eq!(
+            flags.native,
+            sv(&["--model", "example", "-c", "model_reasoning_effort=high"])
+        );
+        assert!(flags.wrapper.is_empty(), "{:?}", flags.wrapper);
+    }
+
+    #[test]
+    fn escaped_stream_prompt_text_never_becomes_a_native_flag() {
+        let live = sv(&[
+            "agent-yes",
+            "--stream",
+            "claude",
+            "--",
+            "explain",
+            "--model",
+            "example",
+        ]);
+        let flags = launch_flags_from_argv_opts(&live, "claude", None, false);
+        assert!(flags.native.is_empty(), "{:?}", flags.native);
+        // Prompt-only `--output-format stream-json` text does not imply a stream either.
+        let text = sv(&[
+            "agent-yes",
+            "claude",
+            "--",
+            "--output-format",
+            "stream-json",
+        ]);
+        let flags = launch_flags_from_argv_opts(&text, "claude", None, false);
+        assert!(flags.native.is_empty(), "{:?}", flags.native);
+        // The Rust handoff form still carries native flags after `--`.
+        let handoff = sv(&[
+            "agent-yes",
+            "--cli=claude",
+            "--stream",
+            "--",
+            "--model",
+            "m",
+        ]);
+        let flags = launch_flags_from_argv_opts(&handoff, "claude", None, false);
+        assert_eq!(flags.native, sv(&["--model", "m"]));
+    }
+
+    #[test]
+    fn claude_session_id_flag_is_stripped_in_both_spellings() {
+        for live in [
+            sv(&[
+                "agent-yes",
+                "claude",
+                "--session-id",
+                "0000-old",
+                "--model",
+                "m",
+            ]),
+            sv(&[
+                "agent-yes",
+                "claude",
+                "--session-id=0000-old",
+                "--model",
+                "m",
+            ]),
+        ] {
+            let normal = build_restart_argv_opts(
+                "claude",
+                Some(&live),
+                None,
+                &sv(&["--continue"]),
+                &[],
+                false,
+                false,
+            );
+            assert!(!normal.iter().any(|a| a.contains("0000-old")), "{normal:?}");
+            assert!(!normal.contains(&"--session-id".to_string()), "{normal:?}");
+            assert!(normal.contains(&"--model".to_string()), "{normal:?}");
+            let fresh = build_restart_argv_opts(
+                "claude",
+                Some(&live),
+                Some("p"),
+                &sv(&["do it"]),
+                &[],
+                true,
+                false,
+            );
+            assert!(!fresh.iter().any(|a| a.contains("0000-old")), "{fresh:?}");
+            assert!(!fresh.contains(&"--session-id".to_string()), "{fresh:?}");
+        }
+    }
+
+    #[test]
+    fn claude_boolean_flag_does_not_swallow_the_prompt_outside_stream_mode() {
+        let live = sv(&[
+            "agent-yes",
+            "claude",
+            "--dangerously-skip-permissions",
+            "implement the change",
+        ]);
+        let argv = build_restart_argv_opts(
+            "claude",
+            Some(&live),
+            Some("implement the change"),
+            &sv(&["--continue"]),
+            &[],
+            false,
+            false,
+        );
+        assert!(
+            argv.contains(&"--dangerously-skip-permissions".to_string()),
+            "{argv:?}"
+        );
+        assert!(
+            !argv.contains(&"implement the change".to_string()),
+            "{argv:?}"
+        );
+    }
+
+    #[test]
+    fn exec_options_stay_in_front_of_resume_on_restart() {
+        let live = sv(&[
+            "agent-yes",
+            "codex",
+            "exec",
+            "--sandbox",
+            "workspace-write",
+            "--json",
+        ]);
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            None,
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            true,
+        );
+        assert_eq!(
+            argv,
+            sv(&[
+                "--cli=codex",
+                "exec",
+                "--sandbox",
+                "workspace-write",
+                "--json",
+                "resume",
+                "--last"
+            ])
+        );
+    }
+
+    #[test]
+    fn codex_boolean_flag_does_not_swallow_the_prompt() {
+        let live = sv(&["agent-yes", "codex", "exec", "--json", "review the changes"]);
+        let argv = build_restart_argv_opts(
+            "codex",
+            Some(&live),
+            Some("review the changes"),
+            &sv(&["resume", "--last"]),
+            &sv(&["resume", "--last"]),
+            false,
+            true,
+        );
+        assert_eq!(
+            argv,
+            sv(&["--cli=codex", "exec", "--json", "resume", "--last"])
+        );
+    }
+
+    #[test]
+    fn fresh_codex_restart_keeps_resume_and_exec_as_literal_prompt() {
+        for word in ["resume", "exec"] {
+            let live = sv(&["agent-yes", "--cli=codex", "--", word]);
+            let argv = build_restart_argv_opts(
+                "codex",
+                Some(&live),
+                Some(word),
+                &sv(&[word]),
+                &[],
+                true,
+                false,
+            );
+            assert_eq!(argv, sv(&["--cli=codex", "--prompt", word]), "{word}");
+        }
+    }
+
+    #[test]
     fn control_code_maps_named_and_raw_keys() {
         assert_eq!(control_code_from_name("enter").unwrap(), "\r");
         assert_eq!(control_code_from_name("cr").unwrap(), "\r");
         assert_eq!(control_code_from_name("alt-m").unwrap(), "\x1bm");
+        assert_eq!(control_code_from_name("ctrl-x-ctrl-s").unwrap(), "\x18\x13");
+        assert_eq!(control_code_from_name("ctrl+x+ctrl+s").unwrap(), "\x18\x13");
+        assert_eq!(control_code_from_name("ctrl-x ctrl-s").unwrap(), "\x18\x13");
+        assert_eq!(control_code_from_name("ctrl+x ctrl+s").unwrap(), "\x18\x13");
+        assert_eq!(control_code_from_name("ctrl-x").unwrap(), "\x18");
+        assert_eq!(control_code_from_name("ctrl-s").unwrap(), "\x13");
         assert_eq!(control_code_from_name("esc").unwrap(), "\x1b");
         assert_eq!(control_code_from_name("ctrl-c").unwrap(), "\x03");
         assert_eq!(control_code_from_name("up").unwrap(), "\x1b[A");
@@ -2635,6 +4425,12 @@ mod tests {
         assert!(validate_send_args(&sv(&["1234", "msg", "--stdin"])).is_err());
         assert!(validate_send_args(&sv(&["1234", "msg", "--lines"])).is_err());
         assert!(validate_send_args(&sv(&["1234", "msg", "--remark", "x", "--raw"])).is_err());
+        assert_eq!(
+            validate_send_args(&sv(&["1234", "--stdin", "--lines", "--source", "stdin"])),
+            Ok(false)
+        );
+        assert!(validate_send_args(&sv(&["1234", "msg", "--source", ""])).is_err());
+        assert!(validate_send_args(&sv(&["1234", "msg", "--source", "stdin", "--raw"])).is_err());
     }
 
     #[test]
@@ -2660,8 +4456,16 @@ mod tests {
             cwd: "/tmp/demo".into(),
             agent_id: Some("abcdef123456".into()),
         };
+        let legacy = MailParty {
+            pid: 42,
+            cli: "claude".into(),
+            cwd: "/tmp/demo".into(),
+            agent_id: None,
+        };
         assert!(party_matches(Some(&party), Some("abcdef123456"), None));
         assert!(party_matches(Some(&party), None, Some(42)));
+        assert!(!party_matches(Some(&party), Some("other"), Some(42)));
+        assert!(party_matches(Some(&legacy), Some("other"), Some(42)));
         assert!(!party_matches(Some(&party), Some("other"), Some(99)));
         assert!(!party_matches(None, Some("abcdef123456"), Some(42)));
 
@@ -2817,5 +4621,609 @@ mod tests {
             Some(v) => std::env::set_var("AGENT_YES_HOME", v),
             None => std::env::remove_var("AGENT_YES_HOME"),
         }
+    }
+
+    #[test]
+    fn restart_launch_flags_and_prompt_stripping_parity() {
+        // Explicit, inline, and short prompt flags
+        for argv in [
+            sv(&["/x/agent-yes", "--cli=claude", "--prompt", "hello"]),
+            sv(&["/x/agent-yes", "--cli=claude", "-p", "hello"]),
+            sv(&["/x/agent-yes", "--cli=claude", "--prompt=hello"]),
+            sv(&["/x/agent-yes", "--cli=claude", "-p=hello"]),
+        ] {
+            assert_eq!(
+                build_restart_argv(
+                    "claude",
+                    Some(&argv),
+                    Some("hello"),
+                    &sv(&["--continue"]),
+                    &sv(&["--continue"]),
+                    false,
+                ),
+                sv(&["--cli=claude", "--continue"])
+            );
+        }
+
+        // Multiword positional prompts before and after `--`, and boolean wrapper flags
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/agent-yes", "--cli=claude", "hello", "world"])),
+                Some("hello world"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--cli=claude", "--continue"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "-y",
+                    "hello",
+                    "world"
+                ])),
+                Some("hello world"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--cli=claude", "-y", "--continue"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "--",
+                    "hello",
+                    "world"
+                ])),
+                Some("hello world"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--cli=claude", "--continue"])
+        );
+
+        // Preserve genuine flag values even when equal to prompt
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "--model",
+                    "hello",
+                    "--prompt",
+                    "hello"
+                ])),
+                Some("hello"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--continue", "claude", "--model", "hello"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "--model",
+                    "hello",
+                    "hello"
+                ])),
+                Some("hello"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--continue", "claude", "--model", "hello"])
+        );
+
+        // Passthrough flags + printed resume replacement + --fresh replay
+        assert_eq!(
+            build_restart_argv(
+                "alpha",
+                Some(&sv(&[
+                    "/x/agent-yes",
+                    "--cli=alpha",
+                    "--",
+                    "--settings",
+                    "{}",
+                    "--resume",
+                    "old"
+                ])),
+                None,
+                &sv(&["--resume", "new"]),
+                &[],
+                false,
+            ),
+            sv(&["--cli=alpha", "--resume", "new"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "--",
+                    "--settings",
+                    "{}",
+                    "hello",
+                    "world"
+                ])),
+                Some("hello world"),
+                &sv(&["hello world"]),
+                &sv(&["--continue"]),
+                true,
+            ),
+            sv(&["--cli=claude", "--prompt", "hello world"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "--model",
+                    "m-low",
+                    "--prompt",
+                    "hello world"
+                ])),
+                Some("hello world"),
+                &sv(&["hello world"]),
+                &sv(&["--continue"]),
+                true,
+            ),
+            sv(&["--prompt=hello world", "claude", "--model", "m-low"])
+        );
+
+        // Wrapper `-c` alias is stripped on both normal and --fresh restarts
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/ay", "-c", "claude"])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--cli=claude", "--continue"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/ay", "-c", "claude"])),
+                Some("hello"),
+                &sv(&["hello"]),
+                &sv(&["--continue"]),
+                true,
+            ),
+            sv(&["--cli=claude", "--prompt", "hello"])
+        );
+
+        // Every option after the first native flag is native (not pulled back into the wrapper).
+        assert_eq!(
+            launch_flags_from_argv(
+                &sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "--model",
+                    "opus",
+                    "--verbose"
+                ]),
+                "claude",
+                None,
+            ),
+            LaunchFlags {
+                wrapper: vec![],
+                native: sv(&["--model", "opus", "--verbose"]),
+                passthrough: vec![],
+            }
+        );
+        assert_eq!(
+            launch_flags_from_argv(
+                &sv(&[
+                    "/x/agent-yes",
+                    "--cli=codex",
+                    "--model",
+                    "x",
+                    "-p=profile-a",
+                    "-c=model=example"
+                ]),
+                "codex",
+                None,
+            ),
+            LaunchFlags {
+                wrapper: vec![],
+                native: sv(&["--model", "x", "-p=profile-a", "-c=model=example"]),
+                passthrough: vec![],
+            }
+        );
+        // Native CLI flags after positional CLI stay in passthrough, and Codex
+        // `resume --last` is NOT mistaken for a fresh prompt
+        assert_eq!(
+            launch_flags_from_argv(
+                &sv(&["/x/ay", "codex", "-p", "profile-a", "hello", "world"]),
+                "codex",
+                Some("hello world"),
+            ),
+            LaunchFlags {
+                wrapper: vec![],
+                native: sv(&["-p", "profile-a"]),
+                passthrough: vec![],
+            }
+        );
+        assert_eq!(
+            build_restart_argv(
+                "codex",
+                Some(&sv(&[
+                    "/x/ay",
+                    "codex",
+                    "-p",
+                    "profile-a",
+                    "hello",
+                    "world"
+                ])),
+                Some("hello world"),
+                &sv(&["resume", "--last"]),
+                &sv(&["resume", "--last"]),
+                false,
+            ),
+            sv(&["--cli=codex", "resume", "--last", "-p", "profile-a"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "codex",
+                Some(&sv(&[
+                    "/x/ay",
+                    "-y",
+                    "codex",
+                    "-p",
+                    "profile-a",
+                    "hello",
+                    "world"
+                ])),
+                Some("hello world"),
+                &sv(&["resume", "--last"]),
+                &sv(&["resume", "--last"]),
+                false,
+            ),
+            sv(&["--cli=codex", "-y", "resume", "--last", "-p", "profile-a"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "codex",
+                Some(&sv(&[
+                    "/x/ay",
+                    "-y",
+                    "codex",
+                    "-p",
+                    "profile-a",
+                    "hello",
+                    "world"
+                ])),
+                Some("hello world"),
+                &sv(&["hello world"]),
+                &sv(&["resume", "--last"]),
+                true,
+            ),
+            sv(&[
+                "--prompt=hello world",
+                "-y",
+                "codex",
+                "--profile",
+                "profile-a"
+            ])
+        );
+
+        // Two successive restarts keep native flags (`resume` is the native boundary)
+        let resume = sv(&["resume", "--last"]);
+        let first = build_restart_argv(
+            "codex",
+            Some(&sv(&["/x/ay", "-y", "codex", "-p", "profile-a", "hi"])),
+            Some("hi"),
+            &resume,
+            &resume,
+            false,
+        );
+        assert_eq!(
+            first,
+            sv(&["--cli=codex", "-y", "resume", "--last", "-p", "profile-a"])
+        );
+        let mut live = vec!["/x/agent-yes".to_string()];
+        live.extend(first.clone());
+        assert_eq!(
+            build_restart_argv("codex", Some(&live), Some("hi"), &resume, &resume, false),
+            first
+        );
+
+        // Fresh prompt text is not resume flags, and a dash prompt from several
+        // sources (--prompt plus after `--`) is replayed once, never as native flags
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/ay", "claude", "--model", "example", "--", "--model"
+                ])),
+                Some("--model"),
+                &sv(&["--model"]),
+                &sv(&["--continue"]),
+                true,
+            ),
+            sv(&["--prompt=--model", "claude", "--model", "example"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/ay", "--prompt", "explain", "claude", "--", "--model", "example"
+                ])),
+                Some("explain --model example"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--cli=claude", "--continue"])
+        );
+
+        // --stream: flags after the wrapper `--` are native; booleans don't eat the prompt
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/ay",
+                    "--cli=claude",
+                    "--stream",
+                    "--",
+                    "--model",
+                    "model-a"
+                ])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--stream", "--continue", "claude", "--model", "model-a"])
+        );
+        let stream_verbose = sv(&["/x/ay", "--stream", "claude", "--verbose", "run the task"]);
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&stream_verbose),
+                Some("run the task"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--stream", "--continue", "claude", "--verbose"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&stream_verbose),
+                Some("run the task"),
+                &sv(&["run the task"]),
+                &sv(&["--continue"]),
+                true,
+            ),
+            sv(&["--prompt=run the task", "--stream", "claude", "--verbose"])
+        );
+
+        // Implicit stream-json and recorded stream launches keep native args after `--`
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "--",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose"
+                ])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&[
+                "--continue",
+                "claude",
+                "--output-format",
+                "stream-json",
+                "--verbose"
+            ])
+        );
+        assert_eq!(
+            build_restart_argv_opts(
+                "claude",
+                Some(&sv(&[
+                    "/x/agent-yes",
+                    "--cli=claude",
+                    "--",
+                    "--model",
+                    "model-a"
+                ])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+                true,
+            ),
+            sv(&["--continue", "claude", "--model", "model-a"])
+        );
+
+        // Codex `-c key=val` stays native; Claude native `-c` is stripped;
+        // CLI-bound launcher flags become native
+        assert_eq!(
+            build_restart_argv(
+                "codex",
+                Some(&sv(&["/x/ay", "codex", "-p", "profile-a", "-c", "foo=bar"])),
+                None,
+                &resume,
+                &resume,
+                false,
+            ),
+            sv(&[
+                "--cli=codex",
+                "resume",
+                "--last",
+                "-p",
+                "profile-a",
+                "-c",
+                "foo=bar"
+            ])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/ay", "claude", "-c", "--model", "m"])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--continue", "claude", "--model", "m"])
+        );
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/cy", "--model", "m", "--", "hello"])),
+                Some("hello"),
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--continue", "claude", "--model", "m"])
+        );
+
+        // Explicit boolean values stay paired with their wrapper flag
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/ay", "--yes", "false", "claude"])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--cli=claude", "--yes", "false", "--continue"])
+        );
+        // Recovered model flags replay after the CLI selector, not among wrapper flags
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["agent-yes", "--cli=claude", "--model", "m"])),
+                None,
+                &sv(&["--continue"]),
+                &sv(&["--continue"]),
+                false,
+            ),
+            sv(&["--continue", "claude", "--model", "m"])
+        );
+
+        // parse_environ and restart_launch_env
+        let parsed = parse_environ("A=1\0B=x=y\0\0NOEQ\0");
+        assert_eq!(parsed.get("A").map(String::as_str), Some("1"));
+        assert_eq!(parsed.get("B").map(String::as_str), Some("x=y"));
+        assert_eq!(parsed.len(), 2);
+
+        let rec = PidRecord {
+            mode: None,
+            pid: 1111,
+            cli: "claude".to_string(),
+            prompt: None,
+            cwd: "/repo/alpha".to_string(),
+            log_file: None,
+            fifo_file: None,
+            status: "active".to_string(),
+            unresponsive: false,
+            exit_code: None,
+            exit_reason: None,
+            started_at: 1000,
+            wrapper_pid: Some(1111),
+            parent_pid: Some(2222),
+            agent_id: Some("id-1".to_string()),
+            title: None,
+            permissions: None,
+            quota_wait: None,
+        };
+        let live_env = HashMap::from([
+            ("PATH".to_string(), "/shim:/usr/bin".to_string()),
+            (
+                "MODEL_BASE_URL".to_string(),
+                "http://127.0.0.1:1111".to_string(),
+            ),
+            ("AGENT_YES_PID".to_string(), "1111".to_string()),
+        ]);
+        let caller_env = HashMap::from([
+            ("PATH".to_string(), "/usr/bin".to_string()),
+            ("CALLER_SESSION_ID".to_string(), "s-1".to_string()),
+        ]);
+        let out = restart_launch_env(Some(&live_env), &caller_env, &rec, |p| p == 2222);
+        assert_eq!(out.get("PATH").map(String::as_str), Some("/shim:/usr/bin"));
+        assert_eq!(
+            out.get("MODEL_BASE_URL").map(String::as_str),
+            Some("http://127.0.0.1:1111")
+        );
+        assert_eq!(out.get("AGENT_YES_PID").map(String::as_str), Some("2222"));
+        assert_eq!(
+            out.get("AGENT_YES_AGENT_ID").map(String::as_str),
+            Some("id-1")
+        );
+        assert!(!out.contains_key("CALLER_SESSION_ID"));
+    }
+
+    #[test]
+    fn native_resume_follows_the_positional_cli_selector() {
+        // Wrapper flag first, then the selector, then the CLI's own resume + flags.
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&sv(&["/x/ay", "claude", "--model", "m"])),
+                None,
+                &sv(&["--continue", "--resume", "abc"]),
+                &[],
+                false,
+            ),
+            sv(&["--continue", "claude", "--resume", "abc", "--model", "m"])
+        );
+        let (wrapper, native) = split_resume_args(&sv(&["--continue", "--resume=abc"]));
+        assert_eq!(
+            (wrapper, native),
+            (sv(&["--continue"]), sv(&["--resume=abc"]))
+        );
+    }
+
+    #[test]
+    fn short_r_after_the_first_native_flag_is_claudes_resume_not_robust() {
+        let live = sv(&["/x/ay", "--cli=claude", "--model", "m", "-r", "session-id"]);
+        let flags = launch_flags_from_argv(&live, "claude", None);
+        assert!(flags.wrapper.is_empty(), "{:?}", flags.wrapper);
+        assert_eq!(flags.native, sv(&["--model", "m", "-r", "session-id"]));
+        assert_eq!(
+            build_restart_argv(
+                "claude",
+                Some(&live),
+                None,
+                &sv(&["--continue"]),
+                &[],
+                false
+            ),
+            sv(&["--continue", "claude", "--model", "m"])
+        );
+        // Before any native flag it is still the wrapper's --robust.
+        let early = launch_flags_from_argv(&sv(&["/x/ay", "--cli=claude", "-r"]), "claude", None);
+        assert_eq!(early.wrapper, sv(&["-r"]));
     }
 }

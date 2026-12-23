@@ -2720,9 +2720,12 @@
       // /r/ rgui viewer reuses the exact same WebRTC + e2e wire (rtc.js imports
       // e2e.js internally). The console only needs the client class.
       import { RTCClient, sendRtcInput } from "./rtc.js";
+      import { mountStreamView } from "./stream-view.js";
 
       let entries = [];
       let sel = null; // selected agent's composite key (room#pid)
+      let streamView = null;
+      const streamRawKeys = new Set();
       // Collaborative presence, fleet-wide: focusByKey maps an agent's _key ->
       // how many OTHER human peers are watching it (yellow bars + per-row chip);
       // peerTotal is the distinct-peer count for the header badge. stdinSeen +
@@ -5693,6 +5696,20 @@ my.translate = async (text, lang) => {
         const e = sel ? entries.find((x) => x._key === sel) : null;
         if (!e || data == null) return;
         perfNote("in", typeof data === "string" ? data.length : (data?.byteLength ?? 0));
+        if (e.mode === "stream" && !streamRawKeys.has(e._key) && typeof data === "string") {
+          if (data === "\x03" || data === "\x1b") {
+            txFor(e)
+              .post("/api/send", { keyword: String(e.pid), interrupt: true })
+              .catch(() => {});
+            return;
+          }
+          const cleaned = data.replace(/[\r\n]+$/, "");
+          if (!cleaned) return;
+          txFor(e)
+            .post("/api/send", { keyword: String(e.pid), msg: cleaned, code: "enter" })
+            .catch(() => {});
+          return;
+        }
         txFor(e)
           .post("/api/send", { keyword: String(e.pid), msg: data, code: "none", raw: true })
           .catch(() => {});
@@ -6654,12 +6671,83 @@ my.translate = async (text, lang) => {
         if (es) es.close();
         replayTail = null;
         clearTimeout(replayTailTimer);
+        if (streamView) {
+          streamView.destroy();
+          streamView = null;
+        }
         if (term) {
           term.dispose();
           term = null;
         }
         const logEl = $("log");
         logEl.innerHTML = "";
+
+        if (e.mode === "stream" && !streamRawKeys.has(e._key)) {
+          const selKey = e._key;
+          const gen = ++tailGen;
+          streamView = mountStreamView(logEl, {
+            entry: e,
+            readonly: isReadonlyEnt(e),
+            onAnswer(reqId, choice) {
+              tx.post("/api/send", {
+                keyword: String(pid),
+                answer: { reqId, choice },
+              }).catch(() => {});
+            },
+            onInterrupt() {
+              tx.post("/api/send", {
+                keyword: String(pid),
+                interrupt: true,
+              }).catch(() => {});
+            },
+            onToggleRaw() {
+              streamRawKeys.add(selKey);
+              select(selKey);
+            },
+          });
+          const close = tx.subscribe(
+            "/api/events/" + encodeURIComponent(pid),
+            (ev) => {
+              if (streamView && sel === selKey && gen === tailGen) {
+                streamView.pushEvent(ev);
+              }
+            },
+            () => {
+              if (gen !== tailGen) return;
+              $("livedot").className = "dot active";
+              $("livetxt").textContent = "live";
+            },
+            () => {
+              if (gen !== tailGen) return;
+              $("livedot").className = "dot stopped";
+              $("livetxt").textContent = "disconnected";
+            },
+          );
+          es = { close };
+          return;
+        }
+
+        if (e.mode === "stream" && streamRawKeys.has(e._key)) {
+          const backBar = document.createElement("div");
+          backBar.style.cssText =
+            "display:flex;align-items:center;justify-content:space-between;padding:4px 10px;font-size:11.5px;border-bottom:1px solid var(--border,rgba(255,255,255,0.1));background:var(--bg2,rgba(255,255,255,0.03));";
+          const lbl = document.createElement("span");
+          lbl.textContent = "Raw transcript (stream session)";
+          lbl.style.color = "var(--muted,#8b949e)";
+          const backBtn = document.createElement("button");
+          backBtn.type = "button";
+          backBtn.textContent = "Structured stream view";
+          backBtn.style.cssText =
+            "border:1px solid var(--border,rgba(255,255,255,0.2));background:transparent;color:var(--fg,#e6edf3);border-radius:6px;padding:2px 8px;font-size:11.5px;cursor:pointer;";
+          const selKey = e._key;
+          backBtn.onclick = () => {
+            streamRawKeys.delete(selKey);
+            select(selKey);
+          };
+          backBar.append(lbl, backBtn);
+          logEl.append(backBar);
+        }
+
         renderFontSize = 0; // fresh terminal starts at the desired font (no fit override)
         term = new Terminal({
           convertEol: false,

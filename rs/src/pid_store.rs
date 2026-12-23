@@ -224,6 +224,99 @@ impl PidStore {
         }
     }
 
+    /// Register a native Rust NDJSON stream session (`mode: Some("stream")`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_stream(
+        &self,
+        pid: u32,
+        cli: &str,
+        prompt: Option<&str>,
+        cwd: &str,
+        log_file: Option<&str>,
+        fifo_file: Option<&str>,
+        permissions: Option<AgentPermissions>,
+    ) {
+        let record = PidRecord {
+            mode: Some("stream".to_string()),
+            pid,
+            cli: cli.to_string(),
+            prompt: prompt.map(|s| s.to_string()),
+            cwd: cwd.to_string(),
+            log_file: log_file.map(|s| s.to_string()),
+            fifo_file: fifo_file.map(|s| s.to_string()),
+            status: "active".to_string(),
+            unresponsive: false,
+            exit_code: None,
+            exit_reason: None,
+            started_at: chrono::Utc::now().timestamp_millis(),
+            wrapper_pid: Some(std::process::id()),
+            parent_pid: std::env::var("AGENT_YES_PID")
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok()),
+            agent_id: Some(new_agent_id()),
+            title: None,
+            permissions,
+            quota_wait: None,
+        };
+        let _lock = acquire_lock(&self.path);
+        if let Err(e) = self.append(&record) {
+            warn!("PidStore: failed to register stream session: {}", e);
+        }
+    }
+
+    /// Promote an existing live session's transport mode (e.g. when runtime
+    /// first-line NDJSON auto-sniffing detects JSON lines on a PTY agent).
+    pub fn set_mode(&self, pid: u32, mode: &str) {
+        let _lock = acquire_lock(&self.path);
+        let result = (|| -> Result<()> {
+            let mut records = self.read_all()?;
+            for r in &mut records {
+                if r.pid == pid {
+                    r.mode = Some(mode.to_string());
+                }
+            }
+            self.write_all(&records)
+        })();
+        if let Err(e) = result {
+            warn!("PidStore: failed to set mode: {}", e);
+        }
+    }
+
+    /// Update status for a stream session while preserving/restoring `mode: "stream"`
+    /// even if a legacy registry writer dropped the field.
+    pub fn update_stream_status(
+        &self,
+        pid: u32,
+        status: &str,
+        exit_code: Option<i32>,
+        exit_reason: Option<&str>,
+        log_file: Option<&str>,
+    ) {
+        let _lock = acquire_lock(&self.path);
+        let result = (|| -> Result<()> {
+            let mut records = self.read_all()?;
+            for r in &mut records {
+                if r.pid == pid {
+                    r.mode = Some("stream".to_string());
+                    r.status = status.to_string();
+                    r.exit_code = exit_code;
+                    r.exit_reason = exit_reason.map(|s| s.to_string());
+                    if status == "exited" {
+                        r.unresponsive = false;
+                        r.quota_wait = None;
+                    }
+                    if let Some(lf) = log_file {
+                        r.log_file = Some(lf.to_string());
+                    }
+                }
+            }
+            self.write_all(&records)
+        })();
+        if let Err(e) = result {
+            warn!("PidStore: failed to update stream status: {}", e);
+        }
+    }
+
     /// Resolve the agent record for `pid`, preferring a `wrapper_pid` match (the
     /// AGENT_YES_PID a child inherits IS the parent's `wrapper_pid`) and falling
     /// back to the raw pid. Mirrors `resolveSender` in ts/subcommands.ts.
@@ -773,6 +866,49 @@ pub fn render_spawn_envelope(
     );
     format!(
         "<ay-msg-{nonce} from=\"{from}\" t=\"{at}\" reply='{reply}'>\n{body}\n</ay-msg-{nonce}>"
+    )
+}
+
+/// An attribute value for the given quote character, the way TS `xmlAttribute`
+/// (ts/envelopeXml.ts) writes it: only the quote that delimits the attribute is
+/// escaped, so `from="…"` keeps a `'` and `remark='…'` keeps a `"` as written.
+fn xml_attribute_quoted(value: &str, quote: char) -> String {
+    xml_text(value)
+        .replace(quote, if quote == '"' { "&quot;" } else { "&apos;" })
+        .replace('\r', "&#13;")
+        .replace('\n', "&#10;")
+        .replace('\t', "&#9;")
+}
+
+/// The `<ay-msg …>` envelope around text that was piped into `ay`: sender
+/// `shell <identity>`, UTC timestamp `t`, no reply route (`reply=''`: there is
+/// nobody to answer), and a `remark` saying where the text came from.
+/// Byte-identical to what TS `buildEnvelope` produces for that sender (golden
+/// cases in tests/fixtures/pipe-input/envelope.json): a body without a line
+/// break is written inline, any other body sits on its own lines. The nonce is
+/// the caller's, minted after the body is final so the body cannot contain it.
+pub fn render_stdin_envelope(
+    nonce: &str,
+    identity: &str,
+    at: &str,
+    remark: &str,
+    body: &str,
+) -> String {
+    assert!(
+        nonce.len() == 8 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid envelope id"
+    );
+    let from = xml_attribute_quoted(&format!("shell {identity}"), '"');
+    let at = xml_attribute_quoted(at, '"');
+    let remark = xml_attribute_quoted(remark, '\'');
+    let nl = if body.contains(['\r', '\n']) {
+        "\n"
+    } else {
+        ""
+    };
+    let body = xml_text(body);
+    format!(
+        "<ay-msg-{nonce} from=\"{from}\" t=\"{at}\" reply='' remark='{remark}'>{nl}{body}{nl}</ay-msg-{nonce}>"
     )
 }
 

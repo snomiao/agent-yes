@@ -1,3 +1,4 @@
+import { CODEX_BOOLEAN_FLAGS } from "./codexFlags.ts";
 import ms from "ms";
 import yargs from "yargs";
 import { hideBin } from "yargs/helpers";
@@ -27,6 +28,10 @@ export function buildParser(argv: string[], supportedClis?: readonly string[]) {
       "Run Claude with a 30 seconds idle timeout (will type /exit when timeout), everything after `--` will be treated as the prompt",
     )
     .example(
+      'gh-live tail --since=-30m | $0 codex "explain these events"',
+      "Pipe text in: it reaches the agent with the prompt in one first message, later lines stream in as messages, and you can still type to the agent (AGENT_YES_STDIN=raw keeps the old raw-bytes behaviour, AGENT_YES_STDIN=off ignores the pipe)",
+    )
+    .example(
       "$0 claude --stdpush",
       "Run Claude with external stdin input enabled via --append-prompt",
     )
@@ -51,7 +56,7 @@ export function buildParser(argv: string[], supportedClis?: readonly string[]) {
       type: "boolean",
       default: false,
       description:
-        "Run the agent in the foreground even when nested inside another agent (disables fork-by-default; also AGENT_YES_ATTACH=1).",
+        "Run the agent in the foreground even when stdout is not a TTY (disables fork-by-default; also AGENT_YES_ATTACH=1).",
       alias: "foreground",
     })
     .option("detach", {
@@ -209,6 +214,9 @@ export function buildParser(argv: string[], supportedClis?: readonly string[]) {
     .parserConfiguration({
       "unknown-options-as-args": true,
       "halt-at-non-option": true,
+      // Keep positional tokens verbatim: `1.0` must not become `1`, or its position
+      // in raw argv (the prompt boundary) can no longer be found.
+      "parse-positional-numbers": false,
     });
   return yargsInstance;
 }
@@ -224,6 +232,170 @@ function optionNames(parser: ReturnType<typeof buildParser>): string[] {
   return Object.entries(options.alias ?? {})
     .flatMap(([key, aliases]) => [key, ...aliases])
     .concat(Object.keys(options.key ?? {}));
+}
+
+/** Names (canonical + aliases, no leading dashes) of options that take a separate value. */
+function valueOptionNames(parser: ReturnType<typeof buildParser>): Set<string> {
+  const options = (
+    parser as unknown as {
+      getOptions(): { alias?: Record<string, string[]>; string?: string[] };
+    }
+  ).getOptions();
+  const names = new Set<string>(["cli"]);
+  for (const key of options.string ?? []) {
+    names.add(key);
+    for (const alias of options.alias?.[key] ?? []) names.add(alias);
+  }
+  return names;
+}
+
+function booleanOptionNames(parser: ReturnType<typeof buildParser>): Set<string> {
+  const options = (
+    parser as unknown as {
+      getOptions(): { alias?: Record<string, string[]>; boolean?: string[] };
+    }
+  ).getOptions();
+  const names = new Set<string>();
+  for (const key of options.boolean ?? []) {
+    names.add(key);
+    for (const alias of options.alias?.[key] ?? []) names.add(alias);
+  }
+  return names;
+}
+
+/**
+ * Index in `rawArgs` of the first positional word, skipping wrapper options and the
+ * values they consume (`--prompt exec exec --json` → the second `exec`). Undefined
+ * when no positional is found before `--`.
+ */
+function findFirstPositional(
+  rawArgs: string[],
+  valueOptions: ReadonlySet<string>,
+  booleanOptions: ReadonlySet<string> = new Set(),
+): number | undefined {
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-") || arg === "-") return i;
+    if (arg.includes("=")) continue;
+    const name = arg.replace(/^-+/, "");
+    if (valueOptions.has(name)) i++; // its value is not a positional
+    // An explicit `--robust false` is the flag's value, not the CLI name.
+    else if (booleanOptions.has(name) && (rawArgs[i + 1] === "true" || rawArgs[i + 1] === "false"))
+      i++;
+  }
+  return undefined;
+}
+
+const CODEX_SUBCOMMANDS = ["resume", "exec", "app-server"];
+
+/**
+ * Where a native Codex subcommand starts in `raw`, after any global options in front of it
+ * (`ay codex --model m exec --json …`). Scans from `from`: a flag is skipped together with its
+ * value (a separate bare word) unless it is `--flag=value` or a Codex boolean; in the
+ * `--cli=codex` form the wrapper's own options (and their values) are skipped too. The first
+ * bare word decides: a subcommand word, or nothing (it is the prompt). `--` ends the search.
+ */
+function locateCodexSubcommand(
+  raw: string[],
+  from: number,
+  wrapper?: { valueOpts: ReadonlySet<string>; boolOpts: ReadonlySet<string> },
+): number | undefined {
+  for (let i = from; i < raw.length; i++) {
+    const arg = raw[i]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-") || arg === "-") return CODEX_SUBCOMMANDS.includes(arg) ? i : undefined;
+    if (arg.includes("=")) continue;
+    const name = arg.replace(/^-+/, "");
+    if (wrapper?.valueOpts.has(name)) {
+      i++;
+      continue;
+    }
+    if (wrapper?.boolOpts.has(name) || CODEX_BOOLEAN_FLAGS.has(arg)) continue;
+    // An unknown flag takes the next bare word as its value.
+    const next = raw[i + 1];
+    if (next !== undefined && !next.startsWith("-")) i++;
+  }
+  return undefined;
+}
+
+/**
+ * The tokens of `raw` before the subcommand that belong to the wrapped CLI: everything
+ * from `from`, minus (in the `--cli=codex` form) the wrapper's own options and values.
+ */
+function codexPrefixArgs(
+  raw: string[],
+  from: number,
+  to: number,
+  wrapper?: { valueOpts: ReadonlySet<string>; boolOpts: ReadonlySet<string> },
+): string[] {
+  const out: string[] = [];
+  for (let i = from; i < to; i++) {
+    const arg = raw[i]!;
+    const name = arg.replace(/^-+/, "");
+    if (wrapper && arg.startsWith("-") && !arg.includes("=")) {
+      if (wrapper.valueOpts.has(name)) {
+        i++;
+        continue;
+      }
+      if (wrapper.boolOpts.has(name)) continue;
+    } else if (wrapper && arg.startsWith("-") && arg.includes("=")) {
+      // `--cli=codex` / `--yes=false`: a wrapper option written with `=`, value or boolean.
+      const key = arg.slice(0, arg.indexOf("=")).replace(/^-+/, "");
+      if (wrapper.valueOpts.has(key) || wrapper.boolOpts.has(key)) continue;
+    }
+    out.push(arg);
+  }
+  return out;
+}
+
+/**
+ * Index of the `resume` / `review` word nested behind `exec`, past exec's own options
+ * (`exec --sandbox workspace-write --json resume --last`), or undefined when the first bare
+ * word after them is not one (or `--` comes first). A flag takes the next bare word as its
+ * value unless it is `--flag=value` or a Codex boolean.
+ */
+function locateNestedExecSubcommand(raw: string[], from: number): number | undefined {
+  for (let i = from; i < raw.length; i++) {
+    const arg = raw[i]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-") || arg === "-")
+      return arg === "resume" || arg === "review" ? i : undefined;
+    if (arg.includes("=") || CODEX_BOOLEAN_FLAGS.has(arg)) continue;
+    const next = raw[i + 1];
+    if (next !== undefined && !next.startsWith("-")) i++;
+  }
+  return undefined;
+}
+
+type CodexSub = { pos: number; base: number; viaFlag: boolean };
+
+/** Where the native Codex subcommand sits in `raw` for this launch form, if there is one. */
+function codexSubLocation(
+  raw: string[],
+  cliValue: string,
+  invoked: string | undefined,
+  valueOpts: ReadonlySet<string>,
+  boolOpts: ReadonlySet<string>,
+): CodexSub | undefined {
+  const isCodexName = (v: string) => v === "codex" || v.startsWith("codex-");
+  const wrapper = { valueOpts, boolOpts };
+  if (invoked) {
+    // `codex-yes exec --json …`: the binary already names the CLI, so the subcommand is
+    // found from the first argument on, past the wrapper's own options.
+    if (!isCodexName(invoked.replace(/-yes$/, ""))) return undefined;
+    const pos = locateCodexSubcommand(raw, 0, wrapper);
+    return pos === undefined ? undefined : { pos, base: 0, viaFlag: true };
+  }
+  if (cliValue) {
+    if (!isCodexName(cliValue)) return undefined;
+    const pos = locateCodexSubcommand(raw, 0, wrapper);
+    return pos === undefined ? undefined : { pos, base: 0, viaFlag: true };
+  }
+  const sel = findFirstPositional(raw, valueOpts, boolOpts);
+  if (sel === undefined || !isCodexName(raw[sel]!.replace(/-yes$/, ""))) return undefined;
+  const pos = locateCodexSubcommand(raw, sel + 1);
+  return pos === undefined ? undefined : { pos, base: sel + 1, viaFlag: false };
 }
 
 /**
@@ -254,11 +426,45 @@ export function parseCliArgs(
   // or undefined for the generic ay/agent-yes manager entry.
   const cliName = invokedCliName(argv);
 
-  const yargsInstance = buildParser(argv, supportedClis);
+  let yargsInstance = buildParser(argv, supportedClis);
   // A callback is what keeps yargs from printing and from exiting.
-  const parsedArgv = quiet
-    ? yargsInstance.parseSync(hideBin(argv), {}, () => {})
-    : yargsInstance.parseSync();
+  const parseWith = (inst: typeof yargsInstance, args: string[]) =>
+    quiet ? inst.parseSync(hideBin(args), {}, () => {}) : inst.parseSync(hideBin(args));
+  // The boundary search below needs a first look at the whole line, but that look must
+  // never print help or exit: `ay codex exec --help` is Codex's `--help`, not ours. It is
+  // always the quiet parser; the real (exit-capable) parse then runs on what is the
+  // wrapper's own part of the line.
+  let parsedArgv = quiet
+    ? parseWith(yargsInstance, argv)
+    : yargsInstance.parseSync(hideBin(argv), {}, () => {});
+
+  // Wrapper options live only BEFORE a Codex subcommand (`resume` / `exec` / `app-server`),
+  // which may itself follow Codex's global options (`ay codex --model m exec …`): after it,
+  // `-p profile` / `-c k=v` are Codex's own flags, never the wrapper's `--prompt` / `--continue`.
+  // Re-parse just the prefix up to and including the subcommand.
+  {
+    const raw = argv.slice(2);
+    const early = codexSubLocation(
+      raw,
+      String(parsedArgv.cli ?? ""),
+      invokedCliName(argv),
+      valueOptionNames(yargsInstance),
+      booleanOptionNames(yargsInstance),
+    );
+    if (early !== undefined) {
+      yargsInstance = buildParser(argv, supportedClis);
+      // Re-parse only the wrapper's own part. Behind a positional selector that is the
+      // prefix up to and including `codex`: Codex's global options after it (`-p profile`,
+      // `-c k=v`) stay out of the wrapper parser, or they would read as `--prompt` / `--continue`.
+      const wrapperEnd = early.viaFlag ? early.pos + 1 : early.base;
+      parsedArgv = parseWith(yargsInstance, [...argv.slice(0, 2), ...raw.slice(0, wrapperEnd)]);
+    } else if (!quiet) {
+      // No Codex subcommand boundary: the whole line is the wrapper's. Parse it for real
+      // now, so `--help`, `--version` and rejected values behave as they always did.
+      yargsInstance = buildParser(argv, supportedClis);
+      parsedArgv = parseWith(yargsInstance, argv);
+    }
+  }
 
   // Every option name agent-yes defines (canonical + aliases), as "--flag"
   // strings — used only for the misplaced-flag warning below. Unlike
@@ -269,7 +475,28 @@ export function parseCliArgs(
   // Extract cli args and dash prompt (same logic as cli.ts:76-91)
   const optionalIndex = (e: number) => (0 <= e ? e : undefined);
   const rawArgs = argv.slice(2);
-  const cliArgIndex = optionalIndex(rawArgs.indexOf(String(parsedArgv._[0])));
+  // `ay --cli codex explain all`: the CLI came from the flag, so the first bare
+  // word is already part of the prompt, not the CLI's name. Without this the
+  // first word was dropped (`ay codex explain all` and `ay --cli codex explain all`
+  // must read the same).
+  const cliByFlag = !cliName && typeof (parsedArgv as { cli?: unknown }).cli === "string";
+  const afterCliFlag = (() => {
+    if (!cliByFlag) return 0;
+    const at = rawArgs.findIndex((a) => a === "--cli" || a.startsWith("--cli="));
+    if (at < 0) return 0;
+    return rawArgs[at]!.includes("=") ? at + 1 : at + 2;
+  })();
+  const cliArgIndex =
+    parsedArgv._[0] === undefined
+      ? undefined
+      : (findFirstPositional(
+          rawArgs,
+          valueOptionNames(yargsInstance),
+          booleanOptionNames(yargsInstance),
+        ) ?? optionalIndex(rawArgs.indexOf(String(parsedArgv._[0]), afterCliFlag)));
+  // Where the wrapped CLI's own arguments start: after the CLI name, or at the
+  // first bare word when the CLI came from `--cli`.
+  const afterCliName = (cliArgIndex ?? 0) + (cliByFlag ? 0 : 1);
   const dashIndex = optionalIndex(rawArgs.indexOf("--"));
 
   // Reconstruct what yargs consumed vs what it didn't
@@ -292,14 +519,101 @@ export function parseCliArgs(
   // Collect bare positional words as prompt text (e.g., `cy arg1 arg2` → prompt = "arg1 arg2")
   const positionalPromptWords: string[] = [];
 
+  // `--cli=<cli> resume …` / `--cli=codex exec [resume] …` (how `ay restart`
+  // relaunches Codex): these are the wrapped CLI's own subcommands, not the
+  // positional CLI selector or prompt text, so keep them native. An escaped
+  // `-- resume work` never reaches here: `_` only holds pre-`--` positionals.
+  // Where the native subcommand starts in `rawArgs`, past any Codex global options in front.
+  const sub = codexSubLocation(
+    rawArgs,
+    String(parsedArgv.cli ?? ""),
+    cliName,
+    valueOptionNames(yargsInstance),
+    booleanOptionNames(yargsInstance),
+  );
+  const nativeSubcommandCount = (() => {
+    if (sub === undefined) return 0;
+    const at = sub.pos;
+    const first = rawArgs[at];
+    let count: number;
+    if (first === "app-server") return 1;
+    if (first === "resume") count = 1;
+    else if (first === "exec") {
+      // `exec resume` / `exec review` are nested native subcommands, also behind exec's own
+      // options (`exec --json resume --last`); an escaped `exec -- review` is not (the `--`
+      // is not `review`).
+      const nested = locateNestedExecSubcommand(rawArgs, at + 1);
+      count = nested === undefined ? 1 : nested - at + 1;
+    } else return 0;
+    // `resume <session-id>`: the id is the first bare word after `resume`'s own options
+    // (`resume --model m <id> go`) and belongs to the native subcommand, not to the prompt.
+    // With `--last` there is no id: the next bare word is the prompt.
+    if (rawArgs[at + count - 1] === "resume") {
+      const limit = dashIndex ?? rawArgs.length;
+      let sawLast = false;
+      for (let i = at + count; i < limit; i++) {
+        const arg = rawArgs[i]!;
+        if (!arg.startsWith("-") || arg === "-") {
+          if (!sawLast) count = i - at + 1;
+          break;
+        }
+        if (arg === "--last") sawLast = true;
+        if (arg.includes("=") || CODEX_BOOLEAN_FLAGS.has(arg)) continue;
+        const next = rawArgs[i + 1];
+        if (next !== undefined && i + 1 < limit && !next.startsWith("-")) i++;
+      }
+    }
+    return count;
+  })();
+  // The resolved CLI, however it was named: binary (`codex-yes`), `--cli=codex`, or the
+  // positional `ay codex …`.
+  const resolvedCli = String(
+    cliName ||
+      parsedArgv.cli ||
+      (dashIndex !== 0 ? parsedArgv._[0]?.toString()?.replace?.(/-yes$/, "") : "") ||
+      "",
+  );
+  const isCodexCli = resolvedCli === "codex" || resolvedCli.startsWith("codex-");
+  const wrapperOpts = {
+    valueOpts: valueOptionNames(yargsInstance),
+    boolOpts: booleanOptionNames(yargsInstance),
+  };
+  // Codex global options in front of the subcommand, then the subcommand's own tokens.
+  const nativeHead =
+    sub !== undefined && nativeSubcommandCount > 0
+      ? [
+          ...codexPrefixArgs(rawArgs, sub.base, sub.pos, sub.viaFlag ? wrapperOpts : undefined),
+          ...rawArgs.slice(sub.pos, sub.pos + nativeSubcommandCount),
+        ]
+      : undefined;
   const cliArgsForSpawn = (() => {
-    if (parsedArgv._[0] && !cliName) {
+    if (sub !== undefined && nativeHead !== undefined) {
+      const rest = rawArgs.slice(sub.pos + nativeSubcommandCount, dashIndex ?? undefined);
+      const result = [...nativeHead];
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i]!;
+        if (arg.startsWith("-")) {
+          result.push(arg);
+          if (!CODEX_BOOLEAN_FLAGS.has(arg) && !arg.includes("=") && i + 1 < rest.length) {
+            const nextArg = rest[i + 1];
+            if (nextArg && !nextArg.startsWith("-")) {
+              result.push(nextArg);
+              i++;
+            }
+          }
+        } else {
+          positionalPromptWords.push(arg);
+        }
+      }
+      return result;
+    }
+    if (parsedArgv._[0] !== undefined && !cliName) {
       // Explicit CLI name provided as positional arg — separate flags from bare
       // words. Every flag here is forwarded to the wrapped CLI BY DESIGN (its
       // flags must stay reachable), but a flag that agent-yes also defines is a
       // likely misplacement — `ay claude --timeout=30s` would silently drop the
       // timeout (#349) — so warn on those without changing what's forwarded.
-      const allAfterCli = rawArgs.slice((cliArgIndex ?? 0) + 1, dashIndex ?? undefined);
+      const allAfterCli = rawArgs.slice(afterCliName, dashIndex ?? undefined);
       const misplaced = allAfterCli.filter((arg) => {
         const [flag] = arg.split("=");
         return (
@@ -319,10 +633,15 @@ export function parseCliArgs(
       const result: string[] = [];
       for (let i = 0; i < allAfterCli.length; i++) {
         const arg = allAfterCli[i]!;
-        if (arg.startsWith("-")) {
+        if (i < nativeSubcommandCount) {
+          result.push(arg);
+        } else if (arg.startsWith("-")) {
           result.push(arg);
           // Consume the next arg as the flag's value if separate (--flag value)
-          if (!arg.includes("=") && i + 1 < allAfterCli.length) {
+          // Codex booleans (`--json`, `--full-auto`, …) never take a value: the next bare
+          // word is the prompt, not that flag's argument.
+          const codexBool = isCodexCli && CODEX_BOOLEAN_FLAGS.has(arg);
+          if (!codexBool && !arg.includes("=") && i + 1 < allAfterCli.length) {
             const nextArg = allAfterCli[i + 1];
             if (nextArg && !nextArg.startsWith("-")) {
               result.push(nextArg);
@@ -394,15 +713,17 @@ export function parseCliArgs(
     // the original native tokens, including flags written after that separator.
     nativeArgs: (() => {
       const args =
-        parsedArgv._[0] && !cliName
-          ? rawArgs.slice((cliArgIndex ?? 0) + 1)
-          : [
-              ...cliArgsForSpawn,
-              ...positionalPromptWords,
-              ...(dashIndex === undefined ? [] : rawArgs.slice(dashIndex + 1)),
-            ];
+        sub !== undefined && nativeHead !== undefined
+          ? [...nativeHead, ...rawArgs.slice(sub.pos + nativeSubcommandCount)]
+          : parsedArgv._[0] !== undefined && !cliName
+            ? rawArgs.slice(afterCliName)
+            : [
+                ...cliArgsForSpawn,
+                ...positionalPromptWords,
+                ...(dashIndex === undefined ? [] : rawArgs.slice(dashIndex + 1)),
+              ];
       const separator = args.indexOf("--");
-      if (parsedArgv._[0] && !cliName && separator !== -1) args.splice(separator, 1);
+      if (parsedArgv._[0] !== undefined && !cliName && separator !== -1) args.splice(separator, 1);
       return args;
     })(),
     worktree: parsedArgv.worktree,

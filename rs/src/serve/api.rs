@@ -138,6 +138,13 @@ fn last_stdin_at(pid: u32) -> Option<i64> {
     std::fs::read_to_string(p).ok()?.trim().parse().ok()
 }
 
+/// Last AUTOMATED delivered input (`activity/<pid>.input`) — idle-clock only;
+/// never feeds the typing badge.
+fn last_input_at(pid: u32) -> Option<i64> {
+    let p = global_dir().join("activity").join(format!("{pid}.input"));
+    std::fs::read_to_string(p).ok()?.trim().parse().ok()
+}
+
 // ---- log-derived metadata (title / status_text), same logic as ts/serve.ts ----
 
 // Every cache below is keyed by log path and holds one (size, mtime) version
@@ -507,12 +514,30 @@ fn git_status(cwd: Option<&str>) -> Value {
 fn with_meta(r: &PidRecord) -> Value {
     let alive = is_process_alive(r.pid);
     let exited = r.status == "exited" || !alive;
-    let last_active = r.log_file.as_deref().and_then(file_mtime_ms);
+    let is_stream = crate::stream::state::is_stream_record(r);
+    let stream_snap = if is_stream {
+        Some(crate::stream::state::read_stream_snapshot(r))
+    } else {
+        None
+    };
+    let last_active = if is_stream {
+        let ep = crate::stream::state::event_file_for(r.log_file.as_deref(), &r.cwd, r.pid);
+        ep.to_str()
+            .and_then(file_mtime_ms)
+            .or_else(|| r.log_file.as_deref().and_then(file_mtime_ms))
+    } else {
+        r.log_file.as_deref().and_then(file_mtime_ms)
+    };
     // "Waiting on you": alive, and parked on a menu it didn't auto-resolve.
     // Skipped when unresponsive — the Rust wedge signal (`stuck`) wins, which
     // is the same precedence deriveLiveState uses in `ay ls`.
     let question = if exited || r.unresponsive {
         Value::Null
+    } else if let Some(ref snap) = stream_snap {
+        snap.question
+            .as_ref()
+            .map(|q| json!(q))
+            .unwrap_or(Value::Null)
     } else {
         log_needs_input(r.log_file.as_deref(), &r.cli)
     };
@@ -520,6 +545,13 @@ fn with_meta(r: &PidRecord) -> Value {
         "exited"
     } else if r.unresponsive {
         "stuck"
+    } else if let Some(ref snap) = stream_snap {
+        match snap.state.as_str() {
+            "idle" => "idle",
+            "needs_input" => "needs_input",
+            "stuck" => "stuck",
+            _ => "active",
+        }
     } else if !question.is_null() {
         "needs_input"
     } else if last_active
@@ -536,15 +568,34 @@ fn with_meta(r: &PidRecord) -> Value {
         crate::workdir_sampler::resolve_workdir(r.pid, &r.cwd, r.agent_id.as_deref());
     let mut v = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
     let o = v.as_object_mut().unwrap();
+    if is_stream {
+        o.insert("mode".into(), json!("stream"));
+    }
     o.insert("status".into(), json!(status));
     o.insert("workdir_source".into(), json!(workdir_source));
     o.insert("workdir_at".into(), json!(workdir_at));
+    if let Some(ref snap) = stream_snap {
+        if let Some(cost) = snap.cost_usd {
+            o.insert("cost_usd".into(), json!(cost));
+        }
+        if let Some(ref pr) = snap.pending_req {
+            o.insert("pending_req".into(), json!(pr));
+        }
+        if let Some(ref m) = snap.model {
+            o.insert("stream_model".into(), json!(m));
+        }
+    }
     // Same sources as the TS daemon: OSC title + rendered-screen spinner line.
     o.insert("title".into(), json!(log_title(r.log_file.as_deref())));
     o.insert(
         "status_text".into(),
         if exited {
             Value::Null
+        } else if let Some(ref snap) = stream_snap {
+            snap.model
+                .as_ref()
+                .map(|m| json!(format!("stream · {m}")))
+                .unwrap_or(Value::Null)
         } else {
             json!(log_status_text(r.log_file.as_deref()))
         },
@@ -582,11 +633,24 @@ fn with_meta(r: &PidRecord) -> Value {
         },
     );
     // TS falls back to started_at when there's no log yet (freshly spawned).
-    o.insert(
-        "last_active_at".into(),
-        json!(last_active.unwrap_or(r.started_at)),
+    // Include terminal keystroke / stdin activity so remote `/api/ls` rows
+    // agree with local `ay ls`'s IDLE clock.
+    let stdin_at = last_stdin_at(r.pid);
+    let effective_last_active = crate::cli_read::pick_last_active(
+        r.started_at,
+        &[last_active, stdin_at, last_input_at(r.pid)],
     );
-    o.insert("last_stdin_at".into(), json!(last_stdin_at(r.pid)));
+    o.insert("last_active_at".into(), json!(effective_last_active));
+    // Output-only mtime, so status snapshots' `log_mtime_ms` is not bumped by stdin.
+    o.insert("last_output_at".into(), json!(last_active));
+    // Server clock at observation, so clients with a skewed clock can measure
+    // idle time against this host's own time.
+    o.insert("observed_at".into(), json!(crate::cli_read::now_ms()));
+    // Newest delivered input of either kind (human `.stdin`, automated `.input`), so the
+    // console's most-recently-fed sort and input flash see automated sends too.
+    // `is_user_typing` stays `.stdin`-only.
+    let newest_input_at = [stdin_at, last_input_at(r.pid)].into_iter().flatten().max();
+    o.insert("last_stdin_at".into(), json!(newest_input_at));
     // Per-agent resource window (CPU-seconds/RSS/procs) from the background
     // sampler. Null until the sampler's first pass lands; the console degrades
     // to a transparent backdrop.
@@ -618,6 +682,7 @@ fn status_json(r: &PidRecord) -> Value {
         .unwrap_or(Value::Null);
     json!({
         "pid": r.pid,
+        "agent_id": r.agent_id,
         "cli": r.cli,
         "cwd": r.cwd,
         "workdir": r.cwd,
@@ -720,10 +785,12 @@ fn matches_keyword(r: &PidRecord, kw: &str) -> bool {
 }
 
 fn resolve_one(kw: &str) -> Result<PidRecord, String> {
-    let mut recs: Vec<PidRecord> = read_records()
-        .into_iter()
-        .filter(|r| matches_keyword(r, kw))
-        .collect();
+    pick_one(read_records(), kw)
+}
+
+/// The selection half of `resolve_one`, over an explicit record list.
+fn pick_one(all: Vec<PidRecord>, kw: &str) -> Result<PidRecord, String> {
+    let mut recs: Vec<PidRecord> = all.into_iter().filter(|r| matches_keyword(r, kw)).collect();
     recs.sort_by_key(|r| -r.started_at);
     // Exact identity beats everything: when the keyword IS a record's pid, that
     // record wins even if an all-digit agent_id prefix also matched (parity with
@@ -733,6 +800,19 @@ fn resolve_one(kw: &str) -> Result<PidRecord, String> {
         if by_pid.len() == 1 {
             return Ok(by_pid[0].clone());
         }
+    }
+    // ...and so does a unique full agent_id: `abcdef123456` must not lose to a
+    // newer `abcdef1234567890` that merely shares the prefix.
+    let by_id: Vec<&PidRecord> = recs
+        .iter()
+        .filter(|r| {
+            r.agent_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(kw))
+        })
+        .collect();
+    if by_id.len() == 1 {
+        return Ok(by_id[0].clone());
     }
     // prefer a living agent over exited ones
     if let Some(r) = recs
@@ -871,6 +951,19 @@ fn sse_frame(payload: &Value) -> Vec<u8> {
     format!("data: {}\n\n", payload).into_bytes()
 }
 
+/// Change-detection key for `/api/ls/subscribe`: the row minus `observed_at`, which is
+/// restamped on every poll. The emitted payload keeps `observed_at`.
+fn ls_row_change_key(row: &Value) -> String {
+    match row {
+        Value::Object(o) => {
+            let mut o = o.clone();
+            o.remove("observed_at");
+            Value::Object(o).to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
 fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     tokio::spawn(async move {
@@ -887,7 +980,7 @@ fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receive
             for e in &entries {
                 let pid = e.get("pid").and_then(|p| p.as_i64()).unwrap_or(0);
                 seen.insert(pid);
-                let ser = e.to_string();
+                let ser = ls_row_change_key(e);
                 if known.get(&pid) != Some(&ser) {
                     known.insert(pid, ser);
                     upsert.push(e.clone());
@@ -922,6 +1015,125 @@ fn spawn_ls_subscribe(all: bool, active: bool, keyword: String) -> mpsc::Receive
                 }
             }
             tokio::time::sleep(Duration::from_millis(LS_TICK_MS)).await;
+        }
+    });
+    rx
+}
+
+/// SSE stream of normalized `AyEvent` JSON objects from `<base>.events.jsonl`.
+/// Replays the trailing 256 KiB of committed events, then tails newly appended lines.
+fn spawn_events(events_path: PathBuf) -> mpsc::Receiver<Vec<u8>> {
+    const EVENTS_SNAPSHOT_BYTES: u64 = 256 * 1024;
+    let (tx, rx) = mpsc::channel::<Vec<u8>>(128);
+    tokio::spawn(async move {
+        let mut offset: u64 = 0;
+        let mut pending = String::new();
+
+        // Initial snapshot replay
+        let init = tokio::task::spawn_blocking({
+            let path = events_path.clone();
+            move || -> std::io::Result<(u64, Vec<Value>)> {
+                let mut f = std::fs::File::open(&path)?;
+                let size = f.metadata()?.len();
+                let start = size.saturating_sub(EVENTS_SNAPSHOT_BYTES);
+                if start > 0 {
+                    f.seek(SeekFrom::Start(start))?;
+                }
+                let mut buf = Vec::new();
+                f.read_to_end(&mut buf)?;
+                let raw_len = buf.len();
+                let mut text = String::from_utf8_lossy(&buf).into_owned();
+                let mut skipped = 0usize;
+                if start > 0 {
+                    if let Some(nl) = text.find('\n') {
+                        skipped = nl + 1;
+                        text = text[skipped..].to_string();
+                    } else {
+                        return Ok((start + raw_len as u64, Vec::new()));
+                    }
+                }
+                let committed_end = text.rfind('\n').map(|i| i + 1).unwrap_or(0);
+                let mut vals = Vec::new();
+                for line in text[..committed_end].split('\n') {
+                    let t = line.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    if let Ok(v) = serde_json::from_str::<Value>(t) {
+                        vals.push(v);
+                    }
+                }
+                Ok((start + (skipped + committed_end) as u64, vals))
+            }
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+
+        if let Ok((next_off, vals)) = init {
+            offset = next_off;
+            for v in vals {
+                if tx.send(sse_frame(&v)).await.is_err() {
+                    return;
+                }
+            }
+        }
+
+        let mut tick = tokio::time::interval(Duration::from_millis(TAIL_FALLBACK_MS));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pings = {
+            let period = Duration::from_millis(SSE_PING_MS);
+            let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            timer
+        };
+
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    let path = events_path.clone();
+                    let cur = offset;
+                    let read = tokio::task::spawn_blocking(move || -> std::io::Result<(u64, Vec<u8>)> {
+                        let mut f = std::fs::File::open(&path)?;
+                        let size = f.metadata()?.len();
+                        let start = if size < cur { 0 } else { cur };
+                        if size == start {
+                            return Ok((start, Vec::new()));
+                        }
+                        f.seek(SeekFrom::Start(start))?;
+                        let to_read = (size - start).min(256 * 1024) as usize;
+                        let mut buf = vec![0u8; to_read];
+                        let n = f.read(&mut buf)?;
+                        buf.truncate(n);
+                        Ok((start + n as u64, buf))
+                    }).await;
+                    if let Ok(Ok((new_off, buf))) = read {
+                        if new_off < offset {
+                            pending.clear();
+                        }
+                        offset = new_off;
+                        if !buf.is_empty() {
+                            pending.push_str(&String::from_utf8_lossy(&buf));
+                            while let Some(nl) = pending.find('\n') {
+                                let line = pending[..nl].trim().to_string();
+                                pending.drain(..=nl);
+                                if line.is_empty() {
+                                    continue;
+                                }
+                                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                                    if tx.send(sse_frame(&v)).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ = pings.tick() => {
+                    if tx.send(b": ping\n\n".to_vec()).await.is_err() {
+                        return;
+                    }
+                }
+            }
         }
     });
     rx
@@ -1165,6 +1377,133 @@ fn control_code(name: &str) -> &'static str {
     }
 }
 
+/// Is `s` PURELY terminal auto-reply chatter — one or more Cursor Position
+/// Reports (`ESC[r;cR`, incl. the `?`-prefixed DECXCPR form), Device
+/// Attributes (`ESC[?..c` / `ESC[>..c`) or Device Status Reports (`ESC[<n>n`)?
+/// Mirrors `isTerminalReply` in `ts/terminalReply.ts`: such writes are protocol
+/// noise, not input, so they must not advance the input activity marker.
+pub fn is_terminal_reply(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() {
+        // OSC colour / palette replies (`ESC]10|11|12;rgb:..` / `ESC]4;N;rgb:..`),
+        // ended by BEL or ST: mirrors `isUnpromptedTerminalReply` in ts/terminalReply.ts.
+        if b[i] == 0x1b && b.get(i + 1) == Some(&b']') {
+            match osc_color_reply_len(&b[i..]) {
+                Some(n) => {
+                    i += n;
+                    continue;
+                }
+                None => return false,
+            }
+        }
+        if !(b[i] == 0x1b && b.get(i + 1) == Some(&b'[')) {
+            return false;
+        }
+        i += 2;
+        let start = i;
+        match b.get(i) {
+            Some(b'?') => {
+                // `?<digits;...>R` (DECXCPR) or `?<digits;...>c` (DA)
+                i += 1;
+                let s0 = i;
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b';') {
+                    i += 1;
+                }
+                match b.get(i) {
+                    Some(b'c') => {}
+                    Some(b'R') if i > s0 && b[s0].is_ascii_digit() => {}
+                    _ => return false,
+                }
+            }
+            Some(b'>') => {
+                i += 1;
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b';') {
+                    i += 1;
+                }
+                if b.get(i) != Some(&b'c') {
+                    return false;
+                }
+            }
+            _ => {
+                // `<digits;...>R` (CPR) or `<digits?>n` (DSR)
+                while i < b.len() && (b[i].is_ascii_digit() || b[i] == b';') {
+                    i += 1;
+                }
+                let params = &b[start..i];
+                match b.get(i) {
+                    Some(b'n') if params.iter().all(|c| c.is_ascii_digit()) => {}
+                    Some(b'R')
+                        if !params.is_empty()
+                            && params[0].is_ascii_digit()
+                            && !params.ends_with(b";") =>
+                    {
+                        if params.contains(&b';')
+                            && params.split(|c| *c == b';').any(|p| p.is_empty())
+                        {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Length of a leading `ESC ] (10|11|12 | 4;<n>) ; rgb:<h>[/<h>..] (BEL | ESC \\)` reply.
+fn osc_color_reply_len(b: &[u8]) -> Option<usize> {
+    let mut i = 2; // past ESC ]
+    let digits = |i: &mut usize| {
+        let s = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        &b[s..*i]
+    };
+    match digits(&mut i) {
+        b"10" | b"11" | b"12" => {}
+        b"4" => {
+            if b.get(i) != Some(&b';') {
+                return None;
+            }
+            i += 1;
+            if digits(&mut i).is_empty() {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    if !b[i..].starts_with(b";rgb:") {
+        return None;
+    }
+    i += 5;
+    loop {
+        let s = i;
+        while i < b.len() && b[i].is_ascii_hexdigit() {
+            i += 1;
+        }
+        if !(1..=4).contains(&(i - s)) {
+            return None;
+        }
+        if b.get(i) == Some(&b'/') {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    match b.get(i) {
+        Some(0x07) => Some(i + 1),
+        Some(0x1b) if b.get(i + 1) == Some(&b'\\') => Some(i + 2),
+        _ => None,
+    }
+}
+
 fn write_fifo(path: &str, data: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -1182,6 +1521,130 @@ fn write_fifo(path: &str, data: &[u8]) -> std::io::Result<()> {
         f.write_all(data)?;
         Ok(())
     }
+}
+
+fn send_target_mismatch(rec: &PidRecord, req: &Value) -> Option<String> {
+    if let Some(v) = req.get("expectedPid").filter(|v| !v.is_null()) {
+        let Some(expected_pid) = v.as_u64().filter(|p| *p > 0) else {
+            return Some(format!(
+                "target changed: expected pid {v}, resolved pid {}",
+                rec.pid
+            ));
+        };
+        if u64::from(rec.pid) != expected_pid {
+            return Some(format!(
+                "target changed: expected pid {expected_pid}, resolved pid {}",
+                rec.pid
+            ));
+        }
+    }
+    if let Some(v) = req.get("expectedCli").filter(|v| !v.is_null()) {
+        let expected_cli = v.as_str().map(str::trim).unwrap_or("");
+        let actual_cli = rec.cli.trim();
+        if expected_cli.is_empty() || !actual_cli.eq_ignore_ascii_case(expected_cli) {
+            return Some(format!(
+                "target changed: expected cli {}, resolved cli {}",
+                if expected_cli.is_empty() {
+                    v.to_string()
+                } else {
+                    expected_cli.to_string()
+                },
+                if actual_cli.is_empty() {
+                    "unknown"
+                } else {
+                    actual_cli
+                }
+            ));
+        }
+    }
+    if let Some(v) = req.get("expectedAgentId").filter(|v| !v.is_null()) {
+        let expected_id = v.as_str().map(str::trim).unwrap_or("");
+        let actual_id = rec.agent_id.as_deref().map(str::trim).unwrap_or("");
+        if expected_id.is_empty()
+            || actual_id.is_empty()
+            || !actual_id.eq_ignore_ascii_case(expected_id)
+        {
+            return Some(format!(
+                "target changed: expected agent_id {}, resolved agent_id {}",
+                if expected_id.is_empty() {
+                    v.to_string()
+                } else {
+                    expected_id.to_string()
+                },
+                if actual_id.is_empty() {
+                    "none"
+                } else {
+                    actual_id
+                }
+            ));
+        }
+    }
+    if let Some(v) = req.get("expectedStartedAt").filter(|v| !v.is_null()) {
+        let Some(expected_started_at) = v.as_i64().filter(|ts| *ts > 0) else {
+            return Some(format!(
+                "target changed: expected started_at {v}, resolved started_at {}",
+                rec.started_at
+            ));
+        };
+        if rec.started_at <= 0 || rec.started_at != expected_started_at {
+            return Some(format!(
+                "target changed: expected started_at {expected_started_at}, resolved started_at {}",
+                if rec.started_at > 0 {
+                    rec.started_at.to_string()
+                } else {
+                    "none".to_string()
+                }
+            ));
+        }
+    }
+    None
+}
+
+/// Is any `expected*` identity-guard field set on this send request?
+fn is_guarded_send(req: &Value) -> bool {
+    [
+        "expectedPid",
+        "expectedCli",
+        "expectedAgentId",
+        "expectedStartedAt",
+    ]
+    .iter()
+    .any(|k| req.get(*k).is_some_and(|v| !v.is_null()))
+}
+
+/// Guarded delivery (any `expected*` field set) must not type into a record that
+/// has exited or whose process is gone: `resolve_one` falls back to a dead record
+/// when nothing live matches, and the identity guard alone would still pass it.
+fn send_target_gone(rec: &PidRecord, req: &Value) -> Option<String> {
+    let guarded = is_guarded_send(req);
+    if guarded && (rec.status == "exited" || !is_process_alive(rec.pid)) {
+        return Some(format!("pid {}: target agent has exited", rec.pid));
+    }
+    None
+}
+
+/// Re-validate a guarded send target right before the delayed trailing write
+/// (the paste-settle gap is long enough for the agent to exit or be replaced).
+/// `fresh` is the re-resolved record; returns a 409 reason, or None to proceed.
+fn recheck_guarded_target(
+    rec: &PidRecord,
+    req: &Value,
+    fresh: Result<PidRecord, String>,
+) -> Option<String> {
+    let guarded = is_guarded_send(req);
+    if !guarded {
+        return None;
+    }
+    let Ok(fresh) = fresh else {
+        return Some(format!("pid {}: target agent is no longer live", rec.pid));
+    };
+    if fresh.pid != rec.pid {
+        return Some(format!(
+            "target changed: resolved pid {}, now resolves to pid {}",
+            rec.pid, fresh.pid
+        ));
+    }
+    send_target_gone(&fresh, req).or_else(|| send_target_mismatch(&fresh, req))
 }
 
 async fn handle_send(body: &str) -> ApiResponse {
@@ -1216,9 +1679,70 @@ async fn handle_send(body: &str) -> ApiResponse {
         Ok(r) => r,
         Err(e) => return text(404, e),
     };
+    if let Some(reason) = send_target_mismatch(&rec, &req) {
+        return text(409, reason);
+    }
+    if let Some(reason) = send_target_gone(&rec, &req) {
+        return text(409, reason);
+    }
     let Some(fifo) = rec.fifo_file.clone() else {
         return text(409, format!("pid {}: no fifo_file", rec.pid));
     };
+
+    // Stream-mode agents expect structured NDJSON envelopes on their FIFO
+    // (messages, interrupts, and permission/question answers) rather than raw
+    // terminal keystrokes.
+    if crate::stream::state::is_stream_record(&rec) {
+        let interrupt = req
+            .get("interrupt")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || matches!(code.as_str(), "ctrl-c" | "ctrl+c" | "esc" | "escape");
+        let answer = req.get("answer").and_then(|a| {
+            let req_id = a
+                .get("reqId")
+                .or_else(|| a.get("req_id"))
+                .and_then(|v| v.as_str())?
+                .to_string();
+            let choice = a.get("choice").and_then(|v| v.as_str())?.to_string();
+            Some((req_id, choice))
+        });
+        let text_opt = if msg.is_empty() { None } else { Some(msg) };
+        let stream_req = crate::stream::send::StreamSendRequest {
+            text: text_opt,
+            interrupt,
+            answer,
+            timeout_ms: 30_000,
+            wait_receipt: false,
+        };
+        let (receipt_id, payload) = match crate::stream::send::build_fifo_payload(&rec, &stream_req)
+        {
+            Ok(p) => p,
+            Err(e) => return text(400, e),
+        };
+        return match write_fifo(&fifo, payload.as_bytes()) {
+            Ok(()) => {
+                crate::fifo::touch_input_activity(rec.pid);
+                json_res(
+                    200,
+                    &json!({
+                        "ok": true,
+                        "pid": rec.pid,
+                        "cli": rec.cli,
+                        "cwd": rec.cwd,
+                        "agentId": rec.agent_id,
+                        "mode": "stream",
+                        "receiptId": receipt_id,
+                    }),
+                )
+            }
+            Err(e) => text(
+                409,
+                format!("pid {}: stream fifo write failed: {e}", rec.pid),
+            ),
+        };
+    }
+
     let trailing = control_code(&code);
     // The FIFO is opened O_NONBLOCK and a keystroke is only a few bytes. Moving
     // every write through Tokio's blocking pool added scheduler jitter larger
@@ -1231,6 +1755,11 @@ async fn handle_send(body: &str) -> ApiResponse {
         match write(msg.as_bytes()) {
             Ok(()) => {
                 tokio::time::sleep(Duration::from_millis(200)).await;
+                if is_guarded_send(&req) {
+                    if let Some(reason) = recheck_guarded_target(&rec, &req, resolve_one(kw)) {
+                        return text(409, reason);
+                    }
+                }
                 write(trailing.as_bytes())
             }
             Err(e) => Err(e),
@@ -1240,7 +1769,11 @@ async fn handle_send(body: &str) -> ApiResponse {
     };
     match result {
         Ok(()) => {
-            crate::fifo::touch_stdin_activity(rec.pid);
+            // Terminal auto-replies forwarded by a viewer are protocol noise, not
+            // input: only meaningful writes advance the idle clock's marker.
+            if !is_terminal_reply(&msg) {
+                crate::fifo::touch_input_activity(rec.pid);
+            }
             json_res(
                 200,
                 &json!({
@@ -1474,6 +2007,7 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
             &json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "features": ["rtc-stdin-v1"],
+                "sendTargetGuard": true,
             }),
         ),
         ("GET", "/api/schedule-summary") => {
@@ -1571,6 +2105,21 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
                     content_type: "text/plain; charset=utf-8".into(),
                     body: Body::Full(body.into_bytes()),
                 },
+                Err(e) => text(404, e),
+            }
+        }
+        ("GET", p) if p.starts_with("/api/events/") => {
+            let kw = url_decode(&p["/api/events/".len()..]);
+            match resolve_one(&kw) {
+                Ok(r) => {
+                    let path =
+                        crate::stream::state::event_file_for(r.log_file.as_deref(), &r.cwd, r.pid);
+                    ApiResponse {
+                        status: 200,
+                        content_type: "text/event-stream".into(),
+                        body: Body::Stream(spawn_events(path)),
+                    }
+                }
                 Err(e) => text(404, e),
             }
         }
@@ -2044,9 +2593,11 @@ mod tests {
             "pid": 4_000_000_002u32, "cli": "claude", "cwd": "/repo/alpha",
             "prompt": null, "log_file": log.to_str().unwrap(), "status": "exited",
             "exit_code": 0, "exit_reason": "done", "started_at": 1_000,
+            "agent_id": "abcdef123456",
         }))
         .unwrap();
         let v = status_json(&rec);
+        assert_eq!(v["agent_id"], "abcdef123456");
         // exited maps to the local `ay status` vocabulary
         assert_eq!(v["state"], "stopped");
         assert_eq!(v["cwd"], "/repo/alpha");
@@ -2054,6 +2605,7 @@ mod tests {
         assert!(v["log_mtime_ms"].is_null());
         for k in [
             "pid",
+            "agent_id",
             "cli",
             "workdir",
             "workdir_source",
@@ -2114,6 +2666,166 @@ mod tests {
         assert_eq!(ping, b": ping\n\n");
     }
 
+    fn synth_rec(pid: u32, agent_id: &str, started_at: i64) -> PidRecord {
+        serde_json::from_value(json!({
+            "pid": pid,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "started_at": started_at,
+            "status": "active",
+            "agent_id": agent_id,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pick_one_prefers_exact_agent_id_over_newer_prefix_match() {
+        let recs = vec![
+            synth_rec(0, "abcdef123456", 1_000),
+            synth_rec(0, "abcdef1234567890", 2_000),
+        ];
+        let got = pick_one(recs, "abcdef123456").unwrap();
+        assert_eq!(got.agent_id.as_deref(), Some("abcdef123456"));
+    }
+
+    #[test]
+    fn recheck_guarded_target_catches_exit_or_swap_after_paste_settle() {
+        let me = std::process::id();
+        let rec = synth_rec(me, "a1b2c3d4e5f6", 1_700_000_000_000);
+        let guard = json!({"expectedPid": me});
+        // Unguarded sends are never rechecked.
+        assert_eq!(
+            recheck_guarded_target(&rec, &json!({}), Err("x".into())),
+            None
+        );
+        // Still the same live record.
+        assert_eq!(recheck_guarded_target(&rec, &guard, Ok(rec.clone())), None);
+        // Vanished from the registry.
+        assert!(recheck_guarded_target(&rec, &guard, Err("gone".into()))
+            .unwrap()
+            .contains("no longer live"));
+        // Marked exited meanwhile.
+        let mut exited = rec.clone();
+        exited.status = "exited".into();
+        assert!(recheck_guarded_target(&rec, &guard, Ok(exited))
+            .unwrap()
+            .contains("exited"));
+        // Replaced by another pid.
+        let other = synth_rec(me + 1, "a1b2c3d4e5f6", 1_700_000_000_000);
+        assert!(recheck_guarded_target(&rec, &guard, Ok(other))
+            .unwrap()
+            .contains("now resolves to pid"));
+    }
+
+    #[test]
+    fn unguarded_sends_skip_the_pre_enter_recheck() {
+        assert!(!is_guarded_send(&json!({"keyword": "x", "msg": "hi"})));
+        assert!(!is_guarded_send(&json!({"expectedPid": null})));
+        assert!(is_guarded_send(&json!({"expectedCli": "bash"})));
+        assert!(is_guarded_send(&json!({"expectedStartedAt": 5})));
+    }
+
+    #[test]
+    fn send_target_gone_rejects_exited_or_dead_records_only_when_guarded() {
+        let mut rec: PidRecord = serde_json::from_value(json!({
+            "pid": 2222,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "started_at": 1_700_000_000_000u64,
+            "status": "exited",
+        }))
+        .unwrap();
+        let guard = json!({"expectedPid": 2222});
+        assert!(send_target_gone(&rec, &guard).unwrap().contains("exited"));
+        assert_eq!(send_target_gone(&rec, &json!({})), None);
+        // Status says active but the process is gone (pid 0 is never a live process).
+        rec.status = "active".into();
+        rec.pid = 0;
+        assert!(send_target_gone(&rec, &guard).is_some());
+        assert_eq!(send_target_gone(&rec, &json!({})), None);
+        // A live process with a non-exited status passes.
+        rec.pid = std::process::id();
+        assert_eq!(send_target_gone(&rec, &guard), None);
+    }
+
+    #[test]
+    fn send_target_mismatch_rejects_pid_and_cli_drift() {
+        let rec: PidRecord = serde_json::from_value(json!({
+            "pid": 2222,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "agent_id": "a1b2c3d4e5f6",
+            "started_at": 1_700_000_000_000u64,
+            "status": "active",
+        }))
+        .unwrap();
+        assert_eq!(send_target_mismatch(&rec, &json!({})), None);
+        assert_eq!(
+            send_target_mismatch(
+                &rec,
+                &json!({
+                    "expectedPid": 2222,
+                    "expectedCli": "BASH",
+                    "expectedAgentId": "A1B2C3D4E5F6",
+                    "expectedStartedAt": 1_700_000_000_000u64,
+                })
+            ),
+            None
+        );
+        let pid_err = send_target_mismatch(&rec, &json!({"expectedPid": 1111})).unwrap();
+        assert!(pid_err.contains("expected pid 1111"), "{pid_err}");
+        assert!(pid_err.contains("resolved pid 2222"), "{pid_err}");
+        let cli_err =
+            send_target_mismatch(&rec, &json!({"expectedPid": 2222, "expectedCli": "codex"}))
+                .unwrap();
+        assert!(cli_err.contains("expected cli codex"), "{cli_err}");
+        assert!(cli_err.contains("resolved cli bash"), "{cli_err}");
+        let id_err = send_target_mismatch(
+            &rec,
+            &json!({"expectedPid": 2222, "expectedAgentId": "deadbeef1234"}),
+        )
+        .unwrap();
+        assert!(
+            id_err.contains("expected agent_id deadbeef1234"),
+            "{id_err}"
+        );
+        let ts_err = send_target_mismatch(
+            &rec,
+            &json!({"expectedPid": 2222, "expectedStartedAt": 1_700_000_000_999u64}),
+        )
+        .unwrap();
+        assert!(
+            ts_err.contains("expected started_at 1700000000999"),
+            "{ts_err}"
+        );
+        let missing_id_rec: PidRecord = serde_json::from_value(json!({
+            "pid": 2222,
+            "cli": "bash",
+            "cwd": "/repo/alpha",
+            "started_at": 1_700_000_000_000u64,
+            "status": "active",
+        }))
+        .unwrap();
+        let missing_id_err =
+            send_target_mismatch(&missing_id_rec, &json!({"expectedAgentId": "a1b2c3d4e5f6"}))
+                .unwrap();
+        assert!(
+            missing_id_err.contains("resolved agent_id none"),
+            "{missing_id_err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn api_version_advertises_send_target_guard() {
+        let res = handle("GET", "/api/version", "").await;
+        assert_eq!(res.status, 200);
+        let Body::Full(bytes) = res.body else {
+            panic!("/api/version: streamed body")
+        };
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["sendTargetGuard"], json!(true));
+    }
+
     #[tokio::test]
     async fn live_tail_catches_up_without_a_datagram() {
         let dir = tempfile::tempdir().unwrap();
@@ -2135,5 +2847,151 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(String::from_utf8_lossy(&incremental).contains("incremental"));
+    }
+
+    #[test]
+    fn terminal_auto_replies_are_not_meaningful_input() {
+        for reply in [
+            "\x1b[12;40R",
+            "\x1b[?12;40R",
+            "\x1b[?62;1c",
+            "\x1b[>0;276;0c",
+            "\x1b[0n",
+            "\x1b[12;40R\x1b[?62;1c",
+            "\x1b]11;rgb:ffff/ffff/ffff\x07",
+            "\x1b]10;rgb:0/0/0\x1b\\",
+            "\x1b]12;rgb:ff/00/aa\x07",
+            "\x1b]4;1;rgb:cc00/0000/0000\x07",
+            "\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[12;40R",
+        ] {
+            assert!(is_terminal_reply(reply), "{reply:?} is an auto-reply");
+        }
+        for typed in [
+            "",
+            "hello",
+            "\x1b[A",
+            "ls\r",
+            "\x1b[12;40Rx",
+            "x\x1b[0n",
+            "\x1b[;R",
+            "\x1b]11;rgb:ffff/ffff/ffff",
+            "\x1b]11;?\x07",
+            "\x1b]11;rgb:fffff/0/0\x07",
+            "\x1b]0;title\x07",
+            "\x1b]11;rgb:ffff/ffff/ffff\x07x",
+        ] {
+            assert!(!is_terminal_reply(typed), "{typed:?} is real input");
+        }
+    }
+
+    #[test]
+    fn with_meta_includes_stdin_activity_in_last_active_at() {
+        let _env_guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("AGENT_YES_HOME");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+
+        let pid = std::process::id();
+        let started_at = 1_700_000_000_000i64;
+        let stdin_at = started_at + 3_600_000;
+        std::fs::create_dir_all(dir.path().join("activity")).unwrap();
+        std::fs::write(
+            dir.path().join("activity").join(format!("{pid}.stdin")),
+            stdin_at.to_string(),
+        )
+        .unwrap();
+
+        let rec = PidRecord {
+            mode: None,
+            pid,
+            cli: "claude".to_string(),
+            prompt: None,
+            cwd: dir.path().to_string_lossy().into_owned(),
+            log_file: None,
+            fifo_file: None,
+            status: "active".to_string(),
+            unresponsive: false,
+            exit_code: None,
+            exit_reason: None,
+            started_at,
+            wrapper_pid: Some(pid),
+            parent_pid: None,
+            agent_id: None,
+            title: None,
+            permissions: None,
+            quota_wait: None,
+        };
+        let meta = with_meta(&rec);
+        assert_eq!(meta["last_stdin_at"], stdin_at);
+        assert_eq!(meta["last_active_at"], stdin_at);
+        // Server clock for skew-safe remote idle math.
+        assert!(meta["observed_at"].as_i64().unwrap_or(0) > 1_700_000_000_000);
+
+        match prev {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
+    }
+
+    #[test]
+    fn with_meta_last_stdin_at_reflects_automated_input_without_typing() {
+        let _env_guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("AGENT_YES_HOME");
+        std::env::set_var("AGENT_YES_HOME", dir.path());
+
+        let pid = std::process::id();
+        let input_at = now_ms();
+        std::fs::create_dir_all(dir.path().join("activity")).unwrap();
+        std::fs::write(
+            dir.path().join("activity").join(format!("{pid}.input")),
+            input_at.to_string(),
+        )
+        .unwrap();
+
+        let rec = PidRecord {
+            mode: None,
+            pid,
+            cli: "claude".to_string(),
+            prompt: None,
+            cwd: dir.path().to_string_lossy().into_owned(),
+            log_file: None,
+            fifo_file: None,
+            status: "active".to_string(),
+            unresponsive: false,
+            exit_code: None,
+            exit_reason: None,
+            started_at: input_at - 3_600_000,
+            wrapper_pid: Some(pid),
+            parent_pid: None,
+            agent_id: None,
+            title: None,
+            permissions: None,
+            quota_wait: None,
+        };
+        let meta = with_meta(&rec);
+        assert_eq!(meta["last_stdin_at"], input_at);
+        assert_ne!(meta["is_user_typing"], json!(true));
+        assert!(!is_user_typing(pid));
+
+        match prev {
+            Some(v) => std::env::set_var("AGENT_YES_HOME", v),
+            None => std::env::remove_var("AGENT_YES_HOME"),
+        }
+    }
+
+    #[test]
+    fn ls_subscribe_change_key_ignores_observed_at() {
+        let a = json!({"pid": 1, "status": "idle", "observed_at": 1000});
+        let b = json!({"pid": 1, "status": "idle", "observed_at": 2000});
+        assert_eq!(ls_row_change_key(&a), ls_row_change_key(&b));
+        let c = json!({"pid": 1, "status": "active", "observed_at": 2000});
+        assert_ne!(ls_row_change_key(&a), ls_row_change_key(&c));
+        // The row itself is untouched, so the emitted payload still has it.
+        assert_eq!(b["observed_at"], 2000);
     }
 }

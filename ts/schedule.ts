@@ -1,7 +1,5 @@
-import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { promisify } from "node:util";
 import { parseStore, storeFile } from "./schedules.ts";
 import { createHash } from "node:crypto";
 import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
@@ -91,18 +89,17 @@ function schedName(explicit: string | undefined, cli: string, key: string): stri
   return SCHED_PREFIX + cli + "-" + createHash("sha1").update(key).digest("hex").slice(0, 6);
 }
 
-async function run(cmd: string[], capture = false): Promise<{ code: number; out: string }> {
+async function run(cmd: string[]): Promise<{ code: number }> {
   // env: liveEnv() — oxmgr's global bin is a `#!/usr/bin/env node` script, and
   // ensureNodeRuntime's shim PATH prepend only reaches children given the LIVE
   // process.env (Bun.spawn's implicit inheritance uses the startup environ).
   const p = Bun.spawn(cmd, {
     stdin: "ignore",
-    stdout: capture ? "pipe" : "inherit",
-    stderr: capture ? "pipe" : "inherit",
+    stdout: "inherit",
+    stderr: "inherit",
     env: liveEnv(),
   });
-  const out = capture ? await new Response(p.stdout).text() : "";
-  return { code: (await p.exited) ?? 1, out };
+  return { code: (await p.exited) ?? 1 };
 }
 
 /** The read-only timetable shared by the CLI and device sync. Process manager
@@ -121,14 +118,22 @@ export async function scheduleSummary() {
   const ox = Bun.which("oxmgr");
   if (!ox) return reminders;
   await ensureNodeRuntime();
-  const { stdout } = await promisify(execFile)(ox, ["list", "--json"], {
-    encoding: "utf8",
-    timeout: 3000,
-    maxBuffer: 8 * 1024 * 1024,
-    env: liveEnv(),
+  // Use runManagerCmd (bounded by child exit + grace, not EOF): when
+  // `oxmgr list --json` cold-starts its daemon, the daemon inherits stdout
+  // and keeps the pipe open past client exit, which made `execFile` hit its
+  // 3 s timeout.
+  const { runManagerCmd } = await import("./serve.ts");
+  const res = await runManagerCmd([ox, "list", "--json"], {
+    capture: true,
+    timeoutMs: 3000,
+    maxBytes: 8 * 1024 * 1024,
   });
-  const rows: { name?: string; cron_restart?: string; desired_state?: string }[] =
-    JSON.parse(stdout);
+  if (res.timedOut || res.code !== 0) {
+    throw new Error(res.timedOut ? "oxmgr list timed out" : `oxmgr list exited ${res.code}`);
+  }
+  const rows: { name?: string; cron_restart?: string; desired_state?: string }[] = JSON.parse(
+    res.stdout,
+  );
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return [
     ...rows.flatMap((row) =>

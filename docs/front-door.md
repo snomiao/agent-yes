@@ -306,7 +306,8 @@ The front door may read what follows. It must not write, create or delete any of
   name beginning `DYLD_`, `VERBOSE`, `DEBUG`, `DIAGNOSTICS`, `AGENT_YES_NO_EXEC`,
   `AGENT_YES_TRAY`, `AGENT_YES_PID`, `AGENT_YES_ATTACH`, `AGENT_YES_MAX_AGENTS`,
   `AGENT_YES_MIN_FREE_MB`, `AGENT_YES_HOME`, `AGENT_YES_NO_UPDATE`, `AGENT_YES_UPDATED`,
-  `AGENT_YES_NO_CWD_WARN`, `BUN_INSTALL_GLOBAL_DIR`, `PNPM_HOME`, and for the hand-back only
+  `AGENT_YES_NO_CWD_WARN`, `AGENT_YES_NO_INFER_PARENT`, `BUN_INSTALL_GLOBAL_DIR`, `PNPM_HOME`, and
+  for the hand-back only
   `PATH`, `PATHEXT`, `BUN_INSTALL`.
 - **files and states**: `<root>/package.json`, `<root>/.git`; in the cwd `bunfig.toml`, the
   names of table T7, `.agent-yes.config.{json,yml,yaml}`, `.agent-yes/config.ts`,
@@ -418,7 +419,7 @@ comparison of 10.6 runs with `NODE_ENV=production` and with `NODE_ENV=test`, and
 differs from the run without it, the exception goes.
 
 **T9, config keys that hold patterns**: `ready fatal working enter enterExclude typingRespond
-restartWithoutContinueArg updateAvailable autoRetry needsInput resumeCommand`
+restartWithoutContinueArg updateAvailable autoRetry needsInput scrolledUp resumeCommand`
 (`AY:ts/configShared.ts:78-109`: the JavaScript compiles each with `new RegExp`, which can throw).
 
 ### 3.5 The rules, in evaluation order
@@ -535,7 +536,7 @@ same vector.
 | S4 | the platform is macOS and `AGENT_YES_TRAY` is exactly `1` | HandBack `tray-auto` | starts the tray process | `AY:ts/cli.ts:150-153`, `AY:ts/tray.ts:116-123` |
 | S4a | the platform is macOS and a variable whose name starts with `DYLD_` is set | HandBack `dyld-env` | today the command passes through `/usr/bin/env` (`AY:ts/postbuild.ts:26`), a protected system program for which macOS takes every `DYLD_*` variable out of the environment; bun, the runner and the agent never see them. A native start does not pass through it. **UNVERIFIED** (not run; it rests on the system's rule for protected programs). 10.6 measures it; if the JavaScript leg's agent still has the variable, the rule is dropped | `AY:ts/postbuild.ts:26`, `AY:ts/execReplace.ts:50-56` |
 | S5 | a file of T7 exists in the cwd | HandBack `env-files` | bun has put its values into `process.env`, which the runner and the agent inherit (D4) | `AY:ts/execReplace.ts:50-56`, `AY:ts/cli.ts:324` |
-| S6 | `AGENT_YES_PID` is set and not empty, stdout is not a terminal, and `AGENT_YES_ATTACH` is not exactly `1` | HandBack `nested-background` | starts the runner detached, waits for its registration, prints the tutorial, exits (D6). The JavaScript tests the value after `trim()`; a value of blanks only is handed back too, which is the safe side | `AY:ts/cli.ts:246-314`, `AY:ts/forkNested.ts:20-30` |
+| S6 | stdout is not a terminal, `AGENT_YES_ATTACH` is not exactly `1` (nested or not; `AGENT_YES_PID` plays no part), no argument between the CLI name and `dash` is one of `-h`, `--help`, `-v`, `-V`, `--version`, and the CLI's binary is on PATH (the probe below) | HandBack `nested-background` | starts the runner detached, waits for its registration, prints the tutorial, exits (D6). The code keeps its name from when the rule also required `AGENT_YES_PID` | `AY:ts/cli.ts:246-314`, `AY:ts/forkNested.ts:20-30` |
 | S7 | the spawn gate is configured (3.8) | HandBack `spawn-gate`, or `ay-home-empty` | waits for capacity (D6) | `AY:ts/cli.ts:162-174`, `AY:ts/spawnGate.ts:41-43,95-102`, `AY:ts/workspaceConfig.ts:209-232` |
 | S7a | `AGENT_YES_UPDATED` is set and not empty | HandBack `post-update` | the update check itself does nothing then (`AY:ts/versionChecker.ts:138`), but the step of 7.9 may run the launcher once | 7.9 |
 | S8 | the update check would act (section 6) | HandBack `update-check-due` or `update-install-due` | fetches, installs, prints, starts again (D5) | `AY:ts/cli.ts:101`, `AY:ts/versionChecker.ts:134-200` |
@@ -544,6 +545,7 @@ same vector.
 | S10 | a config file needs the JavaScript (3.8) | HandBack `config-…` | executes legacy `config.ts` files; prints a parse failure twice; rewrites a file without a schema reference and says so; takes extra CLI names and `defaultArgs` from the files | `AY:agent-yes.config.ts:15-19,52,55-65`, `AY:ts/configLoader.ts:71-84,222-258`, `AY:ts/cli.ts:109-117` |
 | S11 | one of `.agent-yes.config.json`, `.yml`, `.yaml` exists in the directory of `current_exe()` (taken as it is, not canonicalized) | HandBack `exe-dir-config` | nothing; the rule keeps the runner from reading a layer it never read (1.3, item 2) | `AY:rs/src/config_loader.rs:423-429` |
 | S12 | a live agent is registered in this directory (3.8) | HandBack `cwd-occupied` | prints a warning and, on a terminal, waits 2.5 s (D6) | `AY:ts/cli.ts:180-183`, `AY:ts/cwdConflictWarn.ts:108-135` |
+| S13 | `AGENT_YES_PID` is unset and a registered agent is an ancestor of this process (3.8) | HandBack `parent-inferable` | stamps that agent's wrapper pid as `AGENT_YES_PID` on the environment the runner and the agent inherit (D4) | `AY:ts/cli.ts:261-265`, `AY:ts/spawnerAncestry.ts` |
 | SB1 | `tests/fixtures/front-door/banner.json` has no cell for this system (`linux`, `darwin`; any architecture) whose `stdout` is the kind of this stdout (`fstat`: a terminal, a FIFO, a socket; anything else, a file or `/dev/null`, is never measured) | HandBack `banner-stdout` | the banner line is printed natively only where it was measured for that kind of stdout; today: Linux and macOS, terminal, FIFO and socket; a file or `/dev/null` is handed back | 10.7 |
 | SB2 | `FORCE_COLOR` or `NO_COLOR` is set, or `TERM` is unset or `dumb` | HandBack `banner-colour` | winston colours the banner's level by rules that were not measured | 10.7, `AY:ts/logger.ts:8-44` |
 
@@ -696,6 +698,30 @@ with `AY:ts/globalPidIndex.ts:172-233`:
    the segment before it.
 
 The file is only read. (The runner itself cleans it later, on both paths.)
+
+**The CLI's binary** (S6): the `binary` of the CLI's config (the built-in defaults with the
+cascading config files merged, as the runner reads them), else the CLI name. Yes when that name
+holds a path separator and names an executable file, or when a directory of `PATH` holds an
+executable file of that name (on Windows also with each extension of `PATHEXT`). A config that
+cannot be read: yes. It is step 1 of the runner's pre-flight (`installer::binary_exists`) and
+`binaryOnPath` of `AY:ts/forkNested.ts`; a CLI not found there starts in the foreground, where the
+pre-flight prints the install hint and exits 127.
+
+**A registered ancestor** (S13), an upper bound of `inferParentAgentPid`
+(`AY:ts/spawnerAncestry.ts`), which the launcher runs only when `AGENT_YES_PID` is unset:
+
+1. `AGENT_YES_PID` is set and not empty, or `AGENT_YES_NO_INFER_PARENT` is exactly `1`: no.
+2. `<ay_home>/pids.jsonl` does not exist: no. Any other failure to read it as UTF-8: yes.
+3. Split at `\n`; trim each line; skip an empty one, one that does not parse as a JSON object, and
+   one whose `status` is the string `exited`. Collect its `pid` and `wrapper_pid` where they are
+   whole numbers. None collected: no.
+4. Read the process table once (`ps -A -o pid=,ppid=,etime=`); when it cannot be read: yes.
+5. Yes when one of this process's ancestors (parent first, up to 32 hops, stopping at pid 1) is a
+   collected pid.
+
+The launcher's pid-reuse check (the process must be at least as old as its registration) and the
+merge of a pid's lines are left out: both only turn a yes into a no. So is its skip under a test
+runner (`VITEST`, `NODE_ENV=test`), for the same reason.
 
 ## 4. The hand-back
 
@@ -1131,7 +1157,7 @@ door writes `agent-yes: hand-back: <code>` to stderr before it hands back.
 | `tray-auto` | S4 | macOS, `AGENT_YES_TRAY=1` |
 | `dyld-env` | S4a | macOS, a `DYLD_*` variable |
 | `env-files` | S5 | a `.env` file of T7 in the working directory |
-| `nested-background` | S6 | a nested start whose stdout is not a terminal |
+| `nested-background` | S6 | a start whose stdout is not a terminal, without `AGENT_YES_ATTACH=1`, of an installed CLI and not for its help or version |
 | `spawn-gate`, `ay-home-empty` | S7 | the spawn gate is configured |
 | `post-update` | S7a | `AGENT_YES_UPDATED` |
 | `update-check-due`, `update-install-due` | S8 | the update check would act |
@@ -1140,6 +1166,7 @@ door writes `agent-yes: hand-back: <code>` to stderr before it hands back.
 | `config-legacy-ts`, `config-unreadable`, `config-shape`, `config-schema`, `config-extra-cli`, `config-patterns`, `config-stream-args` | S10 | a config file needs the JavaScript |
 | `exe-dir-config` | S11 | a config file beside the executable |
 | `cwd-occupied` | S12 | a live agent is registered in this directory |
+| `parent-inferable` | S13 | `AGENT_YES_PID` unset and a registered agent is an ancestor |
 | `banner-stdout`, `banner-colour` | SB1, SB2 | stdout of a kind, or a colour setting, under which the banner line was not measured |
 | `runner-usage` | 3.7 (Rust only) | the runner's parser refuses the vector |
 | `front-door-panic` | 8.1 (Rust only) | the front door panicked |

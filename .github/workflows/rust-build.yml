@@ -540,8 +540,10 @@ jobs:
   # has no GitHub release, it can only pass with the binary from the platform
   # package. The room in the link is synthetic, so the runner's own room is
   # left alone. qwen is not installed on the runners, so a start of it stops
-  # at the runner's pre-flight with 127; `bash -- exit` is a real start that
-  # ends by itself.
+  # at the runner's pre-flight with 127, in the foreground (rule S6 never
+  # detaches a CLI that is not installed, nor a help or version request);
+  # `bash -- exit` is a real start that ends by itself, and with the smoke's
+  # piped stdout it is detached (S6), so the JavaScript prints the spawn line.
   npm:
     name: npm platform packages
     needs: [changes, build]
@@ -576,7 +578,16 @@ jobs:
         [handback] ay claude -h => Usage:
         [native] ay serve join-secret --webrtc webrtc://rsmoke0:e1.0000000000000000000000000000000000000000000000000000000000000000@s.agent-yes.com => AY_ROOM=https://agent-yes.com/w/#rsmoke0:e1.
         [native:linux,darwin] [handback:win32] [127] ay qwen => rust (release)
-        [native:linux,darwin] [handback:win32] ay --timeout 20s bash -- exit => rust (release)
+        [handback] ay --timeout 20s bash -- exit => Spawned bash agent as pid
+      # On a machine with node and no bun (the launcher starts with
+      # `#!/usr/bin/env node`): the binary answers --version itself; what it
+      # hands back to dist/agent-yes.js runs on node there, as package.json's
+      # engines names node (rustify's hand-back helper v8).
+      smoke-node-only: |
+        ay --version
+        [native:linux,darwin,win32-x64] ay -v => agent-yes v
+        [handback:linux,darwin,win32-x64] ay --help => ay setup
+        [handback:linux,darwin,win32-x64] ay help => ay - agent-yes CLI
       # The front door's proof, on the four systems on which the binary starts
       # an agent itself, with the binaries that are packed: the native leg
       # against the JavaScript leg, the hand-back matrix and the relink leg of

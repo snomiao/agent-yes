@@ -3128,6 +3128,21 @@
    }
   },
   {
+   "name": "pattern key scrolledUp",
+   "files": [
+    {
+     "place": "cwd",
+     "name": ".agent-yes.config.json",
+     "text": "{\"$schema\":\"https://example.com/s.json\",\"clis\":{\"codex\":{\"scrolledUp\":[\"x\"]}}}"
+    }
+   ],
+   "legacyTs": false,
+   "expected": {
+    "verdict": "patterns",
+    "streamClis": []
+   }
+  },
+  {
    "name": "pattern key resumeCommand",
    "files": [
     {
