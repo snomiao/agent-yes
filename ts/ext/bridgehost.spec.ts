@@ -56,7 +56,7 @@ function setup(opts: { consent?: boolean; failSend?: string[]; evalOn?: boolean 
   const rotated: string[] = [];
   const dropped: string[] = [];
   const host = new BridgeHost(kv, bridge, () => ++t, {
-    replyFor: async (c) => `reply-into ${c.id}`,
+    replyFor: async (c, as) => `reply-into ${c.id} as ${as}`,
     rotate: (c) => void rotated.push(c.id),
     ...(opts.evalOn
       ? {
@@ -131,7 +131,7 @@ describe("BridgeHost", () => {
     expect(env).toContain("hello");
     expect(env).toContain("**sel**");
     expect(env).not.toContain('eval="');
-    expect(env).toContain(`reply-into ${pageCh!.id}`);
+    expect(env).toContain(`reply-into ${pageCh!.id} as claude a1a1a1`);
     expect(
       (await call("ch/send", { tabId: "t", url: URL1, chId: pageCh!.id, text: " " })).status,
     ).toBe(400);
@@ -258,7 +258,8 @@ describe("chReplyCmd", () => {
   it("joins under a per-channel topic, sends, and syncs briefly", () => {
     const cmd = chReplyCmd("ay://ch/s.example/room1#e1." + "a".repeat(64), "u-12345678");
     expect(cmd).toContain("ay ch join 'ay://ch/s.example/room1#e1.");
-    expect(cmd).toContain("--as page-u-12345678");
+    expect(cmd).toContain("--as page-u-12345678 --name 'agent'");
+    expect(chReplyCmd("ay://x", "u-1", "claude a1'b;rm")).toContain("--name 'claude a1brm'");
     expect(cmd).toContain('ay ch send page-u-12345678 "..."');
     expect(cmd).toContain("ay ch sync page-u-12345678 --quiet");
   });

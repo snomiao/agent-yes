@@ -147,10 +147,14 @@ export function startReplies(host: BridgeHost): { path: ReplyPath; stop: () => v
       grants.delete(k);
       GM_deleteValue(kSecret(`grant:${k}`));
     },
-    async replyFor(c: Channel) {
+    async replyFor(c: Channel, as?: string) {
       const sec = await secretFor(c.id);
       void ensure(c.id);
-      return chReplyCmd(formatChannelLink({ sighost: SIGHOST, room: sec.room, s: sec.s }), c.id);
+      return chReplyCmd(
+        formatChannelLink({ sighost: SIGHOST, room: sec.room, s: sec.s }),
+        c.id,
+        as,
+      );
     },
     rotate(c: Channel) {
       GM_deleteValue(kSecret(c.id));

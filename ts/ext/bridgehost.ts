@@ -60,10 +60,11 @@ export const chTopic = (id: string) => `page-${id}`;
  * that has `ay ch`, 1.30x+): join once, write the answer, then hold the mesh long
  * enough for the console tab to receive it. Nothing stores it in between.
  */
-export function chReplyCmd(link: string, id: string): string {
+export function chReplyCmd(link: string, id: string, name = "agent"): string {
   const t = chTopic(id);
+  const n = name.replace(/[^\w .:-]/g, "").slice(0, 40) || "agent";
   return (
-    `ay ch join '${link}' --as ${t} >/dev/null 2>&1; ` +
+    `ay ch join '${link}' --as ${t} --name '${n}' >/dev/null 2>&1; ` +
     `ay ch send ${t} "..." && (ay ch sync ${t} --quiet & p=$!; sleep 15; kill $p)`
   );
 }
@@ -73,7 +74,8 @@ type Res = { status: number; data: any };
 
 /** How the leader lets agents answer: a reply command per channel, and a hook when membership drops. */
 export type ReplyPath = {
-  replyFor(c: Channel): Promise<string>;
+  /** The reply command for `c`, labelled with the agent it goes to. */
+  replyFor(c: Channel, as?: string): Promise<string>;
   /** An agent left `c`: forget its reply secret so the old one stops working. */
   rotate?(c: Channel): void;
   /** The eval command for one grant (its own channel); absent → no eval in this mode. */
@@ -366,7 +368,7 @@ export class BridgeHost {
         from: "you (browser)",
         ch: chLabel(c),
         to: next,
-        reply: await this.replies.replyFor(c),
+        reply: await this.replies.replyFor(c, `${agent.cli} ${agentId.slice(0, 6)}`),
         ctx: [],
         src: a.url ? String(a.url) : undefined,
         title: a.title ? String(a.title) : undefined,
@@ -427,14 +429,16 @@ export class BridgeHost {
         evalAllowed: evalOn,
       });
     this.dropped(before);
-    const reply = await this.replies.replyFor(c);
     const envelopeFor = async (id: string) =>
       formatEnvelope({
         id: mid,
         from: "you (browser)",
         ch: chLabel(c),
         to: targets,
-        reply,
+        reply: await this.replies.replyFor(
+          c,
+          `${rows.find((r) => r.agentId === id)?.cli ?? "agent"} ${id.slice(0, 6)}`,
+        ),
         ctx,
         src: String(a.url),
         title: a.title ? String(a.title) : undefined,

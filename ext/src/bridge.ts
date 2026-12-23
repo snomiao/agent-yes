@@ -103,7 +103,7 @@ export function startBridgeLeader(): () => void {
   // Replies travel over per-channel `ay ch` channels this tab holds open.
   let replies: ReturnType<typeof startReplies> | null = null;
   const path: ReplyPath = {
-    replyFor: (c) => replies!.path.replyFor(c),
+    replyFor: (c, as) => replies!.path.replyFor(c, as),
     rotate: (c) => replies?.path.rotate?.(c),
     evalFor: (g) => replies!.path.evalFor!(g),
     dropGrant: (g) => replies?.path.dropGrant?.(g),

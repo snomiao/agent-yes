@@ -111,8 +111,10 @@ function start() {
     if (usingBridge() || (!GM_getValue<string>("hub", "") && Date.now() < hubDownUntil))
       return bridgeCall<T>(tabId || "tab0000", route, body, timeout);
     return hubCall<T>(route, body, timeout).then((r) => {
-      // The hub went away (and none is pinned in the settings): use the console.
-      if (r.status !== 0 || GM_getValue<string>("hub", "")) return r;
+      // The hub went away (and none is pinned in the settings): use the console. A
+      // proxy in front of a stopped hub (tailscale serve, Portless) answers 502-504.
+      const down = r.status === 0 || r.status === 502 || r.status === 503 || r.status === 504;
+      if (!down || GM_getValue<string>("hub", "")) return r;
       hubDownUntil = Date.now() + 30_000;
       return bridgeCall<T>(tabId || "tab0000", route, body, timeout);
     });
@@ -159,7 +161,8 @@ function start() {
       GM_setValue("token", r.data.token);
       return true;
     }
-    if (r.status === 0 && !GM_getValue<string>("hub", "") && (trusted || isOfficialPage())) {
+    const down = r.status === 0 || r.status === 502 || r.status === 503 || r.status === 504;
+    if (down && !GM_getValue<string>("hub", "") && (trusted || isOfficialPage())) {
       GM_setValue(K_CONSENT, grantConsent(GM_getValue(K_CONSENT, {}), location.origin, Date.now()));
       GM_setValue("token", BRIDGE_TOKEN);
       return true;
@@ -793,10 +796,12 @@ function start() {
 
   function showPaired(paired: boolean) {
     (root.querySelector(".unpaired") as HTMLElement).hidden = paired;
-    $("unpairedmsg").textContent = usingBridge()
-      ? "This site can't use the agents in your agent-yes.com console yet."
+    // Through the console (chosen, or because the hub stopped answering): ask for this site.
+    const viaConsole = usingBridge() || Date.now() < hubDownUntil;
+    $("unpairedmsg").textContent = viaConsole
+      ? "This site can't use the agents in your agent-yes console yet."
       : "Not paired with the ay hub.";
-    $("pair").textContent = usingBridge() ? "Allow this site" : "Pair now";
+    $("pair").textContent = viaConsole ? "Allow this site" : "Pair now";
     (root.querySelector(".main") as HTMLElement).hidden = !paired;
     if (!paired) {
       setConn(false, "unpaired");
