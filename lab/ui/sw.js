@@ -128,6 +128,7 @@ const SHELL = [
   "./console-logic.js",
   "./stream-view.js",
   "./rtc.js",
+  "./turn.js",
   "./e2e.js",
   "./qrcode.js",
   "./manifest.webmanifest",

@@ -24,9 +24,10 @@ import { handleWebhookRoutes, type WebhooksEnv } from "./webhooks";
 import { signal } from "./device-signal";
 export { DeviceSignal } from "./device-signal";
 import { mcpRoute } from "./mcpRelay";
+import { turnRoute, type TurnEnv } from "./turn";
 export { McpRelay } from "./mcpRelay";
 
-export interface Env extends AuthEnv, WebhooksEnv {
+export interface Env extends AuthEnv, WebhooksEnv, TurnEnv {
   SLACK_FEEDBACK_BOT_TOKEN?: string;
   SLACK_FEEDBACK_CHANNEL?: string;
   DEVICE_SIGNAL: DurableObjectNamespace;
@@ -238,6 +239,8 @@ export default {
     if (webhookResponse) return webhookResponse;
 
     if (url.pathname === "/health") return new Response("ok\n");
+
+    if (url.pathname.startsWith("/api/turn/")) return turnRoute(req, env);
 
     // Daemon leg of a port exposure: `ay expose` dials this on the apex (the id
     // rides the path). Reachable ONLY here — the DO trusts the /_daemon path,

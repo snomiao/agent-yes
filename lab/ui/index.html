@@ -1267,7 +1267,8 @@
         background: #0008;
       }
       #device-sync[hidden],
-      .viewmenupanel[hidden] {
+      .viewmenupanel[hidden],
+      .viewmenuitem[hidden] {
         display: none;
       }
       .viewmenuitem {
@@ -2342,6 +2343,15 @@
                   ⚙ Settings ▾
                 </button>
                 <div class="viewmenupanel" id="viewmenupanel" hidden>
+                  <a
+                    id="turnsignin"
+                    class="viewmenuitem"
+                    hidden
+                    href="/auth/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >Sign in to use the TURN relay</a
+                  >
                   <button
                     id="foldbtn"
                     class="viewmenuitem"
@@ -2721,6 +2731,29 @@
       // e2e.js internally). The console only needs the client class.
       import { RTCClient, sendRtcInput } from "./rtc.js";
       import { mountStreamView } from "./stream-view.js";
+
+      // Hosted TURN is opt-in server-side: offer GitHub sign-in only once the
+      // Worker reports it configured, and only to signed-out browsers. The
+      // status probe is lazy (first time Settings opens, never at boot), loaded
+      // via a guarded dynamic import, so the console never waits on it.
+      let turnStatusAsked = false;
+      document.getElementById("viewmenubtn")?.addEventListener("click", () => {
+        if (turnStatusAsked) return;
+        turnStatusAsked = true;
+        import("./turn.js")
+          .then((m) => m.hostedTurnStatus())
+          .then(({ configured, signedIn }) => {
+            const item = document.getElementById("turnsignin");
+            if (!item) return;
+            // The existing account sign-in page (same flow as the account
+            // menu). It opens in a new tab so the room link, whose secret
+            // lives in the hash and is never sent to /auth/, stays open here.
+            item.href =
+              "/auth/?returnTo=" + encodeURIComponent(location.pathname + location.search);
+            item.hidden = !configured || signedIn;
+          })
+          .catch(() => {});
+      });
 
       let entries = [];
       let sel = null; // selected agent's composite key (room#pid)
