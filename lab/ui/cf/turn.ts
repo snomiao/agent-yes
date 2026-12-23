@@ -1,9 +1,13 @@
 // Hosted TURN is separate from room authorization: signing in grants relay
 // capacity, never access to a room or its end-to-end encryption keys.
-export interface TurnEnv {
-  GITHUB_CLIENT_ID?: string;
-  GITHUB_CLIENT_SECRET?: string;
-  TURN_SESSION_SECRET?: string;
+//
+// Identity is the existing Google-backed Better Auth account session (the same
+// one /webhooks/ and remote MCP use); this module adds no login flow, cookie
+// or signing secret of its own.
+import type { AuthEnv } from "./auth";
+import { sessionUser } from "./mcpAuth";
+
+export interface TurnEnv extends AuthEnv {
   CF_TURN_KEY_ID?: string;
   CF_TURN_API_TOKEN?: string;
   TURN_RATE_LIMITER?: {
@@ -11,85 +15,17 @@ export interface TurnEnv {
   };
 }
 
+/** Resolves the signed-in account for a request, or null. */
+export type SessionLookup = (req: Request, env: TurnEnv) => Promise<{ id: string } | null>;
+
 const ORIGIN = "https://agent-yes.com";
-const SESSION = "__Host-ay-turn";
-const STATE = "__Host-ay-oauth";
-const VERIFIER = "__Host-ay-pkce";
 const TTL = 3600;
-const encoder = new TextEncoder();
 
-function cookie(req: Request, name: string): string {
-  return (
-    req.headers
-      .get("cookie")
-      ?.split(";")
-      .map((v) => v.trim())
-      .find((v) => v.startsWith(`${name}=`))
-      ?.slice(name.length + 1) ?? ""
-  );
-}
+type ConfiguredTurnEnv = TurnEnv & Required<Omit<TurnEnv, keyof AuthEnv>>;
 
-function setCookie(name: string, value: string, age: number): string {
-  return `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${age}`;
-}
-
-function base64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
-}
-
-function decode(value: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
-    c.charCodeAt(0),
-  );
-}
-
-async function key(secret: string) {
-  return crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign", "verify"],
-  );
-}
-
-export async function signSession(
-  secret: string,
-  subject: string,
-  expires: number,
-): Promise<string> {
-  const body = base64(encoder.encode(JSON.stringify({ sub: subject, exp: expires })));
-  const sig = await crypto.subtle.sign("HMAC", await key(secret), encoder.encode(body));
-  return `${body}.${base64(new Uint8Array(sig))}`;
-}
-
-export async function verifySession(secret: string, value: string): Promise<string | null> {
-  try {
-    const parts = value.split(".");
-    if (parts.length !== 2) return null;
-    const [body, signature] = parts as [string, string];
-    if (
-      !(await crypto.subtle.verify(
-        "HMAC",
-        await key(secret),
-        decode(signature),
-        encoder.encode(body),
-      ))
-    )
-      return null;
-    const session = JSON.parse(new TextDecoder().decode(decode(body)));
-    return typeof session.sub === "string" &&
-      /^github:\d+$/.test(session.sub) &&
-      Number.isSafeInteger(session.exp) &&
-      session.exp > Date.now() / 1000
-      ? session.sub
-      : null;
-  } catch {
-    return null;
-  }
+/** True only when the TURN key, its token and the rate-limit binding are all present. */
+export function hostedTurnConfigured(env: TurnEnv): env is ConfiguredTurnEnv {
+  return !!(env.CF_TURN_KEY_ID && env.CF_TURN_API_TOKEN && env.TURN_RATE_LIMITER);
 }
 
 function json(body: unknown, status = 200): Response {
@@ -99,121 +35,46 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-function redirect(location: string, cookies: string[]): Response {
-  const headers = new Headers({
-    Location: location,
-    "Cache-Control": "no-store",
-    "Referrer-Policy": "no-referrer",
-  });
-  for (const value of cookies) headers.append("Set-Cookie", value);
-  return new Response(null, { status: 303, headers });
+async function accountId(
+  req: Request,
+  env: TurnEnv,
+  lookup: SessionLookup,
+): Promise<string | null> {
+  try {
+    const user = await lookup(req, env);
+    return typeof user?.id === "string" && user.id ? user.id : null;
+  } catch {
+    return null;
+  }
 }
 
-type ConfiguredTurnEnv = Required<TurnEnv>;
-
-/** True only when every secret and the rate-limit binding are present. */
-export function hostedTurnConfigured(env: TurnEnv): env is ConfiguredTurnEnv {
-  return !!(
-    env.GITHUB_CLIENT_ID &&
-    env.GITHUB_CLIENT_SECRET &&
-    env.TURN_SESSION_SECRET &&
-    env.CF_TURN_KEY_ID &&
-    env.CF_TURN_API_TOKEN &&
-    env.TURN_RATE_LIMITER
-  );
-}
-
-export async function turnRoute(req: Request, env: TurnEnv): Promise<Response> {
+export async function turnRoute(
+  req: Request,
+  env: TurnEnv,
+  lookup: SessionLookup = sessionUser,
+): Promise<Response> {
   const url = new URL(req.url);
-  // Host-only cookies and OAuth callbacks belong exclusively to the console.
+  // Hosted TURN belongs exclusively to the production console origin.
   if (url.origin !== ORIGIN || (req.headers.get("host") ?? url.host) !== url.host)
     return json({ error: "Not found" }, 404);
   const path = url.pathname;
   const configured = hostedTurnConfigured(env);
   // Cheap, unauthenticated probe the console uses to decide whether to offer
   // sign-in at all. It reports one boolean for the whole feature (never which
-  // piece of configuration is missing) plus whether the caller's own cookie
-  // holds a valid session, so signed-out browsers skip the credential request.
-  if (path === "/api/turn/status" && req.method === "GET") {
-    const signedIn =
-      configured && !!(await verifySession(env.TURN_SESSION_SECRET!, cookie(req, SESSION)));
+  // piece of configuration is missing) plus whether the caller's own account
+  // session is valid, so signed-out browsers skip the credential request.
+  if (path === "/api/turn/status") {
+    if (req.method !== "GET") return json({ error: "Use GET" }, 405);
+    const signedIn = configured && !!(await accountId(req, env, lookup));
     return json({ configured, signedIn });
   }
-  if (!configured) return json({ error: "Hosted TURN is not configured" }, 503);
-  const callback = `${ORIGIN}/api/turn/callback`;
-  if (path === "/api/turn/login" && req.method === "GET") {
-    const state = base64(crypto.getRandomValues(new Uint8Array(32)));
-    const verifier = base64(crypto.getRandomValues(new Uint8Array(32)));
-    const challenge = base64(
-      new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(verifier))),
-    );
-    const target = new URL("https://github.com/login/oauth/authorize");
-    target.search = new URLSearchParams({
-      client_id: env.GITHUB_CLIENT_ID,
-      redirect_uri: callback,
-      state,
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-    }).toString();
-    return redirect(target.href, [
-      setCookie(STATE, state, 600),
-      setCookie(VERIFIER, verifier, 600),
-    ]);
-  }
-  if (path === "/api/turn/callback" && req.method === "GET") {
-    const state = cookie(req, STATE);
-    const code = url.searchParams.get("code");
-    const verifier = cookie(req, VERIFIER);
-    if (!state || state !== url.searchParams.get("state") || !code || !verifier)
-      return json({ error: "Invalid sign-in callback" }, 400);
-    try {
-      const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
-        method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({
-          client_id: env.GITHUB_CLIENT_ID,
-          client_secret: env.GITHUB_CLIENT_SECRET,
-          code,
-          redirect_uri: callback,
-          code_verifier: verifier,
-        }),
-        signal: AbortSignal.timeout(5000),
-      });
-      const token = (await tokenResponse.json()) as { access_token?: string };
-      if (!tokenResponse.ok || !token.access_token) throw new Error("token exchange");
-      const userResponse = await fetch("https://api.github.com/user", {
-        headers: {
-          Authorization: `Bearer ${token.access_token}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "agent-yes",
-        },
-        signal: AbortSignal.timeout(5000),
-      });
-      const user = (await userResponse.json()) as { id?: number };
-      if (!userResponse.ok || !Number.isSafeInteger(user.id) || user.id! <= 0)
-        throw new Error("identity lookup");
-      const session = await signSession(
-        env.TURN_SESSION_SECRET,
-        `github:${user.id}`,
-        Math.floor(Date.now() / 1000) + 86400,
-      );
-      return redirect(`${ORIGIN}/w/`, [
-        setCookie(STATE, "", 0),
-        setCookie(VERIFIER, "", 0),
-        setCookie(SESSION, session, 86400),
-      ]);
-    } catch {
-      return json({ error: "Sign-in failed; please try again" }, 502);
-    }
-  }
-  if (path !== "/api/turn/credentials" && path !== "/api/turn/logout")
-    return json({ error: "Not found" }, 404);
+  if (path !== "/api/turn/credentials") return json({ error: "Not found" }, 404);
   if (req.method !== "POST") return json({ error: "Use POST" }, 405);
+  if (!configured) return json({ error: "Hosted TURN is not configured" }, 503);
   if (req.headers.get("origin") !== ORIGIN) return json({ error: "Forbidden" }, 403);
-  if (path === "/api/turn/logout") return redirect(`${ORIGIN}/w/`, [setCookie(SESSION, "", 0)]);
-  const subject = await verifySession(env.TURN_SESSION_SECRET, cookie(req, SESSION));
+  const subject = await accountId(req, env, lookup);
   if (!subject) return json({ error: "Sign in to use hosted TURN" }, 401);
-  if (!(await env.TURN_RATE_LIMITER.limit({ key: subject })).success) {
+  if (!(await env.TURN_RATE_LIMITER.limit({ key: `user:${subject}` })).success) {
     return json({ error: "Too many credential requests" }, 429);
   }
   try {

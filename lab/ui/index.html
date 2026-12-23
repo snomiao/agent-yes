@@ -2347,10 +2347,10 @@
                     id="turnsignin"
                     class="viewmenuitem"
                     hidden
-                    href="https://agent-yes.com/api/turn/login"
+                    href="/auth/"
                     target="_blank"
                     rel="noopener noreferrer"
-                    >Sign in with GitHub for TURN relay</a
+                    >Sign in to use the TURN relay</a
                   >
                   <button
                     id="foldbtn"
@@ -2744,7 +2744,13 @@
           .then((m) => m.hostedTurnStatus())
           .then(({ configured, signedIn }) => {
             const item = document.getElementById("turnsignin");
-            if (item) item.hidden = !configured || signedIn;
+            if (!item) return;
+            // The existing account sign-in page (same flow as the account
+            // menu). It opens in a new tab so the room link, whose secret
+            // lives in the hash and is never sent to /auth/, stays open here.
+            item.href =
+              "/auth/?returnTo=" + encodeURIComponent(location.pathname + location.search);
+            item.hidden = !configured || signedIn;
           })
           .catch(() => {});
       });

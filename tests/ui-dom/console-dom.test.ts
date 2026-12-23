@@ -129,8 +129,12 @@ describe("console DOM behaviour", () => {
         expect(await page.locator("#turnsignin").isHidden()).toBe(true);
         await page.click("#viewmenubtn");
         await expect.poll(() => calls.includes("/api/turn/status"), { timeout: 5000 }).toBe(true);
-        if (configured) await page.locator("#turnsignin").waitFor({ state: "visible" });
-        else {
+        if (configured) {
+          const item = page.locator("#turnsignin");
+          await item.waitFor({ state: "visible" });
+          expect(await item.textContent()).toContain("Sign in to use the TURN relay");
+          expect(await item.getAttribute("href")).toBe("/auth/?returnTo=%2Fw%2F");
+        } else {
           await page.waitForTimeout(200);
           expect(await page.locator("#turnsignin").isHidden()).toBe(true);
         }
