@@ -45,15 +45,20 @@ export const BRIDGE_REPLY = "answer in your terminal: the page shows it";
  * the mesh while the tab runs it, then read the result the console posted back.
  */
 export function chEvalCmd(link: string, key: string): string {
-  const t = `eval-${key}`;
+  const t = `eval-${key}-${roomTag(link)}`;
   return (
     `ay ch join '${link}' --as ${t} >/dev/null 2>&1; ` +
     `ay ch send ${t} '<js>' && (ay ch sync ${t} --quiet & p=$!; sleep 20; kill $p); ay ch read ${t} | tail -n 3`
   );
 }
 
-/** The `ay ch` topic an agent joins to answer into page channel `id`. */
-export const chTopic = (id: string) => `page-${id}`;
+/**
+ * Secrets rotate (an agent leaves, a grant ends) and `ay ch join` refuses a topic
+ * already bound to another channel, so each topic names its room too.
+ */
+const roomTag = (link: string) => /\/([0-9a-z]+)#/i.exec(link)?.[1]?.slice(0, 6) ?? "0";
+/** The `ay ch` topic an agent joins to answer into page channel `id` over `link`. */
+export const chTopic = (id: string, link = "") => `page-${id}-${roomTag(link)}`;
 
 /**
  * The reply command for a page channel reached over `ay ch` (works with any `ay`
@@ -61,7 +66,7 @@ export const chTopic = (id: string) => `page-${id}`;
  * enough for the console tab to receive it. Nothing stores it in between.
  */
 export function chReplyCmd(link: string, id: string, name = "agent"): string {
-  const t = chTopic(id);
+  const t = chTopic(id, link);
   const n = name.replace(/[^\w .:-]/g, "").slice(0, 40) || "agent";
   return (
     `ay ch join '${link}' --as ${t} --name '${n}' >/dev/null 2>&1; ` +

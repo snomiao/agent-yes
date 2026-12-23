@@ -263,19 +263,23 @@ describe("chReplyCmd", () => {
   it("joins under a per-channel topic, sends, and syncs briefly", () => {
     const cmd = chReplyCmd("ay://ch/s.example/room1#e1." + "a".repeat(64), "u-12345678");
     expect(cmd).toContain("ay ch join 'ay://ch/s.example/room1#e1.");
-    expect(cmd).toContain("--as page-u-12345678 --name 'agent'");
+    expect(cmd).toContain("--as page-u-12345678-room1 --name 'agent'");
+    // A rotated secret (new room) gets a new topic, so a stale join can't capture it.
+    expect(chReplyCmd("ay://ch/s.example/abcdef99#e1.x", "u-12345678")).toContain(
+      "--as page-u-12345678-abcdef ",
+    );
     expect(chReplyCmd("ay://x", "u-1", "claude a1'b;rm")).toContain("--name 'claude a1brm'");
-    expect(cmd).toContain('ay ch send page-u-12345678 "..."');
-    expect(cmd).toContain("ay ch sync page-u-12345678 --quiet");
+    expect(cmd).toContain('ay ch send page-u-12345678-room1 "..."');
+    expect(cmd).toContain("ay ch sync page-u-12345678-room1 --quiet");
   });
 });
 
 describe("chEvalCmd", () => {
   it("posts the code on the grant's own topic and reads the result back", () => {
     const cmd = chEvalCmd("ay://ch/s.example/room2#e1." + "b".repeat(64), "k1");
-    expect(cmd).toContain("--as eval-k1");
-    expect(cmd).toContain("ay ch send eval-k1 '<js>'");
-    expect(cmd).toContain("ay ch read eval-k1 | tail -n 3");
+    expect(cmd).toContain("--as eval-k1-room2");
+    expect(cmd).toContain("ay ch send eval-k1-room2 '<js>'");
+    expect(cmd).toContain("ay ch read eval-k1-room2 | tail -n 3");
   });
 });
 
