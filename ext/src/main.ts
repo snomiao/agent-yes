@@ -10,8 +10,12 @@ import {
   GM_saveTab,
   GM_setValue,
   GM_xmlhttpRequest,
+  unsafeWindow,
 } from "$";
 import { audience } from "../../ts/ext/envelope.ts";
+import { grantConsent } from "../../ts/ext/bridge.ts";
+import { K_CONSENT } from "../../ts/ext/bridgehost.ts";
+import { bridgeCall, startBridgeLeader } from "./bridge";
 import { runJob } from "./runner";
 import { nodeToMd, selectionToMd } from "./selection";
 import { css } from "./style";
@@ -90,7 +94,32 @@ function start() {
 
   // ---------- http ---------------------------------------------------------------
 
+  /**
+   * Hub-less mode (docs/ext.md, "Without a hub"): no hub answered, so this browser's
+   * agent-yes.com console tab serves the routes instead, over the script's storage.
+   */
+  const BRIDGE_TOKEN = "bridge";
+  const usingBridge = () => token() === BRIDGE_TOKEN;
+  const isOfficialPage = () => location.href.startsWith(`${__AY_EXT_PAGE__}/`);
+
   function call<T = any>(
+    route: string,
+    body?: unknown,
+    timeout = 15_000,
+  ): Promise<{ status: number; data: T }> {
+    if (route === "pair") return hubCall<T>(route, body, timeout);
+    if (usingBridge() || (!GM_getValue<string>("hub", "") && Date.now() < hubDownUntil))
+      return bridgeCall<T>(tabId || "tab0000", route, body, timeout);
+    return hubCall<T>(route, body, timeout).then((r) => {
+      // The hub went away (and none is pinned in the settings): use the console.
+      if (r.status !== 0 || GM_getValue<string>("hub", "")) return r;
+      hubDownUntil = Date.now() + 30_000;
+      return bridgeCall<T>(tabId || "tab0000", route, body, timeout);
+    });
+  }
+  let hubDownUntil = 0;
+
+  function hubCall<T = any>(
     route: string,
     body?: unknown,
     timeout = 15_000,
@@ -119,10 +148,20 @@ function start() {
     });
   }
 
-  async function pair(): Promise<boolean> {
-    const r = await call<{ token?: string }>("pair", {});
+  /**
+   * Pair with the hub; when none answers (and none is set in the settings), use the
+   * agent-yes.com console instead. That needs this site's consent, given only by a
+   * real click or on the official ext page — never by a page asking on its own.
+   */
+  async function pair(trusted = false): Promise<boolean> {
+    const r = await hubCall<{ token?: string }>("pair", {});
     if (r.status === 200 && r.data.token) {
       GM_setValue("token", r.data.token);
+      return true;
+    }
+    if (r.status === 0 && !GM_getValue<string>("hub", "") && (trusted || isOfficialPage())) {
+      GM_setValue(K_CONSENT, grantConsent(GM_getValue(K_CONSENT, {}), location.origin, Date.now()));
+      GM_setValue("token", BRIDGE_TOKEN);
       return true;
     }
     return false;
@@ -224,7 +263,7 @@ function start() {
     <p class="mut">Hotkey Alt+A. Unpair forgets the token in this browser.</p>
     </div>
     <div class="unpaired" hidden>
-      <p>Not paired with the ay hub.</p>
+      <p data-k="unpairedmsg">Not paired with the ay hub.</p>
       <div class="row"><button data-k="pair">Pair now</button><a data-k="landing" target="_blank">Open ext page</a></div>
       <p class="mut" data-k="pairerr"></p>
     </div>
@@ -753,6 +792,10 @@ function start() {
 
   function showPaired(paired: boolean) {
     (root.querySelector(".unpaired") as HTMLElement).hidden = paired;
+    $("unpairedmsg").textContent = usingBridge()
+      ? "This site can't use the agents in your agent-yes.com console yet."
+      : "Not paired with the ay hub.";
+    $("pair").textContent = usingBridge() ? "Allow this site" : "Pair now";
     (root.querySelector(".main") as HTMLElement).hidden = !paired;
     if (!paired) {
       setConn(false, "unpaired");
@@ -810,7 +853,8 @@ function start() {
   let polling = false;
   let flashTimer = 0;
   async function pollLoop() {
-    if (polling) return;
+    // Eval jobs come from the hub; the console bridge doesn't grant eval yet.
+    if (polling || usingBridge()) return;
     polling = true;
     let fails = 0;
     while (tabWantsPoll && token() && !retired) {
@@ -1017,12 +1061,14 @@ function start() {
   });
   const doPair = async () => {
     $("pairerr").textContent = "Pairing…";
-    if (await pair()) {
+    if (await pair(true)) {
       $("pairerr").textContent = "";
       showPaired(true);
       void loadAgents().then(refreshOpen);
     } else
-      $("pairerr").textContent = `Could not reach the hub at ${HUB()}/ — is \`ay ext up\` running?`;
+      $("pairerr").textContent = GM_getValue<string>("hub", "")
+        ? `Could not reach the hub at ${HUB()}/ — is \`ay ext up\` running?`
+        : "Could not pair.";
   };
   $("pair").addEventListener("click", doPair);
   $("pairbtn").addEventListener("click", doPair);
@@ -1298,6 +1344,19 @@ function start() {
     if (tabWantsPoll && token()) void pollLoop();
   });
   if (token()) void loadChans();
+  // An agent-yes console page (it exports window.__ayBridge): serve the bridge
+  // for pages in this browser when no hub answers them.
+  {
+    let tries = 0;
+    const tryLead = () => {
+      if (retired) return;
+      if ((unsafeWindow as any).__ayBridge) {
+        const stop = startBridgeLeader();
+        window.addEventListener("pagehide", stop, { once: true });
+      } else if (++tries < 20) setTimeout(tryLead, 500);
+    };
+    if (/\/w\/(index\.html)?$/.test(location.pathname)) tryLead();
+  }
   if (IS_LANDING) {
     void tabReady.then(landing);
     every(landing, 4000);
