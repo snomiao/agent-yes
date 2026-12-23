@@ -75,6 +75,12 @@ bun build ../../../ts/terminal/browser.ts --outfile ./public/w/terminal.js --for
 # an in-page agent sensor (selection/dom/screenshot) an agent reads via `ay widget`.
 bun build ../../../ts/widget/browser.ts --outfile ./public/w/widget.js --format esm --target browser --minify
 
+# The browser extension (userscript) and its page at /ext/. ext/ is its own
+# package (vite-plugin-monkey), so install it here; beta builds point the script
+# at the beta origin so it updates from there.
+(cd ../../../ext && bun install --frozen-lockfile)
+bun ../../../ext/hosted.ts ./public/ext "${AGENT_YES_ORIGIN:-https://agent-yes.com}"
+
 cp _headers ./public/_headers
 bun ../../../scripts/build-rgui.ts ./public/r
 rm -rf ./public/rgui

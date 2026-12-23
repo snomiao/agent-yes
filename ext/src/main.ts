@@ -20,6 +20,8 @@ import { rank } from "../../ts/ext/suggest.ts";
 
 declare const __AY_EXT_ORIGIN__: string;
 declare const __AY_EXT_BASE__: string;
+declare const __AY_EXT_PAGE__: string;
+declare const __AY_EXT_RELAY__: string;
 // Defined by the dev loader (ts/ext/hub.ts devLoader) in the scope it evals us in.
 declare const AY_EXT_DEV: boolean | undefined;
 const IS_DEV = typeof AY_EXT_DEV !== "undefined" && AY_EXT_DEV === true;
@@ -296,7 +298,9 @@ function start() {
 
   const originKey = `evalAllowed:${location.origin}`;
   $<HTMLInputElement>("eval").checked = GM_getValue<boolean>(originKey, false);
-  $<HTMLAnchorElement>("landing").href = `${HUB()}/ext/`;
+  $<HTMLAnchorElement>("landing").href = GM_getValue<string>("hub", "")
+    ? `${HUB()}/ext/`
+    : `${__AY_EXT_PAGE__}/`;
 
   const cur = () => chans.find((c) => c.kind === active);
   const seenKey = (id: string) => `seen:${id}`;
@@ -1150,12 +1154,16 @@ function start() {
     const hint = document.getElementById("ay-ext-hint");
     if (hint) {
       const prodToo = IS_DEV && document.documentElement.dataset.ayExtProd === "standby";
-      hint.hidden = !prodToo;
-      hint.textContent = prodToo
-        ? "The prod build is installed too. It is switched off on every page while the dev build is loaded, so only one console runs. Remove the dev build in your userscript manager to go back to prod."
-        : "";
+      const noHub = r.status === 0;
+      hint.hidden = !prodToo && !noHub;
+      hint.textContent = noHub
+        ? `No hub answers at ${HUB()}/. Start it on this computer with \`ay ext up\` (install agent-yes first: \`npm i -g agent-yes\`), then reload this page. A hub elsewhere goes in the panel's settings.`
+        : prodToo
+          ? "The prod build is installed too. It is switched off on every page while the dev build is loaded, so only one console runs. Remove the dev build in your userscript manager to go back to prod."
+          : "";
     }
     const done: Record<string, boolean> = {
+      hub: paired,
       install: true,
       pair: paired,
       open: GM_getValue("did_open", false),
@@ -1208,7 +1216,8 @@ function start() {
   // can't, so one console tab is kept alive. It stamps a heartbeat in the shared
   // storage; a page that finds it stale opens it in the background, under a lock
   // so many tabs loading at once open only one.
-  const relayUrl = () => new URL(`${HUB()}/w/`);
+  // A hub set in the settings brings its own console; the default is the build's.
+  const relayUrl = () => new URL(GM_getValue<string>("hub", "") ? `${HUB()}/w/` : __AY_EXT_RELAY__);
   const BEAT_MS = 5_000;
   const STALE_MS = 20_000;
   const keepW = () => GM_getValue<boolean>("keepW", true);

@@ -10,6 +10,7 @@ import {
   ROOT_PREFIX,
   extHome,
   findDistDir,
+  HOSTED_PAGE,
   loadOrCreateToken,
   startHub,
 } from "./hub.ts";
@@ -156,7 +157,10 @@ function mount(on: boolean): boolean {
 }
 
 async function up(): Promise<number> {
-  if (!existsSync(path.join(findDistDir(), "agent-yes.user.js"))) {
+  // A checkout builds its own userscript; an npm install has no source and uses
+  // the one on agent-yes.com, which talks to this hub on 127.0.0.1.
+  const hosted = !existsSync(path.join(extDir(), "vite.config.ts"));
+  if (!hosted && !existsSync(path.join(findDistDir(), "agent-yes.user.js"))) {
     const b = build();
     if (b !== 0) return b;
   }
@@ -180,6 +184,11 @@ async function up(): Promise<number> {
       const v = (await (await fetch(`${local()}${API_PREFIX}/version`)).json()) as { pid?: number };
       writeFileSync(pidFile(), `${v.pid ?? child.pid}\n`);
     } catch {}
+  }
+  if (hosted) {
+    console.log(`ay ext hub is up on ${local()}${ROOT_PREFIX}/`);
+    console.log(`install the userscript from ${HOSTED_PAGE}/`);
+    return 0;
   }
   if (tailnetHost()) mount(true);
   console.log(`ay ext is up: ${publicBase()}${PAGE_PREFIX}/`);

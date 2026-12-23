@@ -26,13 +26,23 @@ const host = new URL(origin).hostname;
 // and installs as a separate script with separate storage.
 const base = `/${(process.env.AY_EXT_BASE || "/agent-yes").replace(/^\/+|\/+$/g, "")}`;
 const branch = base === "/agent-yes" ? "" : base.slice(1);
+// Where the script itself is installed and updated from, and the console page
+// the ext keeps open. Both default to the hub; the agent-yes.com build serves
+// them from the site while the hub stays on the user's machine.
+const page = (process.env.AY_EXT_PAGE || `${origin}${base}/ext`).replace(/\/+$/, "");
+const relay = process.env.AY_EXT_RELAY || `${origin}${base}/w/`;
 // Managers update an installed script only when @version grows, so every build
 // gets a fresh one (0.2.<UTC yyyymmddHHMM>) unless pinned.
 const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 12);
 const version = process.env.AY_EXT_VERSION || `0.2.${stamp}`;
 
 export default defineConfig({
-  define: { __AY_EXT_ORIGIN__: JSON.stringify(origin), __AY_EXT_BASE__: JSON.stringify(base) },
+  define: {
+    __AY_EXT_ORIGIN__: JSON.stringify(origin),
+    __AY_EXT_BASE__: JSON.stringify(base),
+    __AY_EXT_PAGE__: JSON.stringify(page),
+    __AY_EXT_RELAY__: JSON.stringify(relay),
+  },
   build: { outDir: process.env.AY_EXT_OUT || "dist", emptyOutDir: false, minify: false },
   plugins: [
     {
@@ -59,9 +69,9 @@ export default defineConfig({
         // ScriptCat: dev and prod share one storage — one pairing, and prod can
         // see the dev build is active without probing the page.
         $extra: { storageName: branch ? `agent-yes-ext:${branch}` : "agent-yes-ext" },
-        connect: [host, "127.0.0.1", "localhost"],
-        updateURL: `${origin}${base}/ext/agent-yes.user.js`,
-        downloadURL: `${origin}${base}/ext/agent-yes.user.js`,
+        connect: [...new Set([host, new URL(page).hostname, "127.0.0.1", "localhost", "*"])],
+        updateURL: `${page}/agent-yes.user.js`,
+        downloadURL: `${page}/agent-yes.user.js`,
       },
       build: { fileName: "agent-yes.user.js", autoGrant: true },
     }),

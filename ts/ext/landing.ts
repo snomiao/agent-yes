@@ -36,6 +36,8 @@ export function landingHtml(o: {
   pageBase: string;
   version: string | null;
   origin: string;
+  /** The agent-yes.com copy: no dev build, and the hub runs on the visitor's machine. */
+  hosted?: boolean;
 }): string {
   // Managers watch these pages for `#url=` and open their own install dialog,
   // which works even when navigation interception of *.user.js does not.
@@ -62,18 +64,25 @@ ${PAGE_CSS}</style>
     <div><strong>This browser</strong> <span id="ay-ext-status" class="pill warn">userscript not detected</span></div>
     <div class="row">
       <a class="btn" href="${o.pageBase}/agent-yes.user.js">Install</a>
-      <a class="btn alt" href="${o.pageBase}/dev.user.js">Install dev build</a>
+${o.hosted ? "" : `      <a class="btn alt" href="${o.pageBase}/dev.user.js">Install dev build</a>\n`}
     </div>
   </div>
   <p id="ay-ext-hint" class="hint" hidden></p>
-  <p class="mut" style="margin:10px 0 0">Install shows raw code instead of an install dialog? Use the manager's install page: <a href="${via("agent-yes.user.js")}">install</a> · <a href="${via("dev.user.js")}">install dev build</a> (works with Tampermonkey and ScriptCat).</p>
-  <p class="mut" style="margin:10px 0 0">Needs ScriptCat, Tampermonkey or Violentmonkey. In Chrome, the manager also needs “Allow User Scripts” turned on in its extension details. The dev build fetches the latest build on every page load.</p>
+  <p class="mut" style="margin:10px 0 0">Install shows raw code instead of an install dialog? Use the manager's install page: <a href="${via("agent-yes.user.js")}">install</a>${o.hosted ? "" : ` · <a href="${via("dev.user.js")}">install dev build</a>`} (works with Tampermonkey and ScriptCat).</p>
+  <p class="mut" style="margin:10px 0 0">Needs ScriptCat, Tampermonkey or Violentmonkey. In Chrome, the manager also needs “Allow User Scripts” turned on in its extension details.${o.hosted ? "" : " The dev build fetches the latest build on every page load."}</p>
 </div>
 
 <h2>How to use it</h2>
 <div class="card">
 <ol class="steps" id="ay-ext-steps">
-  <li data-step="install"><strong>Install</strong> the userscript (button above). It pairs with this hub the first time this page loads.</li>
+${
+  o.hosted
+    ? `  <li data-step="hub"><strong>Start the hub</strong> on this computer. It is what reaches your agents; everything stays on <code>127.0.0.1</code>.
+<pre>npm i -g agent-yes
+ay ext up</pre></li>
+  <li data-step="install"><strong>Install</strong> the userscript (button above), then reload this page. It pairs with your hub when this page loads.</li>`
+    : `  <li data-step="install"><strong>Install</strong> the userscript (button above). It pairs with this hub the first time this page loads.</li>`
+}
   <li data-step="open"><strong>Open the panel</strong> on any page: the <code>ay</code> button at the bottom right, or <kbd>Alt</kbd>+<kbd>A</kbd>. Drag its header to move it.</li>
   <li data-step="connect"><strong>Connect an agent</strong>: drag one from the <a href="${o.pageBase.replace(/\/ext$/, "")}/w/">console</a> onto the page, or pick it from <strong>+</strong> in the panel (agents that match the page come first). <em>Page</em>, <em>Site</em> and <em>All</em> choose who hears you: this URL, this origin, or every page.</li>
   <li data-step="send"><strong>Select and send</strong>: select text on the page, add it with <em>+ selection</em>, type, Send. Agents get it as Markdown and answer in <em>Chat</em>.</li>

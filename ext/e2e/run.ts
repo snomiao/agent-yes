@@ -653,6 +653,70 @@ check(
 );
 await lp.close();
 
+// the agent-yes.com copy: page + script from the site, hub on this machine
+const hostedDir = path.join(home, "hosted");
+const hbuild = Bun.spawnSync(
+  ["bun", path.join(repo, "ext/hosted.ts"), hostedDir, "https://site.example"],
+  { env: process.env },
+);
+check("hosted build succeeds", hbuild.exitCode === 0, hbuild.stderr.toString().slice(-400));
+const hostedScript = readFileSync(path.join(hostedDir, "agent-yes.user.js"), "utf8");
+check(
+  "hosted script installs and updates from the site",
+  hostedScript.includes("// @updateURL    https://site.example/ext/agent-yes.user.js") &&
+    !hostedScript.includes("dev.user.js"),
+);
+await ctx.route("https://site.example/ext/", (r) =>
+  r.fulfill({
+    contentType: "text/html",
+    body: readFileSync(path.join(hostedDir, "index.html"), "utf8"),
+  }),
+);
+const hosted = hostedScript.replace(/\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==/, "");
+const hp = await ctx.newPage();
+await hp.goto("https://site.example/ext/");
+check(
+  "hosted page offers no dev build",
+  (await hp.locator('a[href$="dev.user.js"]').count()) === 0,
+);
+await hp.evaluate(hosted);
+await hp
+  .waitForFunction(
+    () => document.getElementById("ay-ext-status")?.textContent?.includes("paired"),
+    null,
+    { timeout: 8_000 },
+  )
+  .catch(() => {});
+check(
+  "hosted page pairs with the local hub",
+  ((await hp.locator("#ay-ext-status").textContent()) ?? "").includes("installed · paired") &&
+    (await hp.locator('#ay-ext-steps li[data-step="hub"].done').count()) === 1,
+  await hp.locator("#ay-ext-status").textContent(),
+);
+await hp.waitForTimeout(3_300);
+check(
+  "hosted script keeps the site's console open",
+  (await hp.evaluate(() => (window as any).__opened.map((x: any) => x.url))).includes(
+    "https://site.example/w/",
+  ),
+  await hp.evaluate(() => (window as any).__opened),
+);
+await hp.close();
+// no hub running: the page says how to start one
+const np = await ctx.newPage();
+await np.goto("https://site.example/ext/");
+await np.evaluate(() =>
+  localStorage.setItem("__gm", JSON.stringify({ origin: "http://127.0.0.1:9" })),
+);
+await np.evaluate(hosted);
+await np.waitForSelector("#ay-ext-hint:not([hidden])", { timeout: 8_000 }).catch(() => {});
+check(
+  "hosted page without a hub says to run `ay ext up`",
+  ((await np.locator("#ay-ext-hint").textContent()) ?? "").includes("ay ext up"),
+  await np.locator("#ay-ext-hint").textContent(),
+);
+await np.close();
+
 // settings show the hub as a full base URL, not just the host
 if (!(await sh(".panel").isVisible())) await sh(".fab").click();
 await sh('[data-k="gear"]').click();

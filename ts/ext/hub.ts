@@ -30,6 +30,12 @@ export const DEFAULT_PORT = 5262;
 export const ROOT_PREFIX = `/${(process.env.AY_EXT_BASE || "/agent-yes").replace(/^\/+|\/+$/g, "")}`;
 export const PAGE_PREFIX = `${ROOT_PREFIX}/ext`;
 export const API_PREFIX = `${ROOT_PREFIX}/api/ext`;
+const DEFAULT_API_PREFIX = "/agent-yes/api/ext";
+/** The published ext page; a hub with no local build sends visitors there. */
+export const HOSTED_PAGE = (process.env.AY_EXT_HOSTED || "https://agent-yes.com/ext").replace(
+  /\/+$/,
+  "",
+);
 
 export function extHome(): string {
   return path.join(agentYesHome(), "ext");
@@ -307,6 +313,9 @@ export function startHub(opts: HubOpts = {}) {
       if (p === PAGE_PREFIX || p === `${PAGE_PREFIX}/` || p === `${PAGE_PREFIX}/index.html`) {
         if (p === PAGE_PREFIX) return Response.redirect(`${PAGE_PREFIX}/`, 302);
         const b = builtScript();
+        // An npm install has no userscript build: install it from agent-yes.com,
+        // which talks to this hub.
+        if (!b) return Response.redirect(`${HOSTED_PAGE}/`, 302);
         const version = b?.match(/\/\/ @version\s+(\S+)/)?.[1] ?? null;
         return new Response(landingHtml({ pageBase: PAGE_PREFIX, version, origin: pub }), {
           headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
@@ -352,8 +361,11 @@ export function startHub(opts: HubOpts = {}) {
           },
         });
       }
-      if (!p.startsWith(`${API_PREFIX}/`)) return new Response("not found", { status: 404 });
-      const route = p.slice(API_PREFIX.length + 1);
+      // The API also answers at the default base, so the agent-yes.com script and a
+      // plain `ay ext eval` reach a hub that mounts its pages elsewhere.
+      const api = [API_PREFIX, DEFAULT_API_PREFIX].find((a) => p.startsWith(`${a}/`));
+      if (!api) return new Response("not found", { status: 404 });
+      const route = p.slice(api.length + 1);
       if (!originAllowed(req.headers.get("origin")))
         return json({ error: "web pages may not call the ext API" }, 403);
 

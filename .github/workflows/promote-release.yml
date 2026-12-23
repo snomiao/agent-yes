@@ -81,7 +81,7 @@ jobs:
           # and on a busy hour a newer one. Both are fine — "at or ahead of the
           # last UI commit" is the invariant that means beta deploys are
           # landing. Only strictly-behind means one failed.
-          LAST_UI=$(git rev-list -1 "$TARGET" -- lab/ui scripts/build-rgui.ts || true)
+          LAST_UI=$(git rev-list -1 "$TARGET" -- lab/ui scripts/build-rgui.ts ext ts/ext/landing.ts || true)
           BETA=$(sh lab/ui/cf/live-build.sh https://beta.agent-yes.pages.dev || true)
           if [ -z "$LAST_UI" ]; then
             echo "No site-touching commit in history — nothing for beta to have deployed."
@@ -116,7 +116,7 @@ jobs:
           # nothing red anywhere. --ref still selects the workflow file; the
           # `sha` input decides what actually gets checked out and deployed.
           if [ -z "$CURRENT" ] || ! git diff --quiet "$CURRENT" "$TARGET" -- \
-              lab/ui scripts/build-rgui.ts .github/workflows/deploy-agent-yes.yml; then
+              lab/ui scripts/build-rgui.ts ext ts/ext/landing.ts .github/workflows/deploy-agent-yes.yml; then
             echo "Batch touches site paths — dispatching prod deploy for $TARGET."
             gh workflow run deploy-agent-yes.yml --ref release -f sha="$TARGET"
           else

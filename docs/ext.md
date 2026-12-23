@@ -24,6 +24,26 @@ base into the userscript, which then installs as a separate script
 (`ay ext — agent console [agent-yes-ext]`) with its own storage. The console a
 page keeps open (see below) is `<base>/w/`, as on agent-yes.com.
 
+## agent-yes.com/ext/
+
+The published copy. `https://agent-yes.com/ext/` serves the page and
+`agent-yes.user.js` (built by `ext/hosted.ts` during the site deploy, from
+`lab/ui/cf/build-assets.sh`). The script installs and updates from there, keeps
+`https://agent-yes.com/w/` open as its console, and talks to the hub on the
+visitor's own machine:
+
+```bash
+npm i -g agent-yes
+ay ext up        # hub on http://127.0.0.1:5262/agent-yes; no local build needed
+# open https://agent-yes.com/ext/ → Install, reload; it pairs with the local hub
+```
+
+An npm install has no userscript source, so `ay ext up` only starts the hub, and
+the hub's own `/agent-yes/ext/` redirects to agent-yes.com. Agent traffic still
+goes only between the browser and `127.0.0.1`; agent-yes.com serves static files.
+A hub on another machine (a tailnet URL) goes in the panel's settings, and the
+console then follows that hub (`<hub>/w/`).
+
 ## Goal
 
 A userscript ("the ext") that injects a small **ay console** into every page
