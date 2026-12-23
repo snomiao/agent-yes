@@ -5,6 +5,8 @@ import path from "node:path";
 import {
   accountTokenPath,
   cmdMyAccount,
+  readStoredAccountToken,
+  removeStoredAccountToken,
   resolveAccountToken,
   storeAccountToken,
   type MyAccountDeps,
@@ -357,5 +359,143 @@ describe("ay my account authentication", () => {
     const stdout = captureStdout();
     expect(await cmdMyAccount("auth", [])).toBe(1);
     expect(stdout.text()).toContain("Not signed in");
+  });
+});
+
+describe("ay my account command surface", () => {
+  const json = (body: unknown, status = 200) =>
+    (async () => Response.json(body, { status })) as unknown as typeof fetch;
+
+  it("prints help and rejects stray arguments and unknown auth commands", async () => {
+    const stdout = captureStdout();
+    for (const command of ["login", "logout", "auth"] as const)
+      expect(await cmdMyAccount(command, ["--help"])).toBe(0);
+    expect(stdout.text()).toContain("ay my auth revoke <id>");
+    await expect(cmdMyAccount("login", ["extra"])).rejects.toThrow(/unexpected positional/);
+    await expect(cmdMyAccount("logout", ["extra"])).rejects.toThrow(/unexpected positional/);
+    await expect(cmdMyAccount("auth", ["frobnicate"])).rejects.toThrow(/unknown command/);
+    await expect(cmdMyAccount("auth", ["revoke"])).rejects.toThrow(/usage: ay my auth revoke/);
+    await expect(cmdMyAccount("auth", ["tokens", "extra"])).rejects.toThrow(
+      /ay my auth tokens: unexpected positional/,
+    );
+    await expect(cmdMyAccount("login", ["--token", "not-a-token"])).rejects.toThrow(/ayt_/);
+  });
+
+  it("refuses an interactive login without a token and notes an environment override", async () => {
+    const stdout = captureStdout();
+    const isTTY = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    try {
+      await expect(cmdMyAccount("login", [])).rejects.toThrow(/pass --token TOKEN or pipe/);
+    } finally {
+      Object.defineProperty(process.stdin, "isTTY", { value: isTTY, configurable: true });
+    }
+
+    process.env.AGENT_YES_TOKEN = environmentToken;
+    expect(await cmdMyAccount("login", ["--token", fileToken], { fetch: identityFetch([]) })).toBe(
+      0,
+    );
+    expect(stdout.text()).toContain("AGENT_YES_TOKEN is set and continues to override");
+    expect(await storedCredential()).toMatchObject({ token: fileToken });
+  });
+
+  it("reads the stored token only for its own origin and tolerates a missing file", async () => {
+    expect(await readStoredAccountToken()).toBeNull();
+    expect(await removeStoredAccountToken()).toBe(false);
+    await storeAccountToken(fileToken);
+    expect(await readStoredAccountToken()).toBe(fileToken);
+    process.env.AGENT_YES_API_URL = "https://other.example.test";
+    await expect(readStoredAccountToken()).rejects.toThrow(/refusing to send it/);
+  });
+
+  it("rejects stored credentials of the wrong shape", async () => {
+    for (const raw of ["[]", "null", JSON.stringify({ version: 2, origin: "x", token: "y" })]) {
+      await storeAccountToken(fileToken);
+      await writeFile(accountTokenPath(), raw, "utf8");
+      await expect(resolveAccountToken()).rejects.toThrow(/stored account credential .* invalid/);
+    }
+  });
+
+  it("handles logout when signed out, with an environment token, and on failures", async () => {
+    const stdout = captureStdout();
+    expect(await cmdMyAccount("logout", [])).toBe(0);
+    expect(stdout.text()).toContain("Already signed out.");
+
+    // An already-invalid token (401) is not an error: it is signed out either way.
+    process.env.AGENT_YES_TOKEN = environmentToken;
+    expect(
+      await cmdMyAccount("logout", [], { fetch: json({ error: "sign in required" }, 401) }),
+    ).toBe(0);
+    expect(stdout.text()).toContain("AGENT_YES_TOKEN is still set");
+
+    await expect(
+      cmdMyAccount("logout", [], { fetch: json({ error: "webhooks not configured" }, 503) }),
+    ).rejects.toThrow(/server revocation failed: webhooks not configured/);
+    await expect(
+      cmdMyAccount("logout", [], {
+        fetch: (async () => new Response("down", { status: 500 })) as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/request failed \(500\)/);
+    await expect(
+      cmdMyAccount("logout", [], {
+        fetch: (async () => {
+          throw "synthetic network failure";
+        }) as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/synthetic network failure/);
+  });
+
+  it("prints tokens, revocations and status as JSON or text", async () => {
+    await storeAccountToken(fileToken);
+    const stdout = captureStdout();
+    await expect(cmdMyAccount("auth", ["token", "--json"])).rejects.toThrow(/--json/);
+
+    const tokens = {
+      tokens: [
+        {
+          id: "tok_synthetic_this_machine_1",
+          name: "This machine",
+          createdAt: 1_700_000_000_000,
+          lastUsedAt: 1_700_000_500_000,
+          revokedAt: null,
+          current: true,
+        },
+      ],
+      limit: 20,
+    };
+    expect(await cmdMyAccount("auth", ["tokens"], { fetch: json(tokens) })).toBe(0);
+    expect(stdout.text()).toContain("* tok_synthetic_this_machine_1  This machine");
+    expect(await cmdMyAccount("auth", ["tokens", "--json"], { fetch: json(tokens) })).toBe(0);
+    expect(stdout.text()).toContain('"limit": 20');
+
+    expect(await cmdMyAccount("auth", ["status", "--json"], { fetch: identityFetch([]) })).toBe(0);
+    expect(stdout.text()).toContain(`"tokenFile": ${JSON.stringify(accountTokenPath())}`);
+
+    // Revoking the current token by id also drops the stored copy.
+    expect(
+      await cmdMyAccount("auth", ["revoke", "tok_synthetic_this_machine_1", "--json"], {
+        fetch: json({ revoked: true, current: true }),
+      }),
+    ).toBe(0);
+    expect(stdout.text()).toContain('"current": true');
+    await expect(readFile(accountTokenPath(), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    await storeAccountToken(fileToken);
+    expect(
+      await cmdMyAccount("auth", ["revoke", "tok_synthetic_this_machine_1"], {
+        fetch: json({ revoked: true, current: true }),
+      }),
+    ).toBe(0);
+    expect(stdout.text()).toContain("The stored copy was removed from this machine.");
+
+    process.env.AGENT_YES_TOKEN = environmentToken;
+    expect(
+      await cmdMyAccount("auth", ["revoke", "tok_synthetic_this_machine_1"], {
+        fetch: json({ revoked: true, current: true }),
+      }),
+    ).toBe(0);
+    expect(stdout.text()).toContain("That was AGENT_YES_TOKEN");
+    expect(await cmdMyAccount("auth", [], { fetch: identityFetch([]) })).toBe(0);
+    expect(stdout.text()).toContain("Token source: AGENT_YES_TOKEN.");
   });
 });
