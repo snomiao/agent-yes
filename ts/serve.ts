@@ -12,7 +12,17 @@ import {
   unlink,
   writeFile,
 } from "fs/promises";
-import { existsSync, realpathSync, renameSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  constants as fsConstants,
+  existsSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  watch,
+  writeFileSync,
+} from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes, timingSafeEqual } from "crypto";
@@ -760,6 +770,72 @@ function loginShellEnv(): Record<string, string> | null {
 // present. Daemon-only vars that the login shell doesn't define (e.g. provider
 // keys exported when `ay serve` was launched) are layered back on so nothing the
 // daemon was deliberately given is lost; for keys in both, the login shell wins.
+const STREAM_CLIS = [
+  "claude",
+  "glm",
+  "codex",
+  "codex-ds",
+  "codex-ds-direct",
+  "agy",
+  "pi",
+  "opencode",
+  "cursor",
+] as const;
+
+function isExecutableFile(filePath: string): boolean {
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return false;
+    if (process.platform === "win32") return true;
+    accessSync(filePath, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function detectAvailableClis(pathOverride?: string): Promise<string[]> {
+  const defaults = await cliDefaults();
+  const login = pathOverride === undefined ? loginShellEnv() : null;
+  const rawPaths =
+    pathOverride !== undefined
+      ? [pathOverride]
+      : [login?.PATH ?? login?.Path, process.env.PATH ?? process.env.Path];
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawPaths) {
+    if (!raw) continue;
+    for (const dir of raw.split(path.delimiter)) {
+      if (dir && !seen.has(dir)) {
+        seen.add(dir);
+        dirs.push(dir);
+      }
+    }
+  }
+  const exts =
+    process.platform === "win32"
+      ? (login?.PATHEXT ?? process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+          .split(";")
+          .map((e) => e.trim().toLowerCase())
+          .filter((e) => [".com", ".exe", ".bat", ".cmd"].includes(e))
+      : [""];
+
+  const foundOnPath = (binary: string): boolean => {
+    if (path.isAbsolute(binary)) return isExecutableFile(binary);
+    for (const dir of dirs) {
+      for (const ext of exts) {
+        if (isExecutableFile(path.join(dir, `${binary}${ext}`))) return true;
+      }
+    }
+    return false;
+  };
+
+  return SUPPORTED_CLIS.filter((cli) => {
+    const bin = defaults[cli]?.binary || cli;
+    return foundOnPath(bin);
+  });
+}
+
 function freshAgentEnv(): Record<string, string> {
   const login = loginShellEnv();
   const env: Record<string, string> = {};
@@ -4617,6 +4693,8 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         // the CLIs /api/spawn accepts, so the console can render a picker
         // instead of a free-text field (unknown values 400 anyway)
         clis: SUPPORTED_CLIS,
+        availableClis: await detectAvailableClis(),
+        streamClis: STREAM_CLIS,
         spawnOptions: spawnOptionNames,
       });
     }
@@ -5400,6 +5478,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         code?: string;
         from?: MailParty | null;
         interrupt?: boolean;
+        steer?: boolean;
         answer?: { reqId?: string; req_id?: string; choice: string };
         /** Set by a viewer forwarding its terminal's raw bytes — see the record
          * below. Absent from every `ay send`, and from older consoles. */
@@ -5477,6 +5556,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
               JSON.stringify({
                 type: "user",
                 uuid: receiptId,
+                ...(body.steer ? { steer: true } : {}),
                 message: { role: "user", content: msg },
               }),
             );
@@ -5848,6 +5928,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         from?: string;
         prompt?: string;
         yes?: boolean;
+        stream?: boolean;
         create?: boolean;
         branch?: string; // raw-clone path only (github specs embed the branch in `from`)
         fork?: { fromCwd?: string; branch?: string };
@@ -6228,15 +6309,21 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       // `-y` goes BEFORE the prompt separator so it is parsed as an agent-yes
       // flag (global flags precede the CLI's own args), and only after the
       // capability check above has allowed it.
+      const wantsStream = body.stream === true;
       const agentArgv = [
         ...ayCmd,
         ...(wantsSkipPermissions ? ["-y"] : []),
+        ...(wantsStream ? ["--stream"] : []),
         cli,
         ...vendorArgs,
         ...(prompt ? ["--", prompt] : []),
       ];
       // don't leak our Claude Code session into the agent
       const agentEnv = freshAgentEnv();
+      if (wantsStream) {
+        agentEnv.AGENT_YES_STREAM_KEEP_OPEN = "1";
+        agentEnv.AGENT_YES_ATTACH = "1";
+      }
       // Correlation id: the spawn response returns the `ay` LAUNCHER pid, which is
       // NOT the agent's registered pid — so the caller can't find the agent it just
       // spawned. Mint a 12-hex id (the agent_id format), inject it as

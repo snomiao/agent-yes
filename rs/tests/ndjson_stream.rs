@@ -112,6 +112,7 @@ printf '{"type":"result","total_cost_usd":0.0250,"usage":{"input_tokens":20,"out
         let allow_req = StreamSendRequest {
             text: None,
             interrupt: false,
+            steer: false,
             answer: Some(("perm-42".into(), "allow".into())),
             timeout_ms: 5000,
             wait_receipt: false,
@@ -134,6 +135,7 @@ printf '{"type":"result","total_cost_usd":0.0250,"usage":{"input_tokens":20,"out
         let msg_req = StreamSendRequest {
             text: Some("follow-up".into()),
             interrupt: false,
+            steer: false,
             answer: None,
             timeout_ms: 5000,
             wait_receipt: true,
@@ -298,8 +300,9 @@ printf '{"type":"result","total_cost_usd":0.0250,"usage":{"input_tokens":20,"out
     }
 
     /// Mock `agy acp`: answers the JSON-RPC handshake and every prompt. A prompt whose
-    /// text is "slow" only completes once `$GO_FILE` exists.
+    /// text is "slow" waits until `$GO_FILE` exists or a `session/cancel` arrives.
     const MOCK_AGY: &str = r#"#!/bin/sh
+active_id=""
 while read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
@@ -312,10 +315,24 @@ while read -r line; do
       else
         printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}\n'
       fi ;;
+    *'"session/cancel"'*)
+      if [ -n "$active_id" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$active_id"
+        active_id=""
+      fi ;;
     *'"session/prompt"'*)
-      case "$line" in *slow*) while [ ! -e "$GO_FILE" ]; do sleep 0.05; done ;; esac
-      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply-%s"}}}}\n' "$id"
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+      case "$line" in
+        *slow-cancel*)
+          active_id="$id"
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial-%s"}}}}\n' "$id" ;;
+        *slow*)
+          while [ ! -e "$GO_FILE" ]; do sleep 0.05; done
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply-%s"}}}}\n' "$id"
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+        *)
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply-%s"}}}}\n' "$id"
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+      esac ;;
   esac
 done
 "#;
@@ -429,6 +446,7 @@ done
         let req = StreamSendRequest {
             text: Some("second".into()),
             interrupt: false,
+            steer: false,
             answer: None,
             timeout_ms: 5000,
             wait_receipt: false,
@@ -456,5 +474,81 @@ done
             ]
         );
         assert_eq!(events[6]["text"], "second");
+    }
+
+    #[test]
+    fn agy_keep_open_survives_turn_end_and_steers_mid_turn_over_fifo() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        // Detached WebConsole spawn: stdin is /dev/null and AGENT_YES_STREAM_KEEP_OPEN=1.
+        let mut child = agy_command(root, "hello")
+            .env("AGENT_YES_STREAM_KEEP_OPEN", "1")
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let wait_for = |want: &str, count: usize| {
+            for _ in 0..200 {
+                let events = agy_events(root);
+                if event_types(&events).iter().filter(|t| **t == want).count() >= count {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("no {want} x{count}: {:?}", agy_events(root));
+        };
+
+        // Turn 1 completes, and the agent stays alive waiting on its FIFO.
+        wait_for("turn_end", 1);
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "keep-open stream agent exited after turn 1"
+        );
+
+        let rec = read_pids(&root.join("ay-home"))
+            .into_iter()
+            .find(|r| r.mode.as_deref() == Some("stream"))
+            .unwrap();
+
+        // Start turn 2 ("slow-cancel") which stays active until cancelled.
+        let t2 = StreamSendRequest {
+            text: Some("slow-cancel".into()),
+            interrupt: false,
+            steer: false,
+            answer: None,
+            timeout_ms: 5000,
+            wait_receipt: false,
+        };
+        send_stream_blocking(&rec, &t2).expect("send slow-cancel");
+        wait_for("text", 2);
+
+        // Steer mid-turn (WebConsole human input: steer = true, open_tools == 0).
+        let steer_req = StreamSendRequest {
+            text: Some("steered-web".into()),
+            interrupt: false,
+            steer: true,
+            answer: None,
+            timeout_ms: 5000,
+            wait_receipt: false,
+        };
+        send_stream_blocking(&rec, &steer_req).expect("send mid-turn steer");
+        wait_for("turn_end", 3);
+
+        let _ = child.kill();
+        let _ = child.wait();
+
+        let events = agy_events(root);
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "meta" && e["kind"] == "steer"),
+            "expected steer meta event in events.jsonl: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "user" && e["text"] == "steered-web"),
+            "expected steered user message: {events:?}"
+        );
     }
 }

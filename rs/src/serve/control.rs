@@ -13,6 +13,93 @@ use serde_json::{json, Value};
 /// the console's picker can't offer something the spawn will reject.
 pub use crate::supported_clis::SUPPORTED_CLIS;
 
+/// CLIs with native structured `--stream` support (NDJSON / JSON-RPC).
+pub const STREAM_CLIS: &[&str] = &[
+    "claude",
+    "glm",
+    "codex",
+    "codex-ds",
+    "codex-ds-direct",
+    "agy",
+    "pi",
+    "opencode",
+    "cursor",
+];
+
+fn is_executable_file(path: &std::path::Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Detect which CLIs from `SUPPORTED_CLIS` have their backing binary installed
+/// on this host's recovered login-shell PATH (or the daemon's own PATH).
+pub fn detect_available_clis() -> Vec<&'static str> {
+    let shell = super::shell_env::login_shell_env();
+    let pathext = cfg!(windows).then(|| {
+        shell
+            .as_ref()
+            .and_then(|env| env.get("PATHEXT").cloned())
+            .or_else(|| std::env::var("PATHEXT").ok())
+            .unwrap_or_else(|| DEFAULT_PATHEXT.to_string())
+    });
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(p) = shell.as_ref().and_then(|env| env.get("PATH")) {
+        dirs.extend(std::env::split_paths(p));
+    }
+    if let Some(p) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&p) {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    detect_available_clis_in_dirs(&dirs, pathext.as_deref(), is_executable_file)
+}
+
+fn detect_available_clis_in_dirs(
+    dirs: &[std::path::PathBuf],
+    pathext: Option<&str>,
+    is_exec: impl Fn(&std::path::Path) -> bool,
+) -> Vec<&'static str> {
+    use crate::config_loader::{load_cascading_config, ConfigFile};
+    use once_cell::sync::Lazy;
+    static BUILTIN: Lazy<ConfigFile> = Lazy::new(|| {
+        serde_yaml::from_str(include_str!("../../default.config.yaml")).unwrap_or_default()
+    });
+    let mut cfg = BUILTIN.clone();
+    cfg.merge(load_cascading_config());
+
+    SUPPORTED_CLIS
+        .iter()
+        .copied()
+        .filter(|cli| {
+            let binary = cfg
+                .clis
+                .get(*cli)
+                .and_then(|c| c.binary.as_deref())
+                .filter(|b| !b.is_empty())
+                .unwrap_or(*cli);
+            let bin_path = std::path::Path::new(binary);
+            if bin_path.is_absolute() {
+                return is_exec(bin_path);
+            }
+            find_on_path(binary, dirs.iter().cloned(), pathext, &is_exec).is_some()
+        })
+        .collect()
+}
+
 /// Absolute path to an `ay`-equivalent executable.
 ///
 /// A detached daemon (launchd/systemd) has a PATH WITHOUT ~/.bun/bin and
@@ -171,7 +258,18 @@ fn spawn_detached(
     cwd: &str,
     agent_id: Option<&str>,
 ) -> std::io::Result<u32> {
-    let mut cmd = agent_command(bin, cwd, agent_id);
+    spawn_detached_with_env(bin, args, cwd, agent_id, &[])
+}
+
+#[cfg(not(windows))]
+fn spawn_detached_with_env(
+    bin: &std::path::Path,
+    args: &[String],
+    cwd: &str,
+    agent_id: Option<&str>,
+    extra_env: &[(&str, &str)],
+) -> std::io::Result<u32> {
+    let mut cmd = agent_command(bin, cwd, agent_id, extra_env);
     cmd.args(args);
     #[cfg(unix)]
     {
@@ -297,12 +395,24 @@ fn spawn_detached(
     cwd: &str,
     agent_id: Option<&str>,
 ) -> std::io::Result<u32> {
-    spawn_detached_windows(
+    spawn_detached_with_env(bin, args, cwd, agent_id, &[])
+}
+
+#[cfg(windows)]
+fn spawn_detached_with_env(
+    bin: &std::path::Path,
+    args: &[String],
+    cwd: &str,
+    agent_id: Option<&str>,
+    extra_env: &[(&str, &str)],
+) -> std::io::Result<u32> {
+    spawn_detached_windows_with_env(
         super::service::spawn_hidden().as_deref(),
         bin,
         args,
         cwd,
         agent_id,
+        extra_env,
     )
 }
 
@@ -313,6 +423,7 @@ fn agent_command(
     program: &std::path::Path,
     cwd: &str,
     agent_id: Option<&str>,
+    extra_env: &[(&str, &str)],
 ) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
     cmd.current_dir(cwd)
@@ -333,6 +444,9 @@ fn agent_command(
     if let Some(id) = agent_id {
         cmd.env("AGENT_YES_AGENT_ID", id);
     }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
     cmd
 }
 
@@ -352,12 +466,25 @@ fn agent_command(
 /// breakaway too, start it inside the job, as before. A spawn never fails over
 /// any of this.
 #[cfg(windows)]
+#[cfg_attr(not(test), allow(dead_code))]
 fn spawn_detached_windows(
     launcher: Option<&std::path::Path>,
     bin: &std::path::Path,
     args: &[String],
     cwd: &str,
     agent_id: Option<&str>,
+) -> std::io::Result<u32> {
+    spawn_detached_windows_with_env(launcher, bin, args, cwd, agent_id, &[])
+}
+
+#[cfg(windows)]
+fn spawn_detached_windows_with_env(
+    launcher: Option<&std::path::Path>,
+    bin: &std::path::Path,
+    args: &[String],
+    cwd: &str,
+    agent_id: Option<&str>,
+    extra_env: &[(&str, &str)],
 ) -> std::io::Result<u32> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
@@ -371,7 +498,7 @@ fn spawn_detached_windows(
     // Command below does the same quoting, but the agent stays our child.
     let batch = is_batch_file(bin);
     if let Some(launcher) = launcher {
-        let mut cmd = agent_command(launcher, cwd, agent_id);
+        let mut cmd = agent_command(launcher, cwd, agent_id, extra_env);
         cmd.arg("--detach");
         if batch {
             cmd.arg("--batch");
@@ -386,7 +513,7 @@ fn spawn_detached_windows(
             }
         }
     }
-    let mut cmd = agent_command(bin, cwd, agent_id);
+    let mut cmd = agent_command(bin, cwd, agent_id, extra_env);
     cmd.args(args)
         .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
     match cmd.spawn() {
@@ -793,6 +920,8 @@ pub fn spawn_config() -> super::api::ApiResponse {
         "hasSpawnHook": false,
         "hasProvisionHook": crate::serve::ws::has_provision_hook(),
         "clis": SUPPORTED_CLIS,
+        "availableClis": detect_available_clis(),
+        "streamClis": STREAM_CLIS,
         "spawnOptions": ["model", "advisor", "effort"],
     }))
 }
@@ -1105,9 +1234,13 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
             "cannot locate the agent-yes executable to spawn an agent",
         );
     };
+    let stream = b.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
     let mut args = Vec::new();
     if b.get("yes").and_then(|v| v.as_bool()).unwrap_or(false) {
         args.push("--yes".into());
+    }
+    if stream {
+        args.push("--stream".into());
     }
     args.push(cli.clone());
     args.extend(vendor_args);
@@ -1116,11 +1249,25 @@ pub fn spawn(body: &str) -> super::api::ApiResponse {
         args.push("--".into());
         args.push(prompt);
     }
+    let extra_env: &[(&str, &str)] = if stream {
+        &[
+            ("AGENT_YES_STREAM_KEEP_OPEN", "1"),
+            ("AGENT_YES_ATTACH", "1"),
+        ]
+    } else {
+        &[]
+    };
     let agent_id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
-    match spawn_detached(&bin, &args, &cwd, Some(&agent_id)) {
+    match spawn_detached_with_env(&bin, &args, &cwd, Some(&agent_id), extra_env) {
         Ok(pid) => {
-            let mut res =
-                json!({ "ok": true, "pid": pid, "agentId": agent_id, "cli": cli, "cwd": cwd });
+            let mut res = json!({
+                "ok": true,
+                "pid": pid,
+                "agentId": agent_id,
+                "cli": cli,
+                "cwd": cwd,
+                "mode": if stream { "stream" } else { "pty" },
+            });
             if let Some(p) = provisioned {
                 res["provisioned"] =
                     json!({ "action": p.action, "folder": p.folder.to_string_lossy() });
@@ -1301,5 +1448,30 @@ mod tests {
         let v: Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["spawnOptions"], json!(["model", "advisor", "effort"]));
         assert!(v["clis"].as_array().unwrap().iter().any(|c| c == "claude"));
+        assert!(v["availableClis"].is_array());
+        assert!(v["streamClis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "agy"));
+    }
+
+    #[test]
+    fn detect_available_clis_filters_to_installed_binaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().to_path_buf();
+        let installed: std::collections::HashSet<std::path::PathBuf> =
+            ["claude", "cursor-agent", "agy"]
+                .into_iter()
+                .map(|b| bin_dir.join(b))
+                .collect();
+        let found = detect_available_clis_in_dirs(&[bin_dir], None, |p| installed.contains(p));
+        assert!(found.contains(&"claude"));
+        assert!(found.contains(&"glm")); // uses `claude` binary
+        assert!(found.contains(&"cursor")); // uses `cursor-agent` binary
+        assert!(found.contains(&"agy"));
+        assert!(!found.contains(&"codex"));
+        assert!(!found.contains(&"qwen"));
+        assert!(!found.contains(&"opencode"));
     }
 }

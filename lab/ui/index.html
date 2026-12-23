@@ -5739,7 +5739,7 @@ my.translate = async (text, lang) => {
           const cleaned = data.replace(/[\r\n]+$/, "");
           if (!cleaned) return;
           txFor(e)
-            .post("/api/send", { keyword: String(e.pid), msg: cleaned, code: "enter" })
+            .post("/api/send", { keyword: String(e.pid), msg: cleaned, code: "enter", steer: true })
             .catch(() => {});
           return;
         }
@@ -6772,6 +6772,14 @@ my.translate = async (text, lang) => {
           streamView = mountStreamView(logEl, {
             entry: e,
             readonly: isReadonlyEnt(e),
+            onSend(text) {
+              tx.post("/api/send", {
+                keyword: String(pid),
+                msg: text,
+                code: "enter",
+                steer: true,
+              }).catch(() => {});
+            },
             onAnswer(reqId, choice) {
               tx.post("/api/send", {
                 keyword: String(pid),
@@ -9277,6 +9285,7 @@ my.translate = async (text, lang) => {
         const before = new Set(entries.filter((e) => e._src === target.id).map((e) => e.pid));
         const res = await target.tx.post("/api/spawn", {
           cli: spec.cli || "claude",
+          stream: spec.stream || undefined,
           from: spec.from || undefined,
           branch: spec.branch || undefined,
           create: spec.create || undefined,
@@ -9337,6 +9346,36 @@ my.translate = async (text, lang) => {
       // picker (options from /api/spawn-config `clis`), preselected from the
       // chain: selected agent's cli → last used cli → explicit user pick.
       const LAST_CLI_KEY = "ay.lastSpawnCli";
+      const LAST_STREAM_KEY = "ay.lastSpawnStream";
+      const DEFAULT_STREAM_CLIS = [
+        "claude",
+        "glm",
+        "codex",
+        "codex-ds",
+        "codex-ds-direct",
+        "agy",
+        "pi",
+        "opencode",
+        "cursor",
+      ];
+      let nfStreamClis = new Set(DEFAULT_STREAM_CLIS);
+      function updateStreamHint() {
+        const hint = $("nf-stream-hint");
+        const cb = $("nf-stream");
+        const cli = ($("nf-cli")?.value || "").trim();
+        if (!hint || !cb) return;
+        if (!cb.checked) {
+          hint.style.display = "none";
+          return;
+        }
+        if (cli && !nfStreamClis.has(cli)) {
+          hint.textContent = `auto-detects NDJSON if ${cli} emits JSON lines (otherwise falls back to terminal)`;
+          hint.style.display = "";
+        } else {
+          hint.textContent = "structured live chat, tool cards, event tray & mid-turn steer";
+          hint.style.display = "";
+        }
+      }
       // Last-resort names for a room with no agents to learn from. Every entry
       // MUST be a real CLI key from default.config.yaml — the daemon rejects an
       // unknown `cli` with 400, and the picker is the only place the user sees
@@ -9393,8 +9432,10 @@ my.translate = async (text, lang) => {
         // CLI preselect chain: current selected agent > last-used > none (forces
         // an explicit pick — the Launch handler refuses an empty CLI).
         let lastCli = "";
+        let lastStream = false;
         try {
           lastCli = localStorage.getItem(LAST_CLI_KEY) || "";
+          lastStream = localStorage.getItem(LAST_STREAM_KEY) === "1";
         } catch {}
         const preferredCli = here?.cli || lastCli || "";
         const target = spawnTarget();
@@ -9413,7 +9454,8 @@ my.translate = async (text, lang) => {
       <div class="ltitle">New agent · ${esc(sourceLabel(target) || "local")}</div>
       ${hostRow}
       <div class="nfield"><label>Working dir</label><input id="nf-cwd" list="nf-cwd-list" value="${esc(cwd)}" placeholder="(host default — ignored when a Provision repo is set)" spellcheck="false" autocapitalize="off" /><datalist id="nf-cwd-list">${cwdOptions(target ? target.id : "")}</datalist></div>
-      <div class="nfield"><label>CLI</label><select id="nf-cli">${cliOptions(null, preferredCli, target ? target.id : "")}</select></div>
+      <div class="nfield"><label>CLI</label><select id="nf-cli">${cliOptions(null, preferredCli, target ? target.id : "")}</select><div class="lhint" id="nf-cli-hint" style="display:none"></div></div>
+      <div class="nfield"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;text-transform:none;letter-spacing:0;font-size:12.5px;color:var(--fg)"><input type="checkbox" id="nf-stream"${lastStream ? " checked" : ""} style="width:auto;margin:0" /> Stream mode (<code>--stream</code> · structured live chat UI)</label><div class="lhint" id="nf-stream-hint" style="display:none"></div></div>
       <div class="nfield"><label>Provision repo — optional</label><input id="nf-repo" list="nf-repo-list" placeholder="owner/repo · github URL · git URL (gitlab etc.) — provisions a worktree" spellcheck="false" autocapitalize="off" /><datalist id="nf-repo-list"></datalist><div class="lhint" id="nf-repo-hint" style="display:none"></div></div>
       <div class="nfield" id="nf-branch-row" style="display:none"><label>Branch</label><input id="nf-branch" list="nf-branch-list" placeholder="(repo default) — pick one, or type a new name to create it" spellcheck="false" autocapitalize="off" /><datalist id="nf-branch-list"></datalist><div class="lhint" id="nf-branch-hint" style="display:none"></div></div>
       <div class="nfield"><label>Prompt — optional</label><textarea id="nf-prompt" rows="3" placeholder="initial message to send the agent…"></textarea></div>
@@ -9434,6 +9476,9 @@ my.translate = async (text, lang) => {
           showHook(sources.get(ev.target.value));
           loadRepoPicker(sources.get(ev.target.value));
         });
+        $("nf-cli")?.addEventListener("change", updateStreamHint);
+        $("nf-stream")?.addEventListener("change", updateStreamHint);
+        updateStreamHint();
         $("nf-repo")?.addEventListener("change", onRepoChange);
         $("nf-branch-row")?.addEventListener("input", (ev) => {
           if (ev.target.id === "nf-branch") {
@@ -9650,12 +9695,41 @@ my.translate = async (text, lang) => {
               el.textContent = "⚙ this host runs a spawn hook before launch";
               el.style.display = "";
             }
-            // spawn-config also discloses the CLIs this daemon accepts — swap
-            // the picker's options to the host's real list (keep the selection)
+            // spawn-config discloses the CLIs installed on this host (`availableClis`)
+            // and all supported CLIs (`clis`). Prefer host-detected `availableClis` so
+            // the picker only lists CLIs actually installed on the chosen host; fall
+            // back to `clis` only for older daemons that don't report `availableClis`.
             const cliSel = $("nf-cli");
-            if (cliSel && c && Array.isArray(c.clis) && c.clis.length) {
-              const cur = cliSel.value;
-              cliSel.innerHTML = cliOptions(c.clis, cur || null, forId);
+            const cliHint = $("nf-cli-hint");
+            if (c && Array.isArray(c.streamClis) && c.streamClis.length) {
+              nfStreamClis = new Set(c.streamClis);
+            } else {
+              nfStreamClis = new Set(DEFAULT_STREAM_CLIS);
+            }
+            if (cliSel && c) {
+              const hasDetected = Array.isArray(c.availableClis);
+              const list = hasDetected
+                ? c.availableClis
+                : Array.isArray(c.clis) && c.clis.length
+                  ? c.clis
+                  : null;
+              if (list && list.length) {
+                const cur = cliSel.value;
+                const preferred = cur && list.includes(cur) ? cur : list.length === 1 ? list[0] : null;
+                cliSel.innerHTML = cliOptions(list, preferred, forId);
+                if (cliHint) {
+                  cliHint.textContent = hasDetected
+                    ? `${list.length} CLI${list.length === 1 ? "" : "s"} detected on this host`
+                    : "";
+                  cliHint.style.display = hasDetected ? "" : "none";
+                }
+              } else if (hasDetected && cliHint) {
+                const fallback = Array.isArray(c.clis) && c.clis.length ? c.clis : null;
+                if (fallback) cliSel.innerHTML = cliOptions(fallback, cliSel.value || null, forId);
+                cliHint.textContent = "no supported CLIs detected on this host's PATH (showing all)";
+                cliHint.style.display = "";
+              }
+              updateStreamHint();
             }
           })
           .catch(() => {});
@@ -9671,8 +9745,10 @@ my.translate = async (text, lang) => {
           $("nf-cli").focus();
           return;
         }
+        const stream = !!$("nf-stream")?.checked;
         try {
           localStorage.setItem(LAST_CLI_KEY, cli);
+          localStorage.setItem(LAST_STREAM_KEY, stream ? "1" : "0");
         } catch {}
         // The repo combobox decides provisioning: a github repo [+ branch]
         // becomes a `from` spec (a branch name that isn't on the remote asks
@@ -9703,6 +9779,7 @@ my.translate = async (text, lang) => {
         }
         const spec = {
           cli,
+          stream,
           from,
           branch,
           create,

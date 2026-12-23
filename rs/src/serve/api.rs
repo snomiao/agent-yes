@@ -1707,10 +1707,12 @@ async fn handle_send(body: &str) -> ApiResponse {
             let choice = a.get("choice").and_then(|v| v.as_str())?.to_string();
             Some((req_id, choice))
         });
+        let steer = req.get("steer").and_then(|v| v.as_bool()).unwrap_or(false);
         let text_opt = if msg.is_empty() { None } else { Some(msg) };
         let stream_req = crate::stream::send::StreamSendRequest {
             text: text_opt,
             interrupt,
+            steer,
             answer,
             timeout_ms: 30_000,
             wait_receipt: false,
