@@ -11,6 +11,7 @@ import {
   isDuplicateActionsCheck,
   jsonResponse,
   randomToken,
+  REVOKED_TOKEN_HEADER,
   sha256,
   utcDay,
   webhookQuotas,
@@ -25,11 +26,27 @@ export interface WebhooksEnv extends AuthEnv, WebhookHubEnv {
   WEBHOOK_SECRET_KEY?: string;
 }
 
-type Account = { id: string; via: "session" | "token" };
+type Account = {
+  id: string;
+  via: "session" | "token";
+  /** Bearer requests only: the presented token's row id and hash. */
+  tokenId?: string;
+  tokenHash?: string;
+  /** The presented token is a revocation tombstone (see revokeTokens). */
+  revoked?: boolean;
+};
 type EndpointWithUsage = WebhookEndpointRow & { events_today: number };
+type ApiTokenRow = {
+  id: string;
+  name: string;
+  created_at: number;
+  last_used_at: number | null;
+  revoked_at: number | null;
+};
 
 const MAX_BODY = 1_048_576;
 const ID_RE = /^wh_[A-Za-z0-9_-]{16,80}$/;
+const TOKEN_ID_RE = /^tok_[A-Za-z0-9_-]{16,80}$/;
 
 /** Return null when this module does not own the request path. */
 export async function handleWebhookRoutes(
@@ -60,12 +77,17 @@ export async function handleWebhookRoutes(
 async function managementRequest(req: Request, env: WebhooksEnv, url: URL): Promise<Response> {
   if (!env.AUTH_DB) return unavailable();
   const parts = url.pathname.split("/").filter(Boolean).slice(2);
-  if (parts[0] === "token") return tokenRequest(req, env);
+  if (parts[0] === "token") return tokenRequest(req, env, parts.slice(1));
 
   const account = await accountFromRequest(req, env);
   if (!account) return unauthorized(url.origin);
   if (!(await validMutationOrigin(req, env, account)))
     return jsonResponse({ error: "invalid request origin" }, 403);
+
+  if (parts[0] === "account") {
+    if (parts.length !== 1) return jsonResponse({ error: "not found" }, 404);
+    return accountRequest(req, env.AUTH_DB, account.id);
+  }
 
   if (!parts.length) {
     if (req.method === "GET") return listEndpoints(env.AUTH_DB, account.id, url.origin, env);
@@ -121,47 +143,181 @@ async function managementRequest(req: Request, env: WebhooksEnv, url: URL): Prom
   return jsonResponse({ error: "not found" }, 404);
 }
 
-async function tokenRequest(req: Request, env: WebhooksEnv): Promise<Response> {
+/**
+ * Account tokens: one named token per machine, up to `maxTokens`.
+ *
+ *   POST   /token        web session only: mint a named token
+ *   GET    /token        list tokens (session or bearer), never their secrets
+ *   DELETE /token/<id>   revoke that one token (session or bearer)
+ *   DELETE /token        bearer: revoke only the presented token (logout);
+ *                        web session: revoke every token of the account
+ */
+async function tokenRequest(req: Request, env: WebhooksEnv, parts: string[]): Promise<Response> {
   if (!env.AUTH_DB) return unavailable();
+  const tokenId = parts[0];
+  if (parts.length > 1 || (tokenId !== undefined && !TOKEN_ID_RE.test(tokenId)))
+    return jsonResponse({ error: "token not found" }, 404);
+  if (tokenId !== undefined && req.method !== "DELETE") return methodNotAllowed("DELETE");
+  if (req.method === "POST") return createToken(req, env);
+  if (req.method !== "GET" && req.method !== "DELETE") return methodNotAllowed("GET, POST, DELETE");
+
+  // A tombstoned token authenticates exactly one thing: retrying its own revocation.
+  const account = await accountFromRequest(req, env, { allowRevoked: req.method === "DELETE" });
+  if (!account || (account.revoked && tokenId !== undefined && tokenId !== account.tokenId))
+    return unauthorized(new URL(req.url).origin);
+  if (!(await validMutationOrigin(req, env, account)))
+    return jsonResponse({ error: "invalid request origin" }, 403);
+  if (req.method === "GET") return listTokens(env, account);
+
+  if (tokenId !== undefined) {
+    const result = await revokeTokens(env, account.id, tokenId);
+    if (result === "not found") return jsonResponse({ error: "token not found" }, 404);
+    if (result === "incomplete") return incompleteRevocation();
+    return jsonResponse({ revoked: true, current: tokenId === account.tokenId });
+  }
+  // A bearer DELETE signs out only the presented machine token; revoking every
+  // token is an explicit action of a signed-in web session.
+  const result = await revokeTokens(
+    env,
+    account.id,
+    account.via === "token" ? (account.tokenId ?? null) : null,
+  );
+  if (result === "incomplete") return incompleteRevocation();
+  return new Response(null, { status: 204 });
+}
+
+async function createToken(req: Request, env: WebhooksEnv): Promise<Response> {
+  // Minting stays a web-session action: a bearer token can never mint another one.
   const account = await sessionAccount(req, env);
   if (!account) return unauthorized(new URL(req.url).origin);
   if (!(await validMutationOrigin(req, env, account)))
     return jsonResponse({ error: "invalid request origin" }, 403);
-  if (req.method === "GET") {
-    const row = await dbFirst<{ created_at: number; last_used_at: number | null }>(
-      env.AUTH_DB,
-      `SELECT created_at, last_used_at FROM webhook_api_token
-        WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`,
-      account.id,
-    );
-    return jsonResponse({ configured: Boolean(row), ...row });
-  }
-  if (req.method === "DELETE") {
-    await env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE user_id = ?")
-      .bind(account.id)
-      .all();
-    if (!(await revokeLiveStreams(env, account.id)))
-      return jsonResponse(
-        { error: "token deleted, but live streams could not all be closed; retry the request" },
-        502,
-      );
-    return new Response(null, { status: 204 });
-  }
-  if (req.method !== "POST") return methodNotAllowed("GET, POST, DELETE");
+  const input = await readJson(req);
+  if (!input) return jsonResponse({ error: "invalid JSON" }, 400);
+  const quota = webhookQuotas(env);
+  const id = `tok_${randomToken(18)}`;
+  const name = cleanTokenName(input.name);
   const token = `ayt_${randomToken()}`;
   const tokenHash = await sha256(token);
   const now = Date.now();
-  // One D1 batch is a single transaction: concurrent rotations serialize, so
-  // exactly one token survives and a failed insert keeps the old token.
-  await env.AUTH_DB.batch([
-    env.AUTH_DB.prepare("DELETE FROM webhook_api_token WHERE user_id = ?").bind(account.id),
-    env.AUTH_DB.prepare(
-      `INSERT INTO webhook_api_token (id, user_id, token_hash, created_at)
-       VALUES (?, ?, ?, ?)`,
-    ).bind(`tok_${randomToken(18)}`, account.id, tokenHash, now),
-  ]);
-  const streamsClosed = await revokeLiveStreams(env, account.id);
-  return jsonResponse({ token, createdAt: now, ...(streamsClosed ? {} : { streamsClosed }) }, 201);
+  // The cap check and the insert are one statement, so concurrent creates cannot
+  // overshoot it. Tombstones of unfinished revocations count until they complete.
+  const inserted = await dbRows<{ id: string }>(
+    env.AUTH_DB!,
+    `INSERT INTO webhook_api_token (id, user_id, token_hash, name, created_at)
+     SELECT ?, ?, ?, ?, ?
+      WHERE (SELECT COUNT(*) FROM webhook_api_token WHERE user_id = ?) < ?
+     RETURNING id`,
+    id,
+    account.id,
+    tokenHash,
+    name,
+    now,
+    account.id,
+    quota.maxTokens,
+  );
+  if (!inserted.length)
+    return jsonResponse({ error: "token quota exceeded", limit: quota.maxTokens }, 429);
+  return jsonResponse({ id, name, token, createdAt: now }, 201);
+}
+
+async function listTokens(env: WebhooksEnv, account: Account): Promise<Response> {
+  const tokens = await dbRows<ApiTokenRow>(
+    env.AUTH_DB!,
+    `SELECT id, name, created_at, last_used_at, revoked_at
+       FROM webhook_api_token
+      WHERE user_id = ?
+      ORDER BY created_at DESC, id DESC`,
+    account.id,
+  );
+  return jsonResponse({
+    configured: tokens.some((token) => token.revoked_at == null),
+    tokens: tokens.map((token) => tokenView(token, account.tokenId)),
+    limit: webhookQuotas(env).maxTokens,
+  });
+}
+
+function tokenView(token: ApiTokenRow, currentId: string | undefined) {
+  return {
+    id: token.id,
+    name: token.name,
+    createdAt: Number(token.created_at),
+    lastUsedAt: token.last_used_at == null ? null : Number(token.last_used_at),
+    // Set while a revocation is still closing this token's live streams: the
+    // token already authenticates nothing, and DELETE /token/<id> retries it.
+    revokedAt: token.revoked_at == null ? null : Number(token.revoked_at),
+    current: token.id === currentId,
+  };
+}
+
+/**
+ * Revoke one token, or with `tokenId` null every token of the account, without
+ * ever losing the ability to retry. The rows are tombstoned first, so they stop
+ * authenticating anything new; then the live streams they authenticated are
+ * closed (only that token's, or all of the account's for revoke-all); only then
+ * are the rows deleted. If a hub could not be reached the tombstone stays and
+ * repeating the same request finishes the job.
+ */
+async function revokeTokens(
+  env: WebhooksEnv,
+  userId: string,
+  tokenId: string | null,
+): Promise<"revoked" | "not found" | "incomplete"> {
+  const db = env.AUTH_DB!;
+  const now = Date.now();
+  const marked =
+    tokenId === null
+      ? await dbRows<{ id: string; token_hash: string }>(
+          db,
+          `UPDATE webhook_api_token SET revoked_at = COALESCE(revoked_at, ?)
+            WHERE user_id = ?
+            RETURNING id, token_hash`,
+          now,
+          userId,
+        )
+      : await dbRows<{ id: string; token_hash: string }>(
+          db,
+          `UPDATE webhook_api_token SET revoked_at = COALESCE(revoked_at, ?)
+            WHERE id = ? AND user_id = ?
+            RETURNING id, token_hash`,
+          now,
+          tokenId,
+          userId,
+        );
+  if (tokenId !== null && !marked.length) return "not found";
+  const closed = await revokeLiveStreams(
+    env,
+    userId,
+    tokenId === null ? null : marked[0]!.token_hash,
+  );
+  if (!closed) return "incomplete";
+  if (marked.length)
+    await db
+      .prepare(
+        `DELETE FROM webhook_api_token
+          WHERE user_id = ? AND revoked_at IS NOT NULL
+            AND id IN (SELECT value FROM json_each(?))`,
+      )
+      .bind(userId, JSON.stringify(marked.map((row) => row.id)))
+      .all();
+  return "revoked";
+}
+
+function incompleteRevocation(): Response {
+  return jsonResponse(
+    { error: "token revoked, but live streams could not all be closed; retry the request" },
+    502,
+  );
+}
+
+async function accountRequest(req: Request, db: D1Database, userId: string): Promise<Response> {
+  if (req.method !== "GET") return methodNotAllowed("GET");
+  const account = await dbFirst<{ id: string; name: string; email: string }>(
+    db,
+    "SELECT id, name, email FROM auth_user WHERE id = ?",
+    userId,
+  );
+  return account ? jsonResponse({ account }) : jsonResponse({ error: "unauthorized" }, 401);
 }
 
 async function listEndpoints(
@@ -505,21 +661,31 @@ function internalHeaders(endpointId: string): Record<string, string> {
   return { "x-agent-yes-webhook-id": endpointId };
 }
 
-async function accountFromRequest(req: Request, env: WebhooksEnv): Promise<Account | null> {
+async function accountFromRequest(
+  req: Request,
+  env: WebhooksEnv,
+  { allowRevoked = false }: { allowRevoked?: boolean } = {},
+): Promise<Account | null> {
   const authorization = req.headers.get("authorization") ?? "";
   const bearer = /^Bearer\s+(\S+)$/i.exec(authorization)?.[1];
   if (bearer && env.AUTH_DB) {
     const hash = await sha256(bearer);
-    const row = await dbFirst<{ user_id: string }>(
+    const row = await dbFirst<{ id: string; user_id: string; revoked_at: number | null }>(
       env.AUTH_DB,
-      "SELECT user_id FROM webhook_api_token WHERE token_hash = ?",
+      "SELECT id, user_id, revoked_at FROM webhook_api_token WHERE token_hash = ?",
       hash,
     );
     if (!row) return null;
+    // A tombstone is only accepted where the caller opts in (retrying its own revocation).
+    if (row.revoked_at != null) {
+      return allowRevoked
+        ? { id: row.user_id, via: "token", tokenId: row.id, tokenHash: hash, revoked: true }
+        : null;
+    }
     void env.AUTH_DB.prepare("UPDATE webhook_api_token SET last_used_at = ? WHERE token_hash = ?")
       .bind(Date.now(), hash)
       .all();
-    return { id: row.user_id, via: "token" };
+    return { id: row.user_id, via: "token", tokenId: row.id, tokenHash: hash };
   }
   return sessionAccount(req, env);
 }
@@ -623,6 +789,11 @@ function cleanName(value: unknown, fallback: string): string {
   return (typeof value === "string" ? value.trim() : fallback).slice(0, 100);
 }
 
+function cleanTokenName(value: unknown): string {
+  const name = typeof value === "string" ? value.trim().slice(0, 100) : "";
+  return name || "CLI token";
+}
+
 async function readJson(req: Request): Promise<Record<string, any> | null> {
   try {
     const value = await req.json();
@@ -679,11 +850,19 @@ async function readBoundedBody(req: Request, max: number): Promise<ArrayBuffer |
   return out.buffer;
 }
 
-/** Close live subscriber sockets of every endpoint the account owns. */
-async function revokeLiveStreams(env: WebhooksEnv, userId: string): Promise<boolean> {
+/**
+ * Close live subscriber sockets on every endpoint the account owns: with a token
+ * hash only the sockets that token authenticated (the account's other machines
+ * stay connected), with null every socket (revoke-all).
+ */
+async function revokeLiveStreams(
+  env: WebhooksEnv,
+  userId: string,
+  tokenHash: string | null,
+): Promise<boolean> {
   // Failures are surfaced (the caller returns an error) so a revocation that could
-  // not reach a hub is never reported as complete; the token row is already gone,
-  // so a retry of the same request only has to finish closing the sockets.
+  // not reach a hub is never reported as complete; the token row is kept as a
+  // tombstone, so a retry of the same request only has to finish closing the sockets.
   let rows: { id: string }[];
   try {
     rows = await dbRows<{ id: string }>(
@@ -698,7 +877,9 @@ async function revokeLiveStreams(env: WebhooksEnv, userId: string): Promise<bool
     rows.map((row) =>
       endpointStub(env, row.id).fetch("https://webhook.internal/_revoke", {
         method: "POST",
-        headers: internalHeaders(row.id),
+        headers: tokenHash
+          ? { ...internalHeaders(row.id), [REVOKED_TOKEN_HEADER]: tokenHash }
+          : internalHeaders(row.id),
       }),
     ),
   );
