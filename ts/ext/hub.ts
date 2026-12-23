@@ -107,6 +107,8 @@ type AgentRow = {
   status?: string;
   state?: string;
   prompt?: string | null;
+  /** Set for an agent on a configured remote (`ay remote`): reach it as `<remote>:<id>`. */
+  remote?: string;
 };
 
 /**
@@ -124,6 +126,51 @@ export function oneRowPerAgent<R extends { agent_id: string; cli?: string }>(row
   return [...by.values()];
 }
 
+/**
+ * Agents on configured remotes (`ay ls --all-remotes`), e.g. a WebRTC room the
+ * console also reaches. Slow, so it refreshes in the background and a request
+ * never waits for it.
+ */
+export function remoteRows(listing: unknown): AgentRow[] {
+  const remotes = (listing as { remotes?: Record<string, { records?: unknown }> })?.remotes;
+  if (!remotes || typeof remotes !== "object") return [];
+  const out: AgentRow[] = [];
+  for (const [remote, v] of Object.entries(remotes) as [
+    string,
+    { records?: unknown; error?: unknown },
+  ][]) {
+    // An unreachable remote still reports its last cached rows: nothing there is reachable now.
+    if (v?.error) continue;
+    for (const r of Array.isArray(v?.records) ? (v.records as AgentRow[]) : [])
+      if (r && typeof r.agent_id === "string" && r.status !== "exited")
+        out.push({ ...r, cwd: r.cwd ?? (r as any).workdir ?? "", remote });
+  }
+  return out;
+}
+let remoteCache: { at: number; rows: AgentRow[]; inflight: Promise<void> | null } = {
+  at: 0,
+  rows: [],
+  inflight: null,
+};
+const REMOTE_TTL_MS = 30_000;
+/** Refresh the remote listing; `force` skips the TTL. Resolves when it is done. */
+function refreshRemotes(force = false): Promise<void> {
+  if (remoteCache.inflight) return remoteCache.inflight;
+  if (process.env.AY_EXT_REMOTES === "0") return Promise.resolve();
+  if (!force && Date.now() - remoteCache.at < REMOTE_TTL_MS) return Promise.resolve();
+  remoteCache.inflight = runAy(["ls", "--json", "--active", "--all-remotes"], undefined, 60_000)
+    .then((r) => {
+      if (r.code === 0) remoteCache.rows = remoteRows(JSON.parse(r.out));
+    })
+    .catch(() => {})
+    .finally(() => {
+      remoteCache.at = Date.now();
+      remoteCache.inflight = null;
+      agentsCache = null;
+    });
+  return remoteCache.inflight;
+}
+
 let agentsCache: { at: number; rows: AgentRow[]; raw: AgentRow[]; ok: boolean } | null = null;
 /** Running agents. `ok` is false when `ay ls` failed: the rows are then the last good ones. */
 async function listAgentsResult() {
@@ -133,9 +180,20 @@ async function listAgentsResult() {
     const r = await runAy(["ls", "--json", "--active", "--local"]);
     if (r.code === 0) raw = JSON.parse(r.out) as AgentRow[];
   } catch {}
+  void refreshRemotes();
+  // Local rows win; a remote row only adds an agent this host doesn't run.
+  const withRemotes = (local: AgentRow[]) => {
+    const ids = new Set(local.map((r) => r.agent_id));
+    return [...local, ...oneRowPerAgent(remoteCache.rows.filter((r) => !ids.has(r.agent_id)))];
+  };
   agentsCache = raw
-    ? { at: Date.now(), rows: oneRowPerAgent(raw), raw, ok: true }
-    : { at: Date.now(), rows: agentsCache?.rows ?? [], raw: agentsCache?.raw ?? [], ok: false };
+    ? { at: Date.now(), rows: withRemotes(oneRowPerAgent(raw)), raw, ok: true }
+    : {
+        at: Date.now(),
+        rows: agentsCache?.rows ?? [],
+        raw: agentsCache?.raw ?? [],
+        ok: false,
+      };
   return agentsCache;
 }
 async function listAgents(): Promise<AgentRow[]> {
@@ -270,18 +328,27 @@ export function startHub(opts: HubOpts = {}) {
     const { rows, raw } = await listAgentsResult();
     const pin = pins.get(id);
     if (pin && raw.some((r) => r.pid === pin && r.agent_id === id)) return String(pin);
-    return String(rows.find((r) => r.agent_id === id)?.pid ?? id);
+    const row = rows.find((r) => r.agent_id === id);
+    if (row?.remote) return `${row.remote}:${id}`;
+    return String(row?.pid ?? id);
+  };
+  /**
+   * `ay send` to one ref. A remote running an older `ay serve` has no
+   * identity-guarded send; the user picked this agent (as the console, which
+   * types unguarded, does), so retry such a remote target as plain keystrokes.
+   */
+  const sendTo = async (ref: string, text: string) => {
+    const args = ["send", ref, "--stdin", "--raw", "--force", "--no-wait"];
+    const r = await runAy(args, text);
+    if (r.code === 0 || !ref.includes(":") || !/identity-guarded/.test(r.err + r.out)) return r;
+    return runAy([...args, "--raw-keys"], text);
   };
   const deliver = async (targets: string[], envelope: string) => {
     const refs = new Map(
       await Promise.all(targets.map(async (id) => [id, await agentRef(id)] as const)),
     );
     const ref = (id: string) => refs.get(id)!;
-    const rs = await Promise.all(
-      targets.map((id) =>
-        runAy(["send", ref(id), "--stdin", "--raw", "--force", "--no-wait"], envelope),
-      ),
-    );
+    const rs = await Promise.all(targets.map((id) => sendTo(ref(id), envelope)));
     return targets.filter((_, i) => rs[i]!.code !== 0);
   };
   const pollers = new Map<string, () => void>();
@@ -396,6 +463,7 @@ export function startHub(opts: HubOpts = {}) {
               cwd: r.cwd,
               title: (r.title ?? "").replace(/\s+/g, " ").trim(),
               status: r.status ?? r.state,
+              ...(r.remote ? { remote: r.remote } : {}),
             })),
           );
         }
@@ -431,7 +499,17 @@ export function startHub(opts: HubOpts = {}) {
         case "ch/leave": {
           const c = body.ref ? store.resolve(String(body.ref)) : pageChannel(body.url, body.chId);
           if (!c) return json({ error: "unknown channel" }, 404);
-          const alive = await aliveAgents();
+          let alive = await aliveAgents();
+          // An agent the console reaches on another machine: make sure the remote
+          // listing is loaded before saying it isn't running anywhere.
+          if (
+            route === "ch/join" &&
+            body.agentId &&
+            !alive.some((a) => a.agent_id === String(body.agentId))
+          ) {
+            await refreshRemotes(true);
+            alive = await aliveAgents();
+          }
           const { raw } = await listAgentsResult();
           // A console drag carries the agent id and its pid (or only the pid).
           const byPid = body.pid ? raw.find((a) => a.pid === Number(body.pid)) : null;
@@ -442,7 +520,10 @@ export function startHub(opts: HubOpts = {}) {
           const agent = picked ?? alive.find((a) => a.agent_id === agentId);
           if (route === "ch/join" && picked) pins.set(agentId, picked.pid);
           if (route === "ch/join" && !agent)
-            return json({ error: `agent ${agentId} is not running on this host` }, 404);
+            return json(
+              { error: `agent ${agentId} is not running on this host or a configured remote` },
+              404,
+            );
           const changed = route === "ch/join" ? store.join(c, agentId) : store.leave(c, agentId);
           if (route === "ch/join" && body.announce && agent) {
             // Dropped onto a page: tell the agent where it now listens.
@@ -509,7 +590,13 @@ export function startHub(opts: HubOpts = {}) {
           const ctxs = Array.isArray(ctx) ? ctx : [];
           if (!String(text ?? "").trim() && !ctxs.length)
             return json({ error: "empty message" }, 400);
-          const rows = await aliveAgents();
+          let rows = await aliveAgents();
+          // A member on a remote may be missing from a listing taken before the remote
+          // one loaded: wait for that once rather than dropping the message.
+          if (store.members(c.id).some((id) => !rows.some((a) => a.agent_id === id))) {
+            await refreshRemotes(true);
+            rows = await aliveAgents();
+          }
           const targets = store.members(c.id).filter((id) => rows.some((a) => a.agent_id === id));
           const mid = newMsgId();
           // Grant before delivery: an agent may read the message (and eval) before
@@ -711,10 +798,7 @@ export function startHub(opts: HubOpts = {}) {
           } catch {}
           if (!chs.some((c) => store.members(c.id).includes(agentId)))
             return json({ error: "that agent isn't connected to this page" }, 403);
-          const r = await runAy(
-            ["send", await agentRef(agentId), "--stdin", "--raw", "--force", "--no-wait"],
-            text,
-          );
+          const r = await sendTo(await agentRef(agentId), text);
           console.log(`${new Date().toISOString()} term ${agentId.slice(0, 6)} ok=${r.code === 0}`);
           return r.code === 0
             ? json({ ok: true })

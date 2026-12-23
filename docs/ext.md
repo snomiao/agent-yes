@@ -214,8 +214,14 @@ Agent rows in the console (`<base>/w/`) are draggable. The drag carries
 drop zone. A drop calls `ch/join` for the page's url channel with
 `announce: true`: the hub joins the agent (by id, or by pid when the row had no
 id), delivers it an `<ay-msg-…>` saying it is now connected to the page, and
-logs that in the channel history. Agents that don't run on the hub's host are
-refused ("not running on this host").
+logs that in the channel history.
+
+Agents on a configured remote (`ay remote`, e.g. the WebRTC room the console
+uses) can be connected too: the hub refreshes `ay ls --all-remotes` in the
+background and addresses them as `<remote>:<agent id>`. A remote whose
+`ay serve` predates the identity-guarded send gets the message as keystrokes
+(`--raw-keys`), as the console types it. Not yet: a remote agent's reply
+(`ay ext say` runs on its own machine) and its terminal tab.
 
 ## Trusted Types pages
 
