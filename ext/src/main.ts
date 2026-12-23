@@ -172,6 +172,40 @@ function start() {
   host.dataset.build = IS_DEV ? "dev" : "prod";
   host.style.cssText = "all:initial;position:fixed;z-index:2147483647;inset:auto 0 0 auto;";
   const root = host.attachShadow({ mode: "closed" });
+  // Only the user drives the panel. A page can't reach into the closed root, but it
+  // can fire synthetic events at it (a focused field, the host): drop every one, so
+  // no page can tick "allow eval", press Send or connect an agent on its own.
+  for (const type of [
+    "click",
+    "dblclick",
+    "auxclick",
+    "contextmenu",
+    "input",
+    "beforeinput",
+    "change",
+    "submit",
+    "keydown",
+    "keyup",
+    "keypress",
+    "pointerdown",
+    "pointerup",
+    "mousedown",
+    "mouseup",
+    "paste",
+    "dragover",
+    "drop",
+  ])
+    root.addEventListener(
+      type,
+      (e) => {
+        if (e.isTrusted) return;
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      },
+      true,
+    );
+  /** The [+] menu's candidates → their join action (Enter picks the first). */
+  const picks = new WeakMap<Element, () => Promise<void>>();
   root.innerHTML = trustedHTML(`<style>${css}</style>
   <button class="fab${IS_DEV ? " dev" : ""}" title="ay console${IS_DEV ? " (dev build)" : ""} (Alt+A)">ay<span class="dot"></span><span class="unread"></span>${IS_DEV ? '<span class="devtag">dev</span>' : ""}</button>
   <div class="drop" hidden><div class="dropcard"><div class="dropic">⇣</div><b data-k="droptitle">Drop to connect this agent to this page</b><div class="mut sm" data-k="dropsub"></div></div></div>
@@ -580,16 +614,19 @@ function start() {
       const t = a.title.replace(/^[^\p{L}\p{N}]+/u, "");
       if (t) b.append(el("div", "ct mut sm", t));
       b.title = `${a.cli} ${a.agentId}\n${a.cwd}\n${a.title}`;
-      b.onclick = async () => {
+      const pick = async () => {
         toggleAddMenu(false);
         await memberOp("ch/join", a.agentId);
       };
+      b.onclick = pick;
+      picks.set(b, pick);
       list.append(b);
     });
   }
   $("addq").addEventListener("input", renderAddMenu);
   $("addq").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") (root.querySelector(".addlist .cand") as HTMLElement | null)?.click();
+    const first = root.querySelector(".addlist .cand") as HTMLElement | null;
+    if (e.key === "Enter" && first) void picks.get(first)?.();
     if (e.key === "Escape") {
       e.stopPropagation();
       toggleAddMenu(false);
@@ -994,6 +1031,7 @@ function start() {
     document,
     "keydown",
     (e) => {
+      if (!e.isTrusted) return;
       if (e.altKey && e.code === "KeyA" && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         if (retired) return;
@@ -1011,7 +1049,9 @@ function start() {
   const AGENT_MIME = "application/x-agent-yes-agent";
   const dropEl = root.querySelector(".drop") as HTMLElement;
   let dropHide = 0;
-  const isAgentDrag = (e: DragEvent) => !!e.dataTransfer?.types.includes(AGENT_MIME);
+  // Only a real user drag counts: a page can dispatch a forged DragEvent whose
+  // DataTransfer carries AGENT_MIME and so connect an agent to itself.
+  const isAgentDrag = (e: DragEvent) => e.isTrusted && !!e.dataTransfer?.types.includes(AGENT_MIME);
   function showDrop(on: boolean) {
     clearTimeout(dropHide);
     if (!on) return void (dropEl.hidden = true);
@@ -1057,7 +1097,9 @@ function start() {
   // It goes to the current channel right away as context; no message needed.
   const CONTENT = ["text/html", "text/plain", "text/uri-list"];
   const isContentDrag = (e: DragEvent) =>
-    !isAgentDrag(e) && CONTENT.some((t) => e.dataTransfer?.types.includes(t));
+    e.isTrusted &&
+    !e.dataTransfer?.types.includes(AGENT_MIME) &&
+    CONTENT.some((t) => e.dataTransfer?.types.includes(t));
   function droppedMd(dt: DataTransfer): string {
     const plain = dt.getData("text/plain").trim();
     const sel = window.getSelection();
