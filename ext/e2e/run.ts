@@ -147,12 +147,33 @@ await ctx.addInitScript(() => {
   };
   w.GM_setValue = (k: string, v: unknown) => {
     // localStorage: shared by every tab, like a manager's script storage.
+    const old = store[k];
+    queueMicrotask(() => {
+      for (const l of w.__gmListeners?.values?.() ?? []) if (l.key === k) l.cb(k, old, v, false);
+    });
     store[k] = v;
     localStorage.setItem(
       "__gm",
       JSON.stringify({ ...JSON.parse(localStorage.getItem("__gm") || "{}"), [k]: v }),
     );
   };
+  // Value listeners (the hub-less bus). This harness has no second tab sharing the
+  // storage, so they only see this page's own writes.
+  const listeners = new Map<number, { key: string; cb: (...a: unknown[]) => void }>();
+  let nextLid = 1;
+  w.GM_addValueChangeListener = (key: string, cb: (...a: unknown[]) => void) => {
+    listeners.set(nextLid, { key, cb });
+    return nextLid++;
+  };
+  w.GM_removeValueChangeListener = (id: number) => listeners.delete(id);
+  w.GM_deleteValue = (k: string) => {
+    delete store[k];
+    const cur = JSON.parse(localStorage.getItem("__gm") || "{}");
+    delete cur[k];
+    localStorage.setItem("__gm", JSON.stringify(cur));
+  };
+  w.unsafeWindow = window;
+  w.__gmListeners = listeners;
   w.GM_getTab = (cb: (t: object) => void) => cb(tabStore);
   w.GM_saveTab = (t: object) => sessionStorage.setItem("__gmtab", JSON.stringify(t));
   w.__opened = [];
@@ -166,6 +187,8 @@ await ctx.addInitScript(() => {
   // Tests need to reach into the console's shadow root.
   const orig = Element.prototype.attachShadow;
   Element.prototype.attachShadow = function (init) {
+    // Record what the page asked for (the ext must ask for "closed").
+    (this as HTMLElement).dataset.e2eShadowMode = init.mode;
     return orig.call(this, { ...init, mode: "open" });
   };
 });
@@ -187,6 +210,20 @@ await page.evaluate(prod);
 await page.waitForSelector("ay-ext-root", { state: "attached" });
 
 const sh = (sel: string) => page.locator(`ay-ext-root >> ${sel}`);
+// Real (trusted) drags through CDP, as a user's drag from another window would be:
+// the ext ignores synthetic DragEvents a page could forge.
+const cdp = await ctx.newCDPSession(page);
+async function trustedDrag(
+  items: Record<string, string>,
+  at: { x: number; y: number },
+  types: ("dragEnter" | "dragOver" | "drop" | "dragCancel")[],
+) {
+  const data = {
+    items: Object.entries(items).map(([mimeType, data]) => ({ mimeType, data })),
+    dragOperationsMask: 1 | 2 | 16,
+  };
+  for (const type of types) await cdp.send("Input.dispatchDragEvent", { type, ...at, data });
+}
 // Polls with page.evaluate (CDP Runtime.evaluate): waitForFunction would eval the
 // string inside the page, which the shop's Trusted Types policy refuses.
 const waitShadow = async (src: string, timeout = 10_000) => {
@@ -261,13 +298,17 @@ await sh('.tabs button[data-t="chat"]').click();
 
 // drop page content onto the panel: sent at once as context, no message needed
 const sentBefore = msgs(AGENTS[0]!).length;
-await page.evaluate(`(() => {
-  const dt = new DataTransfer();
-  dt.setData("text/html", '<p>Pears are <b>cheap</b>, see <a href="/fruit">fruit</a></p>');
-  dt.setData("text/plain", "Pears are cheap, see fruit");
-  const p = document.querySelector("ay-ext-root").shadowRoot.querySelector(".panel");
-  for (const t of ["dragover", "drop"]) p.dispatchEvent(new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true, composed: true }));
-})()`);
+{
+  const box = (await sh(".panel").boundingBox())!;
+  await trustedDrag(
+    {
+      "text/html": '<p>Pears are <b>cheap</b>, see <a href="/fruit">fruit</a></p>',
+      "text/plain": "Pears are cheap, see fruit",
+    },
+    { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    ["dragEnter", "dragOver", "drop"],
+  );
+}
 for (let i = 0; i < 30 && msgs(AGENTS[0]!).length === sentBefore; i++)
   await page.waitForTimeout(100);
 const dropEnv = lastTo(AGENTS[0]!);
@@ -459,19 +500,9 @@ r = await ayExt(["ch", "leave", pageCh, AGENTS[0]!]);
 check("ay ext ch leave", r.status === 0 && r.stdout.includes("no agents"), r.stdout);
 
 // drag an agent row out of the agent-yes console and drop it on the page
-const dragAgent = (type: string, data: string, events: string[]) =>
-  page.evaluate(
-    ([type, data, events]) => {
-      const dt = new DataTransfer();
-      dt.setData(type as string, data as string);
-      for (const t of events as string[])
-        document.body.dispatchEvent(
-          new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true }),
-        );
-    },
-    [type, data, events] as const,
-  );
-await dragAgent("text/plain", "just text", ["dragenter", "dragover"]);
+const AT = { x: 120, y: 120 };
+await trustedDrag({ "text/plain": "just text" }, AT, ["dragEnter", "dragOver"]);
+await trustedDrag({ "text/plain": "just text" }, AT, ["dragCancel"]);
 check("a plain-text drag shows no drop zone", !(await sh(".drop").isVisible()));
 const AGENT_MIME = "application/x-agent-yes-agent";
 const dropped = JSON.stringify({
@@ -480,11 +511,30 @@ const dropped = JSON.stringify({
   pid: Number(pidOf(AGENTS[5]!)),
   cli: "claude",
 });
-await dragAgent(AGENT_MIME, dropped, ["dragenter", "dragover"]);
+// A page forging the drag (an untrusted DragEvent carrying the agent MIME) gets nothing.
+const before5 = msgs(AGENTS[5]!).length;
+await page.evaluate(
+  ([type, data]) => {
+    const dt = new DataTransfer();
+    dt.setData(type as string, data as string);
+    for (const t of ["dragenter", "dragover", "drop"])
+      document.body.dispatchEvent(
+        new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true }),
+      );
+  },
+  [AGENT_MIME, dropped] as const,
+);
+await page.waitForTimeout(600);
+check(
+  "a forged (untrusted) agent drop is ignored",
+  !(await sh(".drop").isVisible()) && msgs(AGENTS[5]!).length === before5,
+);
+await trustedDrag({ [AGENT_MIME]: dropped }, AT, ["dragEnter", "dragOver"]);
 check("dragging an agent over the page shows the drop zone", await sh(".drop").isVisible());
+await trustedDrag({ [AGENT_MIME]: dropped }, AT, ["dragCancel"]);
 await page.waitForTimeout(400);
 check("the drop zone goes away when the drag leaves", !(await sh(".drop").isVisible()));
-await dragAgent(AGENT_MIME, dropped, ["dragenter", "dragover", "drop"]);
+await trustedDrag({ [AGENT_MIME]: dropped }, AT, ["dragEnter", "dragOver", "drop"]);
 for (let i = 0; i < 30 && !lastTo(AGENTS[5]!).includes("You were connected"); i++)
   await page.waitForTimeout(100);
 check(
@@ -653,6 +703,40 @@ check(
 );
 await lp.close();
 
+// a page can't drive the panel: untrusted events are dropped, the root is closed
+check(
+  "the panel asks for a closed shadow root",
+  (await page.evaluate(() =>
+    document.querySelector("ay-ext-root")?.getAttribute("data-e2e-shadow-mode"),
+  )) === "closed",
+);
+{
+  if (!(await sh(".panel").isVisible())) await sh(".fab").click();
+  const sentBefore = msgs(AGENTS[0]!).length;
+  const evalBefore = await sh('[data-k="eval"]').isChecked();
+  await page.evaluate(() => {
+    const r = document.querySelector("ay-ext-root")!.shadowRoot!;
+    const box = r.querySelector('[data-k="eval"]') as HTMLInputElement;
+    box.click();
+    const ta = r.querySelector("textarea") as HTMLTextAreaElement;
+    ta.value = "forged by the page";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    (r.querySelector('[data-k="send"]') as HTMLButtonElement | null)?.click();
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+  });
+  await page.waitForTimeout(800);
+  check(
+    "synthetic clicks and keys can't tick allow-eval or send",
+    msgs(AGENTS[0]!).length === sentBefore &&
+      (await sh('[data-k="eval"]').isChecked()) === evalBefore,
+    { sent: msgs(AGENTS[0]!).length - sentBefore },
+  );
+  await page.evaluate(() => {
+    const ta = document.querySelector("ay-ext-root")!.shadowRoot!.querySelector("textarea")!;
+    ta.value = "";
+  });
+}
+
 // the agent-yes.com copy: page + script from the site, hub on this machine
 const hostedDir = path.join(home, "hosted");
 const hbuild = Bun.spawnSync(
@@ -706,7 +790,8 @@ await hp.close();
 const np = await ctx.newPage();
 await np.goto("https://site.example/ext/");
 await np.evaluate(() =>
-  localStorage.setItem("__gm", JSON.stringify({ origin: "http://127.0.0.1:9" })),
+  // A fresh browser: nothing paired yet (the page above paired this origin with the hub).
+  localStorage.setItem("__gm", JSON.stringify({ origin: "http://127.0.0.1:9", token: "" })),
 );
 await np.evaluate(hosted);
 await np.waitForSelector("#ay-ext-hint:not([hidden])", { timeout: 8_000 }).catch(() => {});
@@ -715,6 +800,24 @@ check(
   ((await np.locator("#ay-ext-hint").textContent()) ?? "").includes("ay ext up"),
   await np.locator("#ay-ext-hint").textContent(),
 );
+{
+  // The official page recorded consent for its own site; settings list it, and Revoke drops it.
+  const nsh = (sel: string) => np.locator(`ay-ext-root >> ${sel}`);
+  await nsh(".fab").click();
+  await nsh('[data-k="gear"]').click();
+  const sites = await nsh('[data-k="sites"]').textContent();
+  check(
+    "settings list the sites allowed to use the console",
+    (sites ?? "").includes("https://site.example"),
+    sites,
+  );
+  await nsh('[data-k="sites"] button').first().click();
+  check(
+    "revoking a site removes it",
+    ((await nsh('[data-k="sites"]').textContent()) ?? "").includes("None yet."),
+    await nsh('[data-k="sites"]').textContent(),
+  );
+}
 await np.close();
 
 // settings show the hub as a full base URL, not just the host

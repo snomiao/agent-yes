@@ -6556,9 +6556,60 @@ my.translate = async (text, lang) => {
       // Merge every source's stamped agents into the flat `entries` list, update
       // the connection badge + rooms panel, and re-render. Called after every poll
       // and every stream delta.
+      // The ay ext userscript's hub-less bridge (docs/ext.md, "Without a hub"): it
+      // drives agents through this console's own connections. Commands only — no
+      // token, room secret or transport is reachable from it, and rows carry no
+      // more than the agent list shows.
+      const bridgeListeners = new Set();
+      const bridgeRow = (e) => ({
+        key: e._key,
+        agentId: e.agent_id || null,
+        pid: e.pid,
+        cli: e.cli || "",
+        cwd: e.cwd || "",
+        title: e.title || "",
+        status: e.status || "",
+        host: e._host || "",
+        readonly: !!srcFor(e)?.readonly,
+      });
+      const bridgeFind = (ref) =>
+        entries.find(
+          (x) => x.status !== "exited" && (x._key === ref || (x.agent_id && x.agent_id === ref)),
+        );
+      window.__ayBridge = Object.freeze({
+        v: 1,
+        agents: () => entries.filter((e) => e.status !== "exited").map(bridgeRow),
+        /** Like `ay send <agent> <text>`: pasted, then Enter. */
+        async send(ref, text) {
+          const e = bridgeFind(String(ref));
+          if (!e) throw new Error("agent not found in this console");
+          if (srcFor(e)?.readonly) throw new Error("read-only share: sending is off");
+          await txFor(e).post("/api/send", { keyword: String(e.pid), msg: String(text) });
+          return true;
+        },
+        /** The agent's last `n` terminal lines as plain text. */
+        async read(ref, n = 60) {
+          const e = bridgeFind(String(ref));
+          const tx = e && srcFor(e)?.tx;
+          if (!tx?.fetchText) throw new Error("agent not found in this console");
+          const lines = Math.max(1, Math.min(400, Number(n) || 60));
+          return tx.fetchText("/api/read/" + encodeURIComponent(e.pid) + "?mode=tail&n=" + lines);
+        },
+        /** Called (no arguments) whenever the agent list changes. Returns an unsubscribe. */
+        onChange(cb) {
+          if (typeof cb !== "function") return () => {};
+          bridgeListeners.add(cb);
+          return () => bridgeListeners.delete(cb);
+        },
+      });
+
       function mergeRender() {
         const srcs = [...sources.values()];
         entries = srcs.flatMap((s) => s.agents || []);
+        for (const cb of bridgeListeners)
+          try {
+            cb();
+          } catch {}
         // Spot agents whose stdin just advanced (last_stdin_at bumped since we
         // last saw them — someone typed, or `ay send` pushed input) and arm the
         // pulse. Runs before renderList so the flashing rows render pulsing; the

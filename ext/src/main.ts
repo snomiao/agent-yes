@@ -10,8 +10,12 @@ import {
   GM_saveTab,
   GM_setValue,
   GM_xmlhttpRequest,
+  unsafeWindow,
 } from "$";
 import { audience } from "../../ts/ext/envelope.ts";
+import { grantConsent, revokeConsent, type Consent } from "../../ts/ext/bridge.ts";
+import { K_CONSENT } from "../../ts/ext/bridgehost.ts";
+import { bridgeCall, startBridgeLeader } from "./bridge";
 import { runJob } from "./runner";
 import { nodeToMd, selectionToMd } from "./selection";
 import { css } from "./style";
@@ -90,7 +94,34 @@ function start() {
 
   // ---------- http ---------------------------------------------------------------
 
+  /**
+   * Hub-less mode (docs/ext.md, "Without a hub"): no hub answered, so this browser's
+   * agent-yes.com console tab serves the routes instead, over the script's storage.
+   */
+  const BRIDGE_TOKEN = "bridge";
+  const usingBridge = () => token() === BRIDGE_TOKEN;
+  const isOfficialPage = () => location.href.startsWith(`${__AY_EXT_PAGE__}/`);
+
   function call<T = any>(
+    route: string,
+    body?: unknown,
+    timeout = 15_000,
+  ): Promise<{ status: number; data: T }> {
+    if (route === "pair") return hubCall<T>(route, body, timeout);
+    if (usingBridge() || (!GM_getValue<string>("hub", "") && Date.now() < hubDownUntil))
+      return bridgeCall<T>(tabId || "tab0000", route, body, timeout);
+    return hubCall<T>(route, body, timeout).then((r) => {
+      // The hub went away (and none is pinned in the settings): use the console. A
+      // proxy in front of a stopped hub (tailscale serve, Portless) answers 502-504.
+      const down = r.status === 0 || r.status === 502 || r.status === 503 || r.status === 504;
+      if (!down || GM_getValue<string>("hub", "")) return r;
+      hubDownUntil = Date.now() + 30_000;
+      return bridgeCall<T>(tabId || "tab0000", route, body, timeout);
+    });
+  }
+  let hubDownUntil = 0;
+
+  function hubCall<T = any>(
     route: string,
     body?: unknown,
     timeout = 15_000,
@@ -119,10 +150,21 @@ function start() {
     });
   }
 
-  async function pair(): Promise<boolean> {
-    const r = await call<{ token?: string }>("pair", {});
+  /**
+   * Pair with the hub; when none answers (and none is set in the settings), use the
+   * agent-yes.com console instead. That needs this site's consent, given only by a
+   * real click or on the official ext page — never by a page asking on its own.
+   */
+  async function pair(trusted = false): Promise<boolean> {
+    const r = await hubCall<{ token?: string }>("pair", {});
     if (r.status === 200 && r.data.token) {
       GM_setValue("token", r.data.token);
+      return true;
+    }
+    const down = r.status === 0 || r.status === 502 || r.status === 503 || r.status === 504;
+    if (down && !GM_getValue<string>("hub", "") && (trusted || isOfficialPage())) {
+      GM_setValue(K_CONSENT, grantConsent(GM_getValue(K_CONSENT, {}), location.origin, Date.now()));
+      GM_setValue("token", BRIDGE_TOKEN);
       return true;
     }
     return false;
@@ -172,6 +214,40 @@ function start() {
   host.dataset.build = IS_DEV ? "dev" : "prod";
   host.style.cssText = "all:initial;position:fixed;z-index:2147483647;inset:auto 0 0 auto;";
   const root = host.attachShadow({ mode: "closed" });
+  // Only the user drives the panel. A page can't reach into the closed root, but it
+  // can fire synthetic events at it (a focused field, the host): drop every one, so
+  // no page can tick "allow eval", press Send or connect an agent on its own.
+  for (const type of [
+    "click",
+    "dblclick",
+    "auxclick",
+    "contextmenu",
+    "input",
+    "beforeinput",
+    "change",
+    "submit",
+    "keydown",
+    "keyup",
+    "keypress",
+    "pointerdown",
+    "pointerup",
+    "mousedown",
+    "mouseup",
+    "paste",
+    "dragover",
+    "drop",
+  ])
+    root.addEventListener(
+      type,
+      (e) => {
+        if (e.isTrusted) return;
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      },
+      true,
+    );
+  /** The [+] menu's candidates → their join action (Enter picks the first). */
+  const picks = new WeakMap<Element, () => Promise<void>>();
   root.innerHTML = trustedHTML(`<style>${css}</style>
   <button class="fab${IS_DEV ? " dev" : ""}" title="ay console${IS_DEV ? " (dev build)" : ""} (Alt+A)">ay<span class="dot"></span><span class="unread"></span>${IS_DEV ? '<span class="devtag">dev</span>' : ""}</button>
   <div class="drop" hidden><div class="dropcard"><div class="dropic">⇣</div><b data-k="droptitle">Drop to connect this agent to this page</b><div class="mut sm" data-k="dropsub"></div></div></div>
@@ -187,10 +263,11 @@ function start() {
       <label>Hub <input data-k="origin" placeholder="https://host/agent-yes/"></label>
       <div class="row"><button data-k="save">Save</button><button data-k="unpair" class="ghost">Unpair</button><button data-k="pairbtn" class="ghost">Pair</button></div>
       <label class="chk"><input type="checkbox" data-k="keepw"> keep the agent-yes console open in a background tab</label>
+      <div class="sites"><b class="sm">Sites allowed to use your agent-yes console's agents</b><div data-k="sites"></div></div>
     <p class="mut">Hotkey Alt+A. Unpair forgets the token in this browser.</p>
     </div>
     <div class="unpaired" hidden>
-      <p>Not paired with the ay hub.</p>
+      <p data-k="unpairedmsg">Not paired with the ay hub.</p>
       <div class="row"><button data-k="pair">Pair now</button><a data-k="landing" target="_blank">Open ext page</a></div>
       <p class="mut" data-k="pairerr"></p>
     </div>
@@ -580,16 +657,19 @@ function start() {
       const t = a.title.replace(/^[^\p{L}\p{N}]+/u, "");
       if (t) b.append(el("div", "ct mut sm", t));
       b.title = `${a.cli} ${a.agentId}\n${a.cwd}\n${a.title}`;
-      b.onclick = async () => {
+      const pick = async () => {
         toggleAddMenu(false);
         await memberOp("ch/join", a.agentId);
       };
+      b.onclick = pick;
+      picks.set(b, pick);
       list.append(b);
     });
   }
   $("addq").addEventListener("input", renderAddMenu);
   $("addq").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") (root.querySelector(".addlist .cand") as HTMLElement | null)?.click();
+    const first = root.querySelector(".addlist .cand") as HTMLElement | null;
+    if (e.key === "Enter" && first) void picks.get(first)?.();
     if (e.key === "Escape") {
       e.stopPropagation();
       toggleAddMenu(false);
@@ -716,6 +796,12 @@ function start() {
 
   function showPaired(paired: boolean) {
     (root.querySelector(".unpaired") as HTMLElement).hidden = paired;
+    // Through the console (chosen, or because the hub stopped answering): ask for this site.
+    const viaConsole = usingBridge() || Date.now() < hubDownUntil;
+    $("unpairedmsg").textContent = viaConsole
+      ? "This site can't use the agents in your agent-yes console yet."
+      : "Not paired with the ay hub.";
+    $("pair").textContent = viaConsole ? "Allow this site" : "Pair now";
     (root.querySelector(".main") as HTMLElement).hidden = !paired;
     if (!paired) {
       setConn(false, "unpaired");
@@ -805,6 +891,9 @@ function start() {
         setTabPoll(false);
         break;
       }
+      // The console bridge answers at once (no long-poll): pace it.
+      if (usingBridge() && r.data.jobs.length === 0)
+        await new Promise((res) => setTimeout(res, 1_500));
     }
     polling = false;
   }
@@ -957,10 +1046,30 @@ function start() {
       void send();
     }
   });
+  /** Per-site consent for the console bridge: list, and revoke one by one. */
+  function renderSites() {
+    const box = $("sites");
+    box.replaceChildren();
+    const consent = GM_getValue<Consent>(K_CONSENT, {});
+    const origins = Object.keys(consent).sort();
+    if (!origins.length) return void box.append(el("p", "mut sm", "None yet."));
+    for (const o of origins) {
+      const row = el("div", "row site");
+      const b = el("button", "ghost sm", "Revoke");
+      b.onclick = () => {
+        GM_setValue(K_CONSENT, revokeConsent(GM_getValue<Consent>(K_CONSENT, {}), o));
+        if (o === location.origin && usingBridge()) showPaired(false);
+        renderSites();
+      };
+      row.append(el("code", "", o), b);
+      box.append(row);
+    }
+  }
   $("gear").addEventListener("click", () => {
     const s = root.querySelector(".settings") as HTMLElement;
     s.hidden = !s.hidden;
     $<HTMLInputElement>("origin").value = `${HUB()}/`;
+    if (!s.hidden) renderSites();
   });
   $("save").addEventListener("click", () => {
     const v = $<HTMLInputElement>("origin").value.trim().replace(/\/+$/, "");
@@ -980,12 +1089,14 @@ function start() {
   });
   const doPair = async () => {
     $("pairerr").textContent = "Pairing…";
-    if (await pair()) {
+    if (await pair(true)) {
       $("pairerr").textContent = "";
       showPaired(true);
       void loadAgents().then(refreshOpen);
     } else
-      $("pairerr").textContent = `Could not reach the hub at ${HUB()}/ — is \`ay ext up\` running?`;
+      $("pairerr").textContent = GM_getValue<string>("hub", "")
+        ? `Could not reach the hub at ${HUB()}/ — is \`ay ext up\` running?`
+        : "Could not pair.";
   };
   $("pair").addEventListener("click", doPair);
   $("pairbtn").addEventListener("click", doPair);
@@ -994,6 +1105,7 @@ function start() {
     document,
     "keydown",
     (e) => {
+      if (!e.isTrusted) return;
       if (e.altKey && e.code === "KeyA" && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         if (retired) return;
@@ -1011,7 +1123,9 @@ function start() {
   const AGENT_MIME = "application/x-agent-yes-agent";
   const dropEl = root.querySelector(".drop") as HTMLElement;
   let dropHide = 0;
-  const isAgentDrag = (e: DragEvent) => !!e.dataTransfer?.types.includes(AGENT_MIME);
+  // Only a real user drag counts: a page can dispatch a forged DragEvent whose
+  // DataTransfer carries AGENT_MIME and so connect an agent to itself.
+  const isAgentDrag = (e: DragEvent) => e.isTrusted && !!e.dataTransfer?.types.includes(AGENT_MIME);
   function showDrop(on: boolean) {
     clearTimeout(dropHide);
     if (!on) return void (dropEl.hidden = true);
@@ -1057,7 +1171,9 @@ function start() {
   // It goes to the current channel right away as context; no message needed.
   const CONTENT = ["text/html", "text/plain", "text/uri-list"];
   const isContentDrag = (e: DragEvent) =>
-    !isAgentDrag(e) && CONTENT.some((t) => e.dataTransfer?.types.includes(t));
+    e.isTrusted &&
+    !e.dataTransfer?.types.includes(AGENT_MIME) &&
+    CONTENT.some((t) => e.dataTransfer?.types.includes(t));
   function droppedMd(dt: DataTransfer): string {
     const plain = dt.getData("text/plain").trim();
     const sel = window.getSelection();
@@ -1141,14 +1257,17 @@ function start() {
   async function landing() {
     const pill = document.getElementById("ay-ext-status");
     if (!token()) await pair();
-    const r = await call<any>("state");
+    const r = await call<any>("state", undefined, 4_000);
     const paired = r.status === 200;
+    const viaConsole = usingBridge() || Date.now() < hubDownUntil;
     if (pill) {
       pill.textContent = paired
-        ? `installed${IS_DEV ? " (dev)" : ""} · paired`
+        ? `installed${IS_DEV ? " (dev)" : ""} · ${viaConsole ? "using your agent-yes console" : "paired"}`
         : r.status === 401
           ? "installed · pairing failed"
-          : "installed · hub unreachable";
+          : viaConsole
+            ? "installed · no console tab yet"
+            : "installed · hub unreachable";
       pill.className = `pill ${paired ? "ok" : "warn"}`;
     }
     const hint = document.getElementById("ay-ext-hint");
@@ -1157,13 +1276,16 @@ function start() {
       const noHub = r.status === 0;
       hint.hidden = !prodToo && !noHub;
       hint.textContent = noHub
-        ? `No hub answers at ${HUB()}/. Start it on this computer with \`ay ext up\` (install agent-yes first: \`npm i -g agent-yes\`), then reload this page. A hub elsewhere goes in the panel's settings.`
+        ? viaConsole
+          ? `No agent-yes console tab answered. Open ${relayUrl().href} (the ext keeps one open), then reload this page. Or start a hub with \`ay ext up\` (after \`npm i -g agent-yes\`).`
+          : `No hub answers at ${HUB()}/. Start it on this computer with \`ay ext up\` (install agent-yes first: \`npm i -g agent-yes\`), then reload this page. A hub elsewhere goes in the panel's settings.`
         : prodToo
           ? "The prod build is installed too. It is switched off on every page while the dev build is loaded, so only one console runs. Remove the dev build in your userscript manager to go back to prod."
           : "";
     }
     const done: Record<string, boolean> = {
-      hub: paired,
+      console: paired,
+      hub: paired && !viaConsole,
       install: true,
       pair: paired,
       open: GM_getValue("did_open", false),
@@ -1256,6 +1378,19 @@ function start() {
     if (tabWantsPoll && token()) void pollLoop();
   });
   if (token()) void loadChans();
+  // An agent-yes console page (it exports window.__ayBridge): serve the bridge
+  // for pages in this browser when no hub answers them.
+  {
+    let tries = 0;
+    const tryLead = () => {
+      if (retired) return;
+      if ((unsafeWindow as any).__ayBridge) {
+        const stop = startBridgeLeader();
+        window.addEventListener("pagehide", stop, { once: true });
+      } else if (++tries < 20) setTimeout(tryLead, 500);
+    };
+    if (/\/w\/(index\.html)?$/.test(location.pathname)) tryLead();
+  }
   if (IS_LANDING) {
     void tabReady.then(landing);
     every(landing, 4000);

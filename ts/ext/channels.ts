@@ -9,53 +9,22 @@
 // they survive hub restarts. Not the `ay ch` WebRTC mesh: these never leave the
 // machine.
 
-import { createHash } from "crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import path from "path";
-import type { ExtCtx } from "./envelope.ts";
 
-export type ChKind = "all" | "origin" | "url";
-export type Channel = { id: string; kind: ChKind; key: string };
-
-export type ChEntry = {
-  mid: string;
-  t: number;
-  from: { kind: "user" | "agent"; agentId?: string; label: string };
-  text: string;
-  ctx?: ExtCtx[];
-  src?: string;
-  /** Agent ids it was delivered to. */
-  to: string[];
-  eval?: boolean;
-};
+export {
+  channel,
+  channelsFor,
+  chLabel,
+  replyCmd,
+  type ChEntry,
+  type ChKind,
+  type Channel,
+} from "./chan.ts";
+import type { ChEntry, Channel, ChKind } from "./chan.ts";
+import { channel } from "./chan.ts";
 
 const HISTORY_READ_MAX = 500;
-
-function hash8(s: string): string {
-  return createHash("sha256").update(s).digest("hex").slice(0, 8);
-}
-
-export function channel(kind: ChKind, key = ""): Channel {
-  if (kind === "all") return { id: "all", kind, key: "" };
-  return { id: `${kind === "origin" ? "o" : "u"}-${hash8(key)}`, kind, key };
-}
-
-/** The three channels a page belongs to, narrowest first. */
-export function channelsFor(url: string): Channel[] {
-  const u = new URL(url);
-  // `#` with nothing after it is the same page as no hash at all.
-  const href = u.hash ? u.href : u.href.replace(/#$/, "");
-  return [channel("url", href), channel("origin", u.origin), channel("all")];
-}
-
-/** What goes in the envelope's `ch` attribute. */
-export function chLabel(c: Channel): string {
-  return c.kind === "all" ? "all" : `${c.kind} ${c.key}`;
-}
-
-export function replyCmd(c: Channel): string {
-  return `ay ext say ${c.id} "..."`;
-}
 
 export class ChannelStore {
   private meta: Record<string, { kind: ChKind; key: string; agents: string[] }>;
