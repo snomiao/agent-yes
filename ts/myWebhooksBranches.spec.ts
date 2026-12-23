@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cmdMy, type MyWebhooksDeps } from "./myWebhooks.ts";
 
@@ -28,6 +31,7 @@ let err = "";
 let calls: Array<{ url: string; method: string; body?: string }>;
 let responder: (url: URL, init: RequestInit) => Response;
 let saved: Record<string, string | undefined>;
+let home: string;
 
 const deps = (): MyWebhooksDeps => ({
   send: async () => 0,
@@ -50,9 +54,13 @@ beforeEach(() => {
   calls = [];
   responder = () => Response.json({});
   saved = {
+    AGENT_YES_HOME: process.env.AGENT_YES_HOME,
     AGENT_YES_TOKEN: process.env.AGENT_YES_TOKEN,
     AGENT_YES_API_URL: process.env.AGENT_YES_API_URL,
   };
+  // Without AGENT_YES_TOKEN the CLI falls back to the stored token file: keep it scratch.
+  home = mkdtempSync(path.join(tmpdir(), "ay-my-webhooks-branches-"));
+  process.env.AGENT_YES_HOME = home;
   process.env.AGENT_YES_TOKEN = "ayt_synthetic_cli_token";
   process.env.AGENT_YES_API_URL = "https://example.test/";
   vi.spyOn(process.stdout, "write").mockImplementation((c: unknown) => ((out += String(c)), true));
@@ -65,6 +73,7 @@ afterEach(() => {
     else process.env[k] = v;
   }
   vi.restoreAllMocks();
+  rmSync(home, { recursive: true, force: true });
 });
 
 const run = (...args: string[]) => cmdMy(["webhooks", ...args], deps());
@@ -73,8 +82,11 @@ describe("ay my webhooks command surface", () => {
   it("prints help and rejects unknown nouns and commands", async () => {
     expect(await cmdMy([], deps())).toBe(0);
     expect(await cmdMy(["help"], deps())).toBe(0);
-    expect(out).toContain("Usage: ay my webhooks");
-    await expect(cmdMy(["settings"], deps())).rejects.toThrow(/unknown account command/);
+    expect(out).toContain("ay my login");
+    expect(out).toContain("ay my webhooks <command>");
+    await expect(cmdMy(["settings"], deps())).rejects.toThrow(
+      /unknown account command.*login, logout, auth, webhooks/,
+    );
     expect(await run("--help")).toBe(0);
     await expect(run("frobnicate")).rejects.toThrow(/unknown command "frobnicate"/);
   });
