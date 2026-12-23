@@ -41,6 +41,25 @@ export function authOrigin(
   return url.origin;
 }
 
+/**
+ * Sign-in only needs the Google identity, so provider tokens are never
+ * persisted. Every account write (first sign-in, linking, and the token refresh
+ * Better Auth performs on each later sign-in) passes through these hooks.
+ * Better Auth 1.7 has no option to skip token storage; `updateAccountOnSignIn`
+ * only skips the later-sign-in update, so the hooks cover create and update.
+ */
+const NO_PROVIDER_TOKENS = {
+  accessToken: null,
+  refreshToken: null,
+  idToken: null,
+  accessTokenExpiresAt: null,
+  refreshTokenExpiresAt: null,
+} as const;
+
+function withoutProviderTokens<T extends object>(account: T): { data: T } {
+  return { data: { ...account, ...NO_PROVIDER_TOKENS } };
+}
+
 export function authOptions(env: AuthEnv): BetterAuthOptions {
   const baseURL = authOrigin(env);
   const secure = baseURL.startsWith("https:");
@@ -72,6 +91,12 @@ export function authOptions(env: AuthEnv): BetterAuthOptions {
     user: { modelName: "auth_user" },
     session: { modelName: "auth_session" },
     account: { modelName: "auth_account", encryptOAuthTokens: true },
+    databaseHooks: {
+      account: {
+        create: { before: async (account) => withoutProviderTokens(account) },
+        update: { before: async (account) => withoutProviderTokens(account) },
+      },
+    },
     verification: { modelName: "auth_verification" },
     rateLimit: {
       enabled: true,
