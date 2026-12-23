@@ -1229,14 +1229,17 @@ function start() {
   async function landing() {
     const pill = document.getElementById("ay-ext-status");
     if (!token()) await pair();
-    const r = await call<any>("state");
+    const r = await call<any>("state", undefined, 4_000);
     const paired = r.status === 200;
+    const viaConsole = usingBridge() || Date.now() < hubDownUntil;
     if (pill) {
       pill.textContent = paired
-        ? `installed${IS_DEV ? " (dev)" : ""} · paired`
+        ? `installed${IS_DEV ? " (dev)" : ""} · ${viaConsole ? "using your agent-yes console" : "paired"}`
         : r.status === 401
           ? "installed · pairing failed"
-          : "installed · hub unreachable";
+          : viaConsole
+            ? "installed · no console tab yet"
+            : "installed · hub unreachable";
       pill.className = `pill ${paired ? "ok" : "warn"}`;
     }
     const hint = document.getElementById("ay-ext-hint");
@@ -1245,13 +1248,16 @@ function start() {
       const noHub = r.status === 0;
       hint.hidden = !prodToo && !noHub;
       hint.textContent = noHub
-        ? `No hub answers at ${HUB()}/. Start it on this computer with \`ay ext up\` (install agent-yes first: \`npm i -g agent-yes\`), then reload this page. A hub elsewhere goes in the panel's settings.`
+        ? viaConsole
+          ? `No agent-yes console tab answered. Open ${relayUrl().href} (the ext keeps one open), then reload this page. Or start a hub with \`ay ext up\` (after \`npm i -g agent-yes\`).`
+          : `No hub answers at ${HUB()}/. Start it on this computer with \`ay ext up\` (install agent-yes first: \`npm i -g agent-yes\`), then reload this page. A hub elsewhere goes in the panel's settings.`
         : prodToo
           ? "The prod build is installed too. It is switched off on every page while the dev build is loaded, so only one console runs. Remove the dev build in your userscript manager to go back to prod."
           : "";
     }
     const done: Record<string, boolean> = {
-      hub: paired,
+      console: paired,
+      hub: paired && !viaConsole,
       install: true,
       pair: paired,
       open: GM_getValue("did_open", false),

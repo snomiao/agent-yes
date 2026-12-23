@@ -77,10 +77,11 @@ ${o.hosted ? "" : `      <a class="btn alt" href="${o.pageBase}/dev.user.js">Ins
 <ol class="steps" id="ay-ext-steps">
 ${
   o.hosted
-    ? `  <li data-step="hub"><strong>Start the hub</strong> on this computer. It is what reaches your agents; everything stays on <code>127.0.0.1</code>.
+    ? `  <li data-step="install"><strong>Install</strong> the userscript (button above), then reload this page.</li>
+  <li data-step="console"><strong>Open your <a href="/w/">agent-yes console</a></strong> and connect your agents there as usual. The ext reaches them through that tab (it keeps one open), over the console's own end-to-end encrypted connections, and asks once per site before using them.</li>
+  <li data-step="hub"><strong>Optional: a hub on this computer</strong>, for agents your console can't reach, or to skip the console tab. Everything stays on <code>127.0.0.1</code>.
 <pre>npm i -g agent-yes
-ay ext up</pre></li>
-  <li data-step="install"><strong>Install</strong> the userscript (button above), then reload this page. It pairs with your hub when this page loads.</li>`
+ay ext up</pre></li>`
     : `  <li data-step="install"><strong>Install</strong> the userscript (button above). It pairs with this hub the first time this page loads.</li>`
 }
   <li data-step="open"><strong>Open the panel</strong> on any page: the <code>ay</code> button at the bottom right, or <kbd>Alt</kbd>+<kbd>A</kbd>. Drag its header to move it.</li>

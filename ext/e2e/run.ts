@@ -147,12 +147,33 @@ await ctx.addInitScript(() => {
   };
   w.GM_setValue = (k: string, v: unknown) => {
     // localStorage: shared by every tab, like a manager's script storage.
+    const old = store[k];
+    queueMicrotask(() => {
+      for (const l of w.__gmListeners?.values?.() ?? []) if (l.key === k) l.cb(k, old, v, false);
+    });
     store[k] = v;
     localStorage.setItem(
       "__gm",
       JSON.stringify({ ...JSON.parse(localStorage.getItem("__gm") || "{}"), [k]: v }),
     );
   };
+  // Value listeners (the hub-less bus). This harness has no second tab sharing the
+  // storage, so they only see this page's own writes.
+  const listeners = new Map<number, { key: string; cb: (...a: unknown[]) => void }>();
+  let nextLid = 1;
+  w.GM_addValueChangeListener = (key: string, cb: (...a: unknown[]) => void) => {
+    listeners.set(nextLid, { key, cb });
+    return nextLid++;
+  };
+  w.GM_removeValueChangeListener = (id: number) => listeners.delete(id);
+  w.GM_deleteValue = (k: string) => {
+    delete store[k];
+    const cur = JSON.parse(localStorage.getItem("__gm") || "{}");
+    delete cur[k];
+    localStorage.setItem("__gm", JSON.stringify(cur));
+  };
+  w.unsafeWindow = window;
+  w.__gmListeners = listeners;
   w.GM_getTab = (cb: (t: object) => void) => cb(tabStore);
   w.GM_saveTab = (t: object) => sessionStorage.setItem("__gmtab", JSON.stringify(t));
   w.__opened = [];
