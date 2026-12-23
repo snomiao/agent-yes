@@ -33,9 +33,12 @@ export const BRIDGE_OPS = [
   "ch/join",
   "ch/leave",
   "ch/history",
-  "msg",
+  "ch/send",
+  "ch/list",
   "term/send",
   "tail",
+  "state",
+  "revoke",
 ] as const;
 export type BridgeOp = (typeof BRIDGE_OPS)[number];
 

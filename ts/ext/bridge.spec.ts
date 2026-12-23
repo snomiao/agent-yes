@@ -42,12 +42,12 @@ describe("validateReq", () => {
     at: NOW,
     tabId: "t1a2b3c4",
     origin: "https://shop.example",
-    op: "msg",
+    op: "ch/send",
     args: { url: "https://shop.example/p", agentId: "a1a1a1a1a1a1", text: "hi" },
   };
 
   it("accepts a well-formed request", () => {
-    expect(validateReq(ok, NOW)).toMatchObject({ op: "msg", origin: "https://shop.example" });
+    expect(validateReq(ok, NOW)).toMatchObject({ op: "ch/send", origin: "https://shop.example" });
   });
 
   it("refuses unknown ops, bad ids and non-objects", () => {
