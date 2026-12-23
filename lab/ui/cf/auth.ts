@@ -104,10 +104,13 @@ export function authOptions(env: AuthEnv): BetterAuthOptions {
       modelName: "auth_rate_limit",
       window: 60,
       max: 100,
-      // get-session is a read that every open console tab makes (account menu,
-      // device sync). With several tabs on one IP the shared 100/min budget ran
-      // out and signed-in users saw "Account is temporarily unavailable".
-      customRules: { "/get-session": { window: 60, max: 1000 } },
+      // get-session is a read-only cookie lookup that every open console tab
+      // makes (account menu, device sync). Better Auth's database limiter only
+      // resets a key after a full window with no requests, so periodic polling
+      // never resets it: any cap is eventually reached and then stays reached
+      // while the tab keeps polling ("Account is temporarily unavailable").
+      // Exempt it; the sign-in and other write paths keep the 100/min limit.
+      customRules: { "/get-session": false },
     },
     advanced: {
       disableOriginCheck: false,
