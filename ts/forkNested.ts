@@ -1,5 +1,6 @@
 import { accessSync, constants as fsConstants, statSync } from "fs";
 import path from "path";
+import { isUsableTerm, PTY_TERM } from "./sessionEnv.ts";
 
 /**
  * Should this launch detach (fork) instead of blocking the caller?
@@ -301,8 +302,7 @@ export async function confirmAgentStarted(
  * unless the caller set a usable one.
  */
 export function detachedChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const term = env.TERM?.trim();
-  return !term || term === "dumb" ? { ...env, TERM: "xterm-256color" } : env;
+  return isUsableTerm(env.TERM) ? env : { ...env, TERM: PTY_TERM };
 }
 
 /**

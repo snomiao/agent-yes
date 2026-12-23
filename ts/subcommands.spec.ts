@@ -679,10 +679,16 @@ describe("subcommands.matchKeyword", () => {
     expect(matchKeyword(agy, "fix extension")).toBe(true);
     // Surrounding and repeated whitespace is ignored.
     expect(matchKeyword(agy, "  alpha   agy  ")).toBe(true);
-    // `.` (this dir) combines with a cli name.
-    const here = { ...agy, cwd: process.cwd() };
-    expect(matchKeyword(here, ". agy")).toBe(true);
-    expect(matchKeyword(here, ". claude")).toBe(false);
+    // `.` (this dir) combines with a cli name. Pin the cwd: a real checkout
+    // path can itself contain a cli name (e.g. a `.claude/worktrees/` dir).
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue("/repo/alpha/tree/main");
+    try {
+      const here = { ...agy, cwd: process.cwd() };
+      expect(matchKeyword(here, ". agy")).toBe(true);
+      expect(matchKeyword(here, ". claude")).toBe(false);
+    } finally {
+      cwdSpy.mockRestore();
+    }
   });
 
   it("matches by agent_id prefix", async () => {

@@ -35,3 +35,29 @@ export function stripClaudeSessionPin<T extends Record<string, string | undefine
   for (const k of CLAUDE_SESSION_PIN_ENV) delete env[k];
   return env;
 }
+
+/** The terminal type ay's PTY emulates (the child's screen is parsed by xterm). */
+export const PTY_TERM = "xterm-256color";
+
+/** True when a TERM value names a real terminal. Unset, blank and `dumb` do
+ *  not: an agent's shell tool or cron often hands ay `TERM=dumb`, and a TUI
+ *  child then refuses to start (codex stops at `TERM is set to "dumb" ...
+ *  Continue anyway? [y/N]`) or draws without colour. */
+export function isUsableTerm(term: string | undefined): boolean {
+  const t = term?.trim();
+  return !!t && t !== "dumb";
+}
+
+/** Advertise terminal capabilities in a PTY child's env, in place. The child
+ *  runs in a real (xterm-emulated) terminal even when ay itself was launched
+ *  without one, so an unusable TERM becomes xterm-256color and a missing or
+ *  blank COLORTERM becomes truecolor. A real TERM the user set (tmux, screen,
+ *  ...) is kept. MIRRORED in rs/src/pty_spawner.rs (`pty_terminal_env`). */
+export function fillPtyTerminalEnv<T extends Record<string, string | undefined>>(
+  env: T,
+): T & { TERM: string; COLORTERM: string } {
+  const e = env as Record<string, string | undefined>;
+  if (!isUsableTerm(e.TERM)) e.TERM = PTY_TERM;
+  if (!e.COLORTERM?.trim()) e.COLORTERM = "truecolor";
+  return env as T & { TERM: string; COLORTERM: string };
+}
