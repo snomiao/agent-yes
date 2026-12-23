@@ -81,4 +81,41 @@ describe("ext grant lifecycle", () => {
     s.revoke({ tabId: "tab1" }, "user");
     await expect(pending).resolves.toMatchObject({ ok: false, error: "grant revoked: user" });
   });
+
+  it("revokes by msg id (and ignores unknown ids); lists a tab's grants and a snapshot", () => {
+    const { s } = setup();
+    s.recordMsg(msg());
+    expect(s.grantsFor("tab1").map((g) => g.agentId)).toEqual(["agent1"]);
+    expect(s.grantsFor("tab1")[0]!.expiresAt).toBeGreaterThan(0);
+    expect(s.revoke({ msgId: "ffffffff" }, "user")).toBe(0);
+    const snap = s.snapshot();
+    expect(snap.tabs.map((t) => t.tabId)).toEqual(["tab1"]);
+    expect(snap.grants).toHaveLength(1);
+    expect(s.revoke({ msgId: "aaaaaaaa" }, "user")).toBe(1);
+    expect(s.grantsFor("tab1")).toEqual([]);
+    expect(s.resolveGrant("aaaaaaaa", { pid: 1111 })).toMatchObject({
+      status: 403,
+      error: expect.stringContaining("revoked: user"),
+    });
+  });
+
+  it("matches a caller by agent id, and says when the tab is gone", () => {
+    const { s } = setup();
+    s.recordMsg(msg());
+    expect("grant" in s.resolveGrant("aaaaaaaa", { pid: 9999, agentId: "agent1" })).toBe(true);
+    s.tabs.delete("tab1");
+    expect(s.resolveGrant("aaaaaaaa", { pid: 1111 })).toMatchObject({ status: 410 });
+  });
+
+  it("times out a job nobody answers, and a finished job is final", async () => {
+    const { s, clock } = setup();
+    const g = s.recordMsg(msg())!;
+    const done = s.enqueue(g, "job1", "while(1){}", 5000);
+    expect(s.snapshot().pending.map((j) => j.jobId)).toEqual(["job1"]);
+    clock.advance(6000);
+    s.seeTab("tab1", "https://example.com/p");
+    s.sweep();
+    await expect(done).resolves.toEqual({ ok: false, error: "timeout" });
+    expect(s.finish("job1", { ok: true, value: 1 })).toBe(false);
+  });
 });
