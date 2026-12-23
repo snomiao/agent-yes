@@ -88,17 +88,21 @@ pub fn build_fifo_payload(
     }
 
     if req.interrupt {
-        if let Some(wire) = NdjsonParser::encode_interrupt(protocol) {
-            payload.push_str(&wire);
-        } else {
-            payload.push_str(&format!("{}\n", json!({ "type": "ay_interrupt" })));
+        match protocol {
+            StreamProtocol::Claude => {
+                payload.push_str(&NdjsonParser::encode_interrupt(protocol).unwrap_or_default());
+            }
+            _ => payload.push_str(&format!("{}\n", json!({ "type": "ay_interrupt" }))),
         }
     }
 
     if let Some(ref text) = req.text {
         if !text.is_empty() {
             let id = Uuid::new_v4().to_string();
-            let (msg_id, wire) = NdjsonParser::encode_user_message(protocol, text, Some(&id));
+            // The runner reads one envelope for every harness and re-encodes it to the
+            // child's native wire format, so never send the harness's own format here.
+            let (msg_id, wire) =
+                NdjsonParser::encode_user_message(StreamProtocol::Claude, text, Some(&id));
             payload.push_str(&wire);
             if matches!(protocol, StreamProtocol::Claude) {
                 receipt_id = Some(msg_id);
@@ -192,4 +196,44 @@ pub fn wait_for_user_receipt(
     Err(format!(
         "ay send: no replay receipt for {expected_id}; delivery is unknown, do not resend automatically"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every harness gets the envelopes the stream runner's FIFO loop accepts.
+    #[test]
+    fn fifo_payload_uses_runner_envelopes_for_every_harness() {
+        for cli in ["claude", "codex", "pi", "agy"] {
+            let record: PidRecord = serde_json::from_value(json!({
+                "pid": 1111, "cli": cli, "prompt": null, "cwd": "/repo/alpha",
+                "log_file": null, "fifo_file": null, "status": "active",
+                "exit_code": null, "exit_reason": null, "started_at": 0, "updated_at": 0,
+            }))
+            .unwrap();
+            let req = StreamSendRequest {
+                text: Some("hello".into()),
+                interrupt: true,
+                answer: None,
+                timeout_ms: 0,
+                wait_receipt: false,
+            };
+            let (receipt, payload) = build_fifo_payload(&record, &req).unwrap();
+            let lines: Vec<serde_json::Value> = payload
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            let interrupt = if cli == "claude" {
+                "control_request"
+            } else {
+                "ay_interrupt"
+            };
+            assert_eq!(lines[0]["type"], interrupt, "{cli}");
+            assert_eq!(lines[1]["type"], "user", "{cli}");
+            assert_eq!(lines[1]["message"]["content"], "hello", "{cli}");
+            // Only Claude replays the message as a receipt.
+            assert_eq!(receipt.is_some(), cli == "claude", "{cli}");
+        }
+    }
 }

@@ -18,6 +18,7 @@ import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { afterEach, describe, expect, it } from "vitest";
 import { normalizeAgentYesConfig, normalizeCliConfig } from "../configShared.ts";
+import { CLI_INFO_FLAGS } from "../forkNested.ts";
 import { installLabel } from "../globalInstaller.ts";
 import { readGlobalPids } from "../globalPidIndex.ts";
 import { spawnGateEnabled } from "../spawnGate.ts";
@@ -239,6 +240,7 @@ const ONE_PROBE: { [K in keyof Probes]: [Probes[K], string][] } = {
   exeDirConfig: [[true, "exe-dir-config"]],
   cwdOccupied: [[true, "cwd-occupied"]],
   parentInferable: [[true, "parent-inferable"]],
+  cliFound: [[false, NATIVE]],
   stdoutKind: [
     ["fifo", NATIVE],
     ["socket", NATIVE],
@@ -267,6 +269,8 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude"], { nested: true, stdoutTty: false, spawnGate: "configured" }, "nested-background"],
   [["claude"], { stdoutTty: false }, "nested-background"],
   [["claude"], { stdoutTty: false, attachEnv: true }, NATIVE],
+  [["claude"], { stdoutTty: false, cliFound: false }, NATIVE],
+  [["codex", "-V"], { stdoutTty: false }, NATIVE],
   [["claude"], { spawnGate: "configured", updatedEnv: true }, "spawn-gate"],
   [["claude"], { updatedEnv: true, update: "check-due" }, "post-update"],
   [["claude"], { update: "install-due", homeDir: false }, "update-install-due"],
@@ -378,6 +382,7 @@ describe("front door: the tables", () => {
       expect(rsList(rs, "ENV_FILE_MODES")).toEqual(TABLES.envFileModes);
       expect(rsList(rs, "BUN_ENV_PREFIXES")).toEqual(TABLES.bunEnvPrefixes);
       expect(rsList(rs, "PATTERN_KEYS")).toEqual(TABLES.patternKeys);
+      expect(rsList(rs, "CLI_INFO_FLAGS")).toEqual([...CLI_INFO_FLAGS]);
     },
   );
 });

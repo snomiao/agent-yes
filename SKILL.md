@@ -189,6 +189,42 @@ Notes: `channels.js` must be reachable at `https://<host>/w/channels.js`; if it 
 
 The channel secret (carried in the invite link) **is** the membership credential: anyone who holds it can read and post. The signaling server only ever sees a one-way `HKDF(secret)` token — message contents and the AES keys never leave the endpoints. Only share an invite (or embed the widget) with an audience you mean to admit, and **never put a live invite into a committed or deploy-bound file** — use `ay ch embed --from-url` (no secret in the file) or a random-secret channel you can abandon.
 
+## Browser messages (`<ay-msg-ID ch=…>` from `ay ext`)
+
+The user's in-page ay console posts into **channels**: every page has three —
+its exact URL (`u-…`, hash included), its origin (`o-…`), and `all`. You get a
+message when you are a member of the channel:
+
+```xml
+<ay-msg-7f3a91c2 from="you (browser)" t="…" ch="url https://example.com/p" to="a1b2c3, d4e5f6, 0a0b0c and 2 more" reply='ay ext say u-1a2b3c4d "..."'>
+<ay-ext-ctx-7f3a91c2 src="https://example.com/p" eval="ay ext eval 7f3a91c2 <js>">
+…what the user selected, as Markdown…
+</ay-ext-ctx-7f3a91c2>
+what the user typed
+</ay-msg-7f3a91c2>
+```
+
+`to` names who else got it (three named, the rest counted). Reply into the
+channel with the `reply` command — the page and the other members see it:
+
+```bash
+ay ext say u-1a2b3c4d "done — see the table"
+ay ext ch read u-1a2b3c4d        # history
+ay ext ch join https://example.com/docs   # listen on a page (also: origin:<o>, all)
+```
+
+If the ctx tag has an `eval` attribute, the user granted you JavaScript in that
+tab (only you, only that tab, until revoked / sent without the box / origin left):
+
+```bash
+ay ext eval 7f3a91c2 'document.title'             # bare expression → value
+ay ext eval 7f3a91c2 - <<'JS'
+$('#q').value = 'hello'; return $$('a').length    # async function body
+JS
+```
+
+Helpers: `$ $$ sleep waitFor md log`. No `eval` attribute means no browser access.
+
 ---
 
 ## Library Usage in Node.js / Bun

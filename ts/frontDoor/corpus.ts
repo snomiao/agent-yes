@@ -384,6 +384,7 @@ export const PROBE_VALUES: { [K in keyof Probes]: Probes[K][] } = {
   exeDirConfig: [true],
   cwdOccupied: [true],
   parentInferable: [true],
+  cliFound: [false],
   stdoutKind: ["fifo", "socket", "other"],
   colourEnv: [true],
 };
@@ -423,8 +424,15 @@ function groupG(): Case[] {
     { nested: true, stdoutTty: false },
     { nested: true, attachEnv: true },
     { platform: "win32", envFiles: "present" },
+    { stdoutTty: false, cliFound: false },
   ];
   for (const probes of fixed) out.push({ group: "G", args: ["claude"], probes });
+  // S6 never forks a help or version request to the CLI.
+  for (const args of [
+    ["codex", "-V"],
+    ["claude", "-V", "--", "go"],
+  ])
+    out.push({ group: "G", args, probes: { stdoutTty: false } });
   // S4, S4a and S6 on more lines, and beside the rules next to them, so that their order is pinned.
   const neighbours: Delta[] = [
     ...fixed.slice(0, 4),
