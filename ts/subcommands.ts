@@ -4361,6 +4361,9 @@ async function cmdLs(rest: string[]): Promise<number> {
     let prev = new Map<number, LsAgentState>();
     let pending = Promise.resolve();
     let closing = false;
+    const stopFollower = (child: ReturnType<typeof spawnChild>): void => {
+      child.stdin?.end();
+    };
     const identityOf = async (file: string): Promise<string | null> => {
       try {
         const info = await stat(file);
@@ -4377,13 +4380,25 @@ async function cmdLs(rest: string[]): Promise<number> {
       if (existing && (!checkIdentity || existing.identity === identity)) return;
       if (existing) {
         tailers.delete(file);
-        existing.child.kill("SIGTERM");
+        stopFollower(existing.child);
       }
       // macOS tail -f follows appends with kqueue. Unlike -F it does not
       // poll for replacement; the slow rescan below detects a new inode.
-      const child = spawnChild("tail", ["-f", "-n", "0", file], {
-        stdio: ["ignore", "pipe", "ignore"],
-      });
+      // tail -f only notices a closed stdout when the file next grows, so a
+      // bare tail outlives this process on a quiet file. The sh guard holds a
+      // pipe from us on fd 3 and kills tail when it closes: on stopFollower,
+      // on any exit of ours, even SIGKILL. When tail exits first, so does sh.
+      const child = spawnChild(
+        "sh",
+        [
+          "-c",
+          'exec 3<&0; tail -f -n 0 "$1" </dev/null & t=$!; (read _ <&3; kill "$t" 2>/dev/null) & w=$!; wait "$t"; kill "$w" 2>/dev/null',
+          "ay-ls-watch",
+          file,
+        ],
+        { stdio: ["pipe", "pipe", "ignore"] },
+      );
+      child.stdin?.on("error", () => {});
       child.stdout?.on("data", schedule);
       const forget = (): void => {
         if (tailers.get(file)?.child === child) tailers.delete(file);
@@ -4417,7 +4432,7 @@ async function cmdLs(rest: string[]): Promise<number> {
       for (const [file, follower] of tailers) {
         if (!targets.has(file)) {
           tailers.delete(file);
-          follower.child.kill("SIGTERM");
+          stopFollower(follower.child);
         }
       }
       await Promise.all([...targets].map((file) => follow(file, checkIdentity)));
@@ -4441,13 +4456,14 @@ async function cmdLs(rest: string[]): Promise<number> {
     for (const file of indexFiles) await follow(file);
     await snapshot();
     await new Promise<void>((resolve) => {
-      process.on("SIGINT", () => {
+      const stop = (): void => {
         closing = true;
         if (timer) clearTimeout(timer);
         if (fallback) clearInterval(fallback);
-        for (const follower of tailers.values()) follower.child.kill("SIGTERM");
+        for (const follower of tailers.values()) stopFollower(follower.child);
         resolve();
-      });
+      };
+      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, stop);
       if (process.platform === "win32") {
         fallback = setInterval(schedule, fallbackMs);
       } else {
