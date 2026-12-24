@@ -1,0 +1,74 @@
+name: Build Native Console
+
+# CI for the native console prototype (rs-console/). It links real GPU and
+# window stacks plus libghostty-vt, so it builds on native runners like the tray
+# (see rust-tray-build.yml), and it is not released: this only proves that every
+# desktop builds it, passes its tests, and can draw a screen.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "rs-console/**"
+      - ".github/workflows/rust-console-build.yml"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # libghostty-vt has a prebuilt library for macOS only (of these three);
+      # Linux and Windows MSVC build it from its release source.
+      - name: Install Zig
+        if: runner.os != 'macOS'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      # A software Vulkan driver, and fonts, so the drawing test can run.
+      - name: Install Mesa and fonts (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rs-console
+
+      - name: Test
+        env:
+          # Fail rather than skip when there is nothing to draw with. Hosted
+          # macOS runners do not promise a GPU.
+          REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
+        run: cargo test --release --locked --manifest-path rs-console/Cargo.toml
+
+      - name: Build
+        run: cargo build --release --locked --manifest-path rs-console/Cargo.toml
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-yes-console-${{ matrix.os }}
+          path: |
+            rs-console/target/release/agent-yes-console
+            rs-console/target/release/agent-yes-console.exe
+          if-no-files-found: error
