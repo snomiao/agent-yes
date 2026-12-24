@@ -1,0 +1,573 @@
+#!/usr/bin/env node
+// Writes rs/parity.json: the invocations of the `ay` commands that the binary
+// answers itself, for rs/parity/run.mjs to run against the TypeScript.
+//
+//   node rs/parity/cases.mjs           write the file
+//   node rs/parity/cases.mjs --check   fail unless the file is up to date
+//
+// Everything a case sees is made up: a registry, logs and event files under
+// the run's own HOME. Only the pids are real, of stand-in processes run.mjs
+// starts, because a live agent is a live pid. run.mjs fills in:
+//
+//   {{pid:a}}       pid of stand-in "a" (`sleep`); {{fifo:a}} its FIFO, which it
+//                   keeps open like a wrapper does; {{fifo:none}} a FIFO nobody reads
+//   {{ms:-9000}}    that many seconds from the start of the run, in epoch ms
+//   {{s:-9000.5}}   the same in epoch seconds
+//
+// Ages sit in the middle of what the output shows (2h30m for "2h"), so that a
+// slow machine does not move them.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "parity.json");
+const HOUR = 3600;
+const STATE = "../home/.agent-yes"; // beside the case's directory: its HOME
+const GONE = [4194501, 4194502]; // above any pid_max
+
+const cases = [];
+const add = (name, args, more = {}) => cases.push({ name, args, ...more });
+
+// ── the made-up world ────────────────────────────────────────────────────────
+
+/** A registry line. Field order is the order the wrappers write. */
+const agent = (name, more = {}) => ({
+  pid: `{{pid:${name}}}`,
+  cli: "claude",
+  prompt: `work on ${name}`,
+  cwd: `/srv/demo/${name}`,
+  log_file: `<HOME>/logs/${name}.raw.log`,
+  fifo_file: `{{fifo:${name}}}`,
+  status: "active",
+  exit_code: null,
+  exit_reason: null,
+  started_at: "{{ms:-9000}}",
+  wrapper_pid: null,
+  agent_id: `${Buffer.from(name.padEnd(6, "0")).toString("hex").slice(0, 12)}`,
+  ...more,
+});
+/** Placeholders for numbers must not stay quoted. */
+const line = (doc) => JSON.stringify(doc).replace(/"(\{\{(?:pid|ms|s):[^}]*\}\})"/g, "$1");
+const lines = (...docs) => docs.map((d) => (typeof d === "string" ? d : line(d)) + "\n").join("");
+
+/**
+ * Agents, their logs (by path under HOME) and other files of the state
+ * directory. `at` gives a file's age in seconds; a log without one is as old
+ * as 2h30m, and one an hour in the future reads as "active, 0s ago".
+ */
+function world({ agents = [], logs = {}, state = {}, files = {}, at = {} }) {
+  const out = { ...files };
+  if (agents.length) out[`${STATE}/pids.jsonl`] = lines(...agents);
+  for (const [name, text] of Object.entries(state)) out[`${STATE}/${name}`] = text;
+  const ages = [];
+  for (const [name, text] of Object.entries(logs)) {
+    out[`../home/logs/${name}`] = text;
+    ages.push(`<HOME>/logs/${name}`, `{{s:${at[name] ?? -2.5 * HOUR}}}`);
+  }
+  // utimes and not touch: a fraction of a second has to show up in log_mtime_ms.
+  const touch =
+    "for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])";
+  return {
+    files: out,
+    ...(ages.length ? { setup: [`node -e "${touch}" ${ages.join(" ")}`] } : {}),
+  };
+}
+
+const ACTIVE = HOUR;
+const age = [
+  ['"age_ms":-?\\d+', '"age_ms":<N>'],
+  ['"idle_for_s": \\d+', '"idle_for_s": <N>'],
+];
+const reads = `cat <HOME>/.agent-yes/reads.jsonl | sed 's/"at":[0-9]*/"at":<T>/'`;
+const crlf = (...rows) => rows.join("\r\n") + "\r\n";
+
+const SPINNER = crlf("some earlier output", "✻ Baking… (12s · esc to interrupt)");
+const MENU = crlf("Do you want to proceed?", "❯ 1. Yes", "  2. No, tell Claude what to do");
+const DONE = crlf("All 12 tests passed", "✻ Worked for 2m 3s", "", "────────", "? for shortcuts");
+const TODO = crlf(
+  "● Update Todos",
+  "  ⎿  ☒ parse",
+  "     ◼ render",
+  "     ◻ test",
+  "✻ Baking… (1s)",
+);
+const FOOTER = crlf("last words", "  ⏸ plan mode on · 2 shells · ← 3 agents", "/goal active");
+const WIDE = crlf("日本語の出力が続いています ".repeat(12) + "😀".repeat(30));
+
+const fleet = world({
+  agents: [
+    agent("a", { wrapper_pid: 4194401, started_at: "{{ms:-90000}}" }),
+    agent("b", { cli: "codex", parent_pid: 4194401, started_at: "{{ms:-80000}}", prompt: null }),
+    agent("c", {
+      cwd: "<HOME>/projects/deep/tree/main",
+      parent_pid: 4194401,
+      started_at: "{{ms:-70000}}",
+      prompt:
+        "a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more",
+      log_file: null,
+    }),
+    agent("gone", {
+      pid: GONE[0],
+      status: "exited",
+      exit_code: 3,
+      exit_reason: "crashed",
+      started_at: "{{ms:-100000}}",
+    }),
+  ],
+  logs: { "a.raw.log": SPINNER, "b.raw.log": DONE, "gone.raw.log": DONE },
+  at: { "a.raw.log": ACTIVE },
+  state: { "notes.jsonl": lines({ pid: "{{pid:b}}", note: "reviews the PR", updated_at: 1 }) },
+});
+
+// ── ls ───────────────────────────────────────────────────────────────────────
+
+add("ls: no registry", ["ls"]);
+add("ls --json: no registry", ["ls", "--json"]);
+add("ls: a word nothing matches", ["ls", "nothing"], fleet);
+for (const [name, ...args] of [
+  ["the fleet as a forest, with note, activity and hints"],
+  ["with exited agents", "--all"],
+  ["by keyword", "codex"],
+  ["by path part", "deep"],
+  ["by pid", "{{pid:a}}"],
+  ["only live processes", "--active"],
+  ["under a directory", "--cwd", "/srv/demo"],
+  ["under a directory, one word", "--cwd=/srv/demo/a/.."],
+  ["idle for an hour", "--idle-over", "1h"],
+  ["idle for longer than anyone", "--idle-over", "30d"],
+  ["a duration of nothing", "--idle-over", "0s"],
+  ["local only", "--local"],
+])
+  add(`ls: ${name}`, ["ls", ...args], fleet);
+add("list: the other name", ["list", "--all"], fleet);
+add("ls: only exited agents", ["ls", "--all", "gone"], fleet);
+add("ls: a table as wide as the terminal", ["ls", "--all"], { ...fleet, tty: "stdout" });
+add("ls --json: the fleet", ["ls", "--json", "--all"], { ...fleet, normalize: age });
+add("ls --json --idle-over", ["ls", "--json", "--idle-over", "90m"], { ...fleet, normalize: age });
+
+const screens = {
+  "a menu waits for an answer": { log: MENU },
+  "wedged behind a busy marker": { log: SPINNER },
+  "a todo list": { log: TODO, at: ACTIVE },
+  "footer badges": { log: FOOTER },
+  "wide text": { log: WIDE },
+  "a draft in the input box": { log: crlf("done", "────────", "❯ my draft", "────────") },
+  "an empty log": { log: "" },
+  "no log file at all": { log: null },
+  "a CLI without patterns": { log: MENU, cli: "somecli" },
+  "a codex menu": { log: crlf("Allow command?", "› 1. Yes", "  2. No"), cli: "codex" },
+  "flagged unresponsive": { log: DONE, unresponsive: true },
+  "waiting for its quota": {
+    log: DONE,
+    quota_wait: { until: "{{ms:7000}}", next_at: "{{ms:3000}}", attempt: 2 },
+  },
+  "nobody reads its input": { log: DONE, fifo_file: "{{fifo:none}}" },
+  "nobody reads its input, and a menu": { log: MENU, fifo_file: "{{fifo:none}}" },
+  "busy, so nobody asks about its input": { log: DONE, at: ACTIVE, fifo_file: "{{fifo:none}}" },
+  "just started, so nobody asks either": {
+    log: null,
+    fifo_file: "{{fifo:none}}",
+    started_at: "{{ms:600}}",
+  },
+  "its FIFO is not recorded": { log: DONE, fifo_file: undefined },
+  "a process that is gone, not marked": { log: DONE, pid: GONE[0] },
+  "without an id": { log: DONE, agent_id: undefined },
+  "fields this port does not know": { log: DONE, zeta: { b: 1, a: [2, "x"] }, 7: "seven" },
+};
+for (const [name, { log, at, ...fields }] of Object.entries(screens)) {
+  const one = world({
+    agents: [
+      agent("a", { title: "a title", ...fields, ...(log === null ? { log_file: null } : {}) }),
+    ],
+    logs: log === null ? {} : { "a.raw.log": log },
+    at: { "a.raw.log": at ?? -2.5 * HOUR },
+  });
+  const who = String(fields.pid ?? "{{pid:a}}");
+  const settle = name.startsWith("just started") ? [["\\d+s ", "<S> "]] : [];
+  add(`status: ${name}`, ["status", who], { ...one, normalize: age });
+  add(`ls: ${name}`, ["ls"], { ...one, normalize: settle });
+  add(`ls --json: ${name}`, ["ls", "--json"], { ...one, normalize: age });
+}
+
+const git = [
+  "git init -q -b topic repo",
+  "git -C repo -c user.name=t -c user.email=t commit -q --allow-empty -m one",
+  "touch repo/new",
+];
+const inRepo = world({ agents: [agent("a", { cwd: "<CWD>/repo" })], logs: { "a.raw.log": DONE } });
+add("ls: branch and changes of the agent's repository", ["ls"], {
+  ...inRepo,
+  setup: [...git, ...inRepo.setup],
+});
+const observed = world({
+  agents: [agent("a")],
+  logs: { "a.raw.log": DONE },
+  state: {
+    "workdir/{{pid:a}}.json": line({
+      workdir: "<HOME>/logs",
+      at: 1234,
+      agent_id: agent("a").agent_id,
+    }),
+  },
+});
+add("ls: working somewhere else than started", ["ls"], observed);
+add("ls --json: working somewhere else than started", ["ls", "--json", "logs"], {
+  ...observed,
+  normalize: age,
+});
+add("status: working somewhere else than started", ["status", "logs"], {
+  ...observed,
+  normalize: age,
+});
+
+const typing = world({
+  agents: [agent("a")],
+  logs: { "a.raw.log": DONE },
+  state: { "activity/{{pid:a}}.stdin": "{{ms:3600}}", "activity/{{pid:a}}.input": "{{ms:-7000}}" },
+});
+add("ls: somebody types at its terminal", ["ls"], typing);
+
+const here = { files: { ".agent-yes/keep": "" } };
+const localDocs = lines(
+  {
+    _id: "x",
+    pid: "{{pid:a}}",
+    cli: "claude",
+    cwd: "<CWD>",
+    startedAt: "{{ms:-9000}}",
+    logFile: null,
+  },
+  { _id: "y", pid: "{{pid:b}}", cli: "codex", cwd: "<CWD>", startedAt: "{{ms:-8000}}" },
+  { _id: "x", title: "later", status: "idle" },
+  { _id: "y", $$deleted: true },
+);
+const perDirectory = { ...here, files: { ".agent-yes/pid-records.jsonl": localDocs } };
+add("ls: the directory's own registry", ["ls"], perDirectory);
+add("ls --json: the directory's own registry", ["ls", "--json"], {
+  ...perDirectory,
+  normalize: age,
+});
+add("ls: this directory", ["ls", "."], perDirectory);
+add("status: this directory", ["status", "."], { ...perDirectory, normalize: age });
+
+const patched = world({
+  agents: [
+    agent("a"),
+    { pid: "{{pid:a}}", status: "idle", mode: "tui" },
+    "not json",
+    "[1]",
+    '{"cli":"no pid"}',
+    { pid: "{{pid:a}}", title: "new" },
+  ],
+  logs: { "a.raw.log": DONE },
+});
+add("ls --json: several lines about one agent", ["ls", "--json"], { ...patched, normalize: age });
+
+const events = (...list) => lines(...list);
+const streams = {
+  idle: events(
+    { type: "session", sessionId: "s", model: "m" },
+    { type: "turn_start" },
+    { type: "turn_end", costUsd: 0.03125 },
+  ),
+  "asks for a permission": events(
+    { type: "turn_end", costUsd: 1.5 },
+    { type: "turn_start" },
+    { type: "needs_permission", reqId: "r", tool: "Bash", input: { z: 1, a: "x" }, options: [] },
+  ),
+  asks: events({ type: "needs_input", reqId: "r", question: "Color?" }),
+  failed: events({ type: "error", message: "overloaded" }) + '{"type":"turn_end"',
+  working: events({ type: "text", text: "hi" }),
+};
+for (const [name, text] of Object.entries(streams)) {
+  const one = world({
+    agents: [agent("a", { mode: "stream" })],
+    logs: { "a.raw.log": "you: hello\nagent: hi there\n", "a.events.jsonl": text },
+  });
+  add(`status: a stream session, ${name}`, ["status", "{{pid:a}}"], { ...one, normalize: age });
+  add(`ls: a stream session, ${name}`, ["ls"], one);
+  add(`ls --json: a stream session, ${name}`, ["ls", "--json"], { ...one, normalize: age });
+}
+const unmarked = world({
+  agents: [agent("a")],
+  logs: { "a.raw.log": "text\n", "a.events.jsonl": streams.idle },
+  at: { "a.events.jsonl": -HOUR * 1.5 },
+});
+add("ls --json: a stream session the registry forgot to mark", ["ls", "--json"], {
+  ...unmarked,
+  normalize: age,
+});
+
+const remotes = {
+  ...fleet,
+  files: {
+    ...fleet.files,
+    [`${STATE}/remotes.yaml`]:
+      "remotes:\n  far:\n    url: http://127.0.0.1:1\n    token: made-up\n",
+  },
+};
+add("ls --local with a remote configured", ["ls", "--local"], remotes);
+
+// ── ps ───────────────────────────────────────────────────────────────────────
+
+const vitals = [
+  // What the machine does between the two runs is not the command's doing.
+  ["load [\\d.]+ [\\d.]+ [\\d.]+ \\((\\d+) cpu, [\\d.]+x\\)", "load <L> ($1 cpu)"],
+  ["mem [\\d.]+(\\w+)/", "mem <M>/"],
+  ["swap [\\d.]+\\w+/([\\d.]+\\w+)( FULL)?", "swap <M>/$1"],
+  ["   zombies \\d+", ""],
+  ["-( +)unmanaged.*", "- unmanaged <…>"],
+  [" {2,}", "  "],
+  ['"load": \\[[^\\]]*\\]', '"load": [<L>]'],
+  ['"(memAvailableBytes|swapFreeBytes|zombies)": \\d+', '"$1": <N>'],
+  ['("unattributed": \\{)[^}]*\\}', "$1<…>}"],
+];
+const ps = (name, args) =>
+  add(`ps: ${name}`, ["ps", "--interval", "0.1", ...args], { ...fleet, normalize: vitals });
+add("ps: no registry", ["ps"]);
+add("ps --json: no registry", ["ps", "--json"]);
+add("ps: a word nothing matches", ["ps", "nothing"], fleet);
+ps("the fleet", ["--sort", "pid"]);
+ps("with exited agents", ["--all", "--sort=pid"]);
+ps("as a tree", ["--tree"]);
+ps("as JSON", ["--json", "--sort", "pid"]);
+ps("by keyword", ["codex"]);
+
+// ── status, by the rest of its command line ──────────────────────────────────
+
+const twins = world({
+  agents: [
+    agent("a", { cwd: "/srv/demo/twin" }),
+    agent("b", { cwd: "/srv/demo/twin", started_at: "{{ms:-8000}}" }),
+  ],
+  logs: { "a.raw.log": DONE, "b.raw.log": DONE },
+});
+/** What every command that resolves one agent says when it cannot. */
+const unresolved = {
+  "no word": [[], fleet],
+  "no such agent": [["zzzzzzzz"], fleet],
+  "a typo in the path": [["dmeo"], fleet],
+  "an unknown id": [["abcdefabcdef"], fleet],
+  "several matches": [["twin"], twins],
+  "an empty registry": [["a"], {}],
+};
+for (const command of ["status", "tail", "cat", "read", "head", "result", "note"])
+  for (const [name, [args, where]] of Object.entries(unresolved))
+    add(`${command}: ${name}`, [command, ...args], where);
+add("status: an id that exited", ["status", agent("gone").agent_id], { ...fleet, normalize: age });
+add("tail: an id that exited", ["tail", agent("gone").agent_id], fleet);
+add("status: an id", ["status", agent("b").agent_id], { ...fleet, normalize: age });
+add("status: the start of an id", ["status", agent("b").agent_id.slice(0, 5)], {
+  ...fleet,
+  normalize: age,
+});
+add("status --latest", ["status", "twin", "--latest"], { ...twins, normalize: age });
+add("status --cwd", ["status", "claude", "--cwd", "/srv/demo/a"], { ...fleet, normalize: age });
+add("status: an exited agent", ["status", String(GONE[0])], { ...fleet, normalize: age });
+add("status: two words in one argument", ["status", "demo codex"], { ...fleet, normalize: age });
+add("status: a note", ["status", "codex"], { ...fleet, normalize: age });
+
+// ── tail, cat, read, head ────────────────────────────────────────────────────
+
+const long = Array.from({ length: 130 }, (_, i) => `row ${i + 1}`);
+const book = world({
+  agents: [
+    agent("a"),
+    agent("b", { log_file: null }),
+    agent("c", { log_file: "<HOME>/logs" }),
+    agent("gone", { pid: GONE[0], status: "exited" }),
+  ],
+  logs: { "a.raw.log": crlf(...long), "gone.raw.log": crlf("its last words") },
+  state: { "notes.jsonl": lines({ pid: "{{pid:a}}", note: "a note", updated_at: 1 }) },
+});
+const read = (command, name, args, where = book) =>
+  add(`${command}: ${name}`, [command, ...args], { ...where, after: [reads] });
+for (const command of ["tail", "cat", "read", "head"]) {
+  read(command, "the window it shows by itself", ["{{pid:a}}"]);
+  read(command, "-n", ["{{pid:a}}", "-n", "5"]);
+}
+for (const [name, ...args] of [
+  ["-n5", "-n5"],
+  ["-n more than there is", "-n", "1000"],
+  ["--last", "--last", "3"],
+  ["--head", "--head=3"],
+  ["--range", "--range=10:12"],
+  ["--range backwards", "--range=12:10"],
+  ["--range past the end", "--range=129:500"],
+  ["--range outside", "--range=500:600"],
+  ["--range that is none", "--range=x"],
+  ["--before-line", "--before-line", "50", "--limit", "4"],
+  ["--before-line at the top", "--before-line", "1"],
+  ["--plain", "--plain"],
+])
+  read("tail", name, ["{{pid:a}}", ...args]);
+add("tail: --range as two words", ["tail", "{{pid:a}}", "--range", "10:12"], {
+  ...book,
+  handback: "rs/src/front_door.rs takes host:port shapes for another machine",
+});
+read("tail", "no log recorded", ["{{pid:b}}"]);
+read("cat", "the log is a directory", ["{{pid:c}}"]);
+read("tail", "an exited agent", [String(GONE[0])]);
+read("cat", "an exited agent", [String(GONE[0])]);
+read("cat", "an exited agent, --all", [String(GONE[0]), "--all"]);
+read("read", "--latest", ["claude", "--latest"]);
+const oneLog = (text, more = {}, state = {}) =>
+  world({ agents: [agent("a", more)], logs: text === null ? {} : { "a.raw.log": text }, state });
+read("tail", "the log file is gone", ["{{pid:a}}"], oneLog(null));
+read("tail", "an empty log", ["{{pid:a}}"], oneLog(""));
+read(
+  "tail",
+  "ten rows above the input box",
+  ["{{pid:a}}"],
+  oneLog(
+    crlf(...long.slice(0, 40), "────────────", "> ", "────────────", "> ● Agent(x)", "footer"),
+  ),
+);
+read(
+  "cat",
+  "a screen drawn with cursor moves",
+  ["{{pid:a}}"],
+  oneLog("one\r\ntwo\r\n\x1b[1A\x1b[2Kchanged\r\n\x1b[31mred\x1b[0m 日本 \x1b[10Gx\r\n"),
+);
+read(
+  "cat",
+  "wrapped at the recorded terminal width",
+  ["{{pid:a}}"],
+  oneLog(crlf("x".repeat(100)), {}, { "ptysize/{{pid:a}}": "40 10" }),
+);
+read(
+  "tail",
+  "a stream session",
+  ["{{pid:a}}"],
+  oneLog("you: hi\nagent: hello\n\n", { mode: "stream" }),
+);
+read("tail", "an empty stream session", ["{{pid:a}}"], oneLog("", { mode: "stream" }));
+add("tail: read by an agent", ["tail", "{{pid:a}}"], {
+  ...world({
+    agents: [agent("a"), agent("b", { wrapper_pid: 4194402 })],
+    logs: { "a.raw.log": DONE },
+  }),
+  env: { AGENT_YES_PID: "4194402" },
+  after: [reads],
+});
+
+// ── result, note ─────────────────────────────────────────────────────────────
+
+const withResult = (text) =>
+  world({
+    agents: [agent("a"), agent("gone", { pid: GONE[0], status: "exited" })],
+    logs: { "a.raw.log": DONE },
+    state: text === null ? {} : { "results/{{pid:a}}.json": text },
+  });
+const result = (name, text, args = ["{{pid:a}}"]) =>
+  add(`result: ${name}`, ["result", ...args], withResult(text));
+result("none yet", null);
+result("none, and the agent is gone", null, [String(GONE[0])]);
+result(
+  "an envelope in its own order",
+  '{"pid":1,"written_at":1700000000000,"result":{"z":1.50,"a":[1e21,{"y":null,"b":"\\u00e9"}],"10":1,"2":2}}\n',
+);
+result("a text", '{"written_at":1,"result":"done"}');
+result("without a time", '{"result":true}');
+result("a file that is not JSON", "{");
+
+const noted = (state = {}) => world({ agents: [agent("a")], logs: { "a.raw.log": DONE }, state });
+const store = `sed 's/"updated_at":[0-9]*/"updated_at":<T>/' <HOME>/.agent-yes/notes.jsonl`;
+const note = (name, args, state) =>
+  add(`note: ${name}`, ["note", ...args], { ...noted(state), after: [store] });
+note("set", ["{{pid:a}}", "fixes", "the", "build"]);
+note("set, one argument", ["{{pid:a}}", 'says "hi" 日本']);
+note("clear one that is not there", ["{{pid:a}}"]);
+note("clear, and keep the others in order", ["{{pid:a}}"], {
+  "notes.jsonl": lines(
+    { pid: 9, note: "nine", updated_at: 1 },
+    { pid: "{{pid:a}}", note: "mine", updated_at: 1 },
+    { pid: 5, note: "five", updated_at: 1 },
+    { pid: 9, note: "nine again", updated_at: 1 },
+  ),
+});
+add("note: a store that cannot be written", ["note", "{{pid:a}}", "x"], {
+  ...noted({ "notes.jsonl/in-the-way": "" }),
+  handback: "the error's text is the JavaScript runtime's",
+});
+
+// ── msgs ─────────────────────────────────────────────────────────────────────
+
+const party = (name) => ({
+  pid: `{{pid:${name}}}`,
+  cli: "claude",
+  cwd: `<CWD>`,
+  agent_id: agent(name).agent_id,
+});
+const mail = {
+  files: {
+    [`${STATE}/pids.jsonl`]: lines(agent("a", { cwd: "<CWD>" }), agent("b", { cwd: "<CWD>" })),
+    ".agent-yes/inbox.jsonl": lines({
+      at: 1700000000000,
+      from: party("b"),
+      to: party("a"),
+      body: "please review\nthe change",
+      wrapped: true,
+    }),
+    ".agent-yes/outbox.jsonl": lines({
+      at: 1700000060000,
+      from: party("a"),
+      origin: "shell",
+      to: party("b"),
+      kind: "key",
+      body: "enter",
+      confirmed: false,
+      wrapped: false,
+    }),
+  },
+};
+add("msgs: nothing", ["msgs"]);
+add("msgs: both ways", ["msgs", "{{pid:a}}"], mail);
+add("msgs --json", ["msgs", "{{pid:a}}", "--json"], mail);
+add("msgs --in", ["msgs", "{{pid:a}}", "--in"], mail);
+add("msgs: no such agent", ["msgs", "zzzzzzzz"], fleet);
+
+// ── the errors of the commands that act ──────────────────────────────────────
+
+for (const command of ["key", "submit", "stop", "exit", "restart", "kill", "send"])
+  for (const [name, [args, where]] of Object.entries(unresolved)) {
+    const text = command === "send" ? ["hello"] : command === "key" ? ["enter"] : [];
+    add(`${command}: ${name}`, [command, ...args, ...(args.length ? text : [])], where);
+  }
+add("key: an unknown key", ["key", "{{pid:a}}", "nosuchkey"], fleet);
+add("key: no key", ["key", "{{pid:a}}"], fleet);
+add("stop: an unknown method", ["stop", "{{pid:a}}", "--method=no"], fleet);
+add("kill: not a pid", ["kill", "abc"], fleet);
+add("kill: an unknown option", ["kill", "{{pid:a}}", "--no-such"], {
+  ...fleet,
+  handback: "yargs prints its usage with the error",
+});
+add("kill: an exited agent", ["kill", String(GONE[0])], fleet);
+add("send: no text", ["send", "{{pid:a}}"], fleet);
+add("send: --stdin and a text", ["send", "{{pid:a}}", "x", "--stdin"], { ...fleet, stdin: "" });
+add("send: --lines without --stdin", ["send", "{{pid:a}}", "x", "--lines"], fleet);
+add("send: an exited agent", ["send", String(GONE[0]), "x"], fleet);
+add("ls --help", ["ls", "--help"], { handback: "yargs lays its help out itself" });
+add("ps --help", ["ps", "-h"], { handback: "yargs lays its help out itself" });
+add("send --help", ["send", "--help"]);
+
+for (const one of cases) {
+  const [command] = one.args;
+  if (command === "submit" && one.args.length > 1) one.handback = "delivery is the JavaScript's";
+  if (command === "msgs") one.handback = "the port prints other times and another key order";
+  if (command === "send") one.handback = "only a message to a live stream session is sent natively";
+}
+const spec = {
+  "//": "Written by rs/parity/cases.mjs, run by rs/parity/run.mjs: edit those.",
+  env: { TZ: "UTC", AGENT_YES_NO_UPDATE: "1" },
+  cases,
+};
+const text = JSON.stringify(spec, null, 2) + "\n";
+if (process.argv.includes("--check")) {
+  if (fs.readFileSync(OUT, "utf8") === text) process.exit(0);
+  console.error(
+    "rs/parity.json is not what rs/parity/cases.mjs writes: run node rs/parity/cases.mjs",
+  );
+  process.exit(1);
+}
+fs.writeFileSync(OUT, text);
