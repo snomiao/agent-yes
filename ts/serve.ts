@@ -2568,6 +2568,7 @@ export function vendorAssetType(name: string): string | null {
     case "addon-fit.min.js":
     case "addon-web-links.min.js":
     case "addon-clipboard.min.js":
+    case "addon-webgl.min.js":
       return "text/javascript; charset=utf-8";
     default:
       return null;

@@ -538,6 +538,7 @@ describe("vendorAssetType", () => {
       "addon-fit.min.js",
       "addon-web-links.min.js",
       "addon-clipboard.min.js",
+      "addon-webgl.min.js",
     ]) {
       expect(vendorAssetType(js)).toBe("text/javascript; charset=utf-8");
     }

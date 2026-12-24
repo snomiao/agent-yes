@@ -96,7 +96,7 @@ function file(res: http.ServerResponse, path: string, type: string) {
 // disturbing the shared fixture the other tests assert exact counts against.
 export async function startServer(
   agents: unknown[] = AGENTS,
-  options: { negotiateSize?: boolean } = {},
+  options: { negotiateSize?: boolean; tail?: string[] } = {},
 ): Promise<{ url: string; close: () => void }> {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url || "/", "http://localhost");
@@ -150,7 +150,13 @@ export async function startServer(
       });
       // One xterm-render chunk (the payload is a JSON-encoded string, matching
       // the real SSE: onText(JSON.parse(e.data)) → term.write(string)).
-      res.write(`data: ${JSON.stringify("agent output\r\n")}\n\n`);
+      // Several chunks are spaced out, so each one is painted.
+      const chunks = [...(options.tail ?? ["agent output\r\n"])];
+      const send = () => {
+        res.write(`data: ${JSON.stringify(chunks.shift())}\n\n`);
+        if (chunks.length) setTimeout(send, 40);
+      };
+      send();
       return; // keep open
     }
     if (req.method === "POST" && (p.startsWith("/api/resize/") || p === "/api/send")) {
