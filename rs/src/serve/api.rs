@@ -1144,6 +1144,7 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
     tokio::spawn(async move {
         let mut live = crate::live_output::subscribe(pid);
         let mut offset: u64 = 0;
+        let mut reader = LogReader::new(log_file.clone());
         // snapshot: last 64KB of the file
         let snapshot = tokio::task::spawn_blocking({
             let log_file = log_file.clone();
@@ -1189,9 +1190,7 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                             // The bounded in-memory queue overflowed. Recover every
                             // missed byte from the durable log before accepting more
                             // datagrams, rather than silently jumping the offset.
-                            let path = log_file.clone();
-                            let read = tokio::task::spawn_blocking(move || read_log_range(&path, offset, None)).await;
-                            if let Ok(Ok((size, buf))) = read {
+                            if let Ok((size, buf)) = reader.read_blocking(offset, None).await {
                                 offset = size;
                                 if !buf.is_empty() {
                                     let text = decode_log(&buf, raw);
@@ -1230,10 +1229,8 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                         // Datagram loss or broadcast lag between otherwise valid
                         // chunks. Fill the exact hole (including this chunk) from
                         // the log, whose offset is the transport's sequence number.
-                        let path = log_file.clone();
-                        let end = chunk.end_offset;
-                        match tokio::task::spawn_blocking(move || read_log_range(&path, offset, Some(end))).await {
-                            Ok(Ok((size, buf))) => {
+                        match reader.read_blocking(offset, Some(chunk.end_offset)).await {
+                            Ok((size, buf)) => {
                                 offset = size;
                                 buf
                             }
@@ -1261,14 +1258,11 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                     // never wakes `live.recv()`. Periodically catch up from that
                     // log. `offset` is also the datagram sequence number, so a
                     // later queued datagram is de-duplicated by the normal branch.
-                    let path = log_file.clone();
-                    let read = tokio::task::spawn_blocking(move || {
-                        read_log_range(&path, offset, None)
-                    })
-                    .await;
-                    if let Ok(Ok((size, buf))) = read {
+                    if let Ok((size, buf)) = reader.read_blocking(offset, None).await {
                         offset = size;
-                        if !buf.is_empty() {
+                        if buf.is_empty() {
+                            reader.release_if_old();
+                        } else {
                             let text = decode_log(&buf, raw);
                             let skip = !raw && text.trim().is_empty();
                             if !skip && tx.send(sse_frame(&json!(text))).await.is_err() {
@@ -1283,27 +1277,79 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
     rx
 }
 
-/// Read bytes after `offset`, optionally stopping at `through`. A file smaller
-/// than the remembered offset was compacted; reset to its new EOF without
-/// replaying tens of megabytes of retained history.
-fn read_log_range(
-    path: &str,
-    offset: u64,
-    through: Option<u64>,
-) -> std::io::Result<(u64, Vec<u8>)> {
-    let mut f = std::fs::File::open(path)?;
-    let size = f.metadata()?.len();
-    if size < offset {
-        return Ok((size, Vec::new()));
+/// One viewer's view of a log, which keeps the file open between reads.
+///
+/// Opening is the slow part on Windows: antivirus can hold up each open by an
+/// unsigned program for several milliseconds (6 measured, against 0.02 for the
+/// read), and a viewer needs a read for every keystroke echoed.
+struct LogReader {
+    path: String,
+    open: Option<(std::fs::File, std::time::Instant)>,
+}
+
+impl LogReader {
+    /// How long an idle viewer trusts its open file. Compaction shortens the
+    /// log in place, but a log that is replaced is only seen by opening again.
+    const MAX_AGE: Duration = Duration::from_secs(5);
+
+    fn new(path: String) -> Self {
+        Self { path, open: None }
     }
-    let end = through.unwrap_or(size).min(size);
-    if end <= offset {
-        return Ok((end, Vec::new()));
+
+    /// Read bytes after `offset`, optionally stopping at `through`. A file
+    /// smaller than the remembered offset was compacted; reset to its new EOF
+    /// without replaying tens of megabytes of retained history.
+    fn read(&mut self, offset: u64, through: Option<u64>) -> std::io::Result<(u64, Vec<u8>)> {
+        let (f, _) = match &mut self.open {
+            Some(open) => open,
+            none => none.insert((std::fs::File::open(&self.path)?, std::time::Instant::now())),
+        };
+        let size = f.metadata()?.len();
+        if size < offset {
+            return Ok((size, Vec::new()));
+        }
+        let end = through.unwrap_or(size).min(size);
+        if end <= offset {
+            return Ok((end, Vec::new()));
+        }
+        f.seek(SeekFrom::Start(offset))?;
+        let mut buf = vec![0; (end - offset) as usize];
+        f.read_exact(&mut buf)?;
+        Ok((end, buf))
     }
-    f.seek(SeekFrom::Start(offset))?;
-    let mut buf = vec![0; (end - offset) as usize];
-    f.read_exact(&mut buf)?;
-    Ok((end, buf))
+
+    /// `read` on the blocking pool. Any failure drops the file, so the next
+    /// read opens it again.
+    async fn read_blocking(
+        &mut self,
+        offset: u64,
+        through: Option<u64>,
+    ) -> std::io::Result<(u64, Vec<u8>)> {
+        let mut reader = Self {
+            path: self.path.clone(),
+            open: self.open.take(),
+        };
+        let (open, result) = tokio::task::spawn_blocking(move || {
+            let result = reader.read(offset, through);
+            (reader.open, result)
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+        self.open = open.filter(|_| result.is_ok());
+        result
+    }
+
+    /// Call when there is nothing new, so that keystrokes rarely wait for the
+    /// next open.
+    fn release_if_old(&mut self) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= Self::MAX_AGE)
+        {
+            self.open = None;
+        }
+    }
 }
 
 fn decode_log(buf: &[u8], raw: bool) -> String {
@@ -2509,23 +2555,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("tail.raw.log");
         std::fs::write(&p, b"abcdefghij").unwrap();
+        let mut log = LogReader::new(p.to_string_lossy().into_owned());
 
         // A missing datagram between offsets 3 and 10 is recovered exactly.
-        let (end, bytes) = read_log_range(p.to_str().unwrap(), 3, Some(10)).unwrap();
+        let (end, bytes) = log.read(3, Some(10)).unwrap();
         assert_eq!(end, 10);
         assert_eq!(bytes, b"defghij");
 
         // Snapshot de-duplication asks for an empty [EOF, EOF] range.
-        let (end, bytes) = read_log_range(p.to_str().unwrap(), 10, Some(10)).unwrap();
+        let (end, bytes) = log.read(10, Some(10)).unwrap();
         assert_eq!(end, 10);
         assert!(bytes.is_empty());
 
         // Compaction makes the remembered offset invalid: reset, don't replay
         // retained history as if it were new output.
         std::fs::write(&p, b"new").unwrap();
-        let (end, bytes) = read_log_range(p.to_str().unwrap(), 10, None).unwrap();
+        let (end, bytes) = log.read(10, None).unwrap();
         assert_eq!(end, 3);
         assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn log_reader_keeps_the_file_open_but_notices_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("kept.raw.log");
+        std::fs::write(&p, b"old").unwrap();
+        let mut log = LogReader::new(p.to_string_lossy().into_owned());
+        assert_eq!(log.read(0, None).unwrap().1, b"old");
+
+        // An open viewer must not stop the agent from replacing its log.
+        std::fs::remove_file(&p).unwrap();
+        std::fs::write(&p, b"brand new").unwrap();
+        log.release_if_old();
+        assert!(log.open.is_some(), "a fresh handle is kept");
+        assert_eq!(log.read(3, None).unwrap(), (3, Vec::new()));
+
+        let (_, opened) = log.open.as_mut().unwrap();
+        *opened = opened.checked_sub(LogReader::MAX_AGE).unwrap();
+        log.release_if_old();
+        assert_eq!(log.read(0, None).unwrap().1, b"brand new");
     }
 
     #[test]
