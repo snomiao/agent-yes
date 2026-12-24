@@ -1139,12 +1139,9 @@ fn spawn_events(events_path: PathBuf) -> mpsc::Receiver<Vec<u8>> {
     rx
 }
 
-// `pid` only feeds the unix live-output subscription below.
-#[cfg_attr(not(unix), allow(unused_variables))]
 fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
     tokio::spawn(async move {
-        #[cfg(unix)]
         let mut live = crate::live_output::subscribe(pid);
         let mut offset: u64 = 0;
         // snapshot: last 64KB of the file
@@ -1174,15 +1171,9 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                 // no log yet — start at 0 and stream once it appears
             }
         }
-        #[cfg(not(unix))]
-        let mut last_ping = std::time::Instant::now();
-        #[cfg(unix)]
         let mut durable_tick = tokio::time::interval(Duration::from_millis(TAIL_FALLBACK_MS));
-        #[cfg(unix)]
         durable_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        #[cfg(unix)]
         durable_tick.tick().await; // the snapshot already caught up to EOF
-        #[cfg(unix)]
         let mut pings = {
             let period = Duration::from_millis(SSE_PING_MS);
             let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
@@ -1190,7 +1181,6 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
             timer
         };
         loop {
-            #[cfg(unix)]
             tokio::select! {
                 item = live.recv() => {
                     let chunk = match item {
@@ -1213,6 +1203,9 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                     };
+                    // A doorbell ring has no data, so `start` is past `offset` and
+                    // the gap branch below reads the new bytes from the log.
+                    let is_ring = chunk.data.is_empty();
                     let start = chunk.end_offset.saturating_sub(chunk.data.len() as u64);
                     if chunk.end_offset < offset {
                         // Usually this is a queued pre-snapshot datagram. Only a
@@ -1223,6 +1216,7 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                         }).await.ok().and_then(Result::ok).unwrap_or(false);
                         if compacted {
                             offset = chunk.end_offset;
+                            if is_ring { continue; }
                             let text = decode_log(&chunk.data, raw);
                             let skip = !raw && text.trim().is_empty();
                             if !skip && tx.send(sse_frame(&json!(text))).await.is_err() { return; }
@@ -1250,7 +1244,8 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                     } else {
                         chunk.data
                     };
-                    offset = chunk.end_offset.max(offset);
+                    // A ring is only a hint: trust what the log read returned.
+                    if !is_ring { offset = chunk.end_offset.max(offset); }
                     let text = decode_log(&data, raw);
                     let skip = !raw && text.trim().is_empty();
                     if !skip && tx.send(sse_frame(&json!(text))).await.is_err() {
@@ -1280,44 +1275,6 @@ fn spawn_tail(pid: u32, log_file: String, raw: bool) -> mpsc::Receiver<Vec<u8>> 
                                 return;
                             }
                         }
-                    }
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                // Non-Unix platforms retain the durable-log fallback until they
-                // gain an equivalent local datagram transport.
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                let read = tokio::task::spawn_blocking({
-                    let log_file = log_file.clone();
-                    move || -> std::io::Result<(u64, Vec<u8>)> {
-                        let mut f = std::fs::File::open(&log_file)?;
-                        let size = f.metadata()?.len();
-                        if size <= offset {
-                            return Ok((size, Vec::new()));
-                        }
-                        f.seek(SeekFrom::Start(offset))?;
-                        let mut buf = Vec::new();
-                        f.read_to_end(&mut buf)?;
-                        Ok((size, buf))
-                    }
-                })
-                .await
-                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
-                if let Ok((size, buf)) = read {
-                    offset = size;
-                    if !buf.is_empty() {
-                        let text = decode_log(&buf, raw);
-                        let skip = !raw && text.trim().is_empty();
-                        if !skip && tx.send(sse_frame(&json!(text))).await.is_err() {
-                            return;
-                        }
-                    }
-                }
-                if last_ping.elapsed() >= Duration::from_millis(SSE_PING_MS) {
-                    last_ping = std::time::Instant::now();
-                    if tx.send(b": ping\n\n".to_vec()).await.is_err() {
-                        return;
                     }
                 }
             }
@@ -2847,6 +2804,45 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(String::from_utf8_lossy(&incremental).contains("incremental"));
+    }
+
+    #[tokio::test]
+    async fn live_tail_reads_the_log_on_a_doorbell_ring() {
+        use std::io::Write as _;
+        let pid = 4_000_000_003;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("bell.raw.log");
+        std::fs::write(&p, b"snapshot").unwrap();
+        let mut tail = spawn_tail(pid, p.to_string_lossy().into_owned(), true);
+        let next = tokio::time::timeout(Duration::from_secs(1), tail.recv());
+        next.await.unwrap().unwrap();
+
+        // Every byte arrives once and in order, whichever of the ring and the
+        // periodic read gets to it first, and with a ring repeated.
+        // A ring past the end of the log (forged, or from a stale file) must not
+        // move the tail past bytes that are still to come.
+        let ring = |end_offset: u64| {
+            let data = Vec::new();
+            crate::live_output::inject(pid, crate::live_output::LiveChunk { end_offset, data });
+        };
+        let mut log = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        for part in ["one ", "二 ", "three"] {
+            log.write_all(part.as_bytes()).unwrap();
+            let end = log.metadata().unwrap().len();
+            ring(end);
+            ring(end);
+            ring(u64::MAX);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut seen = String::new();
+        while let Ok(Some(f)) = tokio::time::timeout(Duration::from_millis(300), tail.recv()).await
+        {
+            let f = String::from_utf8(f).unwrap();
+            if let Some(json) = f.strip_prefix("data: ") {
+                seen += &serde_json::from_str::<String>(json.trim()).unwrap();
+            }
+        }
+        assert_eq!(seen, "one 二 three");
     }
 
     #[test]
