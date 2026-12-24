@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "agent-yes"
-version = "1.348.3"
+version = "1.348.4"
 dependencies = [
  "aes-gcm 0.11.1",
  "anyhow",
