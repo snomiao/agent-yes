@@ -61,6 +61,8 @@ pub struct PidRecord {
     /// follow-up (see docs/agent-sharing.md). Mirrors the TS `agent_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_token_hash: Option<String>,
     /// The child CLI's most recent terminal title (OSC 0/2 from its PTY
     /// stream — claude/opencode continuously set it to a task summary), so
     /// `ay whoami` / `ay ls --json` answer "what is this agent doing" without
@@ -173,6 +175,7 @@ impl PidStore {
             fifo_file,
             permissions,
             None,
+            None,
         );
     }
 
@@ -191,6 +194,7 @@ impl PidStore {
         fifo_file: Option<&str>,
         permissions: Option<AgentPermissions>,
         agent_id: Option<String>,
+        sender_token_hash: Option<String>,
     ) {
         let record = PidRecord {
             mode: None,
@@ -212,6 +216,7 @@ impl PidStore {
                 .ok()
                 .and_then(|s| s.parse::<u32>().ok()),
             agent_id: Some(agent_id.unwrap_or_else(new_agent_id)),
+            sender_token_hash,
             title: None,
             permissions,
             quota_wait: None,
@@ -254,6 +259,7 @@ impl PidStore {
                 .ok()
                 .and_then(|s| s.parse::<u32>().ok()),
             agent_id: Some(new_agent_id()),
+            sender_token_hash: None,
             title: None,
             permissions,
             quota_wait: None,
@@ -433,6 +439,7 @@ impl PidStore {
                     wrapper_pid: Some(pid),
                     parent_pid,
                     agent_id: Some(agent_id.unwrap_or_else(new_agent_id)),
+                    sender_token_hash: None,
                     title: None,
                     permissions: None,
                     quota_wait: None,
@@ -624,6 +631,7 @@ impl PidStore {
                     wrapper_pid: None,
                     parent_pid: None,
                     agent_id: Some(new_agent_id()),
+                    sender_token_hash: None,
                     title: None,
                     permissions: None,
                     quota_wait: None,
@@ -1188,6 +1196,7 @@ mod tests {
             None,
             None,
             Some("abc123def456".to_string()),
+            None,
         );
         let records = store.read_all().unwrap();
         assert_eq!(records[0].agent_id.as_deref(), Some("abc123def456"));
@@ -1467,6 +1476,7 @@ mod tests {
             wrapper_pid: None,
             parent_pid: None,
             agent_id: None,
+            sender_token_hash: None,
             title: None,
             permissions: None,
             quota_wait: None,
@@ -1508,6 +1518,7 @@ mod tests {
                 wrapper_pid: None,
                 parent_pid: None,
                 agent_id: None,
+                sender_token_hash: None,
                 title: None,
                 permissions: None,
                 quota_wait: None,

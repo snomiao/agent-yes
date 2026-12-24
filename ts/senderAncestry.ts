@@ -37,6 +37,8 @@ const execFileAsync = promisify(execFile);
 
 /** How a sender attribution was established, weakest last. */
 export type SenderVia =
+  /** Private TMPDIR capability matched a live global registration. */
+  | "capability"
   /** `AGENT_YES_PID` named a registered agent AND that agent is a real ancestor
    * of this process — the claim and the kernel agree. */
   | "env"

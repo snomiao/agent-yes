@@ -5154,6 +5154,7 @@ mod tests {
             wrapper_pid: Some(1111),
             parent_pid: Some(2222),
             agent_id: Some("id-1".to_string()),
+            sender_token_hash: None,
             title: None,
             permissions: None,
             quota_wait: None,

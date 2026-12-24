@@ -52,6 +52,8 @@ function runAgentYes(
     AGENT_YES_ATTACH: "1",
   };
   delete runEnv.AGENT_YES_PID;
+  delete runEnv.CODEX_THREAD_ID;
+  delete runEnv.CODEX_SESSION_ID;
 
   return new Promise((resolve) => {
     const proc = spawn(args[0]!, args.slice(1), { cwd, env: runEnv });

@@ -34,6 +34,7 @@ mod queued_immediate;
 mod quota_wait;
 mod ready_manager;
 mod restart_request;
+mod sender_capability;
 mod subagent_approval;
 mod swarm;
 mod title_scanner;
@@ -777,6 +778,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
         let iter_start = std::time::Instant::now();
 
         // Spawn the agent process
+        let capability = sender_capability::SenderCapability::create();
         let mut ctx = match spawn_agent(
             &args.cli,
             &cmd_args,
@@ -784,6 +786,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             cwd,
             args.verbose,
             codex_scope.as_ref().filter(|_| resuming.is_some()),
+            capability.as_ref().map(|cap| cap.dir.as_path()),
         )
         .await
         {
@@ -868,6 +871,7 @@ async fn run_agent(mut args: CliArgs, cwd: &str) -> Result<i32> {
             fifo_str.as_deref(),
             Some(permissions),
             stable_agent_id.clone(),
+            capability.as_ref().map(|cap| cap.digest.clone()),
         );
         webhook::notify("RUNNING", launch_prompt.unwrap_or(""), cwd);
 
