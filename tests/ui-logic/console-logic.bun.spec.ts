@@ -44,7 +44,17 @@ import {
   createInputSender,
   createFrameScheduler,
   createSettledFrameScheduler,
+  createAtlasGuard,
 } from "../../lab/ui/console-logic.js";
+
+describe("createAtlasGuard", () => {
+  it("tolerates occasional new glyph pages but trips on a burst", () => {
+    const calm = createAtlasGuard(4, 1000);
+    for (let t = 0; t < 10_000; t += 400) expect(calm(t)).toBe(false);
+    const burst = createAtlasGuard(4, 1000);
+    expect([0, 10, 20, 30].map(burst)).toEqual([false, false, false, true]);
+  });
+});
 
 describe("createFrameScheduler", () => {
   it("coalesces a resize storm into at most one callback per frame", () => {

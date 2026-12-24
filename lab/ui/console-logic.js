@@ -48,6 +48,22 @@ export function createFrameScheduler(
   };
 }
 
+// Spots output the WebGL renderer handles badly. It caches one bitmap per glyph
+// AND colour, so output with an unbounded set of colours (per-character
+// truecolor gradients) never hits the cache and re-uploads atlas pages every
+// frame, dropping to a few fps. Ordinary output, even a busy truecolor TUI,
+// adds almost no pages once warm. Call the result for each page added; it
+// returns true once `limit` were added within `windowMs`. The window is long
+// because a thrashing renderer is slow, and so adds pages slowly too.
+export function createAtlasGuard(limit = 8, windowMs = 5000) {
+  let added = [];
+  return (now) => {
+    added = added.filter((t) => now - t < windowMs);
+    added.push(now);
+    return added.length >= limit;
+  };
+}
+
 // Resize has two very different kinds of work. While the pointer/window is
 // moving, keep the display responsive with at most one cheap callback per
 // frame. Expensive layout (xterm font metrics, overlays, tree wires) runs once

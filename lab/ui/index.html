@@ -2245,13 +2245,14 @@
          throttled in much of Asia. Local copies are HTTP/2-multiplexed with the
          rest of /w/, CF-edge-cached, SW-precached (offline), and region-neutral.
          Pinned: xterm 5.5.0, addon-fit 0.10.0, addon-web-links 0.11.0,
-         addon-clipboard 0.1.0. Load order preserved (classic sync scripts define
-         the Terminal/FitAddon globals before console-logic.js runs). -->
+         addon-clipboard 0.1.0, addon-webgl 0.18.0. Load order preserved
+         (classic sync scripts define the Terminal/FitAddon globals before console-logic.js runs). -->
     <link rel="stylesheet" href="./vendor/xterm.min.css" />
     <script src="./vendor/xterm.min.js"></script>
     <script src="./vendor/addon-fit.min.js"></script>
     <script src="./vendor/addon-web-links.min.js"></script>
     <script src="./vendor/addon-clipboard.min.js"></script>
+    <script src="./vendor/addon-webgl.min.js"></script>
     <!-- QR generator (MIT, Kazuhiko Arase) — vendored locally so single-agent
          share QR codes render offline under `ay serve --http`. Classic script:
          defines the global `qrcode`. -->
@@ -2725,6 +2726,7 @@
         omniScore,
         createInputSender,
         createSettledFrameScheduler,
+        createAtlasGuard,
       } from "./console-logic.js";
       // The ay-share (rtc) remote-room transport lives in a shared module so the
       // /r/ rgui viewer reuses the exact same WebRTC + e2e wire (rtc.js imports
@@ -4521,6 +4523,38 @@
         ov.innerHTML = html.join("");
       }
 
+      // xterm's DOM renderer rebuilds and re-lays-out a span tree per frame; the
+      // WebGL one draws from a glyph atlas for a fraction of the main-thread
+      // time. DOM stays the fallback: no WebGL2, a lost context, or output that
+      // thrashes the atlas (see createAtlasGuard). Disposing the addon makes
+      // xterm swap its DOM renderer back in, without touching the buffer.
+      // Opt out with localStorage["ay.renderer"] = "dom".
+      function attachWebglRenderer(t) {
+        let addon = null;
+        const useDom = () => {
+          const a = addon;
+          addon = null;
+          // Deferred: these events fire from inside the addon's own render pass.
+          if (a)
+            setTimeout(() => {
+              try {
+                a.dispose();
+              } catch {}
+            }, 0);
+        };
+        try {
+          if (localStorage.getItem("ay.renderer") === "dom") return;
+          addon = new WebglAddon.WebglAddon();
+          addon.onContextLoss(useDom);
+          const thrashing = createAtlasGuard();
+          addon.onAddTextureAtlasCanvas(() => {
+            if (addon && thrashing(performance.now())) useDom();
+          });
+          t.loadAddon(addon);
+        } catch {
+          useDom(); // no WebGL2 / addon failed to load
+        }
+      }
       // ---- shared canvas: fit the grid to our pane BY FONT SIZE ---------------
       // When we render at the canonical (driver/agent) grid size and it doesn't
       // match our pane, adjust the render FONT so the grid fills the pane —
@@ -6875,6 +6909,7 @@ my.translate = async (text, lang) => {
           /* addon CDN blocked — selection still works, copy falls back to menus */
         }
         term.open(logEl);
+        attachWebglRenderer(term);
         // ── touch gestures ──────────────────────────────────────────────────
         // Phone-first, one-thumb-while-walking scheme (every high-frequency op
         // is ONE finger; two fingers only for the rare pinch-zoom):

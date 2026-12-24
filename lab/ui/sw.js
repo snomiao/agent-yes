@@ -140,6 +140,7 @@ const SHELL = [
   "./vendor/addon-fit.min.js",
   "./vendor/addon-web-links.min.js",
   "./vendor/addon-clipboard.min.js",
+  "./vendor/addon-webgl.min.js",
 ];
 
 self.addEventListener("install", (e) => {
