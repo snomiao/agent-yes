@@ -73,8 +73,7 @@ export function parseInlineRules(
   for (const tok of rest.split(/\s+/)) {
     let m: RegExpExecArray | null;
     if ((m = /^id:(.+)$/.exec(tok))) out.id = m[1]!;
-    else if ((m = /^dep:(.+)$/.exec(tok)))
-      out.deps.push(...m[1]!.split(",").filter(Boolean));
+    else if ((m = /^dep:(.+)$/.exec(tok))) out.deps.push(...m[1]!.split(",").filter(Boolean));
     else if (!q && (m = /^block:(.+)$/.exec(tok))) out.block = m[1]!;
     else if ((m = /^@(\S+)$/.exec(tok))) out.owner ??= m[1]!;
     else if ((m = /^#(\S+)$/.exec(tok))) out.tags.push(m[1]!);
@@ -93,17 +92,13 @@ function validateRules(items: TodoItem[], errors: string[]): void {
     if (!it.id) continue;
     const prev = byId.get(it.id);
     if (prev)
-      errors.push(
-        `line ${it.line + 1}: duplicate id:${it.id} (first on line ${prev.line + 1})`,
-      );
+      errors.push(`line ${it.line + 1}: duplicate id:${it.id} (first on line ${prev.line + 1})`);
     else byId.set(it.id, it);
   }
   for (const it of items)
     for (const d of it.deps) {
-      if (!byId.has(d))
-        errors.push(`line ${it.line + 1}: dep:${d} matches no id:${d}`);
-      else if (d === it.id)
-        errors.push(`line ${it.line + 1}: dep:${d} depends on itself`);
+      if (!byId.has(d)) errors.push(`line ${it.line + 1}: dep:${d} matches no id:${d}`);
+      else if (d === it.id) errors.push(`line ${it.line + 1}: dep:${d} depends on itself`);
     }
   // Cycle detection (DFS, grey = on stack).
   const state = new Map<string, 1 | 2>();
@@ -137,16 +132,12 @@ export function parseTodoMd(src: string): TodoParseResult {
     const m = ITEM_RE.exec(raw);
     if (!m) {
       if (LOOSE_BOX_RE.test(raw))
-        errors.push(
-          `line ${line + 1}: malformed checkbox "${raw.trim()}" (use ${TODO_STANDARD})`,
-        );
+        errors.push(`line ${line + 1}: malformed checkbox "${raw.trim()}" (use ${TODO_STANDARD})`);
       return;
     }
     const mark = (m[2] === "X" ? "x" : m[2]) as TodoMark;
     if (!(mark in TODO_STATES)) {
-      errors.push(
-        `line ${line + 1}: unknown marker [${m[2]}] (use ${TODO_STANDARD})`,
-      );
+      errors.push(`line ${line + 1}: unknown marker [${m[2]}] (use ${TODO_STANDARD})`);
       return;
     }
     const text = (m[3] ?? "").trim();
@@ -214,8 +205,7 @@ export function diffTodos(before: TodoItem[], after: TodoItem[]): TodoDiff {
     for (const x of xs) {
       const i = olds.findIndex((o) => o.mark === x.mark);
       if (i >= 0) olds.splice(i, 1);
-      else if (olds.length)
-        d.changed.push({ text, from: olds.shift()!.mark, to: x.mark });
+      else if (olds.length) d.changed.push({ text, from: olds.shift()!.mark, to: x.mark });
       else d.added.push(x);
     }
     b.set(text, olds);
@@ -256,10 +246,7 @@ export type EditorRunner = (file: string) => number;
 
 function defaultEditor(file: string): number {
   const editor = process.env.VISUAL || process.env.EDITOR || "vi";
-  return (
-    spawnSync(`${editor} "${file}"`, { stdio: "inherit", shell: true })
-      .status ?? 1
-  );
+  return spawnSync(`${editor} "${file}"`, { stdio: "inherit", shell: true }).status ?? 1;
 }
 
 export interface EditResult {
@@ -284,16 +271,14 @@ export async function editTodoFile(
   try {
     await writeFile(scratch, [...EDIT_HELP, original].join("\n"));
     const code = editor(scratch);
-    if (code !== 0)
-      return { status: "aborted", errors: [`editor exited with code ${code}`] };
+    if (code !== 0) return { status: "aborted", errors: [`editor exited with code ${code}`] };
     const edited = (await readFile(scratch, "utf8"))
       .split(/\r?\n/)
       .filter((l) => !COMMENT_LINE_RE.test(l))
       .join("\n")
       .replace(/^\n+/, "");
     const parsed = parseTodoMd(edited);
-    if (parsed.errors.length)
-      return { status: "aborted", errors: parsed.errors };
+    if (parsed.errors.length) return { status: "aborted", errors: parsed.errors };
     if (edited === original.replace(/^\n+/, ""))
       return { status: "unchanged", counts: countTodos(parsed.items) };
     const diff = diffTodos(parseTodoMd(original).items, parsed.items);
@@ -314,27 +299,44 @@ export async function watchTodoFile(
   file: string,
   write: (s: string) => void,
   debounceMs = 50,
+  pollMs = 1000,
 ): Promise<() => void> {
   await mkdir(path.dirname(file), { recursive: true });
-  let current = parseTodoMd(await readOrEmpty(file)).items;
+  let text = await readOrEmpty(file);
+  let current = parseTodoMd(text).items;
   write(renderCounts(countTodos(current)) + "\n");
+  let stopped = false;
+  const check = async () => {
+    const next = await readOrEmpty(file);
+    if (stopped || next === text) return; // the event and the poll both saw it
+    text = next;
+    const parsed = parseTodoMd(next);
+    if (parsed.errors.length) return write(parsed.errors.map((e) => `! ${e}`).join("\n") + "\n");
+    const d = diffTodos(current, parsed.items);
+    current = parsed.items;
+    const body = renderDiff(d);
+    if (body) write(`${body}\n${renderCounts(countTodos(current))}\n`);
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // Always wait `debounceMs`: a save may truncate the file before it writes it.
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = setTimeout(check, debounceMs);
+  };
   // Watch the directory: editors that save via rename would orphan a file watcher.
   const w = watch(path.dirname(file), (_ev, name) => {
-    if (name !== path.basename(file)) return;
-    clearTimeout(timer);
-    timer = setTimeout(async () => {
-      const parsed = parseTodoMd(await readOrEmpty(file));
-      if (parsed.errors.length)
-        return write(parsed.errors.map((e) => `! ${e}`).join("\n") + "\n");
-      const d = diffTodos(current, parsed.items);
-      current = parsed.items;
-      const body = renderDiff(d);
-      if (body) write(`${body}\n${renderCounts(countTodos(current))}\n`);
-    }, debounceMs);
+    if (name === path.basename(file)) schedule();
   });
+  // The OS may drop events (an overloaded macOS fseventsd does, silently), so
+  // also read the file now and then.
+  const poll = setInterval(async () => {
+    const now = await readOrEmpty(file).catch(() => text);
+    if (now !== text && !stopped) schedule();
+  }, pollMs);
   return () => {
+    stopped = true;
     clearTimeout(timer);
+    clearInterval(poll);
     w.close();
   };
 }
