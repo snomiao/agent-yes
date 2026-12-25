@@ -303,6 +303,19 @@ add("ls: a git that does not answer", ["ls"], {
   env: { PATH: "<CWD>/bin:{{env:PATH}}" },
   timeout: 60,
 });
+const unlocked = world({
+  agents: [agent("a", { cwd: "<CWD>" })],
+  logs: { "a.raw.log": DONE },
+  files: {
+    "bin/git":
+      '#!/bin/sh\n[ "$1" = rev-parse ] && exec pwd\necho "# branch.head locks=$GIT_OPTIONAL_LOCKS"\n',
+  },
+});
+add("ls: git takes no lock", ["ls"], {
+  ...unlocked,
+  setup: ["chmod +x bin/git", ...unlocked.setup],
+  env: { PATH: "<CWD>/bin:{{env:PATH}}" },
+});
 const observed = world({
   agents: [agent("a")],
   logs: { "a.raw.log": DONE },
@@ -449,7 +462,8 @@ const unmarked = world({
 });
 add("ls --json: a stream session the registry forgot to mark", ["ls", "--json"], {
   ...unmarked,
-  normalize: age,
+  // The 1h30m of its events, and not the 2h30m of its log.
+  normalize: [['"idle_for_s": 5[4-9]\\d\\d(?!\\d)', '"idle_for_s": 5<N>']],
 });
 
 const remotes = {

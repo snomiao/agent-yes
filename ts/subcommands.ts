@@ -4133,6 +4133,8 @@ async function runGitCli(args: string[], cwd: string): Promise<string | null> {
   try {
     const proc = Bun.spawn(["git", ...args], {
       cwd,
+      // Without a lock on the index: a git that is killed would leave it behind.
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
       stdout: "pipe",
       stderr: "ignore",
       signal: AbortSignal.timeout(2000),

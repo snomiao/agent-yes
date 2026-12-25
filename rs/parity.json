@@ -2390,6 +2390,24 @@
       "timeout": 60
     },
     {
+      "name": "ls: git takes no lock",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "bin/git": "#!/bin/sh\n[ \"$1\" = rev-parse ] && exec pwd\necho \"# branch.head locks=$GIT_OPTIONAL_LOCKS\"\n",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "chmod +x bin/git",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "env": {
+        "PATH": "<CWD>/bin:{{env:PATH}}"
+      }
+    },
+    {
       "name": "ls: working somewhere else than started",
       "args": [
         "ls"
@@ -3125,16 +3143,8 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
-          "\"age_ms\":<N>"
-        ],
-        [
-          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
-          "\"age_ms\":<N>"
-        ],
-        [
-          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
-          "\"idle_for_s\": <N>"
+          "\"idle_for_s\": 5[4-9]\\d\\d(?!\\d)",
+          "\"idle_for_s\": 5<N>"
         ]
       ]
     },

@@ -6,6 +6,7 @@
 //! else in it is for the JavaScript.
 
 use super::js;
+use crate::vterm::{render_text_within, SCROLLBACK_ROWS};
 use std::collections::HashMap;
 
 /// `CSI ? n h` and `l` that draw nothing (cursor, mouse, paste, focus and
@@ -16,7 +17,8 @@ const PRIVATE_MODES: [&str; 16] = [
 ];
 
 /// The rows a terminal shows after `raw`, scrollback first. Of a long text only
-/// the last `tail` rows (0: all of them) have to be right.
+/// the last `tail` rows (0: all of them) have to be right. All of them are for
+/// the JavaScript as soon as there are more than the scrollback keeps.
 pub fn rows(raw: &[u8], rows: u16, cols: u16, tail: usize) -> Option<Vec<String>> {
     let mut input = Input::new(rows, cols);
     input.read(raw)?;
@@ -33,7 +35,12 @@ pub fn rows(raw: &[u8], rows: u16, cols: u16, tail: usize) -> Option<Vec<String>
     let mut lines = if input.alternate {
         on_screen()
     } else {
-        let text = crate::vterm::render_text(&input.out, rows, cols);
+        let most = if tail == 0 {
+            SCROLLBACK_ROWS
+        } else {
+            usize::MAX
+        };
+        let text = render_text_within(&input.out, rows, cols, most)?;
         input.originals(text.iter().map(String::as_str))
     };
     if tail > 0 && lines.len() > tail {
@@ -47,14 +54,19 @@ pub fn rows(raw: &[u8], rows: u16, cols: u16, tail: usize) -> Option<Vec<String>
 const STAND_INS: [u32; 2] = [0xf0000, 0x32400];
 const MOST_STAND_INS: usize = 0x8000;
 
+/// vt100-ctt drops a mark from a character that has this many bytes with those
+/// it already carries. xterm.js keeps them all.
+const FULL_CELL: usize = 18;
+
 struct Input {
     rows: usize,
     cols: usize,
     out: Vec<u8>,
     known: HashMap<char, char>,
     replaced: [Vec<char>; 2],
-    /// The last thing was a printed character, which a mark can join.
-    printed: bool,
+    /// The bytes of the last thing, if it was a printed character, and of the
+    /// marks on it. 0: it was something else, and no mark can join it.
+    cell: usize,
     alternate: bool,
     /// Whether the two may disagree by now about where the saved cursor is, once
     /// one was saved; on the normal and on the alternate screen.
@@ -83,7 +95,7 @@ impl Input {
             out: Vec::new(),
             known: HashMap::new(),
             replaced: [Vec::new(), Vec::new()],
-            printed: false,
+            cell: 0,
             alternate: false,
             moved: [None; 2],
             lost: false,
@@ -126,6 +138,7 @@ impl Input {
                     let n = text.count();
                     self.out.extend(&rest[..n]);
                     self.advance(n);
+                    self.cell = 1;
                     n
                 }
                 0x80.. => {
@@ -154,7 +167,7 @@ impl Input {
 
     fn keep(&mut self, bytes: &[u8]) -> usize {
         self.out.extend(bytes);
-        self.printed = false;
+        self.cell = 0;
         bytes.len()
     }
 
@@ -164,7 +177,6 @@ impl Input {
     }
 
     fn advance(&mut self, columns: usize) {
-        self.printed = true;
         self.col += columns;
         if self.col > self.cols {
             self.col = (self.col - 1) % self.cols + 1;
@@ -202,10 +214,11 @@ impl Input {
         let width = width(c)?;
         if width == 0 {
             // At the start of a text xterm.js gives a mark a cell of its own.
-            if !self.printed {
+            if self.cell == 0 || self.cell >= FULL_CELL {
                 return None;
             }
             self.out.extend(c.encode_utf8(&mut [0; 4]).as_bytes());
+            self.cell += c.len_utf8();
             return Some(());
         }
         // Only half a wide character fits: xterm.js empties that last column.
@@ -229,6 +242,7 @@ impl Input {
         self.out
             .extend(stand_in.encode_utf8(&mut [0; 4]).as_bytes());
         self.advance(width);
+        self.cell = stand_in.len_utf8();
         Some(())
     }
 
@@ -270,7 +284,7 @@ impl Input {
                     return None;
                 }
                 // Nothing after it can be seen, or it draws nothing itself.
-                self.printed = false;
+                self.cell = 0;
                 match end.map(|i| i + 2) {
                     None => Some(rest.len()),
                     Some(i) if rest[i] == 0x07 => Some(i + 1),
@@ -373,7 +387,7 @@ impl Input {
     }
 
     fn skip(&mut self, used: usize) -> usize {
-        self.printed = false;
+        self.cell = 0;
         used
     }
 
@@ -679,6 +693,29 @@ mod tests {
         ] {
             assert_eq!(shown(text).as_deref(), Some(want), "{text:?}");
         }
+    }
+
+    #[test]
+    fn marks_are_kept_or_left_to_the_javascript() {
+        for (letter, mark, kept) in [
+            ("e", "\u{301}", 9),
+            ("e", "\u{20d7}", 6),
+            ("日", "\u{301}", 7),
+            ("🏴", "\u{e0067}", 4),
+        ] {
+            let with = |marks| format!("{letter}{}x", mark.repeat(marks));
+            assert_eq!(shown(&with(kept)), Some(with(kept)), "{letter} {mark:?}");
+            assert_eq!(shown(&with(kept + 1)), None, "{letter} {mark:?}");
+        }
+    }
+
+    #[test]
+    fn more_rows_than_the_scrollback_keeps_are_left_to_the_javascript() {
+        let long = "row\r\n".repeat(SCROLLBACK_ROWS + 100);
+        assert_eq!(shown(&long), None);
+        // Unless only the last of them are asked for.
+        let last = rows(long.as_bytes(), 10, 40, 3).unwrap();
+        assert_eq!(last, ["row", "row", "row"]);
     }
 
     #[test]

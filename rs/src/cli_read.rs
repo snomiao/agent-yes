@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,8 +19,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::cli_control::{
-    ancestor_pids_from_table, confirm_stdin_unreachable, pid_ownership_verdict,
-    probe_stdin_reachable, read_ancestry_table, PidOwnership, StdinReachability,
+    ancestor_pids_from_table, pid_ownership_verdict, read_ancestry_table, stay_unreachable,
+    PidOwnership,
 };
 use crate::pid_store::{is_process_alive, PidRecord};
 use crate::serve::host_stats;
@@ -1456,31 +1456,17 @@ fn probe_applies(rec: &EnrichedRecord, base: &str) -> bool {
         && (base == "idle" || rec.log_file().is_none())
 }
 
-/// The live agents nothing can be sent to. The check waits a moment for every
-/// suspect, so all of them wait together.
+/// The live agents nothing can be sent to. The check waits a moment, once for
+/// all of them.
 fn find_unreachable(records: &[EnrichedRecord]) -> Native<HashSet<u32>> {
     let mut suspects = Vec::new();
     for rec in records.iter().filter(|r| r.is_alive()) {
-        let (pid, fifo) = (rec.record.pid, rec.record.fifo_file.as_deref());
-        if probe_applies(rec, base_state(rec)?)
-            && probe_stdin_reachable(pid, fifo) == StdinReachability::Unreachable
-        {
-            suspects.push((pid, fifo));
+        if probe_applies(rec, base_state(rec)?) {
+            suspects.push((rec.record.pid, rec.record.fifo_file.as_deref()));
         }
     }
-    let confirmed = |(pid, fifo): (u32, Option<&str>)| {
-        confirm_stdin_unreachable(pid, fifo, UNREACHABLE_CONFIRM_DISPLAY_MS).then_some(pid)
-    };
-    Ok(std::thread::scope(|s| {
-        let waits: Vec<_> = suspects
-            .into_iter()
-            .map(|suspect| s.spawn(move || confirmed(suspect)))
-            .collect();
-        waits
-            .into_iter()
-            .filter_map(|w| w.join().ok().flatten())
-            .collect()
-    }))
+    let unreachable = stay_unreachable(suspects, UNREACHABLE_CONFIRM_DISPLAY_MS);
+    Ok(unreachable.into_iter().map(|(pid, _)| pid).collect())
 }
 
 fn stuck_threshold_ms() -> f64 {
@@ -1684,8 +1670,6 @@ fn git_status(workdirs: HashSet<String>) -> HashMap<String, GitInfo> {
 }
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(2);
-/// What git then gets to remove its index.lock, before it is killed.
-const GIT_GRACE: Duration = Duration::from_millis(300);
 /// How many run at the same time. Each needs a few open files and two threads,
 /// and a process may be allowed no more than 256 files.
 const MOST_GITS: usize = 16;
@@ -1701,7 +1685,7 @@ fn ask_each<F>(dirs: HashSet<String>, ask: F) -> HashMap<String, String>
 where
     F: Fn(&str) -> Option<String> + Clone + Send + 'static,
 {
-    let limit = GIT_TIMEOUT + GIT_GRACE + Duration::from_millis(200);
+    let limit = GIT_TIMEOUT + Duration::from_millis(200);
     let (tx, answers) = mpsc::channel();
     let mut waiting: Vec<String> = dirs.into_iter().collect();
     let mut asked: HashMap<String, Instant> = HashMap::new();
@@ -1740,7 +1724,10 @@ where
 
 fn run_git(args: &[&str], dir: &str) -> Option<String> {
     let mut git = Command::new("git");
-    git.args(args).current_dir(dir);
+    // Without a lock on the index: a git that is killed would leave it behind.
+    git.args(args)
+        .current_dir(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0");
     printed_in_time(git)
 }
 
@@ -1764,33 +1751,22 @@ fn printed_in_time(mut command: Command) -> Option<String> {
         let _ = tx.send(out);
     });
     let left = deadline.saturating_duration_since(Instant::now());
-    if let Ok(out) = printed.recv_timeout(left) {
-        if let Some(status) = ended_by(&mut git, deadline) {
-            let text = || String::from_utf8_lossy(&out).into_owned();
-            return status.success().then(text);
-        }
-    }
-    // Asked to end, not killed, git removes its index.lock.
-    #[cfg(unix)]
-    // SAFETY: plain syscall; `git` is not reaped yet, so the pid is still its.
-    unsafe {
-        libc::kill(git.id() as libc::pid_t, libc::SIGTERM);
-    }
-    #[cfg(unix)]
-    if ended_by(&mut git, Instant::now() + GIT_GRACE).is_some() {
-        return None;
-    }
-    let _ = git.kill();
-    None
-}
-
-/// How the process ended, if it does so before `deadline`.
-fn ended_by(process: &mut Child, deadline: Instant) -> Option<ExitStatus> {
+    let out = printed.recv_timeout(left).ok();
     loop {
-        match process.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
-            _ => return None,
+        match git.try_wait() {
+            Ok(Some(status)) => {
+                let out = out.filter(|_| status.success())?;
+                return Some(String::from_utf8_lossy(&out).into_owned());
+            }
+            Ok(None) if out.is_some() && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(None) => {
+                let _ = git.kill();
+                return None;
+            }
+            // Nobody can say whose its pid is by now, so it gets no signal.
+            Err(_) => return None,
         }
     }
 }
@@ -4065,9 +4041,30 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(10));
     }
 
+    /// A git that is killed would leave its lock on the index behind.
+    #[test]
+    fn git_status_does_not_write_to_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().to_string_lossy().into_owned();
+        let file = dir.path().join("file");
+        fs::write(&file, "text").unwrap();
+        for args in [&["init", "-q"][..], &["add", "file"]] {
+            let git = Command::new("git").args(args).current_dir(&here).status();
+            assert!(git.unwrap().success());
+        }
+        // The same text with another time: what git writes down when it may.
+        let time = SystemTime::now() - Duration::from_secs(3600);
+        let file = OpenOptions::new().write(true).open(&file).unwrap();
+        file.set_modified(time).unwrap();
+        let index = || fs::read(dir.path().join(".git/index")).unwrap();
+        let before = index();
+        assert!(run_git(&["status", "--porcelain=v2"], &here).is_some());
+        assert!(index() == before);
+    }
+
     #[cfg(unix)]
     #[test]
-    fn a_git_that_ignores_the_request_to_end_is_killed() {
+    fn a_git_that_does_not_end_is_killed() {
         let dir = tempfile::tempdir().unwrap();
         let mut stubborn = Command::new("sh");
         stubborn
