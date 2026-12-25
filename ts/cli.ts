@@ -102,9 +102,10 @@ if (process.argv.slice(2).some((a) => a === "--worktree" || a.startsWith("--work
   const isHelpFlag = rawArg === "-h" || rawArg === "--help";
   const { isSubcommand, runSubcommand, cmdHelp, isUnknownManagerToken, isBareManagerInvocation } =
     await import("./subcommands.ts");
+  const { exitAfterOutput } = await import("./exitAfterOutput.ts");
   if (isHelpFlag && process.argv.length === 3) {
     await cmdHelp(managerCommands);
-    process.exit(0);
+    await exitAfterOutput(0);
   }
   // Bare `ay` / `agent-yes`: show help. `ay` is the fleet manager, so a
   // zero-argument run is someone asking "what can this do?", not "launch an
@@ -112,11 +113,10 @@ if (process.argv.slice(2).some((a) => a === "--worktree" || a.startsWith("--work
   // no-argument shortcut for claude. Mirrored in rs/src/cli.rs.
   if (isBareManagerInvocation(process.argv, managerCommands)) {
     await cmdHelp(managerCommands);
-    process.exit(0);
+    await exitAfterOutput(0);
   }
   if (isSubcommand(rawArg, managerCommands)) {
     const code = await runSubcommand(process.argv);
-    const { exitAfterOutput } = await import("./exitAfterOutput.ts");
     await exitAfterOutput(code ?? 0);
   }
   // Footgun guard: on the manager entry, a bare first word that is neither a

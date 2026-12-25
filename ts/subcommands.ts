@@ -126,6 +126,7 @@ import { readWindowsAgentProcesses, recoveredWindowsCli } from "./recoverWindows
 import { invokedCliName } from "./invokedCli.ts";
 import type { AgentCliConfig } from "./index.ts";
 import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
+import { stopOutput } from "./exitAfterOutput.ts";
 import {
   ageMatchesRegistration,
   findAgentAncestor,
@@ -1160,9 +1161,8 @@ export function isBareManagerInvocation(argv: string[], managerCommands: boolean
  *
  * Only capturing the REAL write's completion works. Probing afterwards with an
  * empty `write("")` — by return value, by drain event, or by callback — reports
- * ready while the big write is still queued (all three verified failing). Only
- * the end of the stream comes after it: exitAfterOutput.ts waits for that, for
- * every command that writes without waiting.
+ * ready while the big write is still queued (all three verified failing, in bun).
+ * For the end of a command, whatever it wrote, exitAfterOutput.ts waits.
  */
 async function writeStdoutFlushed(text: string): Promise<void> {
   // Use the WRITE'S OWN RETURN VALUE, not a probe afterwards. `false` means the
@@ -1170,14 +1170,20 @@ async function writeStdoutFlushed(text: string): Promise<void> {
   //
   // Deliberately `=== false`: a stubbed/mocked stdout (tests, embedders) returns
   // undefined, and treating that as backpressure made this await forever — it
-  // broke 5 specs before the strict compare went in. The timeout is a second
-  // guarantee that a stuck consumer can never hang the CLI.
+  // broke 5 specs before the strict compare went in. The timeout keeps a stuck
+  // consumer from holding up what the command does next.
   const flushed = process.stdout.write(text);
   if (flushed === false) {
-    await Promise.race([
-      new Promise<void>((resolve) => process.stdout.once("drain", () => resolve())),
-      new Promise<void>((resolve) => setTimeout(resolve, 2000)),
-    ]);
+    const { stdout } = process;
+    await new Promise<void>((resolve) => {
+      const go = () => {
+        clearTimeout(timer);
+        stdout.off("drain", go).off("error", go);
+        resolve();
+      };
+      const timer = setTimeout(go, 2000);
+      stdout.on("drain", go).on("error", go); // (error: its reader is gone)
+    });
   }
 }
 
@@ -4460,6 +4466,7 @@ async function cmdLs(rest: string[]): Promise<number> {
     await snapshot();
     await new Promise<void>((resolve) => {
       const stop = (): void => {
+        stopOutput();
         closing = true;
         if (timer) clearTimeout(timer);
         if (fallback) clearInterval(fallback);
@@ -5190,7 +5197,10 @@ function ensureEpipeExit(): void {
  */
 function installStreamSignals(stop: () => void): () => void {
   ensureEpipeExit();
-  const onSig = () => stop();
+  const onSig = () => {
+    stopOutput();
+    stop();
+  };
   process.on("SIGINT", onSig);
   process.on("SIGTERM", onSig);
   process.on("SIGHUP", onSig);
@@ -12120,6 +12130,7 @@ async function cmdStatus(rest: string[]): Promise<number> {
   await new Promise<void>((resolve) => {
     const timer = setInterval(tick, intervalMs);
     process.on("SIGINT", () => {
+      stopOutput();
       clearInterval(timer);
       resolve();
     });
