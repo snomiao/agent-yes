@@ -298,6 +298,14 @@ jobs:
           cargo test --release --target ${{ matrix.target }} --bin ay-spawn-hidden
           cargo test --release --target ${{ matrix.target }} --lib spawn_detached
 
+      # `ayrs serve install` on Windows: the launcher picks a log nobody holds,
+      # the daemon's children do not inherit its logs, and replacing a daemon
+      # ends that process and no other.
+      - name: Test the serve daemon installer (Windows)
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        working-directory: rs
+        run: cargo test --release --target ${{ matrix.target }} --lib serve::service
+
       # The serve token loader (rs/src/serve/token.rs) publishes the token with
       # a hard link, falls back to an exclusive create, and must agree with the
       # TypeScript loader across processes. Nothing else runs these tests: one
