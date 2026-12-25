@@ -56,8 +56,22 @@ web side is the console's xterm.js with its WebGL renderer in headless Chromium.
 | Memory, one pane (web: whole browser) | 340 MB     | 615 MB      |
 
 At least 137 MB of the native memory is the Metal driver's: a program that only
-clears a texture uses that much on this machine. Windows and Linux have not been
-measured.
+clears a texture uses that much on this machine.
+
+Windows 11, RTX 4060 Ti, 60 Hz display. The web side is Chrome in a visible
+window of similar size. The typing rows are with agent-yes 1.348.5: older
+daemons add about 10 ms to every key on Windows, for both sides.
+
+|                               | Native    | Web (WebGL) |
+| ----------------------------- | --------- | ----------- |
+| Key to frame, real agent, p50 | 2.2 ms    | 3.8 ms      |
+| Key to frame, real agent, p95 | 10.0 ms   | 24.5 ms     |
+| Processor time per repaint    | 1.3 ms    | 1.9 ms      |
+| Bulk output while drawing     | ~150 MB/s | ~50 MB/s    |
+
+On Linux only the native side has been measured, in Docker with software
+drawing and without an agent: 310–350 full-screen repaints per second, about
+6 ms from output to frame, and 420–490 MB/s of bulk output.
 
 ## Design notes
 
