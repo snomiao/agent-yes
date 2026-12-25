@@ -87,6 +87,16 @@ try {
   ])
     fs.cpSync(path.join(REPO, name), path.join(root, name), { recursive: true });
   fs.symlinkSync(path.join(REPO, "node_modules"), path.join(root, "node_modules"));
+  // The binary answers for a package of its own version only, and a pull
+  // request's binaries are built as <version>-ci.<n>.
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO, "package.json"), "utf8"));
+  if (native) {
+    const env = { PATH: process.env.PATH, HOME: work };
+    const said = execFileSync(native, ["--version"], { cwd: work, env, encoding: "utf8" });
+    pkg.version = said.trim().split(/\s+/)[1].replace(/^v/, "");
+  }
+  const manifest = JSON.stringify(pkg, null, 2);
+  fs.writeFileSync(path.join(root, "package.json"), manifest);
   const ts = `bun "${path.join(root, "dist", "agent-yes.js")}"`;
   const run = (file, ...args) => {
     const all = [runner, "--cases", file, ...args, ...extra];
@@ -121,7 +131,7 @@ try {
     // that is not agent-yes, for which rs/src/front_door.rs hands back all.)
     const stub = path.join(work, "stub");
     fs.mkdirSync(path.join(stub, "dist"), { recursive: true });
-    fs.copyFileSync(path.join(REPO, "package.json"), path.join(stub, "package.json"));
+    fs.writeFileSync(path.join(stub, "package.json"), manifest);
     fs.writeFileSync(
       path.join(stub, "dist", "agent-yes.js"),
       'console.log("reached the JavaScript");\n',
