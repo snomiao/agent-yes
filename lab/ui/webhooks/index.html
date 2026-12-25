@@ -48,17 +48,25 @@
         <section class="panel token-panel">
           <div>
             <div class="eyebrow">CLI access</div>
-            <h2>Account token</h2>
+            <h2>Account tokens</h2>
             <p>
-              The token stays out of URLs and command arguments. Put it in
-              <code>AGENT_YES_TOKEN</code>; replacing it revokes the previous token.
+              Give each machine its own token, then pipe it to <code>ay my login</code> for private
+              local storage. <code>AGENT_YES_TOKEN</code> remains an override.
             </p>
+            <span id="token-usage"></span>
           </div>
-          <div class="actions">
-            <button id="token-create" class="button">Create or replace token</button>
-            <button id="token-revoke" class="button subtle" hidden>Revoke token</button>
-          </div>
+          <form id="token-create-form" class="token-actions">
+            <label>
+              Token name
+              <input name="name" maxlength="100" placeholder="Laptop or CI runner" />
+            </label>
+            <button id="token-create" class="button primary" type="submit">Create token</button>
+            <button id="token-revoke-all" class="button danger" type="button" hidden>
+              Revoke all
+            </button>
+          </form>
         </section>
+        <div id="token-list" class="token-list"></div>
 
         <section id="secret-panel" class="secret-panel" hidden aria-live="polite">
           <strong id="secret-title">Copy this secret now</strong>
@@ -125,6 +133,16 @@
           <button class="remove button danger">Delete</button>
         </div>
         <pre class="log-output" hidden></pre>
+      </article>
+    </template>
+
+    <template id="token-template">
+      <article class="token-record panel">
+        <div>
+          <strong class="token-name"></strong>
+          <p class="token-meta"></p>
+        </div>
+        <button class="token-revoke button danger">Revoke</button>
       </article>
     </template>
   </body>
