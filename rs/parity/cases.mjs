@@ -9,8 +9,9 @@
 // the run's own HOME. Only the pids are real, of stand-in processes run.mjs
 // starts, because a live agent is a live pid. run.mjs fills in:
 //
-//   {{pid:a}}       pid of stand-in "a" (`sleep`); {{fifo:a}} its FIFO, which it
-//                   keeps open like a wrapper does; {{fifo:none}} a FIFO nobody reads
+//   {{pid:a}}       pid of stand-in "a" (`sleep`; a, b, c and r1 to r24);
+//                   {{fifo:a}} its FIFO, which it keeps open like a wrapper
+//                   does; {{fifo:none}} a FIFO nobody reads
 //   {{ms:-9000}}    that many seconds from the start of the run, in epoch ms
 //   {{s:-9000.5}}   the same in epoch seconds
 //
@@ -24,6 +25,7 @@ const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "parit
 const HOUR = 3600;
 const STATE = "../home/.agent-yes"; // beside the case's directory: its HOME
 const GONE = [4194501, 4194502]; // above any pid_max
+const MANY = 24; // stand-ins r1 to r24
 
 const cases = [];
 const add = (name, args, more = {}) => cases.push({ name, args, ...more });
@@ -233,6 +235,23 @@ for (const command of ["ls", "status", "tail"])
     },
   );
 
+// A menu on the last rows, the cursor saved near their right end, and a few
+// characters that wrap and so scroll: xterm.js goes back one row higher.
+const wrapped = (up) =>
+  `${"\r\n".repeat(47)}Do you want to proceed?\r\n❯ 1. Yes${csi("50;190H")}\x1b7${"x".repeat(20)}\x1b8` +
+  csi(`${up}A`, "2K");
+for (const [name, log] of [
+  ["a cursor saved before the screen scrolled, up 1", wrapped(1)],
+  ["a cursor saved before the screen scrolled, up 2", wrapped(2)],
+  ["a title with the end of a string in it", `\x1b]0;a\u009c${MENU}\x07`],
+  ["a kitty string with a letter beyond ASCII", `\x1b_Gé${MENU}\x1b\\`],
+])
+  add(`status: ${name}`, ["status", "{{pid:a}}"], {
+    ...world({ agents: [agent("a")], logs: { "a.raw.log": log } }),
+    normalize: age,
+    handback: "vt100-ctt would draw it otherwise",
+  });
+
 const git = [
   "git init -q -b topic repo",
   "git -C repo -c user.name=t -c user.email=t commit -q --allow-empty -m one",
@@ -242,6 +261,36 @@ const inRepo = world({ agents: [agent("a", { cwd: "<CWD>/repo" })], logs: { "a.r
 add("ls: branch and changes of the agent's repository", ["ls"], {
   ...inRepo,
   setup: [...git, ...inRepo.setup],
+});
+// Two repositories, one of them with two agents, and a directory without one.
+const twoRepos = world({
+  agents: [
+    agent("a", { cwd: "<CWD>/repo" }),
+    agent("b", { cwd: "<CWD>/other" }),
+    agent("c", { cwd: "<CWD>/repo/deep" }),
+    agent("r1", { cwd: "<CWD>/plain" }),
+  ],
+  logs: { "a.raw.log": DONE, "b.raw.log": DONE, "c.raw.log": DONE, "r1.raw.log": DONE },
+  files: { "repo/deep/file": "", "plain/file": "" },
+});
+add("ls: two repositories, one with two agents", ["ls"], {
+  ...twoRepos,
+  setup: [...git, "git init -q -b second other", "touch other/1 other/2", ...twoRepos.setup],
+});
+// More than the binary asks at the same time (MOST_GITS in rs/src/cli_read.rs).
+const many = Array.from({ length: MANY }, (_, i) => `r${i + 1}`);
+const manyRepos = world({
+  agents: many.map((name, i) =>
+    agent(name, { cwd: `<CWD>/${name}`, started_at: `{{ms:${-9000 - i}}}` }),
+  ),
+  logs: Object.fromEntries(many.map((name) => [`${name}.raw.log`, DONE])),
+});
+add(`ls: ${MANY} repositories`, ["ls"], {
+  ...manyRepos,
+  setup: [
+    `for i in $(seq ${MANY}); do git init -q -b "topic$i" "r$i" && touch "r$i/new"; done`,
+    ...manyRepos.setup,
+  ],
 });
 const asleep = world({
   agents: [agent("a", { cwd: "<CWD>" }), agent("b", { cwd: "<HOME>" })],
@@ -331,10 +380,12 @@ const patched = world({
 });
 add("ls --json: several lines about one agent", ["ls", "--json"], { ...patched, normalize: age });
 
-add("ls --json: the hash of a sender's token", ["ls", "--json"], {
+// Two runs of the same JavaScript, which today prints the value: this proves that
+// the binary leaves the decision to it, and not that the value is kept back.
+add("ls --json: a record with a sender_token_hash is left to the JavaScript", ["ls", "--json"], {
   ...world({ agents: [agent("a", { sender_token_hash: "00" })], logs: { "a.raw.log": DONE } }),
   normalize: age,
-  handback: "the JavaScript knows whether the field may be shown",
+  handback: "whether to show the field is the JavaScript's to say: it does, until PR #763",
 });
 for (const command of ["ls", "status"])
   add(`${command}: a record of process 0`, [command, ...(command === "ls" ? [] : ["claude"])], {

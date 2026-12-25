@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1661,8 +1661,8 @@ fn flatten_forest<'a>(records: &'a [EnrichedRecord]) -> Vec<FlatRow<'a>> {
 // Git & badge helpers for `ay ls`
 // ---------------------------------------------------------------------------
 
-/// `gitStatusOnce` for each of the directories. They are asked at the same time
-/// and get 2 s per step, so that one dead mount does not hold up the table.
+/// `gitStatusOnce` for each of the directories. Many are asked at the same time
+/// and each git gets 2 s, so that a dead mount does not hold up the table.
 fn git_status(workdirs: HashSet<String>) -> HashMap<String, GitInfo> {
     let roots = ask_git(workdirs, &["rev-parse", "--show-toplevel"]);
     let roots: HashMap<String, String> = roots
@@ -1684,37 +1684,72 @@ fn git_status(workdirs: HashSet<String>) -> HashMap<String, GitInfo> {
 }
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// What git then gets to remove its index.lock, before it is killed.
+const GIT_GRACE: Duration = Duration::from_millis(300);
+/// How many run at the same time. Each needs a few open files and two threads,
+/// and a process may be allowed no more than 256 files.
+const MOST_GITS: usize = 16;
 
 /// What a git command prints in each directory, where it succeeds in time.
 fn ask_git(dirs: HashSet<String>, args: &'static [&'static str]) -> HashMap<String, String> {
+    ask_each(dirs, move |dir| run_git(args, dir))
+}
+
+/// The answers for the directories, of a question that takes no longer than a
+/// git does. One that takes longer all the same makes room for the next.
+fn ask_each<F>(dirs: HashSet<String>, ask: F) -> HashMap<String, String>
+where
+    F: Fn(&str) -> Option<String> + Clone + Send + 'static,
+{
+    let limit = GIT_TIMEOUT + GIT_GRACE + Duration::from_millis(200);
     let (tx, answers) = mpsc::channel();
-    let mut open = dirs.len();
-    for dir in dirs {
-        let tx = tx.clone();
-        // Not joined: even starting a process in a dead mount can hang.
-        std::thread::spawn(move || {
-            let out = run_git(args, &dir);
-            let _ = tx.send((dir, out));
-        });
-    }
-    let deadline = Instant::now() + GIT_TIMEOUT + Duration::from_millis(200);
+    let mut waiting: Vec<String> = dirs.into_iter().collect();
+    let mut asked: HashMap<String, Instant> = HashMap::new();
     let mut found = HashMap::new();
-    while open > 0 {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let Ok((dir, out)) = answers.recv_timeout(left) else {
-            break;
+    loop {
+        while asked.len() < MOST_GITS {
+            let Some(dir) = waiting.pop() else {
+                break;
+            };
+            let (tx, ask, of) = (tx.clone(), ask.clone(), dir.clone());
+            // Not joined: even starting a process in a dead mount can hang.
+            let thread = std::thread::Builder::new().spawn(move || {
+                let out = ask(&of);
+                let _ = tx.send((of, out));
+            });
+            if thread.is_ok() {
+                asked.insert(dir, Instant::now());
+            } else if !asked.is_empty() {
+                // No thread to be had: once one of the others has ended.
+                waiting.push(dir);
+                break;
+            }
+        }
+        let Some(first) = asked.values().min() else {
+            return found;
         };
-        open -= 1;
-        found.extend(out.map(|out| (dir, out)));
+        match answers.recv_timeout(limit.saturating_sub(first.elapsed())) {
+            Ok((dir, out)) => {
+                asked.remove(&dir);
+                found.extend(out.map(|out| (dir, out)));
+            }
+            Err(_) => asked.retain(|_, since| since.elapsed() < limit),
+        }
     }
-    found
 }
 
 fn run_git(args: &[&str], dir: &str) -> Option<String> {
+    let mut git = Command::new("git");
+    git.args(args).current_dir(dir);
+    printed_in_time(git)
+}
+
+/// What a command prints, if it succeeds within `GIT_TIMEOUT`. It has ended
+/// afterwards, or was killed; processes it started itself (git by a wrapper
+/// script, say) are left to end by themselves.
+fn printed_in_time(mut command: Command) -> Option<String> {
     let deadline = Instant::now() + GIT_TIMEOUT;
-    let mut git = Command::new("git")
-        .args(args)
-        .current_dir(dir)
+    let mut git = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1722,20 +1757,17 @@ fn run_git(args: &[&str], dir: &str) -> Option<String> {
         .ok()?;
     let mut stdout = git.stdout.take()?;
     let (tx, printed) = mpsc::channel();
-    std::thread::spawn(move || {
+    // Without a thread nothing is ever sent, which `recv_timeout` says at once.
+    let _ = std::thread::Builder::new().spawn(move || {
         let mut out = Vec::new();
         let _ = stdout.read_to_end(&mut out);
         let _ = tx.send(out);
     });
-    let out = printed.recv_timeout(GIT_TIMEOUT).ok();
-    while let Some(out) = &out {
-        match git.try_wait() {
-            Ok(Some(status)) => {
-                let text = || String::from_utf8_lossy(out).into_owned();
-                return status.success().then(text);
-            }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
-            _ => break,
+    let left = deadline.saturating_duration_since(Instant::now());
+    if let Ok(out) = printed.recv_timeout(left) {
+        if let Some(status) = ended_by(&mut git, deadline) {
+            let text = || String::from_utf8_lossy(&out).into_owned();
+            return status.success().then(text);
         }
     }
     // Asked to end, not killed, git removes its index.lock.
@@ -1744,9 +1776,23 @@ fn run_git(args: &[&str], dir: &str) -> Option<String> {
     unsafe {
         libc::kill(git.id() as libc::pid_t, libc::SIGTERM);
     }
-    #[cfg(not(unix))]
+    #[cfg(unix)]
+    if ended_by(&mut git, Instant::now() + GIT_GRACE).is_some() {
+        return None;
+    }
     let _ = git.kill();
     None
+}
+
+/// How the process ended, if it does so before `deadline`.
+fn ended_by(process: &mut Child, deadline: Instant) -> Option<ExitStatus> {
+    loop {
+        match process.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
+            _ => return None,
+        }
+    }
 }
 
 fn badge_label(id: &str) -> String {
@@ -1971,7 +2017,8 @@ fn list(args: &[String]) -> Native<i32> {
     };
     let unreachable = find_unreachable(&records)?;
     if json_out {
-        // PR #763 adds this field and keeps it out of what the JavaScript prints.
+        // Whether this may be printed is for the JavaScript to say. For now it
+        // does print it; PR #763 brings the field and takes it out there.
         if records
             .iter()
             .any(|r| r.raw.get("sender_token_hash").is_some())
@@ -4016,6 +4063,55 @@ mod tests {
         let start = Instant::now();
         assert_eq!(run_git(&alias, &here), None);
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_ignores_the_request_to_end_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut stubborn = Command::new("sh");
+        stubborn
+            .args([
+                "-c",
+                "trap '' TERM; echo $$ > pid; while :; do sleep 1; done",
+            ])
+            .current_dir(dir.path());
+        assert_eq!(printed_in_time(stubborn), None);
+        let pid = fs::read_to_string(dir.path().join("pid")).unwrap();
+        let pid: libc::pid_t = pid.trim().parse().unwrap();
+        // It is this process's child, so the pid is not another's before this.
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut status = 0;
+        // SAFETY: plain syscall; `status` outlives it.
+        while unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } == 0 {
+            assert!(Instant::now() < end, "still running");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL);
+    }
+
+    #[test]
+    fn many_directories_are_asked_a_few_at_a_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static NOW: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        let dirs: HashSet<String> = (0..120).map(|i| i.to_string()).collect();
+        let found = ask_each(dirs.clone(), |dir| {
+            MOST.fetch_max(NOW.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(Duration::from_millis(2));
+            NOW.fetch_sub(1, SeqCst);
+            Some(dir.to_string())
+        });
+        assert_eq!(found.into_keys().collect::<HashSet<_>>(), dirs);
+        assert!(MOST.load(SeqCst) <= MOST_GITS);
+        // As many as run at the same time never answer: the others still do.
+        let found = ask_each(dirs, |dir| {
+            if dir.parse::<usize>().unwrap() < MOST_GITS {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            Some(dir.to_string())
+        });
+        assert_eq!(found.len(), 120 - MOST_GITS);
     }
 
     #[test]

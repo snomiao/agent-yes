@@ -50,7 +50,9 @@ let failed = false;
 try {
   const fifos = { none: path.join(work, "none.stdin") };
   execFileSync("mkfifo", [fifos.none]);
-  for (const name of ["a", "b", "c"]) {
+  // r1 to r24: as many as rs/parity/cases.mjs has MANY.
+  const many = Array.from({ length: 24 }, (_, i) => `r${i + 1}`);
+  for (const name of ["a", "b", "c", ...many]) {
     fifos[name] = path.join(work, `${name}.stdin`);
     execFileSync("mkfifo", [fifos[name]]);
     const child = spawn("sh", ["-c", 'exec sleep 86400 3<>"$1"', "sh", fifos[name]], {

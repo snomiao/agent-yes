@@ -2178,6 +2178,122 @@
       "handback": "vt100-ctt would draw it otherwise"
     },
     {
+      "name": "status: a cursor saved before the screen scrolled, up 1",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\nDo you want to proceed?\r\n❯ 1. Yes\u001b[50;190H\u001b7xxxxxxxxxxxxxxxxxxxx\u001b8\u001b[1A\u001b[2K"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ],
+      "handback": "vt100-ctt would draw it otherwise"
+    },
+    {
+      "name": "status: a cursor saved before the screen scrolled, up 2",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\nDo you want to proceed?\r\n❯ 1. Yes\u001b[50;190H\u001b7xxxxxxxxxxxxxxxxxxxx\u001b8\u001b[2A\u001b[2K"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ],
+      "handback": "vt100-ctt would draw it otherwise"
+    },
+    {
+      "name": "status: a title with the end of a string in it",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "\u001b]0;aDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n\u0007"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ],
+      "handback": "vt100-ctt would draw it otherwise"
+    },
+    {
+      "name": "status: a kitty string with a letter beyond ASCII",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "\u001b_GéDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n\u001b\\"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ],
+      "handback": "vt100-ctt would draw it otherwise"
+    },
+    {
       "name": "ls: branch and changes of the agent's repository",
       "args": [
         "ls"
@@ -2191,6 +2307,66 @@
         "git -C repo -c user.name=t -c user.email=t commit -q --allow-empty -m one",
         "touch repo/new",
         "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "ls: two repositories, one with two agents",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "repo/deep/file": "",
+        "plain/file": "",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>/repo\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/other\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"<CWD>/repo/deep\",\"log_file\":\"<HOME>/logs/c.raw.log\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":{{pid:r1}},\"cli\":\"claude\",\"prompt\":\"work on r1\",\"cwd\":\"<CWD>/plain\",\"log_file\":\"<HOME>/logs/r1.raw.log\",\"fifo_file\":\"{{fifo:r1}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"723130303030\"}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/c.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r1.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "git init -q -b topic repo",
+        "git -C repo -c user.name=t -c user.email=t commit -q --allow-empty -m one",
+        "touch repo/new",
+        "git init -q -b second other",
+        "touch other/1 other/2",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/c.raw.log {{s:-9000}} <HOME>/logs/r1.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "ls: 24 repositories",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:r1}},\"cli\":\"claude\",\"prompt\":\"work on r1\",\"cwd\":\"<CWD>/r1\",\"log_file\":\"<HOME>/logs/r1.raw.log\",\"fifo_file\":\"{{fifo:r1}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"723130303030\"}\n{\"pid\":{{pid:r2}},\"cli\":\"claude\",\"prompt\":\"work on r2\",\"cwd\":\"<CWD>/r2\",\"log_file\":\"<HOME>/logs/r2.raw.log\",\"fifo_file\":\"{{fifo:r2}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9001}},\"wrapper_pid\":null,\"agent_id\":\"723230303030\"}\n{\"pid\":{{pid:r3}},\"cli\":\"claude\",\"prompt\":\"work on r3\",\"cwd\":\"<CWD>/r3\",\"log_file\":\"<HOME>/logs/r3.raw.log\",\"fifo_file\":\"{{fifo:r3}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9002}},\"wrapper_pid\":null,\"agent_id\":\"723330303030\"}\n{\"pid\":{{pid:r4}},\"cli\":\"claude\",\"prompt\":\"work on r4\",\"cwd\":\"<CWD>/r4\",\"log_file\":\"<HOME>/logs/r4.raw.log\",\"fifo_file\":\"{{fifo:r4}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9003}},\"wrapper_pid\":null,\"agent_id\":\"723430303030\"}\n{\"pid\":{{pid:r5}},\"cli\":\"claude\",\"prompt\":\"work on r5\",\"cwd\":\"<CWD>/r5\",\"log_file\":\"<HOME>/logs/r5.raw.log\",\"fifo_file\":\"{{fifo:r5}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9004}},\"wrapper_pid\":null,\"agent_id\":\"723530303030\"}\n{\"pid\":{{pid:r6}},\"cli\":\"claude\",\"prompt\":\"work on r6\",\"cwd\":\"<CWD>/r6\",\"log_file\":\"<HOME>/logs/r6.raw.log\",\"fifo_file\":\"{{fifo:r6}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9005}},\"wrapper_pid\":null,\"agent_id\":\"723630303030\"}\n{\"pid\":{{pid:r7}},\"cli\":\"claude\",\"prompt\":\"work on r7\",\"cwd\":\"<CWD>/r7\",\"log_file\":\"<HOME>/logs/r7.raw.log\",\"fifo_file\":\"{{fifo:r7}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9006}},\"wrapper_pid\":null,\"agent_id\":\"723730303030\"}\n{\"pid\":{{pid:r8}},\"cli\":\"claude\",\"prompt\":\"work on r8\",\"cwd\":\"<CWD>/r8\",\"log_file\":\"<HOME>/logs/r8.raw.log\",\"fifo_file\":\"{{fifo:r8}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9007}},\"wrapper_pid\":null,\"agent_id\":\"723830303030\"}\n{\"pid\":{{pid:r9}},\"cli\":\"claude\",\"prompt\":\"work on r9\",\"cwd\":\"<CWD>/r9\",\"log_file\":\"<HOME>/logs/r9.raw.log\",\"fifo_file\":\"{{fifo:r9}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9008}},\"wrapper_pid\":null,\"agent_id\":\"723930303030\"}\n{\"pid\":{{pid:r10}},\"cli\":\"claude\",\"prompt\":\"work on r10\",\"cwd\":\"<CWD>/r10\",\"log_file\":\"<HOME>/logs/r10.raw.log\",\"fifo_file\":\"{{fifo:r10}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9009}},\"wrapper_pid\":null,\"agent_id\":\"723130303030\"}\n{\"pid\":{{pid:r11}},\"cli\":\"claude\",\"prompt\":\"work on r11\",\"cwd\":\"<CWD>/r11\",\"log_file\":\"<HOME>/logs/r11.raw.log\",\"fifo_file\":\"{{fifo:r11}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9010}},\"wrapper_pid\":null,\"agent_id\":\"723131303030\"}\n{\"pid\":{{pid:r12}},\"cli\":\"claude\",\"prompt\":\"work on r12\",\"cwd\":\"<CWD>/r12\",\"log_file\":\"<HOME>/logs/r12.raw.log\",\"fifo_file\":\"{{fifo:r12}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9011}},\"wrapper_pid\":null,\"agent_id\":\"723132303030\"}\n{\"pid\":{{pid:r13}},\"cli\":\"claude\",\"prompt\":\"work on r13\",\"cwd\":\"<CWD>/r13\",\"log_file\":\"<HOME>/logs/r13.raw.log\",\"fifo_file\":\"{{fifo:r13}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9012}},\"wrapper_pid\":null,\"agent_id\":\"723133303030\"}\n{\"pid\":{{pid:r14}},\"cli\":\"claude\",\"prompt\":\"work on r14\",\"cwd\":\"<CWD>/r14\",\"log_file\":\"<HOME>/logs/r14.raw.log\",\"fifo_file\":\"{{fifo:r14}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9013}},\"wrapper_pid\":null,\"agent_id\":\"723134303030\"}\n{\"pid\":{{pid:r15}},\"cli\":\"claude\",\"prompt\":\"work on r15\",\"cwd\":\"<CWD>/r15\",\"log_file\":\"<HOME>/logs/r15.raw.log\",\"fifo_file\":\"{{fifo:r15}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9014}},\"wrapper_pid\":null,\"agent_id\":\"723135303030\"}\n{\"pid\":{{pid:r16}},\"cli\":\"claude\",\"prompt\":\"work on r16\",\"cwd\":\"<CWD>/r16\",\"log_file\":\"<HOME>/logs/r16.raw.log\",\"fifo_file\":\"{{fifo:r16}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9015}},\"wrapper_pid\":null,\"agent_id\":\"723136303030\"}\n{\"pid\":{{pid:r17}},\"cli\":\"claude\",\"prompt\":\"work on r17\",\"cwd\":\"<CWD>/r17\",\"log_file\":\"<HOME>/logs/r17.raw.log\",\"fifo_file\":\"{{fifo:r17}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9016}},\"wrapper_pid\":null,\"agent_id\":\"723137303030\"}\n{\"pid\":{{pid:r18}},\"cli\":\"claude\",\"prompt\":\"work on r18\",\"cwd\":\"<CWD>/r18\",\"log_file\":\"<HOME>/logs/r18.raw.log\",\"fifo_file\":\"{{fifo:r18}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9017}},\"wrapper_pid\":null,\"agent_id\":\"723138303030\"}\n{\"pid\":{{pid:r19}},\"cli\":\"claude\",\"prompt\":\"work on r19\",\"cwd\":\"<CWD>/r19\",\"log_file\":\"<HOME>/logs/r19.raw.log\",\"fifo_file\":\"{{fifo:r19}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9018}},\"wrapper_pid\":null,\"agent_id\":\"723139303030\"}\n{\"pid\":{{pid:r20}},\"cli\":\"claude\",\"prompt\":\"work on r20\",\"cwd\":\"<CWD>/r20\",\"log_file\":\"<HOME>/logs/r20.raw.log\",\"fifo_file\":\"{{fifo:r20}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9019}},\"wrapper_pid\":null,\"agent_id\":\"723230303030\"}\n{\"pid\":{{pid:r21}},\"cli\":\"claude\",\"prompt\":\"work on r21\",\"cwd\":\"<CWD>/r21\",\"log_file\":\"<HOME>/logs/r21.raw.log\",\"fifo_file\":\"{{fifo:r21}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9020}},\"wrapper_pid\":null,\"agent_id\":\"723231303030\"}\n{\"pid\":{{pid:r22}},\"cli\":\"claude\",\"prompt\":\"work on r22\",\"cwd\":\"<CWD>/r22\",\"log_file\":\"<HOME>/logs/r22.raw.log\",\"fifo_file\":\"{{fifo:r22}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9021}},\"wrapper_pid\":null,\"agent_id\":\"723232303030\"}\n{\"pid\":{{pid:r23}},\"cli\":\"claude\",\"prompt\":\"work on r23\",\"cwd\":\"<CWD>/r23\",\"log_file\":\"<HOME>/logs/r23.raw.log\",\"fifo_file\":\"{{fifo:r23}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9022}},\"wrapper_pid\":null,\"agent_id\":\"723233303030\"}\n{\"pid\":{{pid:r24}},\"cli\":\"claude\",\"prompt\":\"work on r24\",\"cwd\":\"<CWD>/r24\",\"log_file\":\"<HOME>/logs/r24.raw.log\",\"fifo_file\":\"{{fifo:r24}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9023}},\"wrapper_pid\":null,\"agent_id\":\"723234303030\"}\n",
+        "../home/logs/r1.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r2.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r3.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r4.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r5.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r6.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r7.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r8.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r9.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r10.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r11.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r12.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r13.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r14.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r15.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r16.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r17.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r18.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r19.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r20.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r21.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r22.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r23.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r24.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "for i in $(seq 24); do git init -q -b \"topic$i\" \"r$i\" && touch \"r$i/new\"; done",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/r1.raw.log {{s:-9000}} <HOME>/logs/r2.raw.log {{s:-9000}} <HOME>/logs/r3.raw.log {{s:-9000}} <HOME>/logs/r4.raw.log {{s:-9000}} <HOME>/logs/r5.raw.log {{s:-9000}} <HOME>/logs/r6.raw.log {{s:-9000}} <HOME>/logs/r7.raw.log {{s:-9000}} <HOME>/logs/r8.raw.log {{s:-9000}} <HOME>/logs/r9.raw.log {{s:-9000}} <HOME>/logs/r10.raw.log {{s:-9000}} <HOME>/logs/r11.raw.log {{s:-9000}} <HOME>/logs/r12.raw.log {{s:-9000}} <HOME>/logs/r13.raw.log {{s:-9000}} <HOME>/logs/r14.raw.log {{s:-9000}} <HOME>/logs/r15.raw.log {{s:-9000}} <HOME>/logs/r16.raw.log {{s:-9000}} <HOME>/logs/r17.raw.log {{s:-9000}} <HOME>/logs/r18.raw.log {{s:-9000}} <HOME>/logs/r19.raw.log {{s:-9000}} <HOME>/logs/r20.raw.log {{s:-9000}} <HOME>/logs/r21.raw.log {{s:-9000}} <HOME>/logs/r22.raw.log {{s:-9000}} <HOME>/logs/r23.raw.log {{s:-9000}} <HOME>/logs/r24.raw.log {{s:-9000}}"
       ]
     },
     {
@@ -2427,7 +2603,7 @@
       ]
     },
     {
-      "name": "ls --json: the hash of a sender's token",
+      "name": "ls --json: a record with a sender_token_hash is left to the JavaScript",
       "args": [
         "ls",
         "--json"
@@ -2453,7 +2629,7 @@
           "\"idle_for_s\": <N>"
         ]
       ],
-      "handback": "the JavaScript knows whether the field may be shown"
+      "handback": "whether to show the field is the JavaScript's to say: it does, until PR #763"
     },
     {
       "name": "ls: a record of process 0",

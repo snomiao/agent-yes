@@ -56,8 +56,9 @@ struct Input {
     /// The last thing was a printed character, which a mark can join.
     printed: bool,
     alternate: bool,
-    /// Columns printed since the cursor was saved, once it was.
-    since_save: Option<usize>,
+    /// Whether the two may disagree by now about where the saved cursor is, once
+    /// one was saved; on the normal and on the alternate screen.
+    moved: [Option<bool>; 2],
     /// The alternate screen was entered and the cursor not placed yet: where it
     /// is then, the two disagree.
     lost: bool,
@@ -84,7 +85,7 @@ impl Input {
             replaced: [Vec::new(), Vec::new()],
             printed: false,
             alternate: false,
-            since_save: None,
+            moved: [None; 2],
             lost: false,
             region: false,
             top: 1,
@@ -167,9 +168,8 @@ impl Input {
         self.col += columns;
         if self.col > self.cols {
             self.col = (self.col - 1) % self.cols + 1;
-        }
-        if let (Some(n), false) = (&mut self.since_save, self.alternate) {
-            *n = n.saturating_add(columns);
+            // On the last row.
+            self.scrolled();
         }
     }
 
@@ -177,22 +177,21 @@ impl Input {
     /// it is another row once the screen has scrolled.
     fn scrolled(&mut self) {
         if !self.alternate {
-            self.since_save = self.since_save.map(|_| usize::MAX);
+            self.moved[0] = self.moved[0].map(|_| true);
         }
     }
 
     fn save(&mut self) {
-        if !self.alternate {
-            self.since_save = Some(0);
-        }
-        self.saved_col[usize::from(self.alternate)] = self.col;
+        let screen = usize::from(self.alternate);
+        self.moved[screen] = Some(self.lost);
+        self.saved_col[screen] = self.col;
     }
 
     fn restore(&mut self) -> Option<()> {
         self.row = 0;
-        self.col = self.saved_col[usize::from(self.alternate)];
-        let moved = self.since_save.is_some_and(|n| n >= self.cols);
-        (self.alternate || !moved).then_some(())
+        let screen = usize::from(self.alternate);
+        self.col = self.saved_col[screen];
+        (self.moved[screen] != Some(true)).then_some(())
     }
 
     fn print(&mut self, c: char) -> Option<()> {
@@ -266,6 +265,10 @@ impl Input {
                 let end = rest[2..].iter().position(|b| {
                     *b == 0x1b || (*b == 0x07 && kind == b']') || *b == 0x18 || *b == 0x1a
                 });
+                let text = &rest[2..end.map_or(rest.len(), |i| i + 2)];
+                if !stays_inside(text, kind == b']') {
+                    return None;
+                }
                 // Nothing after it can be seen, or it draws nothing itself.
                 self.printed = false;
                 match end.map(|i| i + 2) {
@@ -339,7 +342,11 @@ impl Input {
                             self.save();
                         }
                         (true, true) => return None,
-                        (false, true) => self.col = self.saved_col[0],
+                        (false, true) => {
+                            self.col = self.saved_col[0];
+                            // Only xterm.js still has it when it comes back.
+                            self.moved[1] = self.moved[1].map(|_| true);
+                        }
                         (false, false) => self.restore()?,
                     }
                     self.alternate = enter;
@@ -416,7 +423,13 @@ impl Input {
             }
             b'K' if one && first <= 2 => {}
             // Not 1: xterm.js can throw on it.
-            b'J' if one && matches!(first, 0 | 2 | 3) => self.other_history |= first == 3,
+            b'J' if one && matches!(first, 0 | 2 | 3) => {
+                if first == 3 {
+                    // It forgets the scrollback, and so the line of a saved cursor.
+                    self.scrolled();
+                    self.other_history = true;
+                }
+            }
             b'S' if one => self.other_history |= !self.alternate,
             b'r' if one || two => {
                 let top = first.max(1);
@@ -452,6 +465,14 @@ impl Input {
         self.keep(format!("\x1b[{given}{}", char::from(last)).as_bytes());
         Some(used)
     }
+}
+
+/// Whether xterm.js reads all of `text` as the text of a control string. U+0080
+/// to U+009F end every kind of them; only in an OSC (`title`) are the characters
+/// after those more text.
+fn stays_inside(text: &[u8], title: bool) -> bool {
+    let inside = |c: char| c.is_ascii() || (title && c >= '\u{a0}');
+    std::str::from_utf8(text).is_ok_and(|text| text.chars().all(inside))
 }
 
 /// How many columns xterm.js (`UnicodeV6.ts`) gives a character beyond ASCII.
@@ -698,6 +719,54 @@ mod tests {
         assert!(rows(b"a\xffb", 10, 40, 0).is_none());
         let cut = &"✅ab✅".as_bytes()[1..7];
         assert_eq!(rows(cut, 10, 40, 0), Some(vec!["ab".to_string()]));
+    }
+
+    /// xterm.js keeps the line of a saved cursor and not its row.
+    #[test]
+    fn a_saved_cursor_is_left_to_the_javascript_once_it_may_be_elsewhere() {
+        let bottom = "\x1b[10;38H\x1b7";
+        for text in [
+            format!("{bottom}xxxxx\x1b8"),   // a few characters that wrap
+            format!("{bottom}日本日\x1b[u"), // and wide ones
+            // A scrollback that is forgotten.
+            format!("{}\x1b7\x1b[3J\x1b8", "\r\n".repeat(12)),
+            // The alternate screen: saved on another visit, or nobody knows where.
+            "\x1b[?1049h\x1b[H\x1b7\x1b[?1049l\x1b[?1049h\x1b8\x1b[H".to_string(),
+            "a\x1b[?1049h\x1b7\x1b[H\x1b8".to_string(),
+        ] {
+            assert!(rows(text.as_bytes(), 10, 40, 1).is_none(), "{text:?}");
+        }
+        // A line that is just full does not wrap.
+        let full = shown(&format!("{bottom}xxx\x1b8y")).unwrap();
+        assert_eq!(full.trim_start_matches('|').trim_start(), "yxx");
+        let visit = "\x1b[?1049h\x1b[2;3H\x1b7\x1b[Hab\x1b8c";
+        assert_eq!(shown(visit).as_deref(), Some("ab|  c"));
+    }
+
+    #[test]
+    fn a_control_string_ends_where_xterm_js_ends_it() {
+        for text in [
+            "\x1b]0;a\u{9c}b\x07c",
+            "\x1b]0;a\u{85}b\x1b\\c",
+            "\x1b]0;a\u{9b}2Jb",
+            "\x1bP$q\u{90}b\x1b\\c",
+            "\x1bP1é2\x1b\\c",
+            "\x1b_Gaéb\x1b\\c",
+            "\x1b^a日b",
+            "\x1b]0;a\x18b",
+        ] {
+            assert_eq!(shown(text), None, "{text:?}");
+        }
+        assert!(rows(b"\x1b]0;a\x9cb\x07c", 10, 40, 0).is_none());
+        for text in [
+            "\x1b]0;✳ é日\u{a0}\x07c",
+            "\x1b]0;a\nb\x7f\x1b\\c",
+            "\x1bP$qm\x07\x1b\\c",
+            "c\x1b]0;never ended ✳",
+            "c\x1b_Ga=q\x1b",
+        ] {
+            assert_eq!(shown(text).as_deref(), Some("c"), "{text:?}");
+        }
     }
 
     #[test]
