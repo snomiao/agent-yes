@@ -116,7 +116,8 @@ if (process.argv.slice(2).some((a) => a === "--worktree" || a.startsWith("--work
   }
   if (isSubcommand(rawArg, managerCommands)) {
     const code = await runSubcommand(process.argv);
-    process.exit(code ?? 0);
+    const { exitAfterOutput } = await import("./exitAfterOutput.ts");
+    await exitAfterOutput(code ?? 0);
   }
   // Footgun guard: on the manager entry, a bare first word that is neither a
   // subcommand nor a known CLI is a typo or a newer subcommand on an older build

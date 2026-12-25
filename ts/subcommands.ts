@@ -1160,8 +1160,9 @@ export function isBareManagerInvocation(argv: string[], managerCommands: boolean
  *
  * Only capturing the REAL write's completion works. Probing afterwards with an
  * empty `write("")` — by return value, by drain event, or by callback — reports
- * ready while the big write is still queued (all three verified failing), so do
- * not "simplify" this into a flush helper at the exit site.
+ * ready while the big write is still queued (all three verified failing). Only
+ * the end of the stream comes after it: exitAfterOutput.ts waits for that, for
+ * every command that writes without waiting.
  */
 async function writeStdoutFlushed(text: string): Promise<void> {
   // Use the WRITE'S OWN RETURN VALUE, not a probe afterwards. `false` means the
