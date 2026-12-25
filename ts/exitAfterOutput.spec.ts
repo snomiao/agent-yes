@@ -22,6 +22,10 @@ beforeAll(() => {
     "writes.mjs",
     `import { exitAfterOutput, stopOutput } from "./exitAfterOutput.mjs";
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {});
+    if (process.argv[2] === "late") {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      process.stderr.write("late\\n");
+    }
     process.stdout.write(("-".repeat(69) + "\\n").repeat(${LINES}));
     if (process.argv[2] === "stopped") stopOutput();
     await exitAfterOutput(3);`,
@@ -137,6 +141,12 @@ describe.each(["bun", "node"])("a program that ends with exitAfterOutput, in %s"
     expect([stdout.length, stderr]).toEqual([70, "code 3\n"]);
   });
 
+  onPosix("ends with its own code when nobody reads its errors either", async () => {
+    const script = `("$@" 2>&1; echo "code $?" >&3) 3>&2 | true`;
+    const { stderr } = await start(shell(script, program("late"))).read();
+    expect(stderr).toBe("code 3\n");
+  });
+
   onPosix("ends at a signal while nobody reads", async () => {
     expect(await stalled(program(), "SIGTERM")).toEqual({ code: null, signal: "SIGTERM" });
     // One that came before has ended the command: nothing is waited for.
@@ -176,8 +186,21 @@ describe.skipIf(!has("bun"))("ay", () => {
     30_000,
   );
 
+  it.skipIf(!fs.existsSync("/dev/full"))("ls --json says that the disk is full", async () => {
+    const { code, stderr } = await start(shell(`"$@" > /dev/full`, ay("ls", "--json"))).read();
+    expect([code, stderr]).toEqual([1, expect.stringContaining("ENOSPC")]);
+  });
+
+  it.skipIf(!posix)("does not say that it found what it did not, when nobody reads", async () => {
+    const script = `("$@"; echo "code $?" >&2) | sleep 3`;
+    const until = ay("tail", LOG, "-n", `${LINES}`, "--until", "NEVER", "--timeout", "1s");
+    expect((await start(shell(script, until)).read()).stderr).toContain("code 2\n");
+  });
+
+  const channel = `"$@" ch mk alpha; "$@" ch send alpha "$(head -c 99999 /dev/zero | tr '\\0' x)"`;
   it.skipIf(!posix).each([
     ["tail -f", ay("tail", "-f", LOG, "-n", `${LINES}`)],
+    ["ch tail -f", shell(`(${channel}) > /dev/null 2>&1; exec "$@" ch tail alpha -f`, ay())],
     ["ls --watch", ay("ls", "--watch")],
     ["status --watch", ay("status", ASKS, "--watch")],
   ])(

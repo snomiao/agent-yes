@@ -16,6 +16,7 @@ import {
   type WebhookRouteConfig,
   type WebhookRouteFilters,
 } from "./webhookRouteStore.ts";
+import { stopOutput } from "./exitAfterOutput.ts";
 
 export type Endpoint = {
   id: string;
@@ -620,7 +621,10 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
   );
 
   const abort = new AbortController();
-  const stop = () => abort.abort();
+  const stop = () => {
+    stopOutput();
+    abort.abort();
+  };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   const serial = new Serial();

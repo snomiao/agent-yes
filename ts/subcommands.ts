@@ -1175,14 +1175,16 @@ async function writeStdoutFlushed(text: string): Promise<void> {
   const flushed = process.stdout.write(text);
   if (flushed === false) {
     const { stdout } = process;
-    await new Promise<void>((resolve) => {
-      const go = () => {
+    await new Promise<void>((resolve, reject) => {
+      const go = (error?: NodeJS.ErrnoException) => {
         clearTimeout(timer);
         stdout.off("drain", go).off("error", go);
-        resolve();
+        // EPIPE: its reader is gone. A full disk is an error.
+        if (error && error.code !== "EPIPE") reject(error);
+        else resolve();
       };
       const timer = setTimeout(go, 2000);
-      stdout.on("drain", go).on("error", go); // (error: its reader is gone)
+      stdout.on("drain", go).on("error", go);
     });
   }
 }

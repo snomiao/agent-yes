@@ -27,9 +27,12 @@ export async function exitAfterOutput(code: number): Promise<never> {
   if (!stopped && isPiped()) {
     // The command's own handlers have nothing to stop any more.
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.removeAllListeners(signal);
+    // Nor do they decide the exit code, when nobody reads the rest.
+    const { stdout, stderr } = process;
+    stdout.removeAllListeners("error");
+    stderr.on("error", () => {}); // it may be the same pipe
     await new Promise<void>((done) => {
-      const { stdout } = process;
-      stdout.on("error", () => done()); // nobody reads it any more
+      stdout.on("error", () => done());
       // In bun only the end comes after what is still queued, and it leaves the
       // pipe open. In node it shuts a socket down, also for the next command of the
       // shell that has the same one; there an empty write comes after the others.
