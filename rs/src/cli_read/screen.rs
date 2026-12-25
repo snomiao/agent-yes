@@ -6,7 +6,7 @@
 //! looser todo anchor; the TypeScript CLI does none of that.
 
 use super::js;
-use crate::config_loader::{compile_regex_list, ConfigFile};
+use crate::config_loader::{compile_regex_list, ConfigFile, RegexSource};
 use once_cell::sync::Lazy;
 use regex::Regex;
 
@@ -26,9 +26,18 @@ pub fn patterns(cli: &str) -> Option<Patterns> {
         serde_yaml::from_str(include_str!("../../default.config.yaml")).unwrap_or_default()
     });
     let raw = DEFAULTS.clis.get(cli)?;
+    let compile = |list: &Option<Vec<RegexSource>>| {
+        let mut list = list.clone();
+        for source in list.iter_mut().flatten() {
+            let (RegexSource::Pattern(pattern) | RegexSource::Structured { pattern, .. }) = source;
+            // JavaScript's digits are ASCII only.
+            *pattern = pattern.replace(r"\d", "[0-9]");
+        }
+        compile_regex_list(list).ok()
+    };
     Some(Patterns {
-        needs_input: compile_regex_list(raw.needs_input.clone()).ok()?,
-        working: compile_regex_list(raw.working.clone()).ok()?,
+        needs_input: compile(&raw.needs_input)?,
+        working: compile(&raw.working)?,
     })
 }
 
@@ -268,6 +277,7 @@ mod tests {
         assert_eq!(needs_input(&busy, &claude), None);
         assert!(is_working(&busy, &claude.working));
         assert!(patterns("no-such-cli").is_none());
+        assert_eq!(needs_input(&rows(&["❯ ٣. Yes"]), &claude), None);
     }
 
     #[test]

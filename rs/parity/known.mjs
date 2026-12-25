@@ -1,5 +1,6 @@
 // Where the binary differs from the TypeScript on purpose, one case each.
-// run.mjs fails when one of them stops differing, so that this list stays true.
+// run.mjs fails when one of them stops differing, so that this list stays true,
+// and when the binary prints something else than rs/parity/known.json says.
 //
 // `why` is for the reader; parity.mjs ignores it.
 const agents = {
@@ -7,7 +8,7 @@ const agents = {
     .map(
       (name) =>
         `{"pid":{{pid:${name}}},"cli":"claude","prompt":null,"cwd":"/srv/demo/${name}","log_file":null,` +
-        `"status":"active","exit_code":null,"exit_reason":null,"started_at":{{ms:-90}}}\n`,
+        `"status":"active","exit_code":null,"exit_reason":null,"started_at":{{ms:-9000}}}\n`,
     )
     .join(""),
 };
@@ -28,6 +29,16 @@ export default [
     args: ["ls", "--latest"],
     files: agents,
     why: "The TypeScript lists every agent although its help says only the most recent one.",
+  },
+  {
+    name: "ls --latest --json",
+    args: ["ls", "--latest", "--json"],
+    files: agents,
+    normalize: [
+      ['"last_active": "[^"]+"', '"last_active": <T>'],
+      ['"idle_for_s": (?:9|10)\\d{3}(?!\\d)', '"idle_for_s": <N>'],
+    ],
+    why: "The same for scripts: one row, where the TypeScript prints all.",
   },
   {
     name: "note --clear",

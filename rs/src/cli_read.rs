@@ -9,9 +9,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, TimeZone};
+use once_cell::sync::Lazy;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -28,6 +31,7 @@ use crate::vterm;
 
 mod js;
 mod screen;
+mod xterm;
 
 use js::{Js, JsObj};
 
@@ -79,6 +83,9 @@ const TASKS_TAIL_BYTES: u64 = 256 * 1024;
 /// `scrollback` of the terminal in `renderRawLogLines` keeps more rows than
 /// ours: a log that fills ours is left to the JavaScript.
 const MAX_RENDER_ROWS: usize = vterm::SCROLLBACK_ROWS;
+/// A smaller screen than any agent draws on; vt100-ctt panics on the smallest.
+const MIN_RENDER_ROWS: u16 = 4;
+const MIN_RENDER_COLS: u16 = 8;
 
 // ---------------------------------------------------------------------------
 // Dispatch entry point
@@ -289,7 +296,12 @@ fn wants_help(args: &[String]) -> bool {
 fn stay_local(keyword: Option<&str>, aliases: &[String]) -> Native<()> {
     match fs::read_to_string(global_dir().join("remotes.yaml")) {
         Ok(raw) => {
-            serde_yaml::from_str::<serde_yaml::Value>(&raw).map_err(|_| OnlyJs)?;
+            let doc: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|_| OnlyJs)?;
+            // `123:` is an alias there too: JavaScript's keys are all text.
+            let remotes = doc.get("remotes").and_then(|r| r.as_mapping());
+            if remotes.is_some_and(|map| map.keys().any(|alias| !alias.is_string())) {
+                return Err(OnlyJs);
+            }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(OnlyJs),
@@ -421,7 +433,7 @@ pub struct EnrichedRecord {
     pub record: PidRecord,
     pub workdir: String,
     pub workdir_source: &'static str,
-    pub workdir_at: Option<i64>,
+    pub workdir_at: Option<f64>,
     /// The registry's own fields in the registry's own order, for `--json`.
     raw: JsObj,
 }
@@ -460,11 +472,11 @@ impl EnrichedRecord {
 #[derive(Debug, Deserialize)]
 struct WorkdirSampleFile {
     workdir: String,
-    at: i64,
+    at: f64,
     agent_id: Option<String>,
 }
 
-fn resolve_workdir(record: &PidRecord) -> (String, &'static str, Option<i64>) {
+fn resolve_workdir(record: &PidRecord) -> (String, &'static str, Option<f64>) {
     if record.status == "exited" {
         return (record.cwd.clone(), "spawn", None);
     }
@@ -855,6 +867,10 @@ pub fn list_records(keyword: Option<&str>, opts: &ListOpts) -> Result<Vec<Enrich
         // A record of a shape this port does not know is not dropped quietly.
         let record: PidRecord =
             serde_json::from_str(&Js::Obj(raw.clone()).stringify()).map_err(|_| OnlyJs)?;
+        // Signal 0 to "process 0" reaches one's own group: alive, says JavaScript.
+        if record.pid == 0 {
+            return Err(OnlyJs);
+        }
         if opts.active && !is_process_alive(record.pid) {
             continue;
         }
@@ -904,6 +920,10 @@ pub(crate) fn resolve_one(
             "keyword required (pid, cwd substring, cli name, or prompt substring)".to_string(),
         ));
     };
+    // `123.0` is pid 123 to yargs.
+    if !plain_word(kw) {
+        return Err(ResolveError::HandBack);
+    }
 
     let matches = list_records(Some(kw), opts)?;
     if matches.is_empty() {
@@ -984,36 +1004,37 @@ fn notes_path() -> PathBuf {
     global_dir().join("notes.jsonl")
 }
 
-#[derive(Deserialize)]
-struct NoteEntry {
-    pid: u32,
-    note: Option<String>,
-}
-
-pub fn read_notes() -> HashMap<u32, String> {
-    notes_in_order().into_iter().collect()
+pub fn read_notes() -> Native<HashMap<u32, String>> {
+    Ok(notes_in_order()?.into_iter().collect())
 }
 
 /// The notes as the `Map` in `readNotes` holds them: a changed note keeps its
 /// place, a cleared one loses it.
-fn notes_in_order() -> Vec<(u32, String)> {
+fn notes_in_order() -> Native<Vec<(u32, String)>> {
     let mut notes: Vec<(u32, String)> = Vec::new();
     let raw = fs::read(notes_path()).unwrap_or_default();
-    for line in String::from_utf8_lossy(&raw).split('\n') {
-        let Ok(entry) = serde_json::from_str::<NoteEntry>(js::trim(line)) else {
+    for entry in json_lines(&raw)? {
+        let Some(pid) = entry.get("pid").and_then(Js::as_f64) else {
             continue;
         };
-        let at = notes.iter().position(|(pid, _)| *pid == entry.pid);
-        match (entry.note.filter(|n| !n.is_empty()), at) {
-            (Some(note), Some(at)) => notes[at].1 = note,
-            (Some(note), None) => notes.push((entry.pid, note)),
+        // No process has such a pid, but the rewritten file keeps its note.
+        if pid.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&pid) {
+            return Err(OnlyJs);
+        }
+        let pid = pid as u32;
+        let at = notes.iter().position(|(p, _)| *p == pid);
+        match (entry.get("note").filter(|n| n.truthy()), at) {
+            (Some(Js::Str(note)), Some(at)) => notes[at].1 = note.clone(),
+            (Some(Js::Str(note)), None) => notes.push((pid, note.clone())),
+            // A note that is not text: the JavaScript prints it as it is.
+            (Some(_), _) => return Err(OnlyJs),
             (None, Some(at)) => {
                 notes.remove(at);
             }
             (None, None) => {}
         }
     }
-    notes
+    Ok(notes)
 }
 
 fn note_line(pid: u32, note: &str) -> String {
@@ -1033,12 +1054,12 @@ pub fn write_note(pid: u32, note: &str) -> std::io::Result<()> {
     f.write_all(note_line(pid, note).as_bytes())
 }
 
-pub fn compact_notes() -> std::io::Result<()> {
-    let lines: String = notes_in_order()
+fn compact_notes() -> Native<()> {
+    let lines: String = notes_in_order()?
         .iter()
         .map(|(pid, note)| note_line(*pid, note))
         .collect();
-    fs::write(notes_path(), lines)
+    fs::write(notes_path(), lines).map_err(|_| OnlyJs)
 }
 
 /// Who is reading, as `senderContext` names it: the agent registered for
@@ -1060,9 +1081,9 @@ fn reader_key() -> Native<String> {
     };
     let declared = std::env::var("AGENT_YES_PID")
         .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|&p| p > 0)
-        .and_then(by_pid);
+        .map(|s| js::to_number(&s))
+        .filter(|p| *p > 0.0 && *p <= f64::from(u32::MAX) && p.fract() == 0.0)
+        .and_then(|p| by_pid(p as u32));
     let reader = declared.or_else(|| {
         // `ps` for every process is slow; /proc says cheaply whether any
         // process above us is an agent at all.
@@ -1156,25 +1177,23 @@ fn compact_reads(path: &Path) {
     let _ = fs::write(path, lines);
 }
 
-fn last_stdin_at(pid: u32) -> Option<i64> {
-    let p = global_dir().join("activity").join(format!("{pid}.stdin"));
-    fs::read_to_string(p)
-        .ok()
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .filter(|&ms| ms > 0)
+fn last_stdin_at(pid: u32) -> Option<f64> {
+    activity_at(pid, "stdin")
 }
 
 /// Last AUTOMATED delivered input (`activity/<pid>.input`): idle clock only.
-fn last_input_at(pid: u32) -> Option<i64> {
-    let p = global_dir().join("activity").join(format!("{pid}.input"));
-    fs::read_to_string(p)
-        .ok()
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .filter(|&ms| ms > 0)
+fn last_input_at(pid: u32) -> Option<f64> {
+    activity_at(pid, "input")
+}
+
+fn activity_at(pid: u32, kind: &str) -> Option<f64> {
+    let p = global_dir().join("activity").join(format!("{pid}.{kind}"));
+    let ms = js::to_number(&fs::read_to_string(p).ok()?);
+    (ms.is_finite() && ms > 0.0).then_some(ms)
 }
 
 fn is_user_typing(pid: u32) -> bool {
-    last_stdin_at(pid).is_some_and(|t| now_ms() - t <= TYPING_WINDOW_MS)
+    last_stdin_at(pid).is_some_and(|t| now_ms() as f64 - t <= TYPING_WINDOW_MS as f64)
 }
 
 /// Latest of the known activity timestamps, falling back to `started_at`.
@@ -1210,7 +1229,6 @@ fn derive_last_active_at(rec: &PidRecord) -> f64 {
     [last_stdin_at(rec.pid), last_input_at(rec.pid)]
         .into_iter()
         .flatten()
-        .map(|t| t as f64)
         .chain(output_at)
         .fold(rec.started_at as f64, f64::max)
 }
@@ -1295,51 +1313,54 @@ fn read_file_tail(path: &str, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn render_tail_lines(log_file: &str, max_bytes: u64, tail_rows: usize) -> Option<Vec<String>> {
-    let buf = read_file_tail(log_file, max_bytes).ok()?;
-    if buf.is_empty() {
-        return None;
+/// The rows a terminal shows after `raw`, scrollback first, or only the last
+/// `tail` of them. What xterm.js draws in its own way is for the JavaScript.
+fn render(raw: &[u8], rows: u16, cols: u16, tail: usize) -> Native<Vec<String>> {
+    if rows < MIN_RENDER_ROWS || cols < MIN_RENDER_COLS {
+        return Err(OnlyJs);
     }
-    let mut lines = vterm::render_text(&buf, 50, 200);
-    if tail_rows > 0 && lines.len() > tail_rows {
-        lines.drain(..lines.len() - tail_rows);
-    }
-    Some(lines)
+    xterm::rows(raw, rows, cols, tail).ok_or(OnlyJs)
 }
 
-/// `readStreamSnapshot`: what a stream session's event file says.
-struct StreamView {
-    state: &'static str,
-    question: Option<String>,
-    cost_usd: Option<f64>,
+fn render_tail_lines(
+    log_file: &str,
+    max_bytes: u64,
+    tail_rows: usize,
+) -> Native<Option<Vec<String>>> {
+    let buf = read_file_tail(log_file, max_bytes).unwrap_or_default();
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    render(&buf, 50, 200, tail_rows).map(Some)
 }
 
 const STREAM_TAIL_BYTES: u64 = 256 * 1024;
+const COST_CHUNK_BYTES: u64 = 1024 * 1024;
+/// How far back a session's last cost is looked for here. Further back only the
+/// JavaScript is quick: it keeps an index beside the event file.
+const COST_SEARCH_BYTES: u64 = 32 * 1024 * 1024;
 
-fn read_stream(rec: &EnrichedRecord) -> Native<StreamView> {
-    let path = event_file(
+fn stream_events(rec: &EnrichedRecord) -> String {
+    event_file(
         rec.record.log_file.as_deref(),
         &rec.record.cwd,
         &rec.record.pid.to_string(),
-    );
-    let mut view = StreamView {
-        state: "active",
-        question: None,
-        cost_usd: None,
-    };
-    let Ok(raw) = fs::read(&path) else {
-        return Ok(view);
-    };
-    // An event counts once its line end is written.
-    let committed = &raw[..raw.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1)];
+    )
+}
 
-    let mut tail = committed;
+/// `streamSnapshot`: state and question by the last events of a stream session.
+fn read_stream(rec: &EnrichedRecord) -> Native<(&'static str, Option<String>)> {
+    let mut view = ("active", None);
+    // One byte more than the TypeScript reads tells whether it cuts a line off.
+    let raw = read_file_tail(&stream_events(rec), STREAM_TAIL_BYTES + 1).unwrap_or_default();
+    let newline = |b: &u8| *b == b'\n';
+    let mut tail = &raw[..];
     if raw.len() as u64 > STREAM_TAIL_BYTES {
-        let from = raw.len() - STREAM_TAIL_BYTES as usize;
-        let rest = committed.get(from..).unwrap_or_default();
-        let whole = rest.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
-        tail = &rest[whole..];
+        tail = &raw[1..];
+        tail = &tail[tail.iter().position(newline).map_or(0, |i| i + 1)..];
     }
+    // An event counts once its line end is written.
+    let tail = &tail[..tail.iter().rposition(newline).unwrap_or(0)];
     for event in json_lines(tail)? {
         let text = |name: &str| {
             let value = event.get(name).and_then(Js::as_str).map(str::to_string);
@@ -1357,28 +1378,65 @@ fn read_stream(rec: &EnrichedRecord) -> Native<StreamView> {
             Some("error") => ("stuck", text("message")?),
             _ => continue,
         };
-        view.state = state;
-        view.question = question;
-    }
-
-    // Each turn reports the session's cost so far: the last one is the total.
-    let turns = committed.split(|b| *b == b'\n').rev();
-    for line in turns.filter(|l| l.windows(7).any(|w| w == b"costUsd")) {
-        let last = json_lines(line)?.pop();
-        if let Some(event) = last.filter(|e| e.get("type") == Some(&"turn_end".into())) {
-            view.cost_usd = event.get("costUsd").and_then(Js::as_f64);
-            if view.cost_usd.is_some() {
-                break;
-            }
-        }
+        view = (state, question);
     }
     Ok(view)
+}
+
+/// `readCumulativeCost`: each turn reports the session's cost so far, so the
+/// last one is the total. Read from the end, a piece at a time.
+fn stream_cost(events: &str, search: u64, chunk: u64) -> Native<Option<f64>> {
+    static COST: Lazy<regex::bytes::Regex> =
+        Lazy::new(|| regex::bytes::Regex::new("costUsd").expect("a literal"));
+    let Ok(mut file) = fs::File::open(events) else {
+        return Ok(None);
+    };
+    let size = file.metadata().map_err(|_| OnlyJs)?.len();
+    let mut end = size;
+    // The rest of the line that began before `end`; none yet while no line end
+    // was seen, because what follows the last one does not count.
+    let mut rest: Option<Vec<u8>> = None;
+    while end > 0 {
+        if size - end >= search {
+            return Err(OnlyJs);
+        }
+        let from = end.saturating_sub(chunk);
+        let mut piece = vec![0; (end - from) as usize];
+        file.seek(SeekFrom::Start(from)).map_err(|_| OnlyJs)?;
+        file.read_exact(&mut piece).map_err(|_| OnlyJs)?;
+        end = from;
+        match (rest.take(), piece.iter().rposition(|b| *b == b'\n')) {
+            (Some(rest), _) => piece.extend(rest),
+            (None, Some(last)) => piece.truncate(last),
+            (None, None) => continue,
+        }
+        let cut = piece.iter().position(|b| *b == b'\n');
+        let whole = match (from, cut) {
+            (0, _) => &piece[..],
+            (_, Some(cut)) => &piece[cut + 1..],
+            (_, None) => {
+                rest = Some(piece);
+                continue;
+            }
+        };
+        if COST.is_match(whole) {
+            for line in whole.rsplit(|b| *b == b'\n').filter(|l| COST.is_match(l)) {
+                let last = json_lines(line)?.pop();
+                let turn = last.filter(|e| e.get("type") == Some(&"turn_end".into()));
+                if let Some(cost) = turn.and_then(|e| e.get("costUsd").and_then(Js::as_f64)) {
+                    return Ok(Some(cost));
+                }
+            }
+        }
+        rest = cut.map(|cut| piece[..cut].to_vec());
+    }
+    Ok(None)
 }
 
 /// Active or idle by output alone (`deriveLiveStatus`), for a live agent.
 fn base_state(rec: &EnrichedRecord) -> Native<&'static str> {
     if rec.is_stream() {
-        let idle = read_stream(rec)?.state == "idle";
+        let idle = read_stream(rec)?.0 == "idle";
         return Ok(if idle { "idle" } else { "active" });
     }
     let mtime = rec.log_file().and_then(file_mtime_ms);
@@ -1428,7 +1486,7 @@ fn find_unreachable(records: &[EnrichedRecord]) -> Native<HashSet<u32>> {
 fn stuck_threshold_ms() -> f64 {
     std::env::var("AGENT_YES_STUCK_MS")
         .ok()
-        .and_then(|v| js::trim(&v).parse::<f64>().ok())
+        .map(|v| js::to_number(&v))
         .filter(|n| n.is_finite() && *n > 0.0)
         .unwrap_or(STUCK_THRESHOLD_MS)
 }
@@ -1446,8 +1504,11 @@ fn pending_question(rec: &EnrichedRecord, screen: Option<&[String]>) -> Option<V
     screen::needs_input(screen?, &screen::patterns(&rec.record.cli)?)
 }
 
-fn read_screen(rec: &EnrichedRecord) -> Option<Vec<String>> {
-    render_tail_lines(rec.log_file()?, SCREEN_TAIL_BYTES, SCREEN_TAIL_ROWS)
+fn read_screen(rec: &EnrichedRecord) -> Native<Option<Vec<String>>> {
+    match rec.log_file() {
+        Some(log) => render_tail_lines(log, SCREEN_TAIL_BYTES, SCREEN_TAIL_ROWS),
+        None => Ok(None),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1456,7 +1517,6 @@ struct LiveStateInfo {
     question: Js,
     /// The agent's rendered screen, for a live terminal agent.
     screen: Option<Vec<String>>,
-    cost_usd: Option<f64>,
 }
 
 /// `deriveLiveState`, for `ay ls` and `ay ps`.
@@ -1465,30 +1525,24 @@ fn derive_live_state(rec: &EnrichedRecord, unreachable: &HashSet<u32>) -> Native
         state: "stopped",
         question: Js::Null,
         screen: None,
-        cost_usd: None,
     };
-    let stream = if rec.is_stream() {
-        Some(read_stream(rec)?)
-    } else {
-        None
-    };
-    live.cost_usd = stream.as_ref().and_then(|s| s.cost_usd);
     if !rec.is_alive() {
         return Ok(live);
     }
     let cut_off = unreachable.contains(&rec.record.pid);
-    if let Some(stream) = stream {
+    if rec.is_stream() {
         if cut_off {
             live.state = "unreachable";
         } else {
-            live.state = stream.state;
-            live.question = stream.question.into();
+            let (state, question) = read_stream(rec)?;
+            live.state = state;
+            live.question = question.into();
         }
         return Ok(live);
     }
     let mtime = rec.log_file().and_then(file_mtime_ms);
     live.state = state_by_mtime(mtime);
-    live.screen = read_screen(rec);
+    live.screen = read_screen(rec)?;
     let screen = live.screen.as_deref();
     if cut_off {
         live.state = "unreachable";
@@ -1607,37 +1661,92 @@ fn flatten_forest<'a>(records: &'a [EnrichedRecord]) -> Vec<FlatRow<'a>> {
 // Git & badge helpers for `ay ls`
 // ---------------------------------------------------------------------------
 
-fn git_status_once(
-    cwd: &str,
-    root_cache: &mut HashMap<String, Option<String>>,
-    info_cache: &mut HashMap<String, Option<GitInfo>>,
-) -> Option<GitInfo> {
-    let root = if let Some(cached) = root_cache.get(cwd) {
-        cached.clone()
-    } else {
-        let r = std::process::Command::new("git")
-            .args(["rev-parse", "--show-toplevel"])
-            .current_dir(cwd)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
-        root_cache.insert(cwd.to_string(), r.clone());
-        r
-    }?;
-    if let Some(cached) = info_cache.get(&root) {
-        return cached.clone();
+/// `gitStatusOnce` for each of the directories. They are asked at the same time
+/// and get 2 s per step, so that one dead mount does not hold up the table.
+fn git_status(workdirs: HashSet<String>) -> HashMap<String, GitInfo> {
+    let roots = ask_git(workdirs, &["rev-parse", "--show-toplevel"]);
+    let roots: HashMap<String, String> = roots
+        .into_iter()
+        .map(|(dir, root)| (dir, js::trim(&root).to_string()))
+        .filter(|(_, root)| !root.is_empty())
+        .collect();
+    let infos: HashMap<String, GitInfo> = ask_git(
+        roots.values().cloned().collect(),
+        &["status", "--porcelain=v2", "--branch"],
+    )
+    .into_iter()
+    .map(|(root, out)| (root, parse_porcelain_v2(&out)))
+    .collect();
+    roots
+        .into_iter()
+        .filter_map(|(dir, root)| Some((dir, infos.get(&root)?.clone())))
+        .collect()
+}
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// What a git command prints in each directory, where it succeeds in time.
+fn ask_git(dirs: HashSet<String>, args: &'static [&'static str]) -> HashMap<String, String> {
+    let (tx, answers) = mpsc::channel();
+    let mut open = dirs.len();
+    for dir in dirs {
+        let tx = tx.clone();
+        // Not joined: even starting a process in a dead mount can hang.
+        std::thread::spawn(move || {
+            let out = run_git(args, &dir);
+            let _ = tx.send((dir, out));
+        });
     }
-    let info = std::process::Command::new("git")
-        .args(["status", "--porcelain=v2", "--branch"])
-        .current_dir(&root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| parse_porcelain_v2(&String::from_utf8_lossy(&o.stdout)));
-    info_cache.insert(root, info.clone());
-    info
+    let deadline = Instant::now() + GIT_TIMEOUT + Duration::from_millis(200);
+    let mut found = HashMap::new();
+    while open > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok((dir, out)) = answers.recv_timeout(left) else {
+            break;
+        };
+        open -= 1;
+        found.extend(out.map(|out| (dir, out)));
+    }
+    found
+}
+
+fn run_git(args: &[&str], dir: &str) -> Option<String> {
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    let mut git = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = git.stdout.take()?;
+    let (tx, printed) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
+    let out = printed.recv_timeout(GIT_TIMEOUT).ok();
+    while let Some(out) = &out {
+        match git.try_wait() {
+            Ok(Some(status)) => {
+                let text = || String::from_utf8_lossy(out).into_owned();
+                return status.success().then(text);
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
+            _ => break,
+        }
+    }
+    // Asked to end, not killed, git removes its index.lock.
+    #[cfg(unix)]
+    // SAFETY: plain syscall; `git` is not reaped yet, so the pid is still its.
+    unsafe {
+        libc::kill(git.id() as libc::pid_t, libc::SIGTERM);
+    }
+    #[cfg(not(unix))]
+    let _ = git.kill();
+    None
 }
 
 fn badge_label(id: &str) -> String {
@@ -1735,6 +1844,7 @@ const LS: Shape = Shape {
 fn ls_json_row(
     r: &EnrichedRecord,
     live: &LiveStateInfo,
+    cost_usd: Option<f64>,
     last_active_at: Option<f64>,
     now: i64,
 ) -> JsObj {
@@ -1750,7 +1860,7 @@ fn ls_json_row(
         .with("last_active", last_active)
         .with("idle_for_s", idle_for_s);
     if r.is_stream() {
-        row.set("cost_usd", live.cost_usd);
+        row.set("cost_usd", cost_usd);
     }
     row
 }
@@ -1852,13 +1962,27 @@ fn list(args: &[String]) -> Native<i32> {
         return Ok(0);
     }
 
+    let cost_usd = |r: &EnrichedRecord| {
+        if r.is_stream() {
+            stream_cost(&stream_events(r), COST_SEARCH_BYTES, COST_CHUNK_BYTES)
+        } else {
+            Ok(None)
+        }
+    };
     let unreachable = find_unreachable(&records)?;
     if json_out {
+        // PR #763 adds this field and keeps it out of what the JavaScript prints.
+        if records
+            .iter()
+            .any(|r| r.raw.get("sender_token_hash").is_some())
+        {
+            return Err(OnlyJs);
+        }
         let mut rows = Vec::with_capacity(records.len());
         for r in &records {
             let live = derive_live_state(r, &unreachable)?;
             let at = last_active.get(&r.record.pid).copied();
-            rows.push(ls_json_row(r, &live, at, now));
+            rows.push(ls_json_row(r, &live, cost_usd(r)?, at, now));
         }
         write_stdout(&format!("{}\n", Js::from(rows).stringify_pretty()));
         return Ok(0);
@@ -1875,13 +1999,12 @@ fn list(args: &[String]) -> Native<i32> {
         let r = flat.record;
         let mut live = derive_live_state(r, &unreachable)?;
         if live.state != "stopped" && r.is_stream() {
-            live.screen = read_screen(r);
+            live.screen = read_screen(r)?;
         }
         let at = last_active.get(&r.record.pid).copied();
         let age = now as f64 - at.unwrap_or(r.record.started_at as f64);
-        let cost = live
-            .cost_usd
-            .map_or_else(|| "-".to_string(), |c| format!("${}", js::to_fixed(c, 4)));
+        let cost =
+            cost_usd(r)?.map_or_else(|| "-".to_string(), |c| format!("${}", js::to_fixed(c, 4)));
         rows.push(Row {
             cells: [
                 r.record.pid.to_string(),
@@ -1907,9 +2030,9 @@ fn list(args: &[String]) -> Native<i32> {
     let text_width = terminal_width()?.saturating_sub(fixed + 1).max(20);
     widths[2] = widths[2].max(stored);
 
-    let notes = read_notes();
-    let mut git_roots = HashMap::new();
-    let mut git_infos = HashMap::new();
+    let notes = read_notes()?;
+    let live_rows = rows.iter().filter(|r| r.live.state != "stopped");
+    let git = git_status(live_rows.map(|r| r.record.workdir.clone()).collect());
     let line = |cells: [&str; 6], label: &str| {
         let padded: Vec<String> = cells
             .iter()
@@ -1923,7 +2046,7 @@ fn list(args: &[String]) -> Native<i32> {
         let r = row.record;
         let alive = row.live.state != "stopped";
         let deco = if alive {
-            decorations(r, &row.live, &mut git_roots, &mut git_infos)
+            decorations(r, &row.live, git.get(&r.workdir))?
         } else {
             String::new()
         };
@@ -1985,18 +2108,15 @@ fn list(args: &[String]) -> Native<i32> {
 }
 
 /// Task progress, status flags, branch and git counts, each with a space after.
-fn decorations(
-    r: &EnrichedRecord,
-    live: &LiveStateInfo,
-    git_roots: &mut HashMap<String, Option<String>>,
-    git_infos: &mut HashMap<String, Option<GitInfo>>,
-) -> String {
+fn decorations(r: &EnrichedRecord, live: &LiveStateInfo, git: Option<&GitInfo>) -> Native<String> {
     let mut parts = Vec::new();
     let tasks = r
         .log_file()
         .and_then(|log| read_file_tail(log, TASKS_TAIL_BYTES).ok())
         .filter(|raw| screen::may_hold_tasks(raw))
-        .and_then(|raw| screen::task_counts(&vterm::render_text(&raw, 50, 200)));
+        .map(|raw| render(&raw, 50, 200, 0))
+        .transpose()?
+        .and_then(|rows| screen::task_counts(&rows));
     if let Some((done, total)) = tasks {
         parts.push(format!("{done}/{total}"));
     }
@@ -2005,15 +2125,14 @@ fn decorations(
         badges.push(TYPING_BADGE.to_string());
     }
     parts.extend(badges.iter().map(|b| badge_label(b)));
-    let git = git_status_once(&r.workdir, git_roots, git_infos);
-    let branch = git.as_ref().and_then(|g| g.branch.as_deref());
+    let branch = git.and_then(|g| g.branch.as_deref());
     parts.extend(branch.map(|b| format!("⎇{b}")));
-    parts.push(git_label(git.as_ref()));
-    parts
+    parts.push(git_label(git));
+    Ok(parts
         .iter()
         .filter(|p| !p.is_empty())
         .map(|p| format!("{p} "))
-        .collect()
+        .collect())
 }
 
 /// `quotaWaitLabel`
@@ -2529,15 +2648,11 @@ fn status_snapshot(rec: &EnrichedRecord) -> Native<JsObj> {
             let live = derive_live_state(rec, &unreachable)?;
             state = live.state;
             question = live.question;
-            mtime = file_mtime_ms(&event_file(
-                rec.record.log_file.as_deref(),
-                &rec.record.cwd,
-                &rec.record.pid.to_string(),
-            ));
+            mtime = file_mtime_ms(&stream_events(rec));
         } else {
             mtime = rec.log_file().and_then(file_mtime_ms);
             state = state_by_mtime(mtime);
-            let screen = read_screen(rec);
+            let screen = read_screen(rec)?;
             let screen = screen.as_deref();
             if let Some(units) = screen.and_then(screen::activity) {
                 activity = Js::Units(units);
@@ -2570,7 +2685,7 @@ fn status_snapshot(rec: &EnrichedRecord) -> Native<JsObj> {
         .with("state", state)
         .with("activity", activity)
         .with("question", question)
-        .with("note", read_notes().remove(&rec.record.pid))
+        .with("note", read_notes()?.remove(&rec.record.pid))
         .with("log_mtime_ms", mtime)
         .with("started_at", rec.record.started_at)
         .with("age_ms", now_ms() - rec.record.started_at)
@@ -2907,7 +3022,7 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
             .unwrap_or((200, 50));
         let cols = u16::try_from(cols).map_err(|_| OnlyJs)?;
         let rows = u16::try_from(rows).map_err(|_| OnlyJs)?;
-        let lines = vterm::render_text(&buf, rows, cols);
+        let lines = render(&buf, rows, cols, 0)?;
         if lines.len() >= MAX_RENDER_ROWS {
             return Err(OnlyJs);
         }
@@ -2928,7 +3043,7 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
         limit: argv.count("--limit"),
     });
 
-    let note = read_notes()
+    let note = read_notes()?
         .remove(&pid)
         .map_or_else(String::new, |n| format!("  * {n}"));
     let cwd = shorten_path(&record.record.cwd);
@@ -3128,7 +3243,7 @@ fn annotate(args: &[String]) -> Native<i32> {
     // A store that cannot be written is unchanged: the JavaScript says why.
     write_note(pid, &text).map_err(|_| OnlyJs)?;
     if text.is_empty() {
-        compact_notes().map_err(|_| OnlyJs)?;
+        compact_notes()?;
     }
     if argv.has("--json") {
         let answer = if text.is_empty() {
@@ -3584,7 +3699,7 @@ mod tests {
             .unwrap();
             assert_eq!(derive_last_active_at(&rec), input_at as f64);
             assert!(!is_user_typing(pid), ".input must not trip is_user_typing");
-            assert_eq!(last_stdin_at(pid), Some(1000), ".stdin stays human-only");
+            assert_eq!(last_stdin_at(pid), Some(1000.0), ".stdin stays human-only");
             fs::remove_file(home.join("activity").join(format!("{pid}.input"))).unwrap();
             fs::write(
                 home.join("activity").join(format!("{pid}.stdin")),
@@ -3597,9 +3712,14 @@ mod tests {
                 state: "idle",
                 question: Js::Null,
                 screen: None,
-                cost_usd: None,
             };
-            let row = ls_json_row(&enriched, &live, Some(stdin_at as f64), stdin_at + 90_500);
+            let row = ls_json_row(
+                &enriched,
+                &live,
+                None,
+                Some(stdin_at as f64),
+                stdin_at + 90_500,
+            );
             assert!(Js::Obj(row).stringify().ends_with(
                 r#""workdir":"/tmp/demo/idle","workdir_source":"spawn","workdir_at":null,"state":"idle","question":null,"last_active":"2030-01-01T02:00:00.000Z","idle_for_s":90}"#
             ));
@@ -3717,14 +3837,14 @@ mod tests {
                 CliOutcome::Exit(0)
             );
             assert_eq!(
-                read_notes().get(&pid).map(String::as_str),
+                read_notes().unwrap().get(&pid).map(String::as_str),
                 Some("working on pr3")
             );
             assert_eq!(
                 run_note(&[pid.to_string(), "--clear".into(), "--json".into()]),
                 CliOutcome::Exit(0)
             );
-            assert!(!read_notes().contains_key(&pid));
+            assert!(!read_notes().unwrap().contains_key(&pid));
 
             // result: alive with no result -> exit 2
             assert_eq!(run_result(&[pid.to_string()]), CliOutcome::Exit(2));
@@ -3831,7 +3951,8 @@ mod tests {
         let events = dir.path().join("1.events.jsonl");
         let read = |text: &str| {
             fs::write(&events, text).unwrap();
-            read_stream(&rec).map(|v| (v.state, v.question, v.cost_usd))
+            let cost = stream_cost(&events.to_string_lossy(), 1000, 100)?;
+            read_stream(&rec).map(|(state, question)| (state, question, cost))
         };
         let asked = r#"{"type":"needs_permission","tool":"Bash","input":{"z":1,"a":2}}"#;
         assert_eq!(
@@ -3847,6 +3968,54 @@ mod tests {
         // An event without its line end is not there yet.
         assert_eq!(read(asked), Ok(("active", None, None)));
         assert_eq!(read("{\"type\":\"error\"}\n"), Err(OnlyJs));
+    }
+
+    #[test]
+    fn the_last_cost_is_found_in_pieces_of_any_size() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_string_lossy().into_owned();
+        let cost = |text: &str, search, chunk| {
+            fs::write(&path, text).unwrap();
+            stream_cost(&path, search, chunk)
+        };
+        let turn = |c: &str| format!("{{\"type\":\"turn_end\",\"costUsd\":{c}}}\n");
+        let other = "{\"type\":\"text\",\"text\":\"costUsd\"}\n";
+        let text = format!(
+            "{}{}{}{}{}",
+            turn("0.5"),
+            turn("1.25"),
+            turn("null"),
+            other.repeat(3),
+            turn("9").trim_end()
+        );
+        for chunk in 1..text.len() as u64 + 2 {
+            assert_eq!(cost(&text, 10_000, chunk), Ok(Some(1.25)), "{chunk}");
+            assert_eq!(cost(other, 10_000, chunk), Ok(None), "{chunk}");
+            assert_eq!(cost(turn("2").trim_end(), 10_000, chunk), Ok(None));
+        }
+        // Too far back: the JavaScript has an index.
+        assert_eq!(cost(&text, 100, 50), Err(OnlyJs));
+        assert_eq!(cost("", 100, 50), Ok(None));
+        assert_eq!(stream_cost("/no/such/file", 100, 50), Ok(None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_is_not_waited_for_beyond_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().to_string_lossy().into_owned();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q", "-b", "topic", &here])
+            .status();
+        assert!(ok.unwrap().success());
+        let found = git_status([here.clone(), "/no/such/dir".into()].into());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[&here].branch.as_deref(), Some("topic"));
+        // An alias of the repository that never ends.
+        let alias = ["-c", "alias.nap=!exec sleep 60", "nap"];
+        let start = Instant::now();
+        assert_eq!(run_git(&alias, &here), None);
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

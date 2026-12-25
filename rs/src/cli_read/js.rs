@@ -380,6 +380,32 @@ pub fn to_fixed(n: f64, digits: usize) -> String {
     }
 }
 
+/// `Number(text)`
+pub fn to_number(text: &str) -> f64 {
+    let s = trim(text);
+    let radix = |digits: &str, base: u32| {
+        let ok = !digits.is_empty() && digits.chars().all(|c| c.is_digit(base));
+        if ok {
+            u64::from_str_radix(digits, base).map_or(f64::NAN, |n| n as f64)
+        } else {
+            f64::NAN
+        }
+    };
+    match s.get(..2).unwrap_or(s) {
+        "" => 0.0,
+        "0x" | "0X" => radix(&s[2..], 16),
+        "0o" | "0O" => radix(&s[2..], 8),
+        "0b" | "0B" => radix(&s[2..], 2),
+        _ => match s {
+            "Infinity" | "+Infinity" => f64::INFINITY,
+            "-Infinity" => f64::NEG_INFINITY,
+            // Rust reads words such as "inf" and "nan" as well.
+            _ if s.contains(|c: char| c.is_ascii_alphabetic() && c != 'e' && c != 'E') => f64::NAN,
+            _ => s.parse().unwrap_or(f64::NAN),
+        },
+    }
+}
+
 /// `s.length`
 pub fn len(s: &str) -> usize {
     s.encode_utf16().count()
@@ -448,6 +474,26 @@ mod tests {
             (0.1 + 0.2, "0.30000000000000004"),
         ] {
             assert_eq!(number(n), want);
+        }
+    }
+
+    #[test]
+    fn text_reads_as_a_number_as_in_javascript() {
+        for (text, want) in [
+            ("", 0.0),
+            (" 12\n", 12.0),
+            ("123.0", 123.0),
+            (".5", 0.5),
+            ("1e3", 1000.0),
+            ("-1.", -1.0),
+            ("0x10", 16.0),
+            ("0b11", 3.0),
+            ("Infinity", f64::INFINITY),
+        ] {
+            assert_eq!(to_number(text), want, "{text:?}");
+        }
+        for text in ["inf", "nan", "12px", "0x", "-0x10", "1_000", "1 2", "日本"] {
+            assert!(to_number(text).is_nan(), "{text:?}");
         }
     }
 

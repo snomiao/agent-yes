@@ -314,11 +314,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -343,11 +347,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -367,11 +375,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -405,11 +417,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -429,11 +445,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -467,11 +487,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -491,11 +515,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -529,11 +557,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -553,11 +585,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -591,11 +627,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -615,11 +655,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -653,11 +697,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -677,11 +725,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -715,11 +767,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -739,11 +795,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -777,11 +837,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -797,11 +861,15 @@
       },
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -827,11 +895,15 @@
       },
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -851,11 +923,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -889,11 +965,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -913,11 +993,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -951,11 +1035,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -975,11 +1063,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1013,11 +1105,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1037,11 +1133,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1075,11 +1175,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1099,11 +1203,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1137,11 +1245,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1161,11 +1273,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1199,11 +1315,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1223,11 +1343,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1261,11 +1385,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1281,11 +1409,15 @@
       },
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1316,11 +1448,15 @@
       },
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1340,11 +1476,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1378,11 +1518,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1402,11 +1546,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1440,11 +1588,365 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: frames drawn over each other",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "\r\n\r\n\r\n\r\n\r\n\r\n\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 1)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (1s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 2)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (2s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 3)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (3s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: frames drawn over each other",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "\r\n\r\n\r\n\r\n\r\n\r\n\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 1)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (1s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 2)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (2s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 3)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (3s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": []
+    },
+    {
+      "name": "ls --json: frames drawn over each other",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "\r\n\r\n\r\n\r\n\r\n\r\n\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 1)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (1s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 2)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (2s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 3)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (3s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: a full screen",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "before\r\n\u001b[?1049h\u001b[H\u001b[2Jtitle\u001b[3;5HDo you want to proceed?\u001b[5;5H❯ 1. Yes\u001b[6;7H2. No\u001b[7;1f👩‍💻 ✅\u001b[7;9f|"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: a full screen",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "before\r\n\u001b[?1049h\u001b[H\u001b[2Jtitle\u001b[3;5HDo you want to proceed?\u001b[5;5H❯ 1. Yes\u001b[6;7H2. No\u001b[7;1f👩‍💻 ✅\u001b[7;9f|"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": []
+    },
+    {
+      "name": "ls --json: a full screen",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "before\r\n\u001b[?1049h\u001b[H\u001b[2Jtitle\u001b[3;5HDo you want to proceed?\u001b[5;5H❯ 1. Yes\u001b[6;7H2. No\u001b[7;1f👩‍💻 ✅\u001b[7;9f|"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: rows pushed up in a scroll region",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"codex\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 0 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 1 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 2 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 3 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 4 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 5 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 6 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 7 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 8 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 9 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 10 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 11 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 12 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 13 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 14 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 15 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 16 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 17 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 18 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 19 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 20 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 21 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 22 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 23 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 24 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 25 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 26 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 27 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 28 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 29 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 30 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 31 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 32 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 33 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 34 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 35 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 36 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 37 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 38 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 39 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 40 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 41 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 42 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 43 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 44 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 45 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 46 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 47 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 48 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 49 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 50 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 51 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 52 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 53 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 54 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 55 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 56 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 57 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 58 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 59 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: rows pushed up in a scroll region",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"codex\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 0 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 1 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 2 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 3 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 4 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 5 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 6 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 7 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 8 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 9 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 10 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 11 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 12 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 13 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 14 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 15 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 16 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 17 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 18 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 19 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 20 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 21 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 22 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 23 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 24 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 25 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 26 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 27 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 28 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 29 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 30 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 31 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 32 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 33 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 34 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 35 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 36 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 37 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 38 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 39 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 40 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 41 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 42 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 43 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 44 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 45 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 46 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 47 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 48 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 49 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 50 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 51 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 52 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 53 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 54 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 55 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 56 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 57 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 58 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 59 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": []
+    },
+    {
+      "name": "ls --json: rows pushed up in a scroll region",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"codex\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 0 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 1 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 2 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 3 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 4 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 5 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 6 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 7 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 8 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 9 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 10 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 11 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 12 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 13 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 14 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 15 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 16 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 17 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 18 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 19 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 20 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 21 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 22 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 23 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 24 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 25 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 26 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 27 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 28 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 29 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 30 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 31 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 32 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 33 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 34 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 35 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 36 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 37 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 38 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 39 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 40 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 41 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 42 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 43 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 44 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 45 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 46 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 47 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 48 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 49 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 50 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 51 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 52 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 53 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 54 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 55 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 56 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 57 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 58 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 59 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: a menu after a cursor that was never saved",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n\u001b[ux"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: a menu after a cursor that was never saved",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n\u001b[ux"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": []
+    },
+    {
+      "name": "ls --json: a menu after a cursor that was never saved",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n\u001b[ux"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: a menu with other digits",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "Which?\r\n❯ ٣. Yes\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: a menu with other digits",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "Which?\r\n❯ ٣. Yes\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": []
+    },
+    {
+      "name": "ls --json: a menu with other digits",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"title\":\"a title\"}\n",
+        "../home/logs/a.raw.log": "Which?\r\n❯ ٣. Yes\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1464,11 +1966,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1502,11 +2008,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1526,11 +2036,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1564,14 +2078,104 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
+    },
+    {
+      "name": "ls: a sequence only xterm.js knows",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n\u001b(0lqk\u001b(B x\u001b[3b"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ],
+      "handback": "vt100-ctt would draw it otherwise"
+    },
+    {
+      "name": "status: a sequence only xterm.js knows",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n\u001b(0lqk\u001b(B x\u001b[3b"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ],
+      "handback": "vt100-ctt would draw it otherwise"
+    },
+    {
+      "name": "tail: a sequence only xterm.js knows",
+      "args": [
+        "tail",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n\u001b(0lqk\u001b(B x\u001b[3b"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ],
+      "handback": "vt100-ctt would draw it otherwise"
     },
     {
       "name": "ls: branch and changes of the agent's repository",
@@ -1588,6 +2192,26 @@
         "touch repo/new",
         "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
       ]
+    },
+    {
+      "name": "ls: a git that does not answer",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "bin/git": "#!/bin/sh\nexec sleep 300\n",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<HOME>\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "chmod +x bin/git",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "env": {
+        "PATH": "<CWD>/bin:{{env:PATH}}"
+      },
+      "timeout": 60
     },
     {
       "name": "ls: working somewhere else than started",
@@ -1620,11 +2244,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1645,11 +2273,45 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --json: times with a fraction",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/.agent-yes/activity/{{pid:a}}.stdin": "{{ms:-8000}}.5\n",
+        "../home/.agent-yes/workdir/{{pid:a}}.json": "{\"workdir\":\"<HOME>/logs\",\"at\":1234.5,\"agent_id\":\"613030303030\"}",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1689,11 +2351,15 @@
       },
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1719,11 +2385,15 @@
       },
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1743,14 +2413,104 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
+    },
+    {
+      "name": "ls --json: the hash of a sender's token",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"sender_token_hash\":\"00\"}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ],
+      "handback": "the JavaScript knows whether the field may be shown"
+    },
+    {
+      "name": "ls: a record of process 0",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":0,\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ],
+      "handback": "JavaScript finds that process alive"
+    },
+    {
+      "name": "status: a record of process 0",
+      "args": [
+        "status",
+        "claude"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":0,\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ],
+      "handback": "JavaScript finds that process alive"
     },
     {
       "name": "status: a stream session, idle",
@@ -1768,11 +2528,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1807,11 +2571,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1832,11 +2600,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1871,11 +2643,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1896,11 +2672,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1935,11 +2715,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1960,11 +2744,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -1999,11 +2787,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -2024,11 +2816,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -2063,14 +2859,79 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
+    },
+    {
+      "name": "ls: a stream session of 3 MB",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"mode\":\"stream\"}\n",
+        "../home/logs/a.raw.log": "you: hello\n",
+        "../home/logs/a.events.jsonl": ""
+      },
+      "setup": [
+        "node -e \"const w = (s) => require('fs').appendFileSync(process.argv[1], s), t = { type: 'text', text: 'x'.repeat(980) };w(JSON.stringify({ type: 'turn_end', costUsd: 0.25 }) + String.fromCharCode(10));w((JSON.stringify(t) + String.fromCharCode(10)).repeat(3000));w(JSON.stringify({ type: 'needs_input', question: 'Color?' }) + String.fromCharCode(10))\" <HOME>/logs/a.events.jsonl",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/a.events.jsonl {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "status: a stream session of 3 MB",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"mode\":\"stream\"}\n",
+        "../home/logs/a.raw.log": "you: hello\n",
+        "../home/logs/a.events.jsonl": ""
+      },
+      "setup": [
+        "node -e \"const w = (s) => require('fs').appendFileSync(process.argv[1], s), t = { type: 'text', text: 'x'.repeat(980) };w(JSON.stringify({ type: 'turn_end', costUsd: 0.25 }) + String.fromCharCode(10));w((JSON.stringify(t) + String.fromCharCode(10)).repeat(3000));w(JSON.stringify({ type: 'needs_input', question: 'Color?' }) + String.fromCharCode(10))\" <HOME>/logs/a.events.jsonl",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/a.events.jsonl {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: a stream session of 40 MB",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"mode\":\"stream\"}\n",
+        "../home/logs/a.raw.log": "you: hello\n",
+        "../home/logs/a.events.jsonl": ""
+      },
+      "setup": [
+        "node -e \"const w = (s) => require('fs').appendFileSync(process.argv[1], s), t = { type: 'text', text: 'x'.repeat(980) };w(JSON.stringify({ type: 'turn_end', costUsd: 0.25 }) + String.fromCharCode(10));w((JSON.stringify(t) + String.fromCharCode(10)).repeat(40000));w(JSON.stringify({ type: 'needs_input', question: 'Color?' }) + String.fromCharCode(10))\" <HOME>/logs/a.events.jsonl",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/a.events.jsonl {{s:-9000}}"
+      ],
+      "handback": "further back than the binary looks; the JavaScript has an index"
     },
     {
       "name": "ls --json: a stream session the registry forgot to mark",
@@ -2088,11 +2949,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -2114,6 +2979,25 @@
       "setup": [
         "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
       ]
+    },
+    {
+      "name": "ls --local: a remote with a number for a name",
+      "args": [
+        "ls",
+        "--local"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  123:\n    url: http://127.0.0.1:1\n    token: made-up\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "handback": "names are text to JavaScript"
     },
     {
       "name": "ps: no registry",
@@ -3075,11 +3959,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -3119,11 +4007,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -3146,11 +4038,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -3172,11 +4068,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -3201,11 +4101,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -3228,11 +4132,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -3255,11 +4163,15 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -3282,11 +4194,139 @@
       ],
       "normalize": [
         [
-          "\"age_ms\":-?\\d+",
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
           "\"age_ms\":<N>"
         ],
         [
-          "\"idle_for_s\": \\d+",
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: AGENT_YES_STUCK_MS=0x10",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-90}}"
+      ],
+      "env": {
+        "AGENT_YES_STUCK_MS": "0x10"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: AGENT_YES_STUCK_MS=1e3",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-90}}"
+      ],
+      "env": {
+        "AGENT_YES_STUCK_MS": "1e3"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: AGENT_YES_STUCK_MS=1e9",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-90}}"
+      ],
+      "env": {
+        "AGENT_YES_STUCK_MS": "1e9"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: AGENT_YES_STUCK_MS=soon",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-90}}"
+      ],
+      "env": {
+        "AGENT_YES_STUCK_MS": "soon"
+      },
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
           "\"idle_for_s\": <N>"
         ]
       ]
@@ -3915,6 +4955,77 @@
       ]
     },
     {
+      "name": "cat: frames drawn over each other",
+      "args": [
+        "cat",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "\r\n\r\n\r\n\r\n\r\n\r\n\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 1)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (1s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 2)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (2s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l\u001b[?2026h\r\u001b[6A\u001b[2K● Read(file 3)\r\n\u001b[2K  ⎿  ✅ ok 🚀\u001b[30G| col 30\r\n\u001b[2K\r\n\u001b[2K\u001b[31m✻\u001b[1CBaking…\u001b[m (3s · esc to interrupt)\r\n\u001b[2K────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n\u001b[2K❯ \r\n\u001b[2K  ? for shortcuts\u001b[?2026l"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "cat: a full screen",
+      "args": [
+        "cat",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "before\r\n\u001b[?1049h\u001b[H\u001b[2Jtitle\u001b[3;5HDo you want to proceed?\u001b[5;5H❯ 1. Yes\u001b[6;7H2. No\u001b[7;1f👩‍💻 ✅\u001b[7;9f|"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "cat: rows pushed up in a scroll region",
+      "args": [
+        "cat",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/logs/a.raw.log": "\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 0 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 1 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 2 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 3 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 4 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 5 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 6 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 7 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 8 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 9 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 10 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 11 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 12 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 13 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 14 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 15 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 16 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 17 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 18 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 19 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 20 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 21 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 22 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 23 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 24 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 25 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 26 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 27 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 28 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 29 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 30 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 31 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 32 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 33 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 34 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 35 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 36 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 37 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 38 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 39 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 40 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 41 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 42 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 43 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 44 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 45 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 46 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 47 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 48 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 49 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 50 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 51 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 52 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 53 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 54 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 55 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 56 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 57 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 58 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H\u001b[1;44r\u001b[44;1H\r\n\u001b[K● finished row 59 ✅\u001b[r\u001b[47;1H\u001b[K› Ask\u001b[49;1H\u001b[K  ? for shortcuts\u001b[47;3H"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ],
+      "handback": "vt100-ctt keeps other rows, or cannot draw at all"
+    },
+    {
+      "name": "cat: a recorded terminal of 2 by 1",
+      "args": [
+        "cat",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/.agent-yes/ptysize/{{pid:a}}": "2 1",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ],
+      "handback": "vt100-ctt keeps other rows, or cannot draw at all"
+    },
+    {
       "name": "tail: a stream session",
       "args": [
         "tail",
@@ -3963,6 +5074,26 @@
       ],
       "env": {
         "AGENT_YES_PID": "4194402"
+      },
+      "after": [
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ]
+    },
+    {
+      "name": "tail: read by an agent, its pid with a fraction",
+      "args": [
+        "tail",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":4194402,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "env": {
+        "AGENT_YES_PID": " 4194402.0"
       },
       "after": [
         "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
@@ -4127,6 +5258,94 @@
       ],
       "after": [
         "sed 's/\"updated_at\":[0-9]*/\"updated_at\":<T>/' <HOME>/.agent-yes/notes.jsonl"
+      ]
+    },
+    {
+      "name": "status: the note 5",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"text\",\"updated_at\":1}\n{\"pid\":{{pid:a}},\"note\":5,\"updated_at\":2}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ],
+      "handback": "JavaScript prints it as it is"
+    },
+    {
+      "name": "status: the note false",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"text\",\"updated_at\":1}\n{\"pid\":{{pid:a}},\"note\":false,\"updated_at\":2}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "status: the note \"\"",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"text\",\"updated_at\":1}\n{\"pid\":{{pid:a}},\"note\":\"\",\"updated_at\":2}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
       ]
     },
     {
@@ -4908,6 +6127,25 @@
       "setup": [
         "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
       ]
+    },
+    {
+      "name": "stop: a pid with a fraction",
+      "args": [
+        "stop",
+        "4194501.0",
+        "--all"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "handback": "a number to yargs"
     },
     {
       "name": "kill: not a pid",

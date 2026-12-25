@@ -74,9 +74,12 @@ function world({ agents = [], logs = {}, state = {}, files = {}, at = {} }) {
 }
 
 const ACTIVE = HOUR;
+// Only a value that fits the ages below is masked (8000 s and up, 70000 s and
+// up, and -600 s): another unit or another clock still shows up.
 const age = [
-  ['"age_ms":-?\\d+', '"age_ms":<N>'],
-  ['"idle_for_s": \\d+', '"idle_for_s": <N>'],
+  ['"age_ms":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)', '"age_ms":<N>'],
+  ['"age_ms":-[2-5]\\d{5}(?!\\d)', '"age_ms":<N>'],
+  ['"idle_for_s": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)', '"idle_for_s": <N>'],
 ];
 const reads = `cat <HOME>/.agent-yes/reads.jsonl | sed 's/"at":[0-9]*/"at":<T>/'`;
 const crlf = (...rows) => rows.join("\r\n") + "\r\n";
@@ -93,6 +96,27 @@ const TODO = crlf(
 );
 const FOOTER = crlf("last words", "  ⏸ plan mode on · 2 shells · ← 3 agents", "/goal active");
 const WIDE = crlf("日本語の出力が続いています ".repeat(12) + "😀".repeat(30));
+
+/** `ESC [ … ` */
+const csi = (...seqs) => seqs.map((s) => `\x1b[${s}`).join("");
+// How Claude Code draws: a frame is written over the last one, rows cleared
+// and text placed by column.
+const frame = (i) =>
+  `${csi("?2026h")}\r${csi("6A", "2K")}● Read(file ${i})\r\n${csi("2K")}  ⎿  ✅ ok 🚀${csi("30G")}| col 30\r\n` +
+  `${csi("2K")}\r\n${csi("2K", "31m")}✻${csi("1C")}Baking…${csi("m")} (${i}s · esc to interrupt)\r\n` +
+  `${csi("2K")}${"─".repeat(200)}\r\n${csi("2K")}❯ \r\n${csi("2K")}  ? for shortcuts${csi("?2026l")}`;
+const FRAMES = "\r\n".repeat(6) + [1, 2, 3].map(frame).join("");
+// How codex does: finished rows are pushed up inside a scroll region.
+const inserted = (rows) =>
+  Array.from(
+    { length: rows },
+    (_, i) =>
+      `${csi("1;44r", "44;1H")}\r\n${csi("K")}● finished row ${i} ✅${csi("r", "47;1H", "K")}› Ask` +
+      `${csi("49;1H", "K")}  ? for shortcuts${csi("47;3H")}`,
+  ).join("");
+const FULLSCREEN =
+  `before\r\n${csi("?1049h", "H", "2J")}title${csi("3;5H")}Do you want to proceed?` +
+  `${csi("5;5H")}❯ 1. Yes${csi("6;7H")}2. No${csi("7;1f")}👩‍💻 ✅${csi("7;9f")}|`;
 
 const fleet = world({
   agents: [
@@ -171,6 +195,11 @@ const screens = {
   },
   "its FIFO is not recorded": { log: DONE, fifo_file: undefined },
   "a process that is gone, not marked": { log: DONE, pid: GONE[0] },
+  "frames drawn over each other": { log: FRAMES },
+  "a full screen": { log: FULLSCREEN },
+  "rows pushed up in a scroll region": { log: inserted(60), cli: "codex" },
+  "a menu after a cursor that was never saved": { log: MENU + csi("u") + "x" },
+  "a menu with other digits": { log: crlf("Which?", "❯ ٣. Yes") },
   "without an id": { log: DONE, agent_id: undefined },
   "fields this port does not know": { log: DONE, zeta: { b: 1, a: [2, "x"] }, 7: "seven" },
 };
@@ -189,6 +218,21 @@ for (const [name, { log, at, ...fields }] of Object.entries(screens)) {
   add(`ls --json: ${name}`, ["ls", "--json"], { ...one, normalize: age });
 }
 
+const unknown = world({
+  agents: [agent("a")],
+  logs: { "a.raw.log": MENU + `\x1b(0lqk\x1b(B x${csi("3b")}` },
+});
+for (const command of ["ls", "status", "tail"])
+  add(
+    `${command}: a sequence only xterm.js knows`,
+    [command, ...(command === "ls" ? [] : ["{{pid:a}}"])],
+    {
+      ...unknown,
+      normalize: age,
+      handback: "vt100-ctt would draw it otherwise",
+    },
+  );
+
 const git = [
   "git init -q -b topic repo",
   "git -C repo -c user.name=t -c user.email=t commit -q --allow-empty -m one",
@@ -198,6 +242,17 @@ const inRepo = world({ agents: [agent("a", { cwd: "<CWD>/repo" })], logs: { "a.r
 add("ls: branch and changes of the agent's repository", ["ls"], {
   ...inRepo,
   setup: [...git, ...inRepo.setup],
+});
+const asleep = world({
+  agents: [agent("a", { cwd: "<CWD>" }), agent("b", { cwd: "<HOME>" })],
+  logs: { "a.raw.log": DONE, "b.raw.log": DONE },
+  files: { "bin/git": "#!/bin/sh\nexec sleep 300\n" },
+});
+add("ls: a git that does not answer", ["ls"], {
+  ...asleep,
+  setup: ["chmod +x bin/git", ...asleep.setup],
+  env: { PATH: "<CWD>/bin:{{env:PATH}}" },
+  timeout: 60,
 });
 const observed = world({
   agents: [agent("a")],
@@ -220,6 +275,19 @@ add("status: working somewhere else than started", ["status", "logs"], {
   normalize: age,
 });
 
+const oddNumbers = world({
+  agents: [agent("a")],
+  logs: { "a.raw.log": DONE },
+  state: {
+    "activity/{{pid:a}}.stdin": "{{ms:-8000}}.5\n",
+    "workdir/{{pid:a}}.json": line({
+      workdir: "<HOME>/logs",
+      at: 1234.5,
+      agent_id: agent("a").agent_id,
+    }),
+  },
+});
+add("ls --json: times with a fraction", ["ls", "--json"], { ...oddNumbers, normalize: age });
 const typing = world({
   agents: [agent("a")],
   logs: { "a.raw.log": DONE },
@@ -263,6 +331,18 @@ const patched = world({
 });
 add("ls --json: several lines about one agent", ["ls", "--json"], { ...patched, normalize: age });
 
+add("ls --json: the hash of a sender's token", ["ls", "--json"], {
+  ...world({ agents: [agent("a", { sender_token_hash: "00" })], logs: { "a.raw.log": DONE } }),
+  normalize: age,
+  handback: "the JavaScript knows whether the field may be shown",
+});
+for (const command of ["ls", "status"])
+  add(`${command}: a record of process 0`, [command, ...(command === "ls" ? [] : ["claude"])], {
+    ...world({ agents: [agent("a", { pid: 0 })], logs: { "a.raw.log": DONE } }),
+    normalize: age,
+    handback: "JavaScript finds that process alive",
+  });
+
 const events = (...list) => lines(...list);
 const streams = {
   idle: events(
@@ -288,6 +368,29 @@ for (const [name, text] of Object.entries(streams)) {
   add(`ls: a stream session, ${name}`, ["ls"], one);
   add(`ls --json: a stream session, ${name}`, ["ls", "--json"], { ...one, normalize: age });
 }
+// The last cost of a long session, a few MB and then 40 MB before its end.
+for (const [size, more] of [
+  [3e6, {}],
+  [4e7, { handback: "further back than the binary looks; the JavaScript has an index" }],
+]) {
+  const one = world({
+    agents: [agent("a", { mode: "stream" })],
+    logs: { "a.raw.log": "you: hello\n", "a.events.jsonl": "" },
+  });
+  const grow =
+    "const w = (s) => require('fs').appendFileSync(process.argv[1], s), t = { type: 'text', text: 'x'.repeat(980) };" +
+    "w(JSON.stringify({ type: 'turn_end', costUsd: 0.25 }) + String.fromCharCode(10));" +
+    `w((JSON.stringify(t) + String.fromCharCode(10)).repeat(${size / 1000}));` +
+    "w(JSON.stringify({ type: 'needs_input', question: 'Color?' }) + String.fromCharCode(10))";
+  const setup = [`node -e "${grow}" <HOME>/logs/a.events.jsonl`, ...one.setup];
+  add(`ls: a stream session of ${size / 1e6} MB`, ["ls"], { ...one, setup, ...more });
+  if (!more.handback)
+    add(`status: a stream session of ${size / 1e6} MB`, ["status", "{{pid:a}}"], {
+      ...one,
+      setup,
+      normalize: age,
+    });
+}
 const unmarked = world({
   agents: [agent("a")],
   logs: { "a.raw.log": "text\n", "a.events.jsonl": streams.idle },
@@ -307,6 +410,15 @@ const remotes = {
   },
 };
 add("ls --local with a remote configured", ["ls", "--local"], remotes);
+add("ls --local: a remote with a number for a name", ["ls", "--local"], {
+  ...fleet,
+  files: {
+    ...fleet.files,
+    [`${STATE}/remotes.yaml`]:
+      "remotes:\n  123:\n    url: http://127.0.0.1:1\n    token: made-up\n",
+  },
+  handback: "names are text to JavaScript",
+});
 
 // ── ps ───────────────────────────────────────────────────────────────────────
 
@@ -366,6 +478,17 @@ add("status --cwd", ["status", "claude", "--cwd", "/srv/demo/a"], { ...fleet, no
 add("status: an exited agent", ["status", String(GONE[0])], { ...fleet, normalize: age });
 add("status: two words in one argument", ["status", "demo codex"], { ...fleet, normalize: age });
 add("status: a note", ["status", "codex"], { ...fleet, normalize: age });
+const wedged = world({
+  agents: [agent("a")],
+  logs: { "a.raw.log": SPINNER },
+  at: { "a.raw.log": -90 },
+});
+for (const ms of ["0x10", "1e3", "1e9", "soon"])
+  add(`status: AGENT_YES_STUCK_MS=${ms}`, ["status", "{{pid:a}}"], {
+    ...wedged,
+    env: { AGENT_YES_STUCK_MS: ms },
+    normalize: age,
+  });
 
 // ── tail, cat, read, head ────────────────────────────────────────────────────
 
@@ -435,6 +558,17 @@ read(
   ["{{pid:a}}"],
   oneLog(crlf("x".repeat(100)), {}, { "ptysize/{{pid:a}}": "40 10" }),
 );
+read("cat", "frames drawn over each other", ["{{pid:a}}"], oneLog(FRAMES));
+read("cat", "a full screen", ["{{pid:a}}"], oneLog(FULLSCREEN));
+for (const [name, more] of [
+  ["rows pushed up in a scroll region", oneLog(inserted(60))],
+  ["a recorded terminal of 2 by 1", oneLog(DONE, {}, { "ptysize/{{pid:a}}": "2 1" })],
+])
+  add(`cat: ${name}`, ["cat", "{{pid:a}}"], {
+    ...more,
+    after: [reads],
+    handback: "vt100-ctt keeps other rows, or cannot draw at all",
+  });
 read(
   "tail",
   "a stream session",
@@ -442,14 +576,18 @@ read(
   oneLog("you: hi\nagent: hello\n\n", { mode: "stream" }),
 );
 read("tail", "an empty stream session", ["{{pid:a}}"], oneLog("", { mode: "stream" }));
-add("tail: read by an agent", ["tail", "{{pid:a}}"], {
-  ...world({
-    agents: [agent("a"), agent("b", { wrapper_pid: 4194402 })],
-    logs: { "a.raw.log": DONE },
-  }),
-  env: { AGENT_YES_PID: "4194402" },
-  after: [reads],
-});
+for (const [name, pid] of [
+  ["read by an agent", "4194402"],
+  ["read by an agent, its pid with a fraction", " 4194402.0"],
+])
+  add(`tail: ${name}`, ["tail", "{{pid:a}}"], {
+    ...world({
+      agents: [agent("a"), agent("b", { wrapper_pid: 4194402 })],
+      logs: { "a.raw.log": DONE },
+    }),
+    env: { AGENT_YES_PID: pid },
+    after: [reads],
+  });
 
 // ── result, note ─────────────────────────────────────────────────────────────
 
@@ -486,6 +624,17 @@ note("clear, and keep the others in order", ["{{pid:a}}"], {
     { pid: 9, note: "nine again", updated_at: 1 },
   ),
 });
+for (const [text, handback] of [[5, "JavaScript prints it as it is"], [false], [""]])
+  add(`status: the note ${JSON.stringify(text)}`, ["status", "{{pid:a}}"], {
+    ...noted({
+      "notes.jsonl": lines(
+        { pid: "{{pid:a}}", note: "text", updated_at: 1 },
+        { pid: "{{pid:a}}", note: text, updated_at: 2 },
+      ),
+    }),
+    normalize: age,
+    ...(handback ? { handback } : {}),
+  });
 add("note: a store that cannot be written", ["note", "{{pid:a}}", "x"], {
   ...noted({ "notes.jsonl/in-the-way": "" }),
   handback: "the error's text is the JavaScript runtime's",
@@ -537,6 +686,10 @@ for (const command of ["key", "submit", "stop", "exit", "restart", "kill", "send
 add("key: an unknown key", ["key", "{{pid:a}}", "nosuchkey"], fleet);
 add("key: no key", ["key", "{{pid:a}}"], fleet);
 add("stop: an unknown method", ["stop", "{{pid:a}}", "--method=no"], fleet);
+add("stop: a pid with a fraction", ["stop", `${GONE[0]}.0`, "--all"], {
+  ...fleet,
+  handback: "a number to yargs",
+});
 add("kill: not a pid", ["kill", "abc"], fleet);
 add("kill: an unknown option", ["kill", "{{pid:a}}", "--no-such"], {
   ...fleet,

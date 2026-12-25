@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // Runs rs/parity.json: the binary against the TypeScript, on Linux and macOS.
 //
-//   node rs/parity/run.mjs --runner <parity.mjs> [--native <binary>] [-- <option for parity.mjs>…]
+//   node rs/parity/run.mjs --runner <parity.mjs> [--native <binary>] [--record] [-- <option for parity.mjs>…]
 //
 // <parity.mjs> is rustify's runner (templates/parity/parity.mjs), <binary> the
 // built `agent-yes`. With a binary there are three runs: the binary against
 // the TypeScript; the binary alone, which must hand back exactly the cases
 // marked `handback`; and the known differences (rs/parity/known.mjs), which must
-// still be there. Without one, the TypeScript runs against itself: what fails
+// still be there and print what rs/parity/known.json says (--record writes that
+// file from the binary). Without one, the TypeScript runs against itself: what fails
 // then is a case that is not repeatable. Build dist/ first.
 //
 // The agents of the cases are stand-ins this script starts (`sleep`, holding a
@@ -24,6 +25,7 @@ import known from "./known.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..");
 const SPEC = path.join(HERE, "..", "parity.json");
+const KNOWN = path.join(HERE, "known.json");
 
 const argv = process.argv.slice(2);
 const split = argv.includes("--") ? argv.indexOf("--") : argv.length;
@@ -66,6 +68,7 @@ try {
       if (kind === "pid") return String(standIns[of]?.pid ?? all);
       if (kind === "fifo") return fifos[of] ?? path.join(work, "no-such.stdin");
       if (kind === "ms") return String(start + Number(of) * 1000);
+      if (kind === "env") return process.env[of] ?? "";
       if (kind === "s") return String((start + Number(of) * 1000) / 1000 + 0.0004321);
       return all;
     });
@@ -168,7 +171,8 @@ try {
 
     // A --filter is about the cases above.
     if (!extra.length) {
-      const differ = run(write("known.json", known), "--ts", ts, "--rs", rs);
+      const knownCases = write("known-cases.json", known);
+      const differ = run(knownCases, "--ts", ts, "--rs", rs);
       const count = differ.stdout.match(/^ {2}DIFFER /gm)?.length ?? 0;
       if (count === known.length)
         console.log(`${count} known difference(s) are as recorded in rs/parity/known.mjs`);
@@ -177,6 +181,29 @@ try {
         console.log("rs/parity/known.mjs is out of date; each of its cases should differ:");
         console.log(differ.stdout + differ.stderr);
       }
+
+      // And how: the binary against a program that repeats what was recorded.
+      const heard = path.join(work, "heard.jsonl");
+      if (argv.slice(0, split).includes("--record")) {
+        fs.writeFileSync(heard, "");
+        const listen = `node "${path.join(HERE, "recorded.mjs")}" --listen "${heard}" ${rs}`;
+        run(knownCases, "--ts", listen, "--rs", listen);
+        const out = {};
+        for (const line of fs.readFileSync(heard, "utf8").trimEnd().split("\n")) {
+          let text = line;
+          for (const [name, child] of Object.entries(standIns))
+            text = text.replaceAll(String(child.pid), `{{pid:${name}}}`);
+          text = text.replaceAll(String(start - 9000 * 1000), "{{ms:-9000}}");
+          const { args, ...said } = JSON.parse(text);
+          out[args.join(" ")] = said;
+        }
+        fs.writeFileSync(KNOWN, JSON.stringify(out, null, 2) + "\n");
+        console.log(`recorded ${Object.keys(out).length} in ${KNOWN}`);
+      }
+      const recorded = path.join(work, "recorded.json");
+      fs.writeFileSync(recorded, fill(fs.readFileSync(KNOWN, "utf8")));
+      const said = `node "${path.join(HERE, "recorded.mjs")}" --say "${recorded}"`;
+      report("The known differences as recorded", run(knownCases, "--ts", said, "--rs", rs));
     }
   }
 } finally {
