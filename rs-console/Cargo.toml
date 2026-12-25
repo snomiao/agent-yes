@@ -1,0 +1,42 @@
+# agent-yes-console: PROTOTYPE of a native terminal pane for agent-yes.
+#
+# Its own crate (like ../rs-tray, not a bin in ../rs) because it links a GPU and
+# windowing stack that the headless CLI must not carry. See README.md for what
+# it covers, how to build it on each OS, and how to benchmark it.
+[package]
+name = "agent-yes-console"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+description = "Native terminal pane for agent-yes (prototype)"
+authors = ["snomiao"]
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "agent-yes-console"
+path = "src/main.rs"
+
+[dependencies]
+# Terminal state and VT parsing. Exact pin: the crate's API is pre-1.0. It has a
+# prebuilt library for macOS; Linux and Windows MSVC build it with Zig 0.17.
+ghostty-vt = { version = "=0.9.0", default-features = false }
+# Metal on macOS, D3D12 on Windows, Vulkan or GL on Linux.
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "metal", "dx12", "vulkan", "gles"] }
+# Window, keyboard and IME events.
+winit = "0.30"
+# Font discovery, CJK/emoji fallback, shaping and rasterising.
+cosmic-text = "0.19"
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+# Blocking HTTP to the loopback daemon. No TLS: the daemon speaks plain HTTP.
+ureq = { version = "3", default-features = false }
+serde_json = "1"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
+rustc-hash = "2"
+png = "0.18"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
