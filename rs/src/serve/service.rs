@@ -1993,7 +1993,14 @@ mod tests {
             render_launcher_cmd("cmd.exe", &args, &[], &log_pairs(dir)),
         )
         .unwrap();
-        Command::new(&script).output().unwrap();
+        // Through `cmd`, as the task does. Started directly, a script whose path
+        // has a `%` is refused by Rust 1.101 and later.
+        let out = Command::new("cmd.exe")
+            .args(["/d", "/c", "launch it.cmd"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
     }
 
     #[cfg(windows)]
