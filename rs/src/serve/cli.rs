@@ -611,6 +611,10 @@ async fn run_daemon(
     port: Option<u16>,
     explicit_token: Option<String>,
 ) -> anyhow::Result<()> {
+    // Before anything is spawned: no child may keep our log files open.
+    #[cfg(windows)]
+    serve::service::keep_logs_from_children();
+
     // Supervisors hand us a small open-files limit (launchd: 256) that
     // WebRTC peers — one UDP socket per interface each — chew through;
     // see serve/service.rs WANTED_NOFILE for what breaks past it.

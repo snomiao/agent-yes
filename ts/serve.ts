@@ -1,4 +1,5 @@
 import { spawnOptionArgs, spawnOptionNames } from "./spawnOptions.ts";
+import { endLegacyAyrsDaemon } from "./legacyAyrsDaemon.ts";
 import { loadOrCreateServeToken, readServeToken } from "./serveToken.ts";
 import {
   appendFile,
@@ -1325,6 +1326,9 @@ export async function stopLegacyAyrsTask(
     `stopping legacy scheduled task '${LEGACY_AYRS_TASK}' (it would keep hosting the WebRTC room)\n`,
   );
   await spawnExit(legacyAyrsTaskArgv("end"));
+  // `/end` stops only the program the task started, which may not be the daemon.
+  if (!(await endLegacyAyrsDaemon(agentYesHome())))
+    out.write("⚠ the old ayrs daemon is still running and keeps its WebRTC room\n");
   await spawnExit(legacyAyrsTaskArgv("delete"));
 }
 
