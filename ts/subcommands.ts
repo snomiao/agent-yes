@@ -1179,8 +1179,9 @@ async function writeStdoutFlushed(text: string): Promise<void> {
       const go = (error?: NodeJS.ErrnoException) => {
         clearTimeout(timer);
         stdout.off("drain", go).off("error", go);
-        // EPIPE: its reader is gone. A full disk is an error.
-        if (error && error.code !== "EPIPE") reject(error);
+        // Its reader may be gone (these are a pipe's, a socket's and Windows' word
+        // for it). A full disk is an error.
+        if (error && !["EPIPE", "ECONNRESET", "EOF"].includes(error.code ?? "")) reject(error);
         else resolve();
       };
       const timer = setTimeout(go, 2000);

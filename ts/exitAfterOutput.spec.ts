@@ -135,6 +135,12 @@ describe.each(["bun", "node"])("a program that ends with exitAfterOutput, in %s"
     expect([stdout.slice(LINES * 70), stderr]).toEqual(["next 3\n", ""]);
   });
 
+  onPosix("leaves stderr as it is for the next command of a shell", async () => {
+    const script = `(x=$("$@"); head -c 300000 /dev/zero) 2>&1 | (sleep 1; cat)`;
+    const { stdout } = await start(shell(script, program())).read();
+    expect(stdout.length).toBe(300_000);
+  });
+
   onPosix("ends when its reader does", async () => {
     const script = `("$@"; echo "code $?" >&2) | head -n 1`;
     const { stdout, stderr } = await start(shell(script, program())).read();
@@ -192,7 +198,8 @@ describe.skipIf(!has("bun"))("ay", () => {
   });
 
   it.skipIf(!posix)("does not say that it found what it did not, when nobody reads", async () => {
-    const script = `("$@"; echo "code $?" >&2) | sleep 3`;
+    const waits = `until grep -qs "timed out" said; do sleep 0.2; done`;
+    const script = `("$@" 2> said; echo "code $?" >&2) | ${waits}`;
     const until = ay("tail", LOG, "-n", `${LINES}`, "--until", "NEVER", "--timeout", "1s");
     expect((await start(shell(script, until)).read()).stderr).toContain("code 2\n");
   });

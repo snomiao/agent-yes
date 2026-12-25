@@ -28,9 +28,11 @@ export async function exitAfterOutput(code: number): Promise<never> {
     // The command's own handlers have nothing to stop any more.
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.removeAllListeners(signal);
     // Nor do they decide the exit code, when nobody reads the rest.
-    const { stdout, stderr } = process;
+    const { stdout } = process;
     stdout.removeAllListeners("error");
-    stderr.on("error", () => {}); // it may be the same pipe
+    // stderr may be the same pipe. bun does without this, and a pipe that it opens
+    // stays non-blocking for the next command of the shell, which then loses output.
+    if (!process.versions.bun) process.stderr.on("error", () => {});
     await new Promise<void>((done) => {
       stdout.on("error", () => done());
       // In bun only the end comes after what is still queued, and it leaves the
