@@ -3605,6 +3605,7 @@ fn try_native_stream_send(args: &[String]) -> Option<CliOutcome> {
     let req = crate::stream::send::StreamSendRequest {
         text: msg_text,
         interrupt,
+        steer: false,
         answer,
         timeout_ms: 30_000,
         wait_receipt: true,

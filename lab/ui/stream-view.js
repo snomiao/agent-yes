@@ -201,7 +201,7 @@ function ensureStyles() {
     .ay-sv-jump {
       position: absolute;
       right: 16px;
-      bottom: 14px;
+      bottom: 68px;
       padding: 5px 11px;
       border-radius: 999px;
       border: 1px solid var(--border, rgba(255,255,255,0.2));
@@ -213,6 +213,46 @@ function ensureStyles() {
       box-shadow: 0 4px 12px rgba(0,0,0,0.35);
     }
     .ay-sv-jump.show { display: inline-flex; }
+    .ay-sv-composer {
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+      padding: 8px 12px;
+      border-top: 1px solid var(--border, rgba(255,255,255,0.12));
+      background: var(--bg2, rgba(255,255,255,0.03));
+      flex-shrink: 0;
+    }
+    .ay-sv-input {
+      flex: 1;
+      resize: none;
+      min-height: 34px;
+      max-height: 120px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border, rgba(255,255,255,0.16));
+      background: var(--bg, #0d1117);
+      color: var(--fg, #e6edf3);
+      font: inherit;
+      font-size: 13px;
+      line-height: 1.4;
+      outline: none;
+    }
+    .ay-sv-input:focus {
+      border-color: rgba(88, 166, 255, 0.65);
+    }
+    .ay-sv-send {
+      appearance: none;
+      border: 1px solid rgba(88, 166, 255, 0.5);
+      background: rgba(88, 166, 255, 0.16);
+      color: #58a6ff;
+      border-radius: 8px;
+      padding: 7px 14px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .ay-sv-send:hover { background: rgba(88, 166, 255, 0.26); }
     .ay-sv-tray {
       flex-shrink: 0;
       border-top: 1px solid var(--border, rgba(255,255,255,0.09));
@@ -292,6 +332,7 @@ function fmtTokens(n) {
  * @param {{
  *   entry: any,
  *   readonly?: boolean,
+ *   onSend?: (text: string) => void,
  *   onAnswer?: (reqId: string, choice: string) => void,
  *   onInterrupt?: () => void,
  *   onToggleRaw?: () => void,
@@ -385,7 +426,67 @@ export function mountStreamView(container, opts = {}) {
     renderTray();
   };
 
+  let turnActive = false;
+  /** @type {HTMLTextAreaElement | null} */
+  let inputEl = null;
+  /** @type {HTMLButtonElement | null} */
+  let sendBtn = null;
+
+  const syncComposerState = () => {
+    if (!inputEl || !sendBtn) return;
+    inputEl.placeholder = turnActive
+      ? "Type to steer mid-turn… (Enter to steer, Esc to interrupt)"
+      : "Type a message, /model <name>, or /effort <level>… (Enter to send)";
+    sendBtn.textContent = turnActive ? "Steer" : "Send";
+  };
+
   root.append(bar, feed, tray, jumpBtn);
+
+  if (!opts.readonly && opts.onSend) {
+    const form = document.createElement("form");
+    form.className = "ay-sv-composer";
+    inputEl = document.createElement("textarea");
+    inputEl.className = "ay-sv-input";
+    inputEl.rows = 1;
+    sendBtn = document.createElement("button");
+    sendBtn.type = "submit";
+    sendBtn.className = "ay-sv-send";
+    syncComposerState();
+
+    const grow = () => {
+      if (!inputEl) return;
+      inputEl.style.height = "auto";
+      inputEl.style.height = Math.min(inputEl.scrollHeight, 120) + "px";
+    };
+    const submit = () => {
+      if (!inputEl) return;
+      const val = inputEl.value.trim();
+      if (!val) return;
+      opts.onSend(val);
+      inputEl.value = "";
+      grow();
+      inputEl.focus();
+    };
+    inputEl.addEventListener("input", grow);
+    inputEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && turnActive && opts.onInterrupt) {
+        ev.preventDefault();
+        opts.onInterrupt();
+        return;
+      }
+      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) {
+        ev.preventDefault();
+        submit();
+      }
+    });
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      submit();
+    });
+    form.append(inputEl, sendBtn);
+    root.append(form);
+  }
+
   container.innerHTML = "";
   container.append(root);
 
@@ -429,6 +530,8 @@ export function mountStreamView(container, opts = {}) {
         break;
       }
       case "turn_start": {
+        turnActive = true;
+        syncComposerState();
         const div = document.createElement("div");
         div.className = "ay-sv-turn";
         div.textContent = `Turn ${ev.turn ?? ""}`;
@@ -564,6 +667,8 @@ export function mountStreamView(container, opts = {}) {
         break;
       }
       case "turn_end": {
+        turnActive = false;
+        syncComposerState();
         const parts = ["idle"];
         if (typeof ev.costUsd === "number") {
           costEl.textContent = `$${ev.costUsd.toFixed(4)}`;
@@ -582,6 +687,10 @@ export function mountStreamView(container, opts = {}) {
         break;
       }
       case "error": {
+        if (ev.fatal) {
+          turnActive = false;
+          syncComposerState();
+        }
         const el = document.createElement("div");
         el.className = "ay-sv-err";
         el.textContent = `${ev.fatal ? "Fatal error" : "Error"}: ${ev.message ?? ""}`;

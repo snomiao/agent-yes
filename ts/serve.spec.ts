@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { readFile } from "fs/promises";
 import os from "os";
 import path from "path";
@@ -6,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ayrsServeEnv,
   daemonRegistration,
+  detectAvailableClis,
   installerArgv,
   LEGACY_AYRS_TASK,
   legacyAyrsTaskArgv,
@@ -953,5 +962,33 @@ describe("recheckGuardedSendTarget", () => {
         alive,
       }),
     ).toContain("expected cli codex");
+  });
+});
+
+describe("detectAvailableClis", () => {
+  it("filters supported CLIs to binaries installed on the provided PATH", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "ay-clis-"));
+    try {
+      const ext = process.platform === "win32" ? ".cmd" : "";
+      for (const bin of ["claude", "cursor-agent", "agy"]) {
+        const p = path.join(dir, `${bin}${ext}`);
+        writeFileSync(p, "#!/bin/sh\n");
+        if (process.platform !== "win32") chmodSync(p, 0o755);
+      }
+      // Non-executable file on Unix should be ignored.
+      if (process.platform !== "win32") {
+        writeFileSync(path.join(dir, "codex"), "not executable\n");
+      }
+      const found = await detectAvailableClis(dir);
+      expect(found).toContain("claude");
+      expect(found).toContain("glm");
+      expect(found).toContain("cursor");
+      expect(found).toContain("agy");
+      expect(found).not.toContain("codex");
+      expect(found).not.toContain("qwen");
+      expect(found).not.toContain("opencode");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

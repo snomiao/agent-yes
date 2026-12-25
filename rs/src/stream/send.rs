@@ -20,6 +20,7 @@ const MAX_STREAM_MESSAGE_BYTES: usize = 1024 * 1024;
 pub struct StreamSendRequest {
     pub text: Option<String>,
     pub interrupt: bool,
+    pub steer: bool,
     pub answer: Option<(String, String)>, // (req_id, choice)
     pub timeout_ms: u64,
     pub wait_receipt: bool,
@@ -30,6 +31,7 @@ impl Default for StreamSendRequest {
         Self {
             text: None,
             interrupt: false,
+            steer: false,
             answer: None,
             timeout_ms: 30_000,
             wait_receipt: true,
@@ -101,11 +103,26 @@ pub fn build_fifo_payload(
             let id = Uuid::new_v4().to_string();
             // The runner reads one envelope for every harness and re-encodes it to the
             // child's native wire format, so never send the harness's own format here.
-            let (msg_id, wire) =
-                NdjsonParser::encode_user_message(StreamProtocol::Claude, text, Some(&id));
-            payload.push_str(&wire);
-            if matches!(protocol, StreamProtocol::Claude) {
-                receipt_id = Some(msg_id);
+            if req.steer {
+                payload.push_str(&format!(
+                    "{}\n",
+                    json!({
+                        "type": "user",
+                        "uuid": id,
+                        "steer": true,
+                        "message": { "role": "user", "content": text },
+                    })
+                ));
+                if matches!(protocol, StreamProtocol::Claude) {
+                    receipt_id = Some(id);
+                }
+            } else {
+                let (msg_id, wire) =
+                    NdjsonParser::encode_user_message(StreamProtocol::Claude, text, Some(&id));
+                payload.push_str(&wire);
+                if matches!(protocol, StreamProtocol::Claude) {
+                    receipt_id = Some(msg_id);
+                }
             }
         }
     }
@@ -215,6 +232,7 @@ mod tests {
             let req = StreamSendRequest {
                 text: Some("hello".into()),
                 interrupt: true,
+                steer: true,
                 answer: None,
                 timeout_ms: 0,
                 wait_receipt: false,
@@ -231,6 +249,7 @@ mod tests {
             };
             assert_eq!(lines[0]["type"], interrupt, "{cli}");
             assert_eq!(lines[1]["type"], "user", "{cli}");
+            assert_eq!(lines[1]["steer"], true, "{cli}");
             assert_eq!(lines[1]["message"]["content"], "hello", "{cli}");
             // Only Claude replays the message as a receipt.
             assert_eq!(receipt.is_some(), cli == "claude", "{cli}");

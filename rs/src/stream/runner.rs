@@ -142,6 +142,11 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
 
     let mut parser = NdjsonParser::new_with_context(cfg.plan.protocol, &cfg.plan.cli, &cfg.cwd);
 
+    // Detached WebConsole / daemon stream spawns set AGENT_YES_STREAM_KEEP_OPEN=1 so
+    // they stay alive listening on their FIFO even with `/dev/null` caller stdio and
+    // after an initial prompt finishes.
+    let keep_open = std::env::var("AGENT_YES_STREAM_KEEP_OPEN").ok().as_deref() == Some("1");
+
     // Start Codex app-server / AGY ACP JSON-RPC handshake or send initial prompt for bidirectional stdin.
     if cfg.plan.protocol == StreamProtocol::CodexAppServer {
         let init_wire = parser.start_codex_app_server(
@@ -175,7 +180,11 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
             }
             // In non-TTY one-shot mode on `agy` (no piped caller stdin), close stdin
             // after sending the initial prompt so `agy` exits cleanly after turn 1.
-            if !use_tui && cfg.plan.protocol == StreamProtocol::Agy && io::stdin().is_terminal() {
+            if !use_tui
+                && !keep_open
+                && cfg.plan.protocol == StreamProtocol::Agy
+                && io::stdin().is_terminal()
+            {
                 child_stdin.take();
             }
         }
@@ -217,7 +226,7 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                 Err(_) => break,
             }
         });
-    } else if !io::stdin().is_terminal() {
+    } else if !keep_open && !io::stdin().is_terminal() {
         stdin_pipe_active = true;
         std::thread::spawn(move || {
             use std::io::Read;
@@ -241,15 +250,18 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
     // For output-only streams (`codex exec --json`, `opencode run --format json`,
     // etc.) when no piped caller stdin is active, close child stdin immediately so
     // CLIs that read optional extra prompt from piped stdin don't block forever.
-    if (!cfg.plan.caps.json_stdin || (!use_tui && cfg.plan.protocol == StreamProtocol::Agy))
+    if (!cfg.plan.caps.json_stdin
+        || (!use_tui && !keep_open && cfg.plan.protocol == StreamProtocol::Agy))
         && !stdin_pipe_active
     {
         child_stdin.take();
     }
 
     // Non-TTY one-shot RPC (`codex app-server` / `agy acp`) run with an initial prompt:
-    // it exits once its turn finishes (interactive TTY stays open for follow-ups).
+    // it exits once its turn finishes (interactive TTY and detached keep-open sessions
+    // stay open for follow-ups over the FIFO).
     let rpc_one_shot = !use_tui
+        && !keep_open
         && cfg.plan.prompt.is_some()
         && matches!(
             cfg.plan.protocol,
@@ -461,13 +473,85 @@ pub async fn run_stream(cfg: StreamRunConfig) -> Result<i32> {
                                     .and_then(|m| m.get("content"))
                                     .and_then(Value::as_str);
                                 let uuid = v.get("uuid").and_then(Value::as_str);
+                                let steer = v.get("steer").and_then(Value::as_bool).unwrap_or(false);
                                 if let Some(text) = content {
-                                    if parser.is_active()
-                                        && parser.protocol() == StreamProtocol::AgyAcp
+                                    // Support `/model <name>` and `/effort <level>` slash commands
+                                    // from WebConsole / FIFO just like the inline TUI.
+                                    let trimmed = text.trim();
+                                    if let Some(arg) = trimmed
+                                        .strip_prefix("/model")
+                                        .filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+                                        .map(str::trim)
+                                        .filter(|a| !a.is_empty())
                                     {
-                                        // ACP allows one active `session/prompt`; send on `TurnEnd`.
-                                        park_message(&mut pending_steer, uuid, text);
+                                        let (wire, notice) = parser.apply_set_model(arg);
+                                        if let Some(w) = wire {
+                                            write_child_stdin(&mut child_stdin, w.as_bytes()).await;
+                                        }
+                                        let meta = AyEvent::Meta {
+                                            kind: "command".into(),
+                                            summary: notice,
+                                        };
+                                        emit_event(&meta, &mut events_file, &log_writer, &mut tui, &mut live_status, &mut plain_partial_open, &pid_store);
                                         continue;
+                                    }
+                                    if let Some(arg) = trimmed
+                                        .strip_prefix("/effort")
+                                        .filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+                                        .map(str::trim)
+                                        .filter(|a| !a.is_empty())
+                                    {
+                                        let (wire, notice) = parser.apply_set_effort(arg);
+                                        if let Some(w) = wire {
+                                            write_child_stdin(&mut child_stdin, w.as_bytes()).await;
+                                        }
+                                        let meta = AyEvent::Meta {
+                                            kind: "command".into(),
+                                            summary: notice,
+                                        };
+                                        emit_event(&meta, &mut events_file, &log_writer, &mut tui, &mut live_status, &mut plain_partial_open, &pid_store);
+                                        continue;
+                                    }
+                                    // Tool-aware mid-turn steer when requested (e.g. WebConsole human input):
+                                    // matches inline TUI behavior 1:1. Non-steer sends (e.g. `ay send`) keep
+                                    // non-interrupting delivery.
+                                    if parser.is_active()
+                                        && parser.protocol() != StreamProtocol::CodexAppServer
+                                    {
+                                        if steer && open_tools == 0 {
+                                            if let Some(int_wire) = parser.encode_interrupt_msg() {
+                                                let already_steering = pending_steer.is_some();
+                                                park_message(&mut pending_steer, uuid, text);
+                                                if !already_steering {
+                                                    write_child_stdin(
+                                                        &mut child_stdin,
+                                                        int_wire.as_bytes(),
+                                                    )
+                                                    .await;
+                                                    steer_deadline = Some(
+                                                        tokio::time::Instant::now()
+                                                            + std::time::Duration::from_millis(1500),
+                                                    );
+                                                    let meta = AyEvent::Meta {
+                                                        kind: "steer".into(),
+                                                        summary: "interrupting turn…".into(),
+                                                    };
+                                                    emit_event(&meta, &mut events_file, &log_writer, &mut tui, &mut live_status, &mut plain_partial_open, &pid_store);
+                                                }
+                                                continue;
+                                            }
+                                        } else if parser.protocol() == StreamProtocol::AgyAcp {
+                                            // ACP allows one active `session/prompt`; send on `TurnEnd`.
+                                            park_message(&mut pending_steer, uuid, text);
+                                            if steer {
+                                                let meta = AyEvent::Meta {
+                                                    kind: "steer".into(),
+                                                    summary: "queued after running tool (interrupt to cancel)".into(),
+                                                };
+                                                emit_event(&meta, &mut events_file, &log_writer, &mut tui, &mut live_status, &mut plain_partial_open, &pid_store);
+                                            }
+                                            continue;
+                                        }
                                     }
                                     let (echo, wire) = parser.encode_user_msg_with_echo(text, uuid);
                                     for ev in &echo {
