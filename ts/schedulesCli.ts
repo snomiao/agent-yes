@@ -13,6 +13,9 @@ import {
 } from "fs";
 import { homedir } from "os";
 import path from "path";
+import { selfCommand } from "./ayScript.ts";
+import { liveEnv } from "./nodeRuntime.ts";
+import { ownCwd, ownHome, selfEnv } from "./ownEnv.ts";
 import {
   CRON_HELP,
   DAEMON_NAME,
@@ -41,14 +44,10 @@ import {
   windowsTaskArgs,
 } from "./schedules.ts";
 
-function selfCmd(): string[] {
-  const argv1 = process.argv[1];
-  return argv1 && /\.(c|m)?[jt]s$/.test(argv1) ? [process.execPath, argv1] : [argv1 || "ay"];
-}
-
 function runSelf(args: string[]) {
-  const [cmd, ...pre] = selfCmd();
+  const [cmd, ...pre] = selfCommand();
   return spawnSync(cmd!, [...pre, ...args], {
+    env: selfEnv(),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 64 * 1024 * 1024,
@@ -266,14 +265,18 @@ export async function daemonRun(): Promise<number> {
   }
 }
 
+// As liveEnv says for a process manager; the scheduler daemon runs on as well.
+const outsideProject = () => ({ env: liveEnv(), cwd: ownCwd() });
+
 function has(cmd: string, args: string[]): boolean {
-  const r = spawnSync(cmd, args, { stdio: "ignore" });
+  const r = spawnSync(cmd, args, { stdio: "ignore", ...outsideProject() });
   return r.status === 0;
 }
 
 function which(cmd: string): string | null {
   const r = spawnSync(process.platform === "win32" ? "where" : "which", [cmd], {
     encoding: "utf8",
+    ...outsideProject(),
   });
   return r.status === 0 ? r.stdout.split(/\r?\n/)[0]!.trim() || null : null;
 }
@@ -292,8 +295,8 @@ export async function ensureDaemon(verbose: boolean): Promise<boolean> {
     if (verbose) console.log(`${DAEMON_NAME}: already running (pid ${daemonPid()})`);
     return true;
   }
-  const argv = [...selfCmd(), "schedules", "daemon", "run"];
-  const pathEnv = process.env.PATH || "";
+  const argv = [...selfCommand(), "schedules", "daemon", "run"];
+  const pathEnv = liveEnv().PATH || "";
   const kind = autostartKind();
   const home = homedir();
   const say = (m: string) => verbose && console.log(m);
@@ -305,6 +308,8 @@ export async function ensureDaemon(verbose: boolean): Promise<boolean> {
       argv.map(q).join(" "),
       "--name",
       DAEMON_NAME,
+      "--cwd",
+      ownHome(),
       "--restart",
       "always",
     ]);
@@ -333,7 +338,11 @@ export async function ensureDaemon(verbose: boolean): Promise<boolean> {
     const f = path.join(path.dirname(stateFile()), "schedulerd.log");
     mkdirSync(path.dirname(f), { recursive: true });
     const out = openSync(f, "a");
-    const child = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: ["ignore", out, out] });
+    const child = spawn(argv[0]!, argv.slice(1), {
+      detached: true,
+      stdio: ["ignore", out, out],
+      ...outsideProject(),
+    });
     child.unref();
     say(
       `${DAEMON_NAME}: ${kind === "nohup" ? "" : `${kind} failed; `}started detached (pid ${child.pid}); not restarted on reboot`,
@@ -357,7 +366,7 @@ export async function cmdSchedules(argv: string[]): Promise<number> {
     printEntries(loadStore().entries, loadState(), true);
     const ox = which("oxmgr");
     if (ox) {
-      const r = spawnSync(ox, ["list"], { encoding: "utf8" });
+      const r = spawnSync(ox, ["list"], { encoding: "utf8", ...outsideProject() });
       for (const row of legacyRows(r.stdout || "")) console.log(`source=schedule  ${row.trim()}`);
     }
     const pid = daemonPid();

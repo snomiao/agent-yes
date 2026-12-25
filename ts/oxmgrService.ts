@@ -1,4 +1,5 @@
 import { liveEnv } from "./nodeRuntime.ts";
+import { ownCwd } from "./ownEnv.ts";
 // Register oxmgr's daemon with the platform init system (launchd on macOS,
 // systemd on Linux, Task Scheduler on Windows) so managed processes survive a
 // *reboot*, not just a crash.
@@ -25,6 +26,7 @@ export async function ensureBootAutostart(oxmgrBin: string): Promise<boolean> {
     const status = Bun.spawn([oxmgrBin, "service", "status"], {
       stdio: ["ignore", "ignore", "ignore"],
       env: liveEnv(),
+      cwd: ownCwd(),
     });
     if ((await status.exited) === 0) return true;
 
@@ -34,6 +36,7 @@ export async function ensureBootAutostart(oxmgrBin: string): Promise<boolean> {
     const svc = Bun.spawn([oxmgrBin, "service", "install"], {
       stdio: ["ignore", "ignore", "ignore"],
       env: liveEnv(),
+      cwd: ownCwd(),
     });
     return (await svc.exited) === 0;
   } catch {

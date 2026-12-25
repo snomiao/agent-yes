@@ -201,6 +201,7 @@ impl JsLauncher {
     /// (argv[0]) like [`delegate_to_js`] does. The caller sets stdio.
     pub fn command(&self, args: &[String]) -> std::process::Command {
         let mut cmd = std::process::Command::new(&self.target);
+        agent_yes::own_env::self_env(&mut cmd);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

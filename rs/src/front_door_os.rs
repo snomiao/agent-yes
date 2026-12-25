@@ -1128,6 +1128,7 @@ pub fn start_native(command: &Command, banner: &str) {
 
 /// Starts `<root>/dist/agent-yes.js` with the unchanged arguments (4.1).
 pub fn hand_back(command: &Command, reason: Reason) -> ! {
+    agent_yes::own_env::hold();
     if std::env::var_os(js_fallback::TRACE_ENV).is_some_and(|v| !v.is_empty()) {
         let _ = writeln!(std::io::stderr(), "agent-yes: hand-back: {}", reason.code());
     }

@@ -295,7 +295,8 @@ names (`trusted-types` without ours) still refuses the console.
 ## Self-hosted layout
 
 With `AY_EXT_GUIDE=1` and `AY_EXT_CONSOLE=<url>`, `ay ext up` mounts a whole
-deployment under one base:
+deployment under one base. (`AY_EXT_CONSOLE` and `AY_EXT_ORIGIN` count only as
+your shell exports them, not from a `.env` file.)
 
 | Path | Served by |
 | --- | --- |

@@ -11,9 +11,11 @@ machine (up to 20 per account), then pipe each token to `ay my login` to validat
 it and store it in `~/.agent-yes/account-token` with mode 0600. `AGENT_YES_TOKEN`
 remains an explicit environment override. The stored credential is bound to the
 canonical API origin used during login and is never reused after
-`AGENT_YES_API_URL` changes. API origins must use HTTPS; HTTP is accepted only for
-loopback development. The stream token is sent in the first WebSocket frame, never
-in a URL.
+`AGENT_YES_API_URL` changes. A `.env` file can set that origin only for an
+`AGENT_YES_TOKEN` of its own, not for yours, and only on Linux, where `ay` can
+tell the two apart. API origins must use HTTPS; HTTP is accepted only for
+loopback development. The stream token is sent in the first WebSocket frame,
+never in a URL.
 
 ## Account CLI
 

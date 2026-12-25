@@ -7,6 +7,7 @@ import { MASK, maskRemoteUrl, type RemoteConfig } from "./remotes.ts";
 import { compareVersions } from "./versionChecker.ts";
 import { isWebrtcSpec, parseWebrtcLink } from "./webrtcLink.ts";
 import type { MemberProbe, RoomProbe } from "./webrtcRemote.ts";
+import { ownFetch } from "./ownFetch.ts";
 
 /**
  * `ay ls --hosts`: one row per machine this one can see, instead of their
@@ -178,7 +179,7 @@ type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 export async function probeHttpRemote(
   cfg: RemoteConfig,
   timeoutMs: number,
-  fetchImpl: FetchLike = fetch,
+  fetchImpl: FetchLike = ownFetch,
 ): Promise<HttpProbe> {
   const base = cfg.url.replace(/\/+$/, "");
   const get = (p: string) =>

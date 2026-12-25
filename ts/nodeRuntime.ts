@@ -1,7 +1,8 @@
 import { realpathSync, statSync } from "fs";
 import { chmod, mkdir, readFile, writeFile } from "fs/promises";
+import { homedir } from "os";
 import path from "path";
-import { agentYesHome } from "./agentYesHome.ts";
+import { PROGRAMS, ownEnv, ownValue, ownWhich } from "./ownEnv.ts";
 
 /**
  * Snapshot of the CURRENT process.env for child spawns. Bun.spawn without an
@@ -11,10 +12,12 @@ import { agentYesHome } from "./agentYesHome.ts";
  * the child. That is exactly how `ay serve install` kept dying with
  * `env: node: No such file or directory` at the `pm2 start` spawn on a bun-only
  * box even though the probe (which passes env explicitly) had just succeeded.
- * Every spawn of a process-manager binary must pass `env: liveEnv()`.
+ * Every spawn of a process-manager binary must pass `env: liveEnv()`, and
+ * `cwd: ownCwd()`: a manager keeps what it was first started with, for every
+ * agent it ever starts. So a .env file's values are not in it (ts/ownEnv.ts).
  */
 export function liveEnv(): Record<string, string | undefined> {
-  return { ...process.env };
+  return ownEnv();
 }
 
 /**
@@ -34,16 +37,17 @@ export function liveEnv(): Record<string, string | undefined> {
  * Returns the shim path when the shim is in effect, null when unneeded/impossible.
  */
 export async function ensureNodeRuntime(
-  // Without Bun (Node, Vitest) nothing is found, as `whichCommand` in ts/ayScript.ts.
-  which: (cmd: string) => string | null = (cmd) =>
-    typeof Bun !== "undefined" ? Bun.which(cmd) : null,
+  // Without Bun (Node, Vitest) nothing is found.
+  which: (cmd: string) => string | null = ownWhich,
   { write = true }: { write?: boolean } = {},
 ): Promise<string | null> {
   if (process.platform === "win32") return null;
   if (which("node")) return null;
   const bun = which("bun");
   if (!bun) return null;
-  const binDir = path.join(agentYesHome(), "bin");
+  // Whatever is in it is found on PATH from here on: not where a .env file says.
+  const home = ownValue("AGENT_YES_HOME") ?? path.join(homedir(), ".agent-yes");
+  const binDir = path.resolve(home, "bin");
   const shim = path.join(binDir, "node");
   // Single-quote the bun path: inside sh double quotes `$`, backtick and `\`
   // would still expand, corrupting the shim for a path containing them.
@@ -77,7 +81,7 @@ export async function ensureNodeRuntime(
  * injected fs probes, so it is unit-testable.
  */
 export function resolveOxmgrBin(
-  which: (cmd: string) => string | null = Bun.which,
+  which: (cmd: string) => string | null = ownWhich,
   fs: { realpath: (p: string) => string; isFile: (p: string) => boolean } = {
     realpath: (p) => realpathSync(p),
     isFile: (p) => {
@@ -148,6 +152,15 @@ const DAEMON_ENV_EXCLUDE = new Set([
 export function isDaemonEnvName(name: string): boolean {
   if (DAEMON_ENV_EXTRA.has(name)) return true;
   return /^(AGENT_YES|AY)_[A-Z0-9_]+$/.test(name) && !DAEMON_ENV_EXCLUDE.has(name);
+}
+
+/**
+ * What a new registration takes over from `prior`, the env of the one before:
+ * not the names that say which program runs. Those count only as this shell
+ * has them, since an earlier `ay` also registered what a .env file said.
+ */
+export function carriedSettings(prior: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(prior).filter(([name]) => !PROGRAMS.includes(name)));
 }
 
 /**

@@ -30,6 +30,7 @@
 //     StandardOutPath does, so the action runs a generated `.cmd` shim that
 //     does the `>>` redirect into the same log files the other platforms use.
 
+use crate::own_env::{self, in_home, own_path, own_var};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -194,7 +195,7 @@ fn resolve_service_exe(
 fn exe() -> Result<String> {
     let p = std::env::current_exe().context("cannot resolve current executable")?;
     let argv0 = std::env::args().next();
-    let path_env = std::env::var_os("PATH");
+    let path_env = std::env::var_os("PATH").map(|path| own_path(&path));
     Ok(resolve_service_exe(
         &p,
         argv0.as_deref(),
@@ -254,7 +255,8 @@ pub fn service_env(webrtc: &Option<String>) -> Vec<(String, String)> {
 
 /// Build the `PATH` written into Unix service units (launchd / systemd).
 ///
-/// Preserves the installer's `PATH` (deduplicated) and ensures the resolved
+/// Preserves the installer's `PATH` (deduplicated, and without what a project
+/// can put there: the daemon serves every directory) and ensures the resolved
 /// executable's parent directory (e.g. `~/.bun/bin`) is included so a
 /// package-upgrade `launcher.cjs` (`#!/usr/bin/env bun`) can run and
 /// auto-relink cleanly under launchd/systemd's bare default environment.
@@ -268,7 +270,7 @@ fn build_service_path(exe: &str, path_env: Option<&std::ffi::OsStr>) -> Option<S
     };
 
     if let Some(raw) = path_env {
-        for p in std::env::split_paths(raw) {
+        for p in std::env::split_paths(&own_path(raw)) {
             push_unique(&mut dirs, &p.to_string_lossy());
         }
     }
@@ -544,7 +546,7 @@ fn render_unit(
 fn current_user() -> String {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
     let whoami = std::path::Path::new(&root).join("System32\\whoami.exe");
-    if let Ok(out) = Command::new(whoami).output() {
+    if let Ok(out) = in_home(&mut Command::new(whoami)).output() {
         if let Ok(name) = String::from_utf8(out.stdout) {
             if out.status.success() && name.contains('\\') {
                 return name.trim().to_string();
@@ -742,7 +744,7 @@ fn render_unit(
 /// forever while the install looks successful. Such a daemon is ended here.
 #[cfg(windows)]
 fn stop_task() {
-    let _ = Command::new("schtasks")
+    let _ = in_home(&mut Command::new("schtasks"))
         .args(["/end", "/tn", LABEL])
         .output();
     let Ok(path) = receipt_path() else { return };
@@ -908,7 +910,7 @@ fn render_unit(_e: &str, _a: &[String], _v: &[(String, String)], _o: &str, _r: &
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(cmd)
+    let out = in_home(&mut Command::new(cmd))
         .args(args)
         .output()
         .with_context(|| format!("failed to run `{cmd}`"))?;
@@ -934,7 +936,7 @@ const OXMGR_NAME: &str = "ayrs-serve";
 
 /// `which`-style PATH lookup for an executable (Linux fallback only).
 fn which(bin: &str) -> Option<String> {
-    let path = std::env::var_os("PATH")?;
+    let path = own_path(&own_var("PATH")?);
     for dir in std::env::split_paths(&path) {
         let candidate = dir.join(bin);
         if candidate.is_file() {
@@ -995,6 +997,7 @@ fn daemon_env_flags(env: impl Iterator<Item = (String, String)>) -> Vec<String> 
         "AY_CH_NAME",
         "AY_CH_LINK",
         "AY_ROOM",
+        "AY_ROOM_URL",
         "AY_JOIN_SECRET",
     ];
     let mut pairs: Vec<(String, String)> = env
@@ -1021,7 +1024,7 @@ fn daemon_env_flags(env: impl Iterator<Item = (String, String)>) -> Vec<String> 
 /// would hit, so a `false` here reliably means "don't use systemd --user".
 #[cfg(target_os = "linux")]
 fn systemd_user_available() -> bool {
-    Command::new("systemctl")
+    in_home(&mut Command::new("systemctl"))
         .args(["--user", "show-environment"])
         .output()
         .map(|o| o.status.success())
@@ -1061,8 +1064,13 @@ fn oxmgr_command(exe: &str, args: &[String]) -> String {
 /// TypeScript `ay serve install` — which registers `ay serve healthcheck` and
 /// then delegates to this binary — is seen as alive rather than wedged.
 fn oxmgr_install(oxmgr: &str, exe: &str, args: &[String], env: &[(String, String)]) -> Result<()> {
-    let _ = Command::new(oxmgr).args(["delete", OXMGR_NAME]).output(); // idempotent
+    // oxmgr's first command starts its daemon, which hands its own env to all it runs.
+    let _ = in_home(&mut Command::new(oxmgr))
+        .args(["delete", OXMGR_NAME])
+        .output(); // idempotent
     let cmd = oxmgr_command(exe, args);
+    // Where systemd would start it, not the directory of this shell.
+    let cwd = own_env::home().to_string_lossy().into_owned();
     let mut env_flags = daemon_env_flags(std::env::vars());
     env_flags.extend(
         env.iter()
@@ -1073,6 +1081,8 @@ fn oxmgr_install(oxmgr: &str, exe: &str, args: &[String], env: &[(String, String
         &cmd,
         "--name",
         OXMGR_NAME,
+        "--cwd",
+        &cwd,
         "--restart",
         "always",
         "--max-restarts",
@@ -1174,7 +1184,7 @@ fn oxmgr_registered() -> bool {
     let Some(oxmgr) = oxmgr_bin() else {
         return false;
     };
-    Command::new(oxmgr)
+    in_home(&mut Command::new(oxmgr))
         .arg("list")
         .output()
         .map(|o| {
@@ -1396,26 +1406,28 @@ fn uninstall_quiet() -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let uid = crate::serve::current_uid();
-        let _ = Command::new("launchctl")
+        let _ = in_home(&mut Command::new("launchctl"))
             .args(["bootout", &format!("gui/{uid}/{LABEL}")])
             .output();
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = Command::new("systemctl")
+        let _ = in_home(&mut Command::new("systemctl"))
             .args(["--user", "disable", "--now", LABEL])
             .output();
         // Also drop the oxmgr fallback registration, if any (harmless no-op when
         // absent). Covers the container path where install() used oxmgr.
         if let Some(oxmgr) = oxmgr_bin() {
-            let _ = Command::new(oxmgr).args(["delete", OXMGR_NAME]).output();
+            let _ = in_home(&mut Command::new(oxmgr))
+                .args(["delete", OXMGR_NAME])
+                .output();
         }
     }
     #[cfg(windows)]
     {
         // Both are no-ops when the task isn't there.
         stop_task();
-        let _ = Command::new("schtasks")
+        let _ = in_home(&mut Command::new("schtasks"))
             .args(["/delete", "/tn", LABEL, "/f"])
             .output();
     }
@@ -1593,7 +1605,7 @@ pub fn status() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         if systemd_user_available() {
-            let s = Command::new("systemctl")
+            let s = in_home(&mut Command::new("systemctl"))
                 .args(["--user", "status", LABEL])
                 .output();
             if let Ok(o) = s {
@@ -1602,7 +1614,7 @@ pub fn status() -> Result<()> {
         } else if let Some(oxmgr) = oxmgr_bin() {
             // Report the oxmgr fallback registration (the container path).
             println!("supervisor: oxmgr (no systemd --user bus)");
-            let s = Command::new(oxmgr).args(["list"]).output();
+            let s = in_home(&mut Command::new(oxmgr)).args(["list"]).output();
             if let Ok(o) = s {
                 let out = String::from_utf8_lossy(&o.stdout);
                 for line in out.lines() {
@@ -1735,6 +1747,7 @@ mod tests {
             ("AGENT_YES_PID", "1111"),
             ("AGENT_YES_PACKAGE_ROOT", "/x/node_modules/agent-yes"),
             ("AY_JOIN_SECRET", "s"),
+            ("AY_ROOM_URL", "https://example.com/#room:s"),
             ("AGENT_YES_EMPTY", ""),
             ("HOME", "/home/alice"),
             ("CF_TURN_KEY_ID", "k"),
@@ -2223,6 +2236,12 @@ mod tests {
         assert_eq!(
             build_service_path("/home/user/.bun/bin/ay", Some(path_with_bun)).as_deref(),
             Some("/usr/local/bin:/home/user/.bun/bin:/usr/bin")
+        );
+        // What `npm run` in a project puts first, and what depends on the directory.
+        let from_project = std::ffi::OsStr::new("/repo/alpha/node_modules/.bin:tools:/usr/bin");
+        assert_eq!(
+            build_service_path("/usr/bin/ay", Some(from_project)).as_deref(),
+            Some("/usr/bin")
         );
     }
 

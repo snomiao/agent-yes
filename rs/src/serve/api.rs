@@ -6,6 +6,7 @@
 // Response shapes mirror ts/serve.ts exactly (see that file for the source of
 // truth); data comes from the same files the TS daemon uses: pids.jsonl,
 // <cwd>/.agent-yes/<pid>.raw.log, and the per-pid stdin FIFOs.
+use crate::own_env::own_env;
 use crate::pid_store::{is_process_alive, PidRecord};
 use crate::serve::host_stats;
 use crate::serve::log_cache::{LogCache, Version};
@@ -447,7 +448,7 @@ fn git_root(cwd: &str) -> Option<String> {
     if let Some(v) = ROOTS.get(cwd, (0, 0)) {
         return v;
     }
-    let root = std::process::Command::new("git")
+    let root = own_env(&mut std::process::Command::new("git"))
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
         .output()
@@ -489,7 +490,7 @@ fn git_status(cwd: Option<&str>) -> Value {
     if claimed {
         let cwd = cwd.to_string();
         std::thread::spawn(move || {
-            let out = std::process::Command::new("git")
+            let out = own_env(&mut std::process::Command::new("git"))
                 .args(["status", "--porcelain=v2", "--branch"])
                 .current_dir(&cwd)
                 .output();
@@ -2016,25 +2017,20 @@ pub async fn handle(method: &str, path_with_query: &str, body: &str) -> ApiRespo
         ("GET", "/api/schedule-summary") => {
             // The JS CLI owns both local schedule sources. Its JSON mode only
             // exports timetable fields and works without an account or network.
-            let launcher = std::env::var_os("AGENT_YES_JS_CLI").unwrap_or_else(|| "ay".into());
-            let mut cmd = tokio::process::Command::new(launcher);
-            if let Some(env) = super::shell_env::login_shell_env() {
-                cmd.envs(env);
+            let run = || {
+                let launcher = std::env::var_os("AGENT_YES_JS_CLI")
+                    .or_else(|| crate::serve::control::ay_on_users_path().map(Into::into))
+                    .unwrap_or_else(|| "ay".into());
+                let mut cmd = super::ws::as_user(launcher);
+                cmd.args(["schedule", "list", "--json"]);
+                super::ws::run_capture(cmd, std::time::Duration::from_secs(6))
+            };
+            let done = tokio::task::spawn_blocking(run).await;
+            let rows = done.ok().filter(|answer| answer.ok);
+            match rows.and_then(|answer| serde_json::from_str::<Vec<Value>>(&answer.stdout).ok()) {
+                Some(rows) => json_res(200, &Value::Array(rows)),
+                None => text(503, "Schedule unavailable"),
             }
-            cmd.args(["schedule", "list", "--json"])
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true);
-            if let Ok(Ok(output)) =
-                tokio::time::timeout(std::time::Duration::from_secs(6), cmd.output()).await
-            {
-                if output.status.success() {
-                    if let Ok(rows) = serde_json::from_slice::<Vec<Value>>(&output.stdout) {
-                        return json_res(200, &Value::Array(rows));
-                    }
-                }
-            }
-            text(503, "Schedule unavailable")
         }
         ("GET", "/api/host") => json_res(200, &host_info()),
         ("GET", p) if p.starts_with("/api/size/") => {

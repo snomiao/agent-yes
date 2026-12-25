@@ -121,6 +121,7 @@ import {
   type PumpResult,
 } from "./pipeInput.ts";
 import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
+import { ownEnv } from "./ownEnv.ts";
 
 export { removeControlCharacters };
 export { AgentContext };
@@ -536,6 +537,8 @@ export default async function agentYes({
       let gitRoot: string | null = null;
       try {
         const result = execaCommandSync("git rev-parse --show-toplevel", {
+          env: ownEnv(),
+          extendEnv: false,
           cwd: workingDir,
           reject: false,
         });

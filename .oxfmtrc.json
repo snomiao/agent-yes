@@ -1,3 +1,8 @@
 {
-  "ignorePatterns": ["lab/ui/vendor/**", "tests/fixtures/front-door/**"]
+  "ignorePatterns": [
+    "lab/ui/vendor/**",
+    "tests/fixtures/front-door/**",
+    "updates.mjs",
+    "updates.d.mts"
+  ]
 }

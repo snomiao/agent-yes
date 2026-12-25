@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -14,7 +14,14 @@ import {
   getBinaryName,
   isDevCheckout,
 } from "./rustBinary.ts";
+import { runClean } from "./ownEnv.ts";
 import { _setInstalledPackageForTesting } from "./versionChecker.ts";
+
+// The download runs in a process of its own; here it is only looked at.
+vi.mock("./ownEnv.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./ownEnv.ts")>()),
+  runClean: vi.fn(),
+}));
 
 // An ayrs on PATH (`~/.cargo/bin`, or a build from another worktree) must only
 // run when it is exactly this version, unless this package is a dev checkout.
@@ -86,15 +93,12 @@ describe("ayrs on PATH: only this version", () => {
     async () => {
       _setDevCheckoutForTesting(false);
       const stale = fakeAyrs("ayrs 1.300.0");
-      const urls: string[] = [];
-      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-        urls.push(String(input));
-        return new Response("not here", { status: 404, statusText: "Not Found" });
-      });
+      vi.mocked(runClean).mockRejectedValueOnce(new Error("404 Not Found"));
       const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       expect(await ensureAyrsBinary()).toBeUndefined();
-      expect(urls).toHaveLength(1);
-      expect(urls[0]).toContain("/releases/download/v1.309.0/");
+      expect(runClean).toHaveBeenCalledTimes(1);
+      const [url] = vi.mocked(runClean).mock.calls[0]![1];
+      expect(url).toContain("/releases/download/v1.309.0/");
       const said = stderr.mock.calls.map((c) => String(c[0])).join("");
       expect(said).toContain(`not using ${stale} (version 1.300.0, this is 1.309.0)`);
     },
@@ -104,6 +108,26 @@ describe("ayrs on PATH: only this version", () => {
     _setDevCheckoutForTesting(false);
     const p = fakeAyrs("ayrs 1.309.0");
     expect(findAyrsBinary()).toBe(p);
+  });
+
+  it.skipIf(skip)("passes over one that a project may have put on PATH", () => {
+    fakeAyrs("ayrs 1.309.0");
+    const bin = path.join(tmp, "project", "node_modules", ".bin");
+    mkdirSync(path.dirname(bin), { recursive: true });
+    renameSync(fakeDir, bin);
+    const { PATH } = process.env;
+    try {
+      for (const entry of [bin, path.relative(process.cwd(), bin)]) {
+        process.env.PATH = `${entry}${path.delimiter}${prevPath}`;
+        for (const dev of [true, false]) {
+          _setDevCheckoutForTesting(dev);
+          expect(findAyrsBinary(), entry).toBeUndefined();
+        }
+      }
+    } finally {
+      process.env.PATH = PATH;
+      renameSync(bin, fakeDir);
+    }
   });
 
   it.skipIf(skip)("in a dev checkout, uses the local build whatever its version", () => {
@@ -151,6 +175,13 @@ describe("cacheBinRoots", () => {
     expect(cacheBinRoots({ HOME: "/x/home", USERPROFILE: "/x/profile" }, "win32")).toEqual([
       bin("/x/home", ".cache"),
     ]);
+  });
+
+  it("passes over a relative one, which would be a place in the current directory", () => {
+    const env = { AGENT_YES_CACHE_DIR: "cache", XDG_CACHE_HOME: "./xdg", HOME: "/x/home" };
+    expect(cacheBinRoots(env, "linux")).toEqual([bin("/x/home", ".cache")]);
+    const home = { HOME: "home", USERPROFILE: "/x/profile" };
+    expect(cacheBinRoots(home, "win32")).toEqual([bin("/x/profile", ".cache"), legacy]);
   });
 
   it("on Windows without HOME, uses the user profile and still reads \\tmp\\.cache", () => {

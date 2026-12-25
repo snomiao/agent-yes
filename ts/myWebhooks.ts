@@ -17,6 +17,7 @@ import {
   type WebhookRouteConfig,
   type WebhookRouteFilters,
 } from "./webhookRouteStore.ts";
+import { ownFetch, ownSocket } from "./ownFetch.ts";
 
 export type Endpoint = {
   id: string;
@@ -65,7 +66,7 @@ export interface MyWebhooksDeps {
   send: (args: string[]) => Promise<number>;
   restart: (args: string[]) => Promise<number>;
   listRecords: (keyword: string | undefined, opts: CommonOpts) => Promise<AgentRecord[]>;
-  fetch?: typeof fetch;
+  fetch?: typeof ownFetch;
   webSocket?: (url: string) => WebSocket;
   sleep?: (ms: number) => Promise<unknown>;
   /** Stream handshake deadline (until `hello`) and heartbeat period; tests shorten them. */
@@ -118,12 +119,12 @@ class WebhookApiError extends Error {
 
 class WebhookApi {
   readonly origin: string;
-  private readonly requestFetch: typeof fetch;
+  private readonly requestFetch: typeof ownFetch;
 
   constructor(
     readonly token: string,
     origin: string,
-    fetchImpl: typeof fetch = fetch,
+    fetchImpl: typeof ownFetch = ownFetch,
   ) {
     this.origin = origin.replace(/\/+$/u, "");
     this.requestFetch = fetchImpl;
@@ -993,7 +994,7 @@ export async function superviseStream(options: StreamOptions): Promise<void> {
 export async function streamOnce(
   options: StreamOptions,
 ): Promise<{ since: number; reconnect: boolean }> {
-  const create = options.deps.webSocket ?? ((url: string) => new WebSocket(url));
+  const create = options.deps.webSocket ?? ((url: string) => ownSocket(url));
   const socket = create(options.endpoint.streamUrl);
   let cursor = options.since;
   let replayPending = false;

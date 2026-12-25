@@ -894,7 +894,9 @@ When the daemon is installed with `ay serve install` / `ay share new` under oxmg
 (e.g. a container without systemd), the `AGENT_YES_*` / `AY_*` and `CF_TURN_*`
 settings of the installing shell are forwarded to it and kept across later
 re-installs; set one to an empty value (`AGENT_YES_ICE_PUBLIC_IPS= ay serve install`)
-to drop it.
+to drop it. Those of a `.env` file in the current directory do not count, and one
+that names a program or directory of agent-yes's own (`AGENT_YES_CACHE_DIR`, say)
+is kept only while the installing shell exports it.
 
 **Available platforms:**
 

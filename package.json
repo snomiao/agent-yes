@@ -62,6 +62,8 @@
     "examples",
     "scripts",
     "ts/*.ts",
+    "updates.d.mts",
+    "updates.mjs",
     "!dist/**/*.map",
     "!ts/channels/*.spec.ts",
     "!ts/terminal/*.spec.ts",

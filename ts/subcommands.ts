@@ -66,7 +66,7 @@ import { buildAgentForest, flattenForest } from "./agentTree.ts";
 import { mayHoldTaskBlock, parseTaskCounts, type TaskCounts } from "./todoParse.ts";
 import { lastInputAt, touchInputActivity } from "./stdinActivity.ts";
 import { agentYesHome } from "./agentYesHome.ts";
-import { ayScriptOnPath } from "./ayScript.ts";
+import { agentYesCommand, ayScriptOnPath } from "./ayScript.ts";
 import { PidStore } from "./pidStore.ts";
 import {
   type MailParty,
@@ -218,6 +218,8 @@ import {
   retirePending,
   rowsFromXterm,
 } from "./composerGuard.ts";
+import { ownFetch } from "./ownFetch.ts";
+import { ownEnv, selfEnv, selfEnvOf } from "./ownEnv.ts";
 
 // ---------------------------------------------------------------------------
 // notes store  (~/.agent-yes/notes.jsonl)
@@ -444,6 +446,7 @@ function gitCommonDir(dir: string): string | null {
   try {
     out =
       execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+        env: ownEnv(),
         encoding: "utf8",
         timeout: 5000,
         stdio: ["ignore", "pipe", "ignore"],
@@ -1181,6 +1184,19 @@ async function writeStdoutFlushed(text: string): Promise<void> {
 }
 
 /**
+ * For a command about this machine's daemon, which serves every directory: a
+ * .env file of this one has no say in it (dropSettings in ts/ownEnv.ts).
+ */
+async function leaveOutDotenv(command: string, rest: string[]): Promise<void> {
+  const { dropSettings, sayNotTaken } = await import("./ownEnv.ts");
+  const registered =
+    command === "serve" ? (await (await import("./serve.ts")).readOxmgrDaemon()).env : {};
+  const names = dropSettings(registered);
+  // The process manager runs `healthcheck` every few seconds.
+  if (rest[0] !== "healthcheck") sayNotTaken(command, names);
+}
+
+/**
  * Top-level entry. Returns the desired process exit code, or null if argv
  * is not a subcommand invocation.
  */
@@ -1196,6 +1212,7 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
   const rest = argv.slice(3);
 
   try {
+    if (sub === "serve" || sub === "share" || sub === "setup") await leaveOutDotenv(sub, rest);
     switch (sub) {
       case "ls":
       case "list":
@@ -1338,6 +1355,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
           );
           return 1;
         }
+        const { dropTheirs, sayNotTaken } = await import("./ownEnv.ts");
+        sayNotTaken("prune", dropTheirs());
         const { gcBoxFull } = await import("./box/run.ts");
         const { loadPrefs } = await import("./box/prefs.ts");
         const lines = await gcBoxFull(loadPrefs().prefs, { leftovers: false });
@@ -1347,6 +1366,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
       case "box": {
         // Normally intercepted earlier in cli.ts (a boxed launch must rewrite
         // argv before the launch path); this covers direct runSubcommand calls.
+        const { dropTheirs, sayNotTaken } = await import("./ownEnv.ts");
+        sayNotTaken("box", dropTheirs());
         const { cmdBox } = await import("./box/cmd.ts");
         return cmdBox(rest);
       }
@@ -2052,7 +2073,7 @@ export async function resolveOne(
 // ---------------------------------------------------------------------------
 
 async function remoteGet(remote: ResolvedRemote, pathname: string): Promise<Response> {
-  return fetch(`${remote.url}${pathname}`, {
+  return ownFetch(`${remote.url}${pathname}`, {
     headers: { Authorization: `Bearer ${remote.token}` },
   });
 }
@@ -2063,7 +2084,7 @@ async function remotePost(
   body: unknown,
   signal?: AbortSignal,
 ): Promise<Response> {
-  return fetch(`${remote.url}${pathname}`, {
+  return ownFetch(`${remote.url}${pathname}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${remote.token}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -2291,7 +2312,7 @@ async function runRemoteRead(
 
     while (!ac.signal.aborted) {
       try {
-        const res = await fetch(`${remote.url}/api/tail/${encodeURIComponent(keyword)}`, {
+        const res = await ownFetch(`${remote.url}/api/tail/${encodeURIComponent(keyword)}`, {
           headers: { Authorization: `Bearer ${remote.token}`, Accept: "text/event-stream" },
           signal: ac.signal,
         });
@@ -3238,7 +3259,7 @@ async function remoteRawSnapshot(remote: ResolvedRemote, keyword: string): Promi
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 15_000);
   try {
-    const res = await fetch(`${remote.url}/api/tail/${encodeURIComponent(keyword)}?raw=1`, {
+    const res = await ownFetch(`${remote.url}/api/tail/${encodeURIComponent(keyword)}?raw=1`, {
       headers: { Authorization: `Bearer ${remote.token}`, Accept: "text/event-stream" },
       signal: ac.signal,
     });
@@ -3297,7 +3318,7 @@ async function fetchRemoteRecordsRaw(
       base = bridge.baseUrl;
       bearer = bridge.token;
     }
-    const res = await fetch(`${base}/api/ls?${params}`, {
+    const res = await ownFetch(`${base}/api/ls?${params}`, {
       headers: { Authorization: `Bearer ${bearer}` },
       signal: AbortSignal.timeout(8000),
     });
@@ -3356,6 +3377,7 @@ function spawnDetachedAy(args: string[], logFile?: string): number | null {
       fd = openSync(logFile, "a");
     }
     const child = spawnChild(cmd!, [...pre, ...args], {
+      env: selfEnv(),
       detached: true,
       stdio: fd === null ? "ignore" : ["ignore", fd, fd],
     });
@@ -4134,6 +4156,7 @@ async function runGitCli(args: string[], cwd: string): Promise<string | null> {
   try {
     const proc = Bun.spawn(["git", ...args], {
       cwd,
+      env: ownEnv(),
       stdout: "pipe",
       stderr: "ignore",
       signal: AbortSignal.timeout(2000),
@@ -4397,7 +4420,7 @@ async function cmdLs(rest: string[]): Promise<number> {
           "ay-ls-watch",
           file,
         ],
-        { stdio: ["pipe", "pipe", "ignore"] },
+        { stdio: ["pipe", "pipe", "ignore"], env: ownEnv() },
       );
       child.stdin?.on("error", () => {});
       child.stdout?.on("data", schedule);
@@ -7853,6 +7876,7 @@ async function ensureSendDrainer(pid: number): Promise<number | null> {
   if (!launcher) return null;
   const [cmd, ...pre] = launcher;
   const child = spawn(cmd!, [...pre, "send-drain", String(pid)], {
+    env: selfEnv(),
     detached: true,
     stdio: "ignore",
   });
@@ -11771,11 +11795,11 @@ async function cmdRestart(rest: string[]): Promise<number> {
   // own record and strips it from the wrapped CLI's env (pty_spawner.rs /
   // index.ts), so subagents don't collide on the id.
   //
-  // The launcher is resolved on the CALLER's PATH (as before), so a restart
-  // picks up the installed agent-yes even when the agent's own PATH differs.
+  // The launcher is resolved on the CALLER's PATH, so a restart picks up the
+  // installed agent-yes even when the agent's own PATH differs.
   Bun.spawn(
     [
-      Bun.which("agent-yes") ?? "agent-yes",
+      ...agentYesCommand(),
       ...buildRestartArgv(record.cli, live.argv, record.prompt, resumeArgs, conf?.restoreArgs, {
         fresh: resumeKind === "fresh",
         stream: record.mode === "stream",
@@ -11787,7 +11811,7 @@ async function cmdRestart(rest: string[]): Promise<number> {
       stdio: ["ignore", "ignore", "ignore"],
       // Start from the agent's own launch env when readable (falling back to
       // the caller's), then strip parent self-links and carry stable agent_id.
-      env: restartLaunchEnv(live.env ?? process.env, record, isPidAlive),
+      env: restartLaunchEnv(live.env ? selfEnvOf(live.env) : selfEnv(), record, isPidAlive),
     },
   );
 

@@ -55,6 +55,7 @@ import {
 } from "./fork.ts";
 import { ResumeHintRewriter } from "./forkPlan.ts";
 import type { RunSpec } from "./backend.ts";
+import { ownEnv, ownSearchPath } from "../ownEnv.ts";
 
 export interface ResolvedCli {
   spec: BoxCliSpec;
@@ -88,10 +89,10 @@ export async function resolveCli(prefs: BoxPrefs, cli: string): Promise<Resolved
 export async function execBoxed(cli: string, args: string[]): Promise<number> {
   const log = (m: string) => process.stderr.write(`${m}\n`);
   const shimDir = process.env[SHIM_ENV];
-  const hostEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    PATH: stripShimFromPath(process.env.PATH, shimDir),
-  };
+  // For the CLI on the host that refreshes the user's login: not at an address
+  // that a .env file here gives.
+  const hostEnv = ownEnv();
+  hostEnv.PATH = stripShimFromPath(ownSearchPath(), shimDir);
   delete hostEnv[SHIM_ENV];
   const { prefs } = loadPrefs();
   const resolved = await resolveCli(prefs, cli);
@@ -149,7 +150,7 @@ export async function execBoxed(cli: string, args: string[]): Promise<number> {
       {
         detached: true,
         stdio: "ignore",
-        env: backend.env ?? process.env,
+        env: backend.env ?? ownEnv(),
       },
     ).unref();
     await stageCredential(resolved.spec, resolved.credential, path.join(runDir, "creds"));

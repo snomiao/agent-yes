@@ -234,7 +234,7 @@ fn os_persistent_path_dirs() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         use std::process::Command;
-        let out = Command::new("powershell")
+        let out = agent_yes::own_env::own_env(&mut Command::new("powershell"))
             .args([
                 "-NoProfile",
                 "-Command",
@@ -297,9 +297,8 @@ fn common_install_dirs() -> Vec<PathBuf> {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    agent_yes::own_env::own_var(name).map(PathBuf::from)
 }
 
 /// Prepend `dir` to this process's `PATH` (if not already present) so a spawn we
@@ -353,7 +352,7 @@ fn persist_dir_on_path(dir: &Path) -> bool {
                [Environment]::SetEnvironmentVariable('Path', $new, 'User'); \
              }}"
         );
-        Command::new("powershell")
+        agent_yes::own_env::own_env(&mut Command::new("powershell"))
             .args(["-NoProfile", "-Command", &script])
             .status()
             .map(|s| s.success())
@@ -470,6 +469,7 @@ fn prompt_yes_no(question: &str) -> bool {
 /// The exact command and its exit code are framed so it's clear what ran and
 /// what the installer itself printed.
 fn run_install_command(cmd: &str) -> std::io::Result<bool> {
+    use agent_yes::own_env::in_home;
     use std::process::Command;
     eprintln!("\x1b[2m> {cmd}\x1b[0m");
     eprintln!("\x1b[2m──────────────────────── installer output ────────────────────────\x1b[0m");
@@ -486,15 +486,17 @@ fn run_install_command(cmd: &str) -> std::io::Result<bool> {
         let mut script = std::env::temp_dir();
         script.push(format!("agent-yes-install-{}.ps1", std::process::id()));
         std::fs::write(&script, cmd)?;
-        let result = Command::new("powershell")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&script)
-            .status();
+        let result = in_home(
+            Command::new("powershell")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&script),
+        )
+        .status();
         let _ = std::fs::remove_file(&script);
         result?
     };
     #[cfg(not(windows))]
-    let status = Command::new("sh").arg("-c").arg(cmd).status()?;
+    let status = in_home(Command::new("sh").arg("-c").arg(cmd)).status()?;
 
     let code = status
         .code()

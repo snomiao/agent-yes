@@ -12,6 +12,7 @@ import { randomBytes } from "crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
 import path from "path";
 import { agentYesHome } from "../agentYesHome.ts";
+import { selfCommand } from "../ayScript.ts";
 import {
   type ChEntry,
   ChannelStore,
@@ -24,6 +25,7 @@ import { formatEnvelope, newMsgId, type ExtCtx } from "./envelope.ts";
 import { GUIDE_CSP, guideHtml } from "./guide.ts";
 import { landingHtml } from "./landing.ts";
 import { ExtState } from "./state.ts";
+import { ownValue, selfEnv } from "../ownEnv.ts";
 
 export const DEFAULT_PORT = 5262;
 /** Mount base. A branch deployment runs beside main under its own, e.g. AY_EXT_BASE=/agent-yes-ext. */
@@ -31,8 +33,11 @@ export const ROOT_PREFIX = `/${(process.env.AY_EXT_BASE || "/agent-yes").replace
 export const PAGE_PREFIX = `${ROOT_PREFIX}/ext`;
 export const API_PREFIX = `${ROOT_PREFIX}/api/ext`;
 const DEFAULT_API_PREFIX = "/agent-yes/api/ext";
-/** The published ext page; a hub with no local build sends visitors there. */
-export const HOSTED_PAGE = (process.env.AY_EXT_HOSTED || "https://agent-yes.com/ext").replace(
+/**
+ * The published ext page; a hub with no local build sends visitors there, to
+ * install a script that then runs in their browser: not to where a .env file says.
+ */
+export const HOSTED_PAGE = (ownValue("AY_EXT_HOSTED") || "https://agent-yes.com/ext").replace(
   /\/+$/,
   "",
 );
@@ -74,18 +79,14 @@ export function findDistDir(): string {
  * lookup: a global `ay` linked to a checkout vanishes while that checkout rebuilds
  * dist/, and every call in that window failed.
  */
-function ayCmd(): string[] {
-  if (process.env.AY_EXT_AY_BIN) return [process.env.AY_EXT_AY_BIN];
-  const cli = process.argv[1];
-  return cli && /\bcli\.(ts|js)$/.test(cli) ? [process.execPath, cli] : ["ay"];
-}
+const ayCmd = () => (process.env.AY_EXT_AY_BIN ? [process.env.AY_EXT_AY_BIN] : selfCommand());
 
 async function runAy(args: string[], stdin?: string, timeoutMs = 30_000) {
   const p = Bun.spawn([...ayCmd(), ...args], {
     stdin: stdin == null ? "ignore" : new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, AGENT_YES_PID: "", NO_COLOR: "1" },
+    env: { ...selfEnv(), AGENT_YES_PID: "", NO_COLOR: "1" },
   });
   // Never await the pipes on the timeout path (see CLAUDE.md): just kill + report.
   const timer = setTimeout(() => p.kill(), timeoutMs);

@@ -11,7 +11,14 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { ayLauncher, ayScript, ayScriptOnPath, isCommandPlace, whichCommand } from "./ayScript.ts";
+import {
+  agentYesCommand,
+  ayLauncher,
+  ayScript,
+  ayScriptOnPath,
+  isCommandPlace,
+  selfCommand,
+} from "./ayScript.ts";
 
 // In the packed native package the command `ay` is the Rust binary, at one of
 // two places that rustify's launcher makes. The JavaScript must never hand
@@ -188,6 +195,19 @@ describe("ayScript", () => {
   });
 });
 
+describe("agentYesCommand", () => {
+  it("is the agent-yes on PATH, or the one that runs now", () => {
+    const entry = installed(dir("agent-yes"));
+    const cy = file(path.dirname(entry), "cy.js");
+    const which = (name: string) => (name === "agent-yes" ? "/x/bin/agent-yes" : null);
+    expect(agentYesCommand(which, cy, "/x/bun")).toEqual(["/x/bin/agent-yes"]);
+    // `cy` starts claude alone, so it is not what starts any agent again.
+    expect(agentYesCommand(() => null, cy, "/x/bun")).toEqual(["/x/bun", entry]);
+    const cli = file(dir("ts"), "cli.ts");
+    expect(agentYesCommand(() => null, cli, "/x/bun")).toEqual(["/x/bun", cli]);
+  });
+});
+
 describe("ayScriptOnPath", () => {
   const root = dir("node_modules", "agent-yes");
   const entry = installed(root);
@@ -216,11 +236,7 @@ describe("ayScriptOnPath", () => {
     expect(ayScriptOnPath(undefined, () => null)).toBeUndefined();
   });
 
-  it("looks `ay` up with Bun.which, and finds nothing where there is no Bun", () => {
-    expect(whichCommand("ay", { Bun: { which: (name) => `/bin/${name}` } })).toBe("/bin/ay");
-    expect(whichCommand("ay", { Bun: { which: () => null } })).toBeNull();
-    expect(whichCommand("ay", {})).toBeNull();
-    // Without a lookup of its own it asks this runtime: a string or nothing.
+  it("asks this runtime without a lookup of its own: a string or nothing", () => {
     const found = ayScriptOnPath();
     expect(found === undefined || typeof found === "string").toBe(true);
   });
@@ -259,6 +275,13 @@ describe("ayLauncher", () => {
     expect(ayLauncher("/usr/local/bin/ay", "darwin", bun)).toEqual([bun, "/usr/local/bin/ay"]);
     expect(ayLauncher("/x/ay.exe", "linux", bun)).toEqual([bun, "/x/ay.exe"]);
     expect(ayLauncher("/x/dist/agent-yes.js")).toEqual([process.execPath, "/x/dist/agent-yes.js"]);
+  });
+
+  it("runs this one once more as it runs now, installed, in a checkout or by a link", () => {
+    expect(selfCommand("/x/dist/agent-yes.js", bun)).toEqual([bun, "/x/dist/agent-yes.js"]);
+    expect(selfCommand("/x/ts/cli.ts", bun)).toEqual([bun, "/x/ts/cli.ts"]);
+    expect(selfCommand("/x/bin/ay", bun)).toEqual(["/x/bin/ay"]);
+    expect(selfCommand("", bun)).toEqual(["ay"]);
   });
 });
 

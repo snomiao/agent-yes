@@ -3,6 +3,7 @@
 import { spawn, spawnSync } from "child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
+import { ownCwd, ownEnv, ownValue } from "../ownEnv.ts";
 import {
   API_PREFIX,
   DEFAULT_PORT,
@@ -14,6 +15,7 @@ import {
   loadOrCreateToken,
   startHub,
 } from "./hub.ts";
+import { ownFetch } from "../ownFetch.ts";
 
 const HELP = `Usage: ay ext <command> [args]
 
@@ -73,7 +75,7 @@ async function api(
   body?: unknown,
   timeoutMs = 10_000,
 ): Promise<{ status: number; data: any }> {
-  const r = await fetch(`${local()}${API_PREFIX}/${route}`, {
+  const r = await ownFetch(`${local()}${API_PREFIX}/${route}`, {
     method: body === undefined ? "GET" : "POST",
     headers: { "content-type": "application/json", "x-ay-ext-token": loadOrCreateToken() },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -84,7 +86,9 @@ async function api(
 
 async function hubUp(): Promise<boolean> {
   try {
-    const r = await fetch(`${local()}${API_PREFIX}/version`, { signal: AbortSignal.timeout(1500) });
+    const r = await ownFetch(`${local()}${API_PREFIX}/version`, {
+      signal: AbortSignal.timeout(1500),
+    });
     return r.ok;
   } catch {
     return false;
@@ -92,7 +96,7 @@ async function hubUp(): Promise<boolean> {
 }
 
 export function tailnetHost(): string | null {
-  const r = spawnSync("tailscale", ["status", "--json"], { encoding: "utf8" });
+  const r = spawnSync("tailscale", ["status", "--json"], { encoding: "utf8", env: ownEnv() });
   if (r.status !== 0) return null;
   try {
     return (JSON.parse(r.stdout).Self?.DNSName ?? "").replace(/\.$/, "") || null;
@@ -102,7 +106,7 @@ export function tailnetHost(): string | null {
 }
 
 function publicBase(): string {
-  const h = process.env.AY_EXT_ORIGIN || (tailnetHost() ? `https://${tailnetHost()}` : local());
+  const h = ownValue("AY_EXT_ORIGIN") || (tailnetHost() ? `https://${tailnetHost()}` : local());
   return h.replace(/\/$/, "");
 }
 
@@ -117,13 +121,13 @@ function build(watch = false): number {
     return 1;
   }
   if (!existsSync(path.join(dir, "node_modules"))) {
-    const i = spawnSync("bun", ["install"], { cwd: dir, stdio: "inherit" });
+    const i = spawnSync("bun", ["install"], { cwd: dir, stdio: "inherit", env: ownEnv() });
     if (i.status !== 0) return i.status ?? 1;
   }
   const r = spawnSync("bun", ["x", "vite", "build", ...(watch ? ["--watch"] : [])], {
     cwd: dir,
     stdio: "inherit",
-    env: { ...process.env, AY_EXT_ORIGIN: publicBase(), AY_EXT_BASE: ROOT_PREFIX },
+    env: { ...ownEnv(), AY_EXT_ORIGIN: publicBase(), AY_EXT_BASE: ROOT_PREFIX },
   });
   return r.status ?? 1;
 }
@@ -132,12 +136,14 @@ function build(watch = false): number {
  * tailscale serve mounts. The page + API always; with AY_EXT_GUIDE=1 the hub also
  * takes <base>/ (the self-hosted guide), and AY_EXT_CONSOLE=<url> puts that
  * `ay serve` console at <base>/w/ — a whole self-hosted deployment under one base.
+ * The mounts stay, so not to where a .env file points.
  */
 function mounts(): [string, string][] {
   const hub = (p: string): [string, string] => [p, `http://127.0.0.1:${port()}${p}`];
   const m = [hub(PAGE_PREFIX), hub(API_PREFIX)];
   if (process.env.AY_EXT_GUIDE === "1") m.push(hub(ROOT_PREFIX));
-  if (process.env.AY_EXT_CONSOLE) m.push([`${ROOT_PREFIX}/w`, process.env.AY_EXT_CONSOLE]);
+  const consoleUrl = ownValue("AY_EXT_CONSOLE");
+  if (consoleUrl) m.push([`${ROOT_PREFIX}/w`, consoleUrl]);
   return m;
 }
 
@@ -147,7 +153,7 @@ function mount(on: boolean): boolean {
     const args = on
       ? ["serve", "--bg", "--set-path", prefix, target]
       : ["serve", "--https=443", "--set-path", prefix, "off"];
-    const r = spawnSync("tailscale", args, { encoding: "utf8" });
+    const r = spawnSync("tailscale", args, { encoding: "utf8", env: ownEnv() });
     if (r.status !== 0) {
       ok = false;
       console.error(`tailscale ${args.join(" ")}: ${(r.stderr || r.stdout).trim()}`);
@@ -170,7 +176,13 @@ async function up(): Promise<number> {
     const child = spawn(process.execPath, [process.argv[1]!, "ext", "serve"], {
       detached: true,
       stdio: ["ignore", fd, fd],
-      env: { ...process.env, AGENT_YES_PID: "" },
+      // It runs on, for the agents of this home, where this command then looks for
+      // it: with these settings also from a .env file, but not with the rest of one.
+      env: {
+        ...ownEnv(process.env, /^(AY_EXT_(PORT|BASE|GUIDE)|AGENT_YES_HOME)$/),
+        AGENT_YES_PID: "",
+      },
+      cwd: ownCwd(),
     });
     child.unref();
     closeSync(fd);
@@ -181,7 +193,9 @@ async function up(): Promise<number> {
     }
     // The pid of whatever answers on the port (a failed start must not overwrite it).
     try {
-      const v = (await (await fetch(`${local()}${API_PREFIX}/version`)).json()) as { pid?: number };
+      const v = (await (await ownFetch(`${local()}${API_PREFIX}/version`)).json()) as {
+        pid?: number;
+      };
       writeFileSync(pidFile(), `${v.pid ?? child.pid}\n`);
     } catch {}
   }
@@ -201,7 +215,9 @@ async function down(): Promise<number> {
   // failed (port in use) while an older hub keeps serving.
   const pids = new Set<number>();
   try {
-    const r = await fetch(`${local()}${API_PREFIX}/version`, { signal: AbortSignal.timeout(1500) });
+    const r = await ownFetch(`${local()}${API_PREFIX}/version`, {
+      signal: AbortSignal.timeout(1500),
+    });
     const pid = Number(((await r.json()) as { pid?: number }).pid);
     if (pid) pids.add(pid);
   } catch {}
@@ -254,7 +270,9 @@ export async function cmdExt(argv: string[]): Promise<number> {
     case "status": {
       const running = await hubUp();
       const built = existsSync(path.join(findDistDir(), "agent-yes.user.js"));
-      const ts = spawnSync("tailscale", ["serve", "status"], { encoding: "utf8" }).stdout ?? "";
+      const ts =
+        spawnSync("tailscale", ["serve", "status"], { encoding: "utf8", env: ownEnv() }).stdout ??
+        "";
       console.log(`hub:     ${running ? `running on ${local()}` : "stopped"}`);
       console.log(`build:   ${built ? findDistDir() : "not built"}`);
       console.log(
