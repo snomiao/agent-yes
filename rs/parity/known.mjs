@@ -28,6 +28,8 @@ export default [
     name: "ls --latest",
     args: ["ls", "--latest"],
     files: agents,
+    // The columns are as wide as this run's pids.
+    normalize: [[" {2,}", "  "]],
     why: "The TypeScript lists every agent although its help says only the most recent one.",
   },
   {
