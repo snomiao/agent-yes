@@ -271,7 +271,8 @@ describe.skipIf(spawnSync("bun", ["--version"]).status !== 0)("in a directory wi
     const [underNpm] = JSON.parse(last) as Record<string, string>[];
     for (const name of Object.keys(npm)) {
       expect(underNpm, name).toHaveProperty(`UPDATES_ENV_HELD_${name}`);
-      expect(underNpm![DOTENV_MARK]!.split(" ")).toContain(name);
+      // Windows does not tell one spelling of a name from another: the mark has capitals there.
+      expect(underNpm![DOTENV_MARK]!.split(" ")).toContain(win ? name.toUpperCase() : name);
     }
     // Handed on as it is, the file's code runs in that `ay` already. Held back,
     // it runs in an agent alone, as before: nothing is lost for one.
