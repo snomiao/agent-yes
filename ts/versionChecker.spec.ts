@@ -60,7 +60,12 @@ vi.mock("./ownEnv.ts", () => ({
   ownInstall: vi.fn(),
   runClean: vi.fn(),
 }));
-const OWN = { cwd: "/home/user/.cache/agent-yes", env: { PATH: "/usr/bin" }, blocked: null };
+const OWN = {
+  cwd: "/home/user/.cache/agent-yes",
+  env: { PATH: "/usr/bin" },
+  blocked: null,
+  failureHint: "",
+};
 
 /** The registry answers `version`. */
 const registrySays = (version: string) => vi.mocked(runClean).mockResolvedValue(version);
@@ -471,6 +476,22 @@ describe("versionChecker", () => {
       };
       expect(vi.mocked(execFileSync).mock.calls[0]?.[2]).toMatchObject({ env });
     });
+
+    it.each([true, false])(
+      "only explains an omitted sign-in variable when the install fails (failed: %s)",
+      async (failed) => {
+        const { execaCommand } = await import("execa");
+        const failureHint = " The install ran without ACME_TOKEN.";
+        vi.mocked(ownInstall).mockReturnValue({ ...OWN, failureHint });
+        if (failed) vi.mocked(execaCommand).mockRejectedValueOnce(new Error("install failed"));
+        await behindFresh();
+        await checkAndAutoUpdate();
+        expect(execaCommand).toHaveBeenCalledOnce();
+        const diagnostic = expect.stringContaining(failureHint);
+        if (failed) expect(process.stderr.write).toHaveBeenCalledWith(diagnostic);
+        else expect(process.stderr.write).not.toHaveBeenCalledWith(diagnostic);
+      },
+    );
 
     it("should print error and not throw when install fails", async () => {
       const { readFile } = await import("fs/promises");

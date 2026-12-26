@@ -178,7 +178,12 @@ export function spawnAgent(options: SpawnOptions): IPty {
           // Note: using execSync for simplicity, but this will block the event loop.
           // maybe in future we should refactor whole spawnAgent to be async and use exec instead.
           // but this would be a bigger change, so we can consider it in future if needed.
-          execSync(installCmd, { stdio: "inherit", env: own.env, cwd: own.cwd });
+          try {
+            execSync(installCmd, { stdio: "inherit", env: own.env, cwd: own.cwd });
+          } catch (error) {
+            if (own.failureHint) logger.error(`Installing ${cli} failed.${own.failureHint}`);
+            throw error;
+          }
 
           // Note: If the process times out or has a non-zero exit code, execSync will throw.
           logger.info(`${cli} installed successfully. Please rerun the command.`);

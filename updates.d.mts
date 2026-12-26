@@ -1,4 +1,4 @@
-// rustify updates template v8: types for updates.mjs. Copy beside it as
+// rustify updates template v9: types for updates.mjs. Copy beside it as
 // `updates.d.mts` when the package's TypeScript imports updates.mjs.
 
 export type Level = "off" | "notify" | "auto";
@@ -29,13 +29,14 @@ export function steers(name: string): boolean;
 export function ownPath(value: string, platform?: string): string;
 /**
  * `env` with only the user's own values for what steers an update and for what their npm
- * configuration names. When one of them is also assigned by a .env file of the starting
- * directory, `blocked` says so: check and install nothing.
+ * configuration names. When one that steers is also assigned by a .env file of the starting
+ * directory, `blocked` says so: check and install nothing. One that is only named to sign in
+ * with is left out instead: `leftOut` names it and the file, for the message of an install that fails.
  */
 export function updateEnv(
   env?: Env,
   options?: { own?: Record<string, string> | null; loaded?: Env; dir?: string | null },
-): { env: Env; blocked: string | null };
+): { env: Env; blocked: string | null; leftOut: string | null };
 /**
  * Marks in `env` (process.env) which variables are not the user's own, and returns it: the
  * environment to start the program's own processes with. Needed for Bun.spawn, and after the
@@ -56,7 +57,8 @@ export function copyId(root: string, platform?: string): string;
 /** <cache>/<tool>/update-check-<copyId>.txt, or update-check.txt without `root`. Throws when there is no home directory. */
 export function stateFile(tool: string, env?: Env, platform?: string, root?: string | null): string;
 export function readState(file: string): State;
-export function writeState(file: string, state: State): void;
+/** Returns whether the state was written. */
+export function writeState(file: string, state: State): boolean;
 export function due(state: State, now?: number, interval?: number): boolean;
 
 export function parseVersion(v: string): { core: string[]; pre: string[] } | null;
@@ -80,6 +82,8 @@ export function check(options: {
   now?: number;
   timeout?: number;
   fetchImpl?: typeof fetch;
+  /** What the process that started this one left out (`updateEnv`). */
+  leftOut?: string | null;
 }): Promise<State>;
 export function noticeFor(options: { tool: string; current: string; state: State }): string | null;
 export function spawnCheck(options: {
@@ -135,4 +139,6 @@ export function upgrade(options: {
   fetchImpl?: typeof fetch;
   /** How long to wait for a background install that holds the install lock (ms; 5 minutes). */
   lockWait?: number;
+  /** What the process that started this one left out (`updateEnv`). */
+  leftOut?: string | null;
 }): Promise<number>;

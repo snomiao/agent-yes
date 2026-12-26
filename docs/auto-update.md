@@ -165,9 +165,14 @@ Where the two cannot be told apart, nothing is installed, and once per registry
 check stderr says why and which command to run in another directory. That is so
 when npm started `ay` in or below a project whose `.npmrc` sets something that
 could decide an install, such as a registry, and when a `.env` file names a
-variable of this kind that `ay` was started with: a proxy, npm's settings, a home
-directory, or one that the user's `~/.npmrc` names (a registry's token, say). On
-macOS and Windows any that is set may be one.
+variable that `ay` started with and that controls a proxy, npm's settings, a home
+directory, or a setting such as the registry in the user's `~/.npmrc`. On macOS
+and Windows any that is set may be one.
+
+If the user's npm settings name a variable only for signing in and the project's
+`.env` also sets it, the install proceeds without that variable. If it fails,
+`ay` names the omitted variable and explains why it was left out. If the registry
+needs it, set it in your shell and retry from a directory without that setting.
 
 `ay` tells what it starts which variables came from a `.env` file. A list of 30,000
 characters or more is too long for that. An `ay` in such an agent takes only the

@@ -58,7 +58,12 @@ describe.skipIf(spawnSync("bun", ["--version"]).status !== 0)("in a directory wi
     own: Record<string, string>;
     kept: Record<string, string>;
     bunx: Record<string, string>;
-    install: { env?: Record<string, string>; cwd?: string; blocked: string | null };
+    install: {
+      env?: Record<string, string>;
+      cwd?: string;
+      blocked: string | null;
+      failureHint?: string;
+    };
     tool: string | null;
     /** Those of API_KEY and USER_KEY that are a .env file's for certain. */
     certain: string[];
@@ -522,15 +527,56 @@ describe.skipIf(spawnSync("bun", ["--version"]).status !== 0)("in a directory wi
     (token) => {
       writeFileSync(at("home", ".npmrc"), `//npm.example.com/:_authToken=\${${token}}\n`);
       dotenv({ API_KEY: "from-file" });
-      expect(probe({ [token]: "from-user" }).install.env).toMatchObject({ [token]: "from-user" });
+      const clean = probe({ [token]: "from-user" }).install;
+      expect(clean.env).toMatchObject({ [token]: "from-user" });
+      expect(clean.failureHint).toBe("");
       dotenv({ [token]: "from-file" });
-      const { blocked, env } = probe().install;
-      if (linux) {
-        expect(blocked).toBeNull();
-        expect(env).not.toHaveProperty(token);
-      } else expect(blocked).toContain(token);
+      for (const extra of [{}, { [token]: "from-user" }]) {
+        const said = probe(extra, [at("clean")]);
+        for (const one of [said, said.next!.bun, said.next!.node]) {
+          const { blocked, env, failureHint } = one.install;
+          expect(blocked).toBeNull();
+          expect(env).not.toHaveProperty(token);
+          expect(failureHint).toContain(token);
+          expect(failureHint).not.toMatch(/from-file|from-user/);
+        }
+        expect(said.install.failureHint).toContain(".env");
+      }
     },
   );
+
+  it("does not restore an omitted token even if ownEnv accepts a later value", () => {
+    writeFileSync(at("home", ".npmrc"), "//npm.example.com/:_authToken=${ACME_TOKEN}\n");
+    dotenv({ ACME_TOKEN: "from-file" });
+    writeFileSync(
+      at("changed.mjs"),
+      `
+      const { ownEnv, ownInstall, runClean } = await import(process.argv[2]);
+      process.env.ACME_TOKEN = "after-import";
+      const request = await runClean('console.log(Object.hasOwn(process.env, "ACME_TOKEN"))', []);
+      console.log(JSON.stringify({ own: ownEnv().ACME_TOKEN, install: ownInstall(), request }));`,
+    );
+    const { own, install, request } = JSON.parse(
+      inProject("changed.mjs", [], { ACME_TOKEN: "from-user" }),
+    );
+    expect(own).toBe("after-import");
+    expect(install.blocked).toBeNull();
+    expect(install.env).not.toHaveProperty("ACME_TOKEN");
+    expect(install.failureHint).toContain("ACME_TOKEN");
+    expect(install.failureHint).not.toMatch(/from-file|from-user|after-import/);
+    expect(request.trim()).toBe("false");
+  });
+
+  it("still blocks when the sign-in variable also selects the registry", () => {
+    writeFileSync(
+      at("home", ".npmrc"),
+      "registry=https://${ACME_HOST}/\n//npm.example.com/:_authToken=${ACME_HOST}\n",
+    );
+    dotenv({ ACME_HOST: "from-file" });
+    const { install } = probe({ ACME_HOST: "from-user" });
+    expect(install.blocked).toContain("ACME_HOST");
+    expect(install.env).toBeUndefined();
+  });
 });
 
 // What is set here was not there when this process was started, as with a .env

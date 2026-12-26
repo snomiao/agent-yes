@@ -1,4 +1,4 @@
-// rustify updates template v8. Copy this file into the package as
+// rustify updates template v9. Copy this file into the package as
 // `updates.mjs`, next to package.json, and list it in package.json "files".
 // Its Rust half is templates/updates/update_check.rs. The standard it
 // implements is rustify's docs/updates.md: levels U1 (tell the user), U3 (an
@@ -19,6 +19,11 @@
 //   that installed this copy; `--check` only reports; `--to <version>` picks one.
 // - At level "auto", the background check also installs the update. The new
 //   version runs from the next start.
+//
+// v9 (from v8): a variable that the user's npm configuration names only to sign
+// in with (a registry token), and that a .env file beside the start assigns
+// too, no longer stops updates. The check and the install go on without it; a
+// failed install says which one was left out, and which file sets it.
 //
 // v8 (from v7): a setting that can start an install or steer it does not count
 // when a .env file of the directory this starts in assigns its name, on every
@@ -120,7 +125,7 @@ import { userInfo } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const TEMPLATE = "rustify updates template v8";
+export const TEMPLATE = "rustify updates template v9";
 export const DAY = 24 * 60 * 60 * 1000;
 
 const set = (v) => typeof v === "string" && v !== "";
@@ -170,12 +175,11 @@ function setAside(tool, env, options = {}) {
   return reason ? `${tool}: ${name}=auto does not count here, because ${reason}. Set it in your shell or the service's definition, and not in a .env file.` : null;
 }
 
-/** Says `text`, if there is one, unless this copy has said it before. */
+/** Says `text`, if there is one, unless this copy has said it before, or cannot remember that it did. */
 function tellOnce(file, text, say) {
   const state = text ? readState(file) : {};
   if (!text || state.toldAuto) return;
-  writeState(file, { ...state, toldAuto: "1" });
-  say(text);
+  if (writeState(file, { ...state, toldAuto: "1" })) say(text);
 }
 
 /** Whether a command line (without the program) is `upgrade`, as the JavaScript reads it: bun drops a leading `--`. */
@@ -367,13 +371,14 @@ const settingsIn = (vars) => new Map([...vars].filter(([name]) => setting(name))
  * The variables (as `fold` gives them) that the npm configuration files of
  * the user with the variables `vars` name as ${NAME}: ~/.npmrc, or the file
  * their npm_config_userconfig says, and the one npm_config_globalconfig says.
- * A project's .npmrc is never read for this.
+ * A project's .npmrc is never read for this. Each with whether it steers an
+ * install there: all but one that is only named to sign in with does.
  */
 function npmNames(vars) {
   const all = new Map([...vars].filter(([, value]) => value !== undefined).map(([name, value]) => [fold(name), value]));
   const settings = settingsIn(all);
   const home = all.get(process.platform === "win32" ? "USERPROFILE" : "HOME");
-  const names = new Set();
+  const names = new Map();
   for (let file of [settings.get("USERCONFIG") || "~/.npmrc", settings.get("GLOBALCONFIG")]) {
     if (/^~[\\/]/.test(file ?? "") && isAbsolute(home)) file = path.join(home, file.slice(2));
     if (!isAbsolute(file)) continue;
@@ -386,12 +391,13 @@ function npmNames(vars) {
     }
     for (const line of text.split(/[\r\n]+/)) {
       if (/^\s*[;#]/.test(line)) continue;
+      const signsIn = /^\s*(?:\/\/|_|(?:username|email)\s*=)/.test(line);
       // As npm reads them (an odd number of backslashes before it: plain
       // text), with npm's ${NAME?} and pnpm's ${NAME-default}.
       for (const [, escapes, body] of line.matchAll(/(?<!\\)(\\*)\$\{([^${}]+)\}/g)) {
         if (escapes.length % 2) continue;
         for (const name of [body, /^([^:?-]+)(?::?-|\?$)/.exec(body)?.[1]]) {
-          if (name && !NPM_SETS.test(name) && !NPM_NAMES_NEVER.has(name.toUpperCase())) names.add(fold(name));
+          if (name && !NPM_SETS.test(name) && !NPM_NAMES_NEVER.has(name.toUpperCase())) names.set(fold(name), !signsIn || !!names.get(fold(name)));
         }
       }
     }
@@ -563,18 +569,22 @@ function binOwners(value) {
 }
 
 /**
- * `{ env, blocked }`: `env` with only the user's own values for what steers
+ * `{ env, blocked, leftOut }`: `env` with only the user's own values for what steers
  * an update (`steers`), for a <TOOL>_UPDATES=auto (`userLevel`), and for what
  * the user's npm configuration names.
  * `blocked` is null, or says why that cannot be told; then nothing may be
- * checked or installed. A value that differs from process.env's was given by
- * the caller and stays.
+ * checked or installed. A variable that is only named to sign in with never
+ * blocks: it is left out, and `leftOut` (else null) says which and why, for the
+ * message of an install that fails. A value that differs from process.env's
+ * was given by the caller and stays.
  */
 export function updateEnv(env = process.env, options = {}) {
   const kept = { ...env };
   const origin = provenance(options);
   const { known, marks, files } = origin;
   let handed;
+  /** Why the variable may be a file's, or null. */
+  const doubt = (name) => (/[-?]/.test(marks.get(fold(name)) ?? "") ? `${name} may come from a file of the directory this was first started in` : besideReason(files, name));
   /** Puts the user's own value into `kept`, or none; returns why it cannot be told. */
   const settle = (name) => {
     if (!known.has(fold(name))) {
@@ -582,8 +592,7 @@ export function updateEnv(env = process.env, options = {}) {
       return null;
     }
     kept[name] = known.get(fold(name));
-    if (marks.get(fold(name)) === "?") return `${name} may come from a file of the directory this was first started in`;
-    const reason = besideReason(files, name);
+    const reason = doubt(name);
     if (reason || !setting(name)) return reason;
     handed ??= handedOn(known);
     if (handed.drop.has(setting(name))) delete kept[name];
@@ -596,15 +605,21 @@ export function updateEnv(env = process.env, options = {}) {
       if (kept[name] === undefined) delete kept[name];
     }
     const blocked = steers(name) ? settle(name) : null;
-    if (blocked) return { env: kept, blocked };
+    if (blocked) return { env: kept, blocked, leftOut: null };
   }
+  const left = [];
   // Only now: which files these are follows from the variables above.
-  const names = npmNames(Object.entries(kept));
-  for (const [name] of inherited) {
-    const blocked = !steers(name) && names.has(fold(name)) ? settle(name) : null;
-    if (blocked) return { env: kept, blocked };
+  for (const [named, steering] of npmNames(Object.entries(kept))) {
+    const name = inherited.find(([name]) => fold(name) === named)?.[0];
+    if (steers(named) || (!name && valueOf(env, named) !== undefined)) continue; // settled, or the caller's
+    const blocked = name ? settle(name) : null;
+    if (blocked && steering) return { env: kept, blocked, leftOut: null };
+    const reason = steering ? null : doubt(name ?? named);
+    if (!reason) continue;
+    if (name) delete kept[name];
+    left.push(reason);
   }
-  return { env: kept, blocked: null };
+  return { env: kept, blocked: null, leftOut: left.join("; ") || null };
 }
 
 /** Whether a request made by this very process could follow a setting that is not the user's (bun's fetch reads proxies and certificates from process.env). */
@@ -682,7 +697,7 @@ export function readState(file) {
   return state;
 }
 
-/** Written to a temporary file and renamed over the old one, so a reader never sees half of it. */
+/** Written to a temporary file and renamed over the old one, so a reader never sees half of it. Returns whether it was written. */
 export function writeState(file, state) {
   try {
     mkdirSync(path.dirname(file), { recursive: true });
@@ -693,7 +708,10 @@ export function writeState(file, state) {
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, `${text}\n`);
     renameSync(tmp, file);
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether a check is due: none yet, the last one began `interval` ago or more, or the clock went back. */
@@ -952,7 +970,8 @@ async function getJson(url, timeout, fetchImpl) {
  * Asks the registry for `latest` and for whether `current` is deprecated, and
  * records the answer. With `auto`, also installs a newer version into a
  * global install this user can write to. Never throws. Where `updateEnv` is
- * blocked it asks nobody and returns {}.
+ * blocked it asks nobody and returns {}. `leftOut`: what the process that
+ * started this one left out of its environment (`updateEnv`).
  */
 export async function check({
   pkg,
@@ -964,10 +983,12 @@ export async function check({
   now = Date.now(),
   timeout = 5000,
   fetchImpl = globalThis.fetch,
+  leftOut = null,
 }) {
   const settled = updateEnv(env);
   if (settled.blocked) return {};
   env = settled.env;
+  leftOut = settled.leftOut ?? leftOut;
   let file;
   try {
     file = stateFile(tool, env, process.platform, root);
@@ -978,7 +999,7 @@ export async function check({
   state.attempted = String(now);
   writeState(file, state);
   if (fetchImpl === globalThis.fetch && root && fetchIsSteered()) {
-    await checkInChild({ pkg, tool, current, root, auto, env, timeout });
+    await checkInChild({ pkg, tool, current, root, auto, env, timeout, leftOut });
     return readState(file);
   }
   if (!NAME.test(pkg) || typeof fetchImpl !== "function") return state;
@@ -1017,11 +1038,14 @@ export async function check({
     if (done === true) {
       state.installed = latest;
       delete state.failed;
-    } else if (done) state.failed = `${now} ${done}`;
+    } else if (done) state.failed = `${now} ${done}${leftOut ? `, ${without(leftOut)}` : ""}`;
   }
   writeState(file, state);
   return state;
 }
+
+/** For the message of an install that failed. */
+const without = (leftOut) => `without a variable that your npm configuration names, because ${leftOut}`;
 
 const LOCK_STALE = 10 * 60 * 1000;
 
@@ -1094,11 +1118,12 @@ export function noticeFor({ tool, current, state }) {
 }
 
 /** Starts `updates.mjs check …` in the state directory, with only `childEnv`; for a check that installs nothing, less. `env` is settled already. */
-function startCheck({ runtime, script, pkg, tool, current, root, auto, timeout, env, detached }) {
+function startCheck({ runtime, script, pkg, tool, current, root, auto, timeout, env, leftOut, detached }) {
   const dir = path.dirname(stateFile(tool, env, process.platform, root));
   mkdirSync(dir, { recursive: true });
   const args = [script, "check", "--package", pkg, "--tool", tool, "--current", current, "--root", root];
   if (auto) args.push("--auto");
+  if (auto && leftOut) args.push("--left-out", leftOut);
   if (timeout) args.push("--timeout", String(timeout));
   return spawn(runtime, args, { detached, stdio: "ignore", windowsHide: true, cwd: dir, env: childEnv(env, { install: !!auto }) });
 }
@@ -1112,7 +1137,7 @@ export function spawnCheck({ runtime, script, pkg, tool, current, root, auto, en
   try {
     const settled = updateEnv(env);
     if (settled.blocked) return;
-    const child = startCheck({ runtime, script, pkg, tool, current, root, auto, env: settled.env, detached: true });
+    const child = startCheck({ runtime, script, pkg, tool, current, root, auto, env: settled.env, leftOut: settled.leftOut, detached: true });
     child.on("error", () => {});
     child.unref();
   } catch {}
@@ -1273,6 +1298,7 @@ export async function upgrade({
   err = process.stderr,
   fetchImpl = globalThis.fetch,
   lockWait = 5 * 60 * 1000,
+  leftOut = null,
 }) {
   const say = (s) => out.write(`${s}\n`);
   const warn = (s) => err.write(`${s}\n`);
@@ -1302,6 +1328,7 @@ export async function upgrade({
     return 1;
   }
   env = settled.env;
+  leftOut = settled.leftOut ?? leftOut;
   try {
     stateFile(tool, env, process.platform, root);
   } catch (e) {
@@ -1367,6 +1394,8 @@ export async function upgrade({
       // Installed: the notice of this run would only repeat it.
       const now = readState(file);
       writeState(file, { ...now, installed: to === "latest" ? state.latest ?? "" : to, notified: now.checked ?? "" });
+    } else if (leftOut) {
+      warn(`${tool} upgrade: the install ran ${without(leftOut)}. If it needs that one, set it in your shell and run this from a directory without such a file.`);
     }
     return r.status ?? 1;
   } finally {
@@ -1386,6 +1415,7 @@ async function main(argv) {
   const pkg = option(args, "--package");
   const tool = option(args, "--tool") ?? pkg;
   const current = option(args, "--current");
+  const leftOut = option(args, "--left-out");
   const root = option(args, "--root") ?? path.dirname(fileURLToPath(import.meta.url));
   if (!pkg || !tool || !current) {
     process.stderr.write("usage: updates.mjs <check|upgrade> --package <name> --current <version> [--tool <name>] [--root <dir>] …\n");
@@ -1394,13 +1424,13 @@ async function main(argv) {
   if (action === "check") {
     // Started clean, in the state directory: it asks for itself, never through another child.
     const fetchImpl = (...request) => fetch(...request);
-    await check({ pkg, tool, current, root, auto: args.includes("--auto"), timeout: Number(option(args, "--timeout")) || undefined, fetchImpl });
+    await check({ pkg, tool, current, root, auto: args.includes("--auto"), timeout: Number(option(args, "--timeout")) || undefined, fetchImpl, leftOut });
     return 0;
   }
   if (action === "upgrade") {
-    const known = new Set(["--package", "--tool", "--current", "--root"]);
+    const known = new Set(["--package", "--tool", "--current", "--root", "--left-out"]);
     const rest = args.filter((a, i) => !known.has(a) && !known.has(args[i - 1]));
-    return upgrade({ pkg, tool, current, root, args: rest });
+    return upgrade({ pkg, tool, current, root, args: rest, leftOut });
   }
   process.stderr.write(`updates.mjs: unknown action ${action}\n`);
   return 2;

@@ -1061,8 +1061,11 @@ async function cmdShareNew(
       );
       return 1;
     }
-    if ((await runInherit(argv, json, own)) !== 0 || !ownWhich("portless")) {
-      process.stderr.write(`ay share: installing portless failed\n`);
+    const code = await runInherit(argv, json, own);
+    if (code !== 0 || !ownWhich("portless")) {
+      process.stderr.write(
+        `ay share: installing portless failed.${code !== 0 ? own.failureHint : ""}\n`,
+      );
       return 1;
     }
   }

@@ -12,7 +12,7 @@ import {
   installLabel,
   versionOf,
 } from "./globalInstaller.ts";
-import { DOTENV_MARK, ownEnv, ownInstall, runClean, selfEnv } from "./ownEnv.ts";
+import { DOTENV_MARK, ownEnv, ownInstall, type OwnInstall, runClean, selfEnv } from "./ownEnv.ts";
 
 const CACHE_DIR = path.join(homedir(), ".cache", "agent-yes");
 const CACHE_FILE = path.join(CACHE_DIR, "update-check.json");
@@ -219,7 +219,7 @@ export async function checkAndAutoUpdate(): Promise<void> {
 async function runInstall(
   installCmd: string,
   latestVersion: string,
-  { cwd, env }: { cwd: string; env: Record<string, string> },
+  { cwd, env, failureHint }: Extract<OwnInstall, { blocked: null }>,
 ): Promise<boolean> {
   process.stderr.write(
     `\x1b[33m[agent-yes] Updating ${getInstalledPackage().version} → ${latestVersion}…\x1b[0m\n`,
@@ -230,7 +230,9 @@ async function runInstall(
     process.stderr.write(`\x1b[32m[agent-yes] Updated to ${latestVersion}\x1b[0m\n`);
     return true;
   } catch {
-    process.stderr.write(`\x1b[31m[agent-yes] Auto-update failed. Run: ${installCmd}\x1b[0m\n`);
+    process.stderr.write(
+      `\x1b[31m[agent-yes] Auto-update failed.${failureHint} Run: ${installCmd}\x1b[0m\n`,
+    );
     return false;
   }
 }

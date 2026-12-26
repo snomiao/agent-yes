@@ -1242,7 +1242,9 @@ async function installAndVerify(
       cwd: own.cwd,
     }).exited) ?? 1;
   if (code !== 0) {
-    process.stderr.write(`ay serve install: '${installer.join(" ")}' failed (exit ${code})\n`);
+    process.stderr.write(
+      `ay serve install: '${installer.join(" ")}' failed (exit ${code}).${own.failureHint}\n`,
+    );
     return null;
   }
   // The shim landed in the PM's global bin dir, which may not be on our PATH —

@@ -342,11 +342,13 @@ async function ensureAddon(ndDir: string): Promise<void> {
     process.stderr.write("fetching node-datachannel prebuilt binary (one-time)…\n");
     // process.execPath is bun (or node) — both execute the prebuild-install CLI.
     // npm_config_* says where that downloads from, and the binary stays installed.
-    spawnSync(process.execPath, [binJs, "-r", "napi"], {
+    const result = spawnSync(process.execPath, [binJs, "-r", "napi"], {
       cwd: ndDir,
       env: own.env,
       stdio: "ignore",
     });
+    if (result.status !== 0 && own.failureHint)
+      process.stderr.write(`Fetching node-datachannel's binary failed.${own.failureHint}\n`);
   } catch {
     /* best effort — the import below surfaces a clear error if it's still missing */
   }

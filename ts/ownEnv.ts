@@ -456,18 +456,19 @@ export function startedInOwnHome(): boolean {
 }
 
 export type OwnInstall =
-  | { env: Record<string, string>; cwd: string; blocked: null }
+  | { env: Record<string, string>; cwd: string; blocked: null; failureHint: string }
   | { blocked: string };
 
 /**
  * How a package manager is started for a global install: in ownCwd(), as the
  * user's shell would start it there. Any variable may matter to it, since
  * ~/.npmrc and ~/.bunfig.toml can name one (a registry's token, say). `blocked`
- * says why the user's cannot be told from a project's; then nothing may be
- * installed. `settings` are those that have to be told apart.
+ * says when a setting that decides the install cannot be trusted. A sign-in
+ * variable alone can be left out. Only show `failureHint` if the install fails.
+ * `settings` are those that have to be told apart.
  */
 export function ownInstall(settings: Env = process.env): OwnInstall {
-  const { env, blocked } = updateEnv(settings, whose);
+  const { env, blocked, leftOut } = updateEnv(settings, whose);
   if (blocked) return { blocked };
   // As updateEnv does for its own mark: the install would go without settings of the user's.
   if (isMarkAFiles) return { blocked: `a .env file where this was started sets ${DOTENV_MARK}` };
@@ -478,12 +479,20 @@ export function ownInstall(settings: Env = process.env): OwnInstall {
   // - PATH. ay may have put the node shim or a manager's bin directory on it.
   // - What our marks say is a file's. They can be `*`, for too many names, which
   //   updateEnv does not know: it takes all of those for the user's.
-  for (const name of Object.keys({ ...own, ...env }))
-    if (steers(name) && name.toUpperCase() !== "PATH") {
-      if (env[name] === undefined || foreign.has(fold(name))) delete own[name];
-      else own[name] = env[name];
-    }
-  return { env: own as Record<string, string>, cwd: ownCwd(), blocked: null };
+  for (const name of Object.keys({ ...own, ...env })) {
+    if (name.toUpperCase() === "PATH") continue;
+    // A token can have any name. Respect both updateEnv's omissions and our
+    // marks, even for later assignments that ownEnv accepts. For a request
+    // the marks still apply to names outside its smaller set of settings.
+    const steering = steers(name);
+    const omitted = (steering || settings[name] !== undefined) && env[name] === undefined;
+    if (omitted || foreign.has(fold(name))) delete own[name];
+    else if (steering) own[name] = env[name];
+  }
+  const failureHint = leftOut
+    ? ` The install ran without a variable named in your npm settings because ${leftOut}. If required, set it in your shell and retry in another directory.`
+    : "";
+  return { env: own as Record<string, string>, cwd: ownCwd(), blocked: null, failureHint };
 }
 
 /**
