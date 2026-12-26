@@ -135,6 +135,7 @@ import {
 } from "./workspaceConfig.ts";
 import { resolveWorkDir } from "./workDir.ts";
 import { readUntilExit } from "./readUntilExit.ts";
+import { stopOutput } from "./exitAfterOutput.ts";
 import { ownFetch } from "./ownFetch.ts";
 
 const DEFAULT_PORT = 0;
@@ -7102,6 +7103,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
   process.stdout.write(`(Ctrl-C to stop)\n`);
 
   const shutdown = (resolve: () => void) => {
+    stopOutput();
     if (heartbeat) clearInterval(heartbeat);
     closeShare?.();
     closeMcp?.();

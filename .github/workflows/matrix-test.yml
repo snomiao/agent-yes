@@ -110,6 +110,13 @@ jobs:
           (cd rs && cargo test --release --bin agent-yes -- --exact pty_spawner::tests::nice_prefix_starts_the_agent_at_its_nice 2>&1 | tee /dev/stderr | grep -F 'test result: ok. 1 passed' >/dev/null)
           bun test --timeout 30000 ts/agentNice.bun.spec.ts
 
+      # The commands the binary answers itself. That they print what the
+      # TypeScript prints is what rs/parity compares (rust-build.yml).
+      - name: Test the native commands (Rust)
+        if: runner.os != 'Windows'
+        working-directory: rs
+        run: cargo test --release --lib -- cli_read cli_control fifo vterm
+
       - name: Build
         run: bun run build
 

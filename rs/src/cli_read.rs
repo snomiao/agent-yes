@@ -9,22 +9,32 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, TimeZone};
-use serde::{Deserialize, Serialize};
+use once_cell::sync::Lazy;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::cli_control::{
+    ancestor_pids_from_table, pid_ownership_verdict, read_ancestry_table, stay_unreachable,
+    PidOwnership,
+};
 use crate::own_env::own_env;
 use crate::pid_store::{is_process_alive, PidRecord};
 use crate::serve::host_stats;
-use crate::serve::meta::{
-    classify_needs_input, cli_patterns, match_badges, parse_porcelain_v2, parse_task_counts,
-    GitInfo, TYPING_BADGE,
-};
+use crate::serve::meta::{match_badges, parse_porcelain_v2, GitInfo, TYPING_BADGE};
 use crate::serve::nego::read_ptysize;
 use crate::serve::procstats::{build_child_index, descendants_of, snapshot_procs, ProcSample};
 use crate::vterm;
+
+mod js;
+mod screen;
+mod xterm;
+
+use js::{Js, JsObj};
 
 /// Outcome of a native subcommand attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +54,23 @@ pub enum ReadMode {
     Head,
 }
 
+/// This invocation is one only the JavaScript CLI can answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnlyJs;
+
+/// Work that is either done here or left to the JavaScript CLI. Nothing may be
+/// printed before the last `?` of a command.
+type Native<T> = Result<T, OnlyJs>;
+
+fn outcome(result: Native<i32>) -> CliOutcome {
+    result.map_or(CliOutcome::HandBack, CliOutcome::Exit)
+}
+
 const IDLE_THRESHOLD_MS: i64 = 60_000;
+/// `STUCK_THRESHOLD_MS` in `ts/subcommands.ts`; `AGENT_YES_STUCK_MS` overrides it.
+const STUCK_THRESHOLD_MS: f64 = 300_000.0;
+/// `UNREACHABLE_CONFIRM_DISPLAY_MS` in `ts/subcommands.ts`.
+const UNREACHABLE_CONFIRM_DISPLAY_MS: u64 = 150;
 const TYPING_WINDOW_MS: i64 = 3_000;
 const READ_PAGE_DEFAULT: usize = 96;
 const TAIL_DEFAULT_LINES: usize = 16;
@@ -55,6 +81,12 @@ const MAX_RENDER_BYTES: u64 = 64 * 1024 * 1024;
 const SCREEN_TAIL_BYTES: u64 = 32_768;
 const SCREEN_TAIL_ROWS: usize = 40;
 const TASKS_TAIL_BYTES: u64 = 256 * 1024;
+/// `scrollback` of the terminal in `renderRawLogLines` keeps more rows than
+/// ours: a log that fills ours is left to the JavaScript.
+const MAX_RENDER_ROWS: usize = vterm::SCROLLBACK_ROWS;
+/// A smaller screen than any agent draws on; vt100-ctt panics on the smallest.
+const MIN_RENDER_ROWS: u16 = 4;
+const MIN_RENDER_COLS: u16 = 8;
 
 // ---------------------------------------------------------------------------
 // Dispatch entry point
@@ -69,11 +101,14 @@ pub fn dispatch(argv: &[String]) -> Option<CliOutcome> {
         "ls" | "list" => Some(run_ls(rest)),
         "ps" => Some(run_ps(rest)),
         "status" => Some(run_status(rest)),
-        "cat" | "read" => Some(run_read(ReadMode::Cat, rest)),
-        "tail" => Some(run_read(ReadMode::Tail, rest)),
-        "head" => Some(run_read(ReadMode::Head, rest)),
+        "cat" | "read" => Some(outcome(read_log(sub, ReadMode::Cat, rest))),
+        "tail" => Some(outcome(read_log(sub, ReadMode::Tail, rest))),
+        "head" => Some(outcome(read_log(sub, ReadMode::Head, rest))),
         "result" => Some(run_result(rest)),
         "note" => Some(run_note(rest)),
+        // `cli_control` prints other times and another key order than
+        // `ts/subcommands.ts` does, so only the help stays there.
+        "msgs" if !wants_help(rest) => Some(CliOutcome::HandBack),
         _ => None,
     }
 }
@@ -98,10 +133,11 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn file_mtime_ms(path: &str) -> Option<i64> {
-    let meta = fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?;
-    Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as i64)
+/// `(await stat(path)).mtimeMs`: milliseconds, with the fraction.
+fn file_mtime_ms(path: &str) -> Option<f64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    let at = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some(at.as_secs() as f64 * 1000.0 + f64::from(at.subsec_nanos()) / 1e6)
 }
 
 pub(crate) fn shorten_path(p: &str) -> String {
@@ -126,8 +162,8 @@ pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     out
 }
 
-fn humanize_age(ms: i64) -> String {
-    let secs = (ms.max(0)) / 1000;
+fn humanize_age(ms: f64) -> String {
+    let secs = (ms.max(0.0) / 1000.0).floor() as i64;
     if secs < 60 {
         format!("{secs}s")
     } else if secs < 3600 {
@@ -137,6 +173,150 @@ fn humanize_age(ms: i64) -> String {
     } else {
         format!("{}d", secs / 86_400)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Command lines
+// ---------------------------------------------------------------------------
+
+/// The options one command answers here, spelled with their dashes.
+struct Shape {
+    flags: &'static [&'static str],
+    texts: &'static [&'static str],
+    counts: &'static [&'static str],
+}
+
+struct Args {
+    flags: HashSet<&'static str>,
+    values: HashMap<&'static str, String>,
+    words: Vec<String>,
+}
+
+impl Args {
+    fn has(&self, flag: &str) -> bool {
+        self.flags.contains(flag)
+    }
+
+    fn text(&self, name: &str) -> Option<&str> {
+        self.values.get(name).map(String::as_str)
+    }
+
+    fn count(&self, name: &str) -> Option<usize> {
+        self.text(name).and_then(|v| v.parse().ok())
+    }
+
+    /// `path.resolve(argv.cwd)`
+    fn cwd_scope(&self) -> Option<String> {
+        let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        self.text("--cwd").map(|v| {
+            lexical_resolve(&base, Path::new(v))
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+
+    /// All words joined. The TypeScript only looks at the first; several words
+    /// are a query of this port's own (`ay tail repo agy`).
+    fn keyword(&self) -> Option<String> {
+        (!self.words.is_empty()).then(|| self.words.join(" "))
+    }
+}
+
+/// Read a command line whose meaning to yargs is beyond doubt. Everything else
+/// (an unknown option, a missing or repeated value, a word yargs would turn
+/// into another number, quotes it would strip, `--`) goes to the JavaScript.
+fn read_args(args: &[String], shape: &Shape) -> Native<Args> {
+    let find = |list: &[&'static str], a: &str| list.iter().copied().find(|n| *n == a);
+    let mut out = Args {
+        flags: HashSet::new(),
+        values: HashMap::new(),
+        words: Vec::new(),
+    };
+    let mut it = args.iter().map(String::as_str).peekable();
+    while let Some(a) = it.next() {
+        if let Some(flag) = find(shape.flags, a) {
+            if matches!(it.peek(), Some(&"true" | &"false")) {
+                return Err(OnlyJs);
+            }
+            out.flags.insert(flag);
+            continue;
+        }
+        if !a.starts_with('-') {
+            if !plain_word(a) {
+                return Err(OnlyJs);
+            }
+            out.words.push(a.to_string());
+            continue;
+        }
+        let glued = a.strip_prefix("-n").filter(|v| is_count(v));
+        let (name, value) = match (a.split_once('='), glued) {
+            (Some((name, value)), _) => (name, value),
+            (None, Some(value)) => ("-n", value),
+            (None, None) => (a, it.next().filter(|v| !v.starts_with('-')).ok_or(OnlyJs)?),
+        };
+        let name = match find(shape.counts, name) {
+            Some(name) if is_count(value) => name,
+            Some(_) => return Err(OnlyJs),
+            None => find(shape.texts, name).ok_or(OnlyJs)?,
+        };
+        if value.starts_with(['"', '\'']) || out.values.contains_key(name) {
+            return Err(OnlyJs);
+        }
+        out.values.insert(name, value.to_string());
+    }
+    Ok(out)
+}
+
+fn is_count(v: &str) -> bool {
+    (1..=15).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A word `String(argv._[i])` gives back unchanged, and whose edges match no
+/// white space rule.
+fn plain_word(w: &str) -> bool {
+    if w.is_empty() || w != w.trim() || w != js::trim(w) || w.starts_with(['"', '\'']) {
+        return false;
+    }
+    if is_count(w) {
+        return w == "0" || !w.starts_with('0');
+    }
+    let hex = w.starts_with("0x") || w.starts_with("0X");
+    let numeric = w.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && w.contains(|c: char| c.is_ascii_digit())
+        && w.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'));
+    !hex && !numeric
+}
+
+fn wants_help(args: &[String]) -> bool {
+    args.iter().any(|a| a == "-h" || a == "--help")
+}
+
+/// The JavaScript talks to other machines: leave it anything that names one,
+/// and a `remotes.yaml` it would stumble over.
+fn stay_local(keyword: Option<&str>, aliases: &[String]) -> Native<()> {
+    match fs::read_to_string(global_dir().join("remotes.yaml")) {
+        Ok(raw) => {
+            let doc: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|_| OnlyJs)?;
+            // `123:` is an alias there too: JavaScript's keys are all text.
+            let remotes = doc.get("remotes").and_then(|r| r.as_mapping());
+            if remotes.is_some_and(|map| map.keys().any(|alias| !alias.is_string())) {
+                return Err(OnlyJs);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(OnlyJs),
+    }
+    match keyword {
+        Some(kw) if kw.contains("://") || is_remote_keyword(kw, aliases) => Err(OnlyJs),
+        _ => Ok(()),
+    }
+}
+
+/// A command's error, as `runSubcommand` prints what the command threw.
+fn fail(sub: &str, message: &str) -> Native<i32> {
+    write_stderr(&format!("ay {sub}: {message}\n"));
+    Ok(1)
 }
 
 /// Read configured remote alias names from `$AGENT_YES_HOME/remotes.yaml` (or
@@ -254,29 +434,50 @@ pub struct EnrichedRecord {
     pub record: PidRecord,
     pub workdir: String,
     pub workdir_source: &'static str,
-    pub workdir_at: Option<i64>,
+    pub workdir_at: Option<f64>,
+    /// The registry's own fields in the registry's own order, for `--json`.
+    raw: JsObj,
 }
 
 impl EnrichedRecord {
     pub fn from_record(record: PidRecord) -> Self {
         let workdir = record.cwd.clone();
+        let raw = serde_json::to_string(&record).map(|text| js::parse(&text));
+        let raw = match raw {
+            Ok(js::Parsed::Value(Js::Obj(raw))) => raw,
+            _ => JsObj::new(),
+        };
         Self {
+            raw,
             record,
             workdir,
             workdir_source: "spawn",
             workdir_at: None,
         }
     }
+
+    /// `record.log_file`, where an empty string counts as none.
+    fn log_file(&self) -> Option<&str> {
+        self.record.log_file.as_deref().filter(|f| !f.is_empty())
+    }
+
+    fn is_stream(&self) -> bool {
+        self.record.mode.as_deref() == Some("stream")
+    }
+
+    fn is_alive(&self) -> bool {
+        self.record.status != "exited" && is_process_alive(self.record.pid)
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct WorkdirSampleFile {
     workdir: String,
-    at: i64,
+    at: f64,
     agent_id: Option<String>,
 }
 
-fn resolve_workdir(record: &PidRecord) -> (String, &'static str, Option<i64>) {
+fn resolve_workdir(record: &PidRecord) -> (String, &'static str, Option<f64>) {
     if record.status == "exited" {
         return (record.cwd.clone(), "spawn", None);
     }
@@ -316,38 +517,141 @@ fn cwd_label(r: &EnrichedRecord) -> String {
 // Registry reading & merging
 // ---------------------------------------------------------------------------
 
-fn read_jsonl_records(path: &Path) -> Vec<PidRecord> {
-    let Ok(content) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
+/// The objects of a JSON lines text; lines that are not JSON are skipped.
+fn json_lines(raw: &[u8]) -> Native<Vec<JsObj>> {
     let mut out = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(rec) = serde_json::from_str::<PidRecord>(trimmed) {
-            out.push(rec);
+    for line in String::from_utf8_lossy(raw).split('\n') {
+        match js::parse(js::trim(line)) {
+            js::Parsed::Value(Js::Obj(obj)) => out.push(obj),
+            js::Parsed::Value(_) | js::Parsed::Invalid => {}
+            js::Parsed::OnlyJs => return Err(OnlyJs),
         }
     }
-    out
+    Ok(out)
 }
 
-fn merge_records(groups: Vec<Vec<PidRecord>>) -> Vec<PidRecord> {
-    let mut by_pid: HashMap<u32, PidRecord> = HashMap::new();
-    let mut order: Vec<u32> = Vec::new();
-    for group in groups {
-        for rec in group {
-            if !by_pid.contains_key(&rec.pid) {
-                order.push(rec.pid);
-            }
-            by_pid.insert(rec.pid, rec);
+/// A `Map` of records in which a later record is spread over an earlier one.
+#[derive(Default)]
+struct RecordMap {
+    index: HashMap<String, usize>,
+    rows: Vec<Option<JsObj>>,
+}
+
+impl RecordMap {
+    fn merge(&mut self, key: &Js, doc: JsObj) {
+        let at = *self.index.entry(key.stringify()).or_insert(self.rows.len());
+        match self.rows.get_mut(at) {
+            Some(Some(prev)) => prev.spread(doc),
+            _ => self.rows.push(Some(doc)),
         }
     }
-    order
-        .into_iter()
-        .filter_map(|pid| by_pid.remove(&pid))
-        .collect()
+
+    fn delete(&mut self, key: &Js) {
+        if let Some(at) = self.index.remove(&key.stringify()) {
+            self.rows[at] = None;
+        }
+    }
+
+    fn into_rows(self) -> impl Iterator<Item = JsObj> {
+        self.rows.into_iter().flatten()
+    }
+}
+
+/// `readGlobalPids`: the registry every runtime shares.
+fn read_global_registry() -> Native<Vec<JsObj>> {
+    let raw = match fs::read(global_dir().join("pids.jsonl")) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(OnlyJs),
+    };
+    let mut merged = RecordMap::default();
+    for doc in json_lines(&raw)? {
+        if let Some(pid @ Js::Num(_)) = doc.get("pid").cloned() {
+            merged.merge(&pid, doc);
+        }
+    }
+    Ok(merged
+        .into_rows()
+        .map(|mut doc| {
+            if is_unmarked_stream(&doc) {
+                doc.set("mode", "stream");
+            }
+            doc
+        })
+        .collect())
+}
+
+/// Older wrappers drop `mode` from the registry; a fresh event file tells.
+fn is_unmarked_stream(doc: &JsObj) -> bool {
+    if doc.get("mode").is_some_and(|m| *m != Js::Null) {
+        return false;
+    }
+    let (Some(cwd), Some(started_at), Some(pid)) = (
+        doc.get("cwd").and_then(Js::as_str),
+        doc.get("started_at").and_then(Js::as_f64),
+        doc.get("pid"),
+    ) else {
+        return false;
+    };
+    let log_file = doc.get("log_file").and_then(Js::as_str);
+    let events = event_file(log_file, cwd, &pid.stringify());
+    fs::metadata(&events).is_ok_and(|m| m.is_file())
+        && file_mtime_ms(&events).is_some_and(|at| at >= started_at - 1000.0)
+}
+
+/// `eventFile` in `ts/stream/state.ts`.
+fn event_file(log_file: Option<&str>, cwd: &str, pid: &str) -> String {
+    match log_file {
+        Some(log) => log
+            .strip_suffix(".raw.log")
+            .or_else(|| log.strip_suffix(".log"))
+            .map_or_else(|| log.to_string(), |base| format!("{base}.events.jsonl")),
+        None => Path::new(cwd)
+            .join(".agent-yes")
+            .join(format!("{pid}.events.jsonl"))
+            .to_string_lossy()
+            .into_owned(),
+    }
+}
+
+/// `readLocalTsPids`: a directory's own registry, which only the TypeScript
+/// wrapper writes, under other names.
+fn read_local_registry(dir: &Path) -> Native<Vec<JsObj>> {
+    let Ok(raw) = fs::read(dir.join(".agent-yes").join("pid-records.jsonl")) else {
+        return Ok(Vec::new());
+    };
+    let mut docs = RecordMap::default();
+    for doc in json_lines(&raw)? {
+        let Some(id) = doc.get("_id").filter(|id| id.truthy()).cloned() else {
+            continue;
+        };
+        if doc.get("$$deleted").is_some_and(Js::truthy) {
+            docs.delete(&id);
+        } else {
+            docs.merge(&id, doc);
+        }
+    }
+    Ok(docs
+        .into_rows()
+        .map(|d| {
+            let or = |name: &str, default: Js| match d.get(name) {
+                None | Some(Js::Null) => default,
+                Some(v) => v.clone(),
+            };
+            JsObj::new()
+                .with_copied("pid", &d, "pid")
+                .with_copied("cli", &d, "cli")
+                .with("prompt", or("prompt", Js::Null))
+                .with_copied("cwd", &d, "cwd")
+                .with("log_file", or("logFile", Js::Null))
+                .with("fifo_file", or("fifoFile", Js::Null))
+                .with("status", or("status", "active".into()))
+                .with("exit_code", or("exitCode", Js::Null))
+                .with("exit_reason", or("exitReason", Js::Null))
+                .with("started_at", or("startedAt", Js::Num(0.0)))
+                .with("title", or("title", Js::Null))
+        })
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -364,7 +668,7 @@ fn match_single_token(rec: &EnrichedRecord, token: &str, current_dir: Option<&Pa
     if token.is_empty() {
         return true;
     }
-    let kw = token.to_ascii_lowercase();
+    let kw = token.to_lowercase();
 
     // 1. Purely numeric: exact pid or agent_id prefix.
     if token.bytes().all(|b| b.is_ascii_digit()) {
@@ -377,7 +681,7 @@ fn match_single_token(rec: &EnrichedRecord, token: &str, current_dir: Option<&Pa
             .record
             .agent_id
             .as_deref()
-            .is_some_and(|id| id.to_ascii_lowercase().starts_with(&kw));
+            .is_some_and(|id| id.to_lowercase().starts_with(&kw));
     }
 
     // 1a. 12–32 hex chars: identity selector (agent_id prefix only).
@@ -386,7 +690,7 @@ fn match_single_token(rec: &EnrichedRecord, token: &str, current_dir: Option<&Pa
             .record
             .agent_id
             .as_deref()
-            .is_some_and(|id| id.to_ascii_lowercase().starts_with(&kw));
+            .is_some_and(|id| id.to_lowercase().starts_with(&kw));
     }
 
     // 1b. `.` / `./`: exact match on current working directory.
@@ -401,15 +705,15 @@ fn match_single_token(rec: &EnrichedRecord, token: &str, current_dir: Option<&Pa
     }
 
     // 2. cwd or effective workdir contains token
-    if rec.record.cwd.to_ascii_lowercase().contains(&kw) {
+    if rec.record.cwd.to_lowercase().contains(&kw) {
         return true;
     }
-    if rec.workdir.to_ascii_lowercase().contains(&kw) {
+    if rec.workdir.to_lowercase().contains(&kw) {
         return true;
     }
 
     // 3. cli exact match (case-insensitive)
-    if rec.record.cli.to_ascii_lowercase() == kw {
+    if rec.record.cli.to_lowercase() == kw {
         return true;
     }
 
@@ -418,7 +722,7 @@ fn match_single_token(rec: &EnrichedRecord, token: &str, current_dir: Option<&Pa
         .record
         .prompt
         .as_deref()
-        .is_some_and(|p| p.to_ascii_lowercase().contains(&kw))
+        .is_some_and(|p| p.to_lowercase().contains(&kw))
     {
         return true;
     }
@@ -428,7 +732,7 @@ fn match_single_token(rec: &EnrichedRecord, token: &str, current_dir: Option<&Pa
         .record
         .agent_id
         .as_deref()
-        .is_some_and(|id| id.to_ascii_lowercase().starts_with(&kw))
+        .is_some_and(|id| id.to_lowercase().starts_with(&kw))
     {
         return true;
     }
@@ -459,8 +763,8 @@ pub fn match_keyword(rec: &EnrichedRecord, keyword: &str, current_dir: Option<&P
 }
 
 fn edit_distance(a: &str, b: &str) -> usize {
-    let a_chars: Vec<char> = a.chars().collect();
-    let b_chars: Vec<char> = b.chars().collect();
+    let a_chars: Vec<u16> = a.encode_utf16().collect();
+    let b_chars: Vec<u16> = b.encode_utf16().collect();
     let mut d: Vec<usize> = (0..=b_chars.len()).collect();
     for (i, &ac) in a_chars.iter().enumerate() {
         let mut prev = d[0];
@@ -475,68 +779,40 @@ fn edit_distance(a: &str, b: &str) -> usize {
     d[b_chars.len()]
 }
 
-/// Closest live agents to a keyword that matched nothing (best first, up to `max`).
-/// Scores across `cwd`, `workdir`, `cli`, and `title` tokens.
+/// Closest live agents to a keyword that matched nothing (best first, up to
+/// `max`), scored by cwd path segments and title words like `suggestAgents` in
+/// `ts/subcommands.ts`.
 pub fn suggest_agents<'a>(
     records: &'a [EnrichedRecord],
     keyword: &str,
     max: usize,
 ) -> Vec<&'a EnrichedRecord> {
-    let trimmed = keyword.trim().to_ascii_lowercase();
-    if trimmed.is_empty() || trimmed.bytes().all(|b| b.is_ascii_digit()) {
+    let kw = keyword.to_lowercase();
+    if kw.is_empty() || kw.bytes().all(|b| b.is_ascii_digit()) {
         return Vec::new();
     }
-    let query_tokens: Vec<&str> = trimmed.split_whitespace().collect();
     let mut scored: Vec<(&EnrichedRecord, f64)> = records
         .iter()
         .filter(|r| r.record.status != "exited")
         .filter_map(|r| {
-            let hay = format!(
-                "{} {} {} {}",
-                r.record.cwd,
-                r.workdir,
-                r.record.cli,
-                r.record.title.as_deref().unwrap_or("")
-            )
-            .to_ascii_lowercase();
-            let tokens: Vec<&str> = hay
-                .split(|c: char| {
-                    c.is_whitespace()
-                        || matches!(c, '/' | '\\' | '.' | '_' | ':' | '@' | '[' | ']' | '-')
+            let title = r.record.title.as_deref().unwrap_or("");
+            let score = format!("{} {title}", r.record.cwd)
+                .to_lowercase()
+                .split(|c: char| c.is_whitespace() || "/\\._:@[]-".contains(c))
+                .filter(|t| js::len(t) >= 2)
+                .map(|t| {
+                    if t.contains(&kw) {
+                        0.0
+                    } else {
+                        edit_distance(&kw, t) as f64 / js::len(&kw).max(js::len(t)) as f64
+                    }
                 })
-                .filter(|t| t.len() >= 2)
-                .collect();
-            if tokens.is_empty() {
-                return None;
-            }
-            let best_for = |q: &str| -> f64 {
-                tokens
-                    .iter()
-                    .map(|t| {
-                        if t.contains(q) {
-                            0.0
-                        } else {
-                            let denom = q.chars().count().max(t.chars().count()).max(1) as f64;
-                            edit_distance(q, t) as f64 / denom
-                        }
-                    })
-                    .fold(f64::INFINITY, f64::min)
-            };
-            let score = if query_tokens.len() <= 1 {
-                best_for(&trimmed)
-            } else {
-                query_tokens.iter().map(|q| best_for(q)).sum::<f64>() / query_tokens.len() as f64
-            };
-            if score < 0.5 {
-                Some((r, score))
-            } else {
-                None
-            }
+                .fold(f64::INFINITY, f64::min);
+            (score < 0.5).then_some((r, score))
         })
         .collect();
     scored.sort_by(|a, b| {
-        a.1.partial_cmp(&b.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        a.1.total_cmp(&b.1)
             .then_with(|| b.0.record.started_at.cmp(&a.0.record.started_at))
     });
     scored.into_iter().take(max).map(|(r, _)| r).collect()
@@ -570,43 +846,48 @@ pub struct ListOpts {
     pub cwd_scope: Option<String>,
 }
 
-pub fn list_records(keyword: Option<&str>, opts: &ListOpts) -> Vec<EnrichedRecord> {
+pub fn list_records(keyword: Option<&str>, opts: &ListOpts) -> Result<Vec<EnrichedRecord>, OnlyJs> {
     let cwd = std::env::current_dir().ok();
-    let mut groups = Vec::new();
-    if let Some(ref c) = cwd {
-        groups.push(read_jsonl_records(
-            &c.join(".agent-yes").join("pid-records.jsonl"),
-        ));
+    let mut merged = RecordMap::default();
+    let dirs = [cwd.as_deref(), opts.cwd_scope.as_deref().map(Path::new)];
+    let mut registries = Vec::new();
+    for dir in dirs.into_iter().flatten() {
+        registries.push(read_local_registry(dir)?);
     }
-    if let Some(ref scope) = opts.cwd_scope {
-        groups.push(read_jsonl_records(
-            &Path::new(scope)
-                .join(".agent-yes")
-                .join("pid-records.jsonl"),
-        ));
-    }
-    groups.push(read_jsonl_records(&global_dir().join("pids.jsonl")));
-
-    let mut records = merge_records(groups);
-    if !opts.all {
-        records.retain(|r| r.status != "exited");
-    }
-    if opts.active {
-        records.retain(|r| is_process_alive(r.pid));
+    registries.push(read_global_registry()?);
+    for doc in registries.into_iter().flatten() {
+        let pid = doc.get("pid").cloned().ok_or(OnlyJs)?;
+        merged.merge(&pid, doc);
     }
 
-    let mut enriched: Vec<EnrichedRecord> = records
-        .into_iter()
-        .map(|record| {
-            let (workdir, workdir_source, workdir_at) = resolve_workdir(&record);
-            EnrichedRecord {
-                record,
-                workdir,
-                workdir_source,
-                workdir_at,
-            }
-        })
-        .collect();
+    let mut enriched: Vec<EnrichedRecord> = Vec::new();
+    for raw in merged.into_rows() {
+        if !opts.all && raw.get("status").and_then(Js::as_str) == Some("exited") {
+            continue;
+        }
+        // A record of a shape this port does not know is not dropped quietly.
+        let record: PidRecord =
+            serde_json::from_str(&Js::Obj(raw.clone()).stringify()).map_err(|_| OnlyJs)?;
+        // Signal 0 to "process 0" reaches one's own group: alive, says JavaScript.
+        if record.pid == 0 {
+            return Err(OnlyJs);
+        }
+        if opts.active && !is_process_alive(record.pid) {
+            continue;
+        }
+        // The JavaScript recovers such a row's CLI from the process list.
+        if cfg!(windows) && record.cli == "unknown" && record.status != "exited" {
+            return Err(OnlyJs);
+        }
+        let (workdir, workdir_source, workdir_at) = resolve_workdir(&record);
+        enriched.push(EnrichedRecord {
+            record,
+            workdir,
+            workdir_source,
+            workdir_at,
+            raw,
+        });
+    }
 
     if let Some(ref scope) = opts.cwd_scope {
         enriched.retain(|r| is_within(&r.record.cwd, scope) || is_within(&r.workdir, scope));
@@ -617,12 +898,18 @@ pub fn list_records(keyword: Option<&str>, opts: &ListOpts) -> Vec<EnrichedRecor
     }
 
     enriched.sort_by(|a, b| b.record.started_at.cmp(&a.record.started_at));
-    enriched
+    Ok(enriched)
 }
 
 pub(crate) enum ResolveError {
     HandBack,
     Message(String),
+}
+
+impl From<OnlyJs> for ResolveError {
+    fn from(_: OnlyJs) -> Self {
+        ResolveError::HandBack
+    }
 }
 
 pub(crate) fn resolve_one(
@@ -634,8 +921,12 @@ pub(crate) fn resolve_one(
             "keyword required (pid, cwd substring, cli name, or prompt substring)".to_string(),
         ));
     };
+    // `123.0` is pid 123 to yargs.
+    if !plain_word(kw) {
+        return Err(ResolveError::HandBack);
+    }
 
-    let matches = list_records(Some(kw), opts);
+    let matches = list_records(Some(kw), opts)?;
     if matches.is_empty() {
         if is_agent_id_shaped(kw) {
             let gone = if opts.all {
@@ -643,7 +934,7 @@ pub(crate) fn resolve_one(
             } else {
                 let mut all_opts = opts.clone();
                 all_opts.all = true;
-                list_records(Some(kw), &all_opts)
+                list_records(Some(kw), &all_opts)?
             };
             let suffix = gone
                 .first()
@@ -653,7 +944,7 @@ pub(crate) fn resolve_one(
                 "no live agent has id \"{kw}\"{suffix} — it is unknown or stale: an agent whose wrapper restarted gets a new id. Find the current one with `ay ls`; nothing was sent."
             )));
         }
-        let all_candidates = list_records(None, opts);
+        let all_candidates = list_records(None, opts)?;
         let near = suggest_agents(&all_candidates, kw, 3);
         return Err(ResolveError::Message(format!(
             "no agent matched \"{kw}\"{}",
@@ -671,14 +962,14 @@ pub(crate) fn resolve_one(
             }
         }
     }
-    let kw_lower = kw.to_ascii_lowercase();
+    let kw_lower = kw.to_lowercase();
     let by_id: Vec<&EnrichedRecord> = matches
         .iter()
         .filter(|r| {
             r.record
                 .agent_id
                 .as_deref()
-                .is_some_and(|id| id.to_ascii_lowercase() == kw_lower)
+                .is_some_and(|id| id.to_lowercase() == kw_lower)
         })
         .collect();
     if by_id.len() == 1 {
@@ -714,34 +1005,45 @@ fn notes_path() -> PathBuf {
     global_dir().join("notes.jsonl")
 }
 
-#[derive(Deserialize)]
-struct NoteEntry {
-    pid: u32,
-    note: Option<String>,
+pub fn read_notes() -> Native<HashMap<u32, String>> {
+    Ok(notes_in_order()?.into_iter().collect())
 }
 
-pub fn read_notes() -> HashMap<u32, String> {
-    let mut map = HashMap::new();
-    let Ok(raw) = fs::read_to_string(notes_path()) else {
-        return map;
-    };
-    for line in raw.lines() {
-        let t = line.trim();
-        if t.is_empty() {
+/// The notes as the `Map` in `readNotes` holds them: a changed note keeps its
+/// place, a cleared one loses it.
+fn notes_in_order() -> Native<Vec<(u32, String)>> {
+    let mut notes: Vec<(u32, String)> = Vec::new();
+    let raw = fs::read(notes_path()).unwrap_or_default();
+    for entry in json_lines(&raw)? {
+        let Some(pid) = entry.get("pid").and_then(Js::as_f64) else {
             continue;
+        };
+        // No process has such a pid, but the rewritten file keeps its note.
+        if pid.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&pid) {
+            return Err(OnlyJs);
         }
-        if let Ok(entry) = serde_json::from_str::<NoteEntry>(t) {
-            match entry.note {
-                Some(n) if !n.is_empty() => {
-                    map.insert(entry.pid, n);
-                }
-                _ => {
-                    map.remove(&entry.pid);
-                }
+        let pid = pid as u32;
+        let at = notes.iter().position(|(p, _)| *p == pid);
+        match (entry.get("note").filter(|n| n.truthy()), at) {
+            (Some(Js::Str(note)), Some(at)) => notes[at].1 = note.clone(),
+            (Some(Js::Str(note)), None) => notes.push((pid, note.clone())),
+            // A note that is not text: the JavaScript prints it as it is.
+            (Some(_), _) => return Err(OnlyJs),
+            (None, Some(at)) => {
+                notes.remove(at);
             }
+            (None, None) => {}
         }
     }
-    map
+    Ok(notes)
+}
+
+fn note_line(pid: u32, note: &str) -> String {
+    let entry = JsObj::new()
+        .with("pid", pid)
+        .with("note", note)
+        .with("updated_at", now_ms());
+    format!("{}\n", Js::Obj(entry).stringify())
 }
 
 pub fn write_note(pid: u32, note: &str) -> std::io::Result<()> {
@@ -750,83 +1052,149 @@ pub fn write_note(pid: u32, note: &str) -> std::io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let mut f = OpenOptions::new().create(true).append(true).open(&p)?;
-    let line = json!({
-        "pid": pid,
-        "note": note,
-        "updated_at": now_ms(),
-    });
-    writeln!(f, "{line}")
+    f.write_all(note_line(pid, note).as_bytes())
 }
 
-pub fn compact_notes() -> std::io::Result<()> {
-    let map = read_notes();
-    let p = notes_path();
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let now = now_ms();
-    let mut entries: Vec<(u32, String)> = map.into_iter().collect();
-    entries.sort_by_key(|(pid, _)| *pid);
-    let mut out = String::new();
-    for (pid, note) in entries {
-        out.push_str(
-            &json!({
-                "pid": pid,
-                "note": note,
-                "updated_at": now,
-            })
-            .to_string(),
-        );
-        out.push('\n');
-    }
-    fs::write(&p, out)
+fn compact_notes() -> Native<()> {
+    let lines: String = notes_in_order()?
+        .iter()
+        .map(|(pid, note)| note_line(*pid, note))
+        .collect();
+    fs::write(notes_path(), lines).map_err(|_| OnlyJs)
 }
 
-fn record_read(target_pid: u32) {
-    let by = match std::env::var("AGENT_YES_PID")
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|&p| p > 0)
-    {
-        Some(p) => format!("agent:{p}"),
-        None => "human".to_string(),
+/// Who is reading, as `senderContext` names it: the agent registered for
+/// `AGENT_YES_PID` or, failing that, the closest process above us that is a
+/// registered agent. `ay send` looks its sender up under the same name.
+fn reader_key() -> Native<String> {
+    let records = list_records(
+        None,
+        &ListOpts {
+            all: true,
+            ..Default::default()
+        },
+    )?;
+    let by_pid = |pid: u32| {
+        records
+            .iter()
+            .find(|r| r.record.wrapper_pid == Some(pid))
+            .or_else(|| records.iter().find(|r| r.record.pid == pid))
     };
+    let declared = std::env::var("AGENT_YES_PID")
+        .ok()
+        .map(|s| js::to_number(&s))
+        .filter(|p| *p > 0.0 && *p <= f64::from(u32::MAX) && p.fract() == 0.0)
+        .and_then(|p| by_pid(p as u32));
+    let reader = declared.or_else(|| {
+        // `ps` for every process is slow; /proc says cheaply whether any
+        // process above us is an agent at all.
+        if own_ancestors().is_some_and(|pids| !pids.into_iter().any(|p| by_pid(p).is_some())) {
+            return None;
+        }
+        let table = read_ancestry_table()?;
+        ancestor_pids_from_table(std::process::id(), &table, 32)
+            .into_iter()
+            .find_map(|pid| {
+                let r = by_pid(pid)?;
+                let age = table.get(&pid).map(|row| row.age_secs);
+                let verdict = pid_ownership_verdict(age, r.record.started_at, now_ms());
+                (verdict == PidOwnership::Ours).then_some(r)
+            })
+    });
+    Ok(reader.map_or_else(
+        || "human".to_string(),
+        |r| format!("agent:{}", r.record.pid),
+    ))
+}
+
+/// The processes above this one, where /proc can tell.
+fn own_ancestors() -> Option<Vec<u32>> {
+    let mut out = Vec::new();
+    let mut pid = std::process::id();
+    while pid > 1 && out.len() < 64 {
+        pid = parent_pid(pid)?;
+        out.push(pid);
+    }
+    Some(out)
+}
+
+fn parent_pid(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Best effort, like `recordRead`: `ay send` only warns without it.
+fn record_read(by: &str, target_pid: u32) {
     let p = global_dir().join("reads.jsonl");
     if let Some(parent) = p.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let entry = JsObj::new()
+        .with("by", by)
+        .with("target", target_pid)
+        .with("at", now_ms());
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&p) {
-        let _ = writeln!(
-            f,
-            "{}",
-            json!({
-                "by": by,
-                "target": target_pid,
-                "at": now_ms(),
-            })
-        );
+        let _ = f.write_all(format!("{}\n", Js::Obj(entry).stringify()).as_bytes());
     }
+    compact_reads(&p);
 }
 
-fn last_stdin_at(pid: u32) -> Option<i64> {
-    let p = global_dir().join("activity").join(format!("{pid}.stdin"));
-    fs::read_to_string(p)
-        .ok()
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .filter(|&ms| ms > 0)
+/// Keep the last entry per reader and target once the log passes 200 lines.
+fn compact_reads(path: &Path) {
+    let Ok(raw) = fs::read(path) else {
+        return;
+    };
+    let raw = String::from_utf8_lossy(&raw);
+    if raw.split('\n').count() <= 200 {
+        return;
+    }
+    let mut last: Vec<((String, String), JsObj)> = Vec::new();
+    for line in raw.split('\n') {
+        let js::Parsed::Value(Js::Obj(entry)) = js::parse(js::trim(line)) else {
+            continue;
+        };
+        let (Some(by), Some(target @ Js::Num(_)), Some(at @ Js::Num(_))) = (
+            entry.get("by").and_then(Js::as_str),
+            entry.get("target"),
+            entry.get("at"),
+        ) else {
+            continue;
+        };
+        let key = (by.to_string(), target.stringify());
+        let kept = JsObj::new()
+            .with("by", by)
+            .with("target", target.clone())
+            .with("at", at.clone());
+        match last.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = kept,
+            None => last.push((key, kept)),
+        }
+    }
+    let lines: String = last
+        .into_iter()
+        .map(|(_, entry)| format!("{}\n", Js::Obj(entry).stringify()))
+        .collect();
+    let _ = fs::write(path, lines);
+}
+
+fn last_stdin_at(pid: u32) -> Option<f64> {
+    activity_at(pid, "stdin")
 }
 
 /// Last AUTOMATED delivered input (`activity/<pid>.input`): idle clock only.
-fn last_input_at(pid: u32) -> Option<i64> {
-    let p = global_dir().join("activity").join(format!("{pid}.input"));
-    fs::read_to_string(p)
-        .ok()
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .filter(|&ms| ms > 0)
+fn last_input_at(pid: u32) -> Option<f64> {
+    activity_at(pid, "input")
+}
+
+fn activity_at(pid: u32, kind: &str) -> Option<f64> {
+    let p = global_dir().join("activity").join(format!("{pid}.{kind}"));
+    let ms = js::to_number(&fs::read_to_string(p).ok()?);
+    (ms.is_finite() && ms > 0.0).then_some(ms)
 }
 
 fn is_user_typing(pid: u32) -> bool {
-    last_stdin_at(pid).is_some_and(|t| now_ms() - t < TYPING_WINDOW_MS)
+    last_stdin_at(pid).is_some_and(|t| now_ms() as f64 - t <= TYPING_WINDOW_MS as f64)
 }
 
 /// Latest of the known activity timestamps, falling back to `started_at`.
@@ -843,38 +1211,40 @@ pub fn pick_last_active(started_at: i64, times: &[Option<i64>]) -> i64 {
     best
 }
 
-/// Output log (or stream events file) mtime combined with the last terminal
-/// keystroke, falling back to `started_at`. Mirrors `deriveLastActiveAt` in
+/// When the agent last wrote its log (stream sessions: its event file) or got
+/// input, falling back to `started_at`. Mirrors `deriveLastActiveAt` in
 /// `ts/subcommands.ts`.
-pub fn derive_last_active_at(rec: &PidRecord) -> i64 {
-    let output_at = if crate::stream::state::is_stream_record(rec) {
-        let events_path =
-            crate::stream::state::event_file_for(rec.log_file.as_deref(), &rec.cwd, rec.pid);
-        events_path
-            .to_str()
+fn derive_last_active_at(rec: &PidRecord) -> f64 {
+    let log_mtime = || {
+        rec.log_file
+            .as_deref()
+            .filter(|f| !f.is_empty())
             .and_then(file_mtime_ms)
-            .or_else(|| rec.log_file.as_deref().and_then(file_mtime_ms))
-    } else {
-        rec.log_file.as_deref().and_then(file_mtime_ms)
     };
-    let stdin_at = last_stdin_at(rec.pid);
-    pick_last_active(
-        rec.started_at,
-        &[output_at, stdin_at, last_input_at(rec.pid)],
-    )
+    let output_at = if rec.mode.as_deref() == Some("stream") {
+        let events = event_file(rec.log_file.as_deref(), &rec.cwd, &rec.pid.to_string());
+        file_mtime_ms(&events).or_else(log_mtime)
+    } else {
+        log_mtime()
+    };
+    [last_stdin_at(rec.pid), last_input_at(rec.pid)]
+        .into_iter()
+        .flatten()
+        .chain(output_at)
+        .fold(rec.started_at as f64, f64::max)
 }
 
 /// `last_active` (ISO UTC ms) and `idle_for_s` (whole non-negative seconds)
 /// added to each `ay ls --json` row. Mirrors `idleFields` in `ts/lsIdle.ts`.
-pub fn idle_fields(last_active_at: Option<i64>, now_ms_val: i64) -> (Option<String>, Option<i64>) {
+fn idle_fields(last_active_at: Option<f64>, now: i64) -> (Option<String>, Option<i64>) {
     let Some(at) = last_active_at else {
         return (None, None);
     };
-    let Some(dt) = chrono::DateTime::from_timestamp_millis(at) else {
+    let Some(dt) = chrono::DateTime::from_timestamp_millis(at as i64) else {
         return (None, None);
     };
     let iso = dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let idle_for_s = (now_ms_val - at).max(0) / 1000;
+    let idle_for_s = ((now as f64 - at) / 1000.0).floor().max(0.0) as i64;
     (Some(iso), Some(idle_for_s))
 }
 
@@ -944,185 +1314,236 @@ fn read_file_tail(path: &str, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn render_tail_lines(log_file: &str, max_bytes: u64, tail_rows: usize) -> Option<Vec<String>> {
-    let buf = read_file_tail(log_file, max_bytes).ok()?;
+/// The rows a terminal shows after `raw`, scrollback first, or only the last
+/// `tail` of them. What xterm.js draws in its own way is for the JavaScript.
+fn render(raw: &[u8], rows: u16, cols: u16, tail: usize) -> Native<Vec<String>> {
+    if rows < MIN_RENDER_ROWS || cols < MIN_RENDER_COLS {
+        return Err(OnlyJs);
+    }
+    xterm::rows(raw, rows, cols, tail).ok_or(OnlyJs)
+}
+
+fn render_tail_lines(
+    log_file: &str,
+    max_bytes: u64,
+    tail_rows: usize,
+) -> Native<Option<Vec<String>>> {
+    let buf = read_file_tail(log_file, max_bytes).unwrap_or_default();
     if buf.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let mut lines = vterm::render_text(&buf, 50, 200);
-    if tail_rows > 0 && lines.len() > tail_rows {
-        lines.drain(..lines.len() - tail_rows);
-    }
-    Some(lines)
+    render(&buf, 50, 200, tail_rows).map(Some)
 }
 
-fn strip_control(s: &str) -> String {
-    s.chars()
-        .filter(|c| {
-            let n = *c as u32;
-            !(n < 0x20 || (0x7f..=0x9f).contains(&n))
+const STREAM_TAIL_BYTES: u64 = 256 * 1024;
+const COST_CHUNK_BYTES: u64 = 1024 * 1024;
+/// How far back a session's last cost is looked for here. Further back only the
+/// JavaScript is quick: it keeps an index beside the event file.
+const COST_SEARCH_BYTES: u64 = 32 * 1024 * 1024;
+
+fn stream_events(rec: &EnrichedRecord) -> String {
+    event_file(
+        rec.record.log_file.as_deref(),
+        &rec.record.cwd,
+        &rec.record.pid.to_string(),
+    )
+}
+
+/// `streamSnapshot`: state and question by the last events of a stream session.
+fn read_stream(rec: &EnrichedRecord) -> Native<(&'static str, Option<String>)> {
+    let mut view = ("active", None);
+    // One byte more than the TypeScript reads tells whether it cuts a line off.
+    let raw = read_file_tail(&stream_events(rec), STREAM_TAIL_BYTES + 1).unwrap_or_default();
+    let newline = |b: &u8| *b == b'\n';
+    let mut tail = &raw[..];
+    if raw.len() as u64 > STREAM_TAIL_BYTES {
+        tail = &raw[1..];
+        tail = &tail[tail.iter().position(newline).map_or(0, |i| i + 1)..];
+    }
+    // An event counts once its line end is written.
+    let tail = &tail[..tail.iter().rposition(newline).unwrap_or(0)];
+    for event in json_lines(tail)? {
+        let text = |name: &str| {
+            let value = event.get(name).and_then(Js::as_str).map(str::to_string);
+            value.map(Some).ok_or(OnlyJs)
+        };
+        let (state, question) = match event.get("type").and_then(Js::as_str) {
+            Some("turn_start" | "text" | "tool_call" | "tool_result") => ("active", None),
+            Some("needs_input") => ("needs_input", text("question")?),
+            Some("needs_permission") => {
+                let tool = text("tool")?.unwrap_or_default();
+                let input = event.get("input").ok_or(OnlyJs)?.stringify();
+                ("needs_input", Some(format!("{tool}: {input}")))
+            }
+            Some("turn_end") => ("idle", None),
+            Some("error") => ("stuck", text("message")?),
+            _ => continue,
+        };
+        view = (state, question);
+    }
+    Ok(view)
+}
+
+/// `readCumulativeCost`: each turn reports the session's cost so far, so the
+/// last one is the total. Read from the end, a piece at a time.
+fn stream_cost(events: &str, search: u64, chunk: u64) -> Native<Option<f64>> {
+    static COST: Lazy<regex::bytes::Regex> =
+        Lazy::new(|| regex::bytes::Regex::new("costUsd").expect("a literal"));
+    let Ok(mut file) = fs::File::open(events) else {
+        return Ok(None);
+    };
+    let size = file.metadata().map_err(|_| OnlyJs)?.len();
+    let mut end = size;
+    // The rest of the line that began before `end`; none yet while no line end
+    // was seen, because what follows the last one does not count.
+    let mut rest: Option<Vec<u8>> = None;
+    while end > 0 {
+        if size - end >= search {
+            return Err(OnlyJs);
+        }
+        let from = end.saturating_sub(chunk);
+        let mut piece = vec![0; (end - from) as usize];
+        file.seek(SeekFrom::Start(from)).map_err(|_| OnlyJs)?;
+        file.read_exact(&mut piece).map_err(|_| OnlyJs)?;
+        end = from;
+        match (rest.take(), piece.iter().rposition(|b| *b == b'\n')) {
+            (Some(rest), _) => piece.extend(rest),
+            (None, Some(last)) => piece.truncate(last),
+            (None, None) => continue,
+        }
+        let cut = piece.iter().position(|b| *b == b'\n');
+        let whole = match (from, cut) {
+            (0, _) => &piece[..],
+            (_, Some(cut)) => &piece[cut + 1..],
+            (_, None) => {
+                rest = Some(piece);
+                continue;
+            }
+        };
+        if COST.is_match(whole) {
+            for line in whole.rsplit(|b| *b == b'\n').filter(|l| COST.is_match(l)) {
+                let last = json_lines(line)?.pop();
+                let turn = last.filter(|e| e.get("type") == Some(&"turn_end".into()));
+                if let Some(cost) = turn.and_then(|e| e.get("costUsd").and_then(Js::as_f64)) {
+                    return Ok(Some(cost));
+                }
+            }
+        }
+        rest = cut.map(|cut| piece[..cut].to_vec());
+    }
+    Ok(None)
+}
+
+/// Active or idle by output alone (`deriveLiveStatus`), for a live agent.
+fn base_state(rec: &EnrichedRecord) -> Native<&'static str> {
+    if rec.is_stream() {
+        let idle = read_stream(rec)?.0 == "idle";
+        return Ok(if idle { "idle" } else { "active" });
+    }
+    let mtime = rec.log_file().and_then(file_mtime_ms);
+    Ok(state_by_mtime(mtime))
+}
+
+fn state_by_mtime(mtime: Option<f64>) -> &'static str {
+    match mtime {
+        Some(at) if now_ms() as f64 - at > IDLE_THRESHOLD_MS as f64 => "idle",
+        _ => "active",
+    }
+}
+
+/// `reachabilityProbeApplies`: a young or busy agent may have no reader yet.
+fn probe_applies(rec: &EnrichedRecord, base: &str) -> bool {
+    now_ms() - rec.record.started_at > IDLE_THRESHOLD_MS
+        && (base == "idle" || rec.log_file().is_none())
+}
+
+/// The live agents nothing can be sent to. The check waits a moment, once for
+/// all of them.
+fn find_unreachable(records: &[EnrichedRecord]) -> Native<HashSet<u32>> {
+    let mut suspects = Vec::new();
+    for rec in records.iter().filter(|r| r.is_alive()) {
+        if probe_applies(rec, base_state(rec)?) {
+            suspects.push((rec.record.pid, rec.record.fifo_file.as_deref()));
+        }
+    }
+    let unreachable = stay_unreachable(suspects, UNREACHABLE_CONFIRM_DISPLAY_MS);
+    Ok(unreachable.into_iter().map(|(pid, _)| pid).collect())
+}
+
+fn stuck_threshold_ms() -> f64 {
+    std::env::var("AGENT_YES_STUCK_MS")
+        .ok()
+        .map(|v| js::to_number(&v))
+        .filter(|n| n.is_finite() && *n > 0.0)
+        .unwrap_or(STUCK_THRESHOLD_MS)
+}
+
+/// `isAgentStuck`: long silent, with a busy marker still on screen.
+fn is_stuck(rec: &EnrichedRecord, screen: Option<&[String]>, mtime: Option<f64>) -> bool {
+    let quiet = mtime.is_some_and(|at| now_ms() as f64 - at >= stuck_threshold_ms());
+    quiet
+        && screen.is_some_and(|lines| {
+            screen::patterns(&rec.record.cli).is_some_and(|p| screen::is_working(lines, &p.working))
         })
-        .collect()
 }
 
-fn parse_status_text(lines: &[String]) -> Option<String> {
-    const SPINNERS: &str = "✶✻✢✳✽✦✧✩✷✸✹✺✼·•●◐◓◒◑";
-    const KEY_HINTS: [&str; 6] = ["esc", "ctrl", "enter", "return", "shift", "tab"];
-    for raw in lines.iter().rev() {
-        let line = strip_control(raw);
-        let line = line.trim();
-        if line.len() < 3 {
-            continue;
-        }
-        let mut chars = line.chars();
-        let first = chars.next()?;
-        let is_spinner = ('\u{2800}'..='\u{28ff}').contains(&first) || SPINNERS.contains(first);
-        if !is_spinner || !chars.next().is_some_and(char::is_whitespace) {
-            continue;
-        }
-        let mut probe = line;
-        if let Some(stripped) = probe.strip_prefix(['•', '·']) {
-            probe = stripped.trim_start();
-        }
-        let lower = probe.to_ascii_lowercase();
-        let is_hint = KEY_HINTS.iter().any(|k| {
-            lower
-                .strip_prefix(k)
-                .is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
-        });
-        if is_hint {
-            continue;
-        }
-        let capped: String = line.chars().take(220).collect();
-        return Some(capped.trim().to_string());
+fn pending_question(rec: &EnrichedRecord, screen: Option<&[String]>) -> Option<Vec<u16>> {
+    screen::needs_input(screen?, &screen::patterns(&rec.record.cli)?)
+}
+
+fn read_screen(rec: &EnrichedRecord) -> Native<Option<Vec<String>>> {
+    match rec.log_file() {
+        Some(log) => render_tail_lines(log, SCREEN_TAIL_BYTES, SCREEN_TAIL_ROWS),
+        None => Ok(None),
     }
-    None
 }
 
 #[derive(Debug, Clone)]
 struct LiveStateInfo {
     state: &'static str,
-    question: Option<String>,
-    activity: Option<String>,
-    log_mtime_ms: Option<i64>,
-    screen_lines: Option<Vec<String>>,
-    cost_usd: Option<f64>,
-    pending_req: Option<crate::stream::types::PendingRequest>,
+    question: Js,
+    /// The agent's rendered screen, for a live terminal agent.
+    screen: Option<Vec<String>>,
 }
 
-fn derive_live_state(rec: &EnrichedRecord) -> LiveStateInfo {
-    let alive = rec.record.status != "exited" && is_process_alive(rec.record.pid);
-    if !alive {
-        let cost_usd = if crate::stream::state::is_stream_record(&rec.record) {
-            crate::stream::state::read_stream_snapshot(&rec.record).cost_usd
+/// `deriveLiveState`, for `ay ls` and `ay ps`.
+fn derive_live_state(rec: &EnrichedRecord, unreachable: &HashSet<u32>) -> Native<LiveStateInfo> {
+    let mut live = LiveStateInfo {
+        state: "stopped",
+        question: Js::Null,
+        screen: None,
+    };
+    if !rec.is_alive() {
+        return Ok(live);
+    }
+    let cut_off = unreachable.contains(&rec.record.pid);
+    if rec.is_stream() {
+        if cut_off {
+            live.state = "unreachable";
         } else {
-            None
-        };
-        return LiveStateInfo {
-            state: "stopped",
-            question: None,
-            activity: None,
-            log_mtime_ms: rec.record.log_file.as_deref().and_then(file_mtime_ms),
-            screen_lines: None,
-            cost_usd,
-            pending_req: None,
-        };
-    }
-
-    if crate::stream::state::is_stream_record(&rec.record) {
-        let snap = crate::stream::state::read_stream_snapshot(&rec.record);
-        let events_path = crate::stream::state::event_file_for(
-            rec.record.log_file.as_deref(),
-            &rec.record.cwd,
-            rec.record.pid,
-        );
-        let events_mtime = events_path
-            .to_str()
-            .and_then(file_mtime_ms)
-            .or_else(|| rec.record.log_file.as_deref().and_then(file_mtime_ms));
-        let state: &'static str = match snap.state.as_str() {
-            "idle" => "idle",
-            "needs_input" => "needs_input",
-            "stuck" => "stuck",
-            _ => "active",
-        };
-        return LiveStateInfo {
-            state,
-            question: snap.question,
-            activity: snap.model.map(|m| format!("stream · {m}")),
-            log_mtime_ms: events_mtime,
-            screen_lines: None,
-            cost_usd: snap.cost_usd,
-            pending_req: snap.pending_req,
-        };
-    }
-
-    let log_mtime_ms = rec.record.log_file.as_deref().and_then(file_mtime_ms);
-    let base: &'static str = match log_mtime_ms {
-        Some(m) if now_ms() - m > IDLE_THRESHOLD_MS => "idle",
-        _ => "active",
-    };
-
-    let screen_lines = if rec.record.mode.as_deref() != Some("stream") {
-        rec.record
-            .log_file
-            .as_deref()
-            .and_then(|lf| render_tail_lines(lf, SCREEN_TAIL_BYTES, SCREEN_TAIL_ROWS))
-    } else {
-        None
-    };
-
-    let activity = screen_lines.as_deref().and_then(parse_status_text);
-
-    if rec.record.quota_wait.is_some() {
-        return LiveStateInfo {
-            state: "quota-wait",
-            question: None,
-            activity,
-            log_mtime_ms,
-            screen_lines,
-            cost_usd: None,
-            pending_req: None,
-        };
-    }
-
-    if rec.record.unresponsive {
-        return LiveStateInfo {
-            state: "stuck",
-            question: None,
-            activity,
-            log_mtime_ms,
-            screen_lines,
-            cost_usd: None,
-            pending_req: None,
-        };
-    }
-
-    if let Some(ref lines) = screen_lines {
-        if let Some((ni_pats, work_pats)) = cli_patterns(&rec.record.cli) {
-            if let Some(q) = classify_needs_input(lines, &ni_pats, &work_pats) {
-                return LiveStateInfo {
-                    state: "needs_input",
-                    question: Some(q),
-                    activity,
-                    log_mtime_ms,
-                    screen_lines,
-                    cost_usd: None,
-                    pending_req: None,
-                };
-            }
+            let (state, question) = read_stream(rec)?;
+            live.state = state;
+            live.question = question.into();
         }
+        return Ok(live);
     }
-
-    LiveStateInfo {
-        state: base,
-        question: None,
-        activity,
-        log_mtime_ms,
-        screen_lines,
-        cost_usd: None,
-        pending_req: None,
+    let mtime = rec.log_file().and_then(file_mtime_ms);
+    live.state = state_by_mtime(mtime);
+    live.screen = read_screen(rec)?;
+    let screen = live.screen.as_deref();
+    if cut_off {
+        live.state = "unreachable";
+    } else if rec.record.quota_wait.is_some() {
+        live.state = "quota-wait";
+    } else if rec.record.unresponsive {
+        live.state = "stuck";
+    } else if let Some(question) = pending_question(rec, screen) {
+        live.state = "needs_input";
+        live.question = Js::Units(question);
+    } else if live.state == "idle" && is_stuck(rec, screen, mtime) {
+        live.state = "stuck";
     }
+    Ok(live)
 }
 
 // ---------------------------------------------------------------------------
@@ -1227,37 +1648,129 @@ fn flatten_forest<'a>(records: &'a [EnrichedRecord]) -> Vec<FlatRow<'a>> {
 // Git & badge helpers for `ay ls`
 // ---------------------------------------------------------------------------
 
-fn git_status_once(
-    cwd: &str,
-    root_cache: &mut HashMap<String, Option<String>>,
-    info_cache: &mut HashMap<String, Option<GitInfo>>,
-) -> Option<GitInfo> {
-    let root = if let Some(cached) = root_cache.get(cwd) {
-        cached.clone()
-    } else {
-        let r = own_env(&mut std::process::Command::new("git"))
-            .args(["rev-parse", "--show-toplevel"])
-            .current_dir(cwd)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
-        root_cache.insert(cwd.to_string(), r.clone());
-        r
-    }?;
-    if let Some(cached) = info_cache.get(&root) {
-        return cached.clone();
+/// `gitStatusOnce` for each of the directories. Many are asked at the same time
+/// and each git gets 2 s, so that a dead mount does not hold up the table.
+fn git_status(workdirs: HashSet<String>) -> HashMap<String, GitInfo> {
+    let roots = ask_git(workdirs, &["rev-parse", "--show-toplevel"]);
+    let roots: HashMap<String, String> = roots
+        .into_iter()
+        .map(|(dir, root)| (dir, js::trim(&root).to_string()))
+        .filter(|(_, root)| !root.is_empty())
+        .collect();
+    let infos: HashMap<String, GitInfo> = ask_git(
+        roots.values().cloned().collect(),
+        &["status", "--porcelain=v2", "--branch"],
+    )
+    .into_iter()
+    .map(|(root, out)| (root, parse_porcelain_v2(&out)))
+    .collect();
+    roots
+        .into_iter()
+        .filter_map(|(dir, root)| Some((dir, infos.get(&root)?.clone())))
+        .collect()
+}
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How many run at the same time. Each needs a few open files and two threads,
+/// and a process may be allowed no more than 256 files.
+const MOST_GITS: usize = 16;
+
+/// What a git command prints in each directory, where it succeeds in time.
+fn ask_git(dirs: HashSet<String>, args: &'static [&'static str]) -> HashMap<String, String> {
+    ask_each(dirs, move |dir| run_git(args, dir))
+}
+
+/// The answers for the directories, of a question that takes no longer than a
+/// git does. One that takes longer all the same makes room for the next.
+fn ask_each<F>(dirs: HashSet<String>, ask: F) -> HashMap<String, String>
+where
+    F: Fn(&str) -> Option<String> + Clone + Send + 'static,
+{
+    let limit = GIT_TIMEOUT + Duration::from_millis(200);
+    let (tx, answers) = mpsc::channel();
+    let mut waiting: Vec<String> = dirs.into_iter().collect();
+    let mut asked: HashMap<String, Instant> = HashMap::new();
+    let mut found = HashMap::new();
+    loop {
+        while asked.len() < MOST_GITS {
+            let Some(dir) = waiting.pop() else {
+                break;
+            };
+            let (tx, ask, of) = (tx.clone(), ask.clone(), dir.clone());
+            // Not joined: even starting a process in a dead mount can hang.
+            let thread = std::thread::Builder::new().spawn(move || {
+                let out = ask(&of);
+                let _ = tx.send((of, out));
+            });
+            if thread.is_ok() {
+                asked.insert(dir, Instant::now());
+            } else if !asked.is_empty() {
+                // No thread to be had: once one of the others has ended.
+                waiting.push(dir);
+                break;
+            }
+        }
+        let Some(first) = asked.values().min() else {
+            return found;
+        };
+        match answers.recv_timeout(limit.saturating_sub(first.elapsed())) {
+            Ok((dir, out)) => {
+                asked.remove(&dir);
+                found.extend(out.map(|out| (dir, out)));
+            }
+            Err(_) => asked.retain(|_, since| since.elapsed() < limit),
+        }
     }
-    let info = own_env(&mut std::process::Command::new("git"))
-        .args(["status", "--porcelain=v2", "--branch"])
-        .current_dir(&root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| parse_porcelain_v2(&String::from_utf8_lossy(&o.stdout)));
-    info_cache.insert(root, info.clone());
-    info
+}
+
+fn run_git(args: &[&str], dir: &str) -> Option<String> {
+    printed_in_time(
+        own_env(&mut Command::new("git"))
+            .args(args)
+            .current_dir(dir)
+            // Without a lock on the index: a git that is killed would leave it behind.
+            .env("GIT_OPTIONAL_LOCKS", "0"),
+    )
+}
+
+/// What a command prints, if it succeeds within `GIT_TIMEOUT`. It has ended
+/// afterwards, or was killed; processes it started itself (git by a wrapper
+/// script, say) are left to end by themselves.
+fn printed_in_time(command: &mut Command) -> Option<String> {
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    let mut git = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = git.stdout.take()?;
+    let (tx, printed) = mpsc::channel();
+    // Without a thread nothing is ever sent, which `recv_timeout` says at once.
+    let _ = std::thread::Builder::new().spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
+    let left = deadline.saturating_duration_since(Instant::now());
+    let out = printed.recv_timeout(left).ok();
+    loop {
+        match git.try_wait() {
+            Ok(Some(status)) => {
+                let out = out.filter(|_| status.success())?;
+                return Some(String::from_utf8_lossy(&out).into_owned());
+            }
+            Ok(None) if out.is_some() && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(None) => {
+                let _ = git.kill();
+                return None;
+            }
+            // Nobody can say whose its pid is by now, so it gets no signal.
+            Err(_) => return None,
+        }
+    }
 }
 
 fn badge_label(id: &str) -> String {
@@ -1304,485 +1817,395 @@ fn local_hhmm(ms: i64) -> String {
 }
 
 fn pad_end(s: &str, width: usize) -> String {
-    let len = s.chars().count();
-    if len >= width {
-        s.to_string()
-    } else {
-        format!("{s}{}", " ".repeat(width - len))
-    }
+    format!("{s}{}", " ".repeat(width.saturating_sub(js::len(s))))
 }
 
 fn pad_start(s: &str, width: usize) -> String {
-    let len = s.chars().count();
-    if len >= width {
-        s.to_string()
+    format!("{}{s}", " ".repeat(width.saturating_sub(js::len(s))))
+}
+
+/// The width of a column: its widest cell, at least `min`.
+fn widest<'a>(min: usize, cells: impl Iterator<Item = &'a str>) -> usize {
+    cells.map(js::len).fold(min, usize::max)
+}
+
+/// `s.length <= n ? s : s.slice(0, n - 1) + "…"`
+fn truncate(units: &[u16], n: usize) -> String {
+    if units.len() <= n {
+        js::printed(units)
     } else {
-        format!("{}{s}", " ".repeat(width - len))
+        format!("{}…", js::printed(&units[..n - 1]))
     }
+}
+
+/// `process.stdout.columns ?? 120`
+fn terminal_width() -> Native<usize> {
+    if !std::io::stdout().is_terminal() {
+        return Ok(120);
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: winsize is plain integers, and TIOCGWINSZ fills it in.
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) };
+        if rc == 0 && size.ws_col > 0 {
+            return Ok(usize::from(size.ws_col));
+        }
+    }
+    Err(OnlyJs)
 }
 
 // ---------------------------------------------------------------------------
 // 1. `ay ls` / `ay list`
 // ---------------------------------------------------------------------------
 
-const LS_HELP: &str = "\
-Usage: ay ls [keyword] [options]
-       ay list [keyword] [options]
+const LS: Shape = Shape {
+    flags: &["--all", "--active", "--json", "--latest", "--local"],
+    texts: &["--idle-over", "--cwd"],
+    counts: &[],
+};
 
-List running agents. Optionally filter by keyword (pid, cwd substring, or prompt substring).
-For per-agent CPU/memory usage, see `ay ps`.
-
-Options:
-      --all                Show all agents including exited ones
-      --active             Only show agents with an alive process
-      --json               Output as JSON array
-      --idle-over <dur>    Only agents idle for at least this long (e.g. 90m, 3h, 7d; bare number is seconds)
-      --latest             Show only the most recent agent
-      --cwd <dir>          Restrict to agents whose cwd starts with dir
-      --local              Only this machine's agents — skip configured remotes
-  -h, --help               Show this help
-";
-
-fn build_ls_json_row(
+fn ls_json_row(
     r: &EnrichedRecord,
     live: &LiveStateInfo,
-    last_active_at: Option<i64>,
+    cost_usd: Option<f64>,
+    last_active_at: Option<f64>,
     now: i64,
-) -> Value {
+) -> JsObj {
     let (last_active, idle_for_s) = idle_fields(last_active_at, now);
-    let mut val = serde_json::to_value(&r.record).unwrap_or_else(|_| json!({}));
-    if let Some(obj) = val.as_object_mut() {
-        obj.insert("workdir".into(), json!(r.workdir));
-        obj.insert("workdir_source".into(), json!(r.workdir_source));
-        obj.insert("workdir_at".into(), json!(r.workdir_at));
-        obj.insert("state".into(), json!(live.state));
-        obj.insert("question".into(), json!(live.question));
-        obj.insert("last_active".into(), json!(last_active));
-        obj.insert("idle_for_s".into(), json!(idle_for_s));
-        if let Some(c) = live.cost_usd {
-            obj.insert("cost_usd".into(), json!(c));
-        }
-        if let Some(ref pr) = live.pending_req {
-            obj.insert("pending_req".into(), json!(pr));
-        }
+    let mut row = r
+        .raw
+        .clone()
+        .with("workdir", r.workdir.as_str())
+        .with("workdir_source", r.workdir_source)
+        .with("workdir_at", r.workdir_at)
+        .with("state", live.state)
+        .with("question", live.question.clone())
+        .with("last_active", last_active)
+        .with("idle_for_s", idle_for_s);
+    if r.is_stream() {
+        row.set("cost_usd", cost_usd);
     }
-    val
+    row
 }
 
 fn filter_idle_over_records(
     records: Vec<EnrichedRecord>,
-    last_active: &HashMap<u32, i64>,
+    last_active: &HashMap<u32, f64>,
     min_ms: i64,
     now: i64,
 ) -> Vec<EnrichedRecord> {
     records
         .into_iter()
         .filter(|r| {
-            let alive = r.record.status != "exited" && is_process_alive(r.record.pid);
-            if !alive {
-                return false;
-            }
-            last_active
-                .get(&r.record.pid)
-                .is_some_and(|&at| now - at >= min_ms)
+            r.is_alive()
+                && last_active
+                    .get(&r.record.pid)
+                    .is_some_and(|&at| now as f64 - at >= min_ms as f64)
         })
         .collect()
 }
 
 pub fn run_ls(args: &[String]) -> CliOutcome {
-    let mut all = false;
-    let mut active = false;
-    let mut json_out = false;
-    let mut latest = false;
-    let mut local = false;
-    let mut cwd_scope: Option<String> = None;
-    let mut idle_over_raw: Option<String> = None;
-    let mut help = false;
-    let mut positionals: Vec<String> = Vec::new();
+    outcome(list(args))
+}
 
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        match a {
-            "-h" | "--help" => help = true,
-            "--all" => all = true,
-            "--active" => active = true,
-            "--json" => json_out = true,
-            "--latest" => latest = true,
-            "--local" => local = true,
-            "--idle-over" => {
-                if let Some(val) = args.get(i + 1) {
-                    idle_over_raw = Some(val.clone());
-                    i += 1;
-                } else {
-                    idle_over_raw = Some(String::new());
+fn list(args: &[String]) -> Native<i32> {
+    let argv = read_args(args, &LS)?;
+    let json_out = argv.has("--json");
+    let latest = argv.has("--latest");
+
+    // A plain duration is read here; the `ms` package knows more spellings.
+    let idle_over_ms = match argv.text("--idle-over") {
+        None => None,
+        Some(raw) => {
+            let number = raw.trim_end_matches(|c: char| c.is_ascii_lowercase());
+            let plain = matches!(
+                &raw[number.len()..],
+                "" | "ms" | "s" | "m" | "h" | "d" | "w"
+            ) && number.starts_with(|c: char| c.is_ascii_digit())
+                && number.ends_with(|c: char| c.is_ascii_digit())
+                && number.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                && number.matches('.').count() <= 1;
+            if !plain {
+                return Err(OnlyJs);
+            }
+            match parse_idle_over(raw) {
+                Some(ms) => Some(ms),
+                None => {
+                    write_stderr(&format!(
+                        "ay ls: --idle-over wants a duration like 90m, 3h or 7d, got \"{raw}\"\n"
+                    ));
+                    return Ok(2);
                 }
             }
-            _ if a.starts_with("--idle-over=") => {
-                idle_over_raw = Some(a["--idle-over=".len()..].to_string());
-            }
-            "--cwd" => {
-                let Some(val) = args.get(i + 1) else {
-                    write_stderr("ay ls: --cwd requires a directory\n");
-                    return CliOutcome::Exit(1);
-                };
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-                i += 1;
-            }
-            _ if a.starts_with("--cwd=") => {
-                let val = &a["--cwd=".len()..];
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-            // Remote / streaming / unported flags → clean JS hand-back.
-            "-w" | "--watch" | "--hosts" | "--all-remotes" | "--all-hosts" | "--waitFor"
-            | "--wait-for" | "--remote" | "--versions" | "--interval" | "--timeout" | "--grace" => {
-                return CliOutcome::HandBack;
-            }
-            _ if a.starts_with("--waitFor=")
-                || a.starts_with("--wait-for=")
-                || a.starts_with("--remote=")
-                || a.starts_with("--interval=")
-                || a.starts_with("--timeout=")
-                || a.starts_with("--grace=") =>
-            {
-                return CliOutcome::HandBack;
-            }
-            "--" => {
-                positionals.extend(args[i + 1..].iter().cloned());
-                break;
-            }
-            _ if a.starts_with('-') => return CliOutcome::HandBack,
-            _ => positionals.push(a.to_string()),
         }
-        i += 1;
-    }
-
-    if help {
-        write_stdout(LS_HELP);
-        return CliOutcome::Exit(0);
-    }
-
-    let idle_over_ms = match idle_over_raw {
-        None => None,
-        Some(raw) => match parse_idle_over(&raw) {
-            Some(ms) => Some(ms),
-            None => {
-                write_stderr(&format!(
-                    "ay ls: --idle-over wants a duration like 90m, 3h or 7d, got \"{raw}\"\n"
-                ));
-                return CliOutcome::Exit(2);
-            }
-        },
     };
 
-    let keyword = if positionals.is_empty() {
-        None
-    } else {
-        Some(positionals.join(" "))
-    };
-
+    let keyword = argv.keyword();
     let aliases = configured_remote_aliases();
-    if let Some(ref kw) = keyword {
-        if is_remote_keyword(kw, &aliases) {
-            return CliOutcome::HandBack;
-        }
-    }
-    if !local && !latest && !json_out && !aliases.is_empty() {
-        return CliOutcome::HandBack;
+    stay_local(keyword.as_deref(), &aliases)?;
+    if !argv.has("--local") && !latest && !json_out && !aliases.is_empty() {
+        return Err(OnlyJs);
     }
 
     let now = now_ms();
     let mut records = list_records(
         keyword.as_deref(),
         &ListOpts {
-            all,
-            active,
+            all: argv.has("--all"),
+            active: argv.has("--active"),
             latest,
-            cwd_scope,
+            cwd_scope: argv.cwd_scope(),
         },
-    );
-    let last_active_map: HashMap<u32, i64> = records
+    )?;
+    let last_active: HashMap<u32, f64> = records
         .iter()
         .map(|r| (r.record.pid, derive_last_active_at(&r.record)))
         .collect();
     if let Some(min_ms) = idle_over_ms {
-        records = filter_idle_over_records(records, &last_active_map, min_ms, now);
+        records = filter_idle_over_records(records, &last_active, min_ms, now);
     }
-    if latest && records.len() > 1 {
+    // The TypeScript only honours --latest together with --idle-over; its help
+    // promises what is done here.
+    if latest {
         records.truncate(1);
     }
 
-    if json_out {
-        let mut out_arr = Vec::with_capacity(records.len());
-        for r in &records {
-            let live = derive_live_state(r);
-            out_arr.push(build_ls_json_row(
-                r,
-                &live,
-                last_active_map.get(&r.record.pid).copied(),
-                now,
-            ));
-        }
-        let body = serde_json::to_string_pretty(&out_arr).unwrap_or_else(|_| "[]".to_string());
-        write_stdout(&format!("{body}\n"));
-        return CliOutcome::Exit(0);
-    }
-
-    if records.is_empty() {
-        if let Some(min_ms) = idle_over_ms {
-            write_stderr(&format!(
-                "no running agents idle for {} or more\n",
-                humanize_age(min_ms)
-            ));
-        } else {
-            match keyword {
-                Some(kw) => write_stderr(&format!("no running agents matched \"{kw}\"\n")),
-                None => write_stderr("no running agents\n"),
-            }
-        }
-        return CliOutcome::Exit(0);
-    }
-
-    let notes = read_notes();
-    let forest = flatten_forest(&records);
-    let mut git_root_cache = HashMap::new();
-    let mut git_info_cache = HashMap::new();
-
-    struct LsRow {
-        pid: String,
-        cli: String,
-        status: String,
-        age: String,
-        cost: String,
-        cwd: String,
-        label: String,
-        alive: bool,
-    }
-
-    let mut rows: Vec<LsRow> = Vec::with_capacity(forest.len());
-    let mut w_pid = 3usize;
-    let mut w_cli = 3usize;
-    let mut w_status = 6usize;
-    let mut w_age = 4usize;
-    let mut w_cost = 4usize;
-    let mut w_cwd = 3usize;
-
-    for f in &forest {
-        let r = f.record;
-        let live = derive_live_state(r);
-        let alive = live.state != "stopped";
-        let last_active = last_active_map
-            .get(&r.record.pid)
-            .copied()
-            .unwrap_or(r.record.started_at);
-        let age = humanize_age(now - last_active);
-        let cwd_str = cwd_label(r);
-        let pid_str = r.record.pid.to_string();
-
-        let cost_str = live
-            .cost_usd
-            .map(|c| format!("${c:.4}"))
-            .unwrap_or_else(|| "-".to_string());
-
-        w_pid = w_pid.max(pid_str.len());
-        w_cli = w_cli.max(r.record.cli.len());
-        w_status = w_status.max(live.state.len());
-        w_age = w_age.max(age.len());
-        w_cost = w_cost.max(cost_str.len());
-        w_cwd = w_cwd.max(cwd_str.chars().count());
-
-        let (tasks, badges, git, typing) = if alive {
-            let tasks = r
-                .record
-                .log_file
-                .as_deref()
-                .and_then(|lf| render_tail_lines(lf, TASKS_TAIL_BYTES, 0))
-                .and_then(|lines| parse_task_counts(&lines));
-            let mut badges = live
-                .screen_lines
-                .as_deref()
-                .map(match_badges)
-                .unwrap_or_default();
-            let typing = is_user_typing(r.record.pid);
-            if typing {
-                badges.push(TYPING_BADGE.to_string());
-            }
-            let git = git_status_once(&r.workdir, &mut git_root_cache, &mut git_info_cache);
-            (tasks, badges, git, typing)
-        } else {
-            (None, Vec::new(), None, false)
-        };
-        let _ = typing;
-
-        let mut deco = String::new();
-        if let Some(t) = tasks {
-            deco.push_str(&format!("{}/{} ", t.done, t.total));
-        }
-        if !badges.is_empty() {
-            let joined: Vec<String> = badges.iter().map(|b| badge_label(b)).collect();
-            deco.push_str(&joined.join(" "));
-            deco.push(' ');
-        }
-        if let Some(ref g) = git {
-            if let Some(ref br) = g.branch {
-                deco.push_str(&format!("⎇{br} "));
-            }
-            let gl = git_label(Some(g));
-            if !gl.is_empty() {
-                deco.push_str(&gl);
-                deco.push(' ');
-            }
-        }
-
-        let note = notes.get(&r.record.pid);
-        let has_note = note.is_some();
-        let raw_text = if let Some(n) = note {
-            n.clone()
-        } else if live.state == "quota-wait" {
-            if let Some(ref qw) = r.record.quota_wait {
-                let tries = if qw.attempt > 0 {
-                    format!(", {} failed", qw.attempt)
-                } else {
-                    String::new()
-                };
+    if records.is_empty() && !json_out {
+        write_stderr(&match (idle_over_ms, keyword) {
+            (Some(ms), _) => {
                 format!(
-                    "⏳ quota cap, back ~{} (next resend {}{})",
-                    local_hhmm(qw.until),
-                    local_hhmm(qw.next_at),
-                    tries
+                    "no running agents idle for {} or more\n",
+                    humanize_age(ms as f64)
                 )
-            } else {
-                String::new()
             }
-        } else if let Some(act) = live.activity {
-            act
-        } else if let Some(ref p) = r.record.prompt {
-            format!("→ {p}")
+            (None, Some(kw)) => format!("no running agents matched \"{kw}\"\n"),
+            (None, None) => "no running agents\n".to_string(),
+        });
+        return Ok(0);
+    }
+
+    let cost_usd = |r: &EnrichedRecord| {
+        if r.is_stream() {
+            stream_cost(&stream_events(r), COST_SEARCH_BYTES, COST_CHUNK_BYTES)
         } else {
-            String::new()
-        };
+            Ok(None)
+        }
+    };
+    let unreachable = find_unreachable(&records)?;
+    if json_out {
+        // Whether this may be printed is for the JavaScript to say. For now it
+        // does print it; PR #763 brings the field and takes it out there.
+        if records
+            .iter()
+            .any(|r| r.raw.get("sender_token_hash").is_some())
+        {
+            return Err(OnlyJs);
+        }
+        let mut rows = Vec::with_capacity(records.len());
+        for r in &records {
+            let live = derive_live_state(r, &unreachable)?;
+            let at = last_active.get(&r.record.pid).copied();
+            rows.push(ls_json_row(r, &live, cost_usd(r)?, at, now));
+        }
+        write_stdout(&format!("{}\n", Js::from(rows).stringify_pretty()));
+        return Ok(0);
+    }
 
-        let budget = 40usize
-            .saturating_sub(f.prefix.chars().count() + deco.chars().count())
-            .max(16);
-        let text = truncate_chars(&raw_text, budget);
-        let label = format!(
-            "{}{}{}{}",
-            f.prefix,
-            if has_note { "* " } else { "" },
-            deco,
-            text
-        );
-
-        rows.push(LsRow {
-            pid: pid_str,
-            cli: r.record.cli.clone(),
-            status: live.state.to_string(),
-            age,
-            cost: cost_str,
-            cwd: cwd_str,
-            label,
-            alive,
+    struct Row<'a> {
+        record: &'a EnrichedRecord,
+        prefix: String,
+        live: LiveStateInfo,
+        cells: [String; 6],
+    }
+    let mut rows = Vec::with_capacity(records.len());
+    for flat in flatten_forest(&records) {
+        let r = flat.record;
+        let mut live = derive_live_state(r, &unreachable)?;
+        if live.state != "stopped" && r.is_stream() {
+            live.screen = read_screen(r)?;
+        }
+        let at = last_active.get(&r.record.pid).copied();
+        let age = now as f64 - at.unwrap_or(r.record.started_at as f64);
+        let cost =
+            cost_usd(r)?.map_or_else(|| "-".to_string(), |c| format!("${}", js::to_fixed(c, 4)));
+        rows.push(Row {
+            cells: [
+                r.record.pid.to_string(),
+                r.record.cli.clone(),
+                live.state.to_string(),
+                humanize_age(age),
+                cost,
+                cwd_label(r),
+            ],
+            record: r,
+            prefix: flat.prefix,
+            live,
         });
     }
 
-    let mut out = String::new();
-    out.push_str(&format!(
-        "{}  {}  {}  {}  {}  {}  NOTE/PROMPT\n",
-        pad_end("PID", w_pid),
-        pad_end("CLI", w_cli),
-        pad_end("STATUS", w_status),
-        pad_end("IDLE", w_age),
-        pad_end("COST", w_cost),
-        pad_end("CWD", w_cwd),
-    ));
-    for r in &rows {
-        out.push_str(&format!(
-            "{}  {}  {}  {}  {}  {}  {}\n",
-            pad_end(&r.pid, w_pid),
-            pad_end(&r.cli, w_cli),
-            pad_end(&r.status, w_status),
-            pad_end(&r.age, w_age),
-            pad_end(&r.cost, w_cost),
-            pad_end(&r.cwd, w_cwd),
-            r.label,
+    const HEADER: [&str; 6] = ["PID", "CLI", "STATUS", "IDLE", "COST", "CWD"];
+    let mut widths: [usize; 6] =
+        std::array::from_fn(|c| widest(HEADER[c].len(), rows.iter().map(|r| r.cells[c].as_str())));
+    // The text column gets what the others leave, with STATUS as wide as the
+    // stored states; the table then makes room for the live ones too.
+    let stored = widest(6, records.iter().map(|r| r.record.status.as_str()));
+    let fixed: usize = widths.iter().sum::<usize>() - widths[2] + stored + 6 * 2;
+    let text_width = terminal_width()?.saturating_sub(fixed + 1).max(20);
+    widths[2] = widths[2].max(stored);
+
+    let notes = read_notes()?;
+    let live_rows = rows.iter().filter(|r| r.live.state != "stopped");
+    let git = git_status(live_rows.map(|r| r.record.workdir.clone()).collect());
+    let line = |cells: [&str; 6], label: &str| {
+        let padded: Vec<String> = cells
+            .iter()
+            .zip(widths)
+            .map(|(cell, width)| pad_end(cell, width))
+            .collect();
+        format!("{}  {label}\n", padded.join("  "))
+    };
+    let mut out = line(HEADER, "NOTE/PROMPT");
+    for row in &rows {
+        let r = row.record;
+        let alive = row.live.state != "stopped";
+        let deco = if alive {
+            decorations(r, &row.live, git.get(&r.workdir))?
+        } else {
+            String::new()
+        };
+        let budget = text_width
+            .saturating_sub(js::len(&row.prefix) + js::len(&deco))
+            .max(8);
+        let note = notes.get(&r.record.pid);
+        let text: Vec<u16> = match (note, &r.record.quota_wait) {
+            (Some(note), _) => note.encode_utf16().collect(),
+            (None, Some(wait)) if row.live.state == "quota-wait" => {
+                quota_wait_label(wait).encode_utf16().collect()
+            }
+            _ => {
+                let doing = row.live.screen.as_deref().and_then(screen::activity);
+                let prompt = r.record.prompt.as_deref().filter(|p| !p.is_empty());
+                doing.unwrap_or_else(|| {
+                    prompt
+                        .map(|p| format!("→ {p}").encode_utf16().collect())
+                        .unwrap_or_default()
+                })
+            }
+        };
+        let label = format!(
+            "{}{}{deco}{}",
+            row.prefix,
+            if note.is_some() { "* " } else { "" },
+            truncate(&text, budget)
+        );
+        out.push_str(&line(
+            std::array::from_fn(|c| row.cells[c].as_str()),
+            &label,
         ));
     }
     write_stdout(&out);
 
-    let first_alive = rows.iter().find(|r| r.alive);
-    let first_stopped = rows.iter().find(|r| !r.alive);
     let mut hints = String::from("\n");
-    if let Some(a) = first_alive {
+    if let Some(row) = rows.iter().find(|r| r.live.state != "stopped") {
+        let pid = &row.cells[0];
         hints.push_str(&format!(
-            "  ay status {}                # JSON status snapshot (+ question)\n\
-             \x20 ay tail {}                  # view latest output\n\
-             \x20 ay tail -f {}               # follow live output\n\
-             \x20 ay send {} \"next: ...\"      # send a prompt (keyword: pid, cwd, or prompt substring)\n\
-             \x20 ay note {} \"what it's doing\" # set a note\n\
+            "  ay status {pid}                # JSON status snapshot (+ question)\n\
+             \x20 ay status {pid} --watch        # stream state changes as JSON\n\
+             \x20 ay status {pid} --wait         # block until it needs you (needs_input|idle|stopped)\n\
+             \x20 ay tail {pid}                  # view latest output\n\
+             \x20 ay tail -f {pid}               # follow live output\n\
+             \x20 ay send {pid} \"next: ...\"      # send a prompt (keyword: pid, cwd, or prompt substring)\n\
+             \x20 ay send {pid} \"\" --code=ctrl-c # interrupt\n\
+             \x20 ay note {pid} \"what it's doing\" # set a note\n\
              \x20 ay ls --json                           # machine-readable list for scripts/agents\n",
-            a.pid, a.pid, a.pid, a.pid, a.pid
         ));
     }
-    if let Some(s) = first_stopped {
+    if let Some(row) = rows.iter().find(|r| r.live.state == "stopped") {
         hints.push_str(&format!(
             "  ay restart {}             # restart stopped agent\n",
-            s.pid
+            row.cells[0]
         ));
     }
     write_stderr(&hints);
+    Ok(0)
+}
 
-    CliOutcome::Exit(0)
+/// Task progress, status flags, branch and git counts, each with a space after.
+fn decorations(r: &EnrichedRecord, live: &LiveStateInfo, git: Option<&GitInfo>) -> Native<String> {
+    let mut parts = Vec::new();
+    let tasks = r
+        .log_file()
+        .and_then(|log| read_file_tail(log, TASKS_TAIL_BYTES).ok())
+        .filter(|raw| screen::may_hold_tasks(raw))
+        .map(|raw| render(&raw, 50, 200, 0))
+        .transpose()?
+        .and_then(|rows| screen::task_counts(&rows));
+    if let Some((done, total)) = tasks {
+        parts.push(format!("{done}/{total}"));
+    }
+    let mut badges = live.screen.as_deref().map(match_badges).unwrap_or_default();
+    if is_user_typing(r.record.pid) {
+        badges.push(TYPING_BADGE.to_string());
+    }
+    parts.extend(badges.iter().map(|b| badge_label(b)));
+    let branch = git.and_then(|g| g.branch.as_deref());
+    parts.extend(branch.map(|b| format!("⎇{b}")));
+    parts.push(git_label(git));
+    Ok(parts
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("{p} "))
+        .collect())
+}
+
+/// `quotaWaitLabel`
+fn quota_wait_label(wait: &crate::pid_store::QuotaWaitRecord) -> String {
+    let tries = if wait.attempt > 0 {
+        format!(", {} failed", wait.attempt)
+    } else {
+        String::new()
+    };
+    format!(
+        "⏳ quota cap, back ~{} (next resend {}{tries})",
+        local_hhmm(wait.until),
+        local_hhmm(wait.next_at),
+    )
 }
 
 // ---------------------------------------------------------------------------
 // 2. `ay ps`
 // ---------------------------------------------------------------------------
 
-const PS_HELP: &str = "\
-Usage: ay ps [keyword] [options]
+const PS: Shape = Shape {
+    flags: &["--all", "--json", "--tree"],
+    texts: &["--sort", "--interval", "--cwd"],
+    counts: &[],
+};
 
-Per-agent resource usage, rolled up across each agent's whole process tree
-(wrapper + CLI + pty hosts + subagents). Local-only; use `ay ls` for the
-fleet view and per-agent prompts.
-
-Options:
-      --all               Include exited agents
-      --json              Output as JSON
-      --sort <key>        Sort rows: rss | cpu | procs | pid (default: rss)
-      --tree              Forest order with ├─ rails and Σ subtree columns
-      --interval <sec>    CPU sampling window in seconds (default: 1)
-      --cwd <dir>         Restrict to agents whose cwd starts with dir
-  -h, --help              Show this help
-";
-
-fn human_bytes(bytes: Option<u64>) -> String {
-    let Some(b) = bytes else {
+fn human_bytes(bytes: Option<f64>) -> String {
+    let Some(bytes) = bytes else {
         return "-".to_string();
     };
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = 1024.0 * 1024.0;
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-    let bf = b as f64;
-    if bf >= GIB {
-        format!("{:.1}Gi", bf / GIB)
-    } else if bf >= MIB {
-        format!("{:.1}Mi", bf / MIB)
-    } else if bf >= KIB {
-        format!("{:.0}Ki", bf / KIB)
-    } else {
-        format!("{b}B")
+    // `Math.round`
+    let round = |v: f64| js::number((v + 0.5).floor());
+    for (scale, suffix) in [
+        (1024.0 * 1024.0 * 1024.0, "Gi"),
+        (1024.0 * 1024.0, "Mi"),
+        (1024.0, "Ki"),
+    ] {
+        if bytes >= scale {
+            let v = bytes / scale;
+            let v = if v >= 100.0 {
+                round(v)
+            } else {
+                js::to_fixed(v, 1)
+            };
+            return format!("{v}{suffix}");
+        }
     }
+    format!("{}B", round(bytes))
 }
 
 fn repo_label(cwd: &str) -> String {
@@ -1842,206 +2265,192 @@ fn rollup_members(
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// `systemStats` in `ts/procStats.ts`.
 struct SystemSnapshot {
     ncpu: usize,
     load: Option<[f64; 3]>,
-    #[serde(rename = "memTotalBytes")]
-    mem_total_bytes: Option<u64>,
-    #[serde(rename = "memAvailableBytes")]
-    mem_available_bytes: Option<u64>,
-    #[serde(rename = "swapTotalBytes")]
-    swap_total_bytes: Option<u64>,
-    #[serde(rename = "swapFreeBytes")]
-    swap_free_bytes: Option<u64>,
+    mem_total: f64,
+    mem_available: f64,
+    swap_total: Option<f64>,
+    swap_free: Option<f64>,
     zombies: usize,
 }
 
 fn read_loadavg() -> Option<[f64; 3]> {
+    if let Ok(raw) = fs::read_to_string("/proc/loadavg") {
+        let mut fields = raw.split_whitespace().map(|f| f.parse::<f64>().ok());
+        let mut next = || fields.next().flatten();
+        if let (Some(a), Some(b), Some(c)) = (next(), next(), next()) {
+            return Some([a, b, c]);
+        }
+    }
     #[cfg(unix)]
     {
         let mut avg = [0.0f64; 3];
         // SAFETY: getloadavg writes at most 3 doubles into avg.
         let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) };
-        if n == 3 {
+        if n == 3 && avg.iter().any(|v| *v > 0.0) {
             return Some(avg);
         }
-        None
     }
-    #[cfg(not(unix))]
-    {
-        None
+    None
+}
+
+/// `os.cpus().length`: every CPU the machine has online, not just the ones
+/// this process may use.
+fn cpu_count() -> usize {
+    let listed = fs::read_to_string("/proc/stat").map_or(0, |raw| {
+        raw.lines()
+            .filter_map(|l| l.strip_prefix("cpu"))
+            .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            .count()
+    });
+    #[cfg(unix)]
+    if listed == 0 {
+        // SAFETY: sysconf only reads a configuration value.
+        let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+        return usize::try_from(n).unwrap_or(1).max(1);
     }
+    if listed > 0 {
+        return listed;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+fn count_zombies() -> usize {
+    if cfg!(target_os = "linux") {
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return 0;
+        };
+        return entries
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name();
+                name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
+                    && fs::read(e.path().join("stat")).is_ok_and(|stat| {
+                        let close = stat.iter().rposition(|b| *b == b')');
+                        close.is_some_and(|i| stat.get(i + 2) == Some(&b'Z'))
+                    })
+            })
+            .count();
+    }
+    own_env(&mut Command::new("ps"))
+        .args(["-eo", "pid=,state="])
+        .output()
+        .map_or(0, |out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|l| l.split_whitespace().nth(1) == Some("Z"))
+                .count()
+        })
 }
 
 fn collect_system_snapshot() -> SystemSnapshot {
-    let ncpu = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-    let mem = host_stats::mem_stats();
+    let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kib = |name: &str| {
+        let line = meminfo.lines().find_map(|l| l.strip_prefix(name))?;
+        let digits = line.strip_prefix(':')?.split_whitespace().next()?;
+        digits.parse::<f64>().ok().map(|n| n * 1024.0)
+    };
+    let os = host_stats::mem_stats();
     SystemSnapshot {
-        ncpu,
+        ncpu: cpu_count(),
         load: read_loadavg(),
-        mem_total_bytes: (mem.total > 0).then_some(mem.total),
-        mem_available_bytes: (mem.available > 0).then_some(mem.available),
-        swap_total_bytes: None,
-        swap_free_bytes: None,
-        zombies: 0,
+        mem_total: kib("MemTotal").unwrap_or(os.total as f64),
+        mem_available: kib("MemAvailable").unwrap_or(os.free as f64),
+        swap_total: kib("SwapTotal"),
+        swap_free: kib("SwapFree"),
+        zombies: count_zombies(),
     }
 }
 
 fn format_system_line(sys: &SystemSnapshot) -> String {
     let mut bits = Vec::new();
     if let Some([one, five, fifteen]) = sys.load {
-        let ratio = one / (sys.ncpu.max(1) as f64);
         bits.push(format!(
-            "load {:.2} {:.2} {:.2} ({} cpu, {:.1}x)",
-            one, five, fifteen, sys.ncpu, ratio
+            "load {} {} {} ({} cpu, {}x)",
+            js::to_fixed(one, 2),
+            js::to_fixed(five, 2),
+            js::to_fixed(fifteen, 2),
+            sys.ncpu,
+            js::to_fixed(one / sys.ncpu.max(1) as f64, 1)
         ));
     }
-    if let Some(total) = sys.mem_total_bytes {
-        let used = sys.mem_available_bytes.map(|a| total.saturating_sub(a));
+    bits.push(format!(
+        "mem {}/{}",
+        human_bytes(Some(sys.mem_total - sys.mem_available)),
+        human_bytes(Some(sys.mem_total))
+    ));
+    if let Some(total) = sys.swap_total.filter(|t| *t > 0.0) {
+        // A full swap is one allocation away from the OOM killer.
+        let full = sys.swap_free.is_some_and(|f| f <= 0.0);
         bits.push(format!(
-            "mem {}/{}",
-            human_bytes(used),
-            human_bytes(Some(total))
+            "swap {}/{}{}",
+            human_bytes(sys.swap_free.map(|f| total - f)),
+            human_bytes(Some(total)),
+            if full { " FULL" } else { "" }
         ));
+    }
+    if sys.zombies > 0 {
+        bits.push(format!("zombies {}", sys.zombies));
     }
     bits.join("   ")
 }
 
+/// A snapshot and the middle of the time it took.
+fn timed_snapshot(epoch: Instant) -> (HashMap<u32, ProcSample>, f64) {
+    let start = epoch.elapsed().as_secs_f64();
+    let procs = snapshot_procs();
+    (procs, (start + epoch.elapsed().as_secs_f64()) / 2.0)
+}
+
 pub fn run_ps(args: &[String]) -> CliOutcome {
-    let mut all = false;
-    let mut json_out = false;
-    let mut tree = false;
-    let mut sort_key = "rss".to_string();
-    let mut interval_secs = 1.0f64;
-    let mut cwd_scope: Option<String> = None;
-    let mut help = false;
-    let mut positionals: Vec<String> = Vec::new();
+    outcome(usage_by_agent(args))
+}
 
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        match a {
-            "-h" | "--help" => help = true,
-            "--all" => all = true,
-            "--json" => json_out = true,
-            "--tree" => tree = true,
-            "--sort" => {
-                let Some(v) = args.get(i + 1) else {
-                    write_stderr("ay ps: --sort requires a value (rss|cpu|procs|pid)\n");
-                    return CliOutcome::Exit(1);
-                };
-                sort_key = v.clone();
-                i += 1;
-            }
-            _ if a.starts_with("--sort=") => {
-                sort_key = a["--sort=".len()..].to_string();
-            }
-            "--interval" => {
-                let Some(v) = args.get(i + 1) else {
-                    write_stderr("ay ps: --interval requires a number\n");
-                    return CliOutcome::Exit(1);
-                };
-                if let Ok(n) = v.parse::<f64>() {
-                    if n.is_finite() {
-                        interval_secs = n;
-                    }
-                }
-                i += 1;
-            }
-            _ if a.starts_with("--interval=") => {
-                if let Ok(n) = a["--interval=".len()..].parse::<f64>() {
-                    if n.is_finite() {
-                        interval_secs = n;
-                    }
-                }
-            }
-            "--cwd" => {
-                let Some(val) = args.get(i + 1) else {
-                    write_stderr("ay ps: --cwd requires a directory\n");
-                    return CliOutcome::Exit(1);
-                };
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-                i += 1;
-            }
-            _ if a.starts_with("--cwd=") => {
-                let val = &a["--cwd=".len()..];
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-            "--procs" | "--remote" => return CliOutcome::HandBack,
-            _ if a.starts_with("--remote=") => return CliOutcome::HandBack,
-            "--" => {
-                positionals.extend(args[i + 1..].iter().cloned());
-                break;
-            }
-            _ if a.starts_with('-') => return CliOutcome::HandBack,
-            _ => positionals.push(a.to_string()),
+fn usage_by_agent(args: &[String]) -> Native<i32> {
+    let argv = read_args(args, &PS)?;
+    let json_out = argv.has("--json");
+    let tree = argv.has("--tree");
+    let sort_key = argv.text("--sort").unwrap_or("rss");
+    if !["rss", "cpu", "procs", "pid"].contains(&sort_key) {
+        return Err(OnlyJs);
+    }
+    let interval_secs: f64 = match argv.text("--interval") {
+        None => 1.0,
+        Some(v) if v.len() <= 15 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.') => {
+            v.parse().map_err(|_| OnlyJs)?
         }
-        i += 1;
-    }
-
-    if help {
-        write_stdout(PS_HELP);
-        return CliOutcome::Exit(0);
-    }
-
-    let keyword = if positionals.is_empty() {
-        None
-    } else {
-        Some(positionals.join(" "))
+        Some(_) => return Err(OnlyJs),
     };
 
+    let keyword = argv.keyword();
     let records = list_records(
         keyword.as_deref(),
         &ListOpts {
-            all,
+            all: argv.has("--all"),
             active: false,
             latest: false,
-            cwd_scope,
+            cwd_scope: argv.cwd_scope(),
         },
-    );
+    )?;
 
     if records.is_empty() {
-        if json_out {
-            let sys = collect_system_snapshot();
-            let payload = json!({
-                "system": sys,
-                "agents": [],
-                "unattributed": { "rssBytes": 0, "cpuPercent": 0.0, "procs": 0 },
-            });
-            write_stdout(&format!(
-                "{}\n",
-                serde_json::to_string_pretty(&payload).unwrap_or_default()
-            ));
-            return CliOutcome::Exit(0);
-        }
-        match keyword {
-            Some(kw) => write_stderr(&format!("no agents matched \"{kw}\"\n")),
-            None => write_stderr("no running agents\n"),
-        }
-        return CliOutcome::Exit(0);
+        write_stderr(&match keyword {
+            Some(kw) => format!("no agents matched \"{kw}\"\n"),
+            None => "no running agents\n".to_string(),
+        });
+        return Ok(0);
     }
 
     let flat = flatten_forest(&records);
-    let window_ms = (interval_secs * 1000.0).max(100.0) as u64;
+    let unreachable = find_unreachable(&records)?;
 
-    let t0 = Instant::now();
-    let first = snapshot_procs();
-    std::thread::sleep(Duration::from_millis(window_ms));
-    let second = snapshot_procs();
-    let elapsed = t0.elapsed().as_secs_f64();
+    let epoch = Instant::now();
+    let (first, first_at) = timed_snapshot(epoch);
+    std::thread::sleep(Duration::from_secs_f64(interval_secs.max(0.1)));
+    let (second, second_at) = timed_snapshot(epoch);
+    let elapsed = (second_at - first_at).max(0.001);
 
     let kids = build_child_index(&second);
     let mut claimed: HashSet<u32> = HashSet::new();
@@ -2050,12 +2459,9 @@ pub fn run_ps(args: &[String]) -> CliOutcome {
     // Claim deepest-first so a parent does not swallow a nested subagent.
     for f in flat.iter().rev() {
         let pid = f.record.record.pid;
-        if second.contains_key(&pid) {
-            let members = descendants_of(pid, &kids, &claimed);
-            let rolled = rollup_members(&members, &first, &second, elapsed);
-            claimed.extend(members);
-            tree_map.insert(pid, rolled);
-        }
+        let members = descendants_of(pid, &kids, &claimed);
+        tree_map.insert(pid, rollup_members(&members, &first, &second, elapsed));
+        claimed.extend(members);
     }
 
     let unattributed_pids: HashSet<u32> = second
@@ -2065,255 +2471,172 @@ pub fn run_ps(args: &[String]) -> CliOutcome {
         .collect();
     let unattributed = rollup_members(&unattributed_pids, &first, &second, elapsed);
 
-    struct PsRow {
-        pid: u32,
-        cli: String,
-        status: String,
-        cwd: String,
-        repo: String,
+    // The trees this very command runs in (Linux only, as in `isSelfTree`).
+    let mut own_pids = vec![std::process::id()];
+    own_pids.extend(own_ancestors().unwrap_or_default());
+
+    struct PsRow<'a> {
+        record: &'a PidRecord,
+        status: &'static str,
         stats: RolledTree,
+        own: bool,
         prefix: String,
         depth: usize,
         subtree: Option<RolledTree>,
     }
 
-    let mut rows: Vec<PsRow> = flat
-        .iter()
-        .map(|f| {
-            let r = f.record;
-            let live = derive_live_state(r);
-            PsRow {
-                pid: r.record.pid,
-                cli: r.record.cli.clone(),
-                status: live.state.to_string(),
-                cwd: r.record.cwd.clone(),
-                repo: repo_label(&r.record.cwd),
-                stats: tree_map.get(&r.record.pid).cloned().unwrap_or_default(),
-                prefix: f.prefix.clone(),
-                depth: f.depth,
-                subtree: None,
-            }
-        })
-        .collect();
+    let mut rows: Vec<PsRow> = Vec::with_capacity(flat.len());
+    for f in &flat {
+        let record = &f.record.record;
+        rows.push(PsRow {
+            record,
+            status: derive_live_state(f.record, &unreachable)?.state,
+            stats: tree_map.get(&record.pid).cloned().unwrap_or_default(),
+            own: record.pid > 1 && own_pids.contains(&record.pid),
+            prefix: f.prefix.clone(),
+            depth: f.depth,
+            subtree: None,
+        });
+    }
 
     if tree {
         for i in 0..rows.len() {
-            let depth = rows[i].depth;
-            let mut rss = rows[i].stats.rss;
-            let mut cpu = rows[i].stats.cpu_percent;
-            let mut procs = rows[i].stats.procs;
-            let mut found = false;
-            for r in rows.iter().skip(i + 1) {
-                if r.depth <= depth {
-                    break;
+            let below = rows[i + 1..]
+                .iter()
+                .take_while(|r| r.depth > rows[i].depth)
+                .count();
+            if below > 0 {
+                let mut sum = rows[i].stats.clone();
+                for r in &rows[i + 1..=i + below] {
+                    sum.rss += r.stats.rss;
+                    sum.cpu_percent += r.stats.cpu_percent;
+                    sum.procs += r.stats.procs;
                 }
-                found = true;
-                rss = rss.saturating_add(r.stats.rss);
-                cpu += r.stats.cpu_percent;
-                procs += r.stats.procs;
-            }
-            if found {
-                rows[i].subtree = Some(RolledTree {
-                    rss,
-                    cpu_percent: cpu,
-                    procs,
-                });
+                rows[i].subtree = Some(sum);
             }
         }
     } else {
-        match sort_key.as_str() {
-            "cpu" => rows.sort_by(|a, b| {
-                b.stats
-                    .cpu_percent
-                    .partial_cmp(&a.stats.cpu_percent)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }),
-            "procs" => rows.sort_by(|a, b| b.stats.procs.cmp(&a.stats.procs)),
-            "pid" => rows.sort_by(|a, b| a.pid.cmp(&b.pid)),
-            _ => rows.sort_by(|a, b| b.stats.rss.cmp(&a.stats.rss)),
+        match sort_key {
+            "cpu" => rows.sort_by(|a, b| b.stats.cpu_percent.total_cmp(&a.stats.cpu_percent)),
+            "procs" => rows.sort_by_key(|r| std::cmp::Reverse(r.stats.procs)),
+            "pid" => rows.sort_by_key(|r| r.record.pid),
+            _ => rows.sort_by_key(|r| std::cmp::Reverse(r.stats.rss)),
         }
     }
 
     let sys = collect_system_snapshot();
 
     if json_out {
-        let round2 = |v: f64| (v * 100.0).round() / 100.0;
-        let agents: Vec<Value> = rows
+        let round2 = |v: f64| js::to_fixed(v, 2).parse::<f64>().unwrap_or(0.0);
+        let agents: Vec<JsObj> = rows
             .iter()
             .map(|r| {
-                json!({
-                    "pid": r.pid,
-                    "cli": r.cli,
-                    "status": r.status,
-                    "cwd": r.cwd,
-                    "rssBytes": r.stats.rss,
-                    "cpuPercent": round2(r.stats.cpu_percent),
-                    "procs": r.stats.procs,
-                    "self": false,
-                })
+                JsObj::new()
+                    .with("pid", r.record.pid)
+                    .with("cli", r.record.cli.as_str())
+                    .with("status", r.status)
+                    .with("cwd", r.record.cwd.as_str())
+                    .with("rssBytes", r.stats.rss as f64)
+                    .with("cpuPercent", round2(r.stats.cpu_percent))
+                    .with("procs", r.stats.procs)
+                    .with("self", r.own)
             })
             .collect();
-        let payload = json!({
-            "system": sys,
-            "agents": agents,
-            "unattributed": {
-                "rssBytes": unattributed.rss,
-                "cpuPercent": round2(unattributed.cpu_percent),
-                "procs": unattributed.procs,
-            },
-        });
-        write_stdout(&format!(
-            "{}\n",
-            serde_json::to_string_pretty(&payload).unwrap_or_default()
-        ));
-        return CliOutcome::Exit(0);
-    }
-
-    let header = format_system_line(&sys);
-    let mut out = String::new();
-    if !header.is_empty() {
-        out.push_str(&format!(" {header}\n\n"));
-    }
-
-    struct Cell {
-        pid: String,
-        cli: String,
-        status: String,
-        cpu: String,
-        rss: String,
-        procs: String,
-        scpu: String,
-        srss: String,
-        sprocs: String,
-        repo: String,
-        cwd: String,
-    }
-
-    let mut cells: Vec<Cell> = rows
-        .iter()
-        .map(|r| Cell {
-            pid: format!("{}{}", if tree { r.prefix.as_str() } else { "" }, r.pid),
-            cli: r.cli.clone(),
-            status: r.status.clone(),
-            cpu: format!("{:.1}", r.stats.cpu_percent),
-            rss: human_bytes(Some(r.stats.rss)),
-            procs: r.stats.procs.to_string(),
-            scpu: r
-                .subtree
-                .as_ref()
-                .map(|s| format!("{:.1}", s.cpu_percent))
-                .unwrap_or_default(),
-            srss: r
-                .subtree
-                .as_ref()
-                .map(|s| human_bytes(Some(s.rss)))
-                .unwrap_or_default(),
-            sprocs: r
-                .subtree
-                .as_ref()
-                .map(|s| s.procs.to_string())
-                .unwrap_or_default(),
-            repo: r.repo.clone(),
-            cwd: shorten_path(&r.cwd),
-        })
-        .collect();
-
-    if unattributed.procs > 0 {
-        cells.push(Cell {
-            pid: "-".into(),
-            cli: "unmanaged".into(),
-            status: "-".into(),
-            cpu: format!("{:.1}", unattributed.cpu_percent),
-            rss: human_bytes(Some(unattributed.rss)),
-            procs: unattributed.procs.to_string(),
-            scpu: String::new(),
-            srss: String::new(),
-            sprocs: String::new(),
-            repo: "-".into(),
-            cwd: "-".into(),
-        });
-    }
-
-    let w_pid = cells
-        .iter()
-        .map(|c| c.pid.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max(3);
-    let w_cli = cells.iter().map(|c| c.cli.len()).max().unwrap_or(0).max(3);
-    let w_status = cells
-        .iter()
-        .map(|c| c.status.len())
-        .max()
-        .unwrap_or(0)
-        .max(6);
-    let w_cpu = cells.iter().map(|c| c.cpu.len()).max().unwrap_or(0).max(5);
-    let w_rss = cells.iter().map(|c| c.rss.len()).max().unwrap_or(0).max(5);
-    let w_procs = cells
-        .iter()
-        .map(|c| c.procs.len())
-        .max()
-        .unwrap_or(0)
-        .max(5);
-    let w_scpu = cells.iter().map(|c| c.scpu.len()).max().unwrap_or(0).max(5);
-    let w_srss = cells.iter().map(|c| c.srss.len()).max().unwrap_or(0).max(5);
-    let w_sprocs = cells
-        .iter()
-        .map(|c| c.sprocs.len())
-        .max()
-        .unwrap_or(0)
-        .max(6);
-    let w_repo = cells.iter().map(|c| c.repo.len()).max().unwrap_or(0).max(4);
-
-    let fmt_line = |c: &Cell| -> String {
-        if tree {
-            format!(
-                "{}  {}  {}  {}  {}  {}  {}  {}  {}  {}  {}\n",
-                pad_end(&c.pid, w_pid),
-                pad_end(&c.cli, w_cli),
-                pad_end(&c.status, w_status),
-                pad_start(&c.cpu, w_cpu),
-                pad_start(&c.rss, w_rss),
-                pad_start(&c.procs, w_procs),
-                pad_start(&c.scpu, w_scpu),
-                pad_start(&c.srss, w_srss),
-                pad_start(&c.sprocs, w_sprocs),
-                pad_end(&c.repo, w_repo),
-                c.cwd
+        let payload = JsObj::new()
+            .with(
+                "system",
+                JsObj::new()
+                    .with("load", sys.load.map(|l| l.to_vec()))
+                    .with("ncpu", sys.ncpu)
+                    .with("memTotalBytes", sys.mem_total)
+                    .with("memAvailableBytes", sys.mem_available)
+                    .with("swapTotalBytes", sys.swap_total)
+                    .with("swapFreeBytes", sys.swap_free)
+                    .with("zombies", sys.zombies),
             )
-        } else {
-            format!(
-                "{}  {}  {}  {}  {}  {}  {}  {}\n",
-                pad_end(&c.pid, w_pid),
-                pad_end(&c.cli, w_cli),
-                pad_end(&c.status, w_status),
-                pad_start(&c.cpu, w_cpu),
-                pad_start(&c.rss, w_rss),
-                pad_start(&c.procs, w_procs),
-                pad_end(&c.repo, w_repo),
-                c.cwd
-            )
-        }
+            .with("agents", agents)
+            .with(
+                "unattributed",
+                JsObj::new()
+                    .with("rssBytes", unattributed.rss as f64)
+                    .with("cpuPercent", round2(unattributed.cpu_percent))
+                    .with("procs", unattributed.procs),
+            );
+        write_stdout(&format!("{}\n", Js::Obj(payload).stringify_pretty()));
+        return Ok(0);
+    }
+
+    // One line per agent: PID, CLI, STATUS, then numbers (with --tree also the
+    // sums over each agent's subagents), REPO, and the path last, unpadded.
+    let numbers = |s: &RolledTree| {
+        [
+            js::to_fixed(s.cpu_percent, 1),
+            human_bytes(Some(s.rss as f64)),
+            s.procs.to_string(),
+        ]
     };
-
-    out.push_str(&fmt_line(&Cell {
-        pid: "PID".into(),
-        cli: "CLI".into(),
-        status: "STATUS".into(),
-        cpu: "CPU%".into(),
-        rss: "RSS".into(),
-        procs: "PROCS".into(),
-        scpu: "ΣCPU%".into(),
-        srss: "ΣRSS".into(),
-        sprocs: "ΣPROCS".into(),
-        repo: "REPO".into(),
-        cwd: "CWD".into(),
-    }));
-    for c in &cells {
-        out.push_str(&fmt_line(c));
+    let cells = |names: [String; 3], own: [String; 3], sums: [String; 3], repo: String| {
+        let sums = if tree { sums.to_vec() } else { Vec::new() };
+        [names.to_vec(), own.to_vec(), sums, vec![repo]].concat()
+    };
+    let text = |words: [&str; 3]| words.map(str::to_string);
+    let mut table = vec![(
+        cells(
+            text(["PID", "CLI", "STATUS"]),
+            text([" CPU%", "  RSS", "PROCS"]),
+            text(["ΣCPU%", " ΣRSS", "ΣPROCS"]),
+            "REPO".to_string(),
+        ),
+        "CWD".to_string(),
+    )];
+    for r in &rows {
+        let rails = if tree { r.prefix.as_str() } else { "" };
+        table.push((
+            cells(
+                [
+                    format!("{rails}{}", r.record.pid),
+                    r.record.cli.clone(),
+                    r.status.to_string(),
+                ],
+                numbers(&r.stats),
+                r.subtree.as_ref().map(numbers).unwrap_or_default(),
+                repo_label(&r.record.cwd),
+            ),
+            format!(
+                "{}{}",
+                shorten_path(&r.record.cwd),
+                if r.own { "  ← this session" } else { "" }
+            ),
+        ));
+    }
+    if unattributed.procs > 0 {
+        table.push((
+            cells(
+                text(["-", "unmanaged", "-"]),
+                numbers(&unattributed),
+                Default::default(),
+                "-".to_string(),
+            ),
+            "-".to_string(),
+        ));
+    }
+    let columns = table[0].0.len();
+    let widths: Vec<usize> = (0..columns)
+        .map(|c| widest(0, table.iter().map(|(cells, _)| cells[c].as_str())))
+        .collect();
+    let mut out = format!(" {}\n\n", format_system_line(&sys));
+    for (cells, path) in &table {
+        for (c, cell) in cells.iter().enumerate() {
+            let names = c < 3 || c + 1 == columns;
+            let pad = if names { pad_end } else { pad_start };
+            out.push_str(&pad(cell, widths[c]));
+            out.push_str("  ");
+        }
+        out.push_str(path);
+        out.push('\n');
     }
     write_stdout(&out);
-    CliOutcome::Exit(0)
+    Ok(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -2336,135 +2659,112 @@ Options:
   -h, --help         Show this help
 ";
 
-fn build_status_snapshot(rec: &EnrichedRecord) -> Value {
-    let live = derive_live_state(rec);
-    let notes = read_notes();
-    let note = notes.get(&rec.record.pid).cloned();
-    let mut snap = json!({
-        "pid": rec.record.pid,
-        "cli": rec.record.cli,
-        "mode": rec.record.mode,
-        "cwd": rec.record.cwd,
-        "workdir": rec.workdir,
-        "workdir_source": rec.workdir_source,
-        "state": live.state,
-        "activity": live.activity,
-        "question": live.question,
-        "note": note,
-        "log_mtime_ms": live.log_mtime_ms,
-        "started_at": rec.record.started_at,
-        "age_ms": now_ms().saturating_sub(rec.record.started_at),
-        "exit_code": rec.record.exit_code,
-        "exit_reason": rec.record.exit_reason,
-        "log_file": rec.record.log_file,
-    });
-    if let Some(obj) = snap.as_object_mut() {
-        if let Some(c) = live.cost_usd {
-            obj.insert("cost_usd".into(), json!(c));
+/// `snapshotStatus`. Its rules are close to `derive_live_state`, not the same:
+/// a question outlives a state that is put over it.
+fn status_snapshot(rec: &EnrichedRecord) -> Native<JsObj> {
+    let mut state = "stopped";
+    let mut question = Js::Null;
+    let mut activity = Js::Null;
+    let mut mtime = None;
+    if rec.is_alive() {
+        let unreachable = find_unreachable(std::slice::from_ref(rec))?;
+        let cut_off = unreachable.contains(&rec.record.pid);
+        if rec.is_stream() {
+            let live = derive_live_state(rec, &unreachable)?;
+            state = live.state;
+            question = live.question;
+            mtime = file_mtime_ms(&stream_events(rec));
+        } else {
+            mtime = rec.log_file().and_then(file_mtime_ms);
+            state = state_by_mtime(mtime);
+            let screen = read_screen(rec)?;
+            let screen = screen.as_deref();
+            if let Some(units) = screen.and_then(screen::activity) {
+                activity = Js::Units(units);
+            }
+            if let Some(units) = pending_question(rec, screen) {
+                state = "needs_input";
+                question = Js::Units(units);
+            } else if state == "idle" && is_stuck(rec, screen, mtime) {
+                state = "stuck";
+            }
+            if rec.record.unresponsive {
+                state = "stuck";
+            }
         }
-        if let Some(pr) = live.pending_req {
-            obj.insert("pending_req".into(), json!(pr));
+        if rec.record.quota_wait.is_some() {
+            state = "quota-wait";
+        }
+        if cut_off && !rec.is_stream() {
+            state = "unreachable";
+            question = Js::Null;
         }
     }
-    snap
+    Ok(JsObj::new()
+        .with("pid", rec.record.pid)
+        .with("agent_id", rec.record.agent_id.clone())
+        .with("cli", rec.record.cli.as_str())
+        .with("cwd", rec.record.cwd.as_str())
+        .with("workdir", rec.workdir.as_str())
+        .with("workdir_source", rec.workdir_source)
+        .with("state", state)
+        .with("activity", activity)
+        .with("question", question)
+        .with("note", read_notes()?.remove(&rec.record.pid))
+        .with("log_mtime_ms", mtime)
+        .with("started_at", rec.record.started_at)
+        .with("age_ms", now_ms() - rec.record.started_at)
+        .with_copied("exit_code", &rec.raw, "exit_code")
+        .with_copied("exit_reason", &rec.raw, "exit_reason")
+        .with("log_file", rec.record.log_file.clone()))
+}
+
+const STATUS: Shape = Shape {
+    flags: &["-h", "--help", "--json", "--all", "--latest"],
+    texts: &["--cwd"],
+    counts: &[],
+};
+
+/// `resolveOne`, with its complaint printed: `Err` of the exit code.
+fn find_agent(
+    sub: &str,
+    keyword: Option<&str>,
+    opts: &ListOpts,
+) -> Native<Result<EnrichedRecord, i32>> {
+    match resolve_one(keyword, opts) {
+        Ok(record) => Ok(Ok(record)),
+        Err(ResolveError::HandBack) => Err(OnlyJs),
+        Err(ResolveError::Message(msg)) => fail(sub, &msg).map(Err),
+    }
 }
 
 pub fn run_status(args: &[String]) -> CliOutcome {
-    let mut latest = false;
-    let mut all = true;
-    let mut cwd_scope: Option<String> = None;
-    let mut help = false;
-    let mut positionals: Vec<String> = Vec::new();
+    outcome(status(args))
+}
 
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        match a {
-            "-h" | "--help" => help = true,
-            "--json" => {}
-            "--all" => all = true,
-            "--latest" => latest = true,
-            "--cwd" => {
-                let Some(val) = args.get(i + 1) else {
-                    write_stderr("ay status: --cwd requires a directory\n");
-                    return CliOutcome::Exit(1);
-                };
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-                i += 1;
-            }
-            _ if a.starts_with("--cwd=") => {
-                let val = &a["--cwd=".len()..];
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-            "-w" | "--watch" | "--wait" | "--wait-idle" | "--timeout" | "--interval"
-            | "--remote" => return CliOutcome::HandBack,
-            _ if a.starts_with("--timeout=")
-                || a.starts_with("--interval=")
-                || a.starts_with("--remote=") =>
-            {
-                return CliOutcome::HandBack;
-            }
-            "--" => {
-                positionals.extend(args[i + 1..].iter().cloned());
-                break;
-            }
-            _ if a.starts_with('-') => return CliOutcome::HandBack,
-            _ => positionals.push(a.to_string()),
-        }
-        i += 1;
-    }
-
-    if help {
+fn status(args: &[String]) -> Native<i32> {
+    let argv = read_args(args, &STATUS)?;
+    if wants_help(args) {
         write_stdout(STATUS_HELP);
-        return CliOutcome::Exit(0);
+        return Ok(0);
     }
-
-    let keyword = if positionals.is_empty() {
-        None
-    } else {
-        Some(positionals.join(" "))
+    let Some(keyword) = argv.keyword() else {
+        return fail("status", "usage: ay status <keyword> [--watch | --wait | --wait-idle] [--timeout=Ns] [--cwd=DIR] [--latest]");
     };
-
-    if let Some(ref kw) = keyword {
-        let aliases = configured_remote_aliases();
-        if is_remote_keyword(kw, &aliases) {
-            return CliOutcome::HandBack;
-        }
-    } else {
-        write_stderr("usage: ay status <keyword> [--watch | --wait | --wait-idle] [--timeout=Ns] [--cwd=DIR] [--latest]\n");
-        return CliOutcome::Exit(1);
-    }
-
-    let record = match resolve_one(
-        keyword.as_deref(),
-        &ListOpts {
-            all,
-            active: false,
-            latest,
-            cwd_scope,
-        },
-    ) {
-        Ok(r) => r,
-        Err(ResolveError::HandBack) => return CliOutcome::HandBack,
-        Err(ResolveError::Message(msg)) => {
-            write_stderr(&format!("{msg}\n"));
-            return CliOutcome::Exit(1);
-        }
+    stay_local(Some(&keyword), &configured_remote_aliases())?;
+    let opts = ListOpts {
+        all: true,
+        active: false,
+        latest: argv.has("--latest"),
+        cwd_scope: argv.cwd_scope(),
     };
-
-    let snap = build_status_snapshot(&record);
-    write_stdout(&format!("{snap}\n"));
-    CliOutcome::Exit(0)
+    let record = match find_agent("status", Some(&keyword), &opts)? {
+        Ok(record) => record,
+        Err(code) => return Ok(code),
+    };
+    let snapshot = status_snapshot(&record)?;
+    write_stdout(&format!("{}\n", Js::Obj(snapshot).stringify()));
+    Ok(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -2689,336 +2989,114 @@ pub fn resolve_read_window(opts: &WindowOpts<'_>) -> ReadWindow {
     }
 }
 
-pub fn run_read(mode: ReadMode, args: &[String]) -> CliOutcome {
-    let mut n: Option<usize> = None;
-    let mut last: Option<usize> = None;
-    let mut head: Option<usize> = None;
-    let mut range: Option<String> = None;
-    let mut before_line: Option<usize> = None;
-    let mut limit: Option<usize> = None;
-    let mut all = false;
-    let mut latest = false;
-    let mut cwd_scope: Option<String> = None;
-    let mut help = false;
-    let mut positionals: Vec<String> = Vec::new();
+const READ: Shape = Shape {
+    flags: &["-h", "--help", "--plain", "--all", "--latest"],
+    texts: &["--range", "--cwd"],
+    counts: &["-n", "--last", "--head", "--before-line", "--limit"],
+};
 
-    let parse_usize = |s: &str, flag: &str| -> Result<usize, CliOutcome> {
-        s.parse::<usize>().map_err(|_| {
-            write_stderr(&format!("ay: invalid integer for {flag}: {s}\n"));
-            CliOutcome::Exit(1)
-        })
-    };
-
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        match a {
-            "-h" | "--help" => help = true,
-            "--plain" => {}
-            "--all" => all = true,
-            "--latest" => latest = true,
-            "-n" | "--lines" => {
-                let Some(v) = args.get(i + 1) else {
-                    write_stderr("ay: -n requires a number\n");
-                    return CliOutcome::Exit(1);
-                };
-                match parse_usize(v, "-n") {
-                    Ok(x) => n = Some(x),
-                    Err(o) => return o,
-                }
-                i += 1;
-            }
-            _ if a.starts_with("-n=") => match parse_usize(&a[3..], "-n") {
-                Ok(x) => n = Some(x),
-                Err(o) => return o,
-            },
-            _ if a.len() > 2
-                && a.starts_with("-n")
-                && a[2..].bytes().all(|b| b.is_ascii_digit()) =>
-            {
-                match parse_usize(&a[2..], "-n") {
-                    Ok(x) => n = Some(x),
-                    Err(o) => return o,
-                }
-            }
-            "--last" => {
-                let Some(v) = args.get(i + 1) else {
-                    write_stderr("ay: --last requires a number\n");
-                    return CliOutcome::Exit(1);
-                };
-                match parse_usize(v, "--last") {
-                    Ok(x) => last = Some(x),
-                    Err(o) => return o,
-                }
-                i += 1;
-            }
-            _ if a.starts_with("--last=") => match parse_usize(&a["--last=".len()..], "--last") {
-                Ok(x) => last = Some(x),
-                Err(o) => return o,
-            },
-            "--head" => {
-                let Some(v) = args.get(i + 1) else {
-                    write_stderr("ay: --head requires a number\n");
-                    return CliOutcome::Exit(1);
-                };
-                match parse_usize(v, "--head") {
-                    Ok(x) => head = Some(x),
-                    Err(o) => return o,
-                }
-                i += 1;
-            }
-            _ if a.starts_with("--head=") => match parse_usize(&a["--head=".len()..], "--head") {
-                Ok(x) => head = Some(x),
-                Err(o) => return o,
-            },
-            "--range" => {
-                let Some(v) = args.get(i + 1) else {
-                    write_stderr("ay: --range requires A:B\n");
-                    return CliOutcome::Exit(1);
-                };
-                range = Some(v.clone());
-                i += 1;
-            }
-            _ if a.starts_with("--range=") => {
-                range = Some(a["--range=".len()..].to_string());
-            }
-            "--before-line" => {
-                let Some(v) = args.get(i + 1) else {
-                    write_stderr("ay: --before-line requires a line number\n");
-                    return CliOutcome::Exit(1);
-                };
-                match parse_usize(v, "--before-line") {
-                    Ok(x) => before_line = Some(x),
-                    Err(o) => return o,
-                }
-                i += 1;
-            }
-            _ if a.starts_with("--before-line=") => {
-                match parse_usize(&a["--before-line=".len()..], "--before-line") {
-                    Ok(x) => before_line = Some(x),
-                    Err(o) => return o,
-                }
-            }
-            "--limit" => {
-                let Some(v) = args.get(i + 1) else {
-                    write_stderr("ay: --limit requires a number\n");
-                    return CliOutcome::Exit(1);
-                };
-                match parse_usize(v, "--limit") {
-                    Ok(x) => limit = Some(x),
-                    Err(o) => return o,
-                }
-                i += 1;
-            }
-            _ if a.starts_with("--limit=") => {
-                match parse_usize(&a["--limit=".len()..], "--limit") {
-                    Ok(x) => limit = Some(x),
-                    Err(o) => return o,
-                }
-            }
-            "--cwd" => {
-                let Some(val) = args.get(i + 1) else {
-                    write_stderr("ay: --cwd requires a directory\n");
-                    return CliOutcome::Exit(1);
-                };
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-                i += 1;
-            }
-            _ if a.starts_with("--cwd=") => {
-                let val = &a["--cwd=".len()..];
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-            // Follow / until / remote flags → clean JS hand-back.
-            "-f"
-            | "--follow"
-            | "--until"
-            | "--fail-on"
-            | "--count"
-            | "--regex"
-            | "-i"
-            | "--ignore-case"
-            | "--timeout"
-            | "--match-backlog"
-            | "-q"
-            | "--quiet"
-            | "--reconnect-timeout"
-            | "--remote" => return CliOutcome::HandBack,
-            _ if a.starts_with("--until=")
-                || a.starts_with("--fail-on=")
-                || a.starts_with("--count=")
-                || a.starts_with("--timeout=")
-                || a.starts_with("--reconnect-timeout=")
-                || a.starts_with("--remote=") =>
-            {
-                return CliOutcome::HandBack;
-            }
-            "--" => {
-                positionals.extend(args[i + 1..].iter().cloned());
-                break;
-            }
-            _ if a.starts_with('-') => return CliOutcome::HandBack,
-            _ => positionals.push(a.to_string()),
-        }
-        i += 1;
-    }
-
-    if help {
+/// `sub` is the name the command was typed as: errors carry it.
+fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
+    let argv = read_args(args, &READ)?;
+    if wants_help(args) {
         write_stdout(READ_HELP);
-        return CliOutcome::Exit(0);
+        return Ok(0);
+    }
+    // `ay tail --all` prints every live match, one after the other.
+    if mode == ReadMode::Tail && argv.has("--all") {
+        return Err(OnlyJs);
+    }
+    let keyword = argv.keyword();
+    stay_local(keyword.as_deref(), &configured_remote_aliases())?;
+    let opts = ListOpts {
+        all: argv.has("--all"),
+        active: mode == ReadMode::Tail,
+        latest: argv.has("--latest"),
+        cwd_scope: argv.cwd_scope(),
+    };
+    let record = match find_agent(sub, keyword.as_deref(), &opts)? {
+        Ok(record) => record,
+        Err(code) => return Ok(code),
+    };
+    let pid = record.record.pid;
+    let Some(log_path) = record.log_file() else {
+        return fail(sub, &format!("pid {pid}: no log_file recorded"));
+    };
+
+    let reader = reader_key()?;
+    let missing = match fs::metadata(log_path) {
+        Ok(meta) if meta.is_file() => None,
+        Ok(_) => Some(format!("pid {pid}: log path is not a file: {log_path}")),
+        Err(_) => Some(format!("pid {pid}: log file not found at {log_path}")),
+    };
+    if let Some(problem) = missing {
+        record_read(&reader, pid);
+        return fail(sub, &problem);
     }
 
-    let keyword = if positionals.is_empty() {
-        None
+    let buf = read_file_tail(log_path, MAX_RENDER_BYTES).map_err(|_| OnlyJs)?;
+    let all_lines: Vec<String> = if record.is_stream() {
+        let text = String::from_utf8_lossy(&buf);
+        js::trim_end(&text)
+            .split('\n')
+            .map(str::to_string)
+            .collect()
     } else {
-        Some(positionals.join(" "))
-    };
-
-    if let Some(ref kw) = keyword {
-        let aliases = configured_remote_aliases();
-        if is_remote_keyword(kw, &aliases) {
-            return CliOutcome::HandBack;
+        let (cols, rows) = read_ptysize(pid)
+            .or_else(|| record.record.wrapper_pid.and_then(read_ptysize))
+            .unwrap_or((200, 50));
+        let cols = u16::try_from(cols).map_err(|_| OnlyJs)?;
+        let rows = u16::try_from(rows).map_err(|_| OnlyJs)?;
+        let lines = render(&buf, rows, cols, 0)?;
+        if lines.len() >= MAX_RENDER_ROWS {
+            return Err(OnlyJs);
         }
-    }
-
-    let record = match resolve_one(
-        keyword.as_deref(),
-        &ListOpts {
-            all,
-            active: false,
-            latest,
-            cwd_scope,
-        },
-    ) {
-        Ok(r) => r,
-        Err(ResolveError::HandBack) => return CliOutcome::HandBack,
-        Err(ResolveError::Message(msg)) => {
-            write_stderr(&format!("{msg}\n"));
-            return CliOutcome::Exit(1);
-        }
+        lines
     };
-
-    let Some(ref log_path) = record.record.log_file else {
-        write_stderr(&format!(
-            "pid {}: no log_file recorded\n",
-            record.record.pid
-        ));
-        return CliOutcome::Exit(1);
-    };
-
-    record_read(record.record.pid);
-
-    let meta = match fs::metadata(log_path) {
-        Ok(m) => m,
-        Err(_) => {
-            write_stderr(&format!(
-                "pid {}: log file not found at {log_path}\n",
-                record.record.pid
-            ));
-            return CliOutcome::Exit(1);
-        }
-    };
-    if !meta.is_file() {
-        write_stderr(&format!(
-            "pid {}: log path is not a file: {log_path}\n",
-            record.record.pid
-        ));
-        return CliOutcome::Exit(1);
-    }
-
-    let buf = match read_file_tail(log_path, MAX_RENDER_BYTES) {
-        Ok(b) => b,
-        Err(e) => {
-            write_stderr(&format!(
-                "pid {}: failed to read log at {log_path}: {e}\n",
-                record.record.pid
-            ));
-            return CliOutcome::Exit(1);
-        }
-    };
-
-    let (cols, rows) = read_ptysize(record.record.pid)
-        .or_else(|| record.record.wrapper_pid.and_then(read_ptysize))
-        .unwrap_or((200, 50));
-    let cols_u16 = u16::try_from(cols.clamp(1, u16::MAX as u32)).unwrap_or(200);
-    let rows_u16 = u16::try_from(rows.clamp(1, u16::MAX as u32)).unwrap_or(50);
-
-    let all_lines: Vec<String> = if record.record.mode.as_deref() == Some("stream") {
-        let s = String::from_utf8_lossy(&buf);
-        let trimmed = s.trim_end_matches('\n');
-        if trimmed.is_empty() {
-            Vec::new()
-        } else {
-            trimmed.split('\n').map(str::to_string).collect()
-        }
-    } else {
-        vterm::render_text(&buf, rows_u16, cols_u16)
-    };
+    record_read(&reader, pid);
 
     let total = all_lines.len();
     let win = resolve_read_window(&WindowOpts {
         total,
         lines: Some(&all_lines),
         mode: Some(mode),
-        n,
-        last,
-        head,
-        range: range.as_deref(),
-        before_line,
-        limit,
+        n: argv.count("-n"),
+        last: argv.count("--last"),
+        head: argv.count("--head"),
+        range: argv.text("--range"),
+        before_line: argv.count("--before-line"),
+        limit: argv.count("--limit"),
     });
 
-    let notes = read_notes();
-    let header = match notes.get(&record.record.pid) {
-        Some(note) => format!(
-            "[pid {}  {}  * {}]\n",
-            record.record.pid,
-            shorten_path(&record.record.cwd),
-            note
-        ),
-        None => format!(
-            "[pid {}  {}]\n",
-            record.record.pid,
-            shorten_path(&record.record.cwd)
-        ),
-    };
-    write_stderr(&header);
+    let note = read_notes()?
+        .remove(&pid)
+        .map_or_else(String::new, |n| format!("  * {n}"));
+    let cwd = shorten_path(&record.record.cwd);
+    write_stderr(&format!("[pid {pid}  {cwd}{note}]\n"));
 
-    let rendered = all_lines[win.start..win.end].join("\n");
-    if rendered.ends_with('\n') {
-        write_stdout(&rendered);
-    } else {
-        write_stdout(&format!("{rendered}\n"));
-    }
-
-    let first_visible = win.start + 1;
+    // `slice` of an empty window is an empty text.
     let shown = win.end.saturating_sub(win.start);
+    let mut rendered = all_lines[win.start..win.start + shown].join("\n");
+    if !rendered.ends_with('\n') {
+        rendered.push('\n');
+    }
+    write_stdout(&rendered);
+
     let mut hints = String::from("\n  ay ls                                 # list all agents\n");
     if win.start > 0 {
-        let page_sz = if shown > 0 { shown } else { READ_PAGE_DEFAULT };
+        let page = if shown > 0 { shown } else { READ_PAGE_DEFAULT };
         hints.push_str(&format!(
-            "  ay read {} --before-line {} --limit {}   # older lines (page up)\n",
-            record.record.pid, first_visible, page_sz
+            "  ay read {pid} --before-line {} --limit {page}   # older lines (page up)\n",
+            win.start + 1
         ));
     }
     hints.push_str(&format!(
-        "  ay read {} --range A:B            # lines A..B of {}\n\
-         \x20 ay tail -f {}              # follow live output\n\
-         \x20 ay send {} \"next: ...\"      # send a prompt\n",
-        record.record.pid, total, record.record.pid, record.record.pid
+        "  ay read {pid} --range A:B            # lines A..B of {total}\n\
+         \x20 ay tail -f {pid}              # follow live output\n\
+         \x20 ay send {pid} \"next: ...\"      # send a prompt\n"
     ));
     write_stderr(&hints);
-
-    CliOutcome::Exit(0)
+    Ok(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -3045,161 +3123,87 @@ Options:
   -h, --help         Show this help
 ";
 
-#[derive(Deserialize)]
-struct StoredResult {
-    written_at: Value,
-    result: Value,
-}
+const RESULT: Shape = Shape {
+    flags: &["-h", "--help", "--json", "--all", "--latest"],
+    texts: &["--cwd"],
+    counts: &[],
+};
 
-fn load_stored_result(pid: u32) -> Option<StoredResult> {
-    let p = global_dir().join("results").join(format!("{pid}.json"));
-    let raw = fs::read_to_string(p).ok()?;
-    serde_json::from_str(&raw).ok()
+/// The envelope an agent deposited, as `loadStoredResult` finds it.
+fn load_stored_result(pid: u32) -> Native<Option<Js>> {
+    let Ok(raw) = fs::read(global_dir().join("results").join(format!("{pid}.json"))) else {
+        return Ok(None);
+    };
+    match js::parse(&String::from_utf8_lossy(&raw)) {
+        js::Parsed::Value(v) => Ok(Some(v).filter(Js::truthy)),
+        js::Parsed::Invalid => Ok(None),
+        js::Parsed::OnlyJs => Err(OnlyJs),
+    }
 }
 
 pub fn run_result(args: &[String]) -> CliOutcome {
+    outcome(result(args))
+}
+
+fn result(args: &[String]) -> Native<i32> {
     if args.first().map(String::as_str) == Some("set") {
-        return CliOutcome::HandBack;
+        return Err(OnlyJs);
     }
-
-    let mut latest = false;
-    let mut all = true;
-    let mut cwd_scope: Option<String> = None;
-    let mut help = false;
-    let mut positionals: Vec<String> = Vec::new();
-
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        match a {
-            "-h" | "--help" => help = true,
-            "--json" => {}
-            "--all" => all = true,
-            "--latest" => latest = true,
-            "--cwd" => {
-                let Some(val) = args.get(i + 1) else {
-                    write_stderr("ay result: --cwd requires a directory\n");
-                    return CliOutcome::Exit(1);
-                };
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-                i += 1;
-            }
-            _ if a.starts_with("--cwd=") => {
-                let val = &a["--cwd=".len()..];
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-            "--wait" | "--timeout" | "--interval" | "--remote" => return CliOutcome::HandBack,
-            _ if a.starts_with("--timeout=")
-                || a.starts_with("--interval=")
-                || a.starts_with("--remote=") =>
-            {
-                return CliOutcome::HandBack;
-            }
-            "--" => {
-                positionals.extend(args[i + 1..].iter().cloned());
-                break;
-            }
-            _ if a.starts_with('-') => return CliOutcome::HandBack,
-            _ => positionals.push(a.to_string()),
-        }
-        i += 1;
-    }
-
-    if help {
+    let argv = read_args(args, &RESULT)?;
+    if wants_help(args) {
         write_stdout(RESULT_HELP);
-        return CliOutcome::Exit(0);
+        return Ok(0);
     }
-
-    let keyword = if positionals.is_empty() {
-        None
-    } else {
-        Some(positionals.join(" "))
+    let Some(keyword) = argv.keyword() else {
+        return fail(
+            "result",
+            "usage: ay result <keyword> [--wait] | ay result set '<json>'",
+        );
     };
-    if keyword.is_none() {
-        write_stderr("usage: ay result <keyword> [--wait] | ay result set '<json>'\n");
-        return CliOutcome::Exit(1);
-    }
-    if let Some(ref kw) = keyword {
-        let aliases = configured_remote_aliases();
-        if is_remote_keyword(kw, &aliases) {
-            return CliOutcome::HandBack;
-        }
-    }
-
-    let record = match resolve_one(
-        keyword.as_deref(),
-        &ListOpts {
-            all,
-            active: false,
-            latest,
-            cwd_scope,
-        },
-    ) {
-        Ok(r) => r,
-        Err(ResolveError::HandBack) => return CliOutcome::HandBack,
-        Err(ResolveError::Message(msg)) => {
-            write_stderr(&format!("{msg}\n"));
-            return CliOutcome::Exit(1);
-        }
+    stay_local(Some(&keyword), &configured_remote_aliases())?;
+    let opts = ListOpts {
+        all: true,
+        active: false,
+        latest: argv.has("--latest"),
+        cwd_scope: argv.cwd_scope(),
+    };
+    let record = match find_agent("result", Some(&keyword), &opts)? {
+        Ok(record) => record,
+        Err(code) => return Ok(code),
+    };
+    let pid = record.record.pid;
+    let answer = |found: bool| {
+        JsObj::new()
+            .with("pid", pid)
+            .with("cli", record.record.cli.as_str())
+            .with("cwd", record.record.cwd.as_str())
+            .with("found", found)
+    };
+    let print = |answer: JsObj| write_stdout(&format!("{}\n", Js::Obj(answer).stringify()));
+    let deposited = || -> Native<Option<JsObj>> {
+        let none = JsObj::new();
+        Ok(load_stored_result(pid)?.map(|stored| {
+            let stored = stored.as_obj().unwrap_or(&none);
+            answer(true)
+                .with_copied("written_at", stored, "written_at")
+                .with_copied("result", stored, "result")
+        }))
     };
 
-    if let Some(stored) = load_stored_result(record.record.pid) {
-        let payload = json!({
-            "pid": record.record.pid,
-            "cli": record.record.cli,
-            "cwd": record.record.cwd,
-            "found": true,
-            "written_at": stored.written_at,
-            "result": stored.result,
-        });
-        write_stdout(&format!("{payload}\n"));
-        return CliOutcome::Exit(0);
+    if let Some(found) = deposited()? {
+        print(found);
+        return Ok(0);
     }
-
-    let live = derive_live_state(&record);
-    if live.state == "stopped" || live.state == "unreachable" {
-        if let Some(stored) = load_stored_result(record.record.pid) {
-            let payload = json!({
-                "pid": record.record.pid,
-                "cli": record.record.cli,
-                "cwd": record.record.cwd,
-                "found": true,
-                "written_at": stored.written_at,
-                "result": stored.result,
-            });
-            write_stdout(&format!("{payload}\n"));
-            return CliOutcome::Exit(0);
-        }
-        let payload = json!({
-            "pid": record.record.pid,
-            "cli": record.record.cli,
-            "cwd": record.record.cwd,
-            "found": false,
-            "state": live.state,
-        });
-        write_stdout(&format!("{payload}\n"));
-        return CliOutcome::Exit(1);
+    let snapshot = status_snapshot(&record)?;
+    let state = snapshot.get("state").and_then(Js::as_str).unwrap_or("");
+    let over = state == "stopped" || state == "unreachable";
+    // It may have written its result on the way out.
+    if let Some(found) = if over { deposited()? } else { None } {
+        print(found);
+        return Ok(0);
     }
-
-    let payload = json!({
-        "pid": record.record.pid,
-        "cli": record.record.cli,
-        "cwd": record.record.cwd,
-        "found": false,
-        "state": live.state,
-    });
-    write_stdout(&format!("{payload}\n"));
-    CliOutcome::Exit(2)
+    print(answer(false).with("state", state));
+    Ok(if over { 1 } else { 2 })
 }
 
 // ---------------------------------------------------------------------------
@@ -3221,127 +3225,65 @@ Options:
   -h, --help         Show this help
 ";
 
+const NOTE: Shape = Shape {
+    flags: &["-h", "--help", "--clear", "--json", "--latest"],
+    texts: &["--cwd"],
+    counts: &[],
+};
+
 pub fn run_note(args: &[String]) -> CliOutcome {
-    let mut clear = false;
-    let mut json_out = false;
-    let mut latest = false;
-    let mut cwd_scope: Option<String> = None;
-    let mut help = false;
-    let mut positionals: Vec<String> = Vec::new();
+    outcome(annotate(args))
+}
 
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        match a {
-            "-h" | "--help" => help = true,
-            "--clear" => clear = true,
-            "--json" => json_out = true,
-            "--latest" => latest = true,
-            "--cwd" => {
-                let Some(val) = args.get(i + 1) else {
-                    write_stderr("ay note: --cwd requires a directory\n");
-                    return CliOutcome::Exit(1);
-                };
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-                i += 1;
-            }
-            _ if a.starts_with("--cwd=") => {
-                let val = &a["--cwd=".len()..];
-                let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-                cwd_scope = Some(
-                    lexical_resolve(&base, Path::new(val))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-            "--remote" => return CliOutcome::HandBack,
-            _ if a.starts_with("--remote=") => return CliOutcome::HandBack,
-            "--" => {
-                positionals.extend(args[i + 1..].iter().cloned());
-                break;
-            }
-            _ if a.starts_with('-') => return CliOutcome::HandBack,
-            _ => positionals.push(a.to_string()),
-        }
-        i += 1;
-    }
-
-    if help {
+fn annotate(args: &[String]) -> Native<i32> {
+    let argv = read_args(args, &NOTE)?;
+    if wants_help(args) {
         write_stdout(NOTE_HELP);
-        return CliOutcome::Exit(0);
+        return Ok(0);
     }
-
-    let Some(keyword) = positionals.first().cloned() else {
-        write_stderr("usage: ay note <keyword> [\"note text\"]  (omit text to clear)\n");
-        return CliOutcome::Exit(1);
+    let Some((keyword, text)) = argv.words.split_first() else {
+        return fail(
+            "note",
+            "usage: ay note <keyword> [\"note text\"]  (omit text to clear)",
+        );
     };
-
-    let aliases = configured_remote_aliases();
-    if is_remote_keyword(&keyword, &aliases) {
-        return CliOutcome::HandBack;
-    }
-
-    let record = match resolve_one(
-        Some(&keyword),
-        &ListOpts {
-            all: true,
-            active: false,
-            latest,
-            cwd_scope,
-        },
-    ) {
-        Ok(r) => r,
-        Err(ResolveError::HandBack) => return CliOutcome::HandBack,
-        Err(ResolveError::Message(msg)) => {
-            write_stderr(&format!("{msg}\n"));
-            return CliOutcome::Exit(1);
-        }
+    stay_local(Some(keyword), &configured_remote_aliases())?;
+    let opts = ListOpts {
+        all: true,
+        active: false,
+        latest: argv.has("--latest"),
+        cwd_scope: argv.cwd_scope(),
     };
-
-    let note_text = if clear {
+    let record = match find_agent("note", Some(keyword), &opts)? {
+        Ok(record) => record,
+        Err(code) => return Ok(code),
+    };
+    let pid = record.record.pid;
+    let text = if argv.has("--clear") {
         String::new()
     } else {
-        positionals[1..].join(" ")
+        text.join(" ")
     };
 
-    if note_text.is_empty() {
-        if let Err(e) = write_note(record.record.pid, "").and_then(|_| compact_notes()) {
-            write_stderr(&format!("ay note: failed to clear note: {e}\n"));
-            return CliOutcome::Exit(1);
-        }
-        if json_out {
-            write_stdout(&format!(
-                "{}\n",
-                json!({ "pid": record.record.pid, "note": Value::Null, "cleared": true })
-            ));
+    // A store that cannot be written is unchanged: the JavaScript says why.
+    write_note(pid, &text).map_err(|_| OnlyJs)?;
+    if text.is_empty() {
+        compact_notes()?;
+    }
+    if argv.has("--json") {
+        let answer = if text.is_empty() {
+            json!({ "pid": pid, "note": Value::Null, "cleared": true })
         } else {
-            write_stdout(&format!("cleared note for pid {}\n", record.record.pid));
-        }
-        return CliOutcome::Exit(0);
-    }
-
-    if let Err(e) = write_note(record.record.pid, &note_text) {
-        write_stderr(&format!("ay note: failed to write note: {e}\n"));
-        return CliOutcome::Exit(1);
-    }
-    if json_out {
-        write_stdout(&format!(
-            "{}\n",
-            json!({ "pid": record.record.pid, "note": note_text })
-        ));
+            json!({ "pid": pid, "note": text })
+        };
+        write_stdout(&format!("{answer}\n"));
+    } else if text.is_empty() {
+        write_stdout(&format!("cleared note for pid {pid}\n"));
     } else {
-        write_stdout(&format!(
-            "note set for pid {}: {}\n",
-            record.record.pid, note_text
-        ));
+        write_stdout(&format!("note set for pid {pid}: {text}\n"));
         write_stderr("\n  ay ls   # see updated note in list\n");
     }
-    CliOutcome::Exit(0)
+    Ok(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -3389,6 +3331,7 @@ mod tests {
             workdir: cwd.to_string(),
             workdir_source: "spawn",
             workdir_at: None,
+            raw: JsObj::new(),
         }
     }
 
@@ -3449,35 +3392,34 @@ mod tests {
     }
 
     #[test]
-    fn suggest_agents_includes_cli_in_scoring_and_output() {
-        let records = vec![
+    fn suggest_agents_scores_path_and_title_like_typescript() {
+        let mut records = vec![
             sample_record(
                 2001,
                 "claude",
-                "/tmp/demo/alpha",
+                "/tmp/demo/lumen",
                 None,
                 Some("111111111111"),
                 "active",
             ),
-            sample_record(
-                2002,
-                "codex",
-                "/tmp/demo/beta",
-                None,
-                Some("222222222222"),
-                "active",
-            ),
+            sample_record(2002, "codex", "/tmp/demo/beta", None, None, "active"),
         ];
-        // Typo on cli name ("claud") should suggest the claude agent
-        let near = suggest_agents(&records, "claud", 3);
-        assert_eq!(near.len(), 1);
-        assert_eq!(near[0].record.pid, 2001);
+        records[1].record.title = Some("Fix the parser".to_string());
+        let pids = |kw: &str| -> Vec<u32> {
+            let near = suggest_agents(&records, kw, 3);
+            near.iter().map(|r| r.record.pid).collect()
+        };
+        assert_eq!(pids("lumne"), [2001]);
+        assert_eq!(pids("parsr"), [2002]);
+        // Not by CLI name: `ts/subcommands.ts` does not look at it either.
+        assert_eq!(pids("claud"), [0u32; 0]);
+        assert_eq!(pids("2003"), [0u32; 0]);
 
-        let formatted = format_suggestions(&near);
-        assert!(formatted.contains("closest live agents:"));
-        assert!(formatted.contains("2001"));
-        assert!(formatted.contains("claude"));
-        assert!(formatted.contains("111111111111"));
+        let formatted = format_suggestions(&suggest_agents(&records, "lumne", 3));
+        assert_eq!(
+            formatted,
+            " — closest live agents:\n  2001  claude  111111111111  /tmp/demo/lumen"
+        );
     }
 
     #[test]
@@ -3647,7 +3589,8 @@ mod tests {
                 run_ls(&["--local".into(), "--json".into()]),
                 CliOutcome::Exit(0)
             );
-            assert_eq!(run_ls(&["--help".into()]), CliOutcome::Exit(0));
+            // yargs lays its help out by terminal width and locale
+            assert_eq!(run_ls(&["--help".into()]), CliOutcome::HandBack);
 
             // Remote / streaming flags hand back
             assert_eq!(run_ls(&["--watch".into()]), CliOutcome::HandBack);
@@ -3676,10 +3619,14 @@ mod tests {
                 CliOutcome::Exit(0)
             );
             assert_eq!(
-                run_ls(&["--idle-over".into(), "soon".into()]),
+                run_ls(&["--idle-over".into(), "0m".into()]),
                 CliOutcome::Exit(2)
             );
-            assert_eq!(run_ls(&["--idle-over".into()]), CliOutcome::Exit(2));
+            assert_eq!(
+                run_ls(&["--idle-over".into(), "soon".into()]),
+                CliOutcome::HandBack
+            );
+            assert_eq!(run_ls(&["--idle-over".into()]), CliOutcome::HandBack);
             assert_eq!(
                 run_ls(&["--idle-over".into(), "1h".into(), "--hosts".into()]),
                 CliOutcome::HandBack
@@ -3715,13 +3662,13 @@ mod tests {
         // idle_fields (2030-01-01T00:00:00.000Z = 1_893_456_000_000 ms)
         let at = 1_893_456_000_000i64;
         assert_eq!(
-            idle_fields(Some(at), at + 3 * H + 999),
+            idle_fields(Some(at as f64 + 0.25), at + 3 * H + 999),
             (Some("2030-01-01T00:00:00.000Z".to_string()), Some(3 * 3600))
         );
-        assert_eq!(idle_fields(Some(2000), 1000).1, Some(0));
+        assert_eq!(idle_fields(Some(2000.0), 1000).1, Some(0));
         assert_eq!(idle_fields(None, 1000), (None, None));
 
-        // build_ls_json_row includes last_active and idle_for_s, and
+        // ls_json_row includes last_active and idle_for_s, and
         // derive_last_active_at honors activity/<pid>.stdin
         with_temp_home(|home| {
             let pid = std::process::id();
@@ -3754,7 +3701,7 @@ mod tests {
                 permissions: None,
                 quota_wait: None,
             };
-            assert_eq!(derive_last_active_at(&rec), stdin_at);
+            assert_eq!(derive_last_active_at(&rec), stdin_at as f64);
 
             // A fresh FIFO file (viewer terminal auto-replies bump its mtime)
             // must not count as activity: the stdin marker alone decides.
@@ -3762,7 +3709,7 @@ mod tests {
             fs::write(&fifo, b"").unwrap();
             let mut with_fifo = rec.clone();
             with_fifo.fifo_file = Some(fifo.to_string_lossy().into_owned());
-            assert_eq!(derive_last_active_at(&with_fifo), stdin_at);
+            assert_eq!(derive_last_active_at(&with_fifo), stdin_at as f64);
 
             // An automated send stamps `<pid>.input`: it advances the idle clock
             // (max of the two markers) but never reads as human typing.
@@ -3775,9 +3722,9 @@ mod tests {
                 input_at.to_string(),
             )
             .unwrap();
-            assert_eq!(derive_last_active_at(&rec), input_at);
+            assert_eq!(derive_last_active_at(&rec), input_at as f64);
             assert!(!is_user_typing(pid), ".input must not trip is_user_typing");
-            assert_eq!(last_stdin_at(pid), Some(1000), ".stdin stays human-only");
+            assert_eq!(last_stdin_at(pid), Some(1000.0), ".stdin stays human-only");
             fs::remove_file(home.join("activity").join(format!("{pid}.input"))).unwrap();
             fs::write(
                 home.join("activity").join(format!("{pid}.stdin")),
@@ -3788,24 +3735,27 @@ mod tests {
             let enriched = EnrichedRecord::from_record(rec.clone());
             let live = LiveStateInfo {
                 state: "idle",
-                question: None,
-                activity: None,
-                log_mtime_ms: None,
-                screen_lines: None,
-                cost_usd: None,
-                pending_req: None,
+                question: Js::Null,
+                screen: None,
             };
-            let row = build_ls_json_row(&enriched, &live, Some(stdin_at), stdin_at + 90_500);
-            assert_eq!(row["last_active"], "2030-01-01T02:00:00.000Z");
-            assert_eq!(row["idle_for_s"], 90);
+            let row = ls_json_row(
+                &enriched,
+                &live,
+                None,
+                Some(stdin_at as f64),
+                stdin_at + 90_500,
+            );
+            assert!(Js::Obj(row).stringify().ends_with(
+                r#""workdir":"/tmp/demo/idle","workdir_source":"spawn","workdir_at":null,"state":"idle","question":null,"last_active":"2030-01-01T02:00:00.000Z","idle_for_s":90}"#
+            ));
 
             // filter_idle_over_records keeps live idle >= threshold and drops exited/recent
             let mut stopped = rec.clone();
             stopped.pid = 999_999;
             stopped.status = "exited".to_string();
             let mut map = HashMap::new();
-            map.insert(pid, stdin_at);
-            map.insert(stopped.pid, started);
+            map.insert(pid, stdin_at as f64);
+            map.insert(stopped.pid, started as f64);
             let filtered = filter_idle_over_records(
                 vec![enriched.clone(), EnrichedRecord::from_record(stopped)],
                 &map,
@@ -3823,7 +3773,8 @@ mod tests {
     #[test]
     fn ps_help_json_and_handback() {
         with_temp_home(|_home| {
-            assert_eq!(run_ps(&["--help".into()]), CliOutcome::Exit(0));
+            assert_eq!(run_ps(&["--help".into()]), CliOutcome::HandBack);
+            assert_eq!(run_ps(&["--sort=size".into()]), CliOutcome::HandBack);
             assert_eq!(run_ps(&["--json".into()]), CliOutcome::Exit(0));
             assert_eq!(run_ps(&["--procs".into()]), CliOutcome::HandBack);
             assert_eq!(
@@ -3879,7 +3830,8 @@ mod tests {
 
             // cat/read/tail/head work natively on static reads
             assert_eq!(
-                run_read(
+                read_log(
+                    "tail",
                     ReadMode::Tail,
                     &[
                         "project-alpha".into(),
@@ -3888,22 +3840,20 @@ mod tests {
                         "2".into()
                     ]
                 ),
-                CliOutcome::Exit(0)
+                Ok(0)
+            );
+            assert_eq!(read_log("head", ReadMode::Head, &["--help".into()]), Ok(0));
+            assert_eq!(
+                read_log("tail", ReadMode::Tail, &[pid.to_string(), "-f".into()]),
+                Err(OnlyJs)
             );
             assert_eq!(
-                run_read(ReadMode::Head, &["--help".into()]),
-                CliOutcome::Exit(0)
-            );
-            assert_eq!(
-                run_read(ReadMode::Tail, &[pid.to_string(), "-f".into()]),
-                CliOutcome::HandBack
-            );
-            assert_eq!(
-                run_read(
+                read_log(
+                    "tail",
                     ReadMode::Tail,
                     &[pid.to_string(), "--until".into(), "done".into()]
                 ),
-                CliOutcome::HandBack
+                Err(OnlyJs)
             );
 
             // note set and clear
@@ -3912,14 +3862,14 @@ mod tests {
                 CliOutcome::Exit(0)
             );
             assert_eq!(
-                read_notes().get(&pid).map(String::as_str),
+                read_notes().unwrap().get(&pid).map(String::as_str),
                 Some("working on pr3")
             );
             assert_eq!(
                 run_note(&[pid.to_string(), "--clear".into(), "--json".into()]),
                 CliOutcome::Exit(0)
             );
-            assert!(!read_notes().contains_key(&pid));
+            assert!(!read_notes().unwrap().contains_key(&pid));
 
             // result: alive with no result -> exit 2
             assert_eq!(run_result(&[pid.to_string()]), CliOutcome::Exit(2));
@@ -3940,5 +3890,241 @@ mod tests {
                 CliOutcome::HandBack
             );
         });
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn only_a_command_line_beyond_doubt_is_answered_here() {
+        for line in [
+            "a",
+            "12 -n 5",
+            "-n5 a",
+            "-n=5 a",
+            "--last=3 a",
+            "--cwd /tmp a b",
+            "a.b 0",
+        ] {
+            assert!(read_args(&words(line), &READ).is_ok(), "{line}");
+        }
+        for line in [
+            "a --lines 5",
+            "a -n",
+            "a -n x",
+            "a -n 1.5",
+            "a -n 1 -n 2",
+            "a --cwd",
+            "a --cwd --latest",
+            "a --latest true",
+            "a --no-latest",
+            "a -- b",
+            "007",
+            "1e3",
+            "0x10",
+            "1.50",
+            "\"a\"",
+            "",
+        ] {
+            assert!(read_args(&words(line), &READ).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn registries_merge_like_objects() {
+        with_temp_home(|home| {
+            let me = std::process::id();
+            fs::write(
+                home.join("pids.jsonl"),
+                format!(
+                    "{}\nnot json\n{}\n{}\n",
+                    r#"{"pid":ME,"cli":"claude","cwd":"/a","status":"active","started_at":5,"extra":1}"#,
+                    r#"{"status":"idle","pid":ME,"title":"t"}"#,
+                    r#"{"pid":4000000,"cli":"codex","cwd":"/b","status":"exited","started_at":6}"#,
+                )
+                .replace("ME", &me.to_string()),
+            )
+            .unwrap();
+            let live = list_records(None, &ListOpts::default()).unwrap();
+            assert_eq!(live.len(), 1);
+            assert_eq!(live[0].record.status, "idle");
+            assert_eq!(
+                Js::Obj(live[0].raw.clone()).stringify(),
+                format!(
+                    r#"{{"pid":{me},"cli":"claude","cwd":"/a","status":"idle","started_at":5,"extra":1,"title":"t"}}"#
+                )
+            );
+            // Fields that were never recorded stay out of the answer.
+            let snapshot = status_snapshot(&live[0]).unwrap();
+            assert_eq!(snapshot.get("exit_code"), None);
+            assert_eq!(snapshot.get("agent_id"), Some(&Js::Null));
+
+            // A row of another shape is the JavaScript's business.
+            fs::write(home.join("pids.jsonl"), "{\"pid\":1,\"cli\":\"claude\"}\n").unwrap();
+            assert_eq!(list_records(None, &ListOpts::default()).err(), Some(OnlyJs));
+            assert_eq!(run_status(&["x".into()]), CliOutcome::HandBack);
+        });
+    }
+
+    #[test]
+    fn a_stream_session_is_read_from_its_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rec = sample_record(1, "claude", "/tmp", None, None, "active");
+        let log = dir.path().join("1.raw.log");
+        rec.record.log_file = Some(log.to_string_lossy().into_owned());
+        let events = dir.path().join("1.events.jsonl");
+        let read = |text: &str| {
+            fs::write(&events, text).unwrap();
+            let cost = stream_cost(&events.to_string_lossy(), 1000, 100)?;
+            read_stream(&rec).map(|(state, question)| (state, question, cost))
+        };
+        let asked = r#"{"type":"needs_permission","tool":"Bash","input":{"z":1,"a":2}}"#;
+        assert_eq!(
+            read(&format!(
+                "{{\"type\":\"turn_end\",\"costUsd\":0.5}}\n{asked}\n"
+            )),
+            Ok((
+                "needs_input",
+                Some(r#"Bash: {"z":1,"a":2}"#.into()),
+                Some(0.5)
+            ))
+        );
+        // An event without its line end is not there yet.
+        assert_eq!(read(asked), Ok(("active", None, None)));
+        assert_eq!(read("{\"type\":\"error\"}\n"), Err(OnlyJs));
+    }
+
+    #[test]
+    fn the_last_cost_is_found_in_pieces_of_any_size() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_string_lossy().into_owned();
+        let cost = |text: &str, search, chunk| {
+            fs::write(&path, text).unwrap();
+            stream_cost(&path, search, chunk)
+        };
+        let turn = |c: &str| format!("{{\"type\":\"turn_end\",\"costUsd\":{c}}}\n");
+        let other = "{\"type\":\"text\",\"text\":\"costUsd\"}\n";
+        let text = format!(
+            "{}{}{}{}{}",
+            turn("0.5"),
+            turn("1.25"),
+            turn("null"),
+            other.repeat(3),
+            turn("9").trim_end()
+        );
+        for chunk in 1..text.len() as u64 + 2 {
+            assert_eq!(cost(&text, 10_000, chunk), Ok(Some(1.25)), "{chunk}");
+            assert_eq!(cost(other, 10_000, chunk), Ok(None), "{chunk}");
+            assert_eq!(cost(turn("2").trim_end(), 10_000, chunk), Ok(None));
+        }
+        // Too far back: the JavaScript has an index.
+        assert_eq!(cost(&text, 100, 50), Err(OnlyJs));
+        assert_eq!(cost("", 100, 50), Ok(None));
+        assert_eq!(stream_cost("/no/such/file", 100, 50), Ok(None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_is_not_waited_for_beyond_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().to_string_lossy().into_owned();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q", "-b", "topic", &here])
+            .status();
+        assert!(ok.unwrap().success());
+        let found = git_status([here.clone(), "/no/such/dir".into()].into());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[&here].branch.as_deref(), Some("topic"));
+        // An alias of the repository that never ends.
+        let alias = ["-c", "alias.nap=!exec sleep 60", "nap"];
+        let start = Instant::now();
+        assert_eq!(run_git(&alias, &here), None);
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A git that is killed would leave its lock on the index behind.
+    #[test]
+    fn git_status_does_not_write_to_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().to_string_lossy().into_owned();
+        let file = dir.path().join("file");
+        fs::write(&file, "text").unwrap();
+        for args in [&["init", "-q"][..], &["add", "file"]] {
+            let git = Command::new("git").args(args).current_dir(&here).status();
+            assert!(git.unwrap().success());
+        }
+        // The same text with another time: what git writes down when it may.
+        let time = SystemTime::now() - Duration::from_secs(3600);
+        let file = OpenOptions::new().write(true).open(&file).unwrap();
+        file.set_modified(time).unwrap();
+        let index = || fs::read(dir.path().join(".git/index")).unwrap();
+        let before = index();
+        assert!(run_git(&["status", "--porcelain=v2"], &here).is_some());
+        assert!(index() == before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_does_not_end_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut stubborn = Command::new("sh");
+        stubborn
+            .args([
+                "-c",
+                "trap '' TERM; echo $$ > pid; while :; do sleep 1; done",
+            ])
+            .current_dir(dir.path());
+        assert_eq!(printed_in_time(&mut stubborn), None);
+        let pid = fs::read_to_string(dir.path().join("pid")).unwrap();
+        let pid: libc::pid_t = pid.trim().parse().unwrap();
+        // It is this process's child, so the pid is not another's before this.
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut status = 0;
+        // SAFETY: plain syscall; `status` outlives it.
+        while unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } == 0 {
+            assert!(Instant::now() < end, "still running");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL);
+    }
+
+    #[test]
+    fn many_directories_are_asked_a_few_at_a_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static NOW: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        let dirs: HashSet<String> = (0..120).map(|i| i.to_string()).collect();
+        let found = ask_each(dirs.clone(), |dir| {
+            MOST.fetch_max(NOW.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(Duration::from_millis(2));
+            NOW.fetch_sub(1, SeqCst);
+            Some(dir.to_string())
+        });
+        assert_eq!(found.into_keys().collect::<HashSet<_>>(), dirs);
+        assert!(MOST.load(SeqCst) <= MOST_GITS);
+        // As many as run at the same time never answer: the others still do.
+        let found = ask_each(dirs, |dir| {
+            if dir.parse::<usize>().unwrap() < MOST_GITS {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            Some(dir.to_string())
+        });
+        assert_eq!(found.len(), 120 - MOST_GITS);
+    }
+
+    #[test]
+    fn sizes_print_like_human_bytes() {
+        let kib = 1024.0;
+        for (n, want) in [
+            (0.0, "0B"),
+            (1023.0, "1023B"),
+            (1.5 * kib, "1.5Ki"),
+            (100.5 * kib, "101Ki"),
+            (15.6 * kib * kib * kib, "15.6Gi"),
+        ] {
+            assert_eq!(human_bytes(Some(n)), want);
+        }
+        assert_eq!(human_bytes(None), "-");
     }
 }

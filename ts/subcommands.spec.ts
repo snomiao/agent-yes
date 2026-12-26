@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PASTE_END, PASTE_START } from "./bracketedPaste.ts";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "fs/promises";
-import { appendFileSync } from "fs";
+import { appendFileSync, renameSync, writeFileSync } from "fs";
 import { PassThrough } from "node:stream";
 import { tmpdir } from "os";
 import path from "path";
@@ -2806,6 +2806,13 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
     }
   }
 
+  // A keystroke marker written in place is empty for a moment, and a send that
+  // reads it then takes the user for not typing.
+  function stampTyping(marker: string) {
+    writeFileSync(`${marker}.new`, String(Date.now()));
+    renameSync(`${marker}.new`, marker);
+  }
+
   // `ay send <pid> <body> --source stdin` WITHOUT --force, so the --source backpressure
   // path (busy wait, draft/typing wait) is exercised.
   async function sendSourced(fifo: string, log: string, pid: number, body: string) {
@@ -2858,7 +2865,7 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
       process.env.AGENT_YES_STDIN_DRAFT_WAIT_MS = "1200";
       const { stdinActivityPath } = await loadModule();
       await mkdir(path.dirname(stdinActivityPath(process.pid)), { recursive: true });
-      const touch = () => writeFile(stdinActivityPath(process.pid), String(Date.now()));
+      const touch = () => stampTyping(stdinActivityPath(process.pid));
       let typing: ReturnType<typeof setInterval> | undefined;
       const timers: ReturnType<typeof setTimeout>[] = [];
       const chunks: string[] = [];
@@ -2866,12 +2873,7 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
         await withDrainedFifo(
           async (fifo) => {
             // Typing starts while the agent is still busy, and goes on after it idles.
-            timers.push(
-              setTimeout(
-                () => ((typing = setInterval(() => void touch(), 100)), void touch()),
-                150,
-              ),
-            );
+            timers.push(setTimeout(() => ((typing = setInterval(touch, 100)), touch()), 150));
             timers.push(setTimeout(() => appendFileSync(log, "\x1b[2J\x1b[H" + box), 500));
             const { code } = await sendSourced(fifo, log, process.pid, "piped-message");
             await new Promise((r) => setTimeout(r, 40));
@@ -3163,9 +3165,9 @@ describe("subcommands.cmdSend end-to-end submit-confirm wiring", () => {
         // send is parked by the typing guard (parkReason already set) behind it.
         const { stdinActivityPath } = await loadModule();
         await mkdir(path.dirname(stdinActivityPath(process.pid)), { recursive: true });
-        const touch = () => writeFile(stdinActivityPath(process.pid), String(Date.now()));
-        await touch();
-        typing = setInterval(() => void touch(), 400);
+        const touch = () => stampTyping(stdinActivityPath(process.pid));
+        touch();
+        typing = setInterval(touch, 400);
         await withDrainedFifo(
           async (fifo) => {
             const { code } = await send(fifo, log, "second", [], "claude", false);

@@ -607,6 +607,8 @@ jobs:
       # On all four, on pull requests, the same for the TypeScript runner
       # (ts/agentNice.bun.spec.ts: niceCommand, and spawnAgent under bun-pty);
       # no other job runs it on macOS.
+      # Then the `ay` commands the binary answers itself, against the
+      # TypeScript, command by command (rs/parity/cases.mjs).
       parity-platforms: '["linux-x64","linux-arm64","darwin-arm64","darwin-x64"]'
       parity-timeout-minutes: 45
       parity: >-
@@ -618,6 +620,7 @@ jobs:
         && cargo test --test front_door_orphan); fi
         && bun tests/front-door/e2e.ts --native "$RUSTIFY_BIN_DIR/agent-yes-native"
         --launcher "$(dirname "$RUSTIFY_PARITY")/../npm/launcher.cjs"
+        && node rs/parity/run.mjs --runner "$RUSTIFY_PARITY" --native "$RUSTIFY_BIN_DIR/agent-yes-native"
 
   # The publish path of the packed release, without publishing: the script
   # the rehearsal, the native beta and the stable channel call

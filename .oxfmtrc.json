@@ -2,6 +2,8 @@
   "ignorePatterns": [
     "lab/ui/vendor/**",
     "tests/fixtures/front-door/**",
+    "rs/parity.json",
+    "rs/parity/known.json",
     "updates.mjs",
     "updates.d.mts"
   ]
