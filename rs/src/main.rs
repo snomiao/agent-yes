@@ -190,6 +190,7 @@ fn main() -> Result<()> {
                     std::process::exit(code);
                 }
             }
+            agent_yes::own_env::take_back();
             runner_main(None)
         }
         Role::Orphan(orphan) => front_door_os::orphan_exit(&orphan),
@@ -202,12 +203,15 @@ fn main() -> Result<()> {
             match checked {
                 Checked::Answer(text) => front_door_os::answer(&command, &text),
                 Checked::Native { args, banner } => {
+                    agent_yes::own_env::take_back();
                     front_door_os::start_native(&command, &banner);
                     runner_main(Some(args))
                 }
                 Checked::NativeSubcommand(args) => {
                     let outcome = match args.first().map(String::as_str) {
                         Some("usage") => {
+                            // Where the agents of a project keep their files.
+                            agent_yes::own_env::take_back();
                             cli_read::CliOutcome::Exit(usage::cli::run_usage(&args[1..]))
                         }
                         Some("reap") => cli_read::CliOutcome::Exit(reaper::run_reap(&args[1..])),

@@ -33,6 +33,16 @@ export function canExecReplace(): boolean {
   );
 }
 
+/**
+ * Takes `names` out of what this process was started with, which bun-pty gives
+ * to a program in any case. `delete process.env.NAME` leaves it there in bun.
+ */
+export function unsetenv(names: string[]): void {
+  if (process.platform === "win32" || !names.length) return;
+  const { symbols } = dlopen(LIBC, { unsetenv: { args: ["ptr"], returns: FFIType.i32 } });
+  for (const name of names.map(cstr)) symbols.unsetenv(ptr(name));
+}
+
 export function execReplace(
   file: string,
   args: string[],

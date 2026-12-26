@@ -4,6 +4,9 @@
 // anything below that touches the cwd (the eager config load, execa, bun-pty)
 // would crash with a raw stack trace first. See ts/cwdGuard.ts.
 import "./cwdGuard.ts";
+// Second: it tells the user's variables from those of a .env file here, which
+// it can only do before anything changes process.env. See ts/ownEnv.ts.
+import "./ownEnv.ts";
 import { argv } from "process";
 import { spawn } from "child_process";
 import { resolve } from "node:path";
@@ -41,7 +44,15 @@ const runtimeNote = () => {
 // tracked like any other (see ts/box/launch.ts). The shim itself runs
 // dist/box-exec.js, never this file. Before the worktree/subcommand blocks,
 // which would otherwise see `box` as the first word.
-if (process.argv[2] === "box" && !invokedCliName(process.argv)) {
+const isBox = process.argv[2] === "box" && !invokedCliName(process.argv);
+if (isBox || process.env.AY_BOX_RUN) {
+  // With AY_BOX_RUN it is that launch, started again after an update, in a clone
+  // that may have a .env file of its own.
+  const { dropTheirs, sayNotTaken } = await import("./ownEnv.ts");
+  const unused = dropTheirs();
+  if (isBox) sayNotTaken("box", unused);
+}
+if (isBox) {
   if (process.platform === "win32") {
     console.error("ay box: not supported on Windows yet — run it under WSL, macOS or Linux.");
     process.exit(1);

@@ -20,6 +20,7 @@
 //! falls back to "inherit the daemon env unchanged" — spawning must never
 //! break because env recovery did.
 
+use crate::own_env::{own_env, own_var};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
@@ -69,7 +70,7 @@ fn compute() -> Option<HashMap<String, String>> {
 /// one; under launchd it usually doesn't, so fall back through the common
 /// defaults (zsh first — it is the macOS default since Catalina).
 fn pick_shell() -> Option<String> {
-    if let Ok(sh) = std::env::var("SHELL") {
+    if let Some(sh) = own_var("SHELL").and_then(|sh| sh.into_string().ok()) {
         if !sh.trim().is_empty() && Path::new(&sh).exists() {
             return Some(sh);
         }
@@ -86,7 +87,11 @@ fn pick_shell() -> Option<String> {
 /// timeout loop.
 fn run_env_dump(shell: &str, timeout_ms: u64) -> Option<Vec<u8>> {
     let script = format!(r#"printf %s "{DELIM}"; env -0; printf %s "{DELIM}""#);
-    let mut child = std::process::Command::new(shell)
+    // Not the .env values of the daemon's directory: they could choose the rc files.
+    // But its PATH as it is, which under `npm run` has the project's
+    // node_modules/.bin: an agent started from there finds the same programs.
+    let mut child = own_env(&mut std::process::Command::new(shell))
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .args(["-lic", &script])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

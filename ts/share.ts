@@ -24,6 +24,7 @@ import {
   unpackEnvelope,
 } from "../lab/ui/e2e.js";
 import { getInstalledPackage } from "./versionChecker.ts";
+import { ownFetch, ownSocket } from "./ownFetch.ts";
 
 const SUB = "ay-signal-1";
 // MAX_CHUNK is imported from e2e.js; ICE is replaced by STUN + getIceServers (TURN) below.
@@ -119,7 +120,7 @@ export async function getIceServers(): Promise<IceServer[]> {
   if (iceCache && iceCache.exp > Date.now()) return iceCache.servers;
   const ttl = 3600; // credential lifetime, seconds
   try {
-    const r = await fetch(
+    const r = await ownFetch(
       `https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`,
       {
         method: "POST",
@@ -332,9 +333,20 @@ async function ensureAddon(ndDir: string): Promise<void> {
     const require = createRequire(import.meta.url);
     const binJs = require.resolve("prebuild-install/bin.js", { paths: [ndDir] });
     const { spawnSync } = await import("child_process");
+    const { ownInstall } = await import("./ownEnv.ts");
+    const own = ownInstall();
+    if (own.blocked !== null) {
+      process.stderr.write(`not fetching node-datachannel's binary from here: ${own.blocked}\n`);
+      return;
+    }
     process.stderr.write("fetching node-datachannel prebuilt binary (one-time)…\n");
     // process.execPath is bun (or node) — both execute the prebuild-install CLI.
-    spawnSync(process.execPath, [binJs, "-r", "napi"], { cwd: ndDir, stdio: "ignore" });
+    // npm_config_* says where that downloads from, and the binary stays installed.
+    spawnSync(process.execPath, [binJs, "-r", "napi"], {
+      cwd: ndDir,
+      env: own.env,
+      stdio: "ignore",
+    });
   } catch {
     /* best effort — the import below surfaces a clear error if it's still missing */
   }
@@ -521,7 +533,7 @@ export async function startShare(
 
   const connectSignaling = (onReady: () => void) => {
     if (closed) return; // a reconnect timer queued before close() must not revive it
-    const ws = new WebSocket(`${wsScheme}://${host}/${room}`, [SUB]);
+    const ws = ownSocket(`${wsScheme}://${host}/${room}`, [SUB]);
     currentWs = ws;
     const signalStartedAt = performance.now();
     let ready = false;

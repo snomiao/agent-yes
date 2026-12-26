@@ -1,4 +1,5 @@
 import { logger } from "./logger.ts";
+import { heldNames } from "./ownEnv.ts";
 import type { IPty as IPtyNode } from "node-pty";
 import type { IPty as IPtyBun } from "bun-pty";
 // its recommened to use bun-pty in windows, since node-pty is super complex to install there, requires a 10G M$ build tools
@@ -27,6 +28,10 @@ type PtyModule = typeof import("node-pty") | typeof import("bun-pty");
 let pty: PtyModule;
 try {
   pty = await getPty();
+  // bun-pty gives a program what this process was started with, too. An agent
+  // would have the directory's values twice, and could not take one back.
+  if (globalThis.Bun && heldNames.length)
+    await import("./execReplace.ts").then((m) => m.unsetenv(heldNames)).catch(() => {});
 } catch (error) {
   pty = new Proxy({} as PtyModule, {
     get() {

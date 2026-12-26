@@ -22,9 +22,10 @@ import {
   type McpDeviceCredential,
 } from "./mcpRelay.ts";
 import { MCP_ENDPOINT_PATH } from "./mcpTools.ts";
+import { ownFetch } from "./ownFetch.ts";
 
 export interface McpCliDeps {
-  fetch: typeof fetch;
+  fetch: typeof ownFetch;
   out: (s: string) => void;
   err: (s: string) => void;
   sleep: (ms: number) => Promise<void>;
@@ -35,7 +36,7 @@ export interface McpCliDeps {
 }
 
 export const defaultDeps = (): McpCliDeps => ({
-  fetch,
+  fetch: ownFetch,
   out: (s) => process.stdout.write(s),
   err: (s) => process.stderr.write(s),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

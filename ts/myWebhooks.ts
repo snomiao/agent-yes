@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import yargs from "yargs";
+import { cmdMyAccount, printMyHelp, requireAccountToken } from "./myAccount.ts";
 import {
   WebhookRouteStore,
   type WebhookRouteBatch,
@@ -17,6 +18,7 @@ import {
   type WebhookRouteFilters,
 } from "./webhookRouteStore.ts";
 import { stopOutput } from "./exitAfterOutput.ts";
+import { ownFetch, ownSocket } from "./ownFetch.ts";
 
 export type Endpoint = {
   id: string;
@@ -65,7 +67,7 @@ export interface MyWebhooksDeps {
   send: (args: string[]) => Promise<number>;
   restart: (args: string[]) => Promise<number>;
   listRecords: (keyword: string | undefined, opts: CommonOpts) => Promise<AgentRecord[]>;
-  fetch?: typeof fetch;
+  fetch?: typeof ownFetch;
   webSocket?: (url: string) => WebSocket;
   sleep?: (ms: number) => Promise<unknown>;
   /** Stream handshake deadline (until `hello`) and heartbeat period; tests shorten them. */
@@ -75,7 +77,6 @@ export interface MyWebhooksDeps {
 
 type StreamFilters = WebhookRouteFilters & { all: true };
 
-const API_DEFAULT = "https://agent-yes.com";
 const SEND_EXIT_QUEUED = 4;
 
 /** Commit a delivered batch; a failed, unparked send is abandoned so it retries promptly. */
@@ -119,12 +120,12 @@ class WebhookApiError extends Error {
 
 class WebhookApi {
   readonly origin: string;
-  private readonly requestFetch: typeof fetch;
+  private readonly requestFetch: typeof ownFetch;
 
   constructor(
     readonly token: string,
-    origin = process.env.AGENT_YES_API_URL || API_DEFAULT,
-    fetchImpl: typeof fetch = fetch,
+    origin: string,
+    fetchImpl: typeof ownFetch = ownFetch,
   ) {
     this.origin = origin.replace(/\/+$/u, "");
     this.requestFetch = fetchImpl;
@@ -155,16 +156,10 @@ class WebhookApi {
   }
 }
 
-function accountToken(): string {
-  const token = process.env.AGENT_YES_TOKEN?.trim();
-  if (token) return token;
-  throw new Error(
-    "ay my webhooks: sign in required. Open https://agent-yes.com/webhooks/, create a CLI token, then set AGENT_YES_TOKEN. No anonymous webhook access is available.",
-  );
-}
-
-function api(deps: MyWebhooksDeps): WebhookApi {
-  return new WebhookApi(accountToken(), process.env.AGENT_YES_API_URL || API_DEFAULT, deps.fetch);
+/** The effective account token (AGENT_YES_TOKEN, else `ay my login`'s file) and its bound origin. */
+async function api(deps: MyWebhooksDeps): Promise<WebhookApi> {
+  const { token, origin } = await requireAccountToken("ay my webhooks");
+  return new WebhookApi(token, origin, deps.fetch);
 }
 
 function splitList(values: unknown): string[] | undefined {
@@ -258,19 +253,23 @@ function printWebhooksHelp(): void {
       `  ay my webhooks show-event <route> <seq>\n` +
       `  ay my webhooks test <id>\n` +
       `  ay my webhooks log <id> [--since N] [--before N] [--limit N]\n\n` +
-      `Set AGENT_YES_TOKEN to the one-time CLI token created at ` +
-      `https://agent-yes.com/webhooks/.\n`,
+      `Create a one-time CLI token at https://agent-yes.com/webhooks/, then run ` +
+      `ay my login (AGENT_YES_TOKEN remains an override).\n`,
   );
 }
 
 export async function cmdMy(rest: string[], deps: MyWebhooksDeps): Promise<number> {
   const noun = rest[0];
   if (!noun || noun === "help" || noun === "-h" || noun === "--help") {
-    process.stdout.write("Usage: ay my webhooks <command>\n");
+    printMyHelp();
     return 0;
   }
+  if (noun === "login" || noun === "logout" || noun === "auth")
+    return cmdMyAccount(noun, rest.slice(1), { fetch: deps.fetch });
   if (noun !== "webhooks" && noun !== "webhook")
-    throw new Error(`ay my: unknown account command "${noun}" (available: webhooks)`);
+    throw new Error(
+      `ay my: unknown account command "${noun}" (available: login, logout, auth, webhooks)`,
+    );
   return cmdWebhooks(rest.slice(1), deps);
 }
 
@@ -319,7 +318,8 @@ async function listEndpoints(rest: string[], deps: MyWebhooksDeps): Promise<numb
   const argv = await parser(rest, "Usage: ay my webhooks [ls] [--json]")
     .option("json", { type: "boolean", default: false })
     .parseAsync();
-  const result = await api(deps).list();
+  const client = await api(deps);
+  const result = await client.list();
   if (argv.json) printJson(result);
   else {
     const limits = result.usage.limits;
@@ -352,7 +352,8 @@ async function newEndpoint(rest: string[], deps: MyWebhooksDeps): Promise<number
   const kind = String(argv._[0] ?? "");
   if (kind !== "github" && kind !== "custom")
     throw new Error("usage: ay my webhooks new <github|custom>");
-  const result = await api(deps).request<Endpoint & { secret: string; secretShownOnce: true }>("", {
+  const client = await api(deps);
+  const result = await client.request<Endpoint & { secret: string; secretShownOnce: true }>("", {
     method: "POST",
     body: JSON.stringify({
       kind,
@@ -391,7 +392,8 @@ async function showEndpoint(rest: string[], deps: MyWebhooksDeps): Promise<numbe
     .option("json", { type: "boolean", default: false })
     .parseAsync();
   const id = requiredPosition(argv._[0], "webhook id");
-  const result = await api(deps).request<Endpoint>(`/${encodeURIComponent(id)}`);
+  const client = await api(deps);
+  const result = await client.request<Endpoint>(`/${encodeURIComponent(id)}`);
   if (argv.json) printJson(result);
   else printJson(result);
   return 0;
@@ -400,7 +402,8 @@ async function showEndpoint(rest: string[], deps: MyWebhooksDeps): Promise<numbe
 async function removeEndpoint(rest: string[], deps: MyWebhooksDeps): Promise<number> {
   const argv = await parser(rest, "Usage: ay my webhooks rm <id>").parseAsync();
   const id = requiredPosition(argv._[0], "webhook id");
-  await api(deps).request(`/${encodeURIComponent(id)}`, { method: "DELETE" });
+  const client = await api(deps);
+  await client.request(`/${encodeURIComponent(id)}`, { method: "DELETE" });
   process.stdout.write(`deleted ${id}\n`);
   return 0;
 }
@@ -410,7 +413,8 @@ async function rotateEndpoint(rest: string[], deps: MyWebhooksDeps): Promise<num
     .option("json", { type: "boolean", default: false })
     .parseAsync();
   const id = requiredPosition(argv._[0], "webhook id");
-  const result = await api(deps).request<{
+  const client = await api(deps);
+  const result = await client.request<{
     id: string;
     secret: string;
     previousSecretValidUntil: number;
@@ -439,7 +443,8 @@ async function editEndpoint(rest: string[], deps: MyWebhooksDeps): Promise<numbe
   const hasFilters = [argv.kind, argv.action].some((value) => value !== undefined);
   if (hasFilters) body.filters = endpointFiltersFrom(argv as Record<string, unknown>);
   if (!Object.keys(body).length) throw new Error("ay my webhooks edit: no changes specified");
-  const result = await api(deps).request(`/${encodeURIComponent(id)}`, {
+  const client = await api(deps);
+  const result = await client.request(`/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(body),
   });
@@ -453,7 +458,8 @@ async function testEndpoint(rest: string[], deps: MyWebhooksDeps): Promise<numbe
     .option("json", { type: "boolean", default: false })
     .parseAsync();
   const id = requiredPosition(argv._[0], "webhook id");
-  const result = await api(deps).request(`/${encodeURIComponent(id)}/test`, {
+  const client = await api(deps);
+  const result = await client.request(`/${encodeURIComponent(id)}/test`, {
     method: "POST",
     body: "{}",
   });
@@ -483,7 +489,8 @@ async function endpointLog(rest: string[], deps: MyWebhooksDeps): Promise<number
   }
   const query = new URLSearchParams({ since: String(argv.since), limit: String(argv.limit) });
   if (argv.before !== undefined) query.set("before", String(argv.before));
-  const result = await api(deps).request<{
+  const client = await api(deps);
+  const result = await client.request<{
     events: Array<{ seq: number; receivedAt: number; delivery: string; event: WebhookEventValue }>;
     first: number;
     last: number;
@@ -530,7 +537,7 @@ async function subscribe(rest: string[], deps: MyWebhooksDeps): Promise<number> 
     .option("json", { type: "boolean", default: false });
   const argv = await y.parseAsync();
   const selector = requiredPosition(argv._[0], "webhook id or kind");
-  const client = api(deps);
+  const client = await api(deps);
   const { endpoints } = await resolveEndpoints(client, selector);
   const abort = new AbortController();
   let seen = false;
@@ -584,7 +591,7 @@ async function routeEvents(rest: string[], deps: MyWebhooksDeps): Promise<number
   // Path selectors are resolved up front so the durable route identity (and the
   // persisted target) never depends on the directory the command was run from.
   const target = canonicalRouteTarget(rawTarget);
-  const client = api(deps);
+  const client = await api(deps);
   const resolved = await resolveEndpoints(client, selector, { allowEmpty: true });
   const { endpoints, accountId } = resolved;
   const config: WebhookRouteConfig = {
@@ -991,7 +998,7 @@ export async function superviseStream(options: StreamOptions): Promise<void> {
 export async function streamOnce(
   options: StreamOptions,
 ): Promise<{ since: number; reconnect: boolean }> {
-  const create = options.deps.webSocket ?? ((url: string) => new WebSocket(url));
+  const create = options.deps.webSocket ?? ((url: string) => ownSocket(url));
   const socket = create(options.endpoint.streamUrl);
   let cursor = options.since;
   let replayPending = false;

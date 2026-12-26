@@ -22,6 +22,7 @@ use crate::cli_control::{
     ancestor_pids_from_table, pid_ownership_verdict, read_ancestry_table, stay_unreachable,
     PidOwnership,
 };
+use crate::own_env::own_env;
 use crate::pid_store::{is_process_alive, PidRecord};
 use crate::serve::host_stats;
 use crate::serve::meta::{match_badges, parse_porcelain_v2, GitInfo, TYPING_BADGE};
@@ -1723,18 +1724,19 @@ where
 }
 
 fn run_git(args: &[&str], dir: &str) -> Option<String> {
-    let mut git = Command::new("git");
-    // Without a lock on the index: a git that is killed would leave it behind.
-    git.args(args)
-        .current_dir(dir)
-        .env("GIT_OPTIONAL_LOCKS", "0");
-    printed_in_time(git)
+    printed_in_time(
+        own_env(&mut Command::new("git"))
+            .args(args)
+            .current_dir(dir)
+            // Without a lock on the index: a git that is killed would leave it behind.
+            .env("GIT_OPTIONAL_LOCKS", "0"),
+    )
 }
 
 /// What a command prints, if it succeeds within `GIT_TIMEOUT`. It has ended
 /// afterwards, or was killed; processes it started itself (git by a wrapper
 /// script, say) are left to end by themselves.
-fn printed_in_time(mut command: Command) -> Option<String> {
+fn printed_in_time(command: &mut Command) -> Option<String> {
     let deadline = Instant::now() + GIT_TIMEOUT;
     let mut git = command
         .stdin(Stdio::null())
@@ -2332,7 +2334,7 @@ fn count_zombies() -> usize {
             })
             .count();
     }
-    std::process::Command::new("ps")
+    own_env(&mut Command::new("ps"))
         .args(["-eo", "pid=,state="])
         .output()
         .map_or(0, |out| {
@@ -4073,7 +4075,7 @@ mod tests {
                 "trap '' TERM; echo $$ > pid; while :; do sleep 1; done",
             ])
             .current_dir(dir.path());
-        assert_eq!(printed_in_time(stubborn), None);
+        assert_eq!(printed_in_time(&mut stubborn), None);
         let pid = fs::read_to_string(dir.path().join("pid")).unwrap();
         let pid: libc::pid_t = pid.trim().parse().unwrap();
         // It is this process's child, so the pid is not another's before this.

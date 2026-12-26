@@ -9,6 +9,7 @@ import {
   getInstalledPackage,
   versionString,
 } from "./versionChecker.ts";
+import { ownInstall, runClean } from "./ownEnv.ts";
 
 vi.mock("execa", () => ({ execaCommand: vi.fn().mockResolvedValue({}) }));
 vi.mock("fs/promises", () => ({
@@ -51,7 +52,25 @@ vi.mock("child_process", () => ({
   }),
 }));
 
+// What the check and the install are run with has its own specs (ownEnv.spec.ts).
+vi.mock("./ownEnv.ts", () => ({
+  DOTENV_MARK: "UPDATES_ENV_AGENT_YES",
+  ownEnv: () => ({}),
+  selfEnv: () => ({ HELD_BACK: "1" }),
+  ownInstall: vi.fn(),
+  runClean: vi.fn(),
+}));
+const OWN = { cwd: "/home/user/.cache/agent-yes", env: { PATH: "/usr/bin" }, blocked: null };
+
+/** The registry answers `version`. */
+const registrySays = (version: string) => vi.mocked(runClean).mockResolvedValue(version);
+
 describe("versionChecker", () => {
+  beforeEach(() => {
+    vi.mocked(ownInstall).mockReturnValue(OWN);
+    vi.mocked(runClean).mockReset();
+  });
+
   describe("compareVersions", () => {
     it("should return 0 for equal versions", () => {
       expect(compareVersions("1.0.0", "1.0.0")).toBe(0);
@@ -130,38 +149,23 @@ describe("versionChecker", () => {
   });
 
   describe("fetchLatestVersion", () => {
-    beforeEach(() => {
-      vi.stubGlobal("fetch", vi.fn());
-    });
-
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
+    // The request itself, with real answers: ownEnv.spec.ts.
     it("should return version from npm registry", async () => {
-      vi.mocked(fetch).mockResolvedValue({
-        ok: true,
-        json: async () => ({ version: "1.2.3" }),
-      } as Response);
-
-      const version = await fetchLatestVersion();
-      expect(version).toBe("1.2.3");
+      registrySays("1.2.3");
+      expect(await fetchLatestVersion()).toBe("1.2.3");
+      expect(vi.mocked(runClean).mock.calls[0]?.[1]).toEqual([
+        "https://registry.npmjs.org/agent-yes/latest",
+      ]);
     });
 
-    it("should return null on non-ok response", async () => {
-      vi.mocked(fetch).mockResolvedValue({
-        ok: false,
-      } as Response);
-
-      const version = await fetchLatestVersion();
-      expect(version).toBeNull();
+    it("should return null when the registry gives none", async () => {
+      registrySays("");
+      expect(await fetchLatestVersion()).toBeNull();
     });
 
-    it("should return null on network error", async () => {
-      vi.mocked(fetch).mockRejectedValue(new Error("network error"));
-
-      const version = await fetchLatestVersion();
-      expect(version).toBeNull();
+    it("should return null when it cannot be asked", async () => {
+      vi.mocked(runClean).mockRejectedValue(new Error("timed out"));
+      expect(await fetchLatestVersion()).toBeNull();
     });
   });
 
@@ -176,7 +180,6 @@ describe("versionChecker", () => {
       vi.mocked(gi.canUpdate).mockReturnValue(true);
       vi.mocked(gi.versionOf).mockReturnValue(null);
       _setInstalledPackageForTesting(null);
-      vi.stubGlobal("fetch", vi.fn());
       vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       // Use a mock for process.exit to prevent actual exit in tests
       vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
@@ -192,7 +195,7 @@ describe("versionChecker", () => {
     it("should skip when AGENT_YES_NO_UPDATE is set", async () => {
       process.env.AGENT_YES_NO_UPDATE = "1";
       await checkAndAutoUpdate();
-      expect(fetch).not.toHaveBeenCalled();
+      expect(runClean).not.toHaveBeenCalled();
     });
 
     it("should skip when running from a git dev checkout", async () => {
@@ -200,14 +203,14 @@ describe("versionChecker", () => {
       // Make the .git check return true so the dev-checkout guard triggers
       vi.mocked(fs.existsSync).mockReturnValueOnce(true);
       await checkAndAutoUpdate();
-      expect(fetch).not.toHaveBeenCalled();
+      expect(runClean).not.toHaveBeenCalled();
     });
 
     it("should skip when AGENT_YES_UPDATED matches current version", async () => {
       const pkg = await import("../package.json");
       process.env.AGENT_YES_UPDATED = pkg.default.version;
       await checkAndAutoUpdate();
-      expect(fetch).not.toHaveBeenCalled();
+      expect(runClean).not.toHaveBeenCalled();
     });
 
     it("does NOT install `latest` over a newer prerelease — the downgrade, end to end", async () => {
@@ -266,7 +269,7 @@ describe("versionChecker", () => {
         JSON.stringify({ checkedAt: Date.now(), latestVersion: "0.0.1" }) as any,
       );
       await checkAndAutoUpdate();
-      expect(fetch).not.toHaveBeenCalled();
+      expect(runClean).not.toHaveBeenCalled();
       expect(process.stderr.write).not.toHaveBeenCalled();
     });
 
@@ -288,10 +291,7 @@ describe("versionChecker", () => {
       const { execaCommand } = await import("execa");
       const { execFileSync } = await import("child_process");
       vi.mocked(readFile).mockRejectedValueOnce(new Error("no cache"));
-      vi.mocked(fetch).mockResolvedValue({
-        ok: true,
-        json: async () => ({ version: "999.0.0" }),
-      } as Response);
+      registrySays("999.0.0");
       await checkAndAutoUpdate();
       expect(writeFile).toHaveBeenCalled();
       expect(execaCommand).toHaveBeenCalled();
@@ -302,10 +302,7 @@ describe("versionChecker", () => {
       const { readFile, writeFile } = await import("fs/promises");
       const { execaCommand } = await import("execa");
       vi.mocked(readFile).mockRejectedValueOnce(new Error("no cache"));
-      vi.mocked(fetch).mockResolvedValue({
-        ok: true,
-        json: async () => ({ version: "0.0.1" }),
-      } as Response);
+      registrySays("0.0.1");
       await checkAndAutoUpdate();
       expect(writeFile).toHaveBeenCalled();
       expect(execaCommand).not.toHaveBeenCalled();
@@ -314,7 +311,7 @@ describe("versionChecker", () => {
     it("should silently handle fetch failure", async () => {
       const { readFile } = await import("fs/promises");
       vi.mocked(readFile).mockRejectedValueOnce(new Error("no cache"));
-      vi.mocked(fetch).mockRejectedValue(new Error("network error"));
+      vi.mocked(runClean).mockRejectedValue(new Error("network error"));
       await expect(checkAndAutoUpdate()).resolves.toBeUndefined();
     });
 
@@ -322,10 +319,7 @@ describe("versionChecker", () => {
     async function behindFresh() {
       const { readFile } = await import("fs/promises");
       vi.mocked(readFile).mockRejectedValueOnce(new Error("no cache"));
-      vi.mocked(fetch).mockResolvedValue({
-        ok: true,
-        json: async () => ({ version: "999.0.0" }),
-      } as Response);
+      registrySays("999.0.0");
     }
 
     it("installs with npm what npm installed, though bun runs it and BUN_INSTALL is set", async () => {
@@ -372,7 +366,7 @@ describe("versionChecker", () => {
       const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       await checkAndAutoUpdate();
       expect(execaCommand).not.toHaveBeenCalled();
-      expect(fetch).not.toHaveBeenCalled();
+      expect(runClean).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining("Automatic updates of claude-yes have stopped"),
       );
@@ -416,6 +410,40 @@ describe("versionChecker", () => {
       expect(process.stderr.write).not.toHaveBeenCalled();
     });
 
+    it("installs outside the directory it was started in, with the user's own settings only", async () => {
+      const { execaCommand } = await import("execa");
+      await behindFresh();
+      await checkAndAutoUpdate();
+      expect(vi.mocked(execaCommand).mock.calls[0]?.[1]).toEqual({
+        stdio: "inherit",
+        cwd: OWN.cwd,
+        env: OWN.env,
+        extendEnv: false,
+      });
+    });
+
+    it("installs nothing where those cannot be told from a project's; says so once per registry check", async () => {
+      vi.mocked(ownInstall).mockReturnValue({ blocked: "npm started this" });
+      const { execaCommand } = await import("execa");
+      const { execFileSync } = await import("child_process");
+      await behindFresh();
+      await checkAndAutoUpdate();
+      expect(process.stderr.write).toHaveBeenCalledWith(
+        expect.stringMatching(/npm started this.*bun add -g agent-yes@999\.0\.0/),
+      );
+
+      // From the cache, within the hour: nothing is said.
+      vi.mocked(process.stderr.write).mockClear();
+      const { readFile } = await import("fs/promises");
+      vi.mocked(readFile).mockResolvedValueOnce(
+        JSON.stringify({ checkedAt: Date.now(), latestVersion: "999.0.0" }) as any,
+      );
+      await checkAndAutoUpdate();
+      expect(process.stderr.write).not.toHaveBeenCalled();
+      expect(execaCommand).not.toHaveBeenCalled();
+      expect(execFileSync).not.toHaveBeenCalled();
+    });
+
     it("does not restart onto the old version when the install put the new one elsewhere (pnpm)", async () => {
       const gi = await import("./globalInstaller.ts");
       _setInstalledPackageForTesting({ name: "agent-yes", version: "1.0.0" });
@@ -435,17 +463,20 @@ describe("versionChecker", () => {
       const { execFileSync } = await import("child_process");
       await behindFresh();
       await checkAndAutoUpdate();
-      expect(execFileSync).toHaveBeenCalled();
+      // It says that nothing is marked: see startEnv in ownEnv.ts.
+      const env = {
+        HELD_BACK: "1",
+        AGENT_YES_UPDATED: "999.0.0",
+        UPDATES_ENV_AGENT_YES: "",
+      };
+      expect(vi.mocked(execFileSync).mock.calls[0]?.[2]).toMatchObject({ env });
     });
 
     it("should print error and not throw when install fails", async () => {
       const { readFile } = await import("fs/promises");
       const { execaCommand } = await import("execa");
       vi.mocked(readFile).mockRejectedValueOnce(new Error("no cache"));
-      vi.mocked(fetch).mockResolvedValue({
-        ok: true,
-        json: async () => ({ version: "999.0.0" }),
-      } as Response);
+      registrySays("999.0.0");
       vi.mocked(execaCommand).mockRejectedValueOnce(new Error("install failed"));
       await expect(checkAndAutoUpdate()).resolves.toBeUndefined();
       expect(process.stderr.write).toHaveBeenCalledWith(
@@ -456,7 +487,6 @@ describe("versionChecker", () => {
 
   describe("displayVersion", () => {
     beforeEach(() => {
-      vi.stubGlobal("fetch", vi.fn());
       vi.spyOn(console, "log").mockImplementation(() => {});
     });
 
@@ -465,10 +495,7 @@ describe("versionChecker", () => {
     });
 
     it("should log update available when behind", async () => {
-      vi.mocked(fetch).mockResolvedValue({
-        ok: true,
-        json: async () => ({ version: "999.0.0" }),
-      } as Response);
+      registrySays("999.0.0");
 
       await displayVersion();
 
@@ -477,10 +504,7 @@ describe("versionChecker", () => {
 
     it("should log latest when versions match", async () => {
       const pkg = await import("../package.json");
-      vi.mocked(fetch).mockResolvedValue({
-        ok: true,
-        json: async () => ({ version: pkg.default.version }),
-      } as Response);
+      registrySays(pkg.default.version);
 
       await displayVersion();
 
@@ -488,10 +512,7 @@ describe("versionChecker", () => {
     });
 
     it("should log latest published when ahead", async () => {
-      vi.mocked(fetch).mockResolvedValue({
-        ok: true,
-        json: async () => ({ version: "0.0.1" }),
-      } as Response);
+      registrySays("0.0.1");
 
       await displayVersion();
 
@@ -499,7 +520,7 @@ describe("versionChecker", () => {
     });
 
     it("should handle fetch failure gracefully", async () => {
-      vi.mocked(fetch).mockRejectedValue(new Error("fail"));
+      vi.mocked(runClean).mockRejectedValue(new Error("fail"));
 
       await displayVersion();
 
@@ -597,13 +618,7 @@ describe("versionChecker", () => {
       const { readFile } = await import("fs/promises");
       const { execaCommand } = await import("execa");
       vi.mocked(readFile).mockRejectedValueOnce(new Error("no cache"));
-      vi.stubGlobal(
-        "fetch",
-        vi.fn().mockResolvedValue({
-          ok: true,
-          json: async () => ({ version: "999.0.0" }),
-        } as Response),
-      );
+      registrySays("999.0.0");
       vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
       delete process.env.AGENT_YES_NO_UPDATE;

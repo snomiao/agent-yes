@@ -1,7 +1,7 @@
 import { readFileSync } from "fs";
 import path from "path";
 import { describe, expect, it } from "vitest";
-import { daemonEnv, isDaemonEnvName, resolveOxmgrBin } from "./nodeRuntime.ts";
+import { carriedSettings, daemonEnv, isDaemonEnvName, resolveOxmgrBin } from "./nodeRuntime.ts";
 
 describe("resolveOxmgrBin", () => {
   const launcher = "/g/node_modules/oxmgr/bin/oxmgr.js";
@@ -92,6 +92,15 @@ describe("daemonEnv", () => {
     expect(daemonEnv(credentials)).toEqual({});
     expect(daemonEnv({}, credentials)).toEqual({});
     expect(daemonEnv({ AY_NAME: "worker" }, credentials)).toEqual({ AY_NAME: "worker" });
+  });
+
+  it("takes what says which program runs from this shell only, not from an old registration", () => {
+    const old = { AY_NAME: "alpha", AGENT_YES_CACHE_DIR: "/x/old", AY_HOT_UPGRADE_BIN: "/x/ay" };
+    expect(carriedSettings(old)).toEqual({ AY_NAME: "alpha" });
+    expect(daemonEnv({ AGENT_YES_CACHE_DIR: "/x/new" }, carriedSettings(old))).toEqual({
+      AGENT_YES_CACHE_DIR: "/x/new",
+      AY_NAME: "alpha",
+    });
   });
 
   // rustify's launcher names the package directory to the native `ay` it

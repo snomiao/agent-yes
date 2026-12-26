@@ -20,7 +20,7 @@ pub fn notify(status: &str, details: &str, cwd: &str) {
 
     // Fire in background thread via curl (handles both HTTP and HTTPS, no new deps)
     let delivery = std::thread::spawn(move || {
-        let result = std::process::Command::new("curl")
+        let result = agent_yes::own_env::own_env(&mut std::process::Command::new("curl"))
             .args(["-s", "--fail", "--max-time", "10", "-o", "/dev/null", &url])
             .status();
         match result {

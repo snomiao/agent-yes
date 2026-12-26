@@ -1,4 +1,5 @@
 import { rm, writeFile } from "fs/promises";
+import { ownFetch } from "./ownFetch.ts";
 
 export interface AttachTerminalSize {
   cols: number;
@@ -13,7 +14,7 @@ export interface AttachResizeControllerOptions {
   capViewer: string;
   verbose: boolean;
   getSize: () => AttachTerminalSize;
-  fetchImpl?: typeof fetch;
+  fetchImpl?: typeof ownFetch;
   writeFileImpl?: (filePath: string, data: string) => Promise<void>;
   rmImpl?: (filePath: string, options?: { force?: boolean }) => Promise<void>;
   killImpl?: (pid: number, signal?: NodeJS.Signals | number) => boolean | void;
@@ -56,7 +57,7 @@ export function createAttachResizeController(
     capViewer,
     verbose,
     getSize,
-    fetchImpl = fetch,
+    fetchImpl = ownFetch,
     writeFileImpl = (filePath, data) => writeFile(filePath, data),
     rmImpl = (filePath, options) => rm(filePath, options),
     killImpl = (targetPid, signal) => process.kill(targetPid, signal),

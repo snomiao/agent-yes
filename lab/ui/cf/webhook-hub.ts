@@ -4,6 +4,7 @@ import {
   cleanFilter,
   filterListError,
   jsonResponse,
+  REVOKED_TOKEN_HEADER,
   sha256,
   streamEventVisible,
   utcDay,
@@ -21,6 +22,11 @@ type SocketAttachment = {
   endpointId: string;
   authed: boolean;
   at: number;
+  /**
+   * Hash of the account token this socket proved (or is proving). Set before the
+   * D1 lookup yields, so a per-token revocation also catches a handshake in flight.
+   */
+  tokenHash?: string;
   all?: boolean;
   filter?: StreamFilter;
 };
@@ -122,9 +128,19 @@ export class WebhookHub {
       return this.eventsRequest(endpointId, url);
     }
     if (url.pathname === "/_revoke" && req.method === "POST") {
-      // Account token revoked or replaced: drop every live stream so each client
-      // must re-authenticate with a token that still exists.
-      for (const socket of this.state.getWebSockets()) socket.close(4001, "token revoked");
+      // One account token revoked: close only the sockets that token authenticated,
+      // so the account's other machines stay connected. Without a token (revoke-all)
+      // drop every live stream so each client must re-authenticate.
+      const revoked = req.headers.get(REVOKED_TOKEN_HEADER);
+      for (const socket of this.state.getWebSockets()) {
+        const attachment = socket.deserializeAttachment() as Partial<SocketAttachment> | null;
+        if (!revoked || attachment?.tokenHash === revoked)
+          closeSocket(socket, 4001, "token revoked");
+        // Authenticated before tokens were recorded: its token is unknown, so ask it
+        // to reconnect (a retryable code) and prove a token that still exists.
+        else if (attachment?.authed && !attachment.tokenHash)
+          closeSocket(socket, 4012, "reauthenticate");
+      }
       return new Response(null, { status: 204 });
     }
     if (url.pathname === "/_close" && req.method === "POST") {
@@ -163,14 +179,20 @@ export class WebhookHub {
       return;
     }
     const token = text(hello.auth, 500);
-    if (
-      !token ||
-      !this.env.AUTH_DB ||
-      !(await this.tokenOwnsEndpoint(token, attachment.endpointId))
-    ) {
+    if (!token || !this.env.AUTH_DB) {
       socket.close(4001, "unauthorized");
       return;
     }
+    const tokenHash = await sha256(token);
+    // Record the token before the lookup yields: a revocation of this token that
+    // lands while the lookup is in flight then closes this handshake too.
+    socket.serializeAttachment({ ...attachment, tokenHash });
+    if (!(await this.tokenOwnsEndpoint(tokenHash, attachment.endpointId))) {
+      socket.close(4001, "unauthorized");
+      return;
+    }
+    // Closed while the lookup was in flight (revoked, or the endpoint deleted).
+    if (typeof socket.readyState === "number" && socket.readyState >= 2) return;
     // Several handshakes can be admitted while they are still pending. Check
     // the authenticated quota again at the transition so those sockets cannot
     // all authenticate concurrently and oversubscribe the endpoint.
@@ -186,7 +208,7 @@ export class WebhookHub {
     }
     const all = hello.all === true;
     const filter = cleanFilter(hello);
-    const authed: SocketAttachment = { ...attachment, authed: true, all, filter };
+    const authed: SocketAttachment = { ...attachment, tokenHash, authed: true, all, filter };
     // serializeAttachment() is capped at 2048 bytes; refuse an oversized filter
     // with a clear close reason instead of throwing and being retried forever.
     if (new TextEncoder().encode(JSON.stringify(authed)).length > 2_000) {
@@ -290,14 +312,15 @@ export class WebhookHub {
       .one().seq;
   }
 
-  private async tokenOwnsEndpoint(token: string, endpointId: string): Promise<boolean> {
-    const hash = await sha256(token);
+  private async tokenOwnsEndpoint(hash: string, endpointId: string): Promise<boolean> {
+    // A revocation tombstone (revoked_at set) never authenticates a stream.
     const row = await dbFirst<{ user_id: string }>(
       this.env.AUTH_DB!,
       `SELECT t.user_id
          FROM webhook_api_token t
          JOIN webhook_endpoint e ON e.user_id = t.user_id
-        WHERE t.token_hash = ? AND e.id = ? AND e.deleted_at IS NULL`,
+        WHERE t.token_hash = ? AND t.revoked_at IS NULL
+          AND e.id = ? AND e.deleted_at IS NULL`,
       hash,
       endpointId,
     );
@@ -551,6 +574,15 @@ export class WebhookHub {
       .one().n;
     if (pendingUsage > 0) next = next === undefined ? now + 60_000 : Math.min(next, now + 60_000);
     if (next !== undefined) await this.state.storage.setAlarm(Math.max(now + 1, next));
+  }
+}
+
+/** Close a socket that may already be closing (a retried revocation reaches it twice). */
+function closeSocket(socket: WebSocket, code: number, reason: string): void {
+  try {
+    socket.close(code, reason);
+  } catch {
+    // Already closed.
   }
 }
 

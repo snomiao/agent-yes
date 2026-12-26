@@ -1,5 +1,8 @@
 import { afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
+import { betterAuth } from "better-auth";
+import { serializeSignedCookie } from "better-call";
+import { authOptions } from "../../lab/ui/cf/auth";
 import { handleWebhookRoutes, type WebhooksEnv } from "../../lab/ui/cf/webhooks";
 import { WebhookHub, webhookSocketAdmission } from "../../lab/ui/cf/webhook-hub";
 import {
@@ -65,6 +68,7 @@ class FakeSocket {
   attachment: unknown;
   sent: string[] = [];
   closed: { code: number; reason: string } | null = null;
+  readyState = 1;
 
   constructor(attachment: unknown) {
     this.attachment = attachment;
@@ -80,6 +84,7 @@ class FakeSocket {
   }
   close(code: number, reason: string) {
     this.closed = { code, reason };
+    this.readyState = 3;
   }
 }
 
@@ -112,6 +117,11 @@ async function fixture(overrides: Partial<WebhooksEnv> = {}) {
   db.exec(
     await Bun.file(new URL("../../lab/ui/cf/migrations/0003_webhooks.sql", import.meta.url)).text(),
   );
+  db.exec(
+    await Bun.file(
+      new URL("../../lab/ui/cf/migrations/0004_named_webhook_tokens.sql", import.meta.url),
+    ).text(),
+  );
   const prepare = (query: string, values: unknown[] = []) => ({
     bind: (...bound: unknown[]) => prepare(query, bound),
     async all() {
@@ -135,6 +145,7 @@ async function fixture(overrides: Partial<WebhooksEnv> = {}) {
     GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
     WEBHOOK_SECRET_KEY: "synthetic-webhook-master-key-00000000000000000000000000000000",
     WEBHOOK_MAX_ENDPOINTS: "5",
+    WEBHOOK_MAX_TOKENS: "20",
     WEBHOOK_MAX_EVENTS_PER_DAY: "1000",
     WEBHOOK_RETENTION_DAYS: "7",
     WEBHOOK_REPLAY_LIMIT: "500",
@@ -193,6 +204,80 @@ async function apiRequest(f: Fixture, token: string, path = "", method = "GET", 
     new Request(`https://agent-yes.com/api/webhooks${path}`, init),
     f.env,
   ) as Promise<Response>;
+}
+
+async function sessionCookie(f: Fixture, userId: string): Promise<string> {
+  const context = await betterAuth(authOptions(f.env)).$context;
+  const session = await context.internalAdapter.createSession(userId);
+  return (
+    await serializeSignedCookie(
+      context.authCookies.sessionToken.name,
+      session.token,
+      f.env.BETTER_AUTH_SECRET!,
+    )
+  ).split(";")[0]!;
+}
+
+async function sessionApiRequest(
+  f: Fixture,
+  cookie: string,
+  path = "",
+  method = "GET",
+  body?: unknown,
+) {
+  const init: RequestInit = {
+    method,
+    headers: {
+      Cookie: cookie,
+      Origin: "https://agent-yes.com",
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+  };
+  if (body !== undefined) init.body = JSON.stringify(body);
+  return handleWebhookRoutes(
+    new Request(`https://agent-yes.com/api/webhooks${path}`, init),
+    f.env,
+  ) as Promise<Response>;
+}
+
+/** Mint a named machine token from a web session, as the webhooks page does. */
+async function createToken(f: Fixture, cookie: string, name: string) {
+  const response = await sessionApiRequest(f, cookie, "/token", "POST", { name });
+  expect(response.status).toBe(201);
+  return (await response.json()) as { id: string; name: string; token: string };
+}
+
+/** The endpoint's hub test double, instantiated on first use. */
+async function hubFor(f: Fixture, endpointId: string) {
+  if (!f.hubs.has(endpointId))
+    await (f.env.WEBHOOK_HUB.get(endpointId as never) as any).fetch(
+      "https://webhook.internal/_events",
+      { headers: { "x-agent-yes-webhook-id": endpointId } },
+    );
+  return f.hubs.get(endpointId)!;
+}
+
+/** Open a stream socket on an endpoint hub and authenticate it with `token`. */
+async function openStream(f: Fixture, endpointId: string, token: string) {
+  const { hub, state } = await hubFor(f, endpointId);
+  const socket = new FakeSocket({ endpointId, authed: false, at: Date.now() });
+  state.sockets.push(socket);
+  await hub.webSocketMessage(socket as never, JSON.stringify({ auth: token, since: 0, all: true }));
+  return socket;
+}
+
+/** Make hub `/_revoke` calls fail while `failing()` is true, like an unreachable hub. */
+function failRevocations(f: Fixture, failing: () => boolean) {
+  const realGet = f.env.WEBHOOK_HUB.get.bind(f.env.WEBHOOK_HUB);
+  (f.env as any).WEBHOOK_HUB = {
+    idFromName: (id: string) => id,
+    get: (id: string) => ({
+      fetch: (input: RequestInfo | URL, init?: RequestInit) =>
+        failing() && String(input).endsWith("/_revoke")
+          ? Promise.reject(new Error("hub unavailable"))
+          : (realGet(id as never) as any).fetch(input, init),
+    }),
+  };
 }
 
 async function createEndpoint(
@@ -263,6 +348,284 @@ const pingPayload = (repo = "synthetic/repo", sender = "octo-synthetic") => ({
 });
 
 describe("account webhook backend", () => {
+  const tokenRows = (f: Fixture, userId: string) =>
+    f.db.query("SELECT COUNT(*) AS n FROM webhook_api_token WHERE user_id = ?").get(userId) as {
+      n: number;
+    };
+
+  it("keeps two machine tokens valid and bearer logout revokes only the presented token", async () => {
+    const f = await fixture();
+    const firstToken = await addAccount(f, "cli-auth");
+    f.db.run(
+      "UPDATE webhook_api_token SET name = 'Machine A', created_at = created_at - 1000 WHERE user_id = 'cli-auth'",
+    );
+    const cookie = await sessionCookie(f, "cli-auth");
+    const second = await createToken(f, cookie, "Machine B");
+    expect(second.name).toBe("Machine B");
+
+    const account = await apiRequest(f, firstToken, "/account");
+    expect(account.status).toBe(200);
+    expect(await account.json()).toEqual({
+      account: { id: "cli-auth", name: "Synthetic cli-auth", email: "cli-auth@example.test" },
+    });
+    expect((await apiRequest(f, second.token, "/account")).status).toBe(200);
+
+    const listed = await (await apiRequest(f, second.token, "/token")).json();
+    expect(listed).toMatchObject({
+      configured: true,
+      limit: 20,
+      tokens: [
+        { id: second.id, name: "Machine B", current: true, revokedAt: null },
+        { name: "Machine A", current: false, revokedAt: null },
+      ],
+    });
+    expect(JSON.stringify(listed)).not.toContain(second.token);
+
+    expect((await apiRequest(f, second.token, "/token", "DELETE")).status).toBe(204);
+    expect((await apiRequest(f, second.token, "/account")).status).toBe(401);
+    expect((await apiRequest(f, firstToken, "/account")).status).toBe(200);
+    // A completed revocation deletes the row; it does not linger as a tombstone.
+    expect(tokenRows(f, "cli-auth")).toEqual({ n: 1 });
+  });
+
+  it("lets a CLI token revoke one named token by id, but never mint one", async () => {
+    const f = await fixture();
+    const firstToken = await addAccount(f, "token-admin");
+    const cookie = await sessionCookie(f, "token-admin");
+    const second = await createToken(f, cookie, "Retired CI");
+
+    expect((await apiRequest(f, firstToken, "/token", "POST", { name: "Minted" })).status).toBe(
+      401,
+    );
+    expect((await apiRequest(f, firstToken, `/token/${second.id}`)).status).toBe(405);
+    expect((await apiRequest(f, firstToken, "/token/not-a-token-id", "DELETE")).status).toBe(404);
+    const revoked = await apiRequest(f, firstToken, `/token/${second.id}`, "DELETE");
+    expect(revoked.status).toBe(200);
+    expect(await revoked.json()).toEqual({ revoked: true, current: false });
+    expect((await apiRequest(f, second.token, "/account")).status).toBe(401);
+    expect((await apiRequest(f, firstToken, "/account")).status).toBe(200);
+    expect((await apiRequest(f, firstToken, `/token/${second.id}`, "DELETE")).status).toBe(404);
+    // Another account cannot revoke (or even see) this account's tokens.
+    const other = await addAccount(f, "token-other");
+    const third = await createToken(f, cookie, "Machine C");
+    expect((await apiRequest(f, other, `/token/${third.id}`, "DELETE")).status).toBe(404);
+    expect((await apiRequest(f, third.token, "/account")).status).toBe(200);
+  });
+
+  it("enforces the token cap atomically across concurrent creates", async () => {
+    const f = await fixture({ WEBHOOK_MAX_TOKENS: "3" });
+    await addAccount(f, "token-quota");
+    const cookie = await sessionCookie(f, "token-quota");
+    // Run every request's first token-table statement before any of them continues:
+    // a count-then-insert cap would see the same count five times and overshoot.
+    const db = f.env.AUTH_DB as any;
+    const prepare = db.prepare;
+    let arrived = 0;
+    let open!: () => void;
+    const barrier = new Promise<void>((resolve) => (open = resolve));
+    db.prepare = (query: string) => {
+      const statement = prepare(query);
+      if (!query.includes("webhook_api_token")) return statement;
+      return {
+        bind: (...values: unknown[]) => ({
+          async all() {
+            const result = await statement.bind(...values).all();
+            if (++arrived === 5) open();
+            await barrier;
+            return result;
+          },
+        }),
+      };
+    };
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, (_, index) =>
+        sessionApiRequest(f, cookie, "/token", "POST", { name: `Machine ${index}` }),
+      ),
+    );
+
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 201, 429, 429, 429]);
+    const rejected = responses.find((response) => response.status === 429)!;
+    expect(await rejected.json()).toEqual({ error: "token quota exceeded", limit: 3 });
+    expect(tokenRows(f, "token-quota")).toEqual({ n: 3 });
+  });
+
+  it("closes only the revoked token's live streams and keeps the account's other machines connected", async () => {
+    const f = await fixture();
+    const tokenA = await addAccount(f, "per-token");
+    const cookie = await sessionCookie(f, "per-token");
+    const b = await createToken(f, cookie, "Machine B");
+    const c = await createToken(f, cookie, "Machine C");
+    const first = await createEndpoint(f, tokenA);
+    const second = await createEndpoint(f, tokenA, "custom");
+    const aFirst = await openStream(f, first.id, tokenA);
+    const bFirst = await openStream(f, first.id, b.token);
+    const bSecond = await openStream(f, second.id, b.token);
+    const cSecond = await openStream(f, second.id, c.token);
+    for (const socket of [aFirst, bFirst, bSecond, cSecond]) expect(socket.closed).toBeNull();
+
+    // Machine B signs out: its sockets close on every endpoint, nobody else's do.
+    expect((await apiRequest(f, b.token, "/token", "DELETE")).status).toBe(204);
+    expect(bFirst.closed).toEqual({ code: 4001, reason: "token revoked" });
+    expect(bSecond.closed).toEqual({ code: 4001, reason: "token revoked" });
+    expect(aFirst.closed).toBeNull();
+    expect(cSecond.closed).toBeNull();
+    expect((await openStream(f, first.id, b.token)).closed).toEqual({
+      code: 4001,
+      reason: "unauthorized",
+    });
+
+    // The web page revokes machine C by id: again only C's socket closes.
+    expect((await sessionApiRequest(f, cookie, `/token/${c.id}`, "DELETE")).status).toBe(200);
+    expect(cSecond.closed).toEqual({ code: 4001, reason: "token revoked" });
+    expect(aFirst.closed).toBeNull();
+    expect((await openStream(f, second.id, tokenA)).closed).toBeNull();
+  });
+
+  it("revokes every token and closes every live stream only from a web session", async () => {
+    const f = await fixture();
+    const tokenA = await addAccount(f, "revoke-all");
+    const cookie = await sessionCookie(f, "revoke-all");
+    const b = await createToken(f, cookie, "Machine B");
+    const endpoint = await createEndpoint(f, tokenA);
+    const aStream = await openStream(f, endpoint.id, tokenA);
+    const bStream = await openStream(f, endpoint.id, b.token);
+    const pending = new FakeSocket({ endpointId: endpoint.id, authed: false, at: Date.now() });
+    (await hubFor(f, endpoint.id)).state.sockets.push(pending);
+
+    // The same DELETE with a bearer token is a logout of that one token only.
+    expect((await apiRequest(f, tokenA, "/token", "DELETE")).status).toBe(204);
+    expect(bStream.closed).toBeNull();
+    expect(pending.closed).toBeNull();
+    expect(aStream.closed).toEqual({ code: 4001, reason: "token revoked" });
+
+    const revoked = await sessionApiRequest(f, cookie, "/token", "DELETE");
+    expect(revoked.status).toBe(204);
+    expect(bStream.closed).toEqual({ code: 4001, reason: "token revoked" });
+    expect(pending.closed).toEqual({ code: 4001, reason: "token revoked" });
+    expect((await apiRequest(f, b.token, "/account")).status).toBe(401);
+    expect(tokenRows(f, "revoke-all")).toEqual({ n: 0 });
+  });
+
+  it("keeps an incomplete revocation retryable through a tombstone that authenticates nothing else", async () => {
+    const f = await fixture();
+    const tokenA = await addAccount(f, "revoke-retry");
+    const cookie = await sessionCookie(f, "revoke-retry");
+    const b = await createToken(f, cookie, "Machine B");
+    const c = await createToken(f, cookie, "Machine C");
+    const endpoint = await createEndpoint(f, tokenA);
+    const bStream = await openStream(f, endpoint.id, b.token);
+    const cStream = await openStream(f, endpoint.id, c.token);
+    let failing = true;
+    failRevocations(f, () => failing);
+
+    const first = await apiRequest(f, b.token, "/token", "DELETE");
+    expect(first.status).toBe(502);
+    expect(await first.json()).toEqual({
+      error: "token revoked, but live streams could not all be closed; retry the request",
+    });
+    expect(bStream.closed).toBeNull();
+    // The tombstone already authenticates nothing: no API call, no other token, no stream.
+    expect((await apiRequest(f, b.token, "/account")).status).toBe(401);
+    expect((await apiRequest(f, b.token, "/token")).status).toBe(401);
+    expect((await apiRequest(f, b.token, `/token/${c.id}`, "DELETE")).status).toBe(401);
+    expect((await openStream(f, endpoint.id, b.token)).closed).toEqual({
+      code: 4001,
+      reason: "unauthorized",
+    });
+    const listed = (await (await sessionApiRequest(f, cookie, "/token")).json()) as {
+      tokens: Array<{ id: string; revokedAt: number | null }>;
+    };
+    expect(listed.tokens.find((token) => token.id === b.id)?.revokedAt).toEqual(expect.any(Number));
+
+    // The same logout, retried with the tombstoned token, finishes the job.
+    failing = false;
+    expect((await apiRequest(f, b.token, "/token", "DELETE")).status).toBe(204);
+    expect(bStream.closed).toEqual({ code: 4001, reason: "token revoked" });
+    expect(cStream.closed).toBeNull();
+    expect((await apiRequest(f, b.token, "/token", "DELETE")).status).toBe(401);
+
+    // Per-id revocation from the web page: a failed close leaves the card to retry.
+    failing = true;
+    expect((await sessionApiRequest(f, cookie, `/token/${c.id}`, "DELETE")).status).toBe(502);
+    expect(cStream.closed).toBeNull();
+    failing = false;
+    const retried = await sessionApiRequest(f, cookie, `/token/${c.id}`, "DELETE");
+    expect(retried.status).toBe(200);
+    expect(cStream.closed).toEqual({ code: 4001, reason: "token revoked" });
+    expect(tokenRows(f, "revoke-retry")).toEqual({ n: 1 });
+
+    // Revoke-all keeps main's contract: 502 until every stream is closed, then 204.
+    const aStream = await openStream(f, endpoint.id, tokenA);
+    failing = true;
+    expect((await sessionApiRequest(f, cookie, "/token", "DELETE")).status).toBe(502);
+    expect((await apiRequest(f, tokenA, "/account")).status).toBe(401);
+    failing = false;
+    expect((await sessionApiRequest(f, cookie, "/token", "DELETE")).status).toBe(204);
+    expect(aStream.closed).toEqual({ code: 4001, reason: "token revoked" });
+    expect(tokenRows(f, "revoke-retry")).toEqual({ n: 0 });
+  });
+
+  it("closes a handshake whose token is revoked while its lookup is in flight", async () => {
+    const f = await fixture();
+    const tokenA = await addAccount(f, "handshake-race");
+    const cookie = await sessionCookie(f, "handshake-race");
+    const b = await createToken(f, cookie, "Machine B");
+    const endpoint = await createEndpoint(f, tokenA);
+    const { hub, state } = await hubFor(f, endpoint.id);
+    // Hold the hub's token lookup after it has read the (still valid) row.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let reached!: () => void;
+    const lookupStarted = new Promise<void>((resolve) => (reached = resolve));
+    const db = f.env.AUTH_DB as any;
+    const prepare = db.prepare;
+    db.prepare = (query: string) => {
+      const statement = prepare(query);
+      if (!query.includes("JOIN webhook_endpoint")) return statement;
+      return {
+        bind: (...values: unknown[]) => ({
+          async all() {
+            const result = await statement.bind(...values).all();
+            reached();
+            await gate;
+            return result;
+          },
+        }),
+      };
+    };
+    const socket = new FakeSocket({ endpointId: endpoint.id, authed: false, at: Date.now() });
+    state.sockets.push(socket);
+    const handshake = hub.webSocketMessage(
+      socket as never,
+      JSON.stringify({ auth: b.token, since: 0, all: true }),
+    );
+    await lookupStarted;
+
+    expect((await apiRequest(f, tokenA, `/token/${b.id}`, "DELETE")).status).toBe(200);
+    expect(socket.closed).toEqual({ code: 4001, reason: "token revoked" });
+    release();
+    await handshake;
+    expect(socket.sent).toEqual([]);
+    expect((socket.attachment as { authed: boolean }).authed).toBe(false);
+  });
+
+  it("asks sockets authenticated before tokens were recorded to re-prove their token", async () => {
+    const f = await fixture();
+    const tokenA = await addAccount(f, "legacy-socket");
+    const cookie = await sessionCookie(f, "legacy-socket");
+    const b = await createToken(f, cookie, "Machine B");
+    const endpoint = await createEndpoint(f, tokenA);
+    const { state } = await hubFor(f, endpoint.id);
+    const legacy = new FakeSocket({ endpointId: endpoint.id, authed: true, at: Date.now() });
+    const pending = new FakeSocket({ endpointId: endpoint.id, authed: false, at: Date.now() });
+    state.sockets.push(legacy, pending);
+
+    expect((await apiRequest(f, b.token, "/token", "DELETE")).status).toBe(204);
+    // Its token is unknown, so it gets a retryable code rather than the fatal 4001.
+    expect(legacy.closed).toEqual({ code: 4012, reason: "reauthenticate" });
+    expect(pending.closed).toBeNull();
+  });
+
   it("degrades to a clear 503 when its secret or schema is missing", async () => {
     const f = await fixture();
     const token = await addAccount(f, "not-configured");

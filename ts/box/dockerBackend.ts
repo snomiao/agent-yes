@@ -3,6 +3,7 @@
  * I/O only — the argv and PATH logic it uses is pure and lives in backend.ts.
  */
 import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { ownEnv } from "../ownEnv.ts";
 import {
   BOX_LABEL,
   type BackendCapacity,
@@ -23,7 +24,9 @@ export class DockerCliBackend implements ContainerBackend {
 
   constructor(opts: { dockerPath?: string; env?: NodeJS.ProcessEnv } = {}) {
     this.docker = opts.dockerPath || "docker";
-    const base = opts.env ?? process.env;
+    // What the agent in the box gets is in the RunSpec. docker itself runs on the
+    // host, for the user: a .env file here has no say in which engine or login.
+    const base = opts.env ?? ownEnv();
     const fix = dockerPathFix(base);
     // DOCKER_CLI_HINTS=false: no "What's next" upsell lines in the agent's screen.
     this.env = { ...base, PATH: fix.path, DOCKER_CLI_HINTS: "false" };

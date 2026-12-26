@@ -5,6 +5,7 @@ import { dirname } from "path";
 import { StringDecoder } from "string_decoder";
 import { logger } from "../logger.ts";
 import { createServer } from "net";
+import { ownEnv } from "../ownEnv.ts";
 
 /**
  * Creates an IPC stream (FIFO on Linux, Named Pipes on Windows) for additional stdin input
@@ -217,6 +218,8 @@ async function createLinuxFifo(
     // ("No such file or directory" even though the dir exists). argv form needs
     // no quoting and handles spaces/special chars in the path safely.
     const mkfifoResult = execaSync("mkfifo", [fifoPath], {
+      env: ownEnv(),
+      extendEnv: false,
       reject: false,
     });
 

@@ -433,7 +433,9 @@ function tagger(layout: Layout, leg: Leg, r: RunResult) {
         return dir + sessions.get(stamp);
       },
     );
-    for (const [pid, tag] of pids) out = out.replace(new RegExp(`\\b${pid}\\b`, "g"), tag);
+    // Not the build number of a CI version (1.2.3-ci.1111), which can equal a pid.
+    for (const [pid, tag] of pids)
+      out = out.replace(new RegExp(`(?<!-ci\\.)\\b${pid}\\b`, "g"), tag);
     return out;
   };
   const value = (v: unknown, key = ""): unknown => {

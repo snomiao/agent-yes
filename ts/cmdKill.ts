@@ -10,6 +10,7 @@
 import yargs from "yargs";
 import type { GlobalPidRecord } from "./globalPidIndex.ts";
 import { pidOwnershipVerdict } from "./senderAncestry.ts";
+import { ownEnv } from "./ownEnv.ts";
 
 /**
  * Why a kill of `record` must not go ahead, or null. Pure, so each refusal is
@@ -55,6 +56,7 @@ async function ownPgid(): Promise<number | null> {
   try {
     const { execFileSync } = await import("node:child_process");
     const out = execFileSync("ps", ["-o", "pgid=", "-p", String(process.pid)], {
+      env: ownEnv(),
       encoding: "utf8",
       timeout: 5000,
     });

@@ -503,11 +503,12 @@ Detailed reference (Japanese): [`docs/cy-subcommands.md`](./docs/cy-subcommands.
 
 agent-yes.com can receive signed GitHub or custom JSON webhooks for your account
 and replay them to an authenticated agent without opening a local port. Create a
-CLI token on the [webhooks page](https://agent-yes.com/webhooks/), keep it in
-`AGENT_YES_TOKEN`, then use `ay my webhooks new`, `subscribe`, `route`, `log`,
-and the other CRUD commands. The experiment is free, with configurable account
-abuse limits and no anonymous stream. See [Account webhooks](docs/account-webhooks.md)
-for signature formats, replay semantics, filters, and durable routing.
+named CLI token for each machine on the [webhooks page](https://agent-yes.com/webhooks/),
+keep it in the private token file with `ay my login` (`AGENT_YES_TOKEN` is an override),
+then use `ay my webhooks new`, `subscribe`, `route`, `log`, and the other CRUD
+commands. The experiment is free, with configurable account abuse limits and no
+anonymous stream. See [Account webhooks](docs/account-webhooks.md) for login,
+signature formats, replay semantics, filters, and durable routing.
 
 ### Share this machine (`ay share`)
 
@@ -893,7 +894,9 @@ When the daemon is installed with `ay serve install` / `ay share new` under oxmg
 (e.g. a container without systemd), the `AGENT_YES_*` / `AY_*` and `CF_TURN_*`
 settings of the installing shell are forwarded to it and kept across later
 re-installs; set one to an empty value (`AGENT_YES_ICE_PUBLIC_IPS= ay serve install`)
-to drop it.
+to drop it. Those of a `.env` file in the current directory do not count, and one
+that names a program or directory of agent-yes's own (`AGENT_YES_CACHE_DIR`, say)
+is kept only while the installing shell exports it.
 
 **Available platforms:**
 

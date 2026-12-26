@@ -89,6 +89,16 @@ jobs:
           cargo test --release --bin agent-yes js_fallback
           cargo test --release --test front_door_orphan
 
+      # What is installed for the user, or runs on for every directory, starts
+      # without the values of a .env file (rs/src/own_env.rs). The TypeScript
+      # side runs in the vitest suite below (ts/tests/own-env-e2e.spec.ts).
+      - name: Test whose settings installs and managers get (Rust)
+        if: runner.os != 'Windows'
+        working-directory: rs
+        run: |
+          cargo test --release --lib own_env
+          cargo test --release --test own_env
+
       # The agent starts at its absolute nice (rs/src/pty_spawner.rs
       # nice_prefix; ts/agentNice.ts niceCommand, and ts/core/spawner.ts
       # spawnAgent under bun-pty). Reuses the release build above. The macOS

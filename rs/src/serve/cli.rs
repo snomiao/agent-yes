@@ -506,7 +506,7 @@ pub fn dispatch_ay_serve(rest: &[String], ui_dir_hint: Option<&Path>) -> CliOutc
 /// Probe `tailscale ip -4` when `--ice-public-ip auto` is passed, mirroring
 /// `iceEnv` in `ts/serveRust.ts`. Best-effort; returns `None` if unavailable.
 fn tailscale_ipv4() -> Option<String> {
-    let out = std::process::Command::new("tailscale")
+    let out = crate::own_env::in_home(&mut std::process::Command::new("tailscale"))
         .args(["ip", "-4"])
         .output()
         .ok()?;
@@ -553,6 +553,8 @@ fn apply_ice_env(ice_public_ips: &[String], ice_udp_port: Option<u16>) {
 ///
 /// Must be called single-threaded before creating a tokio runtime.
 pub fn run_serve_with_runtime(args: ServeArgs, ui_dir_hint: Option<&Path>) -> anyhow::Result<()> {
+    crate::own_env::drop_settings();
+    crate::own_env::hold();
     // Read the room link out of the environment BEFORE the runtime starts any
     // thread (removing an env var is only sound single-threaded), so no agent
     // or shell this daemon spawns inherits it.
@@ -611,6 +613,10 @@ async fn run_daemon(
     port: Option<u16>,
     explicit_token: Option<String>,
 ) -> anyhow::Result<()> {
+    // Before anything is spawned: no child may keep our log files open.
+    #[cfg(windows)]
+    serve::service::keep_logs_from_children();
+
     // Supervisors hand us a small open-files limit (launchd: 256) that
     // WebRTC peers — one UDP socket per interface each — chew through;
     // see serve/service.rs WANTED_NOFILE for what breaks past it.

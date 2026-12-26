@@ -25,6 +25,7 @@ import { register as registerReaper } from "../reaper.ts";
 import { derivePermissions } from "../agentPermissions.ts";
 import { stripClaudeSessionPin } from "../sessionEnv.ts";
 import type { AyEvent } from "./types.ts";
+import { ownEnv } from "../ownEnv.ts";
 
 export interface StreamRunOptions {
   cwd: string;
@@ -108,7 +109,7 @@ export async function runStream(options: StreamRunOptions): Promise<number> {
   try {
     mkdirSync(dir, { recursive: true });
     mkdirSync(path.dirname(fifo), { recursive: true });
-    const mkfifo = spawnSync("mkfifo", ["-m", "600", fifo]);
+    const mkfifo = spawnSync("mkfifo", ["-m", "600", fifo], { env: ownEnv() });
     if (mkfifo.status !== 0)
       throw new Error(`Cannot create stream FIFO: ${mkfifo.stderr?.toString()}`);
     fd = openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);

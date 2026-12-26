@@ -12,6 +12,7 @@
  */
 import { execFile } from "child_process";
 import { open, readlink } from "fs/promises";
+import { ownEnv } from "./ownEnv.ts";
 
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const SEMVER = String.raw`v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)`;
@@ -36,7 +37,7 @@ export function cliVersionFromLog(cli: string, logHead: string): string | null {
 function run(file: string, args: string[]): Promise<string> {
   return new Promise((resolve) => {
     try {
-      execFile(file, args, { timeout: 8000, windowsHide: true }, (_err, stdout) =>
+      execFile(file, args, { timeout: 8000, windowsHide: true, env: ownEnv() }, (_err, stdout) =>
         resolve(String(stdout ?? "")),
       );
     } catch {

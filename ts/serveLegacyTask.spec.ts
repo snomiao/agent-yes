@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { expect, it, vi } from "vitest";
 
 // `ay serve install` stops a pre-oxmgr Windows scheduled task that would keep
@@ -17,6 +19,8 @@ it("the legacy-task notice goes to the stream install writes to", async () => {
     Object.defineProperty(globalThis, "Bun", { value: {}, configurable: true, writable: true });
   (globalThis as { Bun: BunLike }).Bun.spawn = spawn;
   Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  // No receipt there, so no daemon to end.
+  vi.stubEnv("AGENT_YES_HOME", path.join(tmpdir(), "ay-legacy-task-no-home"));
   let out = "";
   let err = "";
   const so = vi.spyOn(process.stdout, "write").mockImplementation((s: any) => {
@@ -39,6 +43,7 @@ it("the legacy-task notice goes to the stream install writes to", async () => {
     expect(out).toContain("stopping legacy scheduled task");
     expect(err).toBe("");
   } finally {
+    vi.unstubAllEnvs();
     so.mockRestore();
     se.mockRestore();
     Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });

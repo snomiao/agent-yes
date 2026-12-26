@@ -15,6 +15,7 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { agentYesHome } from "./agentYesHome.ts";
 import { openInBrowser } from "./openBrowser.ts";
+import { ownFetch } from "./ownFetch.ts";
 
 export const OFFICIAL_AUTH_URL = "https://agent-yes.com";
 
@@ -381,7 +382,7 @@ function hasExpectedOrigin(candidateUrl: string, expectedOrigin: string): boolea
 export async function defaultProbe(
   url: string,
   timeoutMs = 400,
-  fetchFn: typeof fetch = fetch,
+  fetchFn: typeof ownFetch = ownFetch,
 ): Promise<boolean> {
   const base = url.replace(/\/+$/, "");
   let expectedOrigin: string;
