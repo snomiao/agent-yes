@@ -467,7 +467,9 @@ describe.skipIf(skip)("what ay installs or leaves running", { timeout: 60_000 },
     const url = `http://127.0.0.1:${theirs.port}`;
     dotenv({ AGENT_YES_API_URL: url });
     const { output } = await run(["my", "auth"], project(), { AGENT_YES_TOKEN: "ayt_from_user" });
-    expect(output).toContain("AGENT_YES_API_URL not taken from the .env file here");
+    expect(output).toMatch(
+      /AGENT_YES_API_URL not taken from the \.env file here \(to use it, export it /,
+    );
     await run(["my", "login", "--token", "ayt_from_user"], project());
     expect(theirs.asked).toEqual([]);
     dotenv({ AGENT_YES_API_URL: url, AGENT_YES_TOKEN: "ayt_from_file" });

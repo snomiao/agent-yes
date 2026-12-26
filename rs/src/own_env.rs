@@ -42,16 +42,35 @@ fn words(mark: &str) -> Vec<String> {
         .collect()
 }
 
-/// The names in the two marks that are not the user's. `?NAME` alone is not
-/// enough: it is also said of a PATH or HOME that a `.env` file only mentions.
+/// The names in the two marks that are not the user's, or may not be. But `?NAME` is
+/// also said of a PATH or HOME that a `.env` file only mentions.
 fn foreign(updates: &[String], dotenv: &[String]) -> HashSet<String> {
-    let certain = updates
-        .iter()
-        .filter_map(|w| w.strip_prefix(['-', '0', '1']));
-    certain
+    let theirs = updates.iter().filter_map(|word| {
+        let perhaps = || word.strip_prefix('?').filter(|name| !is_always_set(name));
+        word.strip_prefix(['-', '0', '1']).or_else(perhaps)
+    });
+    theirs
         .chain(dotenv.iter().map(String::as_str))
         .map(String::from)
         .collect()
+}
+
+/// As the system compares the names of variables.
+fn is_same(name: &str, other: &str) -> bool {
+    match cfg!(windows) {
+        true => name.eq_ignore_ascii_case(other),
+        false => name == other,
+    }
+}
+
+fn begins_with(name: &str, prefix: &str) -> bool {
+    let start = name.get(..prefix.len());
+    start.is_some_and(|start| is_same(start, prefix))
+}
+
+fn is_always_set(name: &str) -> bool {
+    let mut names = ALWAYS_SET.split_whitespace();
+    names.any(|other| is_same(name, other))
 }
 
 fn foreign_here() -> HashSet<String> {
@@ -61,23 +80,19 @@ fn foreign_here() -> HashSet<String> {
 }
 
 /// `names`, with `*` (there were too many to say) as every name that is set
-/// `here` but those of ALWAYS_SET and NO_UPDATE.
+/// `here` but those of ALWAYS_SET and NO_UPDATE. Windows keeps the directory of
+/// each drive under names such as `=C:`.
 fn all_named(mut names: HashSet<String>, here: impl Iterator<Item = String>) -> HashSet<String> {
     if names.remove("*") {
-        let kept = |name: &String| {
-            let mut kept = ALWAYS_SET.split_whitespace().chain([NO_UPDATE]);
-            kept.any(|kept| match cfg!(windows) {
-                true => kept.eq_ignore_ascii_case(name),
-                false => kept == name,
-            })
-        };
-        names.extend(here.filter(|name| !kept(name)));
+        let is_kept =
+            |name: &str| is_always_set(name) || is_same(name, NO_UPDATE) || name.starts_with('=');
+        names.extend(here.filter(|name| !is_kept(name)));
     }
     names
 }
 
 fn is_setting(name: &str) -> bool {
-    SETTINGS.iter().any(|prefix| name.starts_with(prefix))
+    SETTINGS.iter().any(|prefix| begins_with(name, prefix))
 }
 
 /// Take agent-yes's settings that a `.env` file set out of this process, for
@@ -91,12 +106,17 @@ pub fn drop_settings() {
 }
 
 /// What a `.env` file set here, but for agent-yes's own settings, which the
-/// `ay` that gets them reads, and for PATH, without which none is found.
+/// `ay` that gets them reads, and for PATH, without which none is found. Each
+/// name is spelled as it is here: a program can ask for it by that alone.
 fn to_hold() -> Vec<(String, OsString)> {
-    foreign_here()
-        .into_iter()
-        .filter(|name| name != "PATH" && !name.starts_with(UPDATES_MARK) && !is_setting(name))
-        .filter_map(|name| Some((name.clone(), std::env::var_os(name)?)))
+    let foreign = foreign_here();
+    let is_held = |name: &str| {
+        let is_ours = begins_with(name, UPDATES_MARK) || is_setting(name);
+        is_marked(name, &foreign) && !is_ours && !is_same(name, "PATH")
+    };
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value)))
+        .filter(|(name, _)| is_held(name))
         .collect()
 }
 
@@ -141,16 +161,13 @@ pub fn take_back() {
 /// Whether `marks` name `name`. For Windows they are in capitals, a variable
 /// need not be.
 fn is_marked(name: &str, marks: &HashSet<String>) -> bool {
-    let is = |mark: &String| match cfg!(windows) {
-        true => mark.eq_ignore_ascii_case(name),
-        false => mark == name,
-    };
-    !name.is_empty() && (marks.contains("*") || marks.iter().any(is))
+    let is_named = || marks.iter().any(|mark| is_same(name, mark));
+    !name.is_empty() && (marks.contains("*") || is_named())
 }
 
 /// The variable `name`, unless a `.env` file set it.
 pub fn own_var(name: &str) -> Option<OsString> {
-    std::env::var_os(name).filter(|_| !foreign_here().contains(name))
+    std::env::var_os(name).filter(|_| !is_marked(name, &foreign_here()))
 }
 
 /// PATH without what a project can put there: relative (and empty) entries,
@@ -171,18 +188,10 @@ fn from_npmrc(name: &str, value: &str, env: impl Fn(&str) -> Option<String>) -> 
         return false;
     }
     // Windows does not tell cases apart. Elsewhere NPM_TOKEN is the user's.
-    let is = |text: &str, other: &str| match cfg!(windows) {
-        true => text.eq_ignore_ascii_case(other),
-        false => text == other,
-    };
-    let same = |other: &str| is(name, other);
-    let group = |prefix: &str| {
-        name.get(..prefix.len())
-            .is_some_and(|start| is(start, prefix))
-    };
+    let same = |other: &str| is_same(name, other);
     ["npm_config_", "npm_package_", "npm_lifecycle_"]
         .into_iter()
-        .any(group)
+        .any(|prefix| begins_with(name, prefix))
         || [
             "npm_command",
             "npm_execpath",
@@ -278,11 +287,12 @@ mod tests {
     }
 
     #[test]
-    fn names_only_what_is_surely_not_the_users() {
-        let updates = list("-HTTPS_PROXY ?PATH 0ACME_UPDATES 1LINT_UPDATES");
+    fn names_what_may_not_be_the_users() {
+        // Another tool that uses the template sets its mark alone.
+        let updates = list("-HTTPS_PROXY ?HTTP_PROXY ?PATH 0ACME_UPDATES 1LINT_UPDATES");
         let names = foreign(&updates, &list("API_KEY HTTPS_PROXY"));
-        let expected = ["HTTPS_PROXY", "ACME_UPDATES", "LINT_UPDATES", "API_KEY"];
-        assert_eq!(names, HashSet::from(expected.map(String::from)));
+        let expected = "HTTPS_PROXY HTTP_PROXY ACME_UPDATES LINT_UPDATES API_KEY";
+        assert_eq!(names, HashSet::from_iter(list(expected)));
     }
 
     #[test]
@@ -295,6 +305,10 @@ mod tests {
             HashSet::from(["API_KEY", "AY_NAME"].map(String::from))
         );
         assert_eq!(all("AY_NAME"), HashSet::from(["AY_NAME".to_string()]));
+        assert_eq!(
+            all_named(HashSet::from(["*".into()]), ["=C:".into()].into_iter()),
+            HashSet::new()
+        );
         // Windows sets no HOME: there a project's file may be the only one that does.
         let home = all_named(HashSet::from(["*".into()]), ["HOME".into()].into_iter());
         assert_eq!(home.contains("HOME"), cfg!(windows));
@@ -309,6 +323,22 @@ mod tests {
         let all = HashSet::from(["*".to_string()]);
         assert!(is_marked("API_KEY", &all));
         assert!(!is_marked("", &all));
+    }
+
+    #[test]
+    fn what_is_held_back_keeps_its_spelling() {
+        let _guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let name = "Own_Env_Test";
+        std::env::set_var(name, "a value");
+        std::env::set_var(DOTENV_MARK, name.to_uppercase());
+        let held = to_hold();
+        std::env::remove_var(name);
+        std::env::remove_var(DOTENV_MARK);
+        let is_held = held.contains(&(name.to_string(), "a value".into()));
+        assert_eq!(is_held, cfg!(windows));
+        assert_eq!(is_setting("Agent_Yes_Home"), cfg!(windows));
     }
 
     #[test]
@@ -368,5 +398,22 @@ mod tests {
         );
         assert_eq!(left("*", 0).as_deref(), Some("*"));
         assert_eq!(left("HTTPS_PROXY", 0), None);
+    }
+
+    #[test]
+    fn an_agent_has_no_mark_for_what_the_login_shell_gives() {
+        let _guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(UPDATES_MARK, "?HTTPS_PROXY");
+        std::env::set_var(DOTENV_MARK, "HTTPS_PROXY API_KEY");
+        let mut agent = Command::new("ay");
+        let shell = HashMap::from(["HTTPS_PROXY"].map(|name| (name.into(), "the user's".into())));
+        overlay(&mut agent, &shell);
+        std::env::remove_var(UPDATES_MARK);
+        std::env::remove_var(DOTENV_MARK);
+        let env: HashMap<_, _> = agent.get_envs().collect();
+        assert_eq!(env[OsStr::new(UPDATES_MARK)], None);
+        assert_eq!(env[OsStr::new(DOTENV_MARK)], Some(OsStr::new("API_KEY")));
     }
 }

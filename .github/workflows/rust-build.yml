@@ -300,11 +300,12 @@ jobs:
 
       # `ayrs serve install` on Windows: the launcher picks a log nobody holds,
       # the daemon's children do not inherit its logs, and replacing a daemon
-      # ends that process and no other.
+      # ends that process and no other. And whose a variable is, by names that
+      # have no case there (rs/src/own_env.rs).
       - name: Test the serve daemon installer (Windows)
         if: runner.os == 'Windows' && github.event_name == 'pull_request'
         working-directory: rs
-        run: cargo test --release --target ${{ matrix.target }} --lib serve::service
+        run: cargo test --release --target ${{ matrix.target }} --lib -- serve::service own_env
 
       # The serve token loader (rs/src/serve/token.rs) publishes the token with
       # a hard link, falls back to an exclusive create, and must agree with the

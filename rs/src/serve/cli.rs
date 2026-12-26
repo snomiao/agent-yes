@@ -562,6 +562,7 @@ pub fn run_serve_with_runtime(args: ServeArgs, ui_dir_hint: Option<&Path>) -> an
         .ok()
         .filter(|v| !v.is_empty());
     std::env::remove_var(serve::service::ROOM_LINK_ENV);
+    let launcher_log = serve::service::take_launcher_log();
     // Drop any inherited AGENT_YES_PID so console-spawned agents are clean
     // top-level agents rather than mis-rooted under the shell that launched serve.
     std::env::remove_var("AGENT_YES_PID");
@@ -603,6 +604,7 @@ pub fn run_serve_with_runtime(args: ServeArgs, ui_dir_hint: Option<&Path>) -> an
             args.sighost,
             args.port,
             args.token,
+            launcher_log,
         ))
 }
 
@@ -612,6 +614,7 @@ async fn run_daemon(
     sighost: String,
     port: Option<u16>,
     explicit_token: Option<String>,
+    launcher_log: Option<String>,
 ) -> anyhow::Result<()> {
     // Before anything is spawned: no child may keep our log files open.
     #[cfg(windows)]
@@ -661,6 +664,7 @@ async fn run_daemon(
             serve::service::write_run_receipt(
                 &serve::service::service_args(&sighost),
                 &Some(webrtc.clone()),
+                launcher_log,
             );
             let url = if webrtc.is_empty() {
                 None

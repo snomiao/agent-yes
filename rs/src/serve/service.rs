@@ -350,6 +350,16 @@ struct RunReceipt {
 const OUT_LOG_ENV: &str = "AYRS_OUT_LOG";
 const ERR_LOG_ENV: &str = "AYRS_ERR_LOG";
 
+/// The error log that the Windows launcher gave this daemon. Its two variables go: a
+/// daemon that somebody starts in an agent of this one is not the launcher's, and
+/// `install` and `restart` leave it alone. Only sound while there is one thread.
+pub fn take_launcher_log() -> Option<String> {
+    let log = std::env::var(ERR_LOG_ENV).ok();
+    std::env::remove_var(OUT_LOG_ENV);
+    std::env::remove_var(ERR_LOG_ENV);
+    log.filter(|path| !path.is_empty())
+}
+
 fn receipt_path() -> Result<PathBuf> {
     Ok(log_dir()?.join(".ayrs-serve.receipt"))
 }
@@ -357,13 +367,14 @@ fn receipt_path() -> Result<PathBuf> {
 /// Record what this process is running so a later `ayrs serve install` can skip
 /// a redundant teardown+reinstall when we're already the current version+config.
 /// Best-effort: a missing/unwritable receipt just means `install` won't no-op.
-pub fn write_run_receipt(args: &[String], webrtc: &Option<String>) {
+/// `err_log` is that of [`take_launcher_log`].
+pub fn write_run_receipt(args: &[String], webrtc: &Option<String>, err_log: Option<String>) {
     let receipt = RunReceipt {
         version: env!("CARGO_PKG_VERSION").to_string(),
         pid: std::process::id(),
         args: args.to_vec(),
         room: room_fingerprint(webrtc),
-        err_log: std::env::var(ERR_LOG_ENV).ok().filter(|p| !p.is_empty()),
+        err_log,
     };
     // Owner-only: the args hold the --webrtc room link and its secret.
     if let (Ok(path), Ok(body)) = (receipt_path(), serde_json::to_string(&receipt)) {
@@ -1682,6 +1693,21 @@ mod tests {
             room: None,
             err_log: None,
         }
+    }
+
+    #[test]
+    fn the_launchers_log_is_no_agents() {
+        let _guard = crate::log_files::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(OUT_LOG_ENV, "ayrs-serve.log");
+        std::env::set_var(ERR_LOG_ENV, "ayrs-serve.err.log");
+        assert_eq!(take_launcher_log().as_deref(), Some("ayrs-serve.err.log"));
+        for name in [OUT_LOG_ENV, ERR_LOG_ENV] {
+            assert_eq!(std::env::var_os(name), None, "{name}");
+        }
+        // Without a launcher.
+        assert_eq!(take_launcher_log(), None);
     }
 
     #[test]

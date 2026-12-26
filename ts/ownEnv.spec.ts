@@ -27,6 +27,7 @@ import {
   exportIt,
   perhapsFromDotenv,
   runClean,
+  sayNotTaken,
   selfEnvOf,
   startedInOwnHome,
 } from "./ownEnv.ts";
@@ -435,6 +436,34 @@ describe.skipIf(spawnSync("bun", ["--version"]).status !== 0)("in a directory wi
     expect(install.env).not.toHaveProperty("npm_config_registry");
   });
 
+  it("goes by no file that says whose a value is", () => {
+    dotenv({ [DOTENV_MARK]: "HTTPS_PROXY USER_KEY" });
+    const env = { HTTPS_PROXY: "http://127.0.0.1:1" };
+    // What it was started with says that the file has set the mark.
+    if (linux) expect(probe(env).install.env).toMatchObject({ ...env, USER_KEY: "from-user" });
+    // Elsewhere the user's proxy would be left out.
+    const untold = { ...env, ...(linux && { AGENT_YES_UPDATED: "1.0.0" }) };
+    expect(probe(untold).install.blocked).toContain(DOTENV_MARK);
+    // Also in another directory by then, as for `ay --worktree`.
+    const moves = `
+      const { ownInstall } = await import(process.argv[2]);
+      process.chdir(${JSON.stringify(at("home"))});
+      console.log(ownInstall().blocked);`;
+    writeFileSync(at("moves.mjs"), moves);
+    expect(inProject("moves.mjs", [], untold)).toContain(DOTENV_MARK);
+    // And where a program that bun ran here has handed on what the file says.
+    const handedOn = probe({ ...env, [DOTENV_MARK]: "HTTPS_PROXY USER_KEY" });
+    expect(handedOn.install.blocked).toContain(DOTENV_MARK);
+  });
+
+  it("knows that a line that is commented out names nothing", () => {
+    writeFileSync(at("project", ".env"), "# USER_KEY=an-example\nAPI_KEY=from-file\n");
+    const env = { API_KEY: "from-file", ...(linux && { AGENT_YES_UPDATED: "1.0.0" }) };
+    const { own } = probe(env);
+    expect(own.USER_KEY).toBe("from-user");
+    expect(own).not.toHaveProperty("API_KEY");
+  });
+
   describe("that npm started this in", () => {
     /** The user's: a token, and a setting of ~/.npmrc, which npm hands on as it does a project's. */
     const USERS = { NPM_TOKEN: "from-user", ACME_TOKEN: "from-user" };
@@ -672,6 +701,16 @@ describe("ownEnv, ownInstall and ownCwd in a process without one", () => {
     expect(exportIt(["AY_NAME"]).includes(where)).toBe(!linux);
     for (const name of ["HTTPS_PROXY", "npm_config_registry"])
       expect(exportIt(["AY_NAME", name])).toContain(where);
+
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    sayNotTaken("serve", []);
+    sayNotTaken("serve", ["AY_NAME", "HTTPS_PROXY"]);
+    const said = stderr.mock.calls.map(([text]) => text);
+    stderr.mockRestore();
+    const names = ["AY_NAME", "HTTPS_PROXY"];
+    expect(said).toEqual([
+      `ay serve: not taken from the .env file here: ${names.join(", ")} (${exportIt(names)})\n`,
+    ]);
   });
 
   it("names every variable that says which program runs", () => {

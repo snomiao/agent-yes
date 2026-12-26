@@ -169,6 +169,11 @@ variable of this kind that `ay` was started with: a proxy, npm's settings, a hom
 directory, or one that the user's `~/.npmrc` names (a registry's token, say). On
 macOS and Windows any that is set may be one.
 
+`ay` tells what it starts which variables came from a `.env` file. A list of 30,000
+characters or more is too long for that. An `ay` in such an agent takes only the
+usual variables of a session (`PATH`, `HOME`, ...) for the user's, so an update there
+goes without a proxy or npm setting that they have exported.
+
 After the install, npm and bun have replaced the package in place, so the
 running command restarts on the new version. pnpm puts the new version beside
 the old one, so the run continues on the old version and the next one starts

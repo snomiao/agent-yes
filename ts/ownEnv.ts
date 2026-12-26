@@ -133,6 +133,14 @@ function dotenvNames(dir = "."): Set<string> | null {
 const started = startEnv();
 /** The same for the template, which looks for itself what this process was started with. */
 const whose = started ? {} : { own: null };
+/** What the .env files here may set, where the system does not say what of that they did set. */
+const files = started ? null : dotenvNames();
+/**
+ * Whether the mark that this was started with can be a .env file's, be it from here or by
+ * a program in between that bun ran here. It could say of any of the user's settings that
+ * it is a file's.
+ */
+const isMarkAFiles = !!(started?.has(DOTENV_MARK) ? dotenvNames() : files)?.has(DOTENV_MARK);
 /** Those under which selfEnv held something back. */
 export const heldNames: string[] = [];
 /**
@@ -164,7 +172,6 @@ const foreign: Set<string> = (() => {
   // The template's are taken in as well: another tool that uses it may have started this one.
   for (const word of words(process.env[UPDATES_MARK]))
     if (word[0] === "-" || !ALWAYS_SET.test(word.slice(1))) marked.add(fold(word.slice(1)));
-  const files = started ? null : dotenvNames();
   const set = (name: string) =>
     (started && !started.has(name)) ||
     (!ALWAYS_SET.test(name) &&
@@ -462,12 +469,15 @@ export type OwnInstall =
 export function ownInstall(settings: Env = process.env): OwnInstall {
   const { env, blocked } = updateEnv(settings, whose);
   if (blocked) return { blocked };
+  // As updateEnv does for its own mark: the install would go without settings of the user's.
+  if (isMarkAFiles) return { blocked: `a .env file where this was started sets ${DOTENV_MARK}` };
   const own = ownEnv();
-  // For what decides on an install, updateEnv knows better: which of npm's
-  // settings are the user's, and what this process was started with where it has
-  // changed that. But for PATH: ay may have put the node shim or a manager's bin
-  // directory on it. And but for what is a file's by this one's marks: it does
-  // not know the `*` that stands for too many names, and takes all for the user's.
+  // updateEnv knows best which of npm's settings are the user's, and what this
+  // process was started with where it has changed that. So what decides on an
+  // install comes from there, with two exceptions:
+  // - PATH. ay may have put the node shim or a manager's bin directory on it.
+  // - What our marks say is a file's. They can be `*`, for too many names, which
+  //   updateEnv does not know: it takes all of those for the user's.
   for (const name of Object.keys({ ...own, ...env }))
     if (steers(name) && name.toUpperCase() !== "PATH") {
       if (env[name] === undefined || foreign.has(fold(name))) delete own[name];
