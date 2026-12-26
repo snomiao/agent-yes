@@ -30,12 +30,11 @@ use crate::serve::host_stats;
 use crate::serve::meta::{match_badges, parse_porcelain_v2, GitInfo, TYPING_BADGE};
 use crate::serve::nego::read_ptysize;
 use crate::serve::procstats::{build_child_index, descendants_of, snapshot_procs, ProcSample};
-use crate::vterm;
+use crate::terminal;
 
 mod hist;
-mod js;
+pub(crate) mod js;
 mod screen;
-mod xterm;
 
 use js::{Js, JsObj};
 
@@ -85,12 +84,6 @@ const MAX_RENDER_BYTES: u64 = 64 * 1024 * 1024;
 const SCREEN_TAIL_BYTES: u64 = 32_768;
 const SCREEN_TAIL_ROWS: usize = 40;
 const TASKS_TAIL_BYTES: u64 = 256 * 1024;
-/// `scrollback` of the terminal in `renderRawLogLines` keeps more rows than
-/// ours: a log that fills ours is left to the JavaScript.
-const MAX_RENDER_ROWS: usize = vterm::SCROLLBACK_ROWS;
-/// A smaller screen than any agent draws on; vt100-ctt panics on the smallest.
-const MIN_RENDER_ROWS: u16 = 4;
-const MIN_RENDER_COLS: u16 = 8;
 
 // ---------------------------------------------------------------------------
 // Dispatch entry point
@@ -1405,25 +1398,12 @@ fn read_file_tail(path: &str, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// The rows a terminal shows after `raw`, scrollback first, or only the last
-/// `tail` of them. What xterm.js draws in its own way is for the JavaScript.
-fn render(raw: &[u8], rows: u16, cols: u16, tail: usize) -> Native<Vec<String>> {
-    if rows < MIN_RENDER_ROWS || cols < MIN_RENDER_COLS {
-        return Err(OnlyJs);
-    }
-    xterm::rows(raw, rows, cols, tail).ok_or(OnlyJs)
-}
-
-fn render_tail_lines(
-    log_file: &str,
-    max_bytes: u64,
-    tail_rows: usize,
-) -> Native<Option<Vec<String>>> {
-    let buf = read_file_tail(log_file, max_bytes).unwrap_or_default();
-    if buf.is_empty() {
-        return Ok(None);
-    }
-    render(&buf, 50, 200, tail_rows).map(Some)
+/// The last `tail` rows of the screen that the end of a log leaves.
+fn render_tail_lines(log_file: &str, max_bytes: u64, tail: usize) -> Option<Vec<String>> {
+    let buf = read_file_tail(log_file, max_bytes).ok()?;
+    let mut lines = terminal::render(&buf, 50, 200);
+    lines.drain(..lines.len().saturating_sub(tail));
+    (!buf.is_empty()).then_some(lines)
 }
 
 const STREAM_TAIL_BYTES: u64 = 256 * 1024;
@@ -1599,11 +1579,8 @@ fn pending_question(rec: &EnrichedRecord, screen: Option<&[String]>) -> Option<V
     screen::needs_input(screen?, &screen::patterns(&rec.record.cli)?)
 }
 
-fn read_screen(rec: &EnrichedRecord) -> Native<Option<Vec<String>>> {
-    match rec.log_file() {
-        Some(log) => render_tail_lines(log, SCREEN_TAIL_BYTES, SCREEN_TAIL_ROWS),
-        None => Ok(None),
-    }
+fn read_screen(rec: &EnrichedRecord) -> Option<Vec<String>> {
+    render_tail_lines(rec.log_file()?, SCREEN_TAIL_BYTES, SCREEN_TAIL_ROWS)
 }
 
 #[derive(Debug, Clone)]
@@ -1637,7 +1614,7 @@ fn derive_live_state(rec: &EnrichedRecord, unreachable: &HashSet<u32>) -> Native
     }
     let mtime = rec.log_file().and_then(file_mtime_ms);
     live.state = state_by_mtime(mtime);
-    live.screen = read_screen(rec)?;
+    live.screen = read_screen(rec);
     let screen = live.screen.as_deref();
     if cut_off {
         live.state = "unreachable";
@@ -2086,7 +2063,7 @@ fn list(args: &[String]) -> Native<i32> {
         let r = flat.record;
         let mut live = derive_live_state(r, &unreachable)?;
         if live.state != "stopped" && r.is_stream() {
-            live.screen = read_screen(r)?;
+            live.screen = read_screen(r);
         }
         let at = last_active.get(&r.record.pid).copied();
         let age = now as f64 - at.unwrap_or(r.record.started_at as f64);
@@ -2133,7 +2110,7 @@ fn list(args: &[String]) -> Native<i32> {
         let r = row.record;
         let alive = row.live.state != "stopped";
         let deco = if alive {
-            decorations(r, &row.live, git.get(&r.workdir))?
+            decorations(r, &row.live, git.get(&r.workdir))
         } else {
             String::new()
         };
@@ -2195,14 +2172,13 @@ fn list(args: &[String]) -> Native<i32> {
 }
 
 /// Task progress, status flags, branch and git counts, each with a space after.
-fn decorations(r: &EnrichedRecord, live: &LiveStateInfo, git: Option<&GitInfo>) -> Native<String> {
+fn decorations(r: &EnrichedRecord, live: &LiveStateInfo, git: Option<&GitInfo>) -> String {
     let mut parts = Vec::new();
     let tasks = r
         .log_file()
         .and_then(|log| read_file_tail(log, TASKS_TAIL_BYTES).ok())
         .filter(|raw| screen::may_hold_tasks(raw))
-        .map(|raw| render(&raw, 50, 200, 0))
-        .transpose()?
+        .map(|raw| terminal::render(&raw, 50, 200))
         .and_then(|rows| screen::task_counts(&rows));
     if let Some((done, total)) = tasks {
         parts.push(format!("{done}/{total}"));
@@ -2215,11 +2191,8 @@ fn decorations(r: &EnrichedRecord, live: &LiveStateInfo, git: Option<&GitInfo>) 
     let branch = git.and_then(|g| g.branch.as_deref());
     parts.extend(branch.map(|b| format!("⎇{b}")));
     parts.push(git_label(git));
-    Ok(parts
-        .iter()
-        .filter(|p| !p.is_empty())
-        .map(|p| format!("{p} "))
-        .collect())
+    let parts = parts.iter().filter(|p| !p.is_empty());
+    parts.map(|p| format!("{p} ")).collect()
 }
 
 /// `quotaWaitLabel`
@@ -2739,7 +2712,7 @@ fn status_snapshot(rec: &EnrichedRecord) -> Native<JsObj> {
         } else {
             mtime = rec.log_file().and_then(file_mtime_ms);
             state = state_by_mtime(mtime);
-            let screen = read_screen(rec)?;
+            let screen = read_screen(rec);
             let screen = screen.as_deref();
             if let Some(units) = screen.and_then(screen::activity) {
                 activity = Js::Units(units);
@@ -3295,13 +3268,7 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
         let (cols, rows) = read_ptysize(pid)
             .or_else(|| record.record.wrapper_pid.and_then(read_ptysize))
             .unwrap_or((200, 50));
-        let cols = u16::try_from(cols).map_err(|_| OnlyJs)?;
-        let rows = u16::try_from(rows).map_err(|_| OnlyJs)?;
-        let lines = render(&buf, rows, cols, 0)?;
-        if lines.len() >= MAX_RENDER_ROWS {
-            return Err(OnlyJs);
-        }
-        lines
+        terminal::render(&buf, rows as usize, cols as usize)
     };
     // First, as it can be one that only the JavaScript can read, which records the read too.
     let note = read_notes()?.remove(&pid);

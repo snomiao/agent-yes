@@ -219,23 +219,20 @@ for (const [name, { log, at, ...fields }] of Object.entries(screens)) {
   add(`ls --json: ${name}`, ["ls", "--json"], { ...one, normalize: age });
 }
 
-const unknown = world({
+// The binary draws with a terminal of its own (rs/src/terminal.rs).
+const seldom = world({
   agents: [agent("a")],
   logs: { "a.raw.log": MENU + `\x1b(0lqk\x1b(B x${csi("3b")}` },
 });
 for (const command of ["ls", "status", "tail"])
   add(
-    `${command}: a sequence only xterm.js knows`,
+    `${command}: line drawing, and a character repeated`,
     [command, ...(command === "ls" ? [] : ["{{pid:a}}"])],
-    {
-      ...unknown,
-      normalize: age,
-      handback: "vt100-ctt would draw it otherwise",
-    },
+    { ...seldom, normalize: age },
   );
 
 // A menu on the last rows, the cursor saved near their right end, and a few
-// characters that wrap and so scroll: xterm.js goes back one row higher.
+// characters that wrap and so scroll: it goes back one row higher.
 const wrapped = (up) =>
   `${"\r\n".repeat(47)}Do you want to proceed?\r\n❯ 1. Yes${csi("50;190H")}\x1b7${"x".repeat(20)}\x1b8` +
   csi(`${up}A`, "2K");
@@ -248,7 +245,6 @@ for (const [name, log] of [
   add(`status: ${name}`, ["status", "{{pid:a}}"], {
     ...world({ agents: [agent("a")], logs: { "a.raw.log": log } }),
     normalize: age,
-    handback: "vt100-ctt would draw it otherwise",
   });
 
 const git = [
@@ -645,15 +641,18 @@ read(
 );
 read("cat", "frames drawn over each other", ["{{pid:a}}"], oneLog(FRAMES));
 read("cat", "a full screen", ["{{pid:a}}"], oneLog(FULLSCREEN));
-for (const [name, more] of [
-  ["rows pushed up in a scroll region", oneLog(inserted(60))],
-  ["a recorded terminal of 2 by 1", oneLog(DONE, {}, { "ptysize/{{pid:a}}": "2 1" })],
-])
-  add(`cat: ${name}`, ["cat", "{{pid:a}}"], {
-    ...more,
-    after: [reads],
-    handback: "vt100-ctt keeps other rows, or cannot draw at all",
-  });
+read("cat", "rows pushed up in a scroll region", ["{{pid:a}}"], oneLog(inserted(60)));
+for (const size of ["2 1", "1 1", "0 0", "500 200"])
+  read(
+    "cat",
+    `a recorded terminal of ${size}`,
+    ["{{pid:a}}"],
+    oneLog(DONE, {}, { "ptysize/{{pid:a}}": size }),
+  );
+read("tail", "more rows than are kept", ["{{pid:a}}"], {
+  ...oneLog(""),
+  setup: [`yes 'row\r' | head -n 60000 > <HOME>/logs/a.raw.log`],
+});
 read(
   "tail",
   "a stream session",
@@ -752,7 +751,7 @@ const LOG = "<HOME>/logs/a.raw.log";
 /** On a screen of its own: "esc to interrupt" above it would say that it works. */
 const asks = `printf '\\033[2J\\033[H${MENU.replaceAll("\r\n", "\\r\\n")}' >> ${LOG}`;
 const quiet = `touch -d '2 hours ago' ${LOG} || touch -t 202001010000 ${LOG}`;
-const undrawable = `printf 'a\\033[3bc' >> ${LOG}`;
+const oddNote = `echo '{"pid":{{pid:a}},"note":5}' > <HOME>/.agent-yes/notes.jsonl`;
 const deposits = `mkdir <HOME>/.agent-yes/results && echo '{"written_at":1,"result":{"ok":true}}' > <HOME>/.agent-yes/results/{{pid:a}}.json`;
 for (const flag of ["--wait", "--wait-idle"]) {
   const status = (name, ...more) =>
@@ -762,9 +761,9 @@ for (const flag of ["--wait", "--wait-idle"]) {
   status("a question", ["{{pid:a}}", "--timeout=8s"], [later(3, asks)]);
   status("quiet", ["{{pid:a}}"], [later(3, quiet)]);
   status(
-    "a screen that only the JavaScript can draw",
+    "a note that is no text",
     ["{{pid:a}}", "--timeout", "7s"],
-    [later(3, undrawable), later(9, asks)],
+    [later(3, oddNote), later(9, asks)],
     { handback: "it gets the rest of the wait" },
   );
 }

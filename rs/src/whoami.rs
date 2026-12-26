@@ -210,7 +210,7 @@ fn detect_needs_input(log_path: &str, cli: &str) -> Option<String> {
     } else {
         &data[..]
     };
-    let screen = crate::vterm::render_text(tail, 60, 120);
+    let screen = crate::terminal::render(tail, 60, 120);
     crate::serve::meta::classify_needs_input(&screen, &ni, &working)
 }
 

@@ -1,6 +1,6 @@
 //! `ay status --watch` and `--wait` while an agent's screen changes: what is
 //! printed, how a watch ends, and what the JavaScript gets when only it can
-//! draw the screen.
+//! answer.
 #![cfg(unix)]
 
 use serde_json::Value;
@@ -62,6 +62,12 @@ impl Agent {
         log.write_all(text.as_bytes()).unwrap();
         let later = SystemTime::now() + Duration::from_secs(3600);
         log.set_modified(later).unwrap();
+    }
+
+    /// A note that is no text: only the JavaScript prints those.
+    fn gets_an_odd_note(&self) {
+        let note = format!("{{\"pid\":{},\"note\":5}}\n", self.sleep.id());
+        std::fs::write(self.path("home/.agent-yes/notes.jsonl"), note).unwrap();
     }
 
     fn status(&self, options: &[&str]) -> Status {
@@ -159,8 +165,6 @@ impl Drop for Status {
 
 /// On a screen of its own, as the "esc to interrupt" goes when an agent asks.
 const QUESTION: &str = "\x1b[2J\x1b[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n";
-/// Repeats a character: vt100-ctt does not know it.
-const ONLY_XTERM: &str = "a\x1b[3b\r\n";
 
 #[test]
 fn a_watch_prints_what_changes_until_ctrl_c() {
@@ -211,7 +215,7 @@ fn the_javascript_gets_the_rest_of_a_wait_and_not_a_new_one() {
     let watch = agent.status(&["--watch"]);
     assert_eq!(watch.next()["state"], "active");
     std::thread::sleep(Duration::from_millis(1200));
-    agent.shows(ONLY_XTERM);
+    agent.gets_an_odd_note();
 
     let waited = wait.next();
     assert_eq!(waited["pid"], pid);
@@ -243,7 +247,7 @@ fn a_watch_goes_on_where_another_ay_left_it() {
     // That it works was printed already.
     let line = watch.next();
     assert_eq!(line["state"], "needs_input");
-    agent.shows(ONLY_XTERM);
+    agent.gets_an_odd_note();
     let left = watch.next();
     assert!(left["ms"].as_f64().unwrap() > 3_601_000.0, "{left}");
     waited["printed"] = serde_json::json!({

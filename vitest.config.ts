@@ -64,6 +64,8 @@ export default defineConfig({
         "ts/**/*.spec.ts",
         "ts/**/*.test.ts",
         "**/*.bun.spec.ts",
+        // What the tests themselves are made with.
+        "ts/tests/**",
         "ts/index.ts",
         "ts/cli.ts",
         "ts/postbuild.ts",

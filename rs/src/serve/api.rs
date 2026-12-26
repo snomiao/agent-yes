@@ -309,7 +309,7 @@ fn render_tail_lines(log_file: &str, max: u64, n: usize) -> Option<(u64, i64, Ve
     if size == 0 {
         return None;
     }
-    let mut lines = crate::vterm::render_text(&buf, 50, 200);
+    let mut lines = crate::terminal::render(&buf, 50, 200);
     if n > 0 && lines.len() > n {
         lines.drain(..lines.len() - n);
     }
@@ -710,11 +710,7 @@ fn read_text(kw: &str, mode: &str, n: usize) -> Result<String, String> {
     let (_, _, buf) =
         read_file_tail(&log, READ_MAX_BYTES).map_err(|e| format!("pid {}: {e}", r.pid))?;
     let (cols, rows) = crate::serve::nego::read_ptysize(r.pid).unwrap_or((200, 50));
-    let lines = crate::vterm::render_text(
-        &buf,
-        rows.min(u16::MAX as u32) as u16,
-        cols.min(u16::MAX as u32) as u16,
-    );
+    let lines = crate::terminal::render(&buf, rows as usize, cols as usize);
     Ok(slice_lines(&lines, mode, n))
 }
 
@@ -2384,74 +2380,32 @@ mod tests {
     }
 
     #[test]
-    fn screen_fields_render_like_the_cell_replay() {
-        // Every field the list derives from the rendered log must come out the
-        // same as from the replay that kept its whole history as cells.
+    fn screen_fields_come_from_the_end_of_the_log() {
         let dir = tempfile::tempdir().unwrap();
-        let cases = [
-            ("short", synthetic_log(20, false, false)),
-            ("scrolled", synthetic_log(3_000, false, false)),
-            ("menu", synthetic_log(1_500, true, false)),
-            ("alt", synthetic_log(1_000, false, true)),
-        ];
-        let pats = cli_patterns("claude");
-        for (name, data) in cases {
+        let log = |name: &str, frames, menu, alt| {
             let path = dir.path().join(format!("{name}.raw.log"));
-            std::fs::write(&path, &data).unwrap();
-            let log = path.to_str().unwrap();
-            let legacy = |window: usize, rows: usize| {
-                let buf = &data[data.len().saturating_sub(window)..];
-                let lines = crate::vterm::render_text_with_cells(buf, 50, 200);
-                let skip = if rows > 0 {
-                    lines.len().saturating_sub(rows)
-                } else {
-                    0
-                };
-                lines[skip..].to_vec()
-            };
-            let screen = legacy(32_768, 40);
-            assert_eq!(
-                log_status_text(Some(log)),
-                parse_status_text(&screen),
-                "{name}"
-            );
-            assert_eq!(
-                log_badges(Some(log)),
-                crate::serve::meta::match_badges(&screen),
-                "{name}"
-            );
-            assert_eq!(
-                log_needs_input(Some(log), "claude"),
-                crate::serve::meta::classify_needs_input(&screen, &pats.0, &pats.1)
-                    .map(Value::String)
-                    .unwrap_or(Value::Null),
-                "{name}"
-            );
-            assert_eq!(
-                log_tasks(Some(log)),
-                crate::serve::meta::parse_task_counts(&legacy(256 * 1024, 0))
-                    .map(|t| json!({ "done": t.done, "total": t.total }))
-                    .unwrap_or(Value::Null),
-                "{name}"
-            );
-            assert_eq!(
-                render_tail_lines(log, 4 * 1024 * 1024, 0).unwrap().2,
-                legacy(4 * 1024 * 1024, 0),
-                "{name}"
-            );
-        }
-        // The fixtures do exercise what they are meant to.
-        let log = dir.path().join("menu.raw.log");
-        assert!(log_needs_input(log.to_str(), "claude").is_string());
-        let log = dir.path().join("scrolled.raw.log");
+            std::fs::write(&path, synthetic_log(frames, menu, alt)).unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let menu = log("menu", 1_500, true, false);
+        assert!(log_needs_input(Some(&menu), "claude").is_string());
+        let scrolled = log("scrolled", 3_000, false, false);
         assert_eq!(
-            log_status_text(log.to_str()).as_deref(),
+            log_status_text(Some(&scrolled)).as_deref(),
             Some("✻ Compiling… (2999s · esc to interrupt)")
         );
         assert_eq!(
-            log_badges(log.to_str()),
+            log_badges(Some(&scrolled)),
             vec!["shells:2 shells", "monitors:1 monitor"]
         );
+        // On the alternate screen that is all there is.
+        let alternate = log("alternate", 1_000, false, true);
+        assert_eq!(
+            log_status_text(Some(&alternate)).as_deref(),
+            Some("✢ Drawing (49s)")
+        );
+        let all = render_tail_lines(&alternate, 4 * 1024 * 1024, 0).unwrap().2;
+        assert_eq!(all.len(), 45);
     }
 
     #[test]
