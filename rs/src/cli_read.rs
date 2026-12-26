@@ -1046,21 +1046,35 @@ fn note_line(pid: u32, note: &str) -> String {
     format!("{}\n", Js::Obj(entry).stringify())
 }
 
-pub fn write_note(pid: u32, note: &str) -> std::io::Result<()> {
+fn open_notes() -> std::io::Result<fs::File> {
     let p = notes_path();
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut f = OpenOptions::new().create(true).append(true).open(&p)?;
-    f.write_all(note_line(pid, note).as_bytes())
+    OpenOptions::new().create(true).append(true).open(&p)
 }
 
-fn compact_notes() -> Native<()> {
-    let lines: String = notes_in_order()?
-        .iter()
-        .map(|(pid, note)| note_line(*pid, note))
-        .collect();
-    fs::write(notes_path(), lines).map_err(|_| OnlyJs)
+pub fn write_note(pid: u32, note: &str) -> std::io::Result<()> {
+    open_notes()?.write_all(note_line(pid, note).as_bytes())
+}
+
+/// Writes only what counts. When something was just added that this cannot read, all of
+/// it stays: the last line for a pid counts anyway.
+fn compact_notes() -> std::io::Result<()> {
+    let Ok(notes) = notes_in_order() else {
+        return Ok(());
+    };
+    let line = |(pid, note): &(u32, String)| note_line(*pid, note);
+    fs::write(notes_path(), notes.iter().map(line).collect::<String>())
+}
+
+/// What the JavaScript says when a write fails.
+fn write_error(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::StorageFull => "ENOSPC: no space left on device, write".into(),
+        std::io::ErrorKind::FileTooLarge => "EFBIG: file too large, write".into(),
+        _ => error.to_string(),
+    }
 }
 
 /// Who is reading, as `senderContext` names it: the agent registered for
@@ -3053,6 +3067,8 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
         }
         lines
     };
+    // First, as it can be one that only the JavaScript can read, which records the read too.
+    let note = read_notes()?.remove(&pid);
     record_read(&reader, pid);
 
     let total = all_lines.len();
@@ -3068,9 +3084,7 @@ fn read_log(sub: &str, mode: ReadMode, args: &[String]) -> Native<i32> {
         limit: argv.count("--limit"),
     });
 
-    let note = read_notes()?
-        .remove(&pid)
-        .map_or_else(String::new, |n| format!("  * {n}"));
+    let note = note.map_or_else(String::new, |n| format!("  * {n}"));
     let cwd = shorten_path(&record.record.cwd);
     write_stderr(&format!("[pid {pid}  {cwd}{note}]\n"));
 
@@ -3265,10 +3279,18 @@ fn annotate(args: &[String]) -> Native<i32> {
         text.join(" ")
     };
 
-    // A store that cannot be written is unchanged: the JavaScript says why.
-    write_note(pid, &text).map_err(|_| OnlyJs)?;
+    // Only the JavaScript can rewrite notes that this cannot read, and says why a store
+    // cannot be opened. Later it would write a second time.
     if text.is_empty() {
-        compact_notes()?;
+        notes_in_order()?;
+    }
+    let mut store = open_notes().map_err(|_| OnlyJs)?;
+    let mut written = store.write_all(note_line(pid, &text).as_bytes());
+    if text.is_empty() {
+        written = written.and_then(|()| compact_notes());
+    }
+    if let Err(error) = written {
+        return fail("note", &write_error(&error));
     }
     if argv.has("--json") {
         let answer = if text.is_empty() {
@@ -3889,6 +3911,45 @@ mod tests {
                 run_result(&[pid.to_string(), "--wait".into()]),
                 CliOutcome::HandBack
             );
+        });
+    }
+
+    #[test]
+    fn what_only_the_javascript_can_read_is_left_to_it_before_anything_is_written() {
+        with_temp_home(|home| {
+            fs::write(home.join("a.raw.log"), "a line\r\n").unwrap();
+            let agents = [1111, 2222].map(|pid| {
+                let log = home.join("a.raw.log");
+                let agent = json!({
+                    "pid": pid, "cli": "claude", "prompt": null, "cwd": "/repo/alpha",
+                    "log_file": log, "fifo_file": null, "status": "exited", "exit_code": 0,
+                    "exit_reason": null, "started_at": 1_700_000_000_000_i64 + pid,
+                    "wrapper_pid": null,
+                });
+                format!("{agent}\n")
+            });
+            fs::write(home.join("pids.jsonl"), agents.concat()).unwrap();
+            // A note that is not text: the JavaScript prints it as it is.
+            let odd = "{\"pid\":1111,\"note\":\"text\"}\n{\"pid\":7,\"note\":5}\n";
+            fs::write(notes_path(), odd).unwrap();
+            let notes = || fs::read_to_string(notes_path()).unwrap();
+
+            let cat = read_log("cat", ReadMode::Cat, &words("1111 --all"));
+            assert_eq!(cat, Err(OnlyJs));
+            assert!(!home.join("reads.jsonl").exists());
+            for clear in ["1111", "1111 --clear"] {
+                assert_eq!(run_note(&words(clear)), CliOutcome::HandBack);
+                assert_eq!(notes(), odd);
+            }
+            // Nor is anything written when it is not clear whose note is meant.
+            assert_ne!(run_note(&words("alpha --clear")), CliOutcome::Exit(0));
+            assert_eq!(notes(), odd);
+            // A new one is only added.
+            assert_eq!(run_note(&words("1111 new")), CliOutcome::Exit(0));
+            assert!(notes().starts_with(odd) && notes().lines().count() == 3);
+            // If such a note comes in after that was checked, they all stay.
+            compact_notes().unwrap();
+            assert!(notes().starts_with(odd));
         });
     }
 

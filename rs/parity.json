@@ -5535,6 +5535,46 @@
       ]
     },
     {
+      "name": "tail: beside a note that is not text",
+      "args": [
+        "tail",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"mine\"}\n{\"pid\":9,\"note\":9}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "sed 's/\"updated_at\":[0-9]*/\"updated_at\":<T>/' <HOME>/.agent-yes/notes.jsonl",
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ],
+      "handback": "JavaScript prints it as it is"
+    },
+    {
+      "name": "note: clear beside one that is not text",
+      "args": [
+        "note",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":\"mine\"}\n{\"pid\":9,\"note\":9}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "sed 's/\"updated_at\":[0-9]*/\"updated_at\":<T>/' <HOME>/.agent-yes/notes.jsonl",
+        "cat <HOME>/.agent-yes/reads.jsonl | sed 's/\"at\":[0-9]*/\"at\":<T>/'"
+      ],
+      "handback": "JavaScript prints it as it is"
+    },
+    {
       "name": "note: a store that cannot be written",
       "args": [
         "note",

@@ -700,6 +700,17 @@ for (const [text, handback] of [[5, "JavaScript prints it as it is"], [false], [
     normalize: age,
     ...(handback ? { handback } : {}),
   });
+// It is left to the JavaScript before anything is written: that writes it once.
+const odd = { "notes.jsonl": lines({ pid: "{{pid:a}}", note: "mine" }, { pid: 9, note: 9 }) };
+for (const [name, args] of [
+  ["tail: beside a note that is not text", ["tail", "{{pid:a}}"]],
+  ["note: clear beside one that is not text", ["note", "{{pid:a}}"]],
+])
+  add(name, args, {
+    ...noted(odd),
+    after: [store, reads],
+    handback: "JavaScript prints it as it is",
+  });
 add("note: a store that cannot be written", ["note", "{{pid:a}}", "x"], {
   ...noted({ "notes.jsonl/in-the-way": "" }),
   handback: "the error's text is the JavaScript runtime's",

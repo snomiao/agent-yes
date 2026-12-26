@@ -3996,10 +3996,14 @@ describe("subcommands.cmdNote", () => {
       return true;
     };
     (process.stderr as any).write = () => true;
+    // One that is not text stays as it is: the binary leaves such notes to this.
+    const store = path.join(process.env.AGENT_YES_HOME!, "notes.jsonl");
+    await writeFile(store, `{"pid":${process.pid},"note":"mine"}\n{"pid":9,"note":9}\n`);
     try {
       const code = await mod.runSubcommand(["bun", "cli.js", "note", String(process.pid)]);
       expect(code).toBe(0);
       expect(stdout.join("")).toMatch(/cleared note/);
+      expect(JSON.parse(await readFile(store, "utf8"))).toMatchObject({ pid: 9, note: 9 });
     } finally {
       process.stdout.write = origOut;
       process.stderr.write = process.stderr.write; // no-op restore (silenced above)
