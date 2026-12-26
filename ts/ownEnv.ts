@@ -16,7 +16,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { markEnv, ownPath, stateFile, steers, updateEnv } from "../updates.mjs";
+import { childEnv, markEnv, ownPath, stateFile, steers, updateEnv } from "../updates.mjs";
 
 type Env = Record<string, string | undefined>;
 
@@ -486,13 +486,22 @@ export function ownInstall(settings: Env = process.env): OwnInstall {
     // the marks still apply to names outside its smaller set of settings.
     const steering = steers(name);
     const omitted = (steering || settings[name] !== undefined) && env[name] === undefined;
+    // npm can name an arbitrary variable. Take a restored shell value only
+    // where ownEnv also permits the name, leaving unrelated values alone.
+    const restored =
+      Object.hasOwn(own, name) && env[name] !== undefined && env[name] !== settings[name];
     if (omitted || foreign.has(fold(name))) delete own[name];
-    else if (steering) own[name] = env[name];
+    else if (steering || restored) own[name] = env[name];
   }
   const failureHint = leftOut
     ? ` The install ran without a variable named in your npm settings because ${leftOut}. If required, set it in your shell and retry in another directory.`
     : "";
-  return { env: own as Record<string, string>, cwd: ownCwd(), blocked: null, failureHint };
+  return {
+    env: absolute(own) as Record<string, string>,
+    cwd: ownCwd(),
+    blocked: null,
+    failureHint,
+  };
 }
 
 /**
@@ -500,12 +509,19 @@ export function ownInstall(settings: Env = process.env): OwnInstall {
  * ownInstall starts a package manager. For a request: bun's fetch follows the
  * proxy and certificate settings of the process it is made in. npm's settings,
  * and what ~/.npmrc names, do not concern one, so they do not stand in its way.
+ * Use `requestOnly` for a fetch so the child gets no install-only variables.
  */
-export async function runClean(code: string, args: string[], timeout = 0): Promise<string> {
+export async function runClean(
+  code: string,
+  args: string[],
+  timeout = 0,
+  { requestOnly = false }: { requestOnly?: boolean } = {},
+): Promise<string> {
   const concerns = ([name]: [string, unknown]) => steers(name) && !/^npm_/i.test(name);
   const run = ownInstall(Object.fromEntries(Object.entries(process.env).filter(concerns)));
   if (run.blocked !== null) throw new Error(run.blocked);
-  const { cwd, env } = run;
+  const { cwd } = run;
+  const env = requestOnly ? childEnv(run.env, { install: false }) : run.env;
   return await new Promise((resolve, reject) => {
     execFile(
       process.execPath,

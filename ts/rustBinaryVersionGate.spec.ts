@@ -99,6 +99,7 @@ describe("ayrs on PATH: only this version", () => {
       expect(runClean).toHaveBeenCalledTimes(1);
       const [url] = vi.mocked(runClean).mock.calls[0]![1];
       expect(url).toContain("/releases/download/v1.309.0/");
+      expect(vi.mocked(runClean).mock.calls[0]?.[3]).toEqual({ requestOnly: true });
       const said = stderr.mock.calls.map((c) => String(c[0])).join("");
       expect(said).toContain(`not using ${stale} (version 1.300.0, this is 1.309.0)`);
     },

@@ -761,7 +761,7 @@ const DOWNLOAD = `fetch(process.argv[1])
 
 /** Downloads `url` into `file`, in a process of its own: see runClean. */
 export async function fetchFile(url: string, file: string): Promise<void> {
-  await runClean(DOWNLOAD, [url, file]);
+  await runClean(DOWNLOAD, [url, file], 0, { requestOnly: true });
 }
 
 /**

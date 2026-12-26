@@ -161,6 +161,7 @@ describe("versionChecker", () => {
       expect(vi.mocked(runClean).mock.calls[0]?.[1]).toEqual([
         "https://registry.npmjs.org/agent-yes/latest",
       ]);
+      expect(vi.mocked(runClean).mock.calls[0]?.[3]).toEqual({ requestOnly: true });
     });
 
     it("should return null when the registry gives none", async () => {

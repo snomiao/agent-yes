@@ -270,7 +270,7 @@ export async function fetchLatestVersion(
   url = `https://registry.npmjs.org/${CANONICAL_PKG_NAME}/latest`,
 ): Promise<string | null> {
   try {
-    return (await runClean(PRINT_VERSION, [url], 5000)) || null;
+    return (await runClean(PRINT_VERSION, [url], 5000, { requestOnly: true })) || null;
   } catch {
     return null;
   }

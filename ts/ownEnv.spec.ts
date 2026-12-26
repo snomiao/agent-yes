@@ -545,6 +545,59 @@ describe.skipIf(spawnSync("bun", ["--version"]).status !== 0)("in a directory wi
     },
   );
 
+  it("restores the shell's token and registry host after a later assignment", () => {
+    dotenv({});
+    writeFileSync(
+      at("home", ".npmrc"),
+      "registry=https://${ACME_HOST}/\n//npm.example.com/:_authToken=${ACME_TOKEN}\n" +
+        "//other.example.com/:_authToken=${UPDATES_ENV_PRIVATE}\n",
+    );
+    writeFileSync(
+      at("changed.mjs"),
+      `
+      const { ownInstall } = await import(process.argv[2]);
+      Object.assign(process.env, {
+        ACME_TOKEN: "later-token", ACME_HOST: "later-host", UPDATES_ENV_PRIVATE: "later-private",
+        USER_KEY: "later-user-key", AGENT_YES_HOME: "relative", PATH: process.argv[3],
+      });
+      console.log(JSON.stringify(ownInstall()));`,
+    );
+    const shell = { ACME_TOKEN: "shell-token", ACME_HOST: "shell-host" };
+    const pathAfter = ["tools", at("clean")].join(path.delimiter);
+    const install = JSON.parse(
+      inProject("changed.mjs", [pathAfter], { ...shell, UPDATES_ENV_PRIVATE: "private" }),
+    );
+    expect(install.blocked).toBeNull();
+    expect(install.env).toMatchObject({
+      ...shell,
+      USER_KEY: "later-user-key",
+      AGENT_YES_HOME: at("project", "relative"),
+    });
+    expect(pathOf(install.env)).toBe(at("clean"));
+    expect(install.env).not.toHaveProperty("UPDATES_ENV_PRIVATE");
+  });
+
+  it("keeps an unambiguous npm token out of request-only children", () => {
+    dotenv({});
+    writeFileSync(at("home", ".npmrc"), "//npm.example.com/:_authToken=${ACME_TOKEN}\n");
+    const code = `console.log(JSON.stringify({
+      token: Object.hasOwn(process.env, "ACME_TOKEN"),
+      prefix: Object.hasOwn(process.env, "npm_config_prefix"),
+      proxy: process.env.NO_PROXY,
+      path: process.env.PATH,
+    }));`;
+    writeFileSync(
+      at("request.mjs"),
+      `
+      const { runClean } = await import(process.argv[2]);
+      console.log(await runClean(${JSON.stringify(code)}, [], 0, { requestOnly: true }));`,
+    );
+    const request = JSON.parse(
+      inProject("request.mjs", [], { ACME_TOKEN: "shell-token", npm_config_prefix: at("prefix") }),
+    );
+    expect(request).toEqual({ token: false, prefix: false, proxy: "from-user", path: at("bin") });
+  });
+
   it("does not restore an omitted token even if ownEnv accepts a later value", () => {
     writeFileSync(at("home", ".npmrc"), "//npm.example.com/:_authToken=${ACME_TOKEN}\n");
     dotenv({ ACME_TOKEN: "from-file" });
