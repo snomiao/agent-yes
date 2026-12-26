@@ -3269,6 +3269,680 @@
       "handback": "names are text to JavaScript"
     },
     {
+      "name": "ls: what a remote said last",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: remotes that are asked again",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":null}",
+        "../home/.agent-yes/remotes/far.refresh.lock": "{{pid:c}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: remotes that never answered",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"a b/é\":\n    url: http://127.0.0.1:1\n    token: made-up\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":null,\"records\":[],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"a b/é\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: remotes whose last answer cannot be read",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n  \"near\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{",
+        "../home/.agent-yes/remotes/near.cache.json": "[]",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}},\"near\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: a remote's answer of another version",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":2,\"records\":[]}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: a remote, by keyword",
+      "args": [
+        "ls",
+        "codex"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: a remote, with exited agents",
+      "args": [
+        "ls",
+        "--all"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: a remote, idle for an hour",
+      "args": [
+        "ls",
+        "--idle-over",
+        "1h"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: a remote, idle for longer than anyone",
+      "args": [
+        "ls",
+        "--idle-over",
+        "30d"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: a remote, and this directory only",
+      "args": [
+        "ls",
+        "."
+      ],
+      "files": {
+        ".agent-yes/pid-records.jsonl": "{\"_id\":\"x\",\"pid\":{{pid:a}},\"cli\":\"claude\",\"cwd\":\"<CWD>\",\"startedAt\":{{ms:-9000}},\"logFile\":null}\n{\"_id\":\"y\",\"pid\":{{pid:b}},\"cli\":\"codex\",\"cwd\":\"<CWD>\",\"startedAt\":{{ms:-8000}}}\n{\"_id\":\"x\",\"title\":\"later\",\"status\":\"idle\"}\n{\"_id\":\"y\",\"$$deleted\":true}\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: a remote, the latest only",
+      "args": [
+        "ls",
+        "--latest",
+        "--idle-over",
+        "1h"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: a remote and no agent",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[],\"error\":null}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: all remotes, of which there is none",
+      "args": [
+        "ls",
+        "--all-remotes"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "ls: a remote, as wide as the terminal",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ],
+      "tty": "stdout"
+    },
+    {
+      "name": "ls --json: all remotes",
+      "args": [
+        "ls",
+        "--json",
+        "--all-remotes"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n  \"near\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remotes/near.cache.json": "{\"version\":1,\"alias\":\"near\",\"fetchedAt\":null,\"records\":[],\"error\":null}",
+        "../home/.agent-yes/remotes/near.refresh.lock": "{{pid:c}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"ageMs\": (?:9|10)\\d{6}(?!\\d)",
+          "\"ageMs\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --json: all remotes, idle for an hour",
+      "args": [
+        "ls",
+        "--json",
+        "--all-remotes",
+        "--idle-over",
+        "1h"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"ageMs\": (?:9|10)\\d{6}(?!\\d)",
+          "\"ageMs\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --json: all remotes, of which there is none",
+      "args": [
+        "ls",
+        "--json",
+        "--all-remotes"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"ageMs\": (?:9|10)\\d{6}(?!\\d)",
+          "\"ageMs\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls --json: a remote, not asked for",
+      "args": [
+        "ls",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: a remote, and repositories here",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "repo/deep/file": "",
+        "plain/file": "",
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>/repo\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/other\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"work on c\",\"cwd\":\"<CWD>/repo/deep\",\"log_file\":\"<HOME>/logs/c.raw.log\",\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\"}\n{\"pid\":{{pid:r1}},\"cli\":\"claude\",\"prompt\":\"work on r1\",\"cwd\":\"<CWD>/plain\",\"log_file\":\"<HOME>/logs/r1.raw.log\",\"fifo_file\":\"{{fifo:r1}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"723130303030\"}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/c.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/r1.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "git init -q -b topic repo",
+        "git -C repo -c user.name=t -c user.email=t commit -q --allow-empty -m one",
+        "touch repo/new",
+        "git init -q -b second other",
+        "touch other/1 other/2",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/c.raw.log {{s:-9000}} <HOME>/logs/r1.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ]
+    },
+    {
+      "name": "ls: what a remote said a moment ago",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":0.125,\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":null}",
+        "../home/.agent-yes/remotes/far.refresh.lock": "{{pid:c}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}",
+        "node -e \"const f = process.argv[1], fs = require('fs'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('0.125', Date.now()))\" <HOME>/.agent-yes/remotes/far.cache.json"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ],
+      "normalize": [
+        [
+          "cached \\d+s ago\\n",
+          "cached <S> ago\n"
+        ]
+      ]
+    },
+    {
+      "name": "ls --json: a remote's agent in the year 33658",
+      "args": [
+        "ls",
+        "--json",
+        "--all-remotes"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0},\"last_active_at\":1000000000000000}],\"error\":null}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ],
+        [
+          "\"ageMs\": (?:9|10)\\d{6}(?!\\d)",
+          "\"ageMs\": <N>"
+        ]
+      ],
+      "handback": "only JavaScript writes such a date"
+    },
+    {
+      "name": "ls: a remote with the token 007",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: 007\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ],
+      "normalize": [
+        [
+          "\\(node:\\d+\\)",
+          "(node:<PID>)"
+        ]
+      ],
+      "handback": "the languages differ in what is text"
+    },
+    {
+      "name": "ls: a remote with the token 0b1101",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: 0b1101\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ],
+      "normalize": [
+        [
+          "\\(node:\\d+\\)",
+          "(node:<PID>)"
+        ]
+      ],
+      "handback": "the languages differ in what is text"
+    },
+    {
+      "name": "ls: a remote with the token !private made-up",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: !private made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":501,\"cli\":\"claude\",\"prompt\":\"their work, told at such length that it does not fit into the column, with 日本語 😀\",\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/app\",\"workdir_source\":\"spawn\",\"status\":\"needs_input\",\"question\":\"Proceed?\",\"started_at\":{{ms:-90000}},\"last_active_at\":{{ms:-13000}},\"last_stdin_at\":null,\"observed_at\":{{ms:-11766}},\"wrapper_pid\":500,\"parent_pid\":null,\"tasks\":{\"done\":2,\"total\":5},\"badges\":[\"goal-active\",\"shells:4 shells\",\"from-a-later-version:1\"],\"git\":{\"branch\":\"topic\",\"dirty\":true,\"changed\":3,\"pins\":1,\"subDirty\":1,\"ahead\":2,\"behind\":4}},{\"pid\":502,\"cli\":\"codex\",\"cwd\":\"<HOME>/x\",\"status\":\"idle\",\"parent_pid\":500,\"member\":\"laptop\"},{\"pid\":503,\"cli\":\"opencode\",\"prompt\":null,\"cwd\":\"/srv/far/app\",\"workdir\":\"/srv/far/other\",\"workdir_source\":\"observed\",\"status\":\"stopped\",\"started_at\":{{ms:-90000}},\"last_stdin_at\":{{ms:-20000}},\"tasks\":null,\"badges\":[],\"git\":{\"branch\":null,\"dirty\":false,\"changed\":0,\"pins\":0,\"subDirty\":0,\"ahead\":0,\"behind\":0}}],\"error\":{\"message\":\"refused\",\"since\":{{ms:-5000}},\"lastTriedAt\":{{ms:-5000}}}}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ],
+      "normalize": [
+        [
+          "\\(node:\\d+\\)",
+          "(node:<PID>)"
+        ]
+      ],
+      "handback": "the languages differ in what is text"
+    },
+    {
+      "name": "ls: a remote's agent without a status",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  \"far\":\n    url: http://127.0.0.1:1\n    token: made-up\n",
+        "../home/.agent-yes/remotes/far.cache.json": "{\"version\":1,\"alias\":\"far\",\"fetchedAt\":{{ms:-9000}},\"records\":[{\"pid\":1,\"cli\":\"claude\",\"cwd\":\"/x\"}],\"error\":null}",
+        "../home/.agent-yes/remote-health.json": "{\"gone\":{\"streak\":1,\"lastFailedAt\":1},\"not right\":{\"streak\":\"many\"},\"far\":{\"streak\":9,\"lastFailedAt\":{{ms:-10}}}}"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/remote-health.json"
+      ],
+      "handback": "JavaScript says undefined"
+    },
+    {
       "name": "ps: no registry",
       "args": [
         "ps"

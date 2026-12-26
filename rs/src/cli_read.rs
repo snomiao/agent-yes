@@ -2,9 +2,9 @@
 //! `ls`/`list`, `ps`, `status`, `cat`/`read`/`tail`/`head`, `result`, `note`,
 //! `hist`, and `ay help`.
 //!
-//! Executes local invocations directly in Rust (zero Bun startup) while cleanly
-//! returning [`CliOutcome::HandBack`] whenever a remote flag, remote alias, or
-//! interactive TTY picker is needed.
+//! Executes invocations directly in Rust (zero Bun startup) while cleanly
+//! returning [`CliOutcome::HandBack`] whenever another machine has to be asked
+//! or an interactive TTY picker is needed.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -12,7 +12,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc;
+use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, TimeZone};
@@ -33,6 +33,7 @@ use crate::serve::nego::read_ptysize;
 use crate::serve::procstats::{build_child_index, descendants_of, snapshot_procs, ProcSample};
 use crate::terminal;
 
+mod fleet;
 mod follow;
 mod hist;
 pub(crate) mod js;
@@ -70,6 +71,15 @@ type Native<T> = Result<T, OnlyJs>;
 
 fn outcome(result: Native<i32>) -> CliOutcome {
     result.map_or(CliOutcome::HandBack, CliOutcome::Exit)
+}
+
+type Starter = Box<dyn Fn(&[String]) -> bool + Send + Sync>;
+static IN_BACKGROUND: OnceLock<Starter> = OnceLock::new();
+
+/// Tells how to start this `ay` again with other arguments, to go on by itself
+/// after this command. Without it, a command that needs that is JavaScript's.
+pub fn set_background(start: impl Fn(&[String]) -> bool + Send + Sync + 'static) {
+    let _ = IN_BACKGROUND.set(Box::new(start));
 }
 
 const IDLE_THRESHOLD_MS: i64 = 60_000;
@@ -315,9 +325,24 @@ fn stay_local(keyword: Option<&str>, aliases: &[String]) -> Native<()> {
     match fs::read_to_string(global_dir().join("remotes.yaml")) {
         Ok(raw) => {
             let doc: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|_| OnlyJs)?;
-            // `123:` is an alias there too: JavaScript's keys are all text.
+            // The two languages do not take the same for a number, such as `007`.
+            let is_text = |value: &serde_yaml::Value| {
+                let in_a_number = |b: u8| b.is_ascii_digit() || b"+-.eE_".contains(&b);
+                value
+                    .as_str()
+                    .is_some_and(|text| !text.bytes().all(in_a_number))
+            };
+            let is_plain = |(alias, remote): (&serde_yaml::Value, &serde_yaml::Value)| {
+                // `123:` is an alias there too: JavaScript's keys are all text.
+                alias.is_string()
+                    && ["url", "token"].iter().all(|key| {
+                        let value = remote.get(key).filter(|value| !value.is_null());
+                        value.is_none_or(is_text)
+                    })
+            };
             let remotes = doc.get("remotes").and_then(|r| r.as_mapping());
-            if remotes.is_some_and(|map| map.keys().any(|alias| !alias.is_string())) {
+            // It says something about a tag (`!name`).
+            if raw.contains('!') || !remotes.is_none_or(|map| map.iter().all(is_plain)) {
                 return Err(OnlyJs);
             }
         }
@@ -543,6 +568,13 @@ impl EnrichedRecord {
 
     fn is_alive(&self) -> bool {
         self.record.status != "exited" && is_process_alive(self.record.pid)
+    }
+
+    /// As `listRecords` gives it: the registry's fields, and where it works.
+    fn listed(&self) -> JsObj {
+        let row = self.raw.clone().with("workdir", self.workdir.as_str());
+        row.with("workdir_source", self.workdir_source)
+            .with("workdir_at", self.workdir_at)
     }
 }
 
@@ -1676,19 +1708,46 @@ struct FlatRow<'a> {
     depth: usize,
 }
 
-fn flatten_forest<'a>(records: &'a [EnrichedRecord]) -> Vec<FlatRow<'a>> {
-    let n = records.len();
+fn flatten_forest(records: &[EnrichedRecord]) -> Vec<FlatRow<'_>> {
+    let links = records.iter().map(|r| Link {
+        wrapper: r.record.wrapper_pid,
+        parent: r.record.parent_pid,
+    });
+    let branches = draw_forest(&links.collect::<Vec<_>>()).into_iter();
+    let row = |branch: Branch| FlatRow {
+        record: &records[branch.index],
+        prefix: branch.prefix,
+        depth: branch.depth,
+    };
+    branches.map(row).collect()
+}
+
+/// What makes an agent the child of another: its parent is that one's wrapper.
+struct Link {
+    wrapper: Option<u32>,
+    parent: Option<u32>,
+}
+
+/// Where the agent `index` is in the drawing.
+struct Branch {
+    index: usize,
+    prefix: String,
+    depth: usize,
+}
+
+fn draw_forest(links: &[Link]) -> Vec<Branch> {
+    let n = links.len();
     let mut by_wrapper: HashMap<u32, usize> = HashMap::new();
-    for (idx, r) in records.iter().enumerate() {
-        if let Some(w) = r.record.wrapper_pid.filter(|&w| w > 0) {
+    for (idx, link) in links.iter().enumerate() {
+        if let Some(w) = link.wrapper.filter(|&w| w > 0) {
             by_wrapper.insert(w, idx);
         }
     }
 
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut roots: Vec<usize> = Vec::new();
-    for (idx, r) in records.iter().enumerate() {
-        if let Some(p) = r.record.parent_pid.filter(|&p| p > 0) {
+    for (idx, link) in links.iter().enumerate() {
+        if let Some(p) = link.parent.filter(|&p| p > 0) {
             if let Some(&parent_idx) = by_wrapper.get(&p) {
                 if parent_idx != idx {
                     children[parent_idx].push(idx);
@@ -1722,13 +1781,12 @@ fn flatten_forest<'a>(records: &'a [EnrichedRecord]) -> Vec<FlatRow<'a>> {
 
     let mut rows = Vec::with_capacity(n);
     let mut visited = vec![false; n];
-    fn walk<'a>(
+    fn walk(
         idx: usize,
         ancestors_last: &[bool],
-        records: &'a [EnrichedRecord],
         children: &[Vec<usize>],
         visited: &mut [bool],
-        rows: &mut Vec<FlatRow<'a>>,
+        rows: &mut Vec<Branch>,
     ) {
         if visited[idx] {
             return;
@@ -1746,8 +1804,8 @@ fn flatten_forest<'a>(records: &'a [EnrichedRecord]) -> Vec<FlatRow<'a>> {
                 "├─ "
             });
         }
-        rows.push(FlatRow {
-            record: &records[idx],
+        rows.push(Branch {
+            index: idx,
             prefix,
             depth,
         });
@@ -1755,11 +1813,11 @@ fn flatten_forest<'a>(records: &'a [EnrichedRecord]) -> Vec<FlatRow<'a>> {
         for (i, &c) in kids.iter().enumerate() {
             let mut next = ancestors_last.to_vec();
             next.push(i + 1 == kids.len());
-            walk(c, &next, records, children, visited, rows);
+            walk(c, &next, children, visited, rows);
         }
     }
     for r in roots {
-        walk(r, &[], records, &children, &mut visited, &mut rows);
+        walk(r, &[], &children, &mut visited, &mut rows);
     }
     rows
 }
@@ -1854,16 +1912,16 @@ where
     }
 }
 
-fn badge_label(id: &str) -> String {
-    if let Some((_, cap)) = id.split_once(':') {
-        return cap.to_string();
-    }
-    match id {
-        "goal-active" => "goal".to_string(),
-        "session-limit" => "limit".to_string(),
-        "retrying" => "retry".to_string(),
-        "typing" => "typing".to_string(),
-        other => other.to_string(),
+/// `badgeLabel` in `ts/badges.ts`. Another machine can have some of its own.
+fn badge_label(id: &str) -> &str {
+    let (base, captured) = id.split_once(':').unwrap_or((id, ""));
+    match base {
+        "goal-active" => "goal",
+        "session-limit" => "limit",
+        "retrying" => "retry",
+        "typing" => "typing",
+        "shells" | "monitors" | "bg-agents" | "pr" => captured,
+        _ => id,
     }
 }
 
@@ -1935,7 +1993,14 @@ fn terminal_width() -> Native<usize> {
 
 const LS: Shape = Shape {
     flags: &[
-        "--all", "--active", "--json", "--latest", "--local", "--watch", "-w",
+        "--all",
+        "--active",
+        "--json",
+        "--latest",
+        "--local",
+        "--all-remotes",
+        "--watch",
+        "-w",
     ],
     texts: &["--idle-over", "--cwd", "--interval"],
     counts: &[],
@@ -1950,11 +2015,7 @@ fn ls_json_row(
 ) -> JsObj {
     let (last_active, idle_for_s) = idle_fields(last_active_at, now);
     let mut row = r
-        .raw
-        .clone()
-        .with("workdir", r.workdir.as_str())
-        .with("workdir_source", r.workdir_source)
-        .with("workdir_at", r.workdir_at)
+        .listed()
         .with("state", live.state)
         .with("question", live.question.clone())
         .with("last_active", last_active)
@@ -2036,8 +2097,21 @@ fn list(args: &[String]) -> Native<i32> {
     if watches {
         return watch::watch(keyword.as_deref(), &opts, &argv);
     }
-    if !argv.has("--local") && !latest && !json_out && !aliases.is_empty() {
-        return Err(OnlyJs);
+    let here = matches!(keyword.as_deref(), Some("." | "./"));
+    let only_here = here || latest || argv.has("--local");
+    let all_machines = argv.has("--all-remotes");
+    if !only_here && (all_machines || !json_out) {
+        let remotes = fleet::saved()?;
+        if all_machines || !remotes.is_empty() {
+            let asked = fleet::Asked {
+                keyword: keyword.as_deref(),
+                all: opts.all,
+                active: opts.active,
+                idle_over_ms,
+                json: json_out,
+            };
+            return fleet::list(&remotes, &asked);
+        }
     }
 
     let now = now_ms();
@@ -2154,7 +2228,8 @@ fn list(args: &[String]) -> Native<i32> {
         let r = row.record;
         let alive = row.live.state != "stopped";
         let deco = if alive {
-            decorations(r, &row.live, git.get(&r.workdir))
+            let badges = badges(r, &row.live);
+            decorations(task_counts(r), &badges, git.get(&r.workdir))
         } else {
             String::new()
         };
@@ -2215,23 +2290,27 @@ fn list(args: &[String]) -> Native<i32> {
     Ok(0)
 }
 
-/// Task progress, status flags, branch and git counts, each with a space after.
-fn decorations(r: &EnrichedRecord, live: &LiveStateInfo, git: Option<&GitInfo>) -> String {
-    let mut parts = Vec::new();
-    let tasks = r
-        .log_file()
-        .and_then(|log| read_file_tail(log, TASKS_TAIL_BYTES).ok())
-        .filter(|raw| screen::may_hold_tasks(raw))
-        .map(|raw| terminal::render(&raw, 50, 200))
-        .and_then(|rows| screen::task_counts(&rows));
-    if let Some((done, total)) = tasks {
-        parts.push(format!("{done}/{total}"));
-    }
+/// `extractTaskCounts`: how many are done, of how many.
+fn task_counts(r: &EnrichedRecord) -> Option<(usize, usize)> {
+    let raw = read_file_tail(r.log_file()?, TASKS_TAIL_BYTES).ok()?;
+    let rows = screen::may_hold_tasks(&raw).then(|| terminal::render(&raw, 50, 200))?;
+    screen::task_counts(&rows)
+}
+
+/// The status flags on an agent's screen, and whether its user is typing.
+fn badges(r: &EnrichedRecord, live: &LiveStateInfo) -> Vec<String> {
     let mut badges = live.screen.as_deref().map(match_badges).unwrap_or_default();
     if is_user_typing(r.record.pid) {
         badges.push(TYPING_BADGE.to_string());
     }
-    parts.extend(badges.iter().map(|b| badge_label(b)));
+    badges
+}
+
+/// Task progress, status flags, branch and git counts, each with a space after.
+fn decorations(tasks: Option<(usize, usize)>, badges: &[String], git: Option<&GitInfo>) -> String {
+    let mut parts = Vec::new();
+    parts.extend(tasks.map(|(done, total)| format!("{done}/{total}")));
+    parts.extend(badges.iter().map(|b| badge_label(b).to_string()));
     let branch = git.and_then(|g| g.branch.as_deref());
     parts.extend(branch.map(|b| format!("⎇{b}")));
     parts.push(git_label(git));
@@ -3981,7 +4060,8 @@ mod tests {
             // yargs lays its help out by terminal width and locale
             assert_eq!(run_ls(&["--help".into()]), CliOutcome::HandBack);
 
-            // Remote / streaming flags hand back
+            // What asks another machine is handed back, and so is what goes on
+            // in the background: a plain runner has no `ay` to start for it.
             assert_eq!(
                 run_ls(&["--watch".into(), "--interval=soon".into()]),
                 CliOutcome::HandBack
@@ -3995,8 +4075,7 @@ mod tests {
                 CliOutcome::HandBack
             );
 
-            // When remotes.yaml has a configured remote, plain `ay ls` hands back,
-            // while `ay ls --local` stays native.
+            // The same with a remote. `ay ls --local` does not look at it.
             fs::write(
                 home.join("remotes.yaml"),
                 "remotes:\n  host-a:\n    url: http://example.com:7432\n    token: secret\n",
