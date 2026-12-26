@@ -76,6 +76,7 @@ export class PidStore {
     prompt,
     cwd,
     wrapperPid,
+    senderTokenHash,
     parentPid,
     permissions,
   }: {
@@ -85,6 +86,7 @@ export class PidStore {
     prompt?: string;
     cwd: string;
     wrapperPid?: number;
+    senderTokenHash?: string | null;
     parentPid?: number;
     permissions?: AgentPermissions;
   }): Promise<PidRecord> {
@@ -156,6 +158,7 @@ export class PidStore {
         exit_reason: null,
         started_at: now,
         wrapper_pid: wrapperPid ?? null,
+        sender_token_hash: senderTokenHash ?? null,
         parent_pid: parentPid ?? null,
         agent_id: agentId,
         permissions: permissions ?? null,

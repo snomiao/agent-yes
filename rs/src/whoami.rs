@@ -398,6 +398,7 @@ mod tests {
             wrapper_pid,
             parent_pid: None,
             agent_id: agent_id.map(str::to_string),
+            sender_token_hash: None,
             title: Some("demo task".to_string()),
             permissions: None,
             quota_wait: None,

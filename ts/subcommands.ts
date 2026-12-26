@@ -60,6 +60,7 @@ import {
   readGlobalPids,
   updateGlobalPidStatus,
 } from "./globalPidIndex.ts";
+import { capabilitySender } from "./senderCapability.ts";
 import { formatIdentity, localHost, localUser } from "./identity.ts";
 import { hostedRoomMember, roomAliasPlaceholder } from "./roomReplyAlias.ts";
 import { buildAgentForest, flattenForest } from "./agentTree.ts";
@@ -488,13 +489,16 @@ function resolveSenderVia(): Promise<{ agent: GlobalPidRecord | null; via: Sende
 }
 
 async function computeSenderVia(): Promise<{ agent: GlobalPidRecord | null; via: SenderVia }> {
-  const recs = await listRecords(undefined, {
-    all: true,
-    active: false,
-    json: false,
-    latest: false,
-    cwdScope: null,
-  });
+  // A private per-spawn capability needs neither ps nor a cwd heuristic, so it
+  // also works inside restricted exec shells that deny process listing.
+  const global = await readGlobalPids();
+  const verified = capabilitySender(global);
+  if (verified) return { agent: verified, via: "capability" };
+  const recs = await listRecords(
+    undefined,
+    { all: true, active: false, json: false, latest: false, cwdScope: null },
+    global,
+  );
   const byPid = (pid: number) =>
     recs.find((r) => r.wrapper_pid === pid) ?? recs.find((r) => r.pid === pid) ?? null;
 
@@ -954,8 +958,12 @@ export function buildEnvelope(opts: {
    * `room`: the message went through a shared room this machine hosts in, as
    * `member`; the receiver fills in its alias for the room (roomReplyAlias.ts). */
   remote?: { senderHost: string; room?: { id: string; member: string } } | null;
+  /** No registered sender: name only the runtime, marked UNVERIFIED-SENDER,
+   * with no identity and no reply route. */
+  unverifiedFrom?: string;
 }): { prefix: string; suffix: string } {
-  const attrib = envelopeAttribution(opts.via);
+  const attrib =
+    opts.unverifiedFrom !== undefined ? " UNVERIFIED-SENDER" : envelopeAttribution(opts.via);
   const tag = `${opts.remote ? "ay-remote-msg" : "ay-msg"}-${opts.nonce}`;
   const room = opts.remote?.room;
   const reply = !opts.replyTarget
@@ -966,9 +974,12 @@ export function buildEnvelope(opts: {
         ? `ay send <your-remote-alias-for-${opts.remote.senderHost}>:${opts.replyTarget} "..."`
         : `ay send ${opts.replyTarget} "..."`;
   if (!/^[0-9a-f]{8}$/.test(opts.nonce)) throw new Error("Invalid envelope nonce");
-  const from = room
-    ? `https://agent-yes.com/w/#${encodeURIComponent(room.id)}:${encodeURIComponent(String(opts.replyTarget))}`
-    : `${opts.cli} ${opts.identity}`;
+  const from =
+    opts.unverifiedFrom !== undefined
+      ? opts.unverifiedFrom
+      : room
+        ? `https://agent-yes.com/w/#${encodeURIComponent(room.id)}:${encodeURIComponent(String(opts.replyTarget))}`
+        : `${opts.cli} ${opts.identity}`;
   const t = formatEnvelopeTime(opts.at);
   return {
     prefix: `<${tag} from="${xmlAttribute(from)}" t="${xmlAttribute(t)}" reply='${xmlAttribute(reply, "'")}'${opts.remark !== undefined ? ` remark='${xmlAttribute(opts.remark, "'")}'` : ""}${attrib ? ` attribution="${xmlAttribute(attrib.trim())}"` : ""}>${opts.inline ? "" : "\n"}`,
@@ -997,6 +1008,77 @@ export function envelopeAttribution(via: SenderVia): string {
   }
 }
 
+/**
+ * A sandboxed exec runtime that can strip the wrapper's env and deny `ps`, so
+ * neither the env claim nor the process tree can name the sender. Its env vars
+ * identify the runtime only: they never select a registered sender or a reply
+ * route (several sessions can share one cwd), and their values never go on the
+ * wire.
+ */
+function unverifiedSenderRuntime(): string | null {
+  const { CODEX_THREAD_ID, CODEX_SESSION_ID, CODEX_SANDBOX, CODEX_TOOL_CALL_ID } = process.env;
+  return (CODEX_THREAD_ID || CODEX_SESSION_ID) && (CODEX_SANDBOX || CODEX_TOOL_CALL_ID)
+    ? "codex"
+    : null;
+}
+
+/**
+ * The envelope `ay send` wraps `body` in, or null when it goes out bare: --raw,
+ * a slash command (unless a remark forces a header), or a human shell with no
+ * sender identity. A send with no resolvable sender from a known sandboxed
+ * runtime is still wrapped, but marked UNVERIFIED-SENDER with no reply route.
+ */
+export function sendEnvelope(
+  sender: { agent: GlobalPidRecord | null; via: SenderVia },
+  body: string,
+  opts: {
+    raw?: boolean;
+    remark?: string;
+    remote?: Parameters<typeof buildEnvelope>[0]["remote"];
+    nonce?: string;
+  } = {},
+): { nonce: string; prefix: string; suffix: string } | null {
+  const { raw, remark, remote, nonce = randomBytes(4).toString("hex") } = opts;
+  if (raw || (remark === undefined && isSlashCommand(body))) return null;
+  const { agent, via } = sender;
+  const inline = !/[\r\n]/.test(body);
+  const runtime = agent ? null : unverifiedSenderRuntime();
+  if (runtime) {
+    return {
+      nonce,
+      ...buildEnvelope({
+        nonce,
+        cli: runtime,
+        identity: "",
+        replyTarget: "",
+        via,
+        // No reply route: drop the room, keep only the host-boundary marker.
+        remote: remote && { senderHost: remote.senderHost },
+        remark,
+        inline,
+        unverifiedFrom: `${runtime}${remote ? " via remote" : ""}`,
+      }),
+    };
+  }
+  if (!agent && remark === undefined) return null;
+  return {
+    nonce,
+    ...buildEnvelope({
+      nonce,
+      cli: agent?.cli || "shell",
+      identity: formatIdentity({
+        cwd: agent?.cwd || process.cwd(),
+        pid: agent?.pid || process.pid,
+      }),
+      replyTarget: agent?.agent_id || agent?.pid || "",
+      via,
+      remote,
+      remark,
+      inline,
+    }),
+  };
+}
+
 export async function envelopeCostFor(
   body: string,
   raw: boolean,
@@ -1004,25 +1086,14 @@ export async function envelopeCostFor(
   remark?: string,
 ): Promise<number> {
   if (raw || (remark === undefined && isSlashCommand(body)) || (remote && body === "-")) return 0;
-  const sender = await senderContext();
-  if (!sender.agent && remark === undefined) return 0;
-  const nonce = "00000000"; // 4 random bytes as hex — fixed width, so any value sizes alike
-  const identity = formatIdentity({
-    cwd: sender.agent?.cwd || process.cwd(),
-    pid: sender.agent?.pid || process.pid,
-  });
-  const replyTarget = sender.agent?.agent_id || sender.agent?.pid || "";
-  const { prefix, suffix } = buildEnvelope({
-    nonce,
-    cli: sender.agent?.cli || "shell",
-    identity,
-    replyTarget,
-    via: sender.via,
-    remote: remote && (await remoteEnvelopeRoute(remote)),
+  const envelope = sendEnvelope(await senderContext(), body, {
+    raw,
     remark,
-    inline: !/[\r\n]/.test(body),
+    remote: remote && (await remoteEnvelopeRoute(remote)),
+    nonce: "00000000", // 4 random bytes as hex — fixed width, so any value sizes alike
   });
-  return prefix.length + suffix.length + xmlText(body).length - body.length;
+  if (!envelope) return 0;
+  return envelope.prefix.length + envelope.suffix.length + xmlText(body).length - body.length;
 }
 
 /**
@@ -1759,6 +1830,7 @@ function matchKeywordToken(record: GlobalPidRecord, keyword: string): boolean {
 export async function listRecords(
   keyword: string | undefined,
   opts: CommonOpts,
+  registered?: GlobalPidRecord[],
 ): Promise<GlobalPidRecord[]> {
   // Read both sources: global cross-runtime index (Rust + new TS) and the
   // per-cwd TS file in process.cwd() (catches pre-existing TS agents that
@@ -1766,7 +1838,7 @@ export async function listRecords(
   // that directory's per-cwd file too.
   const local = await readLocalTsPids(process.cwd());
   const scopeLocal = opts.cwdScope ? await readLocalTsPids(opts.cwdScope) : [];
-  const global = await readGlobalPids(); // raw, will filter below
+  const global = registered ?? (await readGlobalPids()); // raw, will filter below
   let records = mergeRecords(local, scopeLocal, global);
 
   if (!opts.all) {
@@ -2976,28 +3048,17 @@ async function runRemoteSend(
   // put in the header.
   let wire = msg;
   let nonce: string | undefined;
-  if (
-    (sender.agent || remark !== undefined) &&
-    msg &&
-    (remark !== undefined || !isSlashCommand(msg)) &&
-    !raw
-  ) {
-    nonce = randomBytes(4).toString("hex");
-    const { prefix, suffix } = buildEnvelope({
-      nonce,
-      cli: sender.agent?.cli || "shell",
-      identity: formatIdentity({
-        cwd: sender.agent?.cwd || process.cwd(),
-        pid: sender.agent?.pid || process.pid,
-      }),
-      replyTarget: sender.agent?.agent_id || sender.agent?.pid || "",
-      via: sender.via,
-      // The receiver needs a route back to OUR host, not our label for theirs.
-      remote: await remoteEnvelopeRoute(remote),
-      remark,
-      inline: !/[\r\n]/.test(msg),
-    });
-    wire = prefix + xmlText(msg) + suffix;
+  const envelope = msg
+    ? sendEnvelope(sender, msg, {
+        raw,
+        remark,
+        // The receiver needs a route back to OUR host, not our label for theirs.
+        remote: await remoteEnvelopeRoute(remote),
+      })
+    : null;
+  if (envelope) {
+    nonce = envelope.nonce;
+    wire = envelope.prefix + xmlText(msg) + envelope.suffix;
   }
   if (fleetDelivery) {
     const error = sendPayloadCapError(msg.length, wire.length - msg.length);
@@ -8803,33 +8864,19 @@ async function cmdSend(
   let prefix = "";
   let suffix = "";
   let nonce: string | undefined;
-  if (
-    (sender.agent || remark !== undefined) &&
-    (remark !== undefined || !isSlashCommand(body)) &&
-    !raw &&
-    (record.mode !== "stream" || remark !== undefined)
-  ) {
-    nonce = randomBytes(4).toString("hex");
-    // The standardized identity (<user>@<host>:<path>:<branch>#<pid>) names the
-    // sender in one token: the branch usually carries the lane name for free
-    // (worktree checkouts name their purpose), so recipients don't translate
-    // cwd/pid into a role by hand. Every segment is clamped to a header-safe
-    // charset in identity.ts — the open tag is not nonce-protected.
-    const identity = formatIdentity({
-      cwd: sender.agent?.cwd || process.cwd(),
-      pid: sender.agent?.pid || process.pid,
-    });
-    // How strong this attribution is, stated IN the envelope — see
-    // envelopeAttribution for why the mailbox file is not enough.
-    ({ prefix, suffix } = buildEnvelope({
-      nonce,
-      cli: sender.agent?.cli || "shell",
-      identity,
-      replyTarget: replyTarget || "",
-      via: sender.via,
-      remark,
-      inline: !/[\r\n]/.test(body),
-    }));
+  // The standardized identity (<user>@<host>:<path>:<branch>#<pid>) names the
+  // sender in one token: the branch usually carries the lane name for free
+  // (worktree checkouts name their purpose), so recipients don't translate
+  // cwd/pid into a role by hand. Every segment is clamped to a header-safe
+  // charset in identity.ts — the open tag is not nonce-protected. How strong
+  // the attribution is gets stated IN the envelope — see envelopeAttribution
+  // for why the mailbox file is not enough.
+  const envelope =
+    record.mode !== "stream" || remark !== undefined
+      ? sendEnvelope(sender, body, { raw, remark })
+      : null;
+  if (envelope) {
+    ({ nonce, prefix, suffix } = envelope);
     // A body that itself starts with an <ay-msg …> header is usually an agent
     // hand-wrapping what this send is about to wrap again — the recipient then
     // sees a double envelope with two (possibly conflicting) reply targets.

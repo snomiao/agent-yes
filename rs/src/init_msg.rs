@@ -143,6 +143,7 @@ mod tests {
             wrapper_pid: wrapper,
             parent_pid: None,
             agent_id: agent_id.map(String::from),
+            sender_token_hash: None,
             title: None,
             permissions: None,
             quota_wait: None,

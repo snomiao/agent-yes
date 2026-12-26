@@ -904,6 +904,7 @@ pub async fn spawn_agent(
     cwd: &str,
     verbose: bool,
     resume_scope: Option<&(std::path::PathBuf, std::path::PathBuf)>,
+    sender_dir: Option<&std::path::Path>,
 ) -> Result<PtyContext> {
     let pty_system = native_pty_system();
 
@@ -1047,6 +1048,13 @@ pub async fn spawn_agent(
         anyhow::ensure!(home.canonicalize()? == *original, "Codex home changed");
         cmd.env("CODEX_HOME", original);
     }
+    if let Some(dir) = sender_dir {
+        cmd.env("TMPDIR", dir);
+    } else if crate::sender_capability::SenderCapability::nested() {
+        // Never attribute a new agent to its parent if allocation failed.
+        cmd.env_remove("TMPDIR");
+    }
+
     // Spawn the child
     let child = slave.spawn_command(cmd)?;
 
