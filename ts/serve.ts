@@ -79,6 +79,7 @@ import {
   daemonEnv,
   ensureNodeRuntime,
   isDaemonEnvName,
+  carriedSettings,
   liveEnv,
   resolveOxmgrBin,
 } from "./nodeRuntime.ts";
@@ -92,8 +93,22 @@ import { acquireWebrtcHostLock, type ServeLockOwner } from "./serveLock.ts";
 import { type MailParty, recordInbox } from "./messageLog.ts";
 import { updateGlobalPidStatus } from "./globalPidIndex.ts";
 import { spawnRejectionReason } from "./spawnGate.ts";
+import {
+  PROGRAMS,
+  absolute,
+  agentEnv,
+  ownCwd,
+  ownEnv,
+  ownHome,
+  ownInstall,
+  ownValue,
+  ownWhich,
+  perhapsFromDotenv,
+  startedInOwnHome,
+  selfEnv,
+} from "./ownEnv.ts";
 import { findSpawnHiddenLauncher } from "./rustBinary.ts";
-import { ayScript, ayScriptOnPath, whichCommand } from "./ayScript.ts";
+import { ayScript, ayScriptOnPath } from "./ayScript.ts";
 import { spawnHiddenDetached } from "./spawnHiddenDetached.ts";
 import { launchTray } from "./trayApp.ts";
 import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
@@ -120,6 +135,7 @@ import {
 } from "./workspaceConfig.ts";
 import { resolveWorkDir } from "./workDir.ts";
 import { readUntilExit } from "./readUntilExit.ts";
+import { ownFetch } from "./ownFetch.ts";
 
 const DEFAULT_PORT = 0;
 const PORTLESS_APP_NAME = "agent-yes";
@@ -238,9 +254,19 @@ export async function recheckGuardedSendTarget(
   return sendTargetMismatch(fresh, body);
 }
 
+/**
+ * This server's address, as portless gave it. Any program that portless runs
+ * has its own in PORTLESS_URL, and a .env file may set one: the token does not
+ * go to those.
+ */
+function portlessUrl(): string | undefined {
+  if (ownValue(PORTLESS_CHILD_ENV) !== "1") return undefined;
+  return ownValue("PORTLESS_URL")?.replace(/\/$/, "") || undefined;
+}
+
 export function portlessConsoleUrl(token?: string): string {
   return portlessConsoleUrlForOrigin(
-    process.env.PORTLESS_URL?.replace(/\/$/, "") || `https://${PORTLESS_APP_NAME}.localhost`,
+    portlessUrl() ?? `https://${PORTLESS_APP_NAME}.localhost`,
     token,
   );
 }
@@ -251,7 +277,7 @@ function portlessConsoleUrlForOrigin(origin: string, token?: string): string {
 }
 
 async function resolvedPortlessConsoleUrl(token?: string): Promise<string> {
-  if (process.env.PORTLESS_URL) return portlessConsoleUrl(token);
+  if (portlessUrl()) return portlessConsoleUrl(token);
   try {
     const port = Number(
       (await readFile(path.join(homedir(), ".portless", "proxy.port"), "utf-8")).trim(),
@@ -269,16 +295,18 @@ async function resolvedPortlessConsoleUrl(token?: string): Promise<string> {
 
 /** Path of the `portless` binary, or null when it is not installed. */
 export function findPortless(): string | null {
-  return Bun.which("portless") ?? null;
+  return ownWhich("portless");
 }
 
-async function runWithPortless(rest: string[], portless: string): Promise<number> {
+/** `cwd`: where an installed daemon was started (see cmdServe). */
+async function runWithPortless(rest: string[], portless: string, cwd?: string): Promise<number> {
   const script = process.argv[1];
   const self =
     script && /\.[cm]?[jt]s$/.test(script) ? [process.execPath, script] : [process.execPath];
   const proc = Bun.spawn([portless, PORTLESS_APP_NAME, ...self, "serve", ...rest], {
     stdio: ["inherit", "inherit", "inherit"],
     env: { ...liveEnv(), [PORTLESS_CHILD_ENV]: "1" },
+    cwd,
   });
   return (await proc.exited) ?? 1;
 }
@@ -701,7 +729,7 @@ function loginShellEnv(): Record<string, string> | null {
     // $SHELL when the daemon has one; a launchd/systemd env usually doesn't,
     // so fall back through the common defaults (zsh first — the macOS default).
     const shell =
-      [process.env.SHELL, "/bin/zsh", "/bin/bash", "/bin/sh"].find((s): s is string =>
+      [ownValue("SHELL"), "/bin/zsh", "/bin/bash", "/bin/sh"].find((s): s is string =>
         Boolean(s && existsSync(s)),
       ) ?? "/bin/sh";
     // Delimiters fence off the env dump from any banner/prompt noise the rc files
@@ -717,7 +745,10 @@ function loginShellEnv(): Record<string, string> | null {
         stdin: "ignore",
         stderr: "ignore",
         timeout: 5_000,
-        env: process.env as Record<string, string>,
+        // Not the .env values of the daemon's directory: they could choose the rc
+        // files. But its PATH as it is, which under `npm run` has the project's
+        // node_modules/.bin: an agent started from there finds the same programs.
+        env: { ...ownEnv(), PATH: process.env.PATH },
       },
     );
     const out = res.stdout?.toString() ?? "";
@@ -761,6 +792,8 @@ function loginShellEnv(): Record<string, string> | null {
 // present. Daemon-only vars that the login shell doesn't define (e.g. provider
 // keys exported when `ay serve` was launched) are layered back on so nothing the
 // daemon was deliberately given is lost; for keys in both, the login shell wins.
+// agentEnv marks the ones from a .env file of the daemon's directory: an `ay`
+// in the agent must not take them for the user's.
 function freshAgentEnv(): Record<string, string> {
   const login = loginShellEnv();
   const env: Record<string, string> = {};
@@ -775,7 +808,7 @@ function freshAgentEnv(): Record<string, string> {
       env[k] = v;
     }
   }
-  return env;
+  return agentEnv(env);
 }
 
 // Best-effort owner/repo from a worktree's github origin remote — used to build
@@ -784,7 +817,7 @@ function freshAgentEnv(): Record<string, string> {
 // origin (the hook still runs, just without KOHO_OWNER/REPO).
 function originOwnerRepo(cwd: string): { owner: string; repo: string } | null {
   try {
-    const r = Bun.spawnSync(["git", "-C", cwd, "remote", "get-url", "origin"]);
+    const r = Bun.spawnSync(["git", "-C", cwd, "remote", "get-url", "origin"], { env: ownEnv() });
     if (r.exitCode !== 0) return null;
     const url = new TextDecoder().decode(r.stdout).trim();
     const m = url.match(/github\.com[:/]([^/]+)\/(.+?)(?:\.git)?\/?$/i);
@@ -807,7 +840,8 @@ async function runCapture(
   try {
     const child = Bun.spawn(argv, {
       cwd: opts?.cwd,
-      env: freshAgentEnv(),
+      // With the user's login, and for any repository: not as a .env file here says.
+      env: ownEnv(freshAgentEnv()),
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -901,7 +935,7 @@ async function runProvisionHook(
     // and its credential store. `set -e` so any failing step denies the provision.
     const child = Bun.spawn([shell, "-c", `set -e\n${hook}`], {
       cwd,
-      env: { ...freshAgentEnv(), ...koho },
+      env: { ...ownEnv(freshAgentEnv()), ...koho },
       stdin: "ignore",
       stdout: Bun.file(outPath),
       stderr: Bun.file(outPath),
@@ -965,7 +999,8 @@ function oxmgrHasWindowsFix(bin: string): boolean {
       encoding: "utf-8",
       timeout: 3000,
       stdio: ["ignore", "pipe", "ignore"],
-      env: { ...process.env } as NodeJS.ProcessEnv,
+      env: liveEnv() as NodeJS.ProcessEnv,
+      cwd: ownCwd(),
     });
     oxmgrWinFixCache = oxmgrVersionHasWindowsFix(out);
   } catch {
@@ -983,7 +1018,7 @@ function oxmgrHasWindowsFix(bin: string): boolean {
 // absent. AGENT_YES_DAEMON_MANAGER=pm2|oxmgr forces a choice (bypasses the probe).
 function resolveDaemonManager(): DaemonManager | null {
   const oxmgrBin = resolveOxmgrBin();
-  const pm2Bin = whichCommand("pm2");
+  const pm2Bin = ownWhich("pm2");
   const override = process.env.AGENT_YES_DAEMON_MANAGER?.toLowerCase();
   if (override === "pm2") return pm2Bin ? { id: "pm2", bin: pm2Bin } : null;
   if (override === "oxmgr") return oxmgrBin ? { id: "oxmgr", bin: oxmgrBin } : null;
@@ -1017,16 +1052,25 @@ export function shouldBootstrapOxmgrOverPm2(opts: {
 }
 
 // Our daemon's entry in `pm2 jlist` output: its serve args (leading "serve"
-// stripped), the env pm2 holds for it, and whether it's online. null when the
-// output doesn't parse or has no `agent-yes` entry. Used both to read a pm2
-// daemon and to migrate one to oxmgr with the same args and forwarded env.
-export function parsePm2Daemon(
-  jlist: string,
-): { args: string[]; env: Record<string, string>; online: boolean } | null {
+// stripped), the env and the directory pm2 holds for it, and whether it's
+// online. null when the output doesn't parse or has no `agent-yes` entry. Used
+// both to read a pm2 daemon and to migrate one to oxmgr with the same args and
+// forwarded env.
+export function parsePm2Daemon(jlist: string): {
+  args: string[];
+  env: Record<string, string>;
+  cwd?: string;
+  online: boolean;
+} | null {
   try {
     const list = JSON.parse(jlist) as Array<{
       name?: string;
-      pm2_env?: { args?: unknown; status?: string; env?: Record<string, unknown> };
+      pm2_env?: {
+        args?: unknown;
+        status?: string;
+        pm_cwd?: string;
+        env?: Record<string, unknown>;
+      };
     }>;
     if (!Array.isArray(list)) return null;
     const proc = list.find((x) => x?.name === DAEMON_NAME);
@@ -1042,6 +1086,7 @@ export function parsePm2Daemon(
       // pm2 may list the script path first (script, "serve", ...flags): keep what follows "serve"
       args: a.includes("serve") ? a.slice(a.indexOf("serve") + 1) : a,
       env,
+      cwd: proc.pm2_env?.pm_cwd,
       online: proc.pm2_env?.status === "online",
     };
   } catch {
@@ -1054,10 +1099,13 @@ export function parsePm2Daemon(
 // shell hasn't added that dir to PATH yet (setup.sh warns about exactly this).
 //   - bun: `bun pm bin -g` prints the dir directly.
 //   - npm: `npm prefix -g` prints the prefix; the bin lives at <prefix>/bin.
-async function globalBinDir(installer: string[]): Promise<string | null> {
+async function globalBinDir(
+  installer: string[],
+  { cwd, env }: { cwd: string; env: Record<string, string> },
+): Promise<string | null> {
   const isBun = installer[1] === "add";
   const query = isBun ? [installer[0]!, "pm", "bin", "-g"] : [installer[0]!, "prefix", "-g"];
-  const p = Bun.spawn(query, { stdout: "pipe", stderr: "ignore" });
+  const p = Bun.spawn(query, { stdout: "pipe", stderr: "ignore", cwd, env });
   if ((await p.exited) !== 0) return null;
   const out = (await new Response(p.stdout).text()).trim();
   if (!out) return null;
@@ -1085,6 +1133,7 @@ async function managerProbe(mgr: DaemonManager): Promise<{ ok: boolean; stderr: 
       stdout: "ignore",
       stderr: "pipe",
       env: { ...liveEnv(), LC_ALL: "C" },
+      cwd: ownCwd(),
     });
     // Bounded: a launcher that never execs must not hang every `ay serve …`.
     // On timeout the stderr read is abandoned, not awaited (see CLAUDE.md).
@@ -1130,7 +1179,7 @@ async function managerRunnable(mgr: DaemonManager, bootstrap = true): Promise<bo
 // else whatever resolveDaemonManager returns.
 async function resolveActiveManager({ bootstrap = true } = {}): Promise<DaemonManager | null> {
   const oxmgr = resolveOxmgrBin();
-  const pm2 = whichCommand("pm2");
+  const pm2 = ownWhich("pm2");
   const present: DaemonManager[] = [];
   if (oxmgr) present.push({ id: "oxmgr", bin: oxmgr });
   if (pm2) present.push({ id: "pm2", bin: pm2 });
@@ -1166,22 +1215,31 @@ export function installerArgv(
 // Linux box with only bun from setup.sh works), then confirm the resulting
 // binary actually execs. Returns a runnable manager, or null if the install
 // failed or the binary can't run here (caller then tries the next candidate).
+// The directory this runs in has no say in what is installed: see ownInstall.
 async function installAndVerify(
   pkg: "oxmgr" | "pm2",
   toStderr = false,
 ): Promise<DaemonManager | null> {
-  const installer = installerArgv(pkg, Bun.which("bun"), Bun.which("npm"));
+  const installer = installerArgv(pkg, ownWhich("bun"), ownWhich("npm"));
   if (!installer) return null;
   // The node→bun shim must exist BEFORE the install, not just before the probe:
   // oxmgr's postinstall itself runs `node scripts/install.js` to fetch the
   // native binary, so on a bun-only box a missing shim silently skips the
   // download even when the script is trusted.
   await ensureNodeRuntime();
+  const own = ownInstall();
+  if (own.blocked !== null) {
+    process.stderr.write(
+      `ay serve install: not installing ${pkg} from this directory: ${own.blocked}\n`,
+    );
+    return null;
+  }
   process.stderr.write(`ay serve install: installing ${pkg}…\n`);
   const code =
     (await Bun.spawn(installer, {
       stdio: ["ignore", toStderr ? 2 : "inherit", "inherit"],
-      env: liveEnv(),
+      env: own.env,
+      cwd: own.cwd,
     }).exited) ?? 1;
   if (code !== 0) {
     process.stderr.write(`ay serve install: '${installer.join(" ")}' failed (exit ${code})\n`);
@@ -1189,13 +1247,12 @@ async function installAndVerify(
   }
   // The shim landed in the PM's global bin dir, which may not be on our PATH —
   // prepend it before resolving so Bun.which can see the fresh binary.
-  const binDir = await globalBinDir(installer);
+  const binDir = await globalBinDir(installer, own);
   if (binDir) process.env.PATH = `${binDir}${path.delimiter}${process.env.PATH ?? ""}`;
-  // Pass PATH explicitly: Bun.which does not see a runtime process.env.PATH
-  // update, so without it the binary installed a moment ago is never found and
-  // a fresh oxmgr install silently fell back to pm2.
-  const whichNow = (cmd: string) => Bun.which(cmd, { PATH: process.env.PATH ?? "" });
-  const bin = pkg === "oxmgr" ? resolveOxmgrBin(whichNow) : whichNow(pkg);
+  // ownWhich, not a bare Bun.which, which does not see a runtime
+  // process.env.PATH update: the binary installed a moment ago was never found
+  // and a fresh oxmgr install silently fell back to pm2.
+  const bin = pkg === "oxmgr" ? resolveOxmgrBin() : ownWhich(pkg);
   if (!bin) return null;
   const mgr: DaemonManager = { id: pkg, bin };
   await ensureNodeRuntime();
@@ -1408,7 +1465,7 @@ async function ensureBootAutostart(mgr: DaemonManager): Promise<boolean> {
 // How long one process-manager command may take before we give up on it. A
 // manager talks to its long-lived daemon over a socket; a wedged daemon (or a
 // launcher that never execs) must not leave `ay serve …` hanging with no output.
-export const MANAGER_TIMEOUT_MS = Number(process.env.AGENT_YES_MANAGER_TIMEOUT_MS) || 60_000;
+export const MANAGER_TIMEOUT_MS = Number(ownValue("AGENT_YES_MANAGER_TIMEOUT_MS")) || 60_000;
 
 /** Exit code reported for a manager command killed by MANAGER_TIMEOUT_MS. */
 export const MANAGER_TIMED_OUT = 124;
@@ -1427,7 +1484,7 @@ export async function runManagerCmd(
     timeoutMs?: number;
     maxBytes?: number;
     stdio?: "ignore" | "inherit" | "stderr";
-    /** The child's env; liveEnv() when not given. */
+    /** The child's env; liveEnv() when not given. It runs in ownCwd() either way. */
     env?: Record<string, string | undefined>;
   } = {},
 ): Promise<{ code: number; stdout: string; timedOut: boolean }> {
@@ -1441,6 +1498,7 @@ export async function runManagerCmd(
       stdout: out,
       stderr: opts.stdio === "inherit" || opts.stdio === "stderr" ? "inherit" : "ignore",
       env: opts.env ?? liveEnv(),
+      cwd: ownCwd(),
     });
   } catch {
     return { code: 1, stdout: "", timedOut: false };
@@ -1502,6 +1560,10 @@ async function readDaemonServeArgs(mgr: DaemonManager): Promise<string[] | null>
     if (mgr.id === "oxmgr") {
       const r = await runManagerCmd([mgr.bin, "status", DAEMON_NAME], { capture: true });
       if (r.code !== 0) return null;
+      // Its state file has the arguments one by one; `status` prints them with
+      // spaces between, whatever is in them.
+      const words = (await oxmgrStoredCommands()).find((x) => x.name === DAEMON_NAME)?.words;
+      if (words?.includes("serve")) return words.slice(words.indexOf("serve") + 1);
       const out = r.stdout;
       const m = /Command:\s*(.+)/.exec(out);
       if (!m) return null;
@@ -1523,9 +1585,9 @@ async function readDaemonServeArgs(mgr: DaemonManager): Promise<string[] | null>
 // %LOCALAPPDATA%\oxmgr; %APPDATA%\oxmgr is only a fallback for a file found
 // there and not under LOCALAPPDATA (what earlier agent-yes versions read).
 // Best-effort: {} when absent or unreadable (then only the current env is
-// forwarded).
+// forwarded). A .env file has no say in where it is: what is in it is registered.
 export function oxmgrStatePath(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = ownEnv(),
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
   exists: (p: string) => boolean = existsSync,
@@ -1606,18 +1668,46 @@ export async function readServeDaemonEnv(): Promise<Record<string, string> | nul
   return r?.code === 0 ? (parsePm2Daemon(r.stdout)?.env ?? null) : null;
 }
 
-async function readOxmgrDaemonEnv(): Promise<Record<string, string>> {
+/** Whether both paths lead to one file or directory. */
+function sameFile(a: string, b: string): boolean {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return a === b;
+  }
+}
+
+/** The env and the directory oxmgr starts our daemon with; `{ env: {} }` when it has none. */
+export async function readOxmgrDaemon(): Promise<{ env: Record<string, string>; cwd?: string }> {
   try {
     const state = JSON.parse(await readFile(oxmgrStatePath(), "utf-8")) as {
-      processes?: Array<{ name?: string; env?: Record<string, unknown> }>;
+      processes?: Array<{ name?: string; cwd?: unknown; env?: Record<string, unknown> }>;
     };
-    const env = state.processes?.find((x) => x.name === DAEMON_NAME)?.env ?? {};
-    return Object.fromEntries(
-      Object.entries(env).filter((e): e is [string, string] => typeof e[1] === "string"),
-    );
+    const daemon = state.processes?.find((x) => x.name === DAEMON_NAME);
+    return {
+      env: Object.fromEntries(
+        Object.entries(daemon?.env ?? {}).filter(
+          (e): e is [string, string] => typeof e[1] === "string",
+        ),
+      ),
+      cwd: typeof daemon?.cwd === "string" ? daemon.cwd : undefined,
+    };
   } catch {
-    return {};
+    return { env: {} };
   }
+}
+
+/**
+ * `args` with the files they name (`--tls-cert`, `--tls-key`) as seen from
+ * `dir`: an installed daemon is started in a directory of its own (ownHome).
+ */
+export function absoluteFileArgs(args: string[], dir: string): string[] {
+  const flag = /^--tls-(cert|key)$/;
+  return args.map((arg, i) => {
+    const [, name, file] = /^(--tls-(?:cert|key)=)(.+)$/s.exec(arg) ?? [];
+    if (name && file) return name + path.resolve(dir, file);
+    return flag.test(args[i - 1] ?? "") ? path.resolve(dir, arg) : arg;
+  });
 }
 
 /**
@@ -1647,7 +1737,11 @@ export function daemonRegistration(o: {
   const split = splitRoomLink(logical);
   // "" removes the name in daemonEnv, so a dropped link does not linger.
   const link = o.args.length || split.link ? { [ROOM_LINK_ENV]: split.link ?? "" } : {};
-  return { logical, args: split.args, env: daemonEnv({ ...o.env, ...link }, o.priorEnv) };
+  return {
+    logical,
+    args: split.args,
+    env: daemonEnv({ ...o.env, ...link }, carriedSettings(o.priorEnv)),
+  };
 }
 
 /**
@@ -1700,7 +1794,8 @@ export function pm2StartEnv(
     explicitWebrtcUrl(args) === undefined;
   const carried = (k: string) => isDaemonEnvName(k) || (envRoom && ENV_ROOM_NAMES.includes(k));
   const out: Record<string, string | undefined> = { ...live };
-  for (const [k, v] of Object.entries(prior)) if (carried(k) && out[k] === undefined) out[k] = v;
+  for (const [k, v] of Object.entries(carriedSettings(prior)))
+    if (carried(k) && out[k] === undefined) out[k] = v;
   for (const [k, v] of Object.entries(out)) {
     if (v === "" && carried(k)) delete out[k];
     // ay's names that describe one agent or one command (AGENT_YES_PID,
@@ -1716,7 +1811,7 @@ export function pm2StartEnv(
 async function readDaemonLogicalArgs(mgr: DaemonManager): Promise<string[] | null> {
   const args = await readDaemonServeArgs(mgr);
   if (args === null || mgr.id !== "oxmgr") return args;
-  return withRoomLink(args, (await readOxmgrDaemonEnv())[ROOM_LINK_ENV]);
+  return withRoomLink(args, (await readOxmgrDaemon()).env[ROOM_LINK_ENV]);
 }
 
 // Whether the daemon PROCESS is currently online per the manager. Distinct from
@@ -1820,8 +1915,9 @@ export async function resolveDaemonHttpBase(): Promise<string | null> {
   // Unmanaged portless run: the real loopback backend is in the portless routes.
   const pport = await portlessAppPort();
   if (pport) return `http://127.0.0.1:${pport}`;
-  // Last resort: an explicit port in the environment.
-  const envPort = process.env.AGENT_YES_SERVE_PORT || process.env.PORT;
+  // Last resort: an explicit port in the environment. (The token goes there, so
+  // not to the port that a .env file gives the project's own server.)
+  const envPort = ownValue("AGENT_YES_SERVE_PORT") || ownValue("PORT");
   if (envPort && /^\d+$/.test(envPort)) return `http://127.0.0.1:${envPort}`;
   return null;
 }
@@ -1873,7 +1969,7 @@ export async function probeDaemon(
 ): Promise<DaemonProbe> {
   if (port === null) return { kind: "down" };
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/api/version`, {
+    const r = await ownFetch(`http://127.0.0.1:${port}/api/version`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -1973,16 +2069,17 @@ async function readLegacyPm2Daemon(): Promise<{
   bin: string;
   args: string[];
   env: Record<string, string>;
+  cwd?: string;
   online: boolean;
 } | null> {
-  const bin = Bun.which("pm2");
+  const bin = ownWhich("pm2");
   if (!bin) return null;
   const pm2: DaemonManager = { id: "pm2", bin };
   if (!(await managerRunnable(pm2))) return null;
   const r = await runManagerCmd([bin, "jlist"], { capture: true });
   if (r.code !== 0) return null;
   const d = parsePm2Daemon(r.stdout);
-  return d ? { bin, args: d.args, env: d.env, online: d.online } : null;
+  return d ? { bin, ...d } : null;
 }
 
 // The install receipt masks the token and the room link like `ay share` does
@@ -2074,7 +2171,7 @@ async function cmdServeDaemon(
   if (sub === "uninstall") {
     const present: DaemonManager[] = [];
     const oxmgrBin = resolveOxmgrBin();
-    const pm2Bin = Bun.which("pm2");
+    const pm2Bin = ownWhich("pm2");
     if (oxmgrBin) present.push({ id: "oxmgr", bin: oxmgrBin });
     if (pm2Bin) present.push({ id: "pm2", bin: pm2Bin });
     let removed = 0;
@@ -2172,7 +2269,7 @@ async function cmdServeDaemon(
     const legacyPm2 = mgr.id === "oxmgr" ? await readLegacyPm2Daemon() : null;
     const cleanupMarker = path.join(agentYesHome(), ".pm2-migration-pending");
     const pendingCleanup = mgr.id === "oxmgr" && existsSync(cleanupMarker);
-    const pm2Bin = legacyPm2?.bin ?? (pendingCleanup ? Bun.which("pm2") : null);
+    const pm2Bin = legacyPm2?.bin ?? (pendingCleanup ? ownWhich("pm2") : null);
     if (pendingCleanup && !pm2Bin) {
       process.stderr.write(
         "ay serve install: PM2 cleanup is pending, but pm2 is unavailable; restore it and re-run install.\n",
@@ -2232,32 +2329,64 @@ async function cmdServeDaemon(
           report: (message) => process.stderr.write(`ay serve install: ${message}\n`),
         }
       : null;
+    // The daemon serves every directory, so none has a say in it: it is started
+    // in ownHome(), where bun finds no .env and no bunfig.toml, with this shell's
+    // settings and not those of a .env file here (ownEnv).
+    //
     // oxmgr does not hand this shell's env to the process it runs, so forward
     // ay's own settings explicitly (see daemonEnv) and treat a changed set as a
     // config change. pm2 already captures the starting shell's env itself.
-    const priorEnv =
-      mgr.id === "oxmgr" && priorArgs !== null
-        ? await readOxmgrDaemonEnv()
-        : (legacyPm2?.env ?? {});
+    const prior: { env: Record<string, string>; cwd?: string } | null =
+      mgr.id === "pm2"
+        ? priorArgs !== null
+          ? await runManagerCmd([mgr.bin, "jlist"], { capture: true }).then((r) =>
+              r.code === 0 ? parsePm2Daemon(r.stdout) : null,
+            )
+          : null
+        : priorArgs !== null
+          ? await readOxmgrDaemon()
+          : legacyPm2;
+    const heldEnv = prior ? absolute(prior.env, prior.cwd) : {};
+    const priorEnv = mgr.id === "pm2" ? {} : heldEnv;
     // pm2 keeps the env the old entry was started with; `pm2 start` below
     // would otherwise give the new one only this shell's (see pm2StartEnv).
-    const pm2PriorEnv =
-      mgr.id === "pm2" && priorArgs !== null
-        ? await runManagerCmd([mgr.bin, "jlist"], { capture: true }).then(
-            (r) => (r.code === 0 && parsePm2Daemon(r.stdout)?.env) || {},
-          )
-        : {};
+    const pm2PriorEnv = mgr.id === "pm2" ? heldEnv : {};
+    const reusedArgs = priorArgs ?? (legacyPm2 ? takeShowFlag(legacyPm2.args).args : null);
     const {
       logical: logicalArgs,
       args: effArgs,
       env: effEnv,
     } = daemonRegistration({
       manager: mgr.id,
-      args,
-      priorArgs: priorArgs ?? (legacyPm2 ? takeShowFlag(legacyPm2.args).args : null),
+      args: absoluteFileArgs(args, process.cwd()),
+      priorArgs: reusedArgs && absoluteFileArgs(reusedArgs, prior?.cwd ?? process.cwd()),
       priorEnv,
-      env: process.env,
+      env: ownEnv(),
     });
+    // Older versions also registered what a .env file said, of the directory they
+    // were run in. Of the settings this shell does not have, those that name a
+    // program are left out (carriedSettings); the others may as well be the
+    // user's, so they stay, and stderr says which.
+    const startEnv = mgr.id === "pm2" ? pm2StartEnv(ownEnv(), pm2PriorEnv, effArgs) : effEnv;
+    const before = Object.keys(heldEnv).filter(
+      (name) => isDaemonEnvName(name) && heldEnv[name] && ownValue(name) === undefined,
+    );
+    const left = before.filter((name) => PROGRAMS.includes(name));
+    if (left.length)
+      process.stderr.write(
+        `ay serve install: no longer registered: ${left.join(", ")} (export it in this shell to register it)\n`,
+      );
+    const doubtful = perhapsFromDotenv(
+      before.filter((name) => startEnv[name] !== undefined),
+      prior?.cwd,
+    );
+    if (doubtful.length)
+      process.stderr.write(
+        `ay serve install: still registered from before, though a .env file has the name too: ` +
+          `${doubtful.join(", ")} (to drop them, run this in a directory without such a file: ` +
+          `${doubtful.map((name) => `${name}= `).join("")}ay serve install)\n`,
+      );
+    const home = ownHome(startEnv.AGENT_YES_HOME);
     const current = getInstalledPackage().version;
 
     // WebRTC daemon: resolve the share link up front so we can print it on every
@@ -2338,6 +2467,8 @@ async function cmdServeDaemon(
       // share link for a WebRTC bridge that isn't actually running. A bare re-run
       // passes no args, so effArgs === priorArgs and this stays a no-op as before.
       const sameConfig =
+        // Older versions registered the directory they were run in.
+        (prior?.cwd === undefined || sameFile(prior.cwd, home)) &&
         JSON.stringify(effArgs) === JSON.stringify(rawPriorArgs) &&
         JSON.stringify(effEnv) === JSON.stringify(daemonEnv({}, priorEnv)) &&
         // Filtering must also clean the stored registration, even when its
@@ -2370,7 +2501,7 @@ async function cmdServeDaemon(
       // reconnect fast), then we re-create with the new binary/args.
       out.write(
         runningVer === current
-          ? `reconfiguring '${DAEMON_NAME}' (serve args or forwarded env changed)…\n`
+          ? `reconfiguring '${DAEMON_NAME}' (serve args, directory or forwarded env changed)…\n`
           : `rolling '${DAEMON_NAME}' ${runningVer ? `v${runningVer}` : "(unknown)"} → v${current}…\n`,
       );
       await spawnExit([mgr.bin, "stop", DAEMON_NAME]);
@@ -2434,6 +2565,8 @@ async function cmdServeDaemon(
             oxmgrCmd(managedArgv),
             "--name",
             DAEMON_NAME,
+            "--cwd",
+            home,
             "--restart",
             "always",
             // Persistent daemon: oxmgr's default lifetime cap of 10 restarts would
@@ -2451,6 +2584,8 @@ async function cmdServeDaemon(
             managedArgv[0]!,
             "--name",
             DAEMON_NAME,
+            "--cwd",
+            home,
             "--interpreter",
             "none",
             // Exponential restart backoff: a persistent crash (e.g. a port held
@@ -2465,7 +2600,7 @@ async function cmdServeDaemon(
           ];
     const started = await runManagerCmd(startArgv, {
       stdio: opts.stdoutToStderr ? "stderr" : "inherit",
-      ...(mgr.id === "pm2" ? { env: pm2StartEnv(liveEnv(), pm2PriorEnv, effArgs) } : {}),
+      ...(mgr.id === "pm2" ? { env: startEnv } : {}),
     });
     let code = started.code;
     if (started.timedOut) {
@@ -2551,6 +2686,7 @@ async function cmdServeDaemon(
     const proc = Bun.spawn([mgr.bin, "logs", DAEMON_NAME, ...args], {
       stdio: ["ignore", "inherit", "inherit"],
       env: liveEnv(),
+      cwd: ownCwd(),
     });
     return (await proc.exited) ?? 1;
   }
@@ -2613,7 +2749,7 @@ async function ayrsOutput(args: string[]): Promise<string> {
     if (!ayrs) return "";
     const { execFile } = await import("node:child_process");
     return await new Promise<string>((resolve) => {
-      execFile(ayrs, args, { timeout: 5000, windowsHide: true }, (_err, stdout) =>
+      execFile(ayrs, args, { timeout: 5000, windowsHide: true, env: ownEnv() }, (_err, stdout) =>
         resolve(String(stdout ?? "")),
       );
     });
@@ -2829,7 +2965,7 @@ function packageUiDir(): string {
  * An explicit AGENT_YES_UI_DIR from the caller wins.
  */
 export function ayrsServeEnv(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = selfEnv(),
   uiDir: string = packageUiDir(),
 ): Record<string, string | undefined> {
   if (env.AGENT_YES_UI_DIR) return env;
@@ -2841,6 +2977,7 @@ export function ayrsServeEnv(
 function tailscaleIp4(): string | undefined {
   try {
     const r = Bun.spawnSync(["tailscale", "ip", "-4"], {
+      env: liveEnv(),
       stdout: "pipe",
       stderr: "ignore",
       timeout: 3000,
@@ -3052,6 +3189,19 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     }
   }
 
+  // An installed daemon starts in ownHome(), only for bun to find no .env there.
+  // It works in the user's home: a relative directory it is asked for is there.
+  const { SERVE_SUBCOMMANDS: subcommands } = await import("./serveRust.ts");
+  const daemonDir =
+    !subcommands.has(rest[0] ?? "") && startedInOwnHome() ? process.cwd() : undefined;
+  if (daemonDir !== undefined) {
+    try {
+      process.chdir(homedir());
+    } catch {
+      /* it has none: stay */
+    }
+  }
+
   // An installed daemon gets its room link from ROOM_LINK_ENV next to a bare
   // --webrtc, not from its command line (see install). Take it out of
   // process.env, so no agent this server spawns inherits it, and put it
@@ -3248,7 +3398,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
   }
   if (usePortless && process.env[PORTLESS_CHILD_ENV] !== "1" && process.env.PORTLESS !== "0") {
     const portless = findPortless();
-    if (portless) return runWithPortless(rest, portless);
+    if (portless) return runWithPortless(rest, portless, daemonDir);
     // Portless is optional: warn once and serve plain HTTP on loopback instead of
     // exiting (which would crash-loop under a process manager).
     process.stderr.write(
@@ -3526,6 +3676,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     try {
       const proc = Bun.spawn(["git", ...args], {
         cwd,
+        env: ownEnv(),
         stdout: "pipe",
         stderr: "ignore",
         signal: AbortSignal.timeout(2000),
@@ -3901,6 +4052,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
     try {
       const out = execFileSync("ps", ["-o", "tty=", "-p", String(pid)], {
         timeout: 2000,
+        env: ownEnv(),
       })
         .toString()
         .trim();
@@ -4594,7 +4746,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
       // which returns `root` for uid 0 even when the env carries no USER.
       if (!user && process.platform !== "win32") {
         try {
-          user = execFileSync("id", ["-un"], { encoding: "utf8" }).trim();
+          user = execFileSync("id", ["-un"], { encoding: "utf8", env: ownEnv() }).trim();
         } catch {
           /* no `id` on PATH — leave user blank, host-only label */
         }
@@ -5653,9 +5805,13 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
         const spawnHidden = findSpawnHiddenLauncher();
         const restartArgv = [...ayCmd, ...args];
         const child = spawnHidden
-          ? await spawnHiddenDetached(spawnHidden, restartArgv, { cwd: record.cwd })
+          ? await spawnHiddenDetached(spawnHidden, restartArgv, {
+              cwd: record.cwd,
+              env: selfEnv(),
+            })
           : Bun.spawn(restartArgv, {
               cwd: record.cwd,
+              env: selfEnv(),
               detached: true,
               stdio: ["ignore", "ignore", "ignore"],
             });
@@ -6357,7 +6513,7 @@ export async function cmdServe(rest: string[], opts: ServeCmdOptions = {}): Prom
             ...(provisioned ? { provisioned } : {}),
           });
         }
-        const env = { ...agentEnv, AGENT_YES_AGENT_ID: agentId };
+        const env = selfEnv({ ...agentEnv, AGENT_YES_AGENT_ID: agentId });
         const child = spawnHidden
           ? await spawnHiddenDetached(spawnHidden, agentArgv, { cwd, env })
           : Bun.spawn(agentArgv, {

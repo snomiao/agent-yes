@@ -150,16 +150,21 @@ pub fn set_cloexec(_fd: i32) -> std::io::Result<()> {
 }
 
 /// Resolve the target executable for hot-upgrade:
-/// 1. `AY_HOT_UPGRADE_BIN` env override (if set and non-empty).
+/// 1. `AY_HOT_UPGRADE_BIN` env override, when it is an absolute path.
 /// 2. `std::env::current_exe()`.
 pub fn resolve_upgrade_exe() -> Result<PathBuf> {
-    if let Ok(override_bin) = std::env::var("AY_HOT_UPGRADE_BIN") {
-        let trimmed = override_bin.trim();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
-        }
+    if let Some(exe) = override_exe(std::env::var_os("AY_HOT_UPGRADE_BIN")) {
+        return Ok(exe);
     }
     std::env::current_exe().context("Failed to resolve current executable for hot-upgrade")
+}
+
+/// The program the override names. A relative path is none: it would be a file
+/// of whatever directory the agent works in. (One that a `.env` file there
+/// sets never gets here: ts/ownEnv.ts drops it before the runner starts.)
+fn override_exe(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let exe = PathBuf::from(value?.to_str()?.trim());
+    exe.is_absolute().then_some(exe)
 }
 
 /// Replace the current process image in-place via `execve()` into adopt mode.
@@ -231,6 +236,17 @@ mod tests {
             non_tty: true,
             fifo_keepalive_fd: Some(7),
         }
+    }
+
+    #[test]
+    fn override_must_be_an_absolute_path() {
+        let exe = |v: &str| override_exe(Some(v.into()));
+        let abs = std::env::temp_dir().join("ay-new");
+        assert_eq!(exe(&format!(" {} ", abs.display())), Some(abs));
+        for relative in ["", "  ", "ay-new", "./ay-new", "../ay-new"] {
+            assert_eq!(exe(relative), None, "{relative:?}");
+        }
+        assert_eq!(override_exe(None), None);
     }
 
     #[test]

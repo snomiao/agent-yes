@@ -47,6 +47,7 @@ import {
 import { pidAlive, runLabels, stateVolumeName } from "./plan.ts";
 import { STATE_ROOT } from "./clis.ts";
 import { type BoxMode, boxStateDir } from "./prefs.ts";
+import { ownEnv } from "../ownEnv.ts";
 
 /** One `ay box` launch. Stored at `$AGENT_YES_HOME/box/records/<id>.json`. */
 export interface BoxRecord {
@@ -156,7 +157,7 @@ export function findRecordBySession(sessionId: string): BoxRecord | null {
 
 /** git must resolve the given dir, not an inherited GIT_DIR (e.g. inside a hook). */
 function gitEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env = ownEnv();
   for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
   return { ...env, GIT_TERMINAL_PROMPT: "0", ...extra };
 }

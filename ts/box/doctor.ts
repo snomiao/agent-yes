@@ -20,12 +20,14 @@ import { ensureBoxImage } from "./image.ts";
 import { boxPrefsPath, type BoxPrefs, loadPrefs } from "./prefs.ts";
 import { newRunId, pidAlive, prepareRunDir, runsDir } from "./plan.ts";
 import { gcBox, resolveCli } from "./run.ts";
+import { ownEnv } from "../ownEnv.ts";
 
 /** The host's LAN default gateway (router), if any. */
 function lanGateway(): string | null {
   try {
     if (process.platform === "darwin") {
       const out = execFileSync("/sbin/route", ["-n", "get", "default"], {
+        env: ownEnv(),
         encoding: "utf8",
         timeout: 5000,
       });
@@ -33,6 +35,7 @@ function lanGateway(): string | null {
     }
     if (process.platform === "linux") {
       const out = execFileSync("ip", ["-4", "route", "show", "default"], {
+        env: ownEnv(),
         encoding: "utf8",
         timeout: 5000,
       });
@@ -173,7 +176,11 @@ async function modeChecks(
     if (prefs.mode === "fork") {
       let v = "";
       try {
-        v = execFileSync("git", ["--version"], { encoding: "utf8", timeout: 10_000 }).trim();
+        v = execFileSync("git", ["--version"], {
+          env: ownEnv(),
+          encoding: "utf8",
+          timeout: 10_000,
+        }).trim();
       } catch {
         say(false, "git is not installed on the host (fork mode needs it; or set mode rw/ro)");
         return;

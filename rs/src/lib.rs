@@ -13,6 +13,7 @@ pub mod hot_upgrade;
 pub mod identity;
 pub mod live_output;
 pub mod log_files;
+pub mod own_env;
 pub mod pid_store;
 pub mod reaper;
 pub mod running_lock;

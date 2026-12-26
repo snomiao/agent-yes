@@ -21,6 +21,7 @@ import { closeSync, existsSync, lstatSync, openSync, readSync, writeFileSync } f
 import os from "node:os";
 import path from "node:path";
 import { isCommandPlace } from "./ayScript.ts";
+import { ownEnv } from "./ownEnv.ts";
 import { compareVersions, getInstalledPackage, getInstalledPackageRoot } from "./versionChecker.ts";
 
 /** The file in `~/.agent-yes` that says `migrateOnce` has run for this home directory. */
@@ -66,7 +67,9 @@ export interface RelinkHost {
  * again. The launcher links every command it can and then starts
  * `ay --version`, which the binary answers into the ignored stdout. Where it
  * cannot link, nothing changes. `cwd: root` keeps bun from reading a
- * bunfig.toml or .env of the user's working directory a second time.
+ * bunfig.toml or .env of the user's working directory a second time, and
+ * `ownEnv` what it read from there the first time: the user's own variables
+ * say where the launcher keeps the commands it links.
  *
  * Nothing is run when the file is the binary already, or is not there. Not on
  * Windows: there the package manager's shim starts the launcher at the next
@@ -86,7 +89,12 @@ export function relinkAfterUpdate(
   const launcher = path.join(root, "rustify", "ay");
   if (!isScript(launcher)) return;
   try {
-    run(host.execPath, [launcher, "--version"], { cwd: root, stdio: "ignore", timeout: 15_000 });
+    run(host.execPath, [launcher, "--version"], {
+      cwd: root,
+      env: ownEnv(),
+      stdio: "ignore",
+      timeout: 15_000,
+    });
   } catch {
     // The result does not matter, and neither does a run that could not start.
   }

@@ -6,6 +6,7 @@ import { SUPPORTED_CLIS } from "./SUPPORTED_CLIS.ts";
 import { resolveSpawnCwd } from "./workspaceConfig.ts";
 import { ensureBootAutostart } from "./oxmgrService.ts";
 import { ensureNodeRuntime, liveEnv, resolveOxmgrBin } from "./nodeRuntime.ts";
+import { ownCwd, ownWhich } from "./ownEnv.ts";
 import { ayScriptOnPath } from "./ayScript.ts";
 import { nativeRoot, staleScheduleLines, type StoredSchedule } from "./nativeMigration.ts";
 
@@ -37,11 +38,12 @@ export function shellQuote(s: string): string {
  * The `ay` a new schedule stores for bun to run: the JavaScript entry behind
  * the `ay` on PATH, by its real path. Not the link in a bin directory: where
  * `ay` is the native command, that link leads to a file bun cannot run, and
- * the stored command has to outlive the next update either way. undefined
- * when no `ay` is on PATH. (`lookup` and `realpath` are replaceable in tests.)
+ * the stored command has to outlive the next update either way. When the user
+ * has no `ay` on PATH (npx, a package script), the one that runs now.
+ * (`lookup` and `realpath` are replaceable in tests.)
  */
 export function scheduleEntry(
-  lookup: () => string | undefined = ayScriptOnPath,
+  lookup: () => string | undefined = () => ayScriptOnPath(process.argv[1]),
   realpath: (file: string) => string = realpathSync,
 ): string | undefined {
   const found = lookup();
@@ -98,6 +100,7 @@ async function run(cmd: string[]): Promise<{ code: number }> {
     stdout: "inherit",
     stderr: "inherit",
     env: liveEnv(),
+    cwd: ownCwd(),
   });
   return { code: (await p.exited) ?? 1 };
 }
@@ -115,7 +118,7 @@ export async function scheduleSummary() {
     tz,
     enabled,
   }));
-  const ox = Bun.which("oxmgr");
+  const ox = ownWhich("oxmgr");
   if (!ox) return reminders;
   await ensureNodeRuntime();
   // Use runManagerCmd (bounded by child exit + grace, not EOF): when

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { ownCwd, ownEnv } from "./ownEnv.ts";
 
 // Ends the daemon of a Windows `ayrs serve install`. `schtasks /end` stops only
 // the program the task started: without ay-spawn-hidden.exe that is cmd.exe,
@@ -12,8 +13,11 @@ export type RunExit = (file: string, args: string[]) => Promise<number>;
 
 const runExit: RunExit = (file, args) =>
   new Promise((resolve) => {
-    execFile(file, args, { windowsHide: true, timeout: 20_000 }, (error) =>
-      resolve(error ? (typeof error.code === "number" ? error.code : 1) : 0),
+    execFile(
+      file,
+      args,
+      { cwd: ownCwd(), env: ownEnv(), windowsHide: true, timeout: 20_000 },
+      (error) => resolve(error ? (typeof error.code === "number" ? error.code : 1) : 0),
     );
   });
 

@@ -24,6 +24,7 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { ownEnv } from "./ownEnv.ts";
 
 /**
  * Extract field 22 (`starttime`, in clock ticks since boot) from a Linux
@@ -70,6 +71,7 @@ function defaultPsLstart(pid: number): string | null {
     // it is one more independent signal on top of the pid+heartbeat checks, not
     // a replacement for them. Bounded timeout: this runs on interactive paths.
     return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      env: ownEnv(),
       encoding: "utf8",
       timeout: 500,
       stdio: ["ignore", "pipe", "ignore"],

@@ -3,6 +3,8 @@ import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promi
 import path from "node:path";
 import yargs from "yargs";
 import { agentYesHome } from "./agentYesHome.ts";
+import { exportIt, isDotenvs, ownValue } from "./ownEnv.ts";
+import { ownFetch } from "./ownFetch.ts";
 
 export type AccountTokenSource = "environment" | "file";
 
@@ -41,7 +43,7 @@ type StoredAccountCredential = {
 };
 
 export interface MyAccountDeps {
-  fetch?: typeof fetch;
+  fetch?: typeof ownFetch;
   readStdin?: () => Promise<string>;
 }
 
@@ -92,8 +94,23 @@ function canonicalAccountOrigin(raw: string, label: string): string {
   return url.origin;
 }
 
-export function accountApiOrigin(): string {
-  return canonicalAccountOrigin(process.env.AGENT_YES_API_URL || API_DEFAULT, "AGENT_YES_API_URL");
+let toldOfDotenv = false;
+
+/**
+ * Where the account's token is sent. A .env file may say it only for a token of
+ * its own: `itsToken`, that AGENT_YES_TOKEN is one for certain.
+ */
+export function accountApiOrigin(itsToken = isDotenvs("AGENT_YES_TOKEN")): string {
+  const name = "AGENT_YES_API_URL";
+  const all = process.env[name];
+  const url = itsToken ? all : ownValue(name);
+  if (url !== all && !toldOfDotenv) {
+    toldOfDotenv = true;
+    process.stderr.write(
+      `ay my: ${name} not taken from the .env file here (${exportIt([name])})\n`,
+    );
+  }
+  return canonicalAccountOrigin(url || API_DEFAULT, name);
 }
 
 async function readStoredAccountCredential(): Promise<StoredAccountCredential | null> {
@@ -203,7 +220,7 @@ async function apiRequest<T>(
   origin: string,
   pathSuffix: string,
   init: RequestInit,
-  fetchImpl: typeof fetch,
+  fetchImpl: typeof ownFetch,
 ): Promise<T> {
   const response = await fetchImpl(`${origin}/api/webhooks${pathSuffix}`, {
     ...init,
@@ -238,7 +255,7 @@ async function identify(
     origin,
     "/account",
     { method: "GET" },
-    deps.fetch ?? fetch,
+    deps.fetch ?? ownFetch,
   );
   const account =
     body && typeof body === "object" && !Array.isArray(body)
@@ -250,7 +267,7 @@ async function identify(
 }
 
 async function revoke(token: string, origin: string, deps: MyAccountDeps): Promise<void> {
-  await apiRequest(token, origin, "/token", { method: "DELETE" }, deps.fetch ?? fetch);
+  await apiRequest(token, origin, "/token", { method: "DELETE" }, deps.fetch ?? ownFetch);
 }
 
 async function listTokens(
@@ -258,7 +275,7 @@ async function listTokens(
   origin: string,
   deps: MyAccountDeps,
 ): Promise<AccountTokenList> {
-  return apiRequest(token, origin, "/token", { method: "GET" }, deps.fetch ?? fetch);
+  return apiRequest(token, origin, "/token", { method: "GET" }, deps.fetch ?? ownFetch);
 }
 
 async function revokeToken(
@@ -272,7 +289,7 @@ async function revokeToken(
     origin,
     `/token/${encodeURIComponent(tokenId)}`,
     { method: "DELETE" },
-    deps.fetch ?? fetch,
+    deps.fetch ?? ownFetch,
   );
 }
 
@@ -345,7 +362,7 @@ async function login(rest: string[], deps: MyAccountDeps): Promise<number> {
     raw = await (deps.readStdin ?? stdinText)();
   }
   const token = cleanToken(raw);
-  const origin = accountApiOrigin();
+  const origin = accountApiOrigin(false);
   const account = await identify(token, origin, deps);
   const file = await storeAccountToken(token, origin);
   process.stdout.write(

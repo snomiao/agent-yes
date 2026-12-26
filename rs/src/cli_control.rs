@@ -28,6 +28,7 @@ use crate::cli_read::{
 };
 use crate::config_loader;
 use crate::fifo::fifo_path;
+use crate::own_env::own_env;
 use crate::pid_store::{is_process_alive, PidRecord, PidStore};
 use crate::reaper::ReapEntry;
 
@@ -449,7 +450,7 @@ pub fn read_ancestry_table() -> Option<HashMap<u32, ProcRow>> {
     if cfg!(windows) {
         return None;
     }
-    let out = Command::new("ps")
+    let out = own_env(&mut Command::new("ps"))
         .args(["-A", "-o", "pid=,ppid=,etime="])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

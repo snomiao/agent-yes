@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { lock } from "proper-lockfile";
 import { getGlobalPidIndexPath } from "./globalPidIndex.ts";
 import { resolveWorkDir } from "./workDir.ts";
+import { ownEnv } from "./ownEnv.ts";
 
 const exec = promisify(execFile);
 
@@ -34,7 +35,7 @@ function validateName(name: string) {
 
 /** Git must resolve the requested cwd, even when called from a Git hook. */
 function gitEnv() {
-  const env = { ...process.env };
+  const env = ownEnv();
   for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
   return env;
 }

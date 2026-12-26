@@ -81,19 +81,22 @@ describe("relinkAfterUpdate", () => {
   const launcherText = "#!/usr/bin/env bun\n// rustify launcher v5\n";
 
   it("runs the launcher once with bun, from the package's directory, when it is a script", () => {
+    vi.stubEnv("USER_KEY", "from-user");
+    vi.stubEnv("UPDATES_ENV", "-XDG_CACHE_HOME");
     for (const platform of ["linux", "darwin"] as const) {
       const root = packageDir(launcherText);
       const run = vi.fn();
 
       relinkAfterUpdate(root, run as never, bun(platform));
 
-      expect(run.mock.calls, platform).toEqual([
-        [
-          "/home/alice/.bun/bin/bun",
-          [path.join(root, "rustify", "ay"), "--version"],
-          { cwd: root, stdio: "ignore", timeout: 15_000 },
-        ],
-      ]);
+      expect(run, platform).toHaveBeenCalledTimes(1);
+      const [file, args, { env, ...options }] = run.mock.calls[0]!;
+      expect(file).toBe("/home/alice/.bun/bin/bun");
+      expect(args).toEqual([path.join(root, "rustify", "ay"), "--version"]);
+      expect(options).toEqual({ cwd: root, stdio: "ignore", timeout: 15_000 });
+      // The user's own (ownEnv): where the launcher keeps the command is theirs to say.
+      expect(env.USER_KEY).toBe("from-user");
+      expect("UPDATES_ENV" in env).toBe(false);
     }
   });
 
@@ -159,7 +162,7 @@ describe("relinkAfterUpdate", () => {
       expect(call).toEqual([
         process.execPath,
         [path.join(root, "rustify", "ay"), "--version"],
-        { cwd: root, stdio: "ignore", timeout: 15_000 },
+        { cwd: root, env: expect.any(Object), stdio: "ignore", timeout: 15_000 },
       ]);
     }
     // Without a `run` of its own it would start a process: here there is nothing to start.

@@ -13,6 +13,7 @@ import { existsSync } from "node:fs";
 import { unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { agentYesHome } from "./agentYesHome.ts";
+import { ownCwd, ownEnv } from "./ownEnv.ts";
 import { findTrayLauncher } from "./rustBinary.ts";
 
 /** Marker whose PRESENCE means the user has hidden the tray. */
@@ -47,6 +48,9 @@ export function launchTray(): boolean {
     const child = Bun.spawn([bin], {
       detached: true,
       stdio: ["ignore", "ignore", "ignore"],
+      // It stays, and runs `ay` itself: not with a .env file of this directory.
+      env: ownEnv(),
+      cwd: ownCwd(),
     });
     child.unref();
     return true;
@@ -62,7 +66,7 @@ async function stopTray(): Promise<void> {
       ? ["taskkill", "/IM", "agent-yes-tray.exe", "/F"]
       : ["pkill", "-f", "agent-yes-tray"];
   try {
-    await Bun.spawn(argv, { stdio: ["ignore", "ignore", "ignore"] }).exited;
+    await Bun.spawn(argv, { stdio: ["ignore", "ignore", "ignore"], env: ownEnv() }).exited;
   } catch {
     /* nothing running */
   }

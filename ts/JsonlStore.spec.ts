@@ -394,8 +394,8 @@ describe("JsonlStore", () => {
       expect(JSON.parse(after[0]!).name).toBe("v3");
     });
 
-    // POSIX permission bits only: Windows ignores chmod on directories.
-    it.skipIf(process.platform === "win32")(
+    // POSIX permission bits only: Windows ignores chmod on directories, and root the bits.
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       "keeps the live file intact and rethrows when the compaction write fails",
       async () => {
         await store.load();

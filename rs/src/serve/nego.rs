@@ -193,7 +193,7 @@ fn read_shared_caps(pid: u32) -> (Vec<Cap>, Option<Cap>) {
 fn has_real_tty(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let out = std::process::Command::new("ps")
+        let out = crate::own_env::own_env(&mut std::process::Command::new("ps"))
             .args(["-o", "tty=", "-p", &pid.to_string()])
             .output();
         match out {

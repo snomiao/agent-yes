@@ -1,6 +1,7 @@
 import os from "node:os";
 import { getInstallEnv } from "./installEnv.ts";
 import { logger } from "./logger.ts";
+import { ownFetch } from "./ownFetch.ts";
 
 export type WebhookStatus = "RUNNING" | "IDLE" | "EXIT";
 
@@ -26,7 +27,7 @@ export async function notifyWebhook(
   const url = webhookTemplate.replace("%s", encodeURIComponent(message));
 
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    const res = await ownFetch(url, { signal: AbortSignal.timeout(10_000) });
     if (!res.ok) {
       logger.warn(`[webhook] Failed to notify ${status}: HTTP ${res.status}`);
       return;

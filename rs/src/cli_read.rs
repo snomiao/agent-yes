@@ -15,6 +15,7 @@ use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::own_env::own_env;
 use crate::pid_store::{is_process_alive, PidRecord};
 use crate::serve::host_stats;
 use crate::serve::meta::{
@@ -1234,7 +1235,7 @@ fn git_status_once(
     let root = if let Some(cached) = root_cache.get(cwd) {
         cached.clone()
     } else {
-        let r = std::process::Command::new("git")
+        let r = own_env(&mut std::process::Command::new("git"))
             .args(["rev-parse", "--show-toplevel"])
             .current_dir(cwd)
             .output()
@@ -1248,7 +1249,7 @@ fn git_status_once(
     if let Some(cached) = info_cache.get(&root) {
         return cached.clone();
     }
-    let info = std::process::Command::new("git")
+    let info = own_env(&mut std::process::Command::new("git"))
         .args(["status", "--porcelain=v2", "--branch"])
         .current_dir(&root)
         .output()

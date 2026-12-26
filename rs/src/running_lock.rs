@@ -189,7 +189,7 @@ fn get_git_root(cwd: &str) -> Option<String> {
     // `cwd` only. Otherwise, running inside a git hook (where these vars are
     // exported) hijacks the lookup and returns the hook's repo or the cwd
     // itself instead of the requested directory's true toplevel.
-    std::process::Command::new("git")
+    crate::own_env::own_env(&mut std::process::Command::new("git"))
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
         .env_remove("GIT_DIR")

@@ -18,6 +18,7 @@ import { watch } from "fs";
 import { spawnSync } from "child_process";
 import { tmpdir } from "os";
 import path from "path";
+import { ownEnv, ownValue } from "./ownEnv.ts";
 
 export const TODO_STATES = {
   " ": "pending",
@@ -245,8 +246,10 @@ const EDIT_HELP = [
 export type EditorRunner = (file: string) => number;
 
 function defaultEditor(file: string): number {
-  const editor = process.env.VISUAL || process.env.EDITOR || "vi";
-  return spawnSync(`${editor} "${file}"`, { stdio: "inherit", shell: true }).status ?? 1;
+  const editor = ownValue("VISUAL") || ownValue("EDITOR") || "vi";
+  return (
+    spawnSync(`${editor} "${file}"`, { stdio: "inherit", shell: true, env: ownEnv() }).status ?? 1
+  );
 }
 
 export interface EditResult {

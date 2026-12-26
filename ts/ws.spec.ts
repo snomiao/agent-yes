@@ -43,6 +43,11 @@ const provMockFactory = vi.hoisted(() => () => ({
 }));
 vi.mock("@snomiao/ws-provision", provMockFactory);
 vi.mock("codehost/provision", provMockFactory);
+// They are in this process; with settings of a .env file those functions run in another one.
+vi.mock("./ownEnv.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./ownEnv.ts")>()),
+  hasTheirs: () => false,
+}));
 
 describe("isPathInside", () => {
   it("contains itself and descendants", () => {

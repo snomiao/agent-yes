@@ -30,14 +30,21 @@ import {
 
 describe("portlessConsoleUrl", () => {
   it("uses the stable local HTTPS hostname and keeps auth in the fragment", () => {
-    const savedPortlessUrl = process.env.PORTLESS_URL;
-    delete process.env.PORTLESS_URL;
+    const names = ["PORTLESS_URL", "AGENT_YES_PORTLESS_CHILD"];
+    const saved = names.map((name) => [name, process.env[name]] as const);
+    for (const name of names) delete process.env[name];
     try {
       expect(portlessConsoleUrl()).toBe("https://agent-yes.localhost/");
       expect(portlessConsoleUrl("a b")).toBe("https://agent-yes.localhost/#k=a%20b");
+      // Portless gives every program it runs that program's own address.
+      process.env.PORTLESS_URL = "https://alpha.localhost/";
+      expect(portlessConsoleUrl("a")).toBe("https://agent-yes.localhost/#k=a");
+      process.env.AGENT_YES_PORTLESS_CHILD = "1";
+      expect(portlessConsoleUrl("a")).toBe("https://alpha.localhost/#k=a");
     } finally {
-      if (savedPortlessUrl === undefined) delete process.env.PORTLESS_URL;
-      else process.env.PORTLESS_URL = savedPortlessUrl;
+      for (const [name, value] of saved)
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
     }
   });
 });
@@ -159,9 +166,12 @@ describe("manager spawns pass a live env snapshot", () => {
       // (which a comment inside the options object could satisfy).
       // runManagerCmd also takes a caller's env (`opts.env ?? liveEnv()`);
       // its one caller, the pm2 start, builds it on liveEnv() (pm2StartEnv).
+      // The install takes the stricter env of ownInstall().
       expect(call, `missing explicit env in: ${call.slice(0, 80)}`).toMatch(
-        /env: (?:opts\.env \?\? )?(?:\{\s*(?:\.\.\.)?)?liveEnv\(\)/,
+        /env: (?:(?:opts\.env \?\? )?(?:\{\s*(?:\.\.\.)?)?liveEnv\(\)|own\.env)/,
       );
+      // And none of them runs in the directory `ay` was started in.
+      expect(call, `missing cwd in: ${call.slice(0, 80)}`).toMatch(/cwd: (?:ownCwd\(\)|own\.cwd)/);
     }
   });
 });

@@ -28,6 +28,7 @@ import { closeSync, fstatSync, openSync, readFileSync, type Stats } from "node:f
 import tty from "node:tty";
 import { sendStdinLines } from "./sendStdin.ts";
 import { truncateToFit } from "./pipeText.ts";
+import { ownEnv } from "./ownEnv.ts";
 
 export * from "./pipeText.ts";
 
@@ -490,6 +491,7 @@ export function isForegroundProcess(
   pid = process.pid,
   run: (file: string, args: string[]) => string = (file, args) =>
     execFileSync(file, args, {
+      env: ownEnv(),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 2000,
