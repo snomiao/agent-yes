@@ -181,8 +181,18 @@ fn a_note_that_does_not_fit_is_an_error_and_not_handed_back() {
         .map(|pid| format!("{{\"pid\":{pid},\"note\":\"n\",\"updated_at\":1}}\n"))
         .collect();
     // While it is added; and while the others are written without it, each with a longer
-    // time than before.
-    for (args, room) in [(&["note", "1111", "text"][..], 10), (&["note", "1111"], 60)] {
+    // time than before. A write that is too long is cut to what fits, and the next one is
+    // refused. When a file is added to, macOS counts only what was written through the same
+    // descriptor.
+    let added_to = if cfg!(target_os = "macos") {
+        0
+    } else {
+        others.len()
+    };
+    for (args, there, room) in [
+        (&["note", "1111", "text"][..], added_to, 10),
+        (&["note", "1111"], others.len(), 60),
+    ] {
         std::fs::write(&notes, &others).unwrap();
         let mut command = Command::new(&ay);
         command
@@ -195,7 +205,7 @@ fn a_note_that_does_not_fit_is_an_error_and_not_handed_back() {
             .env("RUSTIFY_HANDBACK_TRACE", "1")
             .current_dir(&base);
         let limit = libc::rlimit {
-            rlim_cur: (others.len() + room) as libc::rlim_t,
+            rlim_cur: (there + room) as libc::rlim_t,
             rlim_max: libc::RLIM_INFINITY,
         };
         // SAFETY: both calls are allowed between fork and exec. Without the first the
@@ -213,8 +223,8 @@ fn a_note_that_does_not_fit_is_an_error_and_not_handed_back() {
         assert_eq!(stderr, "ay note: EFBIG: file too large, write\n");
         assert_eq!(code, Some(1));
         let text = std::fs::read_to_string(&notes).unwrap();
-        assert!(room > 10 || text.starts_with(&others), "{text}");
-        assert!(text.len() <= others.len() + room, "{text}");
+        assert_eq!(text.len(), others.len() + room, "{text}");
+        assert!(args.len() == 2 || text.starts_with(&others), "{text}");
     }
 }
 
