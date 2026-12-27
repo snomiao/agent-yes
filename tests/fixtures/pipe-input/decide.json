@@ -309,6 +309,44 @@
     }
   },
   {
+    "name": "a nested spawn waits for a file",
+    "input": {
+      "kind": "file",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": true,
+      "interactive": true,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "message",
+      "compose": true,
+      "graceMs": 1000,
+      "capUnits": 16384
+    }
+  },
+  {
+    "name": "no terminal watching, but a file",
+    "input": {
+      "kind": "file",
+      "env": "auto",
+      "promptArg": "first-arg",
+      "nested": false,
+      "interactive": false,
+      "windows": false,
+      "stream": false,
+      "swarm": false
+    },
+    "expected": {
+      "mode": "message",
+      "compose": true,
+      "graceMs": 1000,
+      "capUnits": 16384
+    }
+  },
+  {
     "name": "a nested spawn ignores the grace knob",
     "input": {
       "kind": "pipe",

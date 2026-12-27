@@ -43,13 +43,8 @@ pub const DEFAULT_GRACE_MS: u64 = 1000;
 /// The first batch's size cap, in UTF-16 code units (the unit
 /// `SEND_BODY_MAX_CHARS` is counted in).
 pub const INITIAL_CAP: usize = 16384;
-/// The shortest grace the collector applies, whatever was asked for: long
-/// enough for the reader thread to deliver bytes already in the pipe, too short
-/// to notice.
-/// A zero grace still polls this long on the first read, so bytes already in
-/// the pipe reach the channel. It is a poll, not a grace period.
-const ZERO_GRACE_POLL_MS: u64 = 5;
-/// Upper bound on waiting, after the first chunk, for the reader to report `Idle`/`Eof`.
+/// Upper bound on waiting, at a zero grace, for the reader to report what is in the
+/// pipe (`Data`, `Idle` or `Eof`). It does so at once, so this is not a grace period.
 const ZERO_GRACE_DRAIN_MS: u64 = 250;
 
 /// Idle time after a whole line that ends the first batch.
@@ -363,12 +358,14 @@ pub fn decide(input: &DecideInput) -> Plan {
     if input.prompt_arg == "typed" {
         return Plan::Legacy("shell harness");
     }
+    // It always ends, so nobody waits for its text in vain.
+    let is_file = matches!(input.kind, StdinKind::File);
     Plan::Message {
         compose: prompt_via_argv(input.prompt_arg),
-        grace_ms: if input.nested {
+        grace_ms: if input.nested && !is_file {
             0
         } else {
-            input.grace_ms.unwrap_or(if input.interactive {
+            input.grace_ms.unwrap_or(if input.interactive || is_file {
                 DEFAULT_GRACE_MS
             } else {
                 0
@@ -635,9 +632,9 @@ pub enum Chunk {
     Data(Vec<u8>),
     /// The writer closed the pipe: a clean end of input.
     Eof,
-    /// The reader drained every byte that was available and the pipe is still
-    /// open: nothing more is waiting right now. Lets a zero-grace collector stop
-    /// deterministically instead of racing the reader thread with a zero timeout.
+    /// The pipe is open and has nothing, at the start or after every byte that was
+    /// available was read. Lets a zero-grace collector stop deterministically instead
+    /// of racing the reader thread with a zero timeout.
     Idle,
     /// Reading failed (a `poll`/`read` error other than EINTR): NOT a clean end,
     /// so what was read so far must not be reported as the whole input.
@@ -684,6 +681,7 @@ pub fn spawn_reader(fd: i32, release_on_stop: bool) -> StdinReader {
 #[cfg(unix)]
 fn reader_loop(fd: i32, tx: &SyncSender<Chunk>, stop: &AtomicBool) {
     let mut buf = vec![0u8; READ_SIZE];
+    tell_if_idle(fd, tx);
     while !stop.load(Ordering::Relaxed) {
         let mut pfd = libc::pollfd {
             fd,
@@ -735,17 +733,22 @@ fn reader_loop(fd: i32, tx: &SyncSender<Chunk>, stop: &AtomicBool) {
                 Err(TrySendError::Disconnected(_)) => return,
             }
         }
-        // Say so when nothing more is waiting (EOF counts as waiting: it makes the
-        // pipe readable, so poll reports it and the next read sees it).
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one valid pollfd, zero timeout.
-        if unsafe { libc::poll(&mut pfd, 1, 0) } == 0 {
-            let _ = tx.try_send(Chunk::Idle);
-        }
+        tell_if_idle(fd, tx);
+    }
+}
+
+/// Say so when nothing is waiting (EOF counts as waiting: it makes the pipe
+/// readable, so poll reports it and the next read sees it).
+#[cfg(unix)]
+fn tell_if_idle(fd: i32, tx: &SyncSender<Chunk>) {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, zero timeout.
+    if unsafe { libc::poll(&mut pfd, 1, 0) } == 0 {
+        let _ = tx.try_send(Chunk::Idle);
     }
 }
 
@@ -798,26 +801,19 @@ pub fn collect_first_batch(
     let t0 = std::time::Instant::now();
     let clock = || t0.elapsed().as_millis() as u64;
     // A zero grace (a nested spawn) stays zero: only bytes already waiting in
-    // the pipe join turn 1. The first read still polls briefly, so the reader
-    // thread can hand over what it already has; it does not wait for a writer.
+    // the pipe join turn 1.
     let zero_grace = cfg.grace_ms == 0;
-    let mut first_poll = true;
     let mut machine = FirstBatch::new(clock(), cfg);
     loop {
         let deadline = machine.next_deadline().unwrap_or(0);
         let mut wait = deadline.saturating_sub(clock());
         // A zero grace never waits for a writer, but it must not race the reader
-        // thread either: always give it a short window, and let `Chunk::Idle` /
-        // `Eof` (not thread scheduling) say when everything already available has
-        // been read.
+        // thread either, which can take a while to start on a busy machine:
+        // `Chunk::Idle` / `Eof` (not thread scheduling) say when everything already
+        // available has been read.
         if zero_grace {
-            wait = wait.max(if first_poll {
-                ZERO_GRACE_POLL_MS
-            } else {
-                ZERO_GRACE_DRAIN_MS
-            });
+            wait = wait.max(ZERO_GRACE_DRAIN_MS);
         }
-        first_poll = false;
         let mut reader_eof = false;
         let mut read_error: Option<String> = None;
         let done = match reader.rx.recv_timeout(Duration::from_millis(wait)) {
@@ -2290,6 +2286,8 @@ mod tests {
 
     // -- reading a real descriptor -------------------------------------------
 
+    /// Its read end stays open. A reader that a test leaves behind would read from
+    /// that number, which would be the pipe of another test by then.
     #[cfg(unix)]
     struct Pipe {
         read: i32,
@@ -2318,14 +2316,6 @@ mod tests {
         }
         fn close_write(&mut self) {
             self.write = None;
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for Pipe {
-        fn drop(&mut self) {
-            // SAFETY: the read end made in new().
-            unsafe { libc::close(self.read) };
         }
     }
 
@@ -2385,18 +2375,49 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reader_zero_grace_is_not_raised_to_a_grace_period() {
+        // The reader says at once that a pipe is silent ...
         let pipe = Pipe::new();
         let reader = spawn_reader(pipe.read, false);
-        let mut decoder = TextDecoder::new();
+        let said = reader.rx.recv_timeout(Duration::from_secs(5));
+        assert!(matches!(said, Ok(Chunk::Idle)), "{said:?}");
+        reader.stop.store(true, Ordering::Relaxed);
+
+        // ... and that ends the wait.
+        let (tx, rx) = std::sync::mpsc::sync_channel(READER_QUEUE);
+        tx.send(Chunk::Idle).unwrap();
+        let reader = StdinReader {
+            rx,
+            stop: Arc::new(AtomicBool::new(false)),
+            handle: None,
+        };
         let started = std::time::Instant::now();
+        let mut decoder = TextDecoder::new();
         let collected = collect_first_batch(&reader, &mut decoder, BatchConfig::new(0, 16384));
         assert_eq!(collected.done.reason, DoneReason::Grace);
+        let waited = started.elapsed();
         assert!(
-            started.elapsed() < Duration::from_millis(50),
-            "a silent pipe must not hold a zero grace: {:?}",
-            started.elapsed()
+            waited < Duration::from_millis(ZERO_GRACE_DRAIN_MS),
+            "{waited:?}"
         );
-        reader.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn reader_zero_grace_waits_for_a_thread_that_starts_late() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(READER_QUEUE);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            tx.send(Chunk::Data(b"payload".to_vec())).unwrap();
+            tx.send(Chunk::Eof).unwrap();
+        });
+        let reader = StdinReader {
+            rx,
+            stop: Arc::new(AtomicBool::new(false)),
+            handle: Some(handle),
+        };
+        let mut decoder = TextDecoder::new();
+        let collected = collect_first_batch(&reader, &mut decoder, BatchConfig::new(0, 16384));
+        assert!(collected.done.eof, "{:?}", collected.done);
+        assert_eq!(collected.done.batch, "payload");
     }
 
     #[cfg(unix)]
@@ -2802,7 +2823,7 @@ mod tests {
         let runs = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let counter = runs.clone();
         let mut inner = script_child(
-            "echo 'ay send: the agent'\''s input box held text for too long (delivery stopped)' >&2; exit 4",
+            "echo \"ay send: the agent's input box held text for too long (delivery stopped)\" >&2; exit 4",
         );
         let mut spawn = move || {
             counter.fetch_add(1, Ordering::Relaxed);
@@ -2830,7 +2851,7 @@ mod tests {
         let result = run_pump(
             rig.input,
             &mut script_child(
-                "cat > /dev/null; echo 'ay send: the agent'\''s input box held text for too long (delivery stopped)' >&2; exit 4",
+                "cat > /dev/null; echo \"ay send: the agent's input box held text for too long (delivery stopped)\" >&2; exit 4",
             ),
             &shared,
             Duration::from_millis(5),

@@ -3348,11 +3348,16 @@ mod tests {
                 _dir: dir,
             }
         }
-        async fn screen(&mut self, frame: &str) {
+        async fn output(&mut self, frame: &str) {
             self.ctx
                 .handle_output(frame, &mut self.msg, &self.tx)
                 .await
                 .unwrap();
+        }
+        /// A frame that comes a while after the one before.
+        async fn screen(&mut self, frame: &str) {
+            self.ctx.last_output_check_at = None;
+            self.output(frame).await;
         }
         /// Let `ms` pass, then run one heartbeat (what the main loop does).
         async fn tick(&mut self, ms: u64) {
@@ -3585,6 +3590,18 @@ mod tests {
         h.tick(600).await;
         assert!(!h.ctx.pending_enter);
         assert_eq!(h.out.take(), "", "a queued Enter must not pick an answer");
+    }
+
+    #[tokio::test]
+    async fn a_frame_right_after_another_waits_for_the_next_heartbeat() {
+        let mut h = Harness::new();
+        h.output("One moment").await;
+        // However long that took, the next one comes right after it.
+        h.ctx.last_output_check_at = Some(Instant::now() + Duration::from_secs(60));
+        h.output(&trust_frame(false)).await;
+        assert_eq!(h.out.take(), "");
+        h.tick(0).await;
+        assert_eq!(h.out.take(), DOWN);
     }
 
     #[tokio::test]
