@@ -1223,7 +1223,7 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
 
   const rest = argv.slice(3);
 
-  try {
+  const run = async (): Promise<number | null> => {
     if (sub === "serve" || sub === "share" || sub === "setup") await leaveOutDotenv(sub, rest);
     switch (sub) {
       case "ls":
@@ -1482,6 +1482,10 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
       default:
         return null;
     }
+  };
+
+  try {
+    return await run();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     process.stderr.write(`ay ${sub}: ${msg}\n`);

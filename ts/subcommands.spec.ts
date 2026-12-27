@@ -884,6 +884,22 @@ describe("subcommands.runSubcommand routing", () => {
     expect(code).toBeNull();
   });
 
+  it.each([
+    ["mint", "ay mint: usage: ay mint <pid|viewer|url|*> --caps "],
+    ["term mint --ro=1 1111", "ay term: --ro takes no value\n"],
+    ["ws ls everything", "ay ws: ws ls takes no positional args\n"],
+  ])("says in one line what `ay %s` throws", async (args, line) => {
+    const { runSubcommand } = await loadModule();
+    const errors = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      expect(await runSubcommand(["bun", "cli.js", ...args.split(" ")])).toBe(1);
+      expect(errors.mock.calls.flat().join("")).toMatch(/^.*\n$/);
+      expect(errors.mock.calls.flat().join("")).toContain(line);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("filters stale PIDs before attach and tail selection and tails every live match", async () => {
     const { runSubcommand } = await loadModule();
     const { appendGlobalPid } = await import("./globalPidIndex.ts");

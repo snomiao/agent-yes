@@ -414,7 +414,9 @@ export function isNativeSubcommand(args: string[]): boolean {
   const cmd = args[0];
   if (cmd === undefined) return false;
   const rest = args.slice(1);
-  if (["help", "hist", "history", "notify", "usage", "reap", "whoami", "kill"].includes(cmd))
+  if (
+    ["help", "hist", "history", "notify", "todo", "usage", "reap", "whoami", "kill"].includes(cmd)
+  )
     return true;
   if (cmd === "notifyd") return rest[0] !== "run" && rest[0] !== "once";
   if (cmd === "ls" || cmd === "list") {

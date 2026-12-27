@@ -804,29 +804,76 @@ fn lock_is_stale(dir: &Path) -> bool {
 
 /// Acquire the cross-runtime registry lock. Retries with capped backoff and
 /// takes over a lock dir older than `LOCK_STALE_MS` (a crashed holder). Returns
-/// `None` if it can't be acquired in time; callers then proceed best-effort
-/// (matching the pre-lock behavior) rather than dropping the write entirely.
+/// `None` if it can't be acquired in time, or an abandoned one cannot be removed;
+/// callers then proceed best-effort (matching the pre-lock behavior) rather than
+/// dropping the write entirely.
 pub fn acquire_lock(path: &Path) -> Option<RegistryLock> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let waits = (0..=LOCK_RETRIES).scan(LOCK_RETRY_MIN_MS, |next, _| {
+        let wait = *next;
+        *next = (wait * 2).min(LOCK_RETRY_MAX_MS);
+        Some(wait)
+    });
     let dir = with_suffix(path, ".lock");
-    let mut delay = LOCK_RETRY_MIN_MS;
-    for _ in 0..=LOCK_RETRIES {
-        match fs::create_dir(&dir) {
-            Ok(()) => return Some(RegistryLock { dir }),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if lock_is_stale(&dir) {
-                    let _ = fs::remove_dir(&dir); // steal the abandoned lock, then retry
-                    continue;
-                }
-                sleep(Duration::from_millis(delay));
-                delay = (delay * 2).min(LOCK_RETRY_MAX_MS);
-            }
+    for wait in waits {
+        match try_lock(&dir) {
+            Ok(lock) => return Some(lock),
+            Err(e) if is_taken(&e) => sleep(Duration::from_millis(wait)),
             Err(_) => return None,
         }
     }
     None
+}
+
+/// Whether `try_lock` failed because somebody else has the lock.
+pub fn is_taken(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::AlreadyExists
+}
+
+/// Makes a directory that is a lock, as `proper-lockfile` does, also in the place
+/// of an abandoned one.
+pub fn try_lock(dir: &Path) -> std::io::Result<RegistryLock> {
+    let make = || {
+        let dir = dir.to_path_buf();
+        fs::create_dir(&dir).map(|()| RegistryLock { dir })
+    };
+    let made = make();
+    if !made.as_ref().is_err_and(is_taken) || !lock_is_stale(dir) {
+        return made;
+    }
+    // Of two that both saw the abandoned lock, the later one would remove the new
+    // lock of the other.
+    #[cfg(unix)]
+    let abandoned = fs::File::open(dir);
+    #[cfg(unix)]
+    if abandoned.as_ref().is_ok_and(|it| !is_first(it, dir)) {
+        return made;
+    }
+    if lock_is_stale(dir) {
+        let removed = fs::remove_dir(dir);
+        // Unless somebody else was faster.
+        if lock_is_stale(dir) {
+            removed?;
+        }
+    }
+    make()
+}
+
+/// Whether nobody else is about to replace the abandoned lock `dir`, or has done so.
+/// So it is for as long as `opened` stays open.
+#[cfg(unix)]
+fn is_first(opened: &fs::File, dir: &Path) -> bool {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    let lock = libc::LOCK_EX | libc::LOCK_NB;
+    // SAFETY: a descriptor that is open here. Where this kind of lock does not
+    // work, it goes on without.
+    let is_busy = unsafe { libc::flock(opened.as_raw_fd(), lock) } != 0
+        && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
+    // No other directory gets the number of one that is open.
+    let id = |it: std::io::Result<fs::Metadata>| it.ok().map(|it| (it.dev(), it.ino()));
+    !is_busy && id(opened.metadata()) == id(fs::metadata(dir))
 }
 
 fn store_path() -> PathBuf {
@@ -1595,6 +1642,84 @@ mod tests {
             acquire_lock(&path).is_some(),
             "stale lock must be taken over"
         );
+    }
+
+    #[cfg(unix)]
+    fn abandoned(lock: &Path) {
+        fs::create_dir(lock).unwrap();
+        make_old(lock);
+    }
+
+    #[cfg(unix)]
+    fn make_old(lock: &Path) {
+        let long_ago = SystemTime::now() - Duration::from_secs(3600);
+        let opened = fs::File::open(lock).unwrap();
+        opened.set_modified(long_ago).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_abandoned_lock_in_its_place_is_not_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.lock");
+        abandoned(&path);
+        let opened = fs::File::open(&path).unwrap();
+        assert!(is_first(&opened, &path));
+        fs::remove_dir(&path).unwrap();
+        assert!(!is_first(&opened, &path));
+        abandoned(&path);
+        assert!(!is_first(&opened, &path));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_abandoned_lock_is_taken_over_though_a_script_has_locked_the_directory() {
+        use std::os::fd::AsRawFd;
+        // `flock .agent-yes ay todo ...`
+        let dir = tempfile::tempdir().unwrap();
+        let script = fs::File::open(dir.path()).unwrap();
+        // SAFETY: a descriptor that is open here.
+        assert_eq!(unsafe { libc::flock(script.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let path = dir.path().join("a.lock");
+        abandoned(&path);
+        let (send, taken) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(try_lock(&path).is_ok()));
+        assert_eq!(taken.recv_timeout(Duration::from_secs(10)), Ok(true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_abandoned_lock_that_cannot_be_removed_is_not_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pids.jsonl");
+        let lock = with_suffix(&path, ".lock");
+        fs::create_dir(&lock).unwrap();
+        fs::write(lock.join("a file"), "").unwrap();
+        make_old(&lock);
+        let start = std::time::Instant::now();
+        assert!(acquire_lock(&path).is_none());
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_one_takes_over_an_abandoned_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..100 {
+            let path = dir.path().join(format!("{round}.lock"));
+            abandoned(&path);
+
+            let start = std::sync::Barrier::new(6);
+            let take = || {
+                start.wait();
+                try_lock(&path).ok()
+            };
+            let locks: Vec<_> = std::thread::scope(|scope| {
+                let all: Vec<_> = (0..6).map(|_| scope.spawn(take)).collect();
+                all.into_iter().map(|one| one.join().unwrap()).collect()
+            });
+            assert_eq!(locks.iter().flatten().count(), 1, "in round {round}");
+        }
     }
 
     #[test]

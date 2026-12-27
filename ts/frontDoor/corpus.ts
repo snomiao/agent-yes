@@ -211,6 +211,7 @@ const READS = [
   ["notifyd", "status"],
   ["notifyd", "run"],
   ["notifyd", "once"],
+  ["todo", "ls", "--format", "json"],
 ];
 
 function groupB(): Case[] {

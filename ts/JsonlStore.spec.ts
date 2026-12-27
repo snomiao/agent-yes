@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { JsonlStore } from "./JsonlStore";
-import { rm, readFile, writeFile, mkdir } from "fs/promises";
+import { appendFile, rm, readFile, writeFile, mkdir } from "fs/promises";
 import path from "path";
 import os from "os";
 
@@ -186,6 +186,17 @@ describe("JsonlStore", () => {
       const docs = await reloaded.load();
       expect(docs.get("a")?.name).toBe("first");
       expect(docs.get("b")?.name).toBe("retried");
+    });
+
+    it.each([
+      ["an update", (s: JsonlStore) => s.updateById("a", { name: "second" }), ["second"]],
+      ["a deletion", (s: JsonlStore) => s.deleteById("a"), []],
+    ])("does so before %s, which would be lost as well", async (_, change, names) => {
+      await store.append({ _id: "a", name: "first" });
+      await appendFile(TEST_FILE, '{"_id":"b","na');
+      await change(store);
+      const again = await new JsonlStore(TEST_FILE).load();
+      expect([...again.values()].map((doc) => doc.name)).toEqual(names);
     });
   });
 
