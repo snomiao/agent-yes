@@ -115,6 +115,13 @@ const inserted = (rows) =>
       `${csi("1;44r", "44;1H")}\r\n${csi("K")}● finished row ${i} ✅${csi("r", "47;1H", "K")}› Ask` +
       `${csi("49;1H", "K")}  ? for shortcuts${csi("47;3H")}`,
   ).join("");
+/** A whole screen with an input box: each row is written at its place. */
+const drawn = (...rows) =>
+  csi("?25l") +
+  [...rows, "─".repeat(200), "❯ ", "─".repeat(200)]
+    .map((row, at) => `${csi(`${at + 1};1H`, "K")}${row}`)
+    .join("") +
+  csi("?25h");
 const FULLSCREEN =
   `before\r\n${csi("?1049h", "H", "2J")}title${csi("3;5H")}Do you want to proceed?` +
   `${csi("5;5H")}❯ 1. Yes${csi("6;7H")}2. No${csi("7;1f")}👩‍💻 ✅${csi("7;9f")}|`;
@@ -981,6 +988,17 @@ follows(
   { where: oneLog(inserted(60)) },
 );
 follows(
+  "tail -f: rows that are drawn above an input box",
+  ["tail", "-f", "{{pid:a}}", "-n", "5"],
+  [
+    later(3, prints(drawn("● Read(file 1)", "", "● Read(file 2)", "✻ Baking… 1s"))),
+    later(4, prints(drawn("● Read(file 1)", "", "● Read(file 2)", "✻ Baking… 2s"))),
+    later(5, prints(drawn("", "● Read(file 2)", "", "✻ Worked for 3s"))),
+    later(8, ctrlC),
+  ],
+  { where: oneLog(csi("?1049h") + drawn("● Read(file 1)", "", "✻ Baking… 0s")) },
+);
+follows(
   "tail -f: a stream session",
   ["tail", "-f", "{{pid:a}}", "-n", "1"],
   [later(3, prints("agent: it is\nyou: th")), later(4, prints("anks\n")), later(6, ctrlC)],
@@ -1028,6 +1046,18 @@ until(
     `{ printf '${quoted(csi("2J", "3J", "H"))}'; cat ${LOG}; } > <HOME>/again`,
     later(3, `cat <HOME>/again >> ${LOG}`),
   ],
+);
+until(
+  "a row that is drawn above an input box",
+  ["--until", "is done", "--timeout", "20s"],
+  [later(3, prints(drawn("● Read(file 1)", "", "● All is done")))],
+  { where: oneLog(csi("?1049h") + drawn("● Read(file 1)", "", "✻ Baking… 0s")) },
+);
+until(
+  "text in the input box",
+  ["--until", "is done", "--timeout", "4s"],
+  [later(1, prints(`${csi("5;1H", "K")}❯ is it? is done`))],
+  { where: oneLog(csi("?1049h") + drawn("● Read(file 1)", "", "✻ Baking… 0s")) },
 );
 until("until the time is over", ["--until", "row", "--count", "2", "--timeout", "1s"]);
 until("the rows before it do not count", ["--until", "row 130", "--timeout", "1s"]);

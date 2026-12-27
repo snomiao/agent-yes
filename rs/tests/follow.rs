@@ -7,7 +7,7 @@ use stand_in::Agent;
 use std::io::{BufRead, BufReader, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[test]
 fn a_signal_ends_it_with_the_row_that_has_begun() {
@@ -144,4 +144,86 @@ fn a_session_that_is_text_is_printed_as_it_comes() {
     follower.signal(libc::SIGINT);
     let ended = follower.end();
     assert_eq!((ended.code, ended.lines), (Some(0), vec!["you: th".into()]));
+}
+
+/// A whole screen with an input box, as an agent draws it: the cursor never passes a
+/// row.
+fn screen(rows: &[&str]) -> String {
+    let rule = "──────────";
+    let input = [rule, "❯ ", rule];
+    let rows = rows.iter().chain(&input).enumerate();
+    let rows = rows.map(|(at, row)| format!("\x1b[{};1H\x1b[K{row}", at + 1));
+    format!("\x1b[?25l{}\x1b[?25h", rows.collect::<String>())
+}
+
+#[test]
+fn a_row_on_the_screen_of_a_program_that_draws_is_found() {
+    let agent = Agent::showing(&format!("\x1b[?1049h{}", screen(&["● Read a file"])));
+    let wait = agent.ay("tail", &["--until", "done", "-q"]);
+    std::thread::sleep(Duration::from_millis(500));
+    // It is typed there, and that is no answer.
+    agent.shows("\x1b[3;1H❯ is it done?");
+    std::thread::sleep(Duration::from_millis(2000));
+    for text in ["● All", "● All is", "● All is done"] {
+        agent.shows(&screen(&["● Read a file", "", text]));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let ended = wait.end();
+    assert_eq!(ended.lines, ["● All is done"], "{}", ended.stderr);
+    assert_eq!(ended.code, Some(0));
+}
+
+#[test]
+fn what_is_drawn_again_for_another_size_is_not_new() {
+    let agent = Agent::showing("");
+    agent.has_size(10, 40);
+    let (begin, end) = ("one row that is longer than", "the other size has room for");
+    agent.shows(&screen(&["first", begin, end]));
+    let follower = agent.ay("tail", &["-f"]);
+    while !follower.next().starts_with("❯") {}
+    std::thread::sleep(Duration::from_millis(300));
+    agent.has_size(12, 80);
+    let old = format!("{begin} {end}");
+    agent.shows(&format!("\x1b[2J{}", screen(&["first", &old, "a new one"])));
+    let next = std::iter::repeat_with(|| follower.next());
+    let new = next.skip_while(|row| row.starts_with('─')).next();
+    assert_eq!(new.as_deref(), Some("a new one"));
+    follower.signal(libc::SIGINT);
+    let ended = follower.end();
+    assert_eq!((ended.code, ended.lines), (Some(0), vec![]));
+}
+
+/// So many take some time to draw.
+const ROWS: usize = 1_000_000;
+fn many_rows() -> String {
+    (0..ROWS).map(|i| format!("row {i}\r\n")).collect()
+}
+
+#[test]
+fn it_ends_soon_after_its_time_is_up_and_with_a_whole_row() {
+    for is_gone in [false, true] {
+        let mut agent = Agent::showing("before\r\n");
+        let wait = agent.ay("tail", &["--until", "never", "--timeout", "2s"]);
+        assert_eq!(wait.next(), "before");
+        let start = Instant::now();
+        agent.shows(&many_rows());
+        if is_gone {
+            agent.dies();
+        }
+        let ended = wait.end();
+        // Two seconds, and one for what it had begun to read.
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(6), "{took:?}");
+        assert!(!ended.lines.is_empty());
+        // A fast machine is done before the time is up.
+        let is_all = ended.lines.len() == ROWS;
+        let code = if is_gone && is_all { 1 } else { 2 };
+        assert_eq!(ended.code, Some(code), "{}", ended.stderr);
+        let rows = ended.lines.iter().enumerate();
+        let wrong: Vec<_> = rows
+            .filter(|(i, row)| **row != format!("row {i}"))
+            .take(3)
+            .collect();
+        assert_eq!(wrong, []);
+    }
 }

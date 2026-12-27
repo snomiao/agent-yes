@@ -84,10 +84,22 @@ impl Agent {
         std::fs::write(self.path("home/.agent-yes/notes.jsonl"), note).unwrap();
     }
 
+    /// Its terminal has this size now.
+    pub fn has_size(&self, rows: usize, cols: usize) {
+        let sizes = self.path("home/.agent-yes/ptysize");
+        std::fs::create_dir_all(&sizes).unwrap();
+        std::fs::write(sizes.join(self.pid().to_string()), format!("{cols} {rows}")).unwrap();
+    }
+
     /// The agent is gone, and this is the log it leaves.
     pub fn ends(&mut self, final_log: &str) {
         std::fs::write(self.path("alpha.log"), final_log).unwrap();
         std::fs::remove_file(self.path("alpha.raw.log")).unwrap();
+        self.dies();
+    }
+
+    /// The agent is gone, and its log is as it was.
+    pub fn dies(&mut self) {
         self.process.kill().unwrap();
         self.process.wait().unwrap();
     }

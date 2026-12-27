@@ -121,27 +121,6 @@ export function makeTally(match: UntilMatcher, needed = 1): UntilTally {
 }
 
 /**
- * The lines strictly after the LAST occurrence of `anchor` — the tail of a log
- * that a follower has not seen yet, given the newest line it had seen.
- *
- * Needed because an exiting agent's log is not the file the follower was reading:
- * the runtime renders the scrollback to a new path and unlinks the raw log, so the
- * final lines must be recovered from a file with unknown overlap. Aligning on the
- * newest already-seen line — from the END, so a repeated shell prompt resolves to
- * the most recent one — bounds that overlap without byte offsets.
- *
- * Returns null when there is no anchor or it isn't present: the caller must then
- * skip the drain rather than fall back to scanning everything, which could report
- * a match printed before the wait even began.
- */
-export function linesAfterAnchor(lines: readonly string[], anchor: string | null): string[] | null {
-  if (anchor === null) return null;
-  const at = lines.lastIndexOf(anchor);
-  if (at < 0) return null;
-  return lines.slice(at + 1);
-}
-
-/**
  * The verdict half of a wait: feed it lines, ask whether the wait is over.
  *
  * Both followers (the local vterm stream and the remote SSE stream) run the same
