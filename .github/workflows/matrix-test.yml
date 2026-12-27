@@ -75,18 +75,19 @@ jobs:
         working-directory: rs
         run: cargo build --release --locked
 
-      # The native front door (docs/front-door.md): its decisions against
-      # tests/fixtures/front-door/decisions.jsonl, the probe vectors, the role
-      # on built layouts, the clap check, the self-check, and the built binary
-      # at a command's place without its package; with the hand-back helper's
-      # own tests. Its end-to-end comparison runs in the vitest suite below
-      # (ts/tests/front-door-e2e.spec.ts) with the release build above.
-      - name: Test the native front door (Rust)
+      # What the runner answers on an agent's screen, how it takes piped text and
+      # reads its settings; and the native front door (docs/front-door.md): its
+      # decisions against tests/fixtures/front-door/decisions.jsonl, the probe
+      # vectors, the role on built layouts, the clap check, the self-check, and
+      # the built binary at a command's place without its package; with the
+      # hand-back helper's own tests. Its end-to-end comparison runs in the
+      # vitest suite below (ts/tests/front-door-e2e.spec.ts) with the release
+      # build above.
+      - name: Test the runner and the native front door (Rust)
         if: runner.os != 'Windows'
         working-directory: rs
         run: |
-          cargo test --release --bin agent-yes front_door
-          cargo test --release --bin agent-yes js_fallback
+          cargo test --release --bin agent-yes
           cargo test --release --test front_door_orphan
 
       # What is installed for the user, or runs on for every directory, starts
