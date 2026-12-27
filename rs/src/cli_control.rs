@@ -183,17 +183,24 @@ pub fn probe_stdin_reachable(pid: u32, fifo_file: Option<&str>) -> StdinReachabi
 /// `ts/subcommands.ts`). Returns `true` only if the FIFO stays unreachable for
 /// the entire window.
 pub fn confirm_stdin_unreachable(pid: u32, fifo_file: Option<&str>, window_ms: u64) -> bool {
-    if probe_stdin_reachable(pid, fifo_file) != StdinReachability::Unreachable {
-        return false;
-    }
+    !stay_unreachable(vec![(pid, fifo_file)], window_ms).is_empty()
+}
+
+/// The same for several agents (pid and FIFO) in one window: those it is true of.
+pub fn stay_unreachable(
+    mut suspects: Vec<(u32, Option<&str>)>,
+    window_ms: u64,
+) -> Vec<(u32, Option<&str>)> {
     let deadline = Instant::now() + Duration::from_millis(window_ms);
-    while Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(UNREACHABLE_POLL_MS));
-        if probe_stdin_reachable(pid, fifo_file) != StdinReachability::Unreachable {
-            return false;
+    loop {
+        suspects.retain(|(pid, fifo)| {
+            probe_stdin_reachable(*pid, *fifo) == StdinReachability::Unreachable
+        });
+        if suspects.is_empty() || Instant::now() >= deadline {
+            return suspects;
         }
+        thread::sleep(Duration::from_millis(UNREACHABLE_POLL_MS));
     }
-    true
 }
 
 fn ipc_lock_dir(pid: u32) -> PathBuf {
@@ -1428,8 +1435,8 @@ fn run_kill(args: &[String]) -> CliOutcome {
     }
 
     if !unknowns.is_empty() {
-        write_stderr(&format!("ay kill: {}\n", format_unknown_args(&unknowns)));
-        return CliOutcome::Exit(1);
+        // yargs prints its usage with this error; nothing was signalled yet.
+        return CliOutcome::HandBack;
     }
 
     let sel = if positionals.len() == 1 {
@@ -3293,32 +3300,8 @@ fn run_submit(args: &[String]) -> CliOutcome {
 }
 
 // ---------------------------------------------------------------------------
-// ay send (strict unknown-flag guard + --help natively; delivery HandBack)
+// ay send (to a live stream session natively; everything else HandBack)
 // ---------------------------------------------------------------------------
-
-const SEND_HELP: &str = "\
-Usage: ay send <keyword> <msg|-> [options]
-
-Busy targets receive input without waiting for idle using native Enter input.
-Explicit --code=alt-m or --code=ctrl-x-ctrl-s requests immediate send and may interrupt work.
-Existing drafts are protected and may defer delivery.
-
-Options:
-      --code              Trailing control code (enter|alt-m|ctrl-x-ctrl-s|esc|ctrl-c|ctrl-y|tab|none)  [default: \"enter\"]
-  -i, --interrupt         Stop a local target's current turn, wait for idle, then deliver
-  -h, --help              Show send options
-      --stdin             Read the body from stdin (alias for positional -); send once at EOF
-      --lines             Stream stdin lines in batches for never-ending producers
-      --remark            Attach a source remark as an escaped XML attribute
-      --source            Mark the body as text piped in by a producer (e.g. --source stdin)
-      --all               Include exited agents
-      --latest            Use most recent match
-      --cwd               Restrict to agents under this dir
-      --force             Skip the 'tailed recently' safety check and typing backoff
-      --no-wait, --async  Fire-and-forget: skip submit confirmation
-      --raw-keys          Allow sending to a bare shell or unknown CLI
-      --raw, --no-wrap    Send the body verbatim without <ay-msg …> wrapper
-";
 
 const SEND_VALUE_FLAGS: &[&str] = &["code", "remark", "source", "cwd", "allow", "deny", "answer"];
 const SEND_BOOL_FLAGS: &[&str] = &[
@@ -3451,30 +3434,17 @@ pub fn validate_send_args(args: &[String]) -> Result<bool, String> {
 }
 
 fn run_send(args: &[String]) -> CliOutcome {
-    match validate_send_args(args) {
-        Ok(true) => {
-            write_stdout(SEND_HELP);
-            CliOutcome::Exit(0)
-        }
-        Ok(false) => {
-            // Try native Rust stream send first when target is a live local stream session.
-            if let Some(outcome) = try_native_stream_send(args) {
-                return outcome;
-            }
-            // Hand back valid PTY/remote sends to JS `cmdSend` so delivery verification,
-            // composer draft-queueing, `send-drain`, `--lines` streaming,
-            // `--interrupt`, and reply envelopes stay 100% consistent.
-            CliOutcome::HandBack
-        }
-        Err(msg) => {
-            if msg.starts_with("ay send:") {
-                write_stderr(&format!("{msg}\n"));
-            } else {
-                write_stderr(&format!("ay send: {msg}\n"));
-            }
-            CliOutcome::Exit(1)
+    if let Ok(false) = validate_send_args(args) {
+        // Try native Rust stream send first when target is a live local stream session.
+        if let Some(outcome) = try_native_stream_send(args) {
+            return outcome;
         }
     }
+    // Hand back valid PTY/remote sends to JS `cmdSend` so delivery verification,
+    // composer draft-queueing, `send-drain`, `--lines` streaming,
+    // `--interrupt`, and reply envelopes stay 100% consistent. The help and the
+    // usage errors are the JavaScript's too: yargs lays them out.
+    CliOutcome::HandBack
 }
 
 /// Handle `ay send` natively in Rust for local `mode: "stream"` sessions,
@@ -3638,6 +3608,47 @@ mod tests {
 
     fn sv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn many_agents_are_found_unreachable_in_one_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifos: Vec<String> = (0..40)
+            .map(|i| {
+                dir.path()
+                    .join(i.to_string())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        for fifo in &fifos {
+            let path = std::ffi::CString::new(fifo.as_str()).unwrap();
+            // SAFETY: plain syscall on a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        }
+        let listen = |fifo: &str| {
+            let mut both = fs::OpenOptions::new();
+            both.read(true).write(true).open(fifo).unwrap()
+        };
+        let _first = listen(&fifos[0]);
+        let start = Instant::now();
+        let suspects = (0..).zip(fifos.iter().map(|f| Some(f.as_str())));
+        let found = stay_unreachable(suspects.collect(), 200);
+        let pids: Vec<u32> = found.into_iter().map(|(pid, _)| pid).collect();
+        assert_eq!(pids, (1..40).collect::<Vec<u32>>());
+        // One after the other they would take 8 s.
+        assert!(start.elapsed() < Duration::from_secs(5));
+
+        // Somebody listens after a while: well before the end of this window.
+        thread::scope(|s| {
+            let late = s.spawn(|| {
+                thread::sleep(Duration::from_millis(50));
+                listen(&fifos[1])
+            });
+            assert!(!confirm_stdin_unreachable(1, Some(&fifos[1]), 60_000));
+            late.join().unwrap();
+        });
     }
 
     #[test]
@@ -4518,11 +4529,11 @@ mod tests {
         );
         assert_eq!(
             dispatch(&sv(&["send", "--help"])),
-            Some(CliOutcome::Exit(0))
+            Some(CliOutcome::HandBack)
         );
         assert_eq!(
             dispatch(&sv(&["send", "99999", "--body-file", "/tmp/x"])),
-            Some(CliOutcome::Exit(1))
+            Some(CliOutcome::HandBack)
         );
         assert_eq!(
             dispatch(&sv(&["send", "99999", "hello"])),
@@ -4539,7 +4550,7 @@ mod tests {
         );
         assert_eq!(
             dispatch(&sv(&["kill", "1234", "--bogus"])),
-            Some(CliOutcome::Exit(1))
+            Some(CliOutcome::HandBack)
         );
         assert_eq!(dispatch(&sv(&["unknown-cmd"])), None);
     }

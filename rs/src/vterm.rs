@@ -418,12 +418,23 @@ impl VTermProxy {
 /// copied out as text as it scrolls off. The cells alive at any time stay
 /// around two screens, whatever the input.
 pub fn render_text(data: &[u8], rows: u16, cols: u16) -> Vec<String> {
+    render_text_within(data, rows, cols, usize::MAX).expect("no replay has that many rows")
+}
+
+/// `render_text`, or None once `most` rows have scrolled off: whoever wants no
+/// long text does not wait for it either.
+pub fn render_text_within(data: &[u8], rows: u16, cols: u16, most: usize) -> Option<Vec<String>> {
     let mut replay = TextReplay::new(rows, cols);
-    replay.feed(data);
-    if replay.lost_count {
-        return render_text_with_cells(data, rows, cols);
+    for piece in data.chunks(64 * 1024) {
+        replay.feed(piece);
+        if replay.history.len() >= most {
+            return None;
+        }
     }
-    replay.finish()
+    if replay.lost_count {
+        return Some(render_text_with_cells(data, rows, cols));
+    }
+    Some(replay.finish())
 }
 
 /// `render_text` the way it used to be done: keep the whole history as cells.
@@ -611,6 +622,18 @@ mod tests {
         vt.process(b"49hfirst\x1b[?1049l");
         assert!(!vt.alternate_screen());
         assert!(vt.used_alt_screen());
+    }
+
+    #[test]
+    fn a_long_text_is_given_up_early() {
+        let text = |rows: usize| "row\r\n".repeat(rows);
+        let within = |data: &str, most| render_text_within(data.as_bytes(), 24, 80, most);
+        assert_eq!(within(&text(100), 100).unwrap().len(), 100);
+        assert_eq!(within(&text(200), 100), None);
+        // Before the rest is drawn.
+        let start = std::time::Instant::now();
+        assert_eq!(within(&text(2_000_000), 100), None);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

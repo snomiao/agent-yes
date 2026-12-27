@@ -39,7 +39,8 @@ async function control(watch: Reply[], view: Reply[]) {
   const result = spawnSync("/bin/bash", [helper, "12345"], {
     env,
     encoding: "utf8",
-    timeout: 5000,
+    // The longest control starts 14 processes in a row: more than 5 s on a busy machine.
+    timeout: 25_000,
   });
   const state = JSON.parse(await readFile(stateFile, "utf8"));
   expect(state.calls.length).toBeGreaterThan(0); // Every control exercised the fake CLI.

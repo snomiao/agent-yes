@@ -1,0 +1,92 @@
+{
+  "status --help": {
+    "stdout": "Usage: ay status <keyword...> [options]\n\nEmit a JSON status snapshot for a matched agent (state, activity, pending question, note).\n\nOptions:\n      --json         Output as JSON (default)\n      --all          Include exited agents (default: true)\n      --latest       Use most recent match\n      --cwd <dir>    Restrict to agents under this dir\n  -w, --watch        Stream changes as JSON\n      --wait         Block until agent needs attention (needs_input | idle | stopped)\n      --wait-idle    Block until state == idle\n  -h, --help         Show this help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "tail --help": {
+    "stdout": "Usage: ay read/cat/tail/head <keyword...> [options]\n\nPagination (static read; render the log once, window the rendered lines):\n  -n N                        number of lines (tail default: 16, or 10 above input box; head default: 96)\n  --last N | --head N         last / first N lines\n  --range A:B                 lines A..B (1-indexed, inclusive)\n  --before-line L [--limit N] the page of N lines ending just above line L\n\nOptions:\n      --plain        Line-buffered plain text for pipes/scripts\n      --all          Include exited agents\n      --latest       Use most recent match when multiple match\n      --cwd <dir>    Restrict to agents under this dir\n  -f, --follow       Follow log output (Ctrl-C to stop)\n      --until TEXT   Follow until TEXT appears in output\n  -h, --help         Show this help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "cat --help": {
+    "stdout": "Usage: ay read/cat/tail/head <keyword...> [options]\n\nPagination (static read; render the log once, window the rendered lines):\n  -n N                        number of lines (tail default: 16, or 10 above input box; head default: 96)\n  --last N | --head N         last / first N lines\n  --range A:B                 lines A..B (1-indexed, inclusive)\n  --before-line L [--limit N] the page of N lines ending just above line L\n\nOptions:\n      --plain        Line-buffered plain text for pipes/scripts\n      --all          Include exited agents\n      --latest       Use most recent match when multiple match\n      --cwd <dir>    Restrict to agents under this dir\n  -f, --follow       Follow log output (Ctrl-C to stop)\n      --until TEXT   Follow until TEXT appears in output\n  -h, --help         Show this help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "read --help": {
+    "stdout": "Usage: ay read/cat/tail/head <keyword...> [options]\n\nPagination (static read; render the log once, window the rendered lines):\n  -n N                        number of lines (tail default: 16, or 10 above input box; head default: 96)\n  --last N | --head N         last / first N lines\n  --range A:B                 lines A..B (1-indexed, inclusive)\n  --before-line L [--limit N] the page of N lines ending just above line L\n\nOptions:\n      --plain        Line-buffered plain text for pipes/scripts\n      --all          Include exited agents\n      --latest       Use most recent match when multiple match\n      --cwd <dir>    Restrict to agents under this dir\n  -f, --follow       Follow log output (Ctrl-C to stop)\n      --until TEXT   Follow until TEXT appears in output\n  -h, --help         Show this help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "head --help": {
+    "stdout": "Usage: ay read/cat/tail/head <keyword...> [options]\n\nPagination (static read; render the log once, window the rendered lines):\n  -n N                        number of lines (tail default: 16, or 10 above input box; head default: 96)\n  --last N | --head N         last / first N lines\n  --range A:B                 lines A..B (1-indexed, inclusive)\n  --before-line L [--limit N] the page of N lines ending just above line L\n\nOptions:\n      --plain        Line-buffered plain text for pipes/scripts\n      --all          Include exited agents\n      --latest       Use most recent match when multiple match\n      --cwd <dir>    Restrict to agents under this dir\n  -f, --follow       Follow log output (Ctrl-C to stop)\n      --until TEXT   Follow until TEXT appears in output\n  -h, --help         Show this help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "result --help": {
+    "stdout": "Usage: ay result <keyword...> [--wait] [--timeout Ns]\n       ay result set ['<json>' | -]\n\nRead a sub-agent's deposited structured completion envelope.\n\nExit codes:\n  0  envelope found and emitted\n  1  agent stopped without depositing a result\n  2  no envelope yet and agent is still alive (or --wait timed out)\n\nOptions:\n      --json         Output as JSON (default)\n      --all          Include exited agents (default: true)\n      --latest       Use most recent match\n      --cwd <dir>    Restrict to agents under this dir\n      --wait         Block until the agent deposits a result or exits\n  -h, --help         Show this help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "note --help": {
+    "stdout": "Usage: ay note <keyword> [\"note text\"]\n       ay note <keyword> --clear\n\nSet or clear a human-readable note on an agent (shown in `ay ls` and `ay status`).\nOmit text (or pass --clear) to clear the note.\n\nOptions:\n      --clear        Clear the note for the matched agent\n      --json         Output result as JSON\n      --latest       Use most recent match when multiple match\n      --cwd <dir>    Restrict to agents under this dir\n  -h, --help         Show this help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "key --help": {
+    "stdout": "Usage: ay key <keyword> <key...> [options]\n\nSend raw named keystrokes to a live agent's TUI — no message framing, no\nauto-Enter. Drives selection menus and other interactive prompts that a\nplain `ay send` (text + Enter) can't. Keys are paced so the CLI registers\neach as a discrete event, not a paste.\n\nKeys: up down left right enter esc tab space backspace delete home end\n      pageup pagedown ctrl-c ctrl-d ctrl-y  raw:0xNN\n\nExamples:\n  ay key 1234 down down enter    # move the menu cursor down twice, confirm\n  ay key 1234 esc                # dismiss a menu\n  ay key 1234 raw:0x1b           # a literal ESC byte\n\nOptions:\n      --pace    ms between keystrokes  [default: 40]\n      --all     Include exited agents\n      --latest  Use most recent match\n      --cwd     Restrict to agents under this dir\n      --force   Skip the recency/self-send guard (also: AGENT_YES_FORCE_SEND=1)\n  -h, --help    Show help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "submit --help": {
+    "stdout": "Usage: ay submit <keyword> [options]\n\nPress Enter on the text left in a live agent's input box, e.g. an `ay send`\nwhose Enter was swallowed and that is now holding later messages in the\nqueue. Leaves an empty box and any menu or dialog alone.\n\nOptions:\n      --all     Include exited agents\n      --latest  Use most recent match\n      --cwd     Restrict to agents under this dir\n      --force   Skip the recency/self-send guard (also: AGENT_YES_FORCE_SEND=1)\n  -h, --help    Show help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "stop --help": {
+    "stdout": "Usage: ay stop <keyword> [--method=graceful|double-ctrl-c|auto]\n\nOptions:\n      --method  Shutdown strategy: auto (per-CLI), graceful (/exit-style), double-ctrl-c (force)  [default: \"auto\"]\n      --all     Include exited agents\n      --latest  Use most recent match\n      --cwd     Restrict to agents under this dir\n  -h, --help    Show help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "exit --help": {
+    "stdout": "Usage: ay exit <keyword> [reason]\n\nOptions:\n      --all     Include exited agents\n      --latest  Use most recent match\n      --cwd     Restrict to agents under this dir\n  -h, --help    Show help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "restart --help": {
+    "stdout": "Usage: ay restart <keyword> [--fresh] [--foreground]\n\nOptions:\n      --latest                  Use most recent match\n      --cwd                     Restrict to agents under this dir\n      --fresh                   Replay the original prompt instead of resuming the session\n      --foreground, --in-place  Restart in place: respawn the CLI inside the same wrapper, keeping the pid, FIFO, agent id and terminal\n  -h, --help                    Show help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "kill --help": {
+    "stdout": "usage: ay kill <pid> [--dry-run]   (the exact pid shown by ay ls)\n\nOptions:\n  -n, --dry-run  Print what would be killed, send nothing\n  -h, --help     Show help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "msgs --help": {
+    "stdout": "Usage: ay msgs [keyword] [--in|--out] [-n N] [--json]\n\nOptions:\n      --in      Only received messages\n      --out     Only sent messages\n  -n            Show the last N messages (default 50)\n      --json    Emit raw JSONL records\n      --all     Include exited agents\n      --latest  Use most recent match when multiple match\n      --cwd     Restrict to agents under this dir\n  -h, --help    Show help\n",
+    "stderr": "",
+    "status": 0
+  },
+  "status demo nosuch": {
+    "stdout": "",
+    "stderr": "ay status: no agent matched \"demo nosuch\"\n",
+    "status": 1
+  },
+  "ls --latest": {
+    "stdout": "PID      CLI     STATUS       IDLE  COST  CWD          NOTE/PROMPT\n{{pid:a}}  claude  unreachable  2h    -     /srv/demo/a  \n",
+    "stderr": "\n  ay status {{pid:a}}                # JSON status snapshot (+ question)\n  ay status {{pid:a}} --watch        # stream state changes as JSON\n  ay status {{pid:a}} --wait         # block until it needs you (needs_input|idle|stopped)\n  ay tail {{pid:a}}                  # view latest output\n  ay tail -f {{pid:a}}               # follow live output\n  ay send {{pid:a}} \"next: ...\"      # send a prompt (keyword: pid, cwd, or prompt substring)\n  ay send {{pid:a}} \"\" --code=ctrl-c # interrupt\n  ay note {{pid:a}} \"what it's doing\" # set a note\n  ay ls --json                           # machine-readable list for scripts/agents\n",
+    "status": 0
+  },
+  "ls --latest --json": {
+    "stdout": "[\n  {\n    \"pid\": {{pid:a}},\n    \"cli\": \"claude\",\n    \"prompt\": null,\n    \"cwd\": \"/srv/demo/a\",\n    \"log_file\": null,\n    \"status\": \"active\",\n    \"exit_code\": null,\n    \"exit_reason\": null,\n    \"started_at\": {{ms:-9000}},\n    \"workdir\": \"/srv/demo/a\",\n    \"workdir_source\": \"spawn\",\n    \"workdir_at\": null,\n    \"state\": \"unreachable\",\n    \"question\": null,\n    \"last_active\": \"2026-12-24T23:54:53.068Z\",\n    \"idle_for_s\": 9267\n  }\n]\n",
+    "stderr": "",
+    "status": 0
+  },
+  "note {{pid:a}} --clear --json": {
+    "stdout": "{\"cleared\":true,\"note\":null,\"pid\":{{pid:a}}}\n",
+    "stderr": "",
+    "status": 0
+  }
+}
