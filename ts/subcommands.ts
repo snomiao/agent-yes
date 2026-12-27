@@ -126,6 +126,7 @@ import { readWindowsAgentProcesses, recoveredWindowsCli } from "./recoverWindows
 import { invokedCliName } from "./invokedCli.ts";
 import type { AgentCliConfig } from "./index.ts";
 import { framePaste as frameAsPaste, shouldFramePaste } from "./bracketedPaste.ts";
+import { capLineCounts } from "./capLineCounts.ts";
 import { stopOutput } from "./exitAfterOutput.ts";
 import {
   ageMatchesRegistration,
@@ -5396,7 +5397,11 @@ async function loadXtermTerminal(): Promise<typeof import("@xterm/headless").Ter
   };
   const Terminal = mod.Terminal ?? mod.default?.Terminal;
   if (!Terminal) throw new Error("@xterm/headless: no Terminal export");
-  return Terminal;
+  return class extends Terminal {
+    override write(data: string | Uint8Array, callback?: () => void): void {
+      super.write(typeof data === "string" ? data : capLineCounts(data, this.rows), callback);
+    }
+  };
 }
 
 /**
@@ -5406,10 +5411,12 @@ async function loadXtermTerminal(): Promise<typeof import("@xterm/headless").Ter
 export interface PlainTermView {
   buffer: {
     active: {
+      type: "normal" | "alternate";
       baseY: number;
       cursorY: number;
       getLine(i: number): { translateToString(trim: boolean): string } | undefined;
     };
+    normal: { baseY: number; cursorY: number };
   };
 }
 
@@ -5433,6 +5440,76 @@ export function finalizedLines(term: PlainTermView, fromAbs: number): string[] {
     out.push(l ? l.translateToString(false).trimEnd() : "");
   }
   return out;
+}
+
+/** Rows that a followed terminal keeps above its screen, at most. */
+const FOLLOW_SCROLLBACK = 20_000;
+/** Bytes to feed at a time, so that fewer rows than that can come at once. */
+const FOLLOW_PIECE = 16 * 1024;
+
+interface Marker {
+  /** Where its row is now; -1 when it was pushed out. */
+  line: number;
+  dispose(): void;
+}
+
+/**
+ * The finalized rows of a terminal that a log is fed to, each once.
+ *
+ * An index into its buffer does not stay with its row. When the scrollback is
+ * full, each new row pushes out the oldest one and the cursor's index stays where
+ * it is: nothing would ever be new again. A marker shows how far the rows have
+ * moved. And the alternate screen (a pager, an editor) has a buffer of its own:
+ * back from it, the rows before it are still the old ones.
+ *
+ * When a program clears the history, it mostly draws the same rows again from the
+ * top. Then a row's index says whether it was there.
+ */
+export class NewRows {
+  private next = { normal: 0, alternate: 0 };
+  /** The last row above the screen when rows were last taken, and where it was then. */
+  private above?: { marker: Marker; line: number };
+
+  /** Nothing up to the cursor's row is new, on either screen. */
+  constructor(
+    private term: PlainTermView & {
+      options: { scrollback?: number };
+      registerMarker(cursorYOffset: number): Marker | undefined;
+    },
+  ) {
+    const { baseY, cursorY } = this.term.buffer.normal;
+    this.next.normal = baseY + cursorY;
+    this.take();
+  }
+
+  /** `early`: before all that was read is drawn. */
+  take(early = false): string[] {
+    const { type, baseY, cursorY } = this.term.buffer.active;
+    if (type === "normal" && this.above && this.above.marker.line >= 0)
+      this.next.normal -= this.above.line - this.above.marker.line;
+    const rows = finalizedLines(this.term, this.next[type]);
+    const cursor = cursorAbs(this.term);
+    // The cursor can be above the old rows when these are drawn again just now.
+    this.next[type] = early ? Math.max(this.next[type], cursor) : cursor;
+    if (type === "normal") {
+      this.next.alternate = 0;
+      this.above?.marker.dispose();
+      const marker = baseY > 0 ? this.term.registerMarker(-1 - cursorY) : undefined;
+      this.above = marker && { marker, line: baseY - 1 };
+    }
+    return rows;
+  }
+
+  /** Whether the cursor is in a row that was taken: old rows are being drawn again. */
+  get isBack(): boolean {
+    return cursorAbs(this.term) < this.next[this.term.buffer.active.type];
+  }
+
+  /** Whether to `take` before the next piece: with it, a row not taken yet could be pushed out. */
+  get isFilling(): boolean {
+    const room = (this.term.options.scrollback ?? 0) - this.term.buffer.active.baseY;
+    return room + (this.above?.marker.line ?? 0) < FOLLOW_PIECE;
+  }
 }
 
 /**
@@ -5459,7 +5536,7 @@ async function followPlainLocal(
   const term = new Terminal({
     cols: geom?.cols ?? 200,
     rows: geom?.rows ?? 50,
-    scrollback: 50000,
+    scrollback: FOLLOW_SCROLLBACK,
     allowProposedApi: true,
   });
   const feed = (b: Uint8Array) => new Promise<void>((r) => term.write(b, () => r()));
@@ -5471,13 +5548,14 @@ async function followPlainLocal(
   // Seed with the existing log so we start streaming from the live frontier —
   // the recent context was already printed by the static tail above.
   await feed(buf);
-  let emitted = cursorAbs(term);
+  const rows = new NewRows(term);
 
   // Newest line we have already seen — the alignment anchor for the post-exit
   // drain (see drainFinalLog). Starts at the live frontier, advances with every
   // line we test.
   let anchor: string | null = null;
-  for (let i = emitted; i >= Math.max(0, emitted - ANCHOR_LOOKBACK_ROWS); i--) {
+  const seen = cursorAbs(term);
+  for (let i = seen; i >= Math.max(0, seen - ANCHOR_LOOKBACK_ROWS); i--) {
     const line = lineAt(i);
     if (line) {
       anchor = line;
@@ -5488,7 +5566,7 @@ async function followPlainLocal(
   // --until bookkeeping. `outcome` starts at "stopped" (signalled / EPIPE), and
   // the timer, the liveness poll and a match each overwrite it before aborting.
   const ac = new AbortController();
-  let outcome: UntilOutcome = "stopped";
+  let outcome = "stopped" as UntilOutcome;
   const judge: UntilJudge | null = until ? makeJudge(until.tally, until.failTally) : null;
   const settled = () => judge?.settled === true;
   const testLine = (line: string): void => {
@@ -5498,17 +5576,27 @@ async function followPlainLocal(
     }
   };
 
-  // `emitted` only advances, so a redraw that moves the cursor back up doesn't
-  // re-emit lines it then rewrites.
-  const flushCommitted = () => {
-    for (const line of finalizedLines(term, emitted)) {
+  const flushCommitted = (early = false) => {
+    for (const line of rows.take(early)) {
       if (!until?.quiet) process.stdout.write(line + "\n");
       if (!until) continue;
       if (line) anchor = line;
       testLine(line);
     }
-    emitted = cursorAbs(term);
   };
+  /** When to stop drawing what was read. */
+  let deadline = Infinity;
+  const feedPieces = async (bytes: Uint8Array) => {
+    let at = 0;
+    for (; at < bytes.length && Date.now() < deadline; at += FOLLOW_PIECE) {
+      await feed(bytes.subarray(at, at + FOLLOW_PIECE));
+      if (rows.isFilling) flushCommitted(true);
+    }
+    flushCommitted(at < bytes.length);
+  };
+  // One after the other: the end of the wait can come between two pieces.
+  let feeding = Promise.resolve();
+  const feedNew = (bytes: Uint8Array) => (feeding = feeding.then(() => feedPieces(bytes)));
 
   const timer =
     until && until.timeoutMs !== null
@@ -5552,7 +5640,7 @@ async function followPlainLocal(
    */
   let partialFlushed = false;
   const flushPartial = () => {
-    if (partialFlushed) return;
+    if (partialFlushed || rows.isBack) return;
     partialFlushed = true;
     const last = lineAt(cursorAbs(term));
     if (!last) return;
@@ -5566,16 +5654,17 @@ async function followPlainLocal(
   const stoppedAt = await watchAppend(
     logPath,
     startOffset,
-    async (chunk) => {
-      await feed(chunk);
-      flushCommitted();
-    },
-    flushCommitted,
+    feedNew,
+    () => flushCommitted(true), // It can be between two pieces.
     until ? ac.signal : undefined,
   );
 
   if (timer) clearTimeout(timer);
   if (liveness) clearInterval(liveness);
+  // What the agent printed last is what matters when it is gone. Otherwise a
+  // log that grows faster than it is drawn must not keep the user waiting.
+  if (outcome !== "exited") deadline = Date.now() + FOLLOW_END_MS;
+  await feeding;
   if (!until) {
     flushPartial();
     return 0;
@@ -5590,12 +5679,11 @@ async function followPlainLocal(
       // The followed log is GONE, which is what a clean exit looks like: the
       // runtime renders the scrollback to `<pid>.log` and unlinks `<pid>.raw.log`
       // (rs/src/context.rs finalize_log), repointing the pid index at the render.
-      // So the tail we raced for isn't lost — it moved. Go read it there.
-      flushPartial();
-      await drainFinalLog(until.pid, logPath, anchor, until, testLine);
+      // So the tail we raced for isn't lost — it moved. Go read it there. The row
+      // under the cursor is in it as well, and complete.
+      partialFlushed = await drainFinalLog(until.pid, logPath, anchor, until, testLine);
     } else if (tailBytes.length > stoppedAt) {
-      await feed(tailBytes.slice(stoppedAt));
-      flushCommitted();
+      await feedNew(tailBytes.slice(stoppedAt));
     }
   }
 
@@ -5605,6 +5693,9 @@ async function followPlainLocal(
     needed: until.tally.needed,
   });
 }
+
+/** How long a follow that ends may go on drawing what it has read. */
+const FOLLOW_END_MS = 1_000;
 
 /** Cadence of the `--until` liveness poll; two ticks are needed to call it dead. */
 const UNTIL_LIVENESS_POLL_MS = 500;
@@ -5673,7 +5764,7 @@ const ANCHOR_LOOKBACK_ROWS = 200;
  *
  * Feeds those lines to `testLine`, which owns the verdict — so a `--count` wait
  * finishes on hits split across the stream and this drain, and `--fail-on` still
- * wins over `--until` on the agent's last line.
+ * wins over `--until` on the agent's last line. False when it was skipped.
  */
 async function drainFinalLog(
   pid: number,
@@ -5681,8 +5772,8 @@ async function drainFinalLog(
   anchor: string | null,
   until: FollowUntil,
   testLine: (line: string) => void,
-): Promise<void> {
-  if (anchor === null) return;
+): Promise<boolean> {
+  if (anchor === null) return false;
   // Prefer the path the registry now advertises; fall back to the `.raw.log` →
   // `.log` convention both runtimes follow (rs/src/context.rs finalize_log,
   // pid_store's log-sibling pruning), because the index repoint can land a moment
@@ -5693,19 +5784,20 @@ async function drainFinalLog(
     ? followedPath.slice(0, -".raw.log".length) + ".log"
     : null;
   const finalPath = advertised && advertised !== followedPath ? advertised : derived;
-  if (!finalPath) return;
+  if (!finalPath) return false;
   const text = await readFile(finalPath, "utf8").catch(() => null);
-  if (text === null) return;
+  if (text === null) return false;
 
   const fresh = linesAfterAnchor(
     text.split("\n").map((l) => l.trimEnd()),
     anchor,
   );
-  if (fresh === null) return;
+  if (fresh === null) return false;
   for (const line of fresh) {
     if (!until.quiet) process.stdout.write(line + "\n");
     testLine(line);
   }
+  return true;
 }
 
 /** Everything an `--until` wait needs, independent of where the output comes from. */

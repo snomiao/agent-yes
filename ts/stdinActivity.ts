@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
 import path from "path";
 import { agentYesHome } from "./agentYesHome.ts";
 
@@ -13,15 +13,29 @@ export function inputActivityFile(pid: number): string {
   return path.resolve(agentYesHome(), "activity", `${pid}.input`);
 }
 
+let markers = 0;
+
+/**
+ * Stamp a marker with the time. Best-effort. The file is replaced and not
+ * rewritten: `ay send` waits while the user types, and one that read an empty
+ * file would take it for nobody typing. (touch_stdin_activity in rs/src/fifo.rs.)
+ */
+export async function writeMarker(file: string, now: number): Promise<void> {
+  const next = `${file}.${process.pid}-${markers++}.tmp`;
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(next, String(now));
+    await rename(next, file);
+  } catch {
+    // Windows does not replace a file that is being read.
+    await unlink(next).catch(() => {});
+    await writeFile(file, String(now)).catch(() => {});
+  }
+}
+
 /** Stamp the delivered-input marker (unix-ms). Best-effort. */
 export async function touchInputActivity(pid: number, now = Date.now()): Promise<void> {
-  try {
-    const file = inputActivityFile(pid);
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, String(now));
-  } catch {
-    // best-effort
-  }
+  await writeMarker(inputActivityFile(pid), now);
 }
 
 /** Epoch-ms of the last delivered automated input, or null. */

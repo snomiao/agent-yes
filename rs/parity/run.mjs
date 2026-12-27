@@ -103,9 +103,16 @@ try {
   const manifest = JSON.stringify(pkg, null, 2);
   fs.writeFileSync(path.join(root, "package.json"), manifest);
   const ts = `bun "${path.join(root, "dist", "agent-yes.js")}"`;
+  // Its output goes to files: the runner exits as soon as it is done, and what
+  // a pipe has not taken by then (a long difference fills one) would be lost.
   const run = (file, ...args) => {
+    const said = ["stdout", "stderr"].map((name) => path.join(work, `runner.${name}`));
+    const to = said.map((name) => fs.openSync(name, "w"));
     const all = [runner, "--cases", file, ...args, ...extra];
-    return spawnSync(process.execPath, all, { cwd: work, encoding: "utf8", maxBuffer: 2 ** 28 });
+    const { status } = spawnSync(process.execPath, all, { cwd: work, stdio: ["ignore", ...to] });
+    to.forEach((fd) => fs.closeSync(fd));
+    const [stdout, stderr] = said.map((name) => fs.readFileSync(name, "utf8"));
+    return { status, stdout, stderr };
   };
   const report = (title, result) => {
     const bad = result.status !== 0;

@@ -66,10 +66,14 @@ pub fn stdin_activity_path(pid: u32) -> Option<PathBuf> {
 /// The file is replaced and not rewritten: `ay send` waits while the user types,
 /// and one that read an empty file would take it for nobody typing.
 pub fn touch_stdin_activity(pid: u32) {
+    if let Some(path) = stdin_activity_path(pid) {
+        write_marker(&path);
+    }
+}
+
+/// `writeMarker` in ts/stdinActivity.ts.
+fn write_marker(path: &Path) {
     static WRITES: AtomicU64 = AtomicU64::new(0);
-    let Some(path) = stdin_activity_path(pid) else {
-        return;
-    };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -79,11 +83,13 @@ pub fn touch_stdin_activity(pid: u32) {
         .unwrap_or(0)
         .to_string();
     let n = WRITES.fetch_add(1, Ordering::Relaxed);
-    let new = path.with_file_name(format!("{pid}.stdin.{n}.tmp"));
-    let replaced = std::fs::write(&new, &now_ms).and_then(|()| std::fs::rename(&new, &path));
+    let mut new = path.as_os_str().to_owned();
+    new.push(format!(".{}-{n}.tmp", std::process::id()));
+    let replaced = std::fs::write(&new, &now_ms).and_then(|()| std::fs::rename(&new, path));
     if replaced.is_err() {
+        // Windows does not replace a file that is being read.
         let _ = std::fs::remove_file(&new);
-        let _ = std::fs::write(&path, now_ms);
+        let _ = std::fs::write(path, now_ms);
     }
 }
 
@@ -98,17 +104,9 @@ pub fn input_activity_path(pid: u32) -> Option<PathBuf> {
 
 /// Stamp the delivered-input marker with the current unix-ms. Best-effort.
 pub fn touch_input_activity(pid: u32) {
-    let Some(path) = input_activity_path(pid) else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if let Some(path) = input_activity_path(pid) {
+        write_marker(&path);
     }
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let _ = std::fs::write(&path, now_ms.to_string());
 }
 
 /// Remove the activity marker on agent exit so a dead pid's stale timestamp
@@ -149,7 +147,7 @@ pub fn prune_stale_activity_markers_with_options(
         let Some(pid) = name
             .to_str()
             .map(|n| {
-                // `<pid>.stdin.<n>.tmp`, left by one killed while it wrote.
+                // `<pid>.stdin.<writer>.tmp`, left by one killed while it wrote.
                 let new = n.strip_suffix(".tmp").and_then(|n| n.rsplit_once('.'));
                 new.map_or(n, |(marker, _)| marker)
             })
@@ -622,7 +620,7 @@ mod tests {
         let live = stdin_activity_path(111).unwrap();
         let dead = stdin_activity_path(222).unwrap();
         assert!(live.exists() && dead.exists());
-        let cut_short = dead.with_file_name("222.stdin.7.tmp");
+        let cut_short = dead.with_file_name("222.stdin.77-7.tmp");
         std::fs::write(&cut_short, "").unwrap();
 
         // Only 111 is alive → 222's marker is pruned, 111's is kept.

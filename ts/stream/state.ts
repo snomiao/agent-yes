@@ -1,4 +1,4 @@
-import { open } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import path from "node:path";
 import type { GlobalPidRecord } from "../globalPidIndex.ts";
 import type { LiveState } from "../lsWatch.ts";
@@ -12,8 +12,12 @@ export function eventFile(record: Pick<GlobalPidRecord, "cwd" | "pid" | "log_fil
   );
 }
 
+const WINDOW_BYTES = 256 * 1024;
+/** No event about the state in so much: it would take too long at every look. */
+const MOST_WINDOW_BYTES = 16 * 1024 * 1024;
+
 /** Ignore partial append records. Bound status reads independently of session length. */
-export async function readEvents(file: string, maxBytes = 256 * 1024): Promise<AyEvent[]> {
+export async function readEvents(file: string, maxBytes = WINDOW_BYTES): Promise<AyEvent[]> {
   const handle = await open(file, "r").catch(() => null);
   if (!handle) return [];
   try {
@@ -38,12 +42,13 @@ export async function readEvents(file: string, maxBytes = 256 * 1024): Promise<A
   }
 }
 
+/** `state` is null when none of the events says what the agent does. */
 export function streamSnapshot(events: AyEvent[]): {
-  state: LiveState;
+  state: LiveState | null;
   question: string | null;
   costUsd?: number;
 } {
-  let state: LiveState = "active";
+  let state: LiveState | null = null;
   let question: string | null = null;
   let costUsd: number | undefined;
   for (const event of events) {
@@ -79,11 +84,25 @@ export function streamSnapshot(events: AyEvent[]): {
   return { state, question, costUsd };
 }
 
+/**
+ * State and question by the last event that says something about them. That one
+ * can be longer than the usual window, or have any number of queued messages
+ * after it, so the window grows until it is in it.
+ */
+async function readState(file: string) {
+  const { size } = await stat(file).catch(() => ({ size: 0 }));
+  const most = Math.min(size, MOST_WINDOW_BYTES);
+  for (let bytes = WINDOW_BYTES; ; bytes *= 4) {
+    const { state, question } = streamSnapshot(await readEvents(file, bytes));
+    if (state || bytes >= most) return { state: state ?? ("active" as LiveState), question };
+  }
+}
+
 export async function readStreamSnapshot(record: GlobalPidRecord) {
   const file = eventFile(record);
-  const [events, costUsd] = await Promise.all([
-    readEvents(file),
+  const [view, costUsd] = await Promise.all([
+    readState(file),
     readCumulativeCost(file, record.started_at),
   ]);
-  return { ...streamSnapshot(events), costUsd };
+  return { ...view, costUsd };
 }

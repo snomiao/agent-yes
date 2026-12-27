@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -42,5 +42,21 @@ describe("touchInputActivity", () => {
     expect(newestInputAt(9_000, 5_000)).toBe(9_000);
     expect(newestInputAt(1_000, 5_000)).toBe(5_000);
     expect(newestInputAt(null, null)).toBeNull();
+  });
+
+  // Windows does not replace a file that is being read; there it is rewritten.
+  it.skipIf(process.platform === "win32")("is never found empty while stamped again", async () => {
+    await touchInputActivity(3333);
+    const file = inputActivityFile(3333);
+    let done = false;
+    const empty = (async () => {
+      let found = 0;
+      while (!done) if ((await readFile(file, "utf-8")) === "") found++;
+      return found;
+    })();
+    for (let i = 0; i < 1000; i++) await touchInputActivity(3333);
+    done = true;
+    expect(await empty).toBe(0);
+    expect(await readdir(path.dirname(file))).toEqual(["3333.input"]);
   });
 });

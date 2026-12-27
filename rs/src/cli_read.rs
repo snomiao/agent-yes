@@ -1351,6 +1351,8 @@ fn render_tail_lines(
 }
 
 const STREAM_TAIL_BYTES: u64 = 256 * 1024;
+/// `MOST_WINDOW_BYTES`
+const STREAM_MOST_BYTES: u64 = 16 * 1024 * 1024;
 const COST_CHUNK_BYTES: u64 = 1024 * 1024;
 /// How far back a session's last cost is looked for here. Further back only the
 /// JavaScript is quick: it keeps an index beside the event file.
@@ -1364,14 +1366,29 @@ fn stream_events(rec: &EnrichedRecord) -> String {
     )
 }
 
-/// `streamSnapshot`: state and question by the last events of a stream session.
+/// `readState`: state and question by the last event of a stream session that
+/// says something about them. The window grows until it is in it.
 fn read_stream(rec: &EnrichedRecord) -> Native<(&'static str, Option<String>)> {
-    let mut view = ("active", None);
-    // One byte more than the TypeScript reads tells whether it cuts a line off.
-    let raw = read_file_tail(&stream_events(rec), STREAM_TAIL_BYTES + 1).unwrap_or_default();
+    let events = stream_events(rec);
+    let mut window = STREAM_TAIL_BYTES;
+    loop {
+        // One byte more than the window tells whether it cuts a line off.
+        let raw = read_file_tail(&events, window + 1).unwrap_or_default();
+        let whole = raw.len() as u64 <= window;
+        match stream_view(&raw, whole)? {
+            None if !whole && window < STREAM_MOST_BYTES => window *= 4,
+            view => return Ok(view.unwrap_or(("active", None))),
+        }
+    }
+}
+
+/// `streamSnapshot` of the end of an event file: `whole`, or cut off after its
+/// first byte. None when no event in it says what the agent does.
+fn stream_view(raw: &[u8], whole: bool) -> Native<Option<(&'static str, Option<String>)>> {
+    let mut view = None;
     let newline = |b: &u8| *b == b'\n';
-    let mut tail = &raw[..];
-    if raw.len() as u64 > STREAM_TAIL_BYTES {
+    let mut tail = raw;
+    if !whole {
         tail = &raw[1..];
         tail = &tail[tail.iter().position(newline).map_or(0, |i| i + 1)..];
     }
@@ -1394,7 +1411,7 @@ fn read_stream(rec: &EnrichedRecord) -> Native<(&'static str, Option<String>)> {
             Some("error") => ("stuck", text("message")?),
             _ => continue,
         };
-        view = (state, question);
+        view = Some((state, question));
     }
     Ok(view)
 }
@@ -4009,6 +4026,23 @@ mod tests {
         // An event without its line end is not there yet.
         assert_eq!(read(asked), Ok(("active", None, None)));
         assert_eq!(read("{\"type\":\"error\"}\n"), Err(OnlyJs));
+
+        // A question of any length, whatever was queued after it.
+        let long = "x".repeat(300 * 1024);
+        let ask = |text: &str| format!("{{\"type\":\"needs_input\",\"question\":\"{text}\"}}\n");
+        let queued = format!("{{\"type\":\"user\",\"text\":\"{long}\"}}\n").repeat(5);
+        for (question, after) in [(&*long, ""), ("Color?", &*queued)] {
+            fs::write(&events, format!("{{}}\n{}{after}", ask(question))).unwrap();
+            assert_eq!(
+                read_stream(&rec),
+                Ok(("needs_input", Some(question.to_string())))
+            );
+        }
+        // None, or too far back.
+        for before in [String::new(), ask("Color?")] {
+            fs::write(&events, before + &queued.repeat(12)).unwrap();
+            assert_eq!(read_stream(&rec), Ok(("active", None)));
+        }
     }
 
     #[test]
