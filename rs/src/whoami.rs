@@ -366,14 +366,12 @@ pub fn run_whoami(args: &[String]) -> i32 {
     let env_id = std::env::var("AGENT_YES_ID")
         .or_else(|_| std::env::var("AGENT_YES_AGENT_ID"))
         .ok();
-    let mut stdout = std::io::stdout().lock();
-    let mut stderr = std::io::stderr().lock();
     run_whoami_with_env(
         args,
         env_pid.as_deref(),
         env_id.as_deref(),
-        &mut stdout,
-        &mut stderr,
+        &mut crate::cli_read::Out,
+        &mut crate::cli_read::ErrOut,
     )
 }
 

@@ -12097,6 +12097,25 @@ export async function snapshotStatus(record: GlobalPidRecord): Promise<StatusSna
   };
 }
 
+/** What `ay status --watch` prints a new line for. */
+type WatchedState = Pick<StatusSnapshot, "state" | "activity" | "question" | "exit_code">;
+
+/**
+ * What the native `ay` did of a wait before it left the rest to this process:
+ * the agent it looks at, how long it did, and what a watch printed last.
+ * (`or_hand_over` in rs/src/cli_read.rs.)
+ */
+export function takeWaited(): { pid: number; ms: number; printed?: WatchedState } | null {
+  const text = process.env.AGENT_YES_WAITED;
+  delete process.env.AGENT_YES_WAITED;
+  try {
+    const { pid, ms, printed } = JSON.parse(text ?? "");
+    return pid > 0 && ms >= 0 ? { pid, ms, printed } : null;
+  } catch {
+    return null;
+  }
+}
+
 async function cmdStatus(rest: string[]): Promise<number> {
   const y = yargs(rest)
     .usage("Usage: ay status <keyword> [options]")
@@ -12165,7 +12184,8 @@ async function cmdStatus(rest: string[]): Promise<number> {
     throw new Error(`invalid --timeout value: ${argv.timeout}`);
   }
 
-  const record = await resolveOne(keyword, opts);
+  const waited = takeWaited();
+  const record = await resolveOne(waited ? String(waited.pid) : keyword, opts);
 
   const emit = (snap: StatusSnapshot, ts?: number): void => {
     const out = ts !== undefined ? { ts, ...snap } : snap;
@@ -12177,7 +12197,7 @@ async function cmdStatus(rest: string[]): Promise<number> {
   // This is the fan-out primitive: a sub-agent that stops to ask no longer hides
   // behind "idle" until someone happens to look.
   if (wait) {
-    const startedAt = Date.now();
+    const startedAt = Date.now() - (waited?.ms ?? 0);
     for (;;) {
       const snap = await snapshotStatus(record);
       // `stuck` is a wedged agent — also the operator's court, so wake on it too
@@ -12203,7 +12223,7 @@ async function cmdStatus(rest: string[]): Promise<number> {
   }
 
   if (waitIdle) {
-    const startedAt = Date.now();
+    const startedAt = Date.now() - (waited?.ms ?? 0);
     for (;;) {
       const snap = await snapshotStatus(record);
       // A wedged agent reads as `stuck` rather than `idle`; still treat it as
@@ -12230,16 +12250,11 @@ async function cmdStatus(rest: string[]): Promise<number> {
     return 0;
   }
 
-  process.stderr.write(
-    `watching pid ${record.pid} every ${intervalMs / 1000}s… (Ctrl-C to stop)\n`,
-  );
-
-  let prev: {
-    state: string;
-    activity: string | null;
-    question: string | null;
-    exit_code: number | null;
-  } | null = null;
+  let prev: WatchedState | null = waited?.printed ?? null;
+  if (!prev)
+    process.stderr.write(
+      `watching pid ${record.pid} every ${intervalMs / 1000}s… (Ctrl-C to stop)\n`,
+    );
 
   const tick = async (): Promise<void> => {
     const snap = await snapshotStatus(record);
@@ -12345,7 +12360,8 @@ async function cmdResult(rest: string[]): Promise<number> {
     latest: argv.latest,
     cwdScope: typeof argv.cwd === "string" ? path.resolve(argv.cwd) : null,
   };
-  const record = await resolveOne(keyword, opts);
+  const waited = takeWaited();
+  const record = await resolveOne(waited ? String(waited.pid) : keyword, opts);
 
   const intervalMs = Math.max(500, (Number.isFinite(argv.interval) ? argv.interval : 2) * 1000);
   const timeoutMs =
@@ -12380,7 +12396,7 @@ async function cmdResult(rest: string[]): Promise<number> {
     );
   };
 
-  const startedAt = Date.now();
+  const startedAt = Date.now() - (waited?.ms ?? 0);
   for (;;) {
     const stored = await loadStoredResult(record.pid);
     if (stored) {

@@ -332,6 +332,21 @@ describe("front door: the state rules, by hand", () => {
     expect(outcomeOf(d)).toBe(expected);
   });
 
+  it("has the binary wait and watch in `ay status` and `ay result`, but not on another host", () => {
+    for (const [line, expected] of [
+      ["status alpha --wait --timeout 30s", "native"],
+      ["status alpha --watch --interval=1", "native"],
+      ["result alpha --wait", "native"],
+      ["result set https://example.com", "native"],
+      ["status alpha --wait --remote host-a", "subcommand"],
+      ["result https://example.com --wait", "subcommand"],
+    ])
+      expect([line, outcomeOf(decide("ay", line!.split(" "), ALL_CLEAR))]).toEqual([
+        line,
+        expected,
+      ]);
+  });
+
   it("routes `ay serve status --show` to Rust, but `--json` (with or without `--show`) to the TypeScript status", () => {
     expect(outcomeOf(decide("ay", ["serve", "status", "--show"], ALL_CLEAR))).toBe("native");
     expect(outcomeOf(decide("ay", ["serve", "status", "--json"], ALL_CLEAR))).toBe("subcommand");

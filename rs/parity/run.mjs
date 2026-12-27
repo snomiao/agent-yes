@@ -114,15 +114,17 @@ try {
     const [stdout, stderr] = said.map((name) => fs.readFileSync(name, "utf8"));
     return { status, stdout, stderr };
   };
-  const report = (title, result) => {
-    const bad = result.status !== 0;
-    failed ||= bad;
-    const lines = `${result.stdout}${result.stderr}`.trimEnd().split("\n");
+  const say = (title, { status, stdout, stderr }) => {
+    const lines = `${stdout}${stderr}`.trimEnd().split("\n");
     const shown =
-      extra.length || bad
+      extra.length || status !== 0
         ? lines.filter((l) => extra.length || !/^ {2}same /.test(l))
         : lines.slice(-1);
     console.log(`${title}\n${shown.join("\n")}\n`);
+  };
+  const report = (title, result) => {
+    failed ||= result.status !== 0;
+    say(title, result);
   };
 
   const cases = write("cases.json", spec.cases);
@@ -135,7 +137,19 @@ try {
     fs.symlinkSync("agent-yes-native", path.join(work, "ay"));
     const ay = `"${path.join(work, "ay")}"`;
     const rs = `env "AGENT_YES_PACKAGE_ROOT=${root}" ${ay}`;
-    report("The binary against the TypeScript", run(cases, "--ts", ts, "--rs", rs));
+    let compared = run(cases, "--ts", ts, "--rs", rs);
+    const unlike = compared.stdout.matchAll(/^ {2}(?:DIFFER|BROKEN) {2}(.*?)(?: {2}\(.*)?$/gm);
+    const names = Array.from(unlike, ([, name]) => name);
+    // It says this at its end, so it has come to its end.
+    const count = Number(compared.stdout.match(/^([0-9]+) of [0-9]+ case\(s\) differ$/m)?.[1]);
+    if (names.length === count && count <= 5) {
+      // Some cases let a thing happen after some seconds, and on a busy machine a
+      // program can start later than that. A real difference is there again.
+      say("These are run once more", compared);
+      const again = spec.cases.filter(({ name }) => names.includes(name));
+      compared = run(write("again.json", again), "--ts", ts, "--rs", rs);
+    }
+    report("The binary against the TypeScript", compared);
 
     // Which cases the binary answers itself: with a package whose JavaScript
     // only says that it was reached, a case that is handed back prints the

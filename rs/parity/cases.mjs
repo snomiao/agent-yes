@@ -695,6 +695,121 @@ result("a text", '{"written_at":1,"result":"done"}');
 result("without a time", '{"result":true}');
 result("a file that is not JSON", "{");
 
+const envelope = `sed 's/"written_at":[0-9]*/"written_at":<T>/' <HOME>/.agent-yes/results/4242.json`;
+for (const [name, args, more = {}] of [
+  ["an object", ['{"status":"done","b":1.50,"10":1,"2":{"x":null},"é":"\\u65e5"}']],
+  ["a list, and --pid", ["--pid", "4242", "[1, -0, 1e21]"], { env: {} }],
+  ["a text", ["all tests pass"]],
+  ["one word of several", ["all", "tests", "pass"]],
+  ["a number", ["42"]],
+  [
+    "over an older one",
+    ["{}"],
+    { files: { [`${STATE}/results/4242.json`]: "older and longer\n" } },
+  ],
+  ["from stdin", ["-"], { stdin: '{"a":1}', handback: "stdin is the JavaScript's" }],
+  ["nobody's", ["{}"], { env: {}, handback: "the JavaScript says what is missing" }],
+  ["what serde does not read", ['"\\ud800"'], { handback: "yargs takes the quotes off" }],
+  ["half a pair", ['["\\ud800"]'], { handback: "only JavaScript has such strings" }],
+  [
+    "nothing, over an older one",
+    ["null"],
+    { files: { [`${STATE}/results/4242.json`]: "older\n" }, handback: "the JavaScript complains" },
+  ],
+  [
+    "a file where the directory should be",
+    ["{}"],
+    {
+      files: { [`${STATE}/results`]: "" },
+      handback: "the error's text is the JavaScript runtime's",
+    },
+  ],
+])
+  add(`result set: ${name}`, ["result", "set", ...args], {
+    env: { AGENT_YES_PID: "4242" },
+    after: [envelope],
+    ...more,
+  });
+
+// ── waiting ──────────────────────────────────────────────────────────────────
+
+/** Something that happens while the command waits. */
+const later = (seconds, command) => `{ sleep ${seconds}; ${command}; } >/dev/null 2>&1 &`;
+const busy = world({
+  agents: [agent("a"), agent("gone", { pid: GONE[0], status: "exited", exit_code: 3 })],
+  logs: { "a.raw.log": SPINNER, "gone.raw.log": DONE },
+  at: { "a.raw.log": ACTIVE },
+});
+const waits = (name, args, during = [], more = {}) =>
+  add(name, args.concat("--interval", "0.5"), {
+    ...busy,
+    setup: [...busy.setup, ...during],
+    normalize: [...age, ['"log_mtime_ms":[\\d.]+', '"log_mtime_ms":<T>']],
+    ...more,
+  });
+const LOG = "<HOME>/logs/a.raw.log";
+/** On a screen of its own: "esc to interrupt" above it would say that it works. */
+const asks = `printf '\\033[2J\\033[H${MENU.replaceAll("\r\n", "\\r\\n")}' >> ${LOG}`;
+const quiet = `touch -d '2 hours ago' ${LOG} || touch -t 202001010000 ${LOG}`;
+const undrawable = `printf 'a\\033[3bc' >> ${LOG}`;
+const deposits = `mkdir <HOME>/.agent-yes/results && echo '{"written_at":1,"result":{"ok":true}}' > <HOME>/.agent-yes/results/{{pid:a}}.json`;
+for (const flag of ["--wait", "--wait-idle"]) {
+  const status = (name, ...more) =>
+    waits(`status ${flag}: ${name}`, ["status", ...more[0], flag], ...more.slice(1));
+  status("an agent that is gone", [String(GONE[0])]);
+  status("until the time is over", ["{{pid:a}}", "--timeout", "1s"]);
+  status("a question", ["{{pid:a}}", "--timeout=8s"], [later(3, asks)]);
+  status("quiet", ["{{pid:a}}"], [later(3, quiet)]);
+  status(
+    "a screen that only the JavaScript can draw",
+    ["{{pid:a}}", "--timeout", "7s"],
+    [later(3, undrawable), later(9, asks)],
+    { handback: "it gets the rest of the wait" },
+  );
+}
+for (const command of ["status", "result"])
+  waits(
+    `${command} --wait: the rest of one that another ay began`,
+    [command, String(GONE[0]), "--wait", "--timeout", "1h"],
+    [],
+    { env: { AGENT_YES_WAITED: '{"pid":{{pid:a}},"ms":3599000}' } },
+  );
+waits(
+  "status --wait: the rest of one, with half a character",
+  ["status", String(GONE[0]), "--wait", "--timeout", "1h"],
+  [],
+  {
+    env: {
+      AGENT_YES_WAITED: '{"pid":{{pid:a}},"ms":3599000,"printed":{"activity":"\\ud83d"}}',
+    },
+    handback: "only JavaScript has such strings",
+  },
+);
+for (const [time, handback] of [
+  ["500"],
+  ["0.01m"],
+  ["1 s", "a time with a space"],
+  ["soon", "no time"],
+])
+  waits(
+    `status --wait --timeout ${time}`,
+    ["status", "{{pid:a}}", "--wait", "--timeout", time],
+    [],
+    {
+      ...(handback ? { handback } : {}),
+    },
+  );
+waits("status --timeout without a wait", ["status", "{{pid:a}}", "--timeout", "1h"]);
+waits("result --wait: an agent that is gone", ["result", String(GONE[0]), "--wait"]);
+waits("result --wait: until the time is over", [
+  "result",
+  "{{pid:a}}",
+  "--wait",
+  "--timeout",
+  "1s",
+]);
+waits("result --wait: an envelope", ["result", "{{pid:a}}", "--wait"], [later(3, deposits)]);
+
 const noted = (state = {}) => world({ agents: [agent("a")], logs: { "a.raw.log": DONE }, state });
 const store = `sed 's/"updated_at":[0-9]*/"updated_at":<T>/' <HOME>/.agent-yes/notes.jsonl`;
 const note = (name, args, state) =>
