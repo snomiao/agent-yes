@@ -75,6 +75,39 @@ pub fn needs_input(lines: &[String], cfg: &Patterns) -> Option<Vec<u16>> {
     Some(js::head(&block.join(" • "), 400))
 }
 
+/// The menu that an agent waits in.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Menu {
+    /// The number of the option that its cursor is on. No menu has 65536 of them: a
+    /// larger number is something else, and too many keys to send.
+    pub cursor: u16,
+    /// Those that can be seen, in order.
+    pub options: Vec<u16>,
+}
+
+/// `parseMenu`
+pub fn menu(lines: &[String], cfg: &Patterns) -> Option<Menu> {
+    static NUMBER: Lazy<Regex> = Lazy::new(|| re(r"([0-9]+)\."));
+    // Its frame, its cursor or its bullet can be before the number. A blank after it tells
+    // it from a version or a size.
+    static OPTION: Lazy<Regex> = Lazy::new(|| re(r"^[\s❯›>▶◉○●·│*-]*?([0-9]+)\.\s"));
+    let number = |of: &Regex, line: &str| of.captures(line).and_then(|found| found[1].parse().ok());
+
+    needs_input(lines, cfg)?;
+    let is_cursor = |line: &String| cfg.needs_input.iter().any(|p| p.is_match(line));
+    let at = lines.iter().rposition(is_cursor)?;
+    let cursor = number(&NUMBER, &lines[at])?;
+    let around = &lines[at.saturating_sub(12)..(at + 12).min(lines.len())];
+    let mut options: Vec<u16> = around
+        .iter()
+        .filter_map(|line| number(&OPTION, line))
+        .collect();
+    options.push(cursor);
+    options.sort_unstable();
+    options.dedup();
+    Some(Menu { cursor, options })
+}
+
 fn is_chrome(line: &str) -> bool {
     static CHROME: Lazy<Regex> = Lazy::new(|| {
         re(concat!(
@@ -278,6 +311,59 @@ mod tests {
         assert!(is_working(&busy, &claude.working));
         assert!(patterns("no-such-cli").is_none());
         assert_eq!(needs_input(&rows(&["❯ ٣. Yes"]), &claude), None);
+    }
+
+    #[test]
+    fn a_menu_has_a_cursor_and_the_options_around_it() {
+        let shown = |cli: &str, lines: &[&str]| {
+            let menu = menu(&rows(lines), &patterns(cli).unwrap())?;
+            Some((menu.cursor, menu.options))
+        };
+        let claude = |lines: &[&str]| shown("claude", lines);
+        assert_eq!(
+            claude(&["Proceed?", "  1. Yes", "❯ 2. No, ask again", "  3. Cancel"]),
+            Some((2, vec![1, 2, 3]))
+        );
+        assert_eq!(
+            shown("codex", &["Pick a branch", "  1. main", "› 2. develop"]),
+            Some((2, vec![1, 2]))
+        );
+        // In a frame, with bullets, and a number that is no option's.
+        let framed = [
+            "│ Clean up?         │",
+            "│ ❯ 1. Delete 3.5GB │",
+            "│ ● 2. Keep         │",
+            "│   3.5GB are left  │",
+        ];
+        assert_eq!(claude(&framed), Some((1, vec![1, 2])));
+        // The last one counts, also where its cursor is not at the beginning of a row.
+        let two = ["❯ 1. Yes", "  2. No", "  1. Red", "or ❯ 3. Blue"];
+        assert_eq!(claude(&two), Some((3, vec![1, 2, 3])));
+        // Eleven rows below the cursor belong to it, and twelve above.
+        let far = |above: usize, below: usize| {
+            let (above, below) = (vec!["…"; above], vec!["…"; below]);
+            let menu = [
+                &["  1. One"],
+                &above[..],
+                &["❯ 2. Two"],
+                &below,
+                &["  3. Three"],
+            ];
+            claude(&menu.concat())
+        };
+        assert_eq!(far(11, 10), Some((2, vec![1, 2, 3])));
+        assert_eq!(far(12, 11), Some((2, vec![2])));
+        assert_eq!(claude(&["❯ 12345678901. One", "  1. Two"]), None);
+        // A draft, a question that has no numbers, and an agent that works.
+        assert_eq!(claude(&["❯ fix the bug", "? for shortcuts"]), None);
+        assert_eq!(
+            claude(&["Trust it?", "❯ No, exit", "  Yes, I trust this folder"]),
+            None
+        );
+        assert_eq!(
+            claude(&["❯ 1. Yes", "✻ Baking… (3s · esc to interrupt)"]),
+            None
+        );
     }
 
     #[test]

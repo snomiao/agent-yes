@@ -793,11 +793,11 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
                 && !first_positional(rest, &["-n", "--n", "--cwd"])
                     .is_some_and(looks_like_remote_token)
         }
-        "key" => {
+        "key" | "select" => {
             !rest
                 .iter()
                 .any(|a| a == "--remote" || a.starts_with("--remote="))
-                && !first_positional(rest, &["--pace", "--cwd"])
+                && !first_positional(rest, &["--pace", "--timeout", "--cwd"])
                     .is_some_and(looks_like_remote_token)
         }
         "restart" => {

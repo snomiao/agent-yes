@@ -6227,7 +6227,7 @@
         "AGENT_YES_PID": "4242"
       },
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ]
     },
     {
@@ -6241,7 +6241,7 @@
       ],
       "env": {},
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ]
     },
     {
@@ -6255,7 +6255,7 @@
         "AGENT_YES_PID": "4242"
       },
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ]
     },
     {
@@ -6271,7 +6271,7 @@
         "AGENT_YES_PID": "4242"
       },
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ]
     },
     {
@@ -6285,7 +6285,7 @@
         "AGENT_YES_PID": "4242"
       },
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ]
     },
     {
@@ -6299,27 +6299,151 @@
         "AGENT_YES_PID": "4242"
       },
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ],
       "files": {
         "../home/.agent-yes/results/4242.json": "older and longer\n"
       }
     },
     {
-      "name": "result set: from stdin",
+      "name": "result set: piped",
       "args": [
         "result",
-        "set",
-        "-"
+        "set"
       ],
       "env": {
         "AGENT_YES_PID": "4242"
       },
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ],
-      "stdin": "{\"a\":1}",
-      "handback": "stdin is the JavaScript's"
+      "stdin": "{\"a\":1}"
+    },
+    {
+      "name": "result set: piped, and -",
+      "args": [
+        "result",
+        "set",
+        "-",
+        "--pid",
+        "4343"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
+      ],
+      "stdin": "\n   done, all\n tests pass \n"
+    },
+    {
+      "name": "result set: nothing piped",
+      "args": [
+        "result",
+        "set"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
+      ]
+    },
+    {
+      "name": "result set: blanks piped",
+      "args": [
+        "result",
+        "set"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
+      ],
+      "stdin": " \n"
+    },
+    {
+      "name": "result set: null piped",
+      "args": [
+        "result",
+        "set"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
+      ],
+      "stdin": "null"
+    },
+    {
+      "name": "result set: piped, but there is a text",
+      "args": [
+        "result",
+        "set",
+        "-",
+        "{}"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
+      ],
+      "stdin": "[]",
+      "handback": "it knows which counts"
+    },
+    {
+      "name": "result set: --pid without a number",
+      "args": [
+        "result",
+        "set",
+        "--pid",
+        "-",
+        "5"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
+      ],
+      "stdin": "{}",
+      "handback": "that is no pid"
+    },
+    {
+      "name": "result set: half a pair piped",
+      "args": [
+        "result",
+        "set"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
+      ],
+      "stdin": "[\"\\ud800\"]",
+      "handback": "it gets what was read"
+    },
+    {
+      "name": "result set: piped, and a file where the directory should be",
+      "args": [
+        "result",
+        "set"
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      },
+      "after": [
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
+      ],
+      "stdin": "{}",
+      "files": {
+        "../home/.agent-yes/results": ""
+      },
+      "handback": "it says why"
     },
     {
       "name": "result set: nobody's",
@@ -6330,7 +6454,7 @@
       ],
       "env": {},
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ],
       "handback": "the JavaScript says what is missing"
     },
@@ -6345,7 +6469,7 @@
         "AGENT_YES_PID": "4242"
       },
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ],
       "handback": "yargs takes the quotes off"
     },
@@ -6360,7 +6484,7 @@
         "AGENT_YES_PID": "4242"
       },
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ],
       "handback": "only JavaScript has such strings"
     },
@@ -6375,12 +6499,11 @@
         "AGENT_YES_PID": "4242"
       },
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ],
       "files": {
         "../home/.agent-yes/results/4242.json": "older\n"
-      },
-      "handback": "the JavaScript complains"
+      }
     },
     {
       "name": "result set: a file where the directory should be",
@@ -6393,7 +6516,7 @@
         "AGENT_YES_PID": "4242"
       },
       "after": [
-        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/4242.json"
+        "sed 's/\"written_at\":[0-9]*/\"written_at\":<T>/' <HOME>/.agent-yes/results/*.json"
       ],
       "files": {
         "../home/.agent-yes/results": ""
@@ -10510,6 +10633,101 @@
       "handback": "only a message to a live stream session is sent natively"
     },
     {
+      "name": "select: no word",
+      "args": [
+        "select"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "handback": "it says how select is used"
+    },
+    {
+      "name": "select: no such agent",
+      "args": [
+        "select",
+        "zzzzzzzz",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "select: a typo in the path",
+      "args": [
+        "select",
+        "dmeo",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "select: an unknown id",
+      "args": [
+        "select",
+        "abcdefabcdef",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "select: several matches",
+      "args": [
+        "select",
+        "twin",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/twin\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/twin\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-8000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "select: an empty registry",
+      "args": [
+        "select",
+        "a",
+        "1"
+      ]
+    },
+    {
       "name": "key: an unknown key",
       "args": [
         "key",
@@ -10711,6 +10929,1157 @@
         "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
       ],
       "handback": "only a message to a live stream session is sent natively"
+    },
+    {
+      "name": "select: the option that the cursor is on",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: one below",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: one above",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Proceed?\r\n  1. Yes\r\n❯ 2. No, ask again\r\n  3. Cancel\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: two below",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "3",
+        "--pace",
+        "0"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Proceed?\r\n❯ 1. Yes\r\n  2. No, ask again\r\n  3. Cancel\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: in a frame",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "3"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "╭────────────────────────────────────────╮\r\n│ Proceed?                               │\r\n│ ❯ 1. Yes                               │\r\n│   2. No, ask again                     │\r\n│   3. Cancel                            │\r\n╰────────────────────────────────────────╯\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: with bullets",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "╭────────────────────────────────────────╮\r\n│ Apply?                                 │\r\n│ ❯ 1. Yes                               │\r\n│ ● 2. Always                            │\r\n│ ● 3. No                                │\r\n╰────────────────────────────────────────╯\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: one that is not offered",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "3"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: a size is no option",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "3"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Clean up?\r\n❯ 1. Delete 3.5GB\r\n  2. Keep\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: one far from the cursor",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "  1. a\r\n  …\r\n  …\r\n  …\r\n  …\r\n  …\r\n  …\r\n  …\r\n  …\r\n  …\r\n  …\r\n  …\r\n  …\r\n❯ 2. b\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: no menu",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: no menu, it works",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\nsome earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: a question without numbers",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Trust it?\r\n❯ No, exit\r\n  Yes, I trust it\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: on a screen of its own",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "before\r\n\u001b[?1049h\u001b[H\u001b[2Jtitle\u001b[3;5HDo you want to proceed?\u001b[5;5H❯ 1. Yes\u001b[6;7H2. No\u001b[7;1f👩‍💻 ✅\u001b[7;9f|",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: codex",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"codex\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Which?\r\n  1. main\r\n› 2. develop\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: a CLI without menus",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"somecli\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: no log",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":null,\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: its log is gone",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: no FIFO",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: nobody reads its input",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:none}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "handback": "it says why"
+    },
+    {
+      "name": "select: its FIFO is gone",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "handback": "it says why"
+    },
+    {
+      "name": "select: the most recent of several",
+      "args": [
+        "select",
+        "claude",
+        "2",
+        "--latest"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9600}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: the one of a directory",
+      "args": [
+        "select",
+        "claude",
+        "2",
+        "--cwd=b"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: an exited agent",
+      "args": [
+        "select",
+        "4194501",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "select: the name of a remote",
+      "args": [
+        "select",
+        "far",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/.agent-yes/remotes.yaml": "remotes:\n  far:\n    url: http://127.0.0.1:1\n    token: made-up\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "handback": "it asks other machines"
+    },
+    {
+      "name": "select --all: an exited agent",
+      "args": [
+        "select",
+        "4194501",
+        "1",
+        "--all"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-90000}},\"wrapper_pid\":4194401,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"codex\",\"prompt\":null,\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-80000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\",\"parent_pid\":4194401}\n{\"pid\":{{pid:c}},\"cli\":\"claude\",\"prompt\":\"a rather long prompt that goes on and on until the column is full, with 日本語 and 😀 in it, and then some more\",\"cwd\":\"<HOME>/projects/deep/tree/main\",\"log_file\":null,\"fifo_file\":\"{{fifo:c}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-70000}},\"wrapper_pid\":null,\"agent_id\":\"633030303030\",\"parent_pid\":4194401}\n{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on gone\",\"cwd\":\"/srv/demo/gone\",\"log_file\":\"<HOME>/logs/gone.raw.log\",\"fifo_file\":\"{{fifo:gone}}\",\"status\":\"exited\",\"exit_code\":3,\"exit_reason\":\"crashed\",\"started_at\":{{ms:-100000}},\"wrapper_pid\":null,\"agent_id\":\"676f6e653030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:b}},\"note\":\"reviews the PR\",\"updated_at\":1}\n",
+        "../home/logs/a.raw.log": "some earlier output\r\n✻ Baking… (12s · esc to interrupt)\r\n",
+        "../home/logs/b.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n",
+        "../home/logs/gone.raw.log": "All 12 tests passed\r\n✻ Worked for 2m 3s\r\n\r\n────────\r\n? for shortcuts\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:3600}} <HOME>/logs/b.raw.log {{s:-9000}} <HOME>/logs/gone.raw.log {{s:-9000}}"
+      ],
+      "handback": "nobody reads its input"
+    },
+    {
+      "name": "select: with --all, one of two has ended",
+      "args": [
+        "select",
+        "claude",
+        "2",
+        "--all"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":4194501,\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"exited\",\"exit_code\":0,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: no number",
+      "args": [
+        "select",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "handback": "it says what is wrong, or reads it"
+    },
+    {
+      "name": "select: the option 0",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "0"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "handback": "it says what is wrong, or reads it"
+    },
+    {
+      "name": "select: a word for the number",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "two"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "handback": "it says what is wrong, or reads it"
+    },
+    {
+      "name": "select: a number in another way",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "0b10"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "handback": "it says what is wrong, or reads it"
+    },
+    {
+      "name": "select: an unknown option",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2",
+        "--no-such"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "handback": "it says what is wrong, or reads it"
+    },
+    {
+      "name": "select: by an agent that has read it",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/reads.jsonl": "{\"by\":\"agent:{{pid:b}}\",\"target\":{{pid:a}},\"at\":{{ms:3600}}}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "env": {
+        "AGENT_YES_PID": "{{pid:b}}"
+      }
+    },
+    {
+      "name": "select: by an agent that read it long ago",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/reads.jsonl": "{\"by\":\"agent:{{pid:b}}\",\"target\":{{pid:a}},\"at\":{{ms:-3600}}}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "env": {
+        "AGENT_YES_PID": "{{pid:b}}"
+      },
+      "normalize": [
+        [
+          "last read \\d{4}s ago",
+          "last read <N>s ago"
+        ]
+      ]
+    },
+    {
+      "name": "select: by an agent that never read it",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "env": {
+        "AGENT_YES_PID": "{{pid:b}}"
+      }
+    },
+    {
+      "name": "select: by an agent that never read it, with --force",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2",
+        "--force"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "env": {
+        "AGENT_YES_PID": "{{pid:b}}"
+      }
+    },
+    {
+      "name": "select: by an agent that never read it, as its environment says",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "env": {
+        "AGENT_YES_PID": "{{pid:b}}",
+        "AGENT_YES_FORCE_SEND": "1"
+      }
+    },
+    {
+      "name": "select: by an agent itself",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/reads.jsonl": "{\"by\":\"agent:{{pid:a}}\",\"target\":{{pid:a}},\"at\":{{ms:3600}}}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "env": {
+        "AGENT_YES_PID": "{{pid:a}}"
+      }
+    },
+    {
+      "name": "select: by an agent that works in a linked work tree",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/reads.jsonl": "{\"by\":\"agent:{{pid:b}}\",\"target\":{{pid:a}},\"at\":{{ms:3600}}}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "git init -q && git -c user.name=a -c user.email=a@example.com commit -q --allow-empty -m x",
+        "git worktree add -q b"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "env": {
+        "AGENT_YES_PID": "{{pid:b}}"
+      }
+    },
+    {
+      "name": "select: by the agent that started it",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "echo '{\"cli\":\"claude\",\"status\":\"active\",\"pid\":'$PPID',\"wrapper_pid\":4242,\"cwd\":\"<CWD>/c\",\"started_at\":{{ms:0}}}' >> <HOME>/.agent-yes/pids.jsonl"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: by the agent that started it, with --force",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2",
+        "--force"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "echo '{\"cli\":\"claude\",\"status\":\"active\",\"pid\":'$PPID',\"wrapper_pid\":4242,\"cwd\":\"<CWD>/c\",\"started_at\":{{ms:0}}}' >> <HOME>/.agent-yes/pids.jsonl"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: by the agent that started it, as it says",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2",
+        "--force"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "echo '{\"cli\":\"claude\",\"status\":\"active\",\"pid\":'$PPID',\"wrapper_pid\":4242,\"cwd\":\"<CWD>/c\",\"started_at\":{{ms:0}}}' >> <HOME>/.agent-yes/pids.jsonl"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      }
+    },
+    {
+      "name": "select: by a person whose shell has the pid of an old agent",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "echo '{\"cli\":\"claude\",\"status\":\"active\",\"pid\":'$PPID',\"wrapper_pid\":4242,\"cwd\":\"<CWD>/c\",\"started_at\":{{ms:-9600}}}' >> <HOME>/.agent-yes/pids.jsonl"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: by an agent that has the pid of an old one",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "echo '{\"cli\":\"claude\",\"status\":\"active\",\"pid\":'$PPID',\"wrapper_pid\":4242,\"cwd\":\"<CWD>/c\",\"started_at\":{{ms:-9600}}}' >> <HOME>/.agent-yes/pids.jsonl",
+        "echo '{\"cli\":\"claude\",\"status\":\"active\",\"pid\":'$PPID',\"wrapper_pid\":4242,\"cwd\":\"<CWD>/c\",\"started_at\":{{ms:0}}}' >> <HOME>/.agent-yes/pids.jsonl"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: by an agent whose CLI was started again",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/reads.jsonl": "{\"by\":\"agent:4244\",\"target\":{{pid:a}},\"at\":{{ms:3600}}}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "echo '{\"cli\":\"claude\",\"status\":\"active\",\"pid\":4243,\"wrapper_pid\":4242,\"cwd\":\"<CWD>/c\",\"started_at\":{{ms:-5357}}}' >> <HOME>/.agent-yes/pids.jsonl",
+        "echo '{\"cli\":\"claude\",\"status\":\"active\",\"pid\":4244,\"wrapper_pid\":4242,\"cwd\":\"<CWD>/c\",\"started_at\":{{ms:-5356}}}' >> <HOME>/.agent-yes/pids.jsonl",
+        "echo '{\"cli\":\"claude\",\"status\":\"active\",\"pid\":4243,\"wrapper_pid\":4242,\"cwd\":\"<CWD>/c\",\"started_at\":{{ms:-5357}}}' >> <HOME>/.agent-yes/pids.jsonl"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "env": {
+        "AGENT_YES_PID": "4242"
+      }
+    },
+    {
+      "name": "select: by an agent of the directory above",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2",
+        "--force"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "echo '{\"cli\":\"claude\",\"status\":\"active\",\"pid\":{{pid:c}},\"cwd\":\"<CWD>/..\",\"started_at\":{{ms:0}}}' >> <HOME>/.agent-yes/pids.jsonl"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "env": {
+        "AGENT_YES_PID": "{{pid:c}}"
+      }
+    },
+    {
+      "name": "select: another one is writing",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "mkdir -p <HOME>/.agent-yes/locks/ipc-{{pid:a}}.lock",
+        "{ sleep 2; printf theirs > {{fifo:a}}; rmdir <HOME>/.agent-yes/locks/ipc-{{pid:a}}.lock; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: --wait: it goes on asking",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2",
+        "--wait",
+        "--timeout",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: --wait: no time",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2",
+        "--wait",
+        "--timeout=0"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: --wait: until it goes on",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2",
+        "--wait"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "{ node -e \"let sent = '', last = Infinity, pauses = 0; setTimeout(process.exit, 30000, 1); require('fs').createReadStream('{{fifo:a}}').on('data', (keys) => { sent += keys; if (Date.now() - last > 1000) pauses++; last = Date.now(); if (last && !sent.endsWith(String.fromCharCode(13))) return; require('fs').writeFileSync('sent', JSON.stringify(sent)); process.exit() })\" && printf '\\033[2J\\033[HAll 12 tests passed\\r\\n✻ Worked for 2m 3s\\r\\n\\r\\n────────\\r\\n? for shortcuts\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat sent",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: --wait --pace: slowly",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2",
+        "--wait",
+        "--pace",
+        "3000"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}",
+        "{ node -e \"let sent = '', last = Infinity, pauses = 0; setTimeout(process.exit, 30000, 1); require('fs').createReadStream('{{fifo:a}}').on('data', (keys) => { sent += keys; if (Date.now() - last > 1000) pauses++; last = Date.now(); if (last && !sent.endsWith(String.fromCharCode(13))) return; require('fs').writeFileSync('sent', JSON.stringify([sent, pauses])); process.exit() })\" && printf '\\033[2J\\033[HAll 12 tests passed\\r\\n✻ Worked for 2m 3s\\r\\n\\r\\n────────\\r\\n? for shortcuts\\r\\n' >> <HOME>/logs/a.raw.log; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat sent",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ]
+    },
+    {
+      "name": "select: --wait: a note that is no text",
+      "args": [
+        "select",
+        "{{pid:a}}",
+        "2",
+        "--wait",
+        "--timeout=1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"<CWD>\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"<CWD>/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notes.jsonl": "{\"pid\":{{pid:a}},\"note\":5}\n",
+        "../home/logs/a.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n",
+        "../home/logs/b.raw.log": "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No, tell Claude what to do\r\n"
+      },
+      "setup": [
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/b.raw.log {{s:-9000}}"
+      ],
+      "after": [
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:a}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"const fs = require('fs'), { O_RDONLY, O_NONBLOCK } = fs.constants, sent = Buffer.alloc(4096); try { const n = fs.readSync(fs.openSync('{{fifo:b}}', O_RDONLY | O_NONBLOCK), sent); console.log(JSON.stringify(sent.toString('latin1', 0, n))) } catch (error) { console.log(error.code) }\"",
+        "node -e \"try { const { at, sender_observed: by, ...rest } = JSON.parse(require('fs').readFileSync('.agent-yes/inbox.jsonl', 'utf8')); console.log(typeof at, Object.keys(by).sort(), JSON.stringify(Object.entries(rest).sort())) } catch (error) { console.log(error.code) }\""
+      ],
+      "handback": "it prints such a note"
     },
     {
       "name": "ay help",

@@ -476,8 +476,8 @@ export function isNativeSubcommand(args: string[]): boolean {
     const first = firstPositional(rest, ["-n", "--n", "--cwd"]);
     return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
   }
-  if (cmd === "key") {
-    const first = firstPositional(rest, ["--pace", "--cwd"]);
+  if (cmd === "key" || cmd === "select") {
+    const first = firstPositional(rest, ["--pace", "--timeout", "--cwd"]);
     return !hasRemote && !(first !== undefined && looksLikeRemoteToken(first));
   }
   if (cmd === "restart") {

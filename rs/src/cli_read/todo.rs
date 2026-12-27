@@ -10,7 +10,7 @@
 use super::js::{self, Js, JsObj};
 use super::*;
 use crate::git_look::printed;
-use crate::pid_store::{acquire_lock, is_taken, try_lock, RegistryLock};
+use crate::pid_store::{acquire_lock, is_taken, try_lock, RegistryLock, Undisturbed};
 use std::ops::RangeInclusive;
 
 /// From one state to another, and what somebody else has to approve before.
@@ -698,41 +698,6 @@ impl Store {
                     let mut deps = texts(task, "blockedBy").into_iter();
                     deps.any(|dep| self.depends_on(dep, other, seen))
                 })
-    }
-}
-
-/// As long as this is there, a signal that ends the program waits: a lock that is
-/// left behind stops all writers for ten seconds.
-struct Undisturbed {
-    #[cfg(unix)]
-    before: libc::sigset_t,
-}
-
-impl Undisturbed {
-    fn now() -> Self {
-        // SAFETY: both sets are of this function, and an empty one is all zeros.
-        #[cfg(unix)]
-        unsafe {
-            let mut ends: libc::sigset_t = std::mem::zeroed();
-            let mut before = std::mem::zeroed();
-            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-                libc::sigaddset(&mut ends, signal);
-            }
-            libc::pthread_sigmask(libc::SIG_BLOCK, &ends, &mut before);
-            Undisturbed { before }
-        }
-        #[cfg(not(unix))]
-        Undisturbed {}
-    }
-}
-
-impl Drop for Undisturbed {
-    fn drop(&mut self) {
-        // SAFETY: what `now` got.
-        #[cfg(unix)]
-        unsafe {
-            libc::pthread_sigmask(libc::SIG_SETMASK, &self.before, std::ptr::null_mut());
-        }
     }
 }
 

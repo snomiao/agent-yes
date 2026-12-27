@@ -191,6 +191,7 @@ fn main() -> Result<()> {
                 }
             }
             agent_yes::own_env::take_back();
+            run_subcommand(&raw_args);
             runner_main(None)
         }
         Role::Orphan(orphan) => front_door_os::orphan_exit(&orphan),
@@ -247,6 +248,42 @@ fn main() -> Result<()> {
     }
 }
 
+/// Native subcommands run directly in Rust without delegating to JS, and before the
+/// runtime starts: none of its threads takes a signal that a command holds back.
+fn run_subcommand(raw_args: &[String]) {
+    match raw_args.get(1).map(String::as_str) {
+        Some("usage") => {
+            let code = usage::cli::run_usage(&raw_args[2..]);
+            std::process::exit(code);
+        }
+        Some("reap") => {
+            let code = reaper::run_reap(&raw_args[2..]);
+            std::process::exit(code);
+        }
+        Some("whoami") => {
+            let code = whoami::run_whoami(&raw_args[2..]);
+            std::process::exit(code);
+        }
+        // Without a word it says what it can do.
+        None if cli::is_manager_invocation() => {
+            if let Some(cli_read::CliOutcome::Exit(code)) =
+                cli_read::dispatch(&["help".to_string()])
+            {
+                std::process::exit(code);
+            }
+        }
+        // To `cy`, `read` is a prompt, and its help is another text.
+        Some(first) if !matches!(first, "read" | "help") || cli::is_manager_invocation() => {
+            if let Some(cli_read::CliOutcome::Exit(code)) =
+                cli_read::dispatch(&raw_args[1..]).or_else(|| cli_control::dispatch(&raw_args[1..]))
+            {
+                std::process::exit(code);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The agent runner. `native` is None in the Standalone role (the arguments
 /// are the process's own), and the arguments the front door parsed for a
 /// native start of the command `ay`.
@@ -258,43 +295,6 @@ async fn runner_main(native: Option<cli::Args>) -> Result<()> {
         // arguments, which are the user's and not the runner's vector.
         Some(parsed) => cli::resolve_args(parsed, "")?,
         None => {
-            // Native subcommands run directly in Rust without delegating to JS.
-            let raw_args: Vec<String> = std::env::args().collect();
-            match raw_args.get(1).map(String::as_str) {
-                Some("usage") => {
-                    let code = usage::cli::run_usage(&raw_args[2..]);
-                    std::process::exit(code);
-                }
-                Some("reap") => {
-                    let code = reaper::run_reap(&raw_args[2..]);
-                    std::process::exit(code);
-                }
-                Some("whoami") => {
-                    let code = whoami::run_whoami(&raw_args[2..]);
-                    std::process::exit(code);
-                }
-                // Without a word it says what it can do.
-                None if cli::is_manager_invocation() => {
-                    if let Some(cli_read::CliOutcome::Exit(code)) =
-                        cli_read::dispatch(&["help".to_string()])
-                    {
-                        std::process::exit(code);
-                    }
-                }
-                // To `cy`, `read` is a prompt, and its help is another text.
-                Some(first)
-                    if !matches!(first, "read" | "help") || cli::is_manager_invocation() =>
-                {
-                    if let Some(cli_read::CliOutcome::Exit(code)) =
-                        cli_read::dispatch(&raw_args[1..])
-                            .or_else(|| cli_control::dispatch(&raw_args[1..]))
-                    {
-                        std::process::exit(code);
-                    }
-                }
-                _ => {}
-            }
-
             // Delegate management subcommands (ls/send/restart/stop/serve/…) to the JS
             // launcher. This binary is only the agent runner; without this, a leading
             // subcommand word would be parsed by clap as prompt text and spawn an agent.

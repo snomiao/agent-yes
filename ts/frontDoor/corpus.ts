@@ -212,6 +212,8 @@ const READS = [
   ["notifyd", "run"],
   ["notifyd", "once"],
   ["todo", "ls", "--format", "json"],
+  ["select", "x", "2", "--wait", "--timeout", "5"],
+  ["select", "--timeout", "5", "h:x", "2"],
 ];
 
 function groupB(): Case[] {

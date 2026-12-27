@@ -40,6 +40,7 @@ pub(crate) mod js;
 mod notify;
 mod rows;
 mod screen;
+mod select;
 mod todo;
 mod watch;
 
@@ -70,7 +71,7 @@ pub struct OnlyJs;
 /// Work that is either done here or left to the JavaScript CLI. Nothing may be
 /// printed before the last `?` of a command, unless the JavaScript goes on from
 /// there ([`Wait::or_hand_over`]).
-type Native<T> = Result<T, OnlyJs>;
+pub(crate) type Native<T> = Result<T, OnlyJs>;
 
 fn outcome(result: Native<i32>) -> CliOutcome {
     result.map_or(CliOutcome::HandBack, CliOutcome::Exit)
@@ -125,6 +126,7 @@ pub fn dispatch(argv: &[String]) -> Option<CliOutcome> {
         "notify" => Some(outcome(notify::notify(rest))),
         "notifyd" => Some(outcome(notify::notifyd(rest))),
         "todo" => Some(outcome(todo::todo(rest))),
+        "select" => Some(outcome(select::select(rest))),
         // `cli_control` prints other times and another key order than
         // `ts/subcommands.ts` does, so only the help stays there.
         "msgs" if !wants_help(rest) => Some(CliOutcome::HandBack),
@@ -528,9 +530,14 @@ fn write_all(out: &mut impl Write, fd: i32, mut bytes: &[u8]) -> io::Result<()> 
 
 #[cfg(unix)]
 fn wait_for_room(fd: i32) {
+    wait_for(fd, libc::POLLOUT);
+}
+
+#[cfg(unix)]
+fn wait_for(fd: i32, events: i16) {
     let mut pipe = libc::pollfd {
         fd,
-        events: libc::POLLOUT,
+        events,
         revents: 0,
     };
     // SAFETY: it is given one entry, which outlives the call.
@@ -540,6 +547,51 @@ fn wait_for_room(fd: i32) {
 #[cfg(not(unix))]
 fn wait_for_room(_fd: i32) {
     std::thread::sleep(Duration::from_millis(10));
+}
+
+/// All that is piped in. The JavaScript cannot get it again, but by `unread_stdin`.
+#[cfg(unix)]
+fn read_stdin() -> Native<Vec<u8>> {
+    let typed = io::stdin().is_terminal();
+    let mut bytes = Vec::new();
+    loop {
+        match io::stdin().read_to_end(&mut bytes) {
+            Ok(_) => return Ok(bytes),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => wait_for(0, libc::POLLIN),
+            // It was closed, which is the end of what was typed.
+            Err(_) if typed => return Ok(bytes),
+            Err(_) => return Err(OnlyJs),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn read_stdin() -> Native<Vec<u8>> {
+    Err(OnlyJs)
+}
+
+/// Whoever reads stdin next gets `bytes`: this process, or the JavaScript after it.
+#[cfg(unix)]
+fn unread_stdin(bytes: &[u8]) -> io::Result<()> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let name = format!("ay-stdin-{}-{}", std::process::id(), now_ms());
+    let path = std::env::temp_dir().join(name);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true).mode(0o600);
+    let mut file = options.open(&path)?;
+    fs::remove_file(&path)?;
+    file.write_all(bytes)?;
+    file.rewind()?;
+    // SAFETY: both are open, and nothing else reads stdin meanwhile.
+    match unsafe { libc::dup2(file.as_raw_fd(), 0) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn unread_stdin(_bytes: &[u8]) -> io::Result<()> {
+    Ok(())
 }
 
 /// False once nobody can read any more what goes to stdout.
@@ -1269,25 +1321,31 @@ fn write_error(error: &std::io::Error) -> String {
 /// `AGENT_YES_PID` or, failing that, the closest process above us that is a
 /// registered agent. `ay send` looks its sender up under the same name.
 fn reader_key() -> Native<String> {
-    let records = list_records(
-        None,
-        &ListOpts {
-            all: true,
-            ..Default::default()
-        },
-    )?;
-    let by_pid = |pid: u32| {
-        records
-            .iter()
-            .find(|r| r.record.wrapper_pid == Some(pid))
-            .or_else(|| records.iter().find(|r| r.record.pid == pid))
+    let (declared, above) = callers()?;
+    let reader = declared.or_else(above);
+    Ok(reader.map_or_else(|| "human".to_string(), |r| format!("agent:{}", r.pid)))
+}
+
+/// The agent that `AGENT_YES_PID` names, and what finds the nearest one above this
+/// process: who runs this command.
+pub(crate) fn callers() -> Native<(Option<PidRecord>, impl FnOnce() -> Option<PidRecord>)> {
+    let all = ListOpts {
+        all: true,
+        ..Default::default()
+    };
+    let records = list_records(None, &all)?;
+    // `byPid`
+    let by_pid = move |pid: u32| {
+        let wrapped = records.iter().find(|r| r.record.wrapper_pid == Some(pid));
+        let agent = wrapped.or_else(|| records.iter().find(|r| r.record.pid == pid));
+        agent.map(|r| r.record.clone())
     };
     let declared = std::env::var("AGENT_YES_PID")
         .ok()
         .map(|s| js::to_number(&s))
         .filter(|p| *p > 0.0 && *p <= f64::from(u32::MAX) && p.fract() == 0.0)
         .and_then(|p| by_pid(p as u32));
-    let reader = declared.or_else(|| {
+    let above = move || {
         // `ps` for every process is slow; /proc says cheaply whether any
         // process above us is an agent at all.
         if own_ancestors().is_some_and(|pids| !pids.into_iter().any(|p| by_pid(p).is_some())) {
@@ -1299,14 +1357,11 @@ fn reader_key() -> Native<String> {
             .find_map(|pid| {
                 let r = by_pid(pid)?;
                 let age = table.get(&pid).map(|row| row.age_secs);
-                let verdict = pid_ownership_verdict(age, r.record.started_at, now_ms());
+                let verdict = pid_ownership_verdict(age, r.started_at, now_ms());
                 (verdict == PidOwnership::Ours).then_some(r)
             })
-    });
-    Ok(reader.map_or_else(
-        || "human".to_string(),
-        |r| format!("agent:{}", r.record.pid),
-    ))
+    };
+    Ok((declared, above))
 }
 
 /// The processes above this one, where /proc can tell.
@@ -3625,28 +3680,45 @@ pub fn run_result(args: &[String]) -> CliOutcome {
     outcome(result(args))
 }
 
-/// `ay result set <text>`: the agent deposits its own envelope.
+/// `ay result set [<text> | -]`: the agent deposits its own envelope.
 fn set_result(args: &[String]) -> Native<i32> {
-    let argv = read_args(args, &RESULT_SET)?;
+    if args.windows(2).any(|two| two == ["--pid", "-"]) {
+        return Err(OnlyJs);
+    }
+    let (dashes, args): (Vec<_>, Vec<_>) = args.iter().cloned().partition(|a| a == "-");
+    let argv = read_args(&args, &RESULT_SET)?;
     let own = std::env::var("AGENT_YES_PID").unwrap_or_default();
     let pid = argv.text("--pid").unwrap_or(&own);
-    // Without a text it is read from stdin.
-    let text = argv.words.first().filter(|text| *text != "-");
-    let (Some(text), true) = (text, is_count(pid)) else {
-        return Err(OnlyJs);
-    };
-    let pid = pid
-        .parse::<u32>()
-        .ok()
-        .filter(|pid| *pid > 0)
-        .ok_or(OnlyJs)?;
+    let pid = Some(pid).filter(|pid| is_count(pid));
+    let pid = pid.and_then(|pid| pid.parse().ok()).filter(|pid| *pid > 0);
+    let pid = pid.ok_or(OnlyJs)?;
+    match argv.words.first() {
+        Some(text) if dashes.is_empty() => deposit(pid, text),
+        // Which of the two counts, the JavaScript knows.
+        Some(_) => Err(OnlyJs),
+        None => {
+            let piped = read_stdin()?;
+            let stored = deposit(pid, &String::from_utf8_lossy(&piped));
+            match stored.is_err().then(|| unread_stdin(&piped)) {
+                Some(Err(e)) => fail("result", &e.to_string()),
+                _ => stored,
+            }
+        }
+    }
+}
+
+fn deposit(pid: u32, text: &str) -> Native<i32> {
+    let text = js::trim(text);
     let envelope = match js::parse(text) {
-        // As good as nothing, it says.
-        js::Parsed::Value(Js::Null) => return Err(OnlyJs),
         js::Parsed::Value(value) => value,
-        js::Parsed::Invalid => Js::Obj(JsObj::new().with("summary", text.as_str())),
+        js::Parsed::Invalid if text.is_empty() => Js::Null,
+        js::Parsed::Invalid => Js::Obj(JsObj::new().with("summary", text)),
         js::Parsed::OnlyJs => return Err(OnlyJs),
     };
+    if matches!(envelope, Js::Null) {
+        let empty = "empty input — pass a JSON object, text, or pipe via stdin";
+        return fail("result", &format!("ay result set: {empty}"));
+    }
     let stored = JsObj::new()
         .with("pid", pid)
         .with("written_at", now_ms())
@@ -4443,11 +4515,6 @@ mod tests {
             let stored = fs::read(home.join("results").join(format!("{pid}.json"))).unwrap();
             let stored: serde_json::Value = serde_json::from_slice(&stored).unwrap();
             assert_eq!(stored["result"], serde_json::json!({ "summary": "ok" }));
-            // Its text is on stdin.
-            assert_eq!(
-                run_result(&words(&format!("set --pid {pid}"))),
-                CliOutcome::HandBack
-            );
         });
     }
 
