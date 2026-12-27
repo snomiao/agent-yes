@@ -233,4 +233,5 @@ try {
   for (const child of Object.values(standIns)) child.kill("SIGKILL");
   fs.rmSync(work, { recursive: true, force: true });
 }
-process.exit(failed ? 1 : 0);
+// Not `process.exit`: on macOS it does not wait for what a pipe has not taken yet.
+process.exitCode = failed ? 1 : 0;

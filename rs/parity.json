@@ -8476,6 +8476,1258 @@
       ]
     },
     {
+      "name": "notify: all",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: as JSON",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--json"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: after one",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--since",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: after none",
+      "args": [
+        "notify",
+        "read",
+        "--since=0",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: since a time",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--since-ts",
+        "{{ms:-3997}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: the new ones",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--unread"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo '{\"seq\":3}' > <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}/parent.json"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: a cursor that says nothing",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--unread"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo '{\"seq\":\"3\"}' > <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}/parent.json"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: and remember it",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--unread",
+        "--ack"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo '{\"seq\":1}' > <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}/parent.json"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: never back",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--ack"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo '{\"seq\":9}' > <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}/parent.json"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: for another reader",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--unread",
+        "--ack",
+        "--consumer",
+        "../é x"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: with nothing new",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--unread",
+        "--ack"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo '{\"seq\":5}' > <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}/parent.json"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: of nobody's inbox",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:b}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: an agent its own",
+      "args": [
+        "notify",
+        "read"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "env": {
+        "AGENT_YES_PID": "{{pid:a}}"
+      }
+    },
+    {
+      "name": "notify: outside an agent",
+      "args": [
+        "notify",
+        "read"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: outside an agent, as it is told",
+      "args": [
+        "notify",
+        "read"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "env": {
+        "AGENT_YES_PID": "0"
+      }
+    },
+    {
+      "name": "notify: of an agent that is gone",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: of a pid that is none",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "4294967296"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: of an agent known by its wrapper",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":{{pid:a}},\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: of two agents with one pid",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":{{pid:a}},\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: of an ended agent",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--postmortem"
+      ],
+      "files": {
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: of which of two ended agents",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--postmortem"
+      ],
+      "files": {
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: of the first of two ended agents",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--postmortem",
+        "--started-at",
+        "{{ms:-19000}}"
+      ],
+      "files": {
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: of nobody in particular",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}",
+        "--postmortem"
+      ],
+      "files": {
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: a text that is not one",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":5}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "handback": "it throws"
+    },
+    {
+      "name": "notify: half a character",
+      "args": [
+        "notify",
+        "read",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"tail\":\"\\ud83d\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "handback": "only JavaScript has such a text"
+    },
+    {
+      "name": "notify: cursor get",
+      "args": [
+        "notify",
+        "cursor",
+        "get",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo '{\"seq\":3.5}' > <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}/parent.json"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: cursor get, of a new reader",
+      "args": [
+        "notify",
+        "cursor",
+        "get",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: cursor set",
+      "args": [
+        "notify",
+        "cursor",
+        "set",
+        "4",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo '{\"seq\":9}' > <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}/parent.json"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: cursor set, for another reader",
+      "args": [
+        "notify",
+        "cursor",
+        "set",
+        "--parent",
+        "{{pid:a}}",
+        "4",
+        "--consumer=x"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: cursor set, to nothing",
+      "args": [
+        "notify",
+        "cursor",
+        "set",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: cursor",
+      "args": [
+        "notify",
+        "cursor",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "env": {
+        "AGENT_YES_PID": "{{pid:a}}"
+      }
+    },
+    {
+      "name": "notify: cursor, outside an agent",
+      "args": [
+        "notify",
+        "cursor"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: watch after its end",
+      "args": [
+        "notify",
+        "watch",
+        "--parent",
+        "{{pid:a}}",
+        "--postmortem"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: no verb",
+      "args": [
+        "notify"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: an unknown verb",
+      "args": [
+        "notify",
+        "reed",
+        "--parent",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: help",
+      "args": [
+        "notify",
+        "help"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: read --help",
+      "args": [
+        "notify",
+        "read",
+        "--help"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify: -h",
+      "args": [
+        "notify",
+        "-h"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson"
+      ],
+      "after": [
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ]
+    },
+    {
+      "name": "notify watch: what is new",
+      "args": [
+        "notify",
+        "watch",
+        "--parent",
+        "{{pid:a}}",
+        "--no-ensure-daemon"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "{ sleep 3; printf '%s\\n' '{\"seq\":8,\"ts\":{{ms:-3992}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":508,\"cli\":\"codex\",\"cwd\":\"/srv/demo/8\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"one\\ntwo\"}' >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson; } >/dev/null 2>&1 &",
+        "{ sleep 5; printf '%s\\n' '{\"seq\":9,\"ts\":{{ms:-3991}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":5,\"child_pid\":509,\"cli\":\"codex\",\"cwd\":\"/srv/demo/9\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}' '{\"seq\":10,\"ts\":{{ms:-3990}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":510,\"cli\":\"codex\",\"cwd\":\"/srv/demo/10\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}' >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson; } >/dev/null 2>&1 &",
+        "{ sleep 8; cat <HOME>/.agent-yes/notify/watchers/{{pid:a}}.json > <HOME>/.agent-yes/notify/beat; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[n]otify watch --parent {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/notify/beat; ls <HOME>/.agent-yes/notify/watchers",
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "normalize": [
+        [
+          "\"(ts|watch_pid)\":\\d+",
+          "\"$1\":<N>"
+        ]
+      ]
+    },
+    {
+      "name": "notify watch: from where its reader was, which it remembers",
+      "args": [
+        "notify",
+        "watch",
+        "--parent",
+        "{{pid:a}}",
+        "--unread",
+        "--ack",
+        "--json",
+        "--no-ensure-daemon",
+        "--interval",
+        "1"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo '{\"seq\":1}' > <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}/parent.json",
+        "echo >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "{ sleep 3; printf '%s\\n' '{\"seq\":8,\"ts\":{{ms:-3992}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":508,\"cli\":\"codex\",\"cwd\":\"/srv/demo/8\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}' >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson; } >/dev/null 2>&1 &",
+        "{ sleep 8; cat <HOME>/.agent-yes/notify/watchers/{{pid:a}}.json > <HOME>/.agent-yes/notify/beat; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[n]otify watch --parent {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/notify/beat; ls <HOME>/.agent-yes/notify/watchers",
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "normalize": [
+        [
+          "\"(ts|watch_pid)\":\\d+",
+          "\"$1\":<N>"
+        ]
+      ]
+    },
+    {
+      "name": "notify watch: from a number on",
+      "args": [
+        "notify",
+        "watch",
+        "--parent",
+        "{{pid:a}}",
+        "--since",
+        "3",
+        "--no-ensure-daemon",
+        "--interval=0"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "{ sleep 8; cat <HOME>/.agent-yes/notify/watchers/{{pid:a}}.json > <HOME>/.agent-yes/notify/beat; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[n]otify watch --parent {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/notify/beat; ls <HOME>/.agent-yes/notify/watchers",
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "normalize": [
+        [
+          "\"(ts|watch_pid)\":\\d+",
+          "\"$1\":<N>"
+        ]
+      ]
+    },
+    {
+      "name": "notify watch: since a time",
+      "args": [
+        "notify",
+        "watch",
+        "--parent",
+        "{{pid:a}}",
+        "--since",
+        "0",
+        "--since-ts",
+        "2500",
+        "--no-ensure-daemon"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "{ sleep 3; printf '%s\\n' '{\"seq\":1,\"ts\":1000,\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}' '{\"seq\":2,\"ts\":2500,\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}' >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson; } >/dev/null 2>&1 &",
+        "{ sleep 5; printf '%s\\n' '{\"seq\":3,\"ts\":2499,\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}' '{\"seq\":4,\"ts\":4000,\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}' >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson; } >/dev/null 2>&1 &",
+        "{ sleep 8; cat <HOME>/.agent-yes/notify/watchers/{{pid:a}}.json > <HOME>/.agent-yes/notify/beat; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[n]otify watch --parent {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/notify/beat; ls <HOME>/.agent-yes/notify/watchers",
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "normalize": [
+        [
+          "\"(ts|watch_pid)\":\\d+",
+          "\"$1\":<N>"
+        ]
+      ]
+    },
+    {
+      "name": "notify watch: the new ones, whatever the time",
+      "args": [
+        "notify",
+        "watch",
+        "--parent",
+        "{{pid:a}}",
+        "--unread",
+        "--since-ts",
+        "2500",
+        "--no-ensure-daemon"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "{ sleep 3; printf '%s\\n' '{\"seq\":1,\"ts\":1000,\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}' >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson; } >/dev/null 2>&1 &",
+        "{ sleep 8; cat <HOME>/.agent-yes/notify/watchers/{{pid:a}}.json > <HOME>/.agent-yes/notify/beat; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[n]otify watch --parent {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/notify/beat; ls <HOME>/.agent-yes/notify/watchers",
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "normalize": [
+        [
+          "\"(ts|watch_pid)\":\\d+",
+          "\"$1\":<N>"
+        ]
+      ]
+    },
+    {
+      "name": "notify watch: an inbox to come",
+      "args": [
+        "notify",
+        "watch",
+        "--parent",
+        "{{pid:a}}",
+        "--no-ensure-daemon"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "rm <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "{ sleep 4; printf '%s\\n' '{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}' >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson; } >/dev/null 2>&1 &",
+        "{ sleep 8; cat <HOME>/.agent-yes/notify/watchers/{{pid:a}}.json > <HOME>/.agent-yes/notify/beat; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[n]otify watch --parent {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/notify/beat; ls <HOME>/.agent-yes/notify/watchers",
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "normalize": [
+        [
+          "\"(ts|watch_pid)\":\\d+",
+          "\"$1\":<N>"
+        ]
+      ]
+    },
+    {
+      "name": "notify watch: a text that only JavaScript has",
+      "args": [
+        "notify",
+        "watch",
+        "--parent",
+        "{{pid:a}}",
+        "--since",
+        "0",
+        "--no-ensure-daemon",
+        "--ack"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\""
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "{ sleep 4; printf '%s\\n' '{\"seq\":8,\"ts\":{{ms:-3992}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":508,\"cli\":\"codex\",\"cwd\":\"/srv/demo/8\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"half \\ud83d\"}' >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson; } >/dev/null 2>&1 &",
+        "{ sleep 6; printf '%s\\n' '{\"seq\":9,\"ts\":{{ms:-3991}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":509,\"cli\":\"codex\",\"cwd\":\"/srv/demo/9\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}' >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson; } >/dev/null 2>&1 &",
+        "{ sleep 8; cat <HOME>/.agent-yes/notify/watchers/{{pid:a}}.json > <HOME>/.agent-yes/notify/beat; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[n]otify watch --parent {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/notify/beat; ls <HOME>/.agent-yes/notify/watchers",
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "normalize": [
+        [
+          "\"(ts|watch_pid)\":\\d+",
+          "\"$1\":<N>"
+        ]
+      ]
+    },
+    {
+      "name": "notify watch: with its daemon",
+      "args": [
+        "notify",
+        "watch",
+        "--parent",
+        "{{pid:a}}",
+        "--since",
+        "4"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/a": "{\"seq\":1,\"ts\":{{ms:-3999}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":501,\"cli\":\"codex\",\"cwd\":\"/srv/demo/1\",\"edge\":\"needs_input\",\"prev_state\":\"active\",\"state\":\"needs_input\",\"question\":\"Proceed?\",\"tail\":\"1. Yes\\n2. No\",\"git_head\":\"0123abc\"}\n{\"seq\":2,\"ts\":{{ms:-3998}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-19000}},\"child_pid\":502,\"cli\":\"codex\",\"cwd\":\"/srv/demo/2\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n{\"seq\":3,\"ts\":{{ms:-3997}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":503,\"cli\":\"codex\",\"cwd\":\"/srv/demo/3\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null,\"tail\":\"\",\"git_head\":null,\"later\":{\"1\":\"é\",\"2\":1,\"b\":[]}}\n\n{\"seq\":4,\"ts\":{{ms:-3996}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":504,\"cli\":\"codex\",\"cwd\":\"/srv/demo/4\",\"edge\":\"started\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":null}\n[1]\nnull\nnot JSON\n{\"seq\":5,\"ts\":{{ms:-3995}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":505,\"cli\":\"codex\",\"cwd\":\"/srv/demo/5\",\"edge\":\"exited\",\"prev_state\":\"active\",\"state\":\"stopped\",\"question\":null,\"child_wrapper_pid\":2,\"tail\":\"Done ✅\\n\"}\n{\"seq\":6,\"ts\":{{ms:-3994}},\"host\":\"box\",\"parent_pid\":{{pid:a}},\"parent_started_at\":{{ms:-9000}},\"child_pid\":506,\"cli\":\"codex\",\"cwd\":\"/srv/demo/6\",\"edge\":\"idle\",\"prev_state\":\"active\",\"state\":\"idle\",\"question\":7}\n{\"seq\":7,\"ts\":1,\"host\":\"box\"",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{\"pid\":{{pid:b}},\"started_at\":5,\"ts\":{{ms:3600}},\"token\":\"t\",\"os_start\":null}"
+      },
+      "setup": [
+        "mkdir -p <HOME>/.agent-yes/notify/inbox/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/cursors/$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)/{{pid:a}}",
+        "ln -s $(uname -n | tr -c 'A-Za-z0-9._\\n-' _) <HOME>/.agent-yes/notify/inbox/here && mv <HOME>/.agent-yes/notify/a <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "echo >> <HOME>/.agent-yes/notify/inbox/here/{{pid:a}}.ndjson",
+        "{ sleep 8; cat <HOME>/.agent-yes/notify/watchers/{{pid:a}}.json > <HOME>/.agent-yes/notify/beat; } >/dev/null 2>&1 &",
+        "{ sleep 9; pkill -INT -f '[n]otify watch --parent {{pid:a}}'; } >/dev/null 2>&1 &"
+      ],
+      "after": [
+        "cat <HOME>/.agent-yes/notify/beat; ls <HOME>/.agent-yes/notify/watchers",
+        "cd <HOME>/.agent-yes/notify/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls <HOME>/.agent-yes/notify"
+      ],
+      "normalize": [
+        [
+          "\"(ts|watch_pid)\":\\d+",
+          "\"$1\":<N>"
+        ]
+      ]
+    },
+    {
+      "name": "notifyd: none",
+      "args": [
+        "notifyd",
+        "status"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: no verb",
+      "args": [
+        "notifyd"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{\"pid\":{{pid:b}},\"started_at\":5,\"ts\":{{ms:3600}},\"token\":\"t\",\"os_start\":null}"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: one that is silent",
+      "args": [
+        "notifyd",
+        "status"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{\"pid\":{{pid:b}},\"started_at\":5,\"ts\":{{ms:-40}},\"token\":\"t\",\"os_start\":null}"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: one that is gone",
+      "args": [
+        "notifyd",
+        "status"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{\"pid\":4194501,\"started_at\":5,\"ts\":{{ms:3600}},\"token\":\"t\",\"os_start\":null}"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: another program with its pid",
+      "args": [
+        "notifyd",
+        "status"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{\"pid\":{{pid:b}},\"started_at\":5,\"ts\":{{ms:3600}},\"token\":\"t\",\"os_start\":\"1\"}"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: one that is known by its start",
+      "args": [
+        "notifyd",
+        "status"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{\"pid\":{{pid:b}},\"started_at\":5,\"ts\":{{ms:3600}},\"token\":\"t\",\"os_start\":\"X\"}"
+      },
+      "setup": [
+        "sed \"s/X/$(cut -d ' ' -f 22 /proc/{{pid:b}}/stat 2>/dev/null || ps -o lstart= -p {{pid:b}} | sed 's/^ *//; s/ *$//')/\" <HOME>/.agent-yes/notify/notifyd.lock/owner.json > <HOME>/.agent-yes/notify/notifyd.lock/owner.json.new",
+        "mv <HOME>/.agent-yes/notify/notifyd.lock/owner.json.new <HOME>/.agent-yes/notify/notifyd.lock/owner.json"
+      ],
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: one that never said when",
+      "args": [
+        "notifyd",
+        "status"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{\"pid\":{{pid:b}},\"ts\":{{ms:3600}},\"token\":\"t\",\"os_start\":null}"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: what is not JSON",
+      "args": [
+        "notifyd",
+        "status"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: start, with one there",
+      "args": [
+        "notifyd",
+        "start"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{\"pid\":{{pid:b}},\"started_at\":5,\"ts\":{{ms:3600}},\"token\":\"t\",\"os_start\":null}"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: stop",
+      "args": [
+        "notifyd",
+        "stop"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{\"pid\":{{pid:b}},\"started_at\":5,\"ts\":{{ms:3600}},\"token\":\"t\",\"os_start\":null}"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: stop, without one",
+      "args": [
+        "notifyd",
+        "stop"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: stop, one without a token",
+      "args": [
+        "notifyd",
+        "stop"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{\"pid\":{{pid:b}},\"started_at\":5,\"ts\":{{ms:3600}},\"token\":null,\"os_start\":null}"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
+      "name": "notifyd: an unknown verb",
+      "args": [
+        "notifyd",
+        "restart"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\"}\n{\"pid\":{{pid:b}},\"cli\":\"claude\",\"prompt\":\"work on b\",\"cwd\":\"/srv/demo/b\",\"log_file\":\"<HOME>/logs/b.raw.log\",\"fifo_file\":\"{{fifo:b}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"623030303030\"}\n",
+        "../home/.agent-yes/notify/notifyd.lock/owner.json": "{\"pid\":{{pid:b}},\"started_at\":5,\"ts\":{{ms:3600}},\"token\":\"t\",\"os_start\":null}"
+      },
+      "after": [
+        "ls <HOME>/.agent-yes/notify 2>/dev/null"
+      ]
+    },
+    {
       "name": "msgs: nothing",
       "args": [
         "msgs"

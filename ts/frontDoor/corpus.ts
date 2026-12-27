@@ -33,7 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentYesFlagNames } from "../parseCliArgs.ts";
-import { helpText } from "../subcommands.ts";
+import { helpText, NOTIFY_HELP } from "../subcommands.ts";
 import { compareVersions } from "../versionChecker.ts";
 import {
   ALL_CLEAR,
@@ -61,8 +61,11 @@ import {
 
 export const SEED = 20261205;
 export const FIXTURE_DIR = path.join(REPO_ROOT, "tests", "fixtures", "front-door");
-/** `ay help` as the binary prints it. */
-export const HELP_FILE = path.join(REPO_ROOT, "rs", "src", "ay-help.txt");
+/** What the binary prints as it is. */
+export const HELP_FILES: Record<string, () => string> = {
+  "rs/src/ay-help.txt": helpText,
+  "rs/src/ay-notify-help.txt": () => NOTIFY_HELP,
+};
 
 // ---------------------------------------------------------------------------
 // Random streams
@@ -204,6 +207,10 @@ const READS = [
   ["head", "-n", "5", "a@b"],
   ["read", "x", "--remote", "h"],
   ["read", "x", "--reconnect-timeout=5"],
+  ["notify", "watch", "--unread"],
+  ["notifyd", "status"],
+  ["notifyd", "run"],
+  ["notifyd", "once"],
 ];
 
 function groupB(): Case[] {
@@ -1320,9 +1327,10 @@ function main(): void {
   writeFileSync(path.join(FIXTURE_DIR, "decisions.jsonl"), decisionsText(cases));
   writeFileSync(path.join(FIXTURE_DIR, "probes.json"), probesText());
   writeFileSync(path.join(FIXTURE_DIR, "sources.txt"), sourcesText());
-  writeFileSync(HELP_FILE, helpText());
+  for (const [file, text] of Object.entries(HELP_FILES))
+    writeFileSync(path.join(REPO_ROOT, file), text());
   process.stdout.write(
-    `wrote ${cases.length} cases, probes.json and sources.txt to ${FIXTURE_DIR}, and ${HELP_FILE}\n`,
+    `wrote ${cases.length} cases, probes.json and sources.txt to ${FIXTURE_DIR}, and ${Object.keys(HELP_FILES).join(", ")}\n`,
   );
 }
 

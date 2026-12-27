@@ -1229,6 +1229,230 @@ watches("the rest of one that another ay began", ["--watch"], [], {
 });
 add("ls --watch --idle-over", ["ls", "--watch", "--idle-over", "1h"]);
 
+// ── what became of those it started ──────────────────────────────────────────
+
+const edge = (seq, more = {}) => ({
+  seq,
+  ts: `{{ms:${seq - 4000}}}`,
+  host: "box",
+  parent_pid: "{{pid:a}}",
+  parent_started_at: agent("a").started_at,
+  child_pid: 500 + seq,
+  cli: "codex",
+  cwd: `/srv/demo/${seq}`,
+  edge: "idle",
+  prev_state: "active",
+  state: "idle",
+  question: null,
+  ...more,
+});
+const asked = { edge: "needs_input", state: "needs_input", question: "Proceed?" };
+const edges = [
+  edge(1, { ...asked, tail: "1. Yes\n2. No", git_head: "0123abc" }),
+  edge(2, { parent_started_at: "{{ms:-19000}}" }),
+  edge(3, { tail: "", git_head: null, later: { 2: 1, b: [], 1: "é" } }),
+  "",
+  edge(4, { edge: "started" }),
+  "[1]\nnull\nnot JSON",
+  edge(5, { edge: "exited", state: "stopped", child_wrapper_pid: 2, tail: "Done ✅\n" }),
+  edge(6, { question: 7 }),
+];
+const HALF_AN_EDGE = '{"seq":7,"ts":1,"host":"box"';
+const NOTIFY = "<HOME>/.agent-yes/notify";
+const ON_HOST = "$(uname -n | tr -c 'A-Za-z0-9._\\n-' _)"; // which the cases cannot know
+const INBOX = `${NOTIFY}/inbox/here/{{pid:a}}.ndjson`;
+/** Agent a's inbox, and how far its reader is with it. */
+const inboxWith = (docs, { read, agents = [agent("a"), agent("b")], state = {} } = {}) => ({
+  ...world({ agents, state: { "notify/a": lines(...docs) + HALF_AN_EDGE, ...state } }),
+  setup: [
+    `mkdir -p ${NOTIFY}/inbox/${ON_HOST} ${NOTIFY}/cursors/${ON_HOST}/{{pid:a}}`,
+    `ln -s ${ON_HOST} ${NOTIFY}/inbox/here && mv ${NOTIFY}/a ${INBOX}`,
+    ...(read ? [`echo '${read}' > ${NOTIFY}/cursors/${ON_HOST}/{{pid:a}}/parent.json`] : []),
+  ],
+  after: [`cd ${NOTIFY}/cursors/*/{{pid:a}} && tail -n 5 *.json /dev/null; ls ${NOTIFY}`],
+});
+const ofA = ["--parent", "{{pid:a}}"];
+for (const [name, args, where = inboxWith(edges), more = {}] of [
+  ["all", ["read", ...ofA]],
+  ["as JSON", ["read", ...ofA, "--json"]],
+  ["after one", ["read", ...ofA, "--since", "1"]],
+  ["after none", ["read", "--since=0", ...ofA]],
+  ["since a time", ["read", ...ofA, "--since-ts", "{{ms:-3997}}"]],
+  ["the new ones", ["read", ...ofA, "--unread"], inboxWith(edges, { read: '{"seq":3}' })],
+  [
+    "a cursor that says nothing",
+    ["read", ...ofA, "--unread"],
+    inboxWith(edges, { read: '{"seq":"3"}' }),
+  ],
+  [
+    "and remember it",
+    ["read", ...ofA, "--unread", "--ack"],
+    inboxWith(edges, { read: '{"seq":1}' }),
+  ],
+  ["never back", ["read", ...ofA, "--ack"], inboxWith(edges, { read: '{"seq":9}' })],
+  ["for another reader", ["read", ...ofA, "--unread", "--ack", "--consumer", "../é x"]],
+  [
+    "with nothing new",
+    ["read", ...ofA, "--unread", "--ack"],
+    inboxWith(edges, { read: '{"seq":5}' }),
+  ],
+  ["of nobody's inbox", ["read", "--parent", "{{pid:b}}"]],
+  ["an agent its own", ["read"], inboxWith(edges), { env: { AGENT_YES_PID: "{{pid:a}}" } }],
+  ["outside an agent", ["read"]],
+  ["outside an agent, as it is told", ["read"], inboxWith(edges), { env: { AGENT_YES_PID: "0" } }],
+  ["of an agent that is gone", ["read", "--parent", "1"]],
+  ["of a pid that is none", ["read", "--parent", "4294967296"]],
+  [
+    "of an agent known by its wrapper",
+    ["read", "--parent", "{{pid:a}}"],
+    inboxWith(edges, { agents: [agent("b", { wrapper_pid: "{{pid:a}}" })] }),
+  ],
+  [
+    "of two agents with one pid",
+    ["read", "--parent", "{{pid:a}}"],
+    inboxWith(edges, { agents: [agent("a"), agent("b", { wrapper_pid: "{{pid:a}}" })] }),
+  ],
+  [
+    "of an ended agent",
+    ["read", ...ofA, "--postmortem"],
+    inboxWith([edges[0], edges[2]], { agents: [] }),
+  ],
+  [
+    "of which of two ended agents",
+    ["read", ...ofA, "--postmortem"],
+    inboxWith(edges, { agents: [] }),
+  ],
+  [
+    "of the first of two ended agents",
+    ["read", ...ofA, "--postmortem", "--started-at", "{{ms:-19000}}"],
+    inboxWith(edges, { agents: [] }),
+  ],
+  [
+    "of nobody in particular",
+    ["read", ...ofA, "--postmortem"],
+    inboxWith([edge(1, { parent_started_at: undefined })], { agents: [] }),
+  ],
+  [
+    "a text that is not one",
+    ["read", ...ofA],
+    inboxWith([edge(1, { tail: 5 })]),
+    { handback: "it throws" },
+  ],
+  [
+    "half a character",
+    ["read", ...ofA],
+    inboxWith(['{"seq":1,"tail":"\\ud83d"}', edge(2)]),
+    { handback: "only JavaScript has such a text" },
+  ],
+  ["cursor get", ["cursor", "get", ...ofA], inboxWith(edges, { read: '{"seq":3.5}' })],
+  ["cursor get, of a new reader", ["cursor", "get", ...ofA]],
+  ["cursor set", ["cursor", "set", "4", ...ofA], inboxWith(edges, { read: '{"seq":9}' })],
+  ["cursor set, for another reader", ["cursor", "set", ...ofA, "4", "--consumer=x"]],
+  ["cursor set, to nothing", ["cursor", "set", ...ofA]],
+  ["cursor", ["cursor", ...ofA], inboxWith(edges), { env: { AGENT_YES_PID: "{{pid:a}}" } }],
+  ["cursor, outside an agent", ["cursor"]],
+  ["watch after its end", ["watch", ...ofA, "--postmortem"]],
+  ["no verb", []],
+  ["an unknown verb", ["reed", ...ofA]],
+  ["help", ["help"]],
+  ["read --help", ["read", "--help"]],
+  ["-h", ["-h"]],
+])
+  add(`notify: ${name}`, ["notify", ...args], { ...where, ...more });
+
+// The watch of this run only, and what it leaves.
+const watchesInbox = (name, args, where, during, more = {}) =>
+  add(`notify watch: ${name}`, ["notify", "watch", ...ofA, ...args], {
+    ...where,
+    normalize: [['"(ts|watch_pid)":\\d+', '"$1":<N>']],
+    ...more,
+    setup: [
+      ...where.setup,
+      ...during,
+      later(8, `cat ${NOTIFY}/watchers/{{pid:a}}.json > ${NOTIFY}/beat`),
+      later(9, "pkill -INT -f '[n]otify watch --parent {{pid:a}}'"),
+    ],
+    after: [`cat ${NOTIFY}/beat; ls ${NOTIFY}/watchers`, ...where.after],
+  });
+const tells = (...docs) =>
+  `printf '%s\\n' ${docs.map((doc) => `'${typeof doc === "string" ? doc : line(doc)}'`).join(" ")} >> ${INBOX}`;
+const NO_DAEMON = "--no-ensure-daemon";
+const whole = (docs, more) => {
+  const where = inboxWith(docs, more);
+  return { ...where, setup: [...where.setup, `echo >> ${INBOX}`] };
+};
+watchesInbox("what is new", [NO_DAEMON], whole(edges), [
+  later(3, tells(edge(8, { ...asked, tail: "one\ntwo" }))),
+  later(5, tells(edge(9, { parent_started_at: 5 }), edge(10))),
+]);
+watchesInbox(
+  "from where its reader was, which it remembers",
+  ["--unread", "--ack", "--json", NO_DAEMON, "--interval", "1"],
+  whole(edges, { read: '{"seq":1}' }),
+  [later(3, tells(edge(8)))],
+);
+watchesInbox("from a number on", ["--since", "3", NO_DAEMON, "--interval=0"], whole(edges), []);
+watchesInbox("since a time", ["--since", "0", "--since-ts", "2500", NO_DAEMON], whole([]), [
+  later(3, tells(edge(1, { ts: 1000 }), edge(2, { ts: 2500 }))),
+  later(5, tells(edge(3, { ts: 2499 }), edge(4, { ts: 4000 }))),
+]);
+watchesInbox(
+  "the new ones, whatever the time",
+  ["--unread", "--since-ts", "2500", NO_DAEMON],
+  whole([]),
+  [later(3, tells(edge(1, { ts: 1000 })))],
+);
+watchesInbox("an inbox to come", [NO_DAEMON], whole([]), [`rm ${INBOX}`, later(4, tells(edge(1)))]);
+// From there on the JavaScript goes on, and says nothing twice.
+watchesInbox(
+  "a text that only JavaScript has",
+  ["--since", "0", NO_DAEMON, "--ack"],
+  whole(edges),
+  [
+    later(4, tells(line(edge(8, { tail: "half X" })).replace("X", "\\ud83d"))),
+    later(6, tells(edge(9))),
+  ],
+);
+const daemon = (more = {}) => ({
+  "notify/notifyd.lock/owner.json": line({
+    pid: "{{pid:b}}",
+    started_at: 5,
+    ts: "{{ms:3600}}",
+    token: "t",
+    os_start: null,
+    ...more,
+  }),
+});
+watchesInbox("with its daemon", ["--since", "4"], whole(edges, { state: daemon() }), []);
+const OWNER = `${NOTIFY}/notifyd.lock/owner.json`;
+// When it started, as ts/procStartTime.ts tells it on Linux and on macOS.
+const OF_B = `$(cut -d ' ' -f 22 /proc/{{pid:b}}/stat 2>/dev/null || ps -o lstart= -p {{pid:b}} | sed 's/^ *//; s/ *$//')`;
+for (const [name, args, state, setup = []] of [
+  ["none", ["status"], {}],
+  ["", [], daemon()],
+  ["one that is silent", ["status"], daemon({ ts: "{{ms:-40}}" })],
+  ["one that is gone", ["status"], daemon({ pid: GONE[0] })],
+  ["another program with its pid", ["status"], daemon({ os_start: "1" })],
+  [
+    "one that is known by its start",
+    ["status"],
+    daemon({ os_start: "X" }),
+    [`sed "s/X/${OF_B}/" ${OWNER} > ${OWNER}.new`, `mv ${OWNER}.new ${OWNER}`],
+  ],
+  ["one that never said when", ["status"], daemon({ started_at: undefined })],
+  ["what is not JSON", ["status"], { "notify/notifyd.lock/owner.json": "{" }],
+  ["start, with one there", ["start"], daemon()],
+  ["stop", ["stop"], daemon()],
+  ["stop, without one", ["stop"], {}],
+  ["stop, one without a token", ["stop"], daemon({ token: null })],
+  ["an unknown verb", ["restart"], daemon()],
+])
+  add(`notifyd: ${name || "no verb"}`, ["notifyd", ...args], {
+    ...world({ agents: [agent("a"), agent("b")], state }),
+    ...(setup.length ? { setup } : {}),
+    after: [`ls <HOME>/.agent-yes/notify 2>/dev/null`],
+  });
+
 // ── msgs ─────────────────────────────────────────────────────────────────────
 
 const party = (name) => ({

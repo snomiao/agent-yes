@@ -37,6 +37,7 @@ mod fleet;
 mod follow;
 mod hist;
 pub(crate) mod js;
+mod notify;
 mod screen;
 mod watch;
 
@@ -73,12 +74,13 @@ fn outcome(result: Native<i32>) -> CliOutcome {
     result.map_or(CliOutcome::HandBack, CliOutcome::Exit)
 }
 
-type Starter = Box<dyn Fn(&[String]) -> bool + Send + Sync>;
+type Starter = Box<dyn Fn(&[String], Option<&Path>) -> bool + Send + Sync>;
 static IN_BACKGROUND: OnceLock<Starter> = OnceLock::new();
 
-/// Tells how to start this `ay` again with other arguments, to go on by itself
-/// after this command. Without it, a command that needs that is JavaScript's.
-pub fn set_background(start: impl Fn(&[String]) -> bool + Send + Sync + 'static) {
+/// Tells how to start this `ay` again with other arguments, here or in a directory,
+/// to go on by itself after this command. Without it, a command that needs that is
+/// JavaScript's.
+pub fn set_background(start: impl Fn(&[String], Option<&Path>) -> bool + Send + Sync + 'static) {
     let _ = IN_BACKGROUND.set(Box::new(start));
 }
 
@@ -118,6 +120,8 @@ pub fn dispatch(argv: &[String]) -> Option<CliOutcome> {
         "note" => Some(run_note(rest)),
         "hist" | "history" => Some(outcome(hist::hist(rest))),
         "help" => Some(outcome(help())),
+        "notify" => Some(outcome(notify::notify(rest))),
+        "notifyd" => Some(outcome(notify::notifyd(rest))),
         // `cli_control` prints other times and another key order than
         // `ts/subcommands.ts` does, so only the help stays there.
         "msgs" if !wants_help(rest) => Some(CliOutcome::HandBack),
@@ -355,6 +359,22 @@ fn stay_local(keyword: Option<&str>, aliases: &[String]) -> Native<()> {
     }
 }
 
+/// A JSON file's object. None when there is none that JavaScript could read.
+fn json_file(path: &Path) -> Native<Option<JsObj>> {
+    let Ok(raw) = fs::read(path) else {
+        return Ok(None);
+    };
+    match js::parse(&String::from_utf8_lossy(&raw)) {
+        js::Parsed::Value(Js::Obj(doc)) => Ok(Some(doc)),
+        js::Parsed::Value(_) | js::Parsed::Invalid => Ok(None),
+        js::Parsed::OnlyJs => Err(OnlyJs),
+    }
+}
+
+fn finite(doc: &JsObj, key: &str) -> Option<f64> {
+    doc.get(key).and_then(Js::as_f64).filter(|n| n.is_finite())
+}
+
 /// A command's error, as `runSubcommand` prints what the command threw.
 fn fail(sub: &str, message: &str) -> Native<i32> {
     write_stderr(&format!("ay {sub}: {message}\n"));
@@ -498,6 +518,40 @@ fn wait_for_room(fd: i32) {
 #[cfg(not(unix))]
 fn wait_for_room(_fd: i32) {
     std::thread::sleep(Duration::from_millis(10));
+}
+
+/// False once nobody can read any more what goes to stdout.
+#[cfg(unix)]
+fn has_reader() -> bool {
+    let mut out = libc::pollfd {
+        fd: 1,
+        // Asked for nothing, macOS says nothing of the reader either.
+        events: libc::POLLRDBAND,
+        revents: 0,
+    };
+    // SAFETY: it is given one entry, which outlives the call.
+    unsafe { libc::poll(&mut out, 1, 0) };
+    out.revents & (libc::POLLERR | libc::POLLHUP) == 0 || is_named_pipe()
+}
+
+/// Whether stdout is a pipe that another reader can open by its name. Those without
+/// one are all on a device of their own.
+#[cfg(unix)]
+fn is_named_pipe() -> bool {
+    use std::os::{fd::AsFd, unix::fs::FileTypeExt, unix::fs::MetadataExt};
+    let of = |pipe: std::os::fd::BorrowedFd| -> std::io::Result<fs::Metadata> {
+        fs::File::from(pipe.try_clone_to_owned()?).metadata()
+    };
+    let (Ok(out), Ok((unnamed, _))) = (of(std::io::stdout().as_fd()), std::io::pipe()) else {
+        return false;
+    };
+    let is_elsewhere = of(unnamed.as_fd()).is_ok_and(|unnamed| unnamed.dev() != out.dev());
+    out.file_type().is_fifo() && is_elsewhere
+}
+
+#[cfg(not(unix))]
+fn has_reader() -> bool {
+    true
 }
 
 // ---------------------------------------------------------------------------

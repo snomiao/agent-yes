@@ -1,0 +1,37 @@
+ay notify — read sub-agent status-transition notifications (see docs/subagent-notify.md)
+
+A parent runs ONE command in its Monitor loop to get every child's
+needs_input / idle / exited edge, each with a payload (question / tail /
+git head) so it can act without tailing the child:
+
+  ay notify watch --unread          # tail your inbox; ensures the daemon is up
+
+Usage:
+  ay notify watch [--parent <pid>] [--since <seq>] [--since-ts <ms>] [--unread]
+                   [--ack] [--json] [--consumer <name>] [--interval <s>]
+                   [--no-ensure-daemon]
+  ay notify read  [--parent <pid>] [--since <seq>] [--since-ts <ms>] [--unread]
+                   [--ack] [--json] [--consumer <name>] [--postmortem]
+                   [--started-at <ms>]
+  ay notify cursor get|set <seq> [--parent <pid>] [--consumer <name>]
+
+Verbs:
+  watch    tail -f the inbox (at-least-once by default; --ack advances the cursor)
+  read     one-shot drain of the inbox
+  cursor   get/set the persisted unread cursor (multiple readers via --consumer)
+
+Options:
+  --parent <pid>      parent pid whose inbox to drain (default: $AGENT_YES_PID)
+  --since <seq>       only edges with seq greater than this
+  --since-ts <ms>     only edges at/after this epoch-ms
+  --unread            only edges past the saved cursor
+  --ack               advance the cursor past what's shown (at-least-once: off by default)
+  --json              emit raw NDJSON events
+  --consumer <name>   cursor identity (for multiple readers, default: parent)
+  --interval <s>      poll interval in seconds (watch, default: 2)
+  --no-ensure-daemon  don't start the notifyd singleton if not running (watch)
+  --postmortem        read-only: inspect an inbox whose parent has exited (read)
+  --started-at <ms>   disambiguate which incarnation to show (--postmortem)
+
+Daemon (ay notifyd):
+  ay notifyd run|start|status|stop    the detection engine (auto-started by watch)

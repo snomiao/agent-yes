@@ -110,15 +110,14 @@ impl Agent {
 
     /// `ay <args>`
     pub fn run(&self, stdout: Stdio, args: &[&str]) -> Running {
-        let ay = self.path("ay");
-        self.start_as(stdout, &[&[ay.to_str().unwrap()], args].concat())
+        self.run_with(stdout, args, |_| {})
     }
 
-    /// Any command, in the surroundings of an `ay`.
-    pub fn start_as(&self, stdout: Stdio, command: &[&str]) -> Running {
-        let mut command_line = Command::new(command[0]);
+    /// The same, but for what `change` does to the command.
+    pub fn run_with(&self, stdout: Stdio, args: &[&str], change: impl Fn(&mut Command)) -> Running {
+        let mut command_line = Command::new(self.path("ay"));
         command_line
-            .args(&command[1..])
+            .args(args)
             .current_dir(self.path("cwd"))
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -129,6 +128,7 @@ impl Agent {
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(Stdio::piped());
+        change(&mut command_line);
         // Another test's fork can still have the copy open for writing.
         let mut child = loop {
             match command_line.spawn() {
@@ -190,6 +190,10 @@ impl Running {
     /// Nobody reads its output any more.
     pub fn stop_reading(&mut self) {
         self.lines = None;
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
     }
 
     pub fn signal(&self, signal: i32) {

@@ -15,5 +15,6 @@ tests/fixtures/front-door/** text eol=lf
 # What xterm.js draws (ts/tests/terminalCorpus.ts): the same.
 tests/fixtures/terminal.jsonl text eol=lf
 
-# `ay help` as the binary has it: the text of helpText in ts/subcommands.ts.
+# Help as the binary has it: the texts of ts/subcommands.ts.
 rs/src/ay-help.txt text eol=lf
+rs/src/ay-notify-help.txt text eol=lf
