@@ -1389,6 +1389,118 @@ describe("subcommands.finalizedLines (plain follow line discipline)", () => {
     await feed(term, "next line\r\n");
     expect(finalizedLines(term as any, mark)).toEqual(["next line"]);
   });
+
+  it("gives every row once, however many there are", async () => {
+    const { NewRows } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const term = new Terminal({ cols: 40, rows: 10, scrollback: 20_000, allowProposedApi: true });
+    await feed(term, "before\r\n");
+    const rows = new NewRows(term as any);
+    const got: string[] = [];
+    let n = 0;
+    const thousand = () => Array.from({ length: 1000 }, () => `row ${++n}\r\n`).join("");
+    let taken = 0;
+    for (let i = 0; i < 70; i++) {
+      await feed(term, thousand());
+      if (!rows.isFilling) continue;
+      got.push(...rows.take());
+      taken++;
+    }
+    got.push(...rows.take());
+    expect(got).toEqual(Array.from({ length: 70_000 }, (_, i) => `row ${i + 1}`));
+    // Only when it has to: what a program is still drawing is not taken in between.
+    expect(taken).toBeLessThan(20);
+
+    // The rows on the screen are still there to be redrawn.
+    await feed(term, "\x1b[3A\rrow again\x1b[3B\rnext\r\n");
+    expect(rows.take()).toEqual(["next"]);
+  });
+
+  it("changes nothing in the terminal, whose rows may scroll above a footer", async () => {
+    const { NewRows } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const term = new Terminal({ cols: 40, rows: 10, scrollback: 2_000, allowProposedApi: true });
+    await feed(term, "\x1b[10;1Hfooter\x1b[1;8r\x1b[8;1H");
+    const rows = new NewRows(term as any);
+    const got: string[] = [];
+    for (let n = 0; n < 5_000; n += 500) {
+      await feed(term, Array.from({ length: 500 }, (_, i) => `row ${n + i}\r\n`).join(""));
+      got.push(...rows.take());
+    }
+    expect(got).toEqual(Array.from({ length: 5_000 }, (_, i) => `row ${i}`));
+    const { baseY } = term.buffer.active;
+    expect(term.buffer.active.getLine(baseY + 9)?.translateToString(true)).toBe("footer");
+  });
+
+  it("does not give rows again that are drawn again after the history was cleared", async () => {
+    const { NewRows } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const term = new Terminal({ cols: 40, rows: 10, scrollback: 2_000, allowProposedApi: true });
+    const old = Array.from({ length: 1_000 }, (_, i) => `row ${i}\r\n`).join("");
+    await feed(term, old);
+    const rows = new NewRows(term as any);
+    const clear = "\x1b[2J\x1b[3J\x1b[H";
+    await feed(term, `${clear}${old}new 1\r\nnew 2\r\n`);
+    expect(rows.take()).toEqual(["new 1", "new 2"]);
+    // Cleared for good: what comes later is new.
+    await feed(term, clear);
+    expect(rows.take()).toEqual([]);
+    await feed(term, "after\r\n");
+    expect(rows.take()).toEqual(["after"]);
+  });
+
+  it("does not give them again either when they are too many to be drawn at once", async () => {
+    const { NewRows } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const term = new Terminal({ cols: 40, rows: 10, scrollback: 20_000, allowProposedApi: true });
+    const old = Array.from({ length: 12_000 }, (_, i) => `row ${i}\r\n`).join("");
+    await feed(term, old);
+    const rows = new NewRows(term as any);
+    const got: string[] = [];
+    const again = `\x1b[2J\x1b[3J\x1b[H${old}new\r\n`;
+    let taken = 0;
+    for (let at = 0; at < again.length; at += 16 * 1024) {
+      await feed(term, again.slice(at, at + 16 * 1024));
+      if (!rows.isFilling) continue;
+      got.push(...rows.take(true));
+      taken++;
+    }
+    got.push(...rows.take());
+    expect(taken).toBeGreaterThan(0);
+    expect(got).toEqual(["new"]);
+  });
+
+  it("starts at the end of a log that fills the terminal", async () => {
+    const { NewRows } = await loadModule();
+    const { Terminal } = await import("@xterm/headless");
+    const term = new Terminal({ cols: 40, rows: 10, scrollback: 5_000, allowProposedApi: true });
+    await feed(term, "old\r\n".repeat(6_000));
+    const rows = new NewRows(term as any);
+    expect(rows.take()).toEqual([]);
+    await feed(term, "new\r\n");
+    expect(rows.take()).toEqual(["new"]);
+  });
+
+  it("takes neither screen for the other", async () => {
+    const { NewRows } = await loadModule();
+    const term = await newTerm();
+    await feed(term, "one\r\ntwo\r\n");
+    const rows = new NewRows(term as any);
+    // A pager: its rows are new, and what was there before it is not.
+    await feed(term, "\x1b[?1049h\x1b[Hpage 1\r\n");
+    expect(rows.take()).toEqual(["page 1"]);
+    await feed(term, "\x1b[?1049lthree\r\n");
+    expect(rows.take()).toEqual(["three"]);
+    // Shorter than the normal screen's history, and new again the next time.
+    await feed(term, "\x1b[?1049h\x1b[Hpage 2\r\n");
+    expect(rows.take()).toEqual(["page 2"]);
+    // Also when the follow starts in the pager.
+    const later = new NewRows(term as any);
+    await feed(term, "page 3\r\n");
+    expect(later.take()).toEqual(["page 3"]);
+    await feed(term, "\x1b[?1049lfour\r\n");
+    expect(later.take()).toEqual(["four"]);
+  });
 });
 
 describe("subcommands.cmdSend writes bytes to FIFO", () => {

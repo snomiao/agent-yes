@@ -49,15 +49,18 @@ test("sweep prunes activity markers of dead pids and keeps live ones", async () 
   mkdirSync(activityDir, { recursive: true });
   const live = path.join(activityDir, `${process.pid}.stdin`); // our own pid = alive
   const dead = path.join(activityDir, `999999.stdin`); // not a running process
+  const unfinished = path.join(activityDir, `999999.stdin.77-0.tmp`); // killed while it wrote
   const junk = path.join(activityDir, `not-a-marker.txt`); // ignored (no .stdin pid)
   writeFileSync(live, String(Date.now()));
   writeFileSync(dead, String(Date.now()));
+  writeFileSync(unfinished, "");
   writeFileSync(junk, "x");
 
   await sweep();
 
   expect(existsSync(live)).toBe(true); // alive → kept
   expect(existsSync(dead)).toBe(false); // dead → pruned
+  expect(existsSync(unfinished)).toBe(false);
   expect(existsSync(junk)).toBe(true); // non-marker file untouched
 });
 

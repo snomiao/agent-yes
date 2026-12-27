@@ -3128,6 +3128,96 @@
       "handback": "further back than the binary looks; the JavaScript has an index"
     },
     {
+      "name": "ls: a stream session with a question of 300 KB",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"mode\":\"stream\"}\n",
+        "../home/logs/a.raw.log": "you: hello\n",
+        "../home/logs/a.events.jsonl": ""
+      },
+      "setup": [
+        "node -e \"const w = (e) => require('fs').appendFileSync(process.argv[1], JSON.stringify(e) + String.fromCharCode(10));w({ type: 'needs_permission', reqId: 'r', tool: 'Bash', input: { command: 'x'.repeat(300000) }, options: [] });w({ type: 'user', id: 'u', text: 'y'.repeat(0) })\" <HOME>/logs/a.events.jsonl",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/a.events.jsonl {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "status: a stream session with a question of 300 KB",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"mode\":\"stream\"}\n",
+        "../home/logs/a.raw.log": "you: hello\n",
+        "../home/logs/a.events.jsonl": ""
+      },
+      "setup": [
+        "node -e \"const w = (e) => require('fs').appendFileSync(process.argv[1], JSON.stringify(e) + String.fromCharCode(10));w({ type: 'needs_permission', reqId: 'r', tool: 'Bash', input: { command: 'x'.repeat(300000) }, options: [] });w({ type: 'user', id: 'u', text: 'y'.repeat(0) })\" <HOME>/logs/a.events.jsonl",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/a.events.jsonl {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
+      "name": "ls: a stream session with 2 MB of messages after its question",
+      "args": [
+        "ls"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"mode\":\"stream\"}\n",
+        "../home/logs/a.raw.log": "you: hello\n",
+        "../home/logs/a.events.jsonl": ""
+      },
+      "setup": [
+        "node -e \"const w = (e) => require('fs').appendFileSync(process.argv[1], JSON.stringify(e) + String.fromCharCode(10));w({ type: 'needs_permission', reqId: 'r', tool: 'Bash', input: { command: 'x'.repeat(1) }, options: [] });w({ type: 'user', id: 'u', text: 'y'.repeat(2000000) })\" <HOME>/logs/a.events.jsonl",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/a.events.jsonl {{s:-9000}}"
+      ]
+    },
+    {
+      "name": "status: a stream session with 2 MB of messages after its question",
+      "args": [
+        "status",
+        "{{pid:a}}"
+      ],
+      "files": {
+        "../home/.agent-yes/pids.jsonl": "{\"pid\":{{pid:a}},\"cli\":\"claude\",\"prompt\":\"work on a\",\"cwd\":\"/srv/demo/a\",\"log_file\":\"<HOME>/logs/a.raw.log\",\"fifo_file\":\"{{fifo:a}}\",\"status\":\"active\",\"exit_code\":null,\"exit_reason\":null,\"started_at\":{{ms:-9000}},\"wrapper_pid\":null,\"agent_id\":\"613030303030\",\"mode\":\"stream\"}\n",
+        "../home/logs/a.raw.log": "you: hello\n",
+        "../home/logs/a.events.jsonl": ""
+      },
+      "setup": [
+        "node -e \"const w = (e) => require('fs').appendFileSync(process.argv[1], JSON.stringify(e) + String.fromCharCode(10));w({ type: 'needs_permission', reqId: 'r', tool: 'Bash', input: { command: 'x'.repeat(1) }, options: [] });w({ type: 'user', id: 'u', text: 'y'.repeat(2000000) })\" <HOME>/logs/a.events.jsonl",
+        "node -e \"for (let a = process.argv.slice(1); a.length; a = a.slice(2)) require('fs').utimesSync(a[0], +a[1], +a[1])\" <HOME>/logs/a.raw.log {{s:-9000}} <HOME>/logs/a.events.jsonl {{s:-9000}}"
+      ],
+      "normalize": [
+        [
+          "\"age_ms\":(?:[89]|10|[789][01]|10[01])\\d{6}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"age_ms\":-[2-5]\\d{5}(?!\\d)",
+          "\"age_ms\":<N>"
+        ],
+        [
+          "\"idle_for_s\": (?:[89]|10|[789][01]|10[01])\\d{3}(?!\\d)",
+          "\"idle_for_s\": <N>"
+        ]
+      ]
+    },
+    {
       "name": "ls --json: a stream session the registry forgot to mark",
       "args": [
         "ls",
