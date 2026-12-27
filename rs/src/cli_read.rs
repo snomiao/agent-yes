@@ -1,9 +1,10 @@
 //! Native Tier 1 read-only local subcommands:
-//! `ls`/`list`, `ps`, `status`, `cat`/`read`/`tail`/`head`, `result`, `note`.
+//! `ls`/`list`, `ps`, `status`, `cat`/`read`/`tail`/`head`, `result`, `note`,
+//! `hist`, and `ay help`.
 //!
 //! Executes local invocations directly in Rust (zero Bun startup) while cleanly
 //! returning [`CliOutcome::HandBack`] whenever a remote flag, remote alias,
-//! streaming/wait mode, or interactive TTY picker is needed.
+//! streaming mode, or interactive TTY picker is needed.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -31,6 +32,7 @@ use crate::serve::nego::read_ptysize;
 use crate::serve::procstats::{build_child_index, descendants_of, snapshot_procs, ProcSample};
 use crate::vterm;
 
+mod hist;
 mod js;
 mod screen;
 mod xterm;
@@ -108,11 +110,25 @@ pub fn dispatch(argv: &[String]) -> Option<CliOutcome> {
         "head" => Some(outcome(read_log(sub, ReadMode::Head, rest))),
         "result" => Some(run_result(rest)),
         "note" => Some(run_note(rest)),
+        "hist" | "history" => Some(outcome(hist::hist(rest))),
+        "help" => Some(outcome(help())),
         // `cli_control` prints other times and another key order than
         // `ts/subcommands.ts` does, so only the help stays there.
         "msgs" if !wants_help(rest) => Some(CliOutcome::HandBack),
         _ => None,
     }
+}
+
+/// `helpText` in `ts/subcommands.ts`, written by `ts/frontDoor/corpus.ts`.
+const HELP: &str = include_str!("ay-help.txt");
+
+/// `ay help`. An agent reads about itself first, and that is the JavaScript's.
+fn help() -> Native<i32> {
+    if std::env::var_os("AGENT_YES_PID").is_some_and(|pid| !pid.is_empty()) {
+        return Err(OnlyJs);
+    }
+    write_stdout(HELP);
+    Ok(0)
 }
 
 // ---------------------------------------------------------------------------

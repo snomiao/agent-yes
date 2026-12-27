@@ -344,8 +344,6 @@ pub enum Reason {
     Bun(BunStart),
     EnvNotUtf8,
     EnvFileInstallVars,
-    Help,
-    Bare,
     Subcommand,
     TokenAnywhere,
     CwdFlag,
@@ -406,8 +404,6 @@ impl Reason {
             Reason::Bun(BunStart::ConfigFile) => "bun-config-file",
             Reason::EnvNotUtf8 => "env-not-utf8",
             Reason::EnvFileInstallVars => "env-file-install-vars",
-            Reason::Help => "help",
-            Reason::Bare => "bare",
             Reason::Subcommand => "subcommand",
             Reason::TokenAnywhere => "token-anywhere",
             Reason::CwdFlag => "cwd-flag",
@@ -708,7 +704,7 @@ fn first_positional<'a>(rest: &'a [String], value_flags: &[&str]) -> Option<&'a 
 /// Whether `args` is a subcommand invocation handled natively by Rust.
 ///
 /// Mirrors `isNativeSubcommand` in `ts/frontDoor/reference.ts`:
-/// - `usage`, `reap`, `whoami`, `kill`: always native.
+/// - `help`, `hist`/`history`, `usage`, `reap`, `whoami`, `kill`: always native.
 /// - Tier 1 read-only local subcommands (`ls`/`list`, `ps`, `status`,
 ///   `cat`/`read`/`tail`/`head`, `result`, `note`) and Tier 1 control/messaging
 ///   local subcommands (`stop`, `exit`, `restart`, `msgs`, `key`, `submit`,
@@ -722,7 +718,7 @@ pub fn is_native_subcommand(args: &[String]) -> bool {
     };
     let rest = &args[1..];
     match cmd {
-        "usage" | "reap" | "whoami" | "kill" => true,
+        "help" | "hist" | "history" | "usage" | "reap" | "whoami" | "kill" => true,
         "ls" | "list" => !rest.iter().any(|a| {
             matches!(
                 a.as_str(),
@@ -895,7 +891,7 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
     let _ = command;
     use Outcome::HandBack as Back;
     // G0
-    let Some(args) = args
+    let Some(mut args) = args
         .iter()
         .map(|a| a.to_str().map(str::to_string))
         .collect::<Option<Vec<String>>>()
@@ -918,13 +914,12 @@ pub fn decide(command: &str, args: &[OsString], probes: &dyn Probes) -> Outcome 
         return Outcome::Answer(version_line(probes));
     }
 
+    // The other two ways to ask for the help.
+    if args.is_empty() || (args.len() == 1 && (args[0] == "-h" || args[0] == "--help")) {
+        args = vec!["help".to_string()];
+    }
+
     // Handed back by shape: no probe is asked.
-    if args.len() == 1 && (args[0] == "-h" || args[0] == "--help") {
-        return Back(Reason::Help);
-    }
-    if args.is_empty() {
-        return Back(Reason::Bare);
-    }
     if is_native_subcommand(&args) {
         if let Some(reason) = guards(probes) {
             return Back(reason);
@@ -2418,6 +2413,8 @@ not json
             &["serve", "status", "--show"][..],
             &["serve", "join-secret"][..],
             &["serve", "join-secret", "--new"][..],
+            &["help"][..],
+            &["hist", "--all"][..],
             &["status", "alpha", "--wait", "--timeout", "30s"][..],
             &["status", "alpha", "--watch", "--interval=1"][..],
             &["result", "alpha", "--wait"][..],

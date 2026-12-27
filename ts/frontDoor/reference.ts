@@ -386,6 +386,11 @@ function firstPositional(rest: string[], valueFlags: readonly string[]): string 
   return undefined;
 }
 
+/** The ways to ask for the help without the word. */
+function asksForHelp(args: string[]): boolean {
+  return args.length === 0 || (args.length === 1 && (args[0] === "-h" || args[0] === "--help"));
+}
+
 /**
  * Whether `args` is a subcommand invocation handled natively by the Rust front
  * door. Mirrors `is_native_subcommand` in `rs/src/front_door.rs`.
@@ -394,7 +399,7 @@ export function isNativeSubcommand(args: string[]): boolean {
   const cmd = args[0];
   if (cmd === undefined) return false;
   const rest = args.slice(1);
-  if (cmd === "usage" || cmd === "reap" || cmd === "whoami" || cmd === "kill") return true;
+  if (["help", "hist", "history", "usage", "reap", "whoami", "kill"].includes(cmd)) return true;
   if (cmd === "ls" || cmd === "list") {
     return !rest.some(
       (a) =>
@@ -564,12 +569,11 @@ export function decide(command: "ay", args: string[], probes: Probes): Decision 
 
   // Handed back by shape.
   const managerCommands = !invokedCliName(argv);
-  if (args.length === 1 && (args[0] === "-h" || args[0] === "--help")) return back("help");
-  if (isBareManagerInvocation(argv, managerCommands)) return back("bare");
-  if (isNativeSubcommand(args)) {
+  const vector = asksForHelp(args) ? ["help"] : [...args];
+  if (isNativeSubcommand(vector)) {
     const guard = guards(probes);
     if (guard) return back(guard);
-    return { outcome: "native", runnerArgs: [...args] };
+    return { outcome: "native", runnerArgs: vector };
   }
   if (isSubcommand(args[0], managerCommands)) return back("subcommand");
   if (args.some(actsAnywhere)) return back("token-anywhere");
@@ -798,13 +802,14 @@ export function unsound(
   if (decision.outcome === "answer") {
     return o.version ? null : "answered the version line, but the launcher would not";
   }
-  if (isNativeSubcommand(args) && !o.version) {
+  const asked = o.help || o.bare ? ["help"] : args;
+  if (isNativeSubcommand(asked) && !o.version) {
     const same =
-      decision.runnerArgs.length === args.length &&
-      decision.runnerArgs.every((a, i) => a === args[i]);
+      decision.runnerArgs.length === asked.length &&
+      decision.runnerArgs.every((a, i) => a === asked[i]);
     return same
       ? null
-      : `${args[0]} runnerArgs ${JSON.stringify(decision.runnerArgs)} differ from ${JSON.stringify(args)}`;
+      : `${asked[0]} runnerArgs ${JSON.stringify(decision.runnerArgs)} differ from ${JSON.stringify(asked)}`;
   }
   const cli = grammarCli(args);
   const problems = launcherObjections(o, cli);

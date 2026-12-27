@@ -7,6 +7,7 @@
 //! measured and cut in UTF-16 units, as `length` and `slice` do.
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use std::collections::HashMap;
 use std::fmt;
 
 /// A JavaScript value that came from, or goes to, JSON.
@@ -291,8 +292,26 @@ impl<'de> Deserialize<'de> for Js {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Js, A::Error> {
                 let mut obj = JsObj::new();
+                // To look for each key among all others takes too long when they are many.
+                let mut places: HashMap<String, usize> = HashMap::new();
                 while let Some((k, v)) = a.next_entry::<String, Js>()? {
-                    obj.set(&k, v);
+                    if obj.0.len() < 64 {
+                        obj.set(&k, v);
+                        continue;
+                    }
+                    if places.is_empty() {
+                        places = (0..)
+                            .zip(&obj.0)
+                            .map(|(at, (k, _))| (k.clone(), at))
+                            .collect();
+                    }
+                    match places.get(&k) {
+                        Some(at) => obj.0[*at].1 = v,
+                        None => {
+                            places.insert(k.clone(), obj.0.len());
+                            obj.0.push((k, v));
+                        }
+                    }
                 }
                 Ok(Js::Obj(obj))
             }

@@ -22,9 +22,11 @@ import { CLI_INFO_FLAGS } from "../forkNested.ts";
 import { installLabel } from "../globalInstaller.ts";
 import { readGlobalPids } from "../globalPidIndex.ts";
 import { spawnGateEnabled } from "../spawnGate.ts";
+import { helpText } from "../subcommands.ts";
 import { compareVersions } from "../versionChecker.ts";
 import {
   FIXTURE_DIR,
+  HELP_FILE,
   LIVE_PID,
   MIRRORED_SOURCES,
   PROBE_VALUES,
@@ -91,6 +93,13 @@ describe("front door: the decisions fixture", () => {
       );
     }
   }, 120_000);
+
+  it("goes with the help that ts/subcommands.ts has", () => {
+    expect(
+      readFileSync(HELP_FILE, "utf8"),
+      "rs/src/ay-help.txt is out of date. Run: bun ts/frontDoor/corpus.ts --write",
+    ).toBe(helpText());
+  });
 
   it("holds at least 6,000 cases, each id once, and its header counts them", () => {
     const [header, ...lines] = read("decisions.jsonl").trimEnd().split("\n");
@@ -287,8 +296,11 @@ const ORDERED: [string[], Partial<Probes>, string][] = [
   [["claude", "\uD800"], { killSwitch: true }, "args-not-utf8"],
   [["\uDC00"], {}, "args-not-utf8"],
   [["claude"], { killSwitch: true, homeKnown: false, pkg: "git" }, "kill-switch"],
-  [["--help"], { update: "check-due" }, "help"],
-  [["-h"], {}, "help"],
+  [["--help"], { update: "check-due" }, "native"],
+  [["-h"], {}, "native"],
+  [[], {}, "native"],
+  [["help"], { envFiles: "present" }, "native"],
+  [["--help"], { homeKnown: false }, "home-unknown"],
   [["spawn"], { homeKnown: false }, "subcommand"],
   [["--verbose", "claude"], { envUtf8: false }, "grammar-no-cli"],
   // A version request: the guards and A1's side condition, and no state rule.

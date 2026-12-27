@@ -268,7 +268,18 @@ async fn runner_main(native: Option<cli::Args>) -> Result<()> {
                     let code = whoami::run_whoami(&raw_args[2..]);
                     std::process::exit(code);
                 }
-                Some(first) if first != "read" || cli::is_manager_invocation() => {
+                // Without a word it says what it can do.
+                None if cli::is_manager_invocation() => {
+                    if let Some(cli_read::CliOutcome::Exit(code)) =
+                        cli_read::dispatch(&["help".to_string()])
+                    {
+                        std::process::exit(code);
+                    }
+                }
+                // To `cy`, `read` is a prompt, and its help is another text.
+                Some(first)
+                    if !matches!(first, "read" | "help") || cli::is_manager_invocation() =>
+                {
                     if let Some(cli_read::CliOutcome::Exit(code)) =
                         cli_read::dispatch(&raw_args[1..])
                             .or_else(|| cli_control::dispatch(&raw_args[1..]))
