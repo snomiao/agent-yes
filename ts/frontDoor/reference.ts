@@ -386,6 +386,21 @@ function firstPositional(rest: string[], valueFlags: readonly string[]): string 
   return undefined;
 }
 
+/** The options of `cat`, `read`, `tail` and `head` that take a value. */
+const READ_VALUES = [
+  "-n",
+  "--last",
+  "--head",
+  "--range",
+  "--before-line",
+  "--limit",
+  "--cwd",
+  "--until",
+  "--fail-on",
+  "--count",
+  "--timeout",
+];
+
 /** The ways to ask for the help without the word. */
 function asksForHelp(args: string[]): boolean {
   return args.length === 0 || (args.length === 1 && (args[0] === "-h" || args[0] === "--help"));
@@ -428,29 +443,16 @@ export function isNativeSubcommand(args: string[]): boolean {
     return !rest.some((a) => a === "--procs" || a === "--remote" || a.startsWith("--remote="));
   }
   if (cmd === "cat" || cmd === "read" || cmd === "tail" || cmd === "head") {
-    return !rest.some(
-      (a) =>
-        a === "-f" ||
-        a === "--follow" ||
-        a === "--until" ||
-        a === "--fail-on" ||
-        a === "--count" ||
-        a === "--regex" ||
-        a === "-i" ||
-        a === "--ignore-case" ||
-        a === "--timeout" ||
-        a === "--match-backlog" ||
-        a === "-q" ||
-        a === "--quiet" ||
-        a === "--reconnect-timeout" ||
-        a === "--remote" ||
-        a.startsWith("--until=") ||
-        a.startsWith("--fail-on=") ||
-        a.startsWith("--count=") ||
-        a.startsWith("--timeout=") ||
-        a.startsWith("--reconnect-timeout=") ||
-        a.startsWith("--remote=") ||
-        (!a.startsWith("-") && looksLikeRemoteToken(a)),
+    const first = firstPositional(rest, READ_VALUES);
+    return (
+      !rest.some(
+        (a) =>
+          a === "--regex" ||
+          a === "--reconnect-timeout" ||
+          a === "--remote" ||
+          a.startsWith("--reconnect-timeout=") ||
+          a.startsWith("--remote="),
+      ) && !(first !== undefined && looksLikeRemoteToken(first))
     );
   }
   if (cmd === "result" && rest[0] === "set") return true;

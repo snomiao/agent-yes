@@ -2248,12 +2248,12 @@ async function runRemoteRead(
     let outcome: UntilOutcome = "stopped";
     const settle = (o: UntilOutcome) => {
       outcome = o;
+      // Found, though nobody may read it any more.
+      if (judge?.settled) ensureEpipeExit(untilExitCode(o));
       ac.abort();
     };
     const untilTimer =
-      until && until.timeoutMs !== null
-        ? setTimeout(() => settle("timeout"), until.timeoutMs)
-        : null;
+      until && until.timeoutMs !== null ? afterMs(until.timeoutMs, () => settle("timeout")) : null;
     // There is no pid to poll across a network, and the server does NOT close the
     // SSE stream when the agent exits (its heartbeat keeps pinging an empty log),
     // so without this a remote wait on a finished agent burns its whole --timeout
@@ -4918,9 +4918,6 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
     .exitProcess(false);
 
   const argv = await y.parseAsync();
-  // A closed downstream pipe (e.g. `… | head -3`) makes stdout writes fail with
-  // EPIPE. Treat it as a clean exit — the reader is gone, our job is done.
-  ensureEpipeExit();
   // Pipes/scripts get line-buffered plain text by default; an explicit --plain
   // forces it even on a TTY. See followPlainLocal / runRemoteRead.
   // `--until` matches FINALIZED RENDERED LINES, so it always takes the plain
@@ -4929,6 +4926,9 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
   // and a spinner re-emits the same row forever. A caller waiting on a condition
   // isn't reading a live TUI anyway.
   const until = typeof argv.until === "string" ? argv.until : null;
+  // A reader that has seen enough (`… | head -3`) ends the command. That is fine,
+  // but for a wait, which has not found what it waited for.
+  ensureEpipeExit(until === null ? 0 : 2);
   const plain = Boolean(argv.plain) || until !== null || !process.stdout.isTTY;
   const failOn = typeof argv["fail-on"] === "string" ? (argv["fail-on"] as string) : null;
   const untilOnlyFlags: [string, boolean][] = [
@@ -5070,8 +5070,8 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
       // only the matching line, so a caller can capture it without filtering.
       const streaming = !(untilMatch && argv.quiet);
       if (streaming) {
-        process.stdout.write(rendered);
-        if (!rendered.endsWith("\n")) process.stdout.write("\n");
+        // At once: a reader that has enough then is not gone before the wait begins.
+        process.stdout.write(rendered.endsWith("\n") ? rendered : rendered + "\n");
       }
       // The tallies outlive the backlog scan: under --match-backlog a `--count 3`
       // wait that already saw 2 hits in the context window needs only 1 more from
@@ -5184,27 +5184,34 @@ async function cmdRead(rest: string[], { mode }: ReadOpts): Promise<number> {
 }
 
 /**
- * Exit cleanly when stdout's downstream closes (EPIPE). Node ignores SIGPIPE and
- * surfaces a broken pipe as a stream 'error'; with no listener it throws, and in
- * follow mode the watch loop would otherwise hang. Idempotent — one listener for
- * the life of the process, tagged on stdout so repeated calls (and module
- * reloads in tests) don't pile up listeners.
+ * Exit with `code` (by default the one of an earlier call, or 0) when stdout's
+ * downstream closes. Node ignores SIGPIPE and surfaces a broken pipe as a stream
+ * 'error'; with no listener it throws, and in follow mode the watch loop would
+ * otherwise hang. Idempotent — one listener for the life of the process, tagged
+ * on stdout so repeated calls (and module reloads in tests) don't pile up
+ * listeners.
  */
-function ensureEpipeExit(): void {
+function ensureEpipeExit(code?: number): void {
   const TAG = "__ayEpipeExit";
-  if ((process.stdout as unknown as Record<string, boolean>)[TAG]) return;
-  (process.stdout as unknown as Record<string, boolean>)[TAG] = true;
+  const out = process.stdout as unknown as Record<string, number | undefined>;
+  const listens = out[TAG] !== undefined;
+  out[TAG] = code ?? out[TAG] ?? 0;
+  if (listens) return;
   process.stdout.on("error", (e: NodeJS.ErrnoException) => {
-    if (e?.code === "EPIPE") process.exit(0);
+    if (e?.code === "EPIPE" || e?.code === "ECONNRESET") process.exit(out[TAG]);
   });
+}
+
+/** `setTimeout`, which on its own fires at once when it is to wait more than 24 days. */
+function afterMs(ms: number, then: () => void) {
+  return setTimeout(then, Math.min(ms, 2 ** 31 - 1));
 }
 
 /**
  * Install signal handlers for a streaming follower so it terminates promptly
  * under automation, not just on an interactive Ctrl-C. SIGINT/SIGTERM/SIGHUP all
  * run `stop` (so `timeout … ay tail -f` and `kill` both work); a closed stdout
- * (EPIPE) exits cleanly via ensureEpipeExit. Returns a disposer that removes the
- * signal listeners.
+ * exits via ensureEpipeExit. Returns a disposer that removes the signal listeners.
  */
 function installStreamSignals(stop: () => void): () => void {
   ensureEpipeExit();
@@ -5319,6 +5326,8 @@ async function followTranscriptLocal(
       pending = pending.slice(end + 1);
       if (judge && !judge.settled && judge.test(line)) {
         outcome = judge.outcome ?? "match";
+        // Found, though nobody may read it any more.
+        ensureEpipeExit(untilExitCode(outcome));
         ac.abort();
       }
     }
@@ -5328,10 +5337,10 @@ async function followTranscriptLocal(
   );
   const timer =
     until?.timeoutMs != null
-      ? setTimeout(() => {
+      ? afterMs(until.timeoutMs, () => {
           outcome = "timeout";
           ac.abort();
-        }, until.timeoutMs)
+        })
       : undefined;
   const liveness = until
     ? setInterval(() => {
@@ -5583,6 +5592,8 @@ async function followPlainLocal(
   const testLine = (line: string): void => {
     if (judge && !judge.settled && judge.test(line)) {
       outcome = judge.outcome ?? "match";
+      // Found, though nobody may read it any more.
+      ensureEpipeExit(untilExitCode(outcome));
       ac.abort();
     }
   };
@@ -5611,10 +5622,10 @@ async function followPlainLocal(
 
   const timer =
     until && until.timeoutMs !== null
-      ? setTimeout(() => {
+      ? afterMs(until.timeoutMs, () => {
           outcome = "timeout";
           ac.abort();
-        }, until.timeoutMs)
+        })
       : null;
 
   // An exited agent stops appending, so the watcher would otherwise sit there

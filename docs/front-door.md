@@ -484,7 +484,7 @@ G5, in this order:
 | Id | Condition | Outcome | What it mirrors | Origin |
 | --- | --- | --- | --- | --- |
 | A1 | `args[0] == "-v"`, or any argument equals `--version` | if a file of T7 exists in the cwd and cannot be read, or its bytes hold `PNPM_HOME` or `BUN_INSTALL_GLOBAL_DIR`: HandBack `env-file-install-vars`; else `Answer(version line)` | the version fast path, before the subcommand test | `AY:ts/cli.ts:29-36` |
-| A2 | `args` is empty, `["-h"]` or `["--help"]`, which are taken for `["help"]`; or `is_native_subcommand` holds | the binary runs the subcommand (`rs/src/cli_read.rs`, `rs/src/cli_control.rs`). What it cannot answer it hands back as `subcommand` before it prints anything: `ay help` in an agent, which has a section about that agent; a log to follow; a remote. `ay status` and `ay result` can also hand back in the middle of a wait (4.2) | the help and the subcommands | `AY:ts/cli.ts:98-121` |
+| A2 | `args` is empty, `["-h"]` or `["--help"]`, which are taken for `["help"]`; or `is_native_subcommand` holds | the binary runs the subcommand (`rs/src/cli_read.rs`, `rs/src/cli_control.rs`). What it cannot answer it hands back as `subcommand` before it prints anything: `ay help` in an agent, which has a section about that agent; a wait for a regular expression; a remote. `ay status` and `ay result` can also hand back in the middle of a wait (4.2) | the help and the subcommands | `AY:ts/cli.ts:98-121` |
 
 The side condition is there because the JavaScript computes the label from `process.env`, into
 which bun has merged the cwd's `.env` files, and those two variables are the only ones the label
