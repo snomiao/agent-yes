@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   binaryOnPath,
   buildSpawnTutorial,
@@ -110,11 +110,27 @@ describe("waitForRegistration", () => {
         }),
       60,
     );
-    await expect(waitForRegistration(111, 2000)).resolves.toBe(true);
+    const say = vi.fn();
+    await expect(waitForRegistration(111, 2000, undefined, say)).resolves.toBe(true);
+    expect(say).not.toHaveBeenCalled();
   });
 
   it("times out false when the agent never registers", async () => {
     await expect(waitForRegistration(222, 120)).resolves.toBe(false);
+  });
+
+  it("gives a slow start half a minute, and says after a while which one it is", async () => {
+    // Whoever asks for the time gets it a second later than the one before.
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 1000));
+    try {
+      setTimeout(() => appendPid({ pid: 555, cli: "claude", cwd: "/tmp", status: "active" }), 1000);
+      const say = vi.fn();
+      await expect(waitForRegistration(555, undefined, undefined, say)).resolves.toBe(true);
+      expect(say.mock.calls).toEqual([[expect.stringContaining("ay tail 555")]]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("does NOT count a record whose status is already exited", async () => {

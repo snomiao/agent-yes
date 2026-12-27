@@ -358,6 +358,7 @@ if (config.useRust) {
       shouldForkNested,
       buildSpawnTutorial,
       waitForRegistration,
+      REGISTRATION_LIMIT_MS,
       confirmAgentStarted,
       predictedLogPath,
       detachedChildEnv,
@@ -430,7 +431,12 @@ if (config.useRust) {
         );
         process.exit(0);
       };
-      const registered = await waitForRegistration(forkedPid, 5000, () => deathMsg !== null);
+      const registered = await waitForRegistration(
+        forkedPid,
+        REGISTRATION_LIMIT_MS,
+        () => deathMsg !== null,
+        console.error,
+      );
       if (deathMsg) {
         if (exitCode === 0) finished();
         console.error(deathMsg);
@@ -439,7 +445,7 @@ if (config.useRust) {
       if (!registered) {
         forked.unref();
         console.error(
-          `Agent pid ${forkedPid} spawned but never became addressable (ay tail/ay send) within 5s.\n` +
+          `Agent pid ${forkedPid} spawned but never became addressable (ay tail/ay send) within ${REGISTRATION_LIMIT_MS / 1000}s.\n` +
             `Log (if written yet): ${predictedLogPath(process.cwd(), forkedPid)}\n` +
             `It may still be starting up — retry: ay tail ${forkedPid}`,
         );
