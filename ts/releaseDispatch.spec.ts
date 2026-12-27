@@ -387,8 +387,12 @@ describe("the stable release", () => {
       sha: "${{ steps.get_tag.outputs.sha }}",
       native_run: "${{ steps.trigger_rust.outputs.run_id }}",
     });
-    const tag = steps.find((step) => step.id === "get_tag");
-    expect(tag?.run).toContain('echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT');
+    const [before, release, tag] = ["before", undefined, "get_tag"].map((id) =>
+      steps.findIndex((step) => (id ? step.id === id : step.run === "bunx semantic-release")),
+    );
+    expect([before! + 1, release]).toEqual([release, tag! - 1]);
+    expect(steps[before!]!.run).toBe('echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT');
+    expect(steps[tag!]!.env).toEqual({ BEFORE: "${{ steps.before.outputs.sha }}" });
     const trigger = steps.find((step) => step.id === "trigger_rust");
     const dispatch = joined(trigger?.run)
       .split("\n")
@@ -404,6 +408,48 @@ describe("the stable release", () => {
       expect(String(step.run ?? "")).not.toContain("docker-release.yml");
     }
   });
+
+  // A run that waited for the first one, and starts on its release commit, built
+  // that tag a second time, and its archives took the place of the first ones.
+  it.skipIf(process.platform === "win32")(
+    "takes the tag that this run made, or that a further attempt finishes",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "ay-get-tag-"));
+      dirs.push(dir);
+      const sh = (script: string, env: Record<string, string> = {}) => {
+        const result = spawnSync("/bin/bash", ["-e", "-c", script], {
+          cwd: dir,
+          env: { PATH: process.env.PATH!, HOME: dir, GITHUB_OUTPUT: "output", ...env },
+          encoding: "utf8",
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return result.stdout.trim();
+      };
+      const step = ((await workflow()).jobs.release.steps as Step[]).find(
+        (step) => step.id === "get_tag",
+      )!;
+      const commit = (version: string, ...tags: string[]) =>
+        sh(`echo '{"version":"${version}"}' > package.json; git add package.json
+git -c user.name=a -c user.email=a@example.com commit -qm "${version}" --allow-empty
+for tag in ${tags.join(" ")}; do git tag "$tag"; done; git rev-parse HEAD`);
+      const taken = (BEFORE: string, GITHUB_RUN_ATTEMPT = "1") => {
+        sh("rm -f output");
+        sh(step.run!, { BEFORE, GITHUB_RUN_ATTEMPT });
+        return sh("cat output").split("\n");
+      };
+
+      sh("git init -q");
+      const push = commit("1.2.2", "v1.2.2-beta.7.1");
+      const release = commit("1.2.3", "v1.2.3");
+      expect(taken(push)).toEqual(["tag=v1.2.3", `sha=${release}`]);
+      expect(taken(release)).toEqual(["tag=", `sha=${release}`]);
+      expect(taken(release, "2")).toEqual(["tag=v1.2.3", `sha=${release}`]);
+      // No release: the nearest tag, or a beta's on this commit, is not one.
+      const docs = commit("1.2.3", "v1.2.3-beta.8.1");
+      for (const attempt of ["1", "2"])
+        expect(taken(docs, attempt)).toEqual(["tag=", `sha=${docs}`]);
+    },
+  );
 
   it("publishes only in a run of the tag, dispatched on it with publish_tag", async () => {
     // npm provenance names the run's commit (github.sha). The run of a push is
@@ -617,7 +663,8 @@ describe("the stable release", () => {
     // Its proof needs each published version listed before the publish job
     // ends (ts/publishPacked.spec.ts runs that wait).
     const script = await readFile(".github/scripts/publish-packed.sh", "utf8");
-    expect(script.trimEnd().split("\n").at(-1)).toBe(
+    const packer = script.split(/\r?\n/).filter((line) => /^(node|pack) /.test(line));
+    expect(packer.at(-1)).toBe(
       'node .rustify/templates/npm/await-registry.mjs --dist npm-dist --registry "$REGISTRY" --only main --timeout 1800',
     );
   });

@@ -2,14 +2,16 @@
  * Rust binary helper - finds or downloads the appropriate prebuilt binary
  */
 
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import {
   accessSync,
   chmodSync,
   constants as fsConstants,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -17,10 +19,11 @@ import {
   rmSync,
   statSync,
   unlinkSync,
+  writeFileSync,
 } from "fs";
-import { chmod, copyFile } from "fs/promises";
 import path from "path";
 import { isCommandPlace } from "./ayScript.ts";
+import { HASHES_FILE, type NativeHashes, sha256 } from "./nativeHashes.ts";
 import { ownEnv, ownSearchPath, ownWhich, runClean } from "./ownEnv.ts";
 import { compareVersions, getInstalledPackage } from "./versionChecker.ts";
 
@@ -157,10 +160,18 @@ function runFromCopy(): boolean {
   return runFromCopyOverride ?? process.platform === "win32";
 }
 
+function sameContent(a: string, b: string): boolean {
+  try {
+    return statSync(a).size === statSync(b).size && readFileSync(a).equals(readFileSync(b));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * `src` copied to `<this version's cache dir>/<name>`, returning the copy's
- * path. A copy of the same size already there is reused: an earlier run's, or
- * this version's own download, which is the same build.
+ * path. The same file already there is reused: an earlier run's copy, or this
+ * version's own download.
  *
  * The copy is written to a temp file and renamed into place, so a concurrent
  * run never sees a partial binary. Returns `src` when no copy can be made
@@ -170,15 +181,7 @@ export function cachedCopy(src: string, name: string): string {
   const dir = path.join(getCacheBinRoot(), getInstalledPackage().version);
   const dest = path.join(dir, name);
   try {
-    const size = statSync(src).size;
-    const sameSize = () => {
-      try {
-        return statSync(dest).size === size;
-      } catch {
-        return false;
-      }
-    };
-    if (sameSize()) return ensureExecutable(dest);
+    if (sameContent(src, dest)) return ensureExecutable(dest);
     mkdirSync(dir, { recursive: true });
     const tmp = `${dest}.${process.pid}.tmp`;
     copyFileSync(src, tmp);
@@ -188,7 +191,7 @@ export function cachedCopy(src: string, name: string): string {
       // Another run got there first, or a different file sits there and is
       // running (Windows will not replace it).
       rmSync(tmp, { force: true });
-      if (!sameSize()) return src;
+      if (!sameContent(src, dest)) return src;
     }
     return ensureExecutable(dest);
   } catch {
@@ -243,7 +246,7 @@ function allCacheBinRoots(): string[] {
 
 /**
  * The root new downloads go to. Independent of `getBinDir()`'s npm-package
- * shortcut: GC only ever touches the user cache, never a packaged bin dir.
+ * shortcut: older versions are removed from the user cache only.
  */
 function getCacheBinRoot(): string {
   return allCacheBinRoots()[0]!;
@@ -343,8 +346,12 @@ function dirSizeBytes(dir: string, ownOnly = false): number {
  * An older install can still be in use beside this one (bun's and npm's, say),
  * and on Windows bun's shim for its `ay` points into such a directory: bun
  * cannot repair a shim whose target was deleted under it.
+ *
+ * Also deletes what launches of this version left that were killed while they
+ * downloaded the runner.
  */
 export function gcOldBinaryDirs(): BinaryGcResult {
+  removeLeftDownloads(getBinDir());
   const result: BinaryGcResult = { removed: [], freedBytes: 0 };
   const current = getInstalledPackage().version;
   if (!STRICT_SEMVER.test(current)) return result; // dev/pre-release current — do nothing
@@ -653,28 +660,17 @@ export function ensureExecutable(p: string): string {
   return p;
 }
 
+/** A file of its own: a link leads to one that is not from the archive. */
+const isFile = (p: string) => lstatSync(p, { throwIfNoEntry: false })?.isFile() ?? false;
+
 /**
- * Mark every regular file a release bundle extracted into `dir` executable.
- * The tarball carries ayrs (and friends) next to the main binary; the modes
- * they arrive with are whatever the packaging pipeline preserved, which has
- * been "none" (CI artifacts drop Unix permissions). Chmod'ing the main binary
- * alone (the old behaviour) left ayrs non-executable — see ensureExecutable.
+ * What a release bundle has extracted into `dir`: the runner, and ayrs (and
+ * friends) next to it.
  */
-export async function chmodExtractedBinaries(dir: string): Promise<string[]> {
-  const fixed: string[] = [];
-  for (const name of readdirSync(dir)) {
-    const p = path.join(dir, name);
-    let isFile = false;
-    try {
-      isFile = statSync(p).isFile();
-    } catch {
-      continue;
-    }
-    if (!isFile || /\.(tar\.gz|zip|json|txt|md)$/i.test(name)) continue;
-    await chmod(p, 0o755);
-    fixed.push(name);
-  }
-  return fixed;
+export function extractedBinaries(dir: string): string[] {
+  return readdirSync(dir).filter(
+    (name) => isFile(path.join(dir, name)) && !/\.(tar\.gz|zip|json|txt|md)$/i.test(name),
+  );
 }
 
 /**
@@ -692,6 +688,10 @@ export function getDownloadUrl(version = "latest"): string {
   return `https://github.com/snomiao/agent-yes/releases/download/v${version}/${binaryName}${ext}`;
 }
 
+/** Where Windows keeps its own programs. */
+const system32 = () =>
+  path.join(process.env.SystemRoot || process.env.windir || "C:\\Windows", "System32");
+
 /**
  * Extract a release .zip on Windows.
  *
@@ -701,27 +701,28 @@ export function getDownloadUrl(version = "latest"): string {
  * inherited PSModulePath makes powershell.exe 5.1 load PS7's Archive module,
  * whose Expand-Archive throws "ExtractToDirectory ... argument count 3" and
  * extracts nothing (while still exiting 0).
+ *
+ * Nothing in the archive has been checked yet. Windows looks for a program without a
+ * path, and for some libraries, in the current directory first: so both have a path,
+ * and neither starts where the archive is unpacked.
  */
 export async function extractZipWindows(
   zipPath: string,
   destDir: string,
   // Overridable so tests can exercise the Expand-Archive fallback.
-  tarExe = path.join(
-    process.env.SystemRoot || process.env.windir || "C:\\Windows",
-    "System32",
-    "tar.exe",
-  ),
+  tarExe = path.join(system32(), "tar.exe"),
 ): Promise<void> {
-  const run = async (cmd: string[], env = ownEnv()) => {
-    const proc = Bun.spawn(cmd, { cwd: destDir, env, stdio: ["ignore", "pipe", "pipe"] });
-    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-    return { code, stderr: stderr.trim() };
+  const run = (command: string, args: string[], env = ownEnv()) => {
+    const cwd = system32();
+    const done = spawnSync(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    if (done.error) throw done.error;
+    return { code: done.status, stderr: done.stderr.toString().trim() };
   };
   const errors: string[] = [];
 
   if (existsSync(tarExe)) {
     try {
-      const r = await run([tarExe, "-xf", zipPath, "-C", destDir]);
+      const r = run(tarExe, ["-xf", zipPath, "-C", destDir]);
       if (r.code === 0) return;
       errors.push(`tar exited ${r.code}: ${r.stderr}`);
     } catch (err) {
@@ -732,9 +733,9 @@ export async function extractZipWindows(
   const env = ownEnv();
   for (const k of Object.keys(env)) if (k.toLowerCase() === "psmodulepath") delete env[k];
   const quote = (p: string) => `'${p.replace(/'/g, "''")}'`;
-  const r = await run(
+  const r = run(
+    path.join(system32(), "WindowsPowerShell", "v1.0", "powershell.exe"),
     [
-      "powershell",
       "-NoProfile",
       "-NonInteractive",
       "-Command",
@@ -764,16 +765,108 @@ export async function fetchFile(url: string, file: string): Promise<void> {
   await runClean(DOWNLOAD, [url, file]);
 }
 
+let hashesFrom: string | null = null;
+
+/** Test-only: read the list of hashes from `dir` instead of this module's own dir. */
+export function _setHashesFromForTesting(dir: string | null): void {
+  hashesFrom = dir;
+}
+
+/** What the files of this machine's release archive hash to; undefined in a build without the list. */
+function publishedHashes(): Record<string, string | undefined> | undefined {
+  const file = path.join(hashesFrom ?? import.meta.dirname ?? import.meta.dir, HASHES_FILE);
+  if (!existsSync(file)) return undefined;
+  const hashes = (JSON.parse(readFileSync(file, "utf8")) as NativeHashes)[platformKey()] ?? {};
+  // There the runner has the archive's name.
+  const runner = getBinaryName();
+  const { [NATIVE_RUNNER + path.extname(runner)]: hash, ...helpers } = hashes;
+  return { [runner]: hash, ...helpers };
+}
+
+/** Why a download was not installed, which is worth telling, and not trying again soon. */
+class RefusedDownload extends Error {}
+
 /**
- * Download and extract the binary
+ * The binaries of a release archive, which lies in a directory of its own, put
+ * into `binDir`: each in one step, so that a run that starts meanwhile never
+ * sees half of one, and none of them unless they are the ones this version was
+ * published with. What else is in the archive is left alone.
  */
-export async function downloadBinary(verbose = false): Promise<string> {
+export async function installArchive(archive: string, binDir: string): Promise<void> {
+  const dir = path.dirname(archive);
+  if (process.platform === "win32") {
+    await extractZipWindows(archive, dir);
+  } else {
+    // -o: for root they would otherwise belong to a user of the machine that packed them.
+    // -m: and `dir` would be as old as the release, for others to remove: see gcOldBinaryDirs.
+    execFileSync("tar", ["-xozmf", archive, "-C", dir], { cwd: dir, env: ownEnv(), stdio: "pipe" });
+  }
+  const published = publishedHashes();
+  const names = published ? Object.keys(published) : extractedBinaries(dir);
+  const isRight = (name: string) =>
+    isFile(path.join(dir, name)) && sha256(path.join(dir, name)) === published?.[name];
+  const wrong = published ? names.filter((name) => !isRight(name)) : [];
+  if (wrong.length > 0)
+    throw new RefusedDownload(
+      `the download is not what agent-yes ${getInstalledPackage().version} was published with (SHA-256 of ${wrong.join(", ")})`,
+    );
+  for (const name of names) {
+    const [from, to] = [path.join(dir, name), path.join(binDir, name)];
+    // The modes they arrive with are whatever the packaging pipeline preserved,
+    // which has been "none" (CI artifacts drop Unix permissions).
+    chmodSync(from, 0o755);
+    try {
+      renameSync(from, to);
+    } catch (err) {
+      // Windows does not replace a file that is running.
+      if (!sameContent(from, to)) throw err;
+    }
+  }
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+
+const refusalFile = () => path.join(getBinDir(), "download-refused");
+
+/** Why this version's download was refused, for a day: most likely it is still the same, and it is some 20 MB. */
+function refusal(): string | null {
+  try {
+    const isRecent = Math.abs(Date.now() - statSync(refusalFile()).mtimeMs) < DAY;
+    return isRecent ? readFileSync(refusalFile(), "utf8") : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Downloads that were killed leave what they had by then. One that goes on now is not a day old. */
+function removeLeftDownloads(binDir: string): void {
+  let names: string[];
+  try {
+    names = readdirSync(binDir);
+  } catch {
+    return; // Nothing was downloaded, or it is somebody else's.
+  }
+  // Those of downloadBinary: a package's own bin/ can have others.
+  for (const name of names.filter((name) => /^download-(refused|\w{6})$/.test(name))) {
+    const left = path.join(binDir, name);
+    try {
+      if (Date.now() - statSync(left).mtimeMs > DAY) rmSync(left, { recursive: true, force: true });
+    } catch {} // Another launch was quicker, or it cannot be removed.
+  }
+}
+
+/**
+ * Download and extract the binary (`download` is replaceable in tests)
+ */
+export async function downloadBinary(verbose = false, download = fetchFile): Promise<string> {
   const binDir = getBinDir();
-  const binaryName = getBinaryName();
-  const binaryPath = path.join(binDir, binaryName);
+  const binaryPath = path.join(binDir, getBinaryName());
 
   // Create bin directory if needed
   mkdirSync(binDir, { recursive: true });
+
+  const refused = refusal();
+  if (refused) throw new Error(refused);
 
   // Pin the download to THIS package's version, not "latest". The shim is
   // version-pinned by bunx/npm, so its binary must match — pulling "latest"
@@ -785,57 +878,24 @@ export async function downloadBinary(verbose = false): Promise<string> {
     console.log(`[rust] Downloading binary from: ${url}`);
   }
 
-  const isWindows = process.platform === "win32";
-  const archive = path.join(binDir, isWindows ? "temp.zip" : "temp.tar.gz");
+  const dir = mkdtempSync(path.join(binDir, "download-"));
   try {
-    await fetchFile(url, archive);
-  } catch (err) {
-    throw new Error(`Failed to download binary: ${err instanceof Error ? err.message : err}`);
-  }
-
-  if (isWindows) {
-    // For Windows, extract the zip
-    const tempZipPath = archive;
-    await extractZipWindows(tempZipPath, binDir);
-
-    // Clean up
+    const archive = path.join(dir, process.platform === "win32" ? "temp.zip" : "temp.tar.gz");
     try {
-      unlinkSync(tempZipPath);
-    } catch {}
-  } else {
-    // For Unix, extract the tar.gz using the tar command
-    const tarPath = archive;
-    const proc = Bun.spawn(["tar", "-xzf", tarPath, "-C", binDir], {
-      cwd: binDir,
-      env: ownEnv(),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    await proc.exited;
-
-    // The extracted file might have a different name, find and rename it
-    const extractedName = binaryName.replace(/-musl$/, "").replace(/-gnu$/, "");
-    const possibleNames = ["agent-yes", extractedName, binaryName];
-
-    for (const name of possibleNames) {
-      const extractedPath = path.join(binDir, name);
-      if (existsSync(extractedPath) && extractedPath !== binaryPath) {
-        try {
-          await copyFile(extractedPath, binaryPath);
-          unlinkSync(extractedPath);
-        } catch {}
-        break;
-      }
+      await download(url, archive);
+    } catch (err) {
+      throw new Error(`Failed to download binary: ${err instanceof Error ? err.message : err}`);
     }
-
-    // Clean up tar file
-    try {
-      unlinkSync(tarPath);
-    } catch {}
-
-    // Make everything the bundle shipped executable — ayrs and the other
-    // helpers alongside the main binary, not just binaryPath.
-    await chmodExtractedBinaries(binDir);
-    await chmod(binaryPath, 0o755);
+    await installArchive(archive, binDir);
+    rmSync(refusalFile(), { force: true });
+  } catch (err) {
+    if (err instanceof RefusedDownload) {
+      writeFileSync(refusalFile(), err.message);
+      process.stderr.write(`\x1b[33m[rust] not used: ${err.message}\x1b[0m\n`);
+    }
+    throw err;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 
   // Every extractor above can fail quietly (non-zero exit, error only on
@@ -893,7 +953,7 @@ export function devBuildInfo(
  * runner. For the Rust runner this names the binary getRustBinary would use:
  * a dev build is debug or release by its target dir; the platform package's
  * and the downloaded ones are release builds; with no binary yet, the first
- * agent run downloads this version's.
+ * agent run downloads this version's, unless that was refused just now.
  *
  * A launch that cannot get a Rust runner falls back to the TypeScript loop
  * (ts/cli.ts), and so does the answer here: on a platform no runner is built
@@ -911,6 +971,7 @@ export function agentRuntime(
   let found: string | undefined;
   try {
     found = lookup();
+    if (!found && refusal()) return "ts (rust download refused)";
   } catch {
     const key = `${process.platform}-${process.arch}`;
     return PLATFORM_MAP[key] ? "ts (rust lookup failed)" : `ts (no rust build for ${key})`;
@@ -929,6 +990,11 @@ export function agentRuntime(
 export async function ensureAyrsBinary(verbose = false): Promise<string | undefined> {
   const found = findAyrsBinary();
   if (found) return found;
+  const refused = refusal();
+  if (refused) {
+    process.stderr.write(`ay serve: no Rust daemon (ayrs): ${refused}\n`);
+    return undefined;
+  }
   const skipped = skippedAyrsOnPath;
   try {
     process.stderr.write(

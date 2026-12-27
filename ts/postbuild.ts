@@ -5,6 +5,7 @@
  */
 import { writeFile, chmod } from "fs/promises";
 import { CLIS_CONFIG } from "./index.ts";
+import { HASHES_FILE, hashNatives } from "./nativeHashes.ts";
 import sflow from "sflow";
 import pkg from "../package.json";
 
@@ -60,4 +61,13 @@ for (const [alias] of Object.entries(shortAliases)) {
     await Bun.$`npm pkg set ${"bin." + alias}=${wrapperPath}`;
     console.log(`${wrapperPath} created`);
   }
+}
+
+// rustify's pack job (rust-npm-build.yml) has the release's native binaries here
+// when it builds this package. Any other build has none, and so no list.
+const { bins, extra } = pkg.rustify;
+const hashes = hashNatives(".rustify-native", [...Object.values(bins), ...extra]);
+if (hashes) {
+  await writeFile(`./dist/${HASHES_FILE}`, JSON.stringify(hashes, null, 2) + "\n");
+  console.log(`./dist/${HASHES_FILE} written`);
 }

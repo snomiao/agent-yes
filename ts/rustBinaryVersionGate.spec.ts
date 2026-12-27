@@ -12,6 +12,7 @@ import {
   findRustBinary,
   gcOldBinaryDirs,
   getBinaryName,
+  getBinDir,
   isDevCheckout,
 } from "./rustBinary.ts";
 import { runClean } from "./ownEnv.ts";
@@ -101,6 +102,28 @@ describe("ayrs on PATH: only this version", () => {
       expect(url).toContain("/releases/download/v1.309.0/");
       const said = stderr.mock.calls.map((c) => String(c[0])).join("");
       expect(said).toContain(`not using ${stale} (version 1.300.0, this is 1.309.0)`);
+    },
+  );
+
+  it.skipIf(skip || !supported())(
+    "says why it fetches none that was refused just now",
+    async () => {
+      _setDevCheckoutForTesting(false);
+      fakeAyrs("ayrs 1.300.0");
+      mkdirSync(getBinDir(), { recursive: true });
+      const refused = path.join(getBinDir(), "download-refused");
+      writeFileSync(refused, "the download is another");
+      try {
+        vi.mocked(runClean).mockClear();
+        const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+        expect(await ensureAyrsBinary()).toBeUndefined();
+        expect(runClean).not.toHaveBeenCalled();
+        expect(stderr.mock.calls).toEqual([
+          ["ay serve: no Rust daemon (ayrs): the download is another\n"],
+        ]);
+      } finally {
+        rmSync(refused);
+      }
     },
   );
 

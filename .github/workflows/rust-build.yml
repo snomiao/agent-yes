@@ -519,8 +519,26 @@ jobs:
             echo "tag=${{ github.ref_name }}" >> $GITHUB_OUTPUT
           fi
 
-      - name: Upload release assets
+      # The package on npm vouches for the binaries of the build it was packed
+      # from, and `ay` takes no others (ts/nativeHashes.ts): once a version is
+      # published, a later build of its tag must not replace its archives.
+      - name: Is it on npm already?
+        id: npm
         if: steps.get_tag.outputs.tag != ''
+        shell: bash
+        env:
+          TAG: ${{ steps.get_tag.outputs.tag }}
+        run: |
+          code=$(curl -sS --retry 3 --retry-all-errors -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/agent-yes/${TAG#v}")
+          case "$code" in
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            200) echo "published=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::agent-yes@${TAG#v} is on npm: its release keeps the archives it has" ;;
+            *) echo "npm answered $code for agent-yes@${TAG#v}" >&2; exit 1 ;;
+          esac
+
+      - name: Upload release assets
+        if: steps.npm.outputs.published == 'false'
         uses: softprops/action-gh-release@v2
         with:
           files: |
